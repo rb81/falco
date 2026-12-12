@@ -75,3 +75,7 @@ server identity, persist approvals, execute tools, or coordinate with an
 orchestrator or UI. Integrations must use the same validated definition for
 approval and authorization checks, and must not treat a discovery or filtering
 result as approval.
+
+The separate [worker tool dispatcher](tool-dispatch.md) owns a policy and
+coordinates its revocations with injected executor calls. It does not connect
+external services.

@@ -3,6 +3,8 @@
 The runner executes one queued worker at a time per `RunNext` call. Its model
 and tool dispatcher are injected interfaces; tests use doubles. No real model,
 MCP server or plugin is connected yet.
+The separate [worker tool dispatcher](tool-dispatch.md) can be injected, but
+its executor, bindings and approvals require trusted application setup.
 
 The caller supplies worker and result stores over the same file-backed database,
 a model, a tool dispatcher, a concurrency limit and a loop threshold. The

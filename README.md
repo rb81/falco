@@ -28,6 +28,8 @@ The [inbox guide](docs/inbox.md) explains message delivery and its limits.
 The [redaction guide](docs/redaction.md) describes the standalone exact-match
 utility and its limitations. The [Chat Completions codec guide](docs/chat-completions.md)
 describes the isolated protocol mapping, with no network integration.
+The [tool dispatcher guide](docs/tool-dispatch.md) describes the default-deny
+worker authorization foundation and its integration limits.
 
 ## License
 
