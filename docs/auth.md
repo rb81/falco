@@ -40,12 +40,58 @@ revocation, and can be checked with `CheckSession` and removed with
 logs and protect the database and backups. These sessions do not protect against
 an attacker who can modify the database or control the host.
 
-This package does not provide HTTP endpoints, cookies, CSRF protection, login
-throttling, password reset, account recovery, automatic session cleanup, secret
-encryption or a user interface. It is not a complete web authentication system.
-Before any HTTP exposure, integration must add login and setup throttling,
-resource limits, secure cookie handling, CSRF defenses and appropriate transport
-security. Default network binding should be loopback; remote access requires an
-explicit TLS-protected deployment. NIST's compromised/common-password blocklist
-and recommended Unicode normalization are not implemented; the minimum length
-alone does not make this package NIST-compliant.
+## HTTP handler
+
+After schema initialization, create `auth.NewHTTPHandler(auth.New(db), origin)`.
+The origin is an explicit scheme and authority, such as
+`http://127.0.0.1:8080` or `https://example.com`. The handler serves `/setup`,
+`/login`, `/logout` and `/session`; mounting it under a prefix requires
+`http.StripPrefix`. It checks the request Host, whether the connection uses
+TLS, and the configured origin. It does not trust forwarded headers or support
+TLS termination at a reverse proxy.
+
+All requests require `X-Falco-Request: 1`. Setup, login and logout are POSTs
+requiring the exact `Origin` as well. The handler also applies Go's
+`CrossOriginProtection`, returns no CORS permissions and disallows preflight
+requests. Setup and login take JSON with exactly one `password` string field;
+setup returns 204 without logging in, and login returns 204 with a session
+cookie. Malformed UTF-8 and unpaired Unicode surrogate escapes are rejected
+rather than silently changing the password. A legacy non-UTF-8 password accepted
+by the core cannot be used through this JSON interface. An already initialized
+setup returns 409. Errors do not expose storage details. Request bodies for
+setup and login are limited to 8,192 bytes.
+
+`GET /session` returns `{"csrf_token":"..."}` for a valid cookie, or 401.
+The response is not cacheable. Send this session-specific token as
+`X-Falco-CSRF` with `POST /logout`; logout checks and revokes that session before
+clearing the cookie. CSRF tokens are derived from the session secret and change
+with it. Do not log either token. Login creates a new session but does not
+revoke other sessions. Other application endpoints are **not** protected by this
+handler: their integration needs its own session authorization and CSRF
+enforcement for every mutation.
+
+Cookies are host-only, HttpOnly, SameSite=Strict and scoped to `/`. HTTPS uses
+the Secure `__Host-falco_session` cookie; loopback HTTP uses a non-Secure
+`falco_session` cookie, which provides no transport encryption. Server-side
+expiry remains authoritative. The origin and cookie settings do not secure a
+listener by themselves: bind HTTP only to loopback, and configure and verify
+TLS for remote access. The handler cannot verify listener exposure, certificate
+trust or whether a proxy forwards external requests. Direct non-browser clients
+can forge browser headers; same-origin and CSRF checks are not authentication.
+Initialize the first admin before allowing untrusted clients to reach setup,
+since the first successful setup wins.
+
+Each handler instance allows at most 10 setup and login requests per fixed
+one-minute window, including malformed and successful attempts, and at most
+two concurrent password operations; excess work returns 429 or 503 respectively.
+The window permits bursts around its boundary and all clients share one budget,
+so an attacker can deny service. Limits are in-memory, reset on restart, are not
+coordinated across instances and do not cover direct store calls. Run a single
+handler instance or add coordinated limits at integration. Configure server
+header limits, timeouts, connection limits and deployment-level abuse controls;
+this handler does not bound the number of open HTTP connections or slow bodies.
+
+Password reset, account recovery, automatic session cleanup, secret encryption,
+and a user interface are not provided. NIST's compromised/common-password
+blocklist and recommended Unicode normalization are not implemented; the
+minimum length alone does not make this package NIST-compliant.
