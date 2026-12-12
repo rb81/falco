@@ -61,7 +61,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version < 0 || version > 6 {
+	if version < 0 || version > 7 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	if version == 1 {
@@ -132,6 +132,16 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 6"); err != nil {
 			return fmt.Errorf("set schema version: %w", err)
 		}
+	}
+	if version < 7 {
+		if err := installTableGroup(ctx, tx, instructionsTables, false); err != nil {
+			return fmt.Errorf("create instructions schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 7"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	} else if err := installTableGroup(ctx, tx, instructionsTables, true); err != nil {
+		return fmt.Errorf("validate instructions schema: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)

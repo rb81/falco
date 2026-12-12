@@ -39,6 +39,14 @@ var skillsTables = []auxiliaryTable{
 )`},
 }
 
+var instructionsTables = []auxiliaryTable{
+	{"agent_instructions", `CREATE TABLE agent_instructions (
+ id INTEGER PRIMARY KEY CHECK(id = 1),
+ personality TEXT NOT NULL CHECK(typeof(personality) = 'text' AND length(CAST(personality AS BLOB)) <= 16384),
+ general_instructions TEXT NOT NULL CHECK(typeof(general_instructions) = 'text' AND length(CAST(general_instructions AS BLOB)) <= 16384)
+)`},
+}
+
 var legacySkillsVersion = auxiliaryTable{"skills_schema", `CREATE TABLE skills_schema (
 		id INTEGER PRIMARY KEY CHECK(id = 1), version INTEGER NOT NULL)`}
 

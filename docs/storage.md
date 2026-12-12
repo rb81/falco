@@ -31,7 +31,9 @@ with `user_version` 0 or 1. It rejects future versions, incomplete or changed
 auth/skills definitions and broken skill preference references. On later opens,
 version 5 and later validate these tables rather than recreating missing ones.
 Version 6 indexes existing conversation turns and keeps the index synchronized
-with inserts, updates and deletes. Schema matching
+with inserts, updates and deletes. Version 7 adds bounded, user-editable agent
+[personality and general-instruction text](instructions.md), and later opens
+validate its table rather than recreating it if missing. Schema matching
 is deliberately conservative: equivalent but differently written definitions
 may also be rejected. Migrations run in one transaction; failure leaves the
 previous schema, version and records intact. This is not a general validation of
