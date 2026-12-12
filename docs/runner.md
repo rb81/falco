@@ -43,10 +43,21 @@ the tool response. Worker call history is not durable and is not replayed after
 a restart.
 
 Workers do not receive the core personality or general user instructions.
-Their model requests contain the worker definition and messages only. Core
-skills are not loaded into worker prompts; future skill loading must follow an
-explicit load request or related tool call and enforce role and tool
-eligibility. See [skills](skills.md) for the current boundary.
+The default constructor sends only the worker definition and messages.
+`Request.CoreSkillLoading` records constructor opt-in, not current eligibility.
+The default runner leaves it false and permits an ordinary external alias named
+`load_skill`; the opted-in runner reserves that name for its core operation.
+`NewWithSkills` additionally supports explicit `load_skill` requests and
+related tool-triggered loading through construction-time trusted associations.
+Current dispatcher approval and stored worker scope are required. Skills and
+preferences remain separate from history and each other; they count toward the
+same byte ceiling. Only skill text can be evicted; existing transcript behavior
+is unchanged. An authorized metadata-only index lets the model discover IDs;
+evicted text leaves bounded reload placeholders. Newly loaded text is protected
+until the next model receives it, including a budget check for its paired
+result; otherwise the worker reports a context limit. The fixed 80/60 worker
+eviction is interim, not configurable central pruning. See [skills](skills.md)
+for setup, reload and revocation semantics.
 
 Guidance is collected before a model call and acknowledged in order only after
 a valid response. A failed, cancelled or invalid call leaves guidance

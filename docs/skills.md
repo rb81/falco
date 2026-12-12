@@ -24,6 +24,8 @@ See [storage](storage.md) for compatibility and rollback limits.
 - `Get(ctx, id)` and `List(ctx)` return core text and preferences in separate
   fields. New skills have blank preferences. Lists are sorted by ID and are
   empty on a new store.
+- `Has(ctx, id)` checks bundled availability without reading core text or
+  preferences. It does not establish role or tool eligibility.
 - Reading or editing an absent skill returns `ErrNotFound`. Invalid data returns
   `ErrInvalid`; neither operation creates an absent skill.
 
@@ -32,7 +34,7 @@ IDs and versions 128, core text 65,536, preferences 16,384, and 256 skills per
 bundle transaction. IDs cannot have surrounding whitespace; IDs, versions and
 core text cannot be blank. Oversized input is rejected, never truncated.
 
-## Model loading not implemented
+## On-demand worker loading
 
 This package stores data only. It does not authenticate callers or establish
 trust in a bundle. Bundled first-party plugin frontmatter can be trusted as an
@@ -42,11 +44,87 @@ updates away from user, model, third-party plugin and network input.
 Database access itself is not a security
 boundary; code or users with direct database access can change stored cores.
 
-Core skills and their preferences are not loaded into orchestrator or worker
-requests. Skill loading remains pending until it can happen only after an
-explicit `load_skill` or related tool call and can enforce role and tool
-eligibility. There is no persisted enabled flag, so the current storage package
-alone cannot determine which skills a role may load. Do not treat stored skill
-text as active prompt instructions by default.
+`runner.NewWithSkills` opts workers into loading. Supply the same file-backed
+worker, result and skill database, the worker dispatcher, and trusted
+`[]runner.SkillAssociation` configuration. Each association names a bundled
+skill ID and an exact `tooldispatch.Binding`. The constructor copies and checks
+bindings against the dispatcher's immutable configuration. Configuration does
+not approve tools. Never build associations from model output, third-party
+metadata, discovery results or preference text.
 
-Run focused tests with `go test ./internal/skills`.
+No skill text enters the first model request. `Request.SkillIndex` lists only
+configured IDs whose bundled core exists and whose associated dispatcher tool
+is currently approved and in this running worker's scope. It reads availability,
+not instructions or preferences. The index exposes the associated tool alias
+so the model can discover IDs for `load_skill`. Unassociated, missing,
+unapproved and out-of-scope skills are omitted.
+
+A worker may explicitly call
+`load_skill` with only `{"skill_id":"research"}`, or invoke a tool with a trusted
+association. Both triggers require current dispatcher approval and the
+associated alias in the running worker's stored scope. Explicit loading does
+not execute the external tool; related loading happens after authorization,
+before execution. Missing skills, invalid text or denied policy fail the run
+without dispatching that tool. Loads count toward tool-call and repeat limits.
+`load_skill` is reserved and cannot shadow an external binding.
+
+Loaded skills enter `runner.Request.Skills`, not tool-result text. The codec
+emits core text as subordinate developer instructions and preferences as
+editable user instructions. It does not promote load-result history to policy.
+Approval and scope are rechecked for every model call that exposes the index,
+loaded text or reload placeholders. The
+dispatcher holds its revocation guard throughout loading, related execution
+and that inference. Injected models and preparation callbacks must
+not re-enter that dispatcher, including approval or revocation methods.
+Revocation waits for admitted inference; a stuck model can delay it. Worker
+state is still a snapshot, not a database lock against stop or state changes.
+
+All retained skill fields count toward the worker's existing 512 KiB context
+ceiling, as does the exact JSON content of the index and placeholders.
+Eviction replaces text with `Request.SkillPlaceholders` entries containing
+`skill_id` and `reload_tool: "load_skill"`. The codec tells the model to reload
+before relying on those instructions. Each ID is at most 128 UTF-8 bytes,
+each metadata list has at most 256 entries, and neither list contains core
+text or preferences. Markers never grant access: current approval, scope and
+stored availability are checked again. Denied or missing IDs disappear from
+the current index, text and markers. Reload removes that ID's marker and reads
+current core text and preferences.
+
+A newly loaded skill cannot be evicted until a model request actually receives
+it. The runner checks its budget again after adding the paired tool result,
+including result ID, arguments and both call-ID copies. If that result, later
+guidance or metadata prevents delivery, the run returns `ErrLimited` with the
+`ContextLimit` outcome instead of silently replacing an unseen successful load.
+The same protection applies to related auto-loads. An external call may already
+have executed, and a result may already be stored, before this limit is known;
+the limit cannot undo side effects.
+
+The worker's fixed 80% trigger and 60% target are **interim local eviction**,
+not configurable central pruning. Configurable central
+pruning remains unimplemented. Delivered oldest text is replaced toward the
+target when possible; protected loads and bounded metadata may prevent reaching
+it. If even metadata and protected text cannot fit the hard ceiling, the run
+returns a context limit rather than silently dropping reload markers.
+
+Transcript history is not pruned or rewritten. Historical call arguments can
+retain IDs authorized earlier, but do not grant current access or reload text.
+The codec preserves valid historical `load_skill` pairs when revocation leaves
+the current index empty; it does not advertise or authorize new loads.
+Evicted text stays absent until a new explicit or associated invocation.
+Eviction never changes stored preferences. Skill context and markers are
+run-local and are not replayed after restart.
+
+The default `runner.New` does not load skills.
+`runner.Request.CoreSkillLoading` records constructor opt-in even when the
+current index is empty. The default runner leaves it false: an external alias
+named `load_skill` keeps ordinary tool behavior and cannot acquire core metadata,
+the core schema or historical core-load replay privileges from its name.
+
+Orchestrators cannot
+load these external-tool skills and gain no external tools. There is no
+persisted enabled flag or metadata-derived role policy; the trusted constructor
+configuration, dispatcher approvals and worker scope are the eligibility
+boundary. No real services are connected.
+
+Run focused tests with
+`go test ./internal/skills ./internal/runner ./internal/tooldispatch ./internal/chatcompletions`.

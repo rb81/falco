@@ -11,8 +11,211 @@ import (
 	"falco/internal/instructions"
 	"falco/internal/orchestrator"
 	"falco/internal/runner"
+	"falco/internal/skills"
 	"falco/internal/workers"
 )
+
+// TestHistoricalSkillLoadsRemainData rejects malformed replay without enabling current loads.
+func TestHistoricalSkillLoadsRemainData(t *testing.T) {
+	request := runner.Request{
+		CoreSkillLoading: true,
+		Definition:       workers.Definition{Goal: "work", Model: "local", MaxToolCalls: 1, MaxSeconds: 1},
+		Messages: []runner.Message{{
+			Kind: "tool", Tool: runner.LoadSkillTool, ToolCallID: "past-load",
+			Arguments: `{"skill_id":"research"}`, Text: `{"skill_loaded":true}`,
+		}},
+	}
+	encoded, err := EncodeWorker(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body chatRequest
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Tools) != 0 || body.ToolChoice != "" {
+		t.Fatal("historical replay advertised tools")
+	}
+	request.CoreSkillLoading = false
+	if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("unselected default-runner alias acquired core replay privileges: %v", err)
+	}
+	request.CoreSkillLoading = true
+	for _, args := range []string{`{}`, `{"skill_id":null}`, `{"skill_id":""}`,
+		`{"skill_id":"research","tool":"search"}`, `{"skill_id":" research"}`,
+		`{"skill_id":"` + strings.Repeat("x", skills.MaxIDBytes+1) + `"}`} {
+		request.Messages[0].Arguments = args
+		if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("malformed historical load accepted: %s %v", args, err)
+		}
+	}
+	request.Messages[0].Arguments = `{"skill_id":"research"}`
+	request.Messages[0].Tool = "unselected_external_tool"
+	if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("core replay exception admitted an external tool: %v", err)
+	}
+}
+
+// TestAdvertisedCoreLoadKeepsStrictHistoryValidation distinguishes core opt-in from external aliases.
+func TestAdvertisedCoreLoadKeepsStrictHistoryValidation(t *testing.T) {
+	request := runner.Request{
+		CoreSkillLoading: true,
+		Definition: workers.Definition{Goal: "work", Model: "local",
+			Tools: []string{"search", runner.LoadSkillTool}, MaxToolCalls: 1, MaxSeconds: 1},
+		SkillIndex: []runner.SkillIndexEntry{{ID: "research", Tool: "search"}},
+		Messages: []runner.Message{{Kind: "tool", Tool: runner.LoadSkillTool,
+			ToolCallID: "past-load", Arguments: `{"query":"external arguments"}`, Text: "result"}},
+	}
+	if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("advertised core load lost strict validation: %v", err)
+	}
+	request.Messages[0].Arguments = `{"skill_id":"research"}`
+	if _, err := EncodeWorker(request); err != nil {
+		t.Fatalf("valid advertised core history rejected: %v", err)
+	}
+}
+
+// TestWorkerSkillProtocol separates core authority, preferences and load-call history.
+func TestWorkerSkillProtocol(t *testing.T) {
+	request := runner.Request{Definition: workers.Definition{
+		Goal: "work", Model: "local-model", Tools: []string{"search", runner.LoadSkillTool},
+		MaxToolCalls: 3, MaxSeconds: 10,
+	}, CoreSkillLoading: true, SkillIndex: []runner.SkillIndexEntry{{ID: "research", Tool: "search"}}}
+	encoded, err := EncodeWorker(request)
+	if err != nil || strings.Contains(string(encoded), "trusted core") ||
+		!strings.Contains(string(encoded), "authorized_skill_index") {
+		t.Fatalf("initial request: %s %v", encoded, err)
+	}
+	turn, err := DecodeWorkerResponse([]byte(`{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"provider-load","type":"function","function":{"name":"load_skill","arguments":"{\"skill_id\":\"research\"}"}}]}}]}`), request.Definition.Tools)
+	if err != nil || turn.Call == nil || turn.Call.Name != runner.LoadSkillTool {
+		t.Fatalf("explicit load decoding: %#v %v", turn, err)
+	}
+	request.Skills = []skills.Skill{{Core: skills.CoreSkill{
+		ID: "research", Version: "1", Text: "trusted core",
+	}, Preferences: "untrusted preference"}}
+	request.Messages = []runner.Message{{Kind: "tool", Tool: turn.Call.Name,
+		ToolCallID: turn.Call.ToolCallID, Arguments: string(turn.Call.Arguments), Text: `{"skill_loaded":true}`,
+	}}
+	encoded, err = EncodeWorker(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body chatRequest
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	var core, preference, paired bool
+	for _, message := range body.Messages {
+		if message.Name == "skill_core" {
+			core = message.Role == "developer" && *message.Content == "trusted core"
+		}
+		if message.Name == "skill_preferences" {
+			preference = message.Role == "user" && *message.Content == "untrusted preference"
+		}
+		if message.Role == "tool" {
+			paired = message.ToolCallID == "provider-load"
+		}
+	}
+	if !core || !preference || !paired {
+		t.Fatalf("skill roles or pairing lost: %s", encoded)
+	}
+	for _, tool := range body.Tools {
+		if tool.Function.Name == runner.LoadSkillTool &&
+			!strings.Contains(string(tool.Function.Parameters), `"additionalProperties":false`) {
+			t.Fatal("load schema permits arbitrary arguments")
+		}
+	}
+	// A pruned skill remains absent even while its load result is in history.
+	request.Skills = nil
+	request.SkillPlaceholders = []runner.SkillPlaceholder{{ID: "research", ReloadTool: runner.LoadSkillTool}}
+	encoded, err = EncodeWorker(request)
+	if err != nil || strings.Contains(string(encoded), "trusted core") ||
+		!strings.Contains(string(encoded), "skill_reload_placeholders") {
+		t.Fatalf("history resurrected skill: %s %v", encoded, err)
+	}
+	// Orchestrator requests never gain the worker's core load operation.
+	if _, err := DecodeConversationResponse([]byte(`{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"load","type":"function","function":{"name":"load_skill","arguments":"{}"}}]}}]}`),
+		orchestrator.ConversationRequest{}); !errors.Is(err, ErrUnsupportedResponse) {
+		t.Fatalf("orchestrator accepted load_skill: %v", err)
+	}
+}
+
+// TestSkillMetadataRejectsUnauthorizedAndOversizedEntries validates index and reload representation.
+func TestSkillMetadataRejectsUnauthorizedAndOversizedEntries(t *testing.T) {
+	request := runner.Request{
+		CoreSkillLoading:  true,
+		Definition:        workers.Definition{Goal: "work", Model: "local", Tools: []string{"search", runner.LoadSkillTool}, MaxToolCalls: 1, MaxSeconds: 1},
+		SkillIndex:        []runner.SkillIndexEntry{{ID: "research", Tool: "search"}},
+		SkillPlaceholders: []runner.SkillPlaceholder{{ID: "research", ReloadTool: runner.LoadSkillTool}},
+	}
+	for _, invalid := range []runner.Request{
+		{CoreSkillLoading: true, Definition: request.Definition, SkillIndex: []runner.SkillIndexEntry{{ID: "research", Tool: "unselected"}}},
+		{CoreSkillLoading: true, Definition: request.Definition, SkillIndex: []runner.SkillIndexEntry{{ID: strings.Repeat("x", skills.MaxIDBytes+1), Tool: "search"}}},
+		{CoreSkillLoading: true, Definition: request.Definition, SkillIndex: request.SkillIndex, SkillPlaceholders: []runner.SkillPlaceholder{{ID: "not-indexed", ReloadTool: runner.LoadSkillTool}}},
+		{CoreSkillLoading: true, Definition: request.Definition, SkillIndex: request.SkillIndex, SkillPlaceholders: []runner.SkillPlaceholder{{ID: "research", ReloadTool: "arbitrary-tool"}}},
+		{CoreSkillLoading: true, Definition: request.Definition, SkillIndex: request.SkillIndex, SkillPlaceholders: append(append([]runner.SkillPlaceholder(nil), request.SkillPlaceholders...), request.SkillPlaceholders...)},
+	} {
+		if _, err := EncodeWorker(invalid); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("invalid metadata accepted: %#v %v", invalid, err)
+		}
+	}
+	tooMany := request
+	tooMany.SkillIndex = nil
+	tooMany.SkillPlaceholders = nil
+	for i := 0; i <= skills.MaxBundleSkills; i++ {
+		id := fmt.Sprintf("skill-%d", i)
+		tooMany.SkillIndex = append(tooMany.SkillIndex, runner.SkillIndexEntry{ID: id, Tool: "search"})
+		tooMany.SkillPlaceholders = append(tooMany.SkillPlaceholders, runner.SkillPlaceholder{ID: id, ReloadTool: runner.LoadSkillTool})
+	}
+	if _, err := EncodeWorker(tooMany); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("unbounded metadata accepted: %v", err)
+	}
+	// A valid marker fits alone but can push an otherwise fitting transcript over its byte ceiling.
+	if _, err := EncodeWorker(request); err != nil {
+		t.Fatal(err)
+	}
+	budget := maxWorkerHistoryBytes - len(request.Definition.Goal) -
+		runner.SkillMetadataBytes(request.SkillIndex, request.SkillPlaceholders) + 1
+	for budget > 0 {
+		size := min(budget, 8192)
+		request.Messages = append(request.Messages, runner.Message{Kind: "guidance", Text: strings.Repeat("g", size)})
+		budget -= size
+	}
+	if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("skill metadata escaped context accounting: %v", err)
+	}
+	request.SkillPlaceholders = nil
+	if _, err := EncodeWorker(request); err != nil {
+		t.Fatalf("transcript fits without the marker: %v", err)
+	}
+}
+
+// TestWorkerSkillByteBounds includes every loaded field and rejects malformed bundles.
+func TestWorkerSkillByteBounds(t *testing.T) {
+	request := runner.Request{CoreSkillLoading: true, Definition: workers.Definition{
+		Goal: "work", Model: "local", MaxToolCalls: 1, MaxSeconds: 1,
+	}}
+	base := skills.Skill{Core: skills.CoreSkill{ID: "research", Version: "1", Text: "core"}}
+	for _, invalid := range []skills.Skill{
+		{Core: skills.CoreSkill{ID: "research", Version: "1", Text: strings.Repeat("界", skills.MaxCoreBytes/3+1)}},
+		{Core: base.Core, Preferences: strings.Repeat("x", skills.MaxPreferencesBytes+1)},
+		{Core: skills.CoreSkill{ID: "research", Version: "1", Text: "bad\x00core"}},
+	} {
+		request.Skills = []skills.Skill{invalid}
+		if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("invalid loaded skill accepted: %v", err)
+		}
+	}
+	request.Skills = nil
+	for i := 0; i < 8; i++ {
+		request.Skills = append(request.Skills, skills.Skill{Core: skills.CoreSkill{
+			ID: fmt.Sprintf("skill-%d", i), Version: "1", Text: strings.Repeat("x", skills.MaxCoreBytes),
+		}})
+	}
+	if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("combined skills exceeded context without rejection: %v", err)
+	}
+}
 
 // TestEncodeConversation keeps instructions, untrusted handoffs and tool results distinct.
 func TestEncodeConversation(t *testing.T) {

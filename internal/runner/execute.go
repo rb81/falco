@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"falco/internal/results"
+	"falco/internal/skills"
 	"falco/internal/toolcallid"
 	"falco/internal/workers"
 )
@@ -18,6 +19,7 @@ import (
 // execute runs one worker until it completes, stops, fails or reaches a limit.
 func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	var messages []Message
+	var skillState skillContext
 	var progress strings.Builder
 	historyBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
 	var calls, repeats int
@@ -42,7 +44,45 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		def := worker.Definition
 		def.Tools = append([]string(nil), def.Tools...)
-		turn, err := r.model.Next(ctx, Request{Definition: def, Messages: append([]Message(nil), messages...)})
+		var skillIndex []SkillIndexEntry
+		if r.skills != nil {
+			if allowed(def.Tools, LoadSkillTool) {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: errors.New("worker scope uses reserved core tool")}
+			}
+			skillIndex, err = r.eligibleSkills(ctx, worker.ID, &skillState, historyBytes)
+			if err != nil {
+				if errors.Is(err, ErrLimited) {
+					return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: err}
+				}
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: err}
+			}
+			if len(skillIndex) > 0 {
+				def.Tools = append(def.Tools, LoadSkillTool)
+			}
+		}
+		request := Request{
+			Definition: def, Messages: append([]Message(nil), messages...),
+			CoreSkillLoading:  r.skills != nil,
+			Skills:            append([]skills.Skill(nil), skillState.active...),
+			SkillIndex:        append([]SkillIndexEntry(nil), skillIndex...),
+			SkillPlaceholders: append([]SkillPlaceholder(nil), skillState.evicted...),
+		}
+		var turn Turn
+		infer := func() error {
+			var modelErr error
+			turn, modelErr = r.model.Next(ctx, request)
+			skillState.pending = nil
+			return modelErr
+		}
+		if len(skillIndex) > 0 {
+			names := make([]string, 0, len(skillIndex))
+			for _, entry := range skillIndex {
+				names = append(names, entry.Tool)
+			}
+			err = r.dispatcher.WithAuthorizedNames(ctx, worker.ID, names, infer)
+		} else {
+			err = infer()
+		}
 		if !utf8.ValidString(turn.Partial) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned invalid partial output")}
 		}
@@ -85,7 +125,8 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: toolcallid.ErrCollision}
 		}
 		args, err := canonicalArgs(call.Arguments)
-		if err != nil || !allowed(worker.Definition.Tools, call.Name) {
+		internalLoad := r.skills != nil && len(r.associations) > 0 && call.Name == LoadSkillTool
+		if err != nil || (!internalLoad && !allowed(worker.Definition.Tools, call.Name)) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
 		}
 		if calls >= worker.Definition.MaxToolCalls {
@@ -115,7 +156,14 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
 		}
 		calls++
-		text, callErr := r.tools.Call(ctx, worker.ID, call.Name, append([]byte(nil), args...))
+		var text string
+		var callErr error
+		if r.skills != nil {
+			baseBytes := historyBytes + SkillMetadataBytes(skillIndex, nil)
+			text, callErr = r.skillCall(ctx, worker.ID, call.Name, args, &skillState, baseBytes)
+		} else {
+			text, callErr = r.tools.Call(ctx, worker.ID, call.Name, append([]byte(nil), args...))
+		}
 		if !utf8.ValidString(text) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("tool returned invalid output")}
 		}
@@ -136,6 +184,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), cause: ErrLimited}
 		}
 		if callErr != nil {
+			if errors.Is(callErr, ErrLimited) {
+				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: callErr}
+			}
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("tool call failed: %w", callErr)}
 		}
 		message := Message{Kind: "tool", Tool: call.Name, ToolCallID: callID, Arguments: string(args),
@@ -150,6 +201,12 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		historyBytes += size
 		messages = append(messages, message)
+		if r.skills != nil {
+			baseBytes := historyBytes + SkillMetadataBytes(skillIndex, nil)
+			if err := r.pruneSkills(&skillState, baseBytes, ""); err != nil {
+				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: err}
+			}
+		}
 	}
 }
 

@@ -17,6 +17,18 @@ unknown names, invalid identities and absent approvals never invoke the executor
 The executor receives copies of the bound tool and arguments, not an identity
 chosen by the model.
 
+`Matches` checks an exact construction-time binding without granting access.
+`CallWith` runs trusted preparation after approval and worker scope checks,
+under the invocation guard; a preparation error prevents execution.
+`WithAuthorized` and `WithAuthorizedNames` apply those same checks and guard to
+core work without invoking an external tool. The worker runner uses these
+methods for [on-demand skills](skills.md), including skill-bearing inference.
+Index and reload-placeholder exposure use the same inference guard even when
+no core text is active.
+Callbacks must not re-enter the dispatcher. Approval removal waits for core
+work as well as tool execution; these methods do not change the snapshot
+limitations of worker state.
+
 Arguments must be a nonempty, valid UTF-8 JSON object, including any surrounding
 JSON whitespace, of at most 32 KiB. Invalid or oversized arguments return
 `ErrInvalidArgs` without invoking the executor. The dispatcher preserves the

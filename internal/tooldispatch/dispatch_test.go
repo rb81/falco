@@ -10,12 +10,102 @@ import (
 	"testing"
 	"time"
 
-	"falco/internal/runner"
 	"falco/internal/toolpolicy"
 	"falco/internal/workers"
 )
 
-var _ runner.Tools = (*Dispatcher)(nil)
+// TestAuthorizedCorePreparation checks live policy before loading and blocks execution on failure.
+func TestAuthorizedCorePreparation(t *testing.T) {
+	ctx := context.Background()
+	var executions, preparations int
+	store, d, tool := setup(t, executorFunc(func(context.Context, string, toolpolicy.Tool, []byte) (string, error) {
+		executions++
+		return "result", nil
+	}))
+	w := worker(t, store, "search")
+	claim(t, store)
+	prepare := func() error { preparations++; return nil }
+	if err := d.WithAuthorized(ctx, w.ID, "search", prepare); !errors.Is(err, ErrDenied) || preparations != 0 {
+		t.Fatalf("unapproved core use: %v, %d", err, preparations)
+	}
+	if _, err := d.CallWith(ctx, w.ID, "search", []byte(`{}`), prepare); !errors.Is(err, ErrDenied) || preparations != 0 {
+		t.Fatalf("unapproved related use: %v, %d", err, preparations)
+	}
+	if err := d.Approve(tool); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WithAuthorized(ctx, w.ID, "search", prepare); err != nil || executions != 0 {
+		t.Fatalf("explicit use executed tool: %v, %d", err, executions)
+	}
+	failed := errors.New("bundle unavailable")
+	if _, err := d.CallWith(ctx, w.ID, "search", []byte(`{}`), func() error { return failed }); !errors.Is(err, failed) || executions != 0 {
+		t.Fatalf("failed preparation dispatched: %v, %d", err, executions)
+	}
+	if _, err := d.CallWith(ctx, w.ID, "search", []byte(`{}`), prepare); err != nil || executions != 1 {
+		t.Fatalf("approved prepared dispatch: %v, %d", err, executions)
+	}
+}
+
+// TestCoreUseHoldsRevocationGuard prevents approval removal while skill-bearing inference runs.
+func TestCoreUseHoldsRevocationGuard(t *testing.T) {
+	ctx := context.Background()
+	store, d, tool := setup(t, executorFunc(func(context.Context, string, toolpolicy.Tool, []byte) (string, error) {
+		t.Fatal("core use executed a tool")
+		return "", nil
+	}))
+	w := worker(t, store, "search")
+	claim(t, store)
+	if err := d.Approve(tool); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	done := make(chan error, 1)
+	go func() {
+		done <- d.WithAuthorizedNames(ctx, w.ID, []string{"search"}, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("core use did not start")
+	}
+	revoked := make(chan bool, 1)
+	go func() { revoked <- d.Revoke(tool) }()
+	deadline := time.After(5 * time.Second)
+	for {
+		d.gate.mu.Lock()
+		waiting, changed := d.gate.waiting, d.gate.changed
+		d.gate.mu.Unlock()
+		if waiting > 0 {
+			break
+		}
+		select {
+		case <-changed:
+		case <-deadline:
+			t.Fatal("revocation did not wait")
+		}
+	}
+	select {
+	case <-revoked:
+		t.Fatal("revocation overtook core use")
+	default:
+	}
+	once.Do(func() { close(release) })
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !<-revoked {
+		t.Fatal("approval was not removed")
+	}
+	if err := d.WithAuthorized(ctx, w.ID, "search", func() error { t.Fatal("revoked core callback"); return nil }); !errors.Is(err, ErrDenied) {
+		t.Fatalf("revoked core use: %v", err)
+	}
+}
 
 // executorFunc supplies a controllable executor for dispatcher tests.
 type executorFunc func(context.Context, string, toolpolicy.Tool, []byte) (string, error)

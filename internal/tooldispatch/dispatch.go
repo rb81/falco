@@ -117,6 +117,55 @@ func (d *Dispatcher) RevokeServer(serverID string) int {
 
 // Call checks the current worker and approval before invoking the bound executor.
 func (d *Dispatcher) Call(ctx context.Context, workerID, name string, args []byte) (string, error) {
+	return d.CallWith(ctx, workerID, name, args, nil)
+}
+
+// Matches reports whether trusted configuration names this exact immutable binding.
+// It does not grant approval.
+func (d *Dispatcher) Matches(binding Binding) bool {
+	tool, ok := d.bindings[binding.Name]
+	return ok && tool.ServerID == binding.Tool.ServerID && tool.Name == binding.Tool.Name &&
+		tool.Version == binding.Tool.Version && bytes.Equal(tool.Definition, binding.Tool.Definition)
+}
+
+// HasBinding reports whether an alias is reserved by trusted dispatcher configuration.
+func (d *Dispatcher) HasBinding(name string) bool {
+	_, ok := d.bindings[name]
+	return ok
+}
+
+// DatabasePath identifies the worker database used for scope decisions.
+func (d *Dispatcher) DatabasePath(ctx context.Context) (string, error) {
+	return d.workers.DatabasePath(ctx)
+}
+
+// WithAuthorized runs trusted core work under the same admission guard as dispatch.
+// The callback must not re-enter the dispatcher or change its policy.
+func (d *Dispatcher) WithAuthorized(ctx context.Context, workerID, name string, action func() error) error {
+	return d.WithAuthorizedNames(ctx, workerID, []string{name}, action)
+}
+
+// WithAuthorizedNames protects one core use of several tools against revocation.
+// The action must not re-enter the dispatcher; worker state remains a snapshot.
+func (d *Dispatcher) WithAuthorizedNames(ctx context.Context, workerID string, names []string, action func() error) error {
+	if action == nil || len(names) == 0 || len(names) > toolpolicy.MaxApprovals {
+		return ErrInvalidConfig
+	}
+	if err := d.gate.enter(ctx); err != nil {
+		return err
+	}
+	defer d.gate.leave()
+	for _, name := range names {
+		if _, err := d.authorized(ctx, workerID, name); err != nil {
+			return err
+		}
+	}
+	return action()
+}
+
+// CallWith runs trusted core preparation only after authorization, before execution.
+// Preparation shares the revocation guard and must not re-enter this dispatcher.
+func (d *Dispatcher) CallWith(ctx context.Context, workerID, name string, args []byte, prepare func() error) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -133,21 +182,38 @@ func (d *Dispatcher) Call(ctx context.Context, workerID, name string, args []byt
 		return "", err
 	}
 	defer d.gate.leave()
-	tool, ok := d.bindings[name]
-	if !ok || !d.policy.Authorize(tool) {
-		return "", ErrDenied
-	}
-	worker, err := d.workers.Get(ctx, workerID)
+	tool, err := d.authorized(ctx, workerID, name)
 	if err != nil {
-		return "", fmt.Errorf("check worker: %w", err)
+		return "", err
 	}
-	if worker.Status != workers.Running || worker.StopRequested || !contains(worker.Definition.Tools, name) {
-		return "", ErrDenied
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return "", err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	return d.executor.Execute(ctx, workerID, copyTool(tool), args)
+}
+
+// authorized checks approval and current scope while the caller holds admission.
+func (d *Dispatcher) authorized(ctx context.Context, workerID, name string) (toolpolicy.Tool, error) {
+	tool, ok := d.bindings[name]
+	if !ok || !d.policy.Authorize(tool) {
+		return toolpolicy.Tool{}, ErrDenied
+	}
+	worker, err := d.workers.Get(ctx, workerID)
+	if err != nil {
+		return toolpolicy.Tool{}, fmt.Errorf("check worker: %w", err)
+	}
+	if worker.Status != workers.Running || worker.StopRequested || !contains(worker.Definition.Tools, name) {
+		return toolpolicy.Tool{}, ErrDenied
+	}
+	if err := ctx.Err(); err != nil {
+		return toolpolicy.Tool{}, err
+	}
+	return tool, nil
 }
 
 // contains checks exact worker scope without interpreting aliases.

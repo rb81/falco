@@ -72,7 +72,25 @@ func (s *Store) Close() error {
 	if s.owned {
 		return s.db.Close()
 	}
+
 	return nil
+}
+
+// DatabasePath identifies the database so runtime loading cannot mix stores.
+func (s *Store) DatabasePath(ctx context.Context) (string, error) {
+	return storage.DatabasePath(ctx, s.db)
+}
+
+// Has checks bundled availability without reading core text or user preferences.
+func (s *Store) Has(ctx context.Context, id string) (bool, error) {
+	if !validID(id) {
+		return false, fmt.Errorf("%w: identifier", ErrInvalid)
+	}
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM skills_core WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check skill availability: %w", err)
+	}
+	return exists, nil
 }
 
 // validText enforces UTF-8 byte bounds without silently truncating caller data.

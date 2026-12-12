@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"falco/internal/results"
+	"falco/internal/skills"
+	"falco/internal/tooldispatch"
 	"falco/internal/workers"
 )
 
@@ -42,6 +44,14 @@ type Tools interface {
 type Request struct {
 	Definition workers.Definition
 	Messages   []Message
+	// CoreSkillLoading records trusted constructor opt-in, not current tool availability.
+	CoreSkillLoading bool
+	// Skills contains only explicitly activated, currently eligible bundled text.
+	Skills []skills.Skill
+	// SkillIndex exposes only currently authorized bundled IDs and their tool aliases.
+	SkillIndex []SkillIndexEntry
+	// SkillPlaceholders explains how to reload currently eligible evicted skill text.
+	SkillPlaceholders []SkillPlaceholder
 }
 
 // Message carries guidance or a tool call and its stored result.
@@ -88,6 +98,9 @@ type Runner struct {
 	slots         chan struct{}
 	mu            sync.Mutex
 	active        map[string]context.CancelFunc
+	skills        *skills.Store
+	dispatcher    *tooldispatch.Dispatcher
+	associations  map[string]tooldispatch.Binding
 }
 
 // New constructs a runner after checking that both stores share a file.

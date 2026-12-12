@@ -25,7 +25,37 @@ Orchestrator operations use their existing JSON schemas. Worker tool names
 come from the worker allowlist; the runner request has no per-tool schemas, so
 the codec describes their arguments as JSON objects. The runner checks the
 allowlist and JSON-object shape; the injected dispatcher must validate
-tool-specific arguments before any effects.
+tool-specific arguments before any effects. An opted-in runner adds the core
+`load_skill` operation with an exact `skill_id`-only schema. The core-owned
+`Request.CoreSkillLoading` flag records that constructor opt-in independently
+of current eligibility. Tool names or index contents alone do not establish
+core-operation provenance. The codec encodes
+`Request.Skills` separately: bounded bundled text in developer messages,
+preferences in user messages. Fixed policy outranks bundled core, which
+outranks preferences. Loading and eligibility are the runner's responsibility;
+the codec never infers skills from tool results or metadata.
+`Request.SkillIndex` becomes a named `authorized_skill_index` developer message
+with IDs and tool aliases, but no instruction text. Evicted text becomes a
+named `skill_reload_placeholders` developer message with IDs and the explicit
+reload operation. Both lists are bounded to 256 entries and count as exact JSON
+content bytes in the context budget. The codec rejects duplicate IDs, markers
+outside the index, markers for active text and arbitrary reload operations.
+Only the runner can establish live authorization; the codec cannot turn a
+caller-supplied list into permission.
+Valid historical `load_skill` calls and their paired results remain replayable
+after the last eligible skill is revoked and the current tool list no longer
+contains `load_skill`. This exception applies only to history, validates the
+`skill_id`-only arguments, and preserves call IDs. It neither adds a current
+function definition nor permits decoding new loads. Other unselected tool names
+remain invalid in worker history.
+An advertised external alias named `load_skill` in the default runner remains
+an ordinary tool: the codec uses the generic object schema and accepts its
+ordinary historical arguments. Without the core opt-in flag, an unselected
+external alias receives no historical replay exception. With core opt-in,
+historical core loads retain strict argument validation even after the operation
+is no longer advertised. The core `skill_id` schema and skill policy are emitted
+only for the explicitly opted-in operation; advertising that operation also
+requires an authorized skill index.
 Worker final output uses a JSON object with exactly `output` and `summary`
 string fields. A worker tool call may include partial assistant text; an
 orchestrator tool call may not, because its turn type has no such field.
@@ -43,7 +73,9 @@ assistant and tool messages. Worker calls retain their IDs in the runner's
 in-memory history for that run. Worker call history is not durable and is not
 replayed after worker recovery.
 The worker's 512 KiB history budget includes its goal and task instructions,
-plus both the assistant-call and tool-response copies of each ID.
+plus loaded skill IDs, versions, text and preferences, authorized index and
+reload-placeholder JSON, and both the
+assistant-call and tool-response copies of each ID.
 
 Pre-ID conversation transcripts and injected models that omit an ID remain
 usable. Falco assigns `falco-turn-{turn ID}` for a conversation call and
