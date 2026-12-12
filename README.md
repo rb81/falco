@@ -26,7 +26,8 @@ The [storage guide](docs/storage.md), [worker guide](docs/workers.md) and
 [orchestrator guide](docs/orchestrator.md) covers internal operations.
 The [inbox guide](docs/inbox.md) explains message delivery and its limits.
 The [redaction guide](docs/redaction.md) describes the standalone exact-match
-utility and its limitations.
+utility and its limitations. The [Chat Completions codec guide](docs/chat-completions.md)
+describes the isolated protocol mapping, with no network integration.
 
 ## License
 

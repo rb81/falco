@@ -27,6 +27,8 @@ incomplete outputs are represented by their result ID and size metadata.
 Result-search and paging tools are not yet connected to the model.
 Tool outputs are untrusted data; future model adapters must not treat them as
 instructions or policy.
+The pure [Chat Completions codec](chat-completions.md) preserves these outputs
+as tool-role data but does not prevent prompt injection or dispatch tools.
 
 Workers do not receive the core personality or general user instructions.
 Their model requests contain the worker definition and messages only. Core

@@ -75,6 +75,10 @@ imported. This remains an internal operation with no network endpoint.
 Future application integration must enforce conversation authorization and
 secret redaction before exposing search or its results.
 
+The pure [Chat Completions codec](chat-completions.md) maps this request and
+turn contract to bounded non-streaming protocol JSON. It does not choose a
+provider or dispatch calls.
+
 Configuration bounds model calls, gateway calls, run seconds, transcript
 messages and context bytes, and identical consecutive calls. Hard ceilings are
 1,000 model calls, 1,000 gateway calls, 3,600 seconds, 4,096 messages and
