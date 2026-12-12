@@ -1,9 +1,72 @@
 # Orchestrator operations
 
-The internal gateway gives a future orchestrator access to worker and result
-operations. It does not contain a model loop, scheduler, UI or network
-integration. Tests exercise it with the existing worker runner and test
-doubles.
+The internal gateway gives the orchestrator access to worker and result
+operations. A bounded internal model loop uses an injected model and the
+durable inbox; tests use model and worker doubles. There is no scheduler, UI
+or network integration.
+
+## Conversation loop
+
+Open the shared file-backed database with `storage.Open`, create a conversation
+with `inbox.CreateConversation`, and send messages using `inbox.Send`.
+Construct a `Loop` with that database, the gateway, an injected model and
+explicit `LoopConfig` limits, then call `Run`. `History` pages the ordered
+transcript and `Status` reports the latest run state and outcome. A new
+conversation has idle status; a missing conversation returns
+`ErrConversationNotFound`. The caller starts each run; queued messages do not
+start one automatically.
+
+Each model response is either one answer or one JSON-object call. The allowed
+names and argument fields are listed below. Every request includes independent,
+bounded tool descriptors with descriptions and JSON input schemas. Required
+fields, field types and unknown fields are validated before dispatch; the
+gateway applies additional state and value limits.
+
+| Name | JSON fields |
+|---|---|
+| `spawn` | `goal`, `instructions`, `model`, `tools`, `max_tool_calls`, `max_seconds` |
+| `list` | `offset`, `limit` |
+| `inspect`, `stop` | `worker_id` |
+| `events` | `worker_id`, `after_id`, `limit` |
+| `guide` | `worker_id`, `text` |
+| `result_info` | `result_id` |
+| `read_result` | `result_id`, `start`, `count` |
+| `search_results` | `query`, `offset`, `limit` |
+
+Unknown names and fields are rejected. The model sees ordered user, assistant,
+call, tool and review messages. Gateway outputs are untrusted data, not
+instructions. Calls and their outcomes are stored separately and remain
+adjacent. The inbox check and recording an answer or call share a serialized
+write transaction: a previously committed interruption invalidates the response.
+Messages arriving after that transaction wait for the next boundary. The inbox
+guide describes delivery and concurrent-consumer restrictions.
+
+Configuration bounds model calls, gateway calls, run seconds, transcript
+messages and context bytes, and identical consecutive calls. Hard ceilings are
+1,000 model calls, 1,000 gateway calls, 3,600 seconds, 4,096 messages and
+512 KiB of message content and names. Arguments are limited to 32 KiB and
+answers and most serialized gateway outputs to 64 KiB. `read_result` permits
+up to 448 KiB of serialized JSON so a 64 KiB chunk and its metadata still fit
+after worst-case escaping. The configured context must have enough space for
+the serialized page and existing history. Reaching a bound returns
+`ErrLoopLimit`; malformed responses and gateway failures return errors.
+Timeouts require the model and gateway to honor cancellation. The current
+context policy fails when history no longer fits; it does not prune, summarize
+or count model tokens. Tool outcomes can be saved beyond the context budget
+so their effects are not lost, and may prevent further runs.
+
+Only one loop run can own a conversation, including across database
+connections. A run that loses ownership returns an error rather than a
+successful answer. Run state and operation intent survive restart. After confirming
+the old process has stopped, call `Recover` for a run left in `running`.
+Never recover a live run. If a call's outcome was not recorded, recovery marks
+it unknown and blocks further runs. A failed mutating gateway call is also
+treated as uncertain. Inspect the worker state and any effects, then use
+`ResolveUncertain` with a review note; this records the note without replaying
+the call. Recovery is manual and cannot prove whether an operation happened.
+Messages already imported remain in the transcript even if inference fails;
+callers decide when to run again. Conversation data is stored as plain text
+without authentication, access control or secret redaction.
 
 The gateway can queue a worker, list and inspect workers, read lifecycle
 events, add guidance and request a stop. Its configured tool-call and time

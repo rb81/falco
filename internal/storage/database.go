@@ -60,7 +60,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version > 3 {
+	if version > 4 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	if version < 1 {
@@ -78,6 +78,14 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("create inbox schema: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 3"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	}
+	if version < 4 {
+		if _, err := tx.ExecContext(ctx, conversationSchema); err != nil {
+			return fmt.Errorf("create conversation schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
 			return fmt.Errorf("set schema version: %w", err)
 		}
 	}
@@ -146,3 +154,21 @@ CREATE INDEX inbox_conversation ON inbox_messages(conversation_id, delivered, id
 INSERT INTO inbox_messages(id, worker_id, content, created_at, delivered)
  SELECT id, worker_id, content, created_at, delivered FROM worker_guidance ORDER BY id;
 DROP TABLE worker_guidance;`
+
+const conversationSchema = `
+CREATE TABLE conversation_runs (
+ conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+ state TEXT NOT NULL CHECK(state IN ('idle', 'running', 'uncertain')),
+ outcome TEXT NOT NULL DEFAULT '',
+ owner TEXT NOT NULL DEFAULT '',
+ pending_call INTEGER REFERENCES conversation_turns(id)
+);
+CREATE TABLE conversation_turns (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ conversation_id TEXT NOT NULL REFERENCES conversations(id),
+ kind TEXT NOT NULL CHECK(kind IN ('user', 'assistant', 'call', 'tool', 'review')),
+ content TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+ inbox_id INTEGER UNIQUE REFERENCES inbox_messages(id),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX conversation_turns_order ON conversation_turns(conversation_id, id);`

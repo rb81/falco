@@ -20,9 +20,9 @@ message search, embedding search, access control, backups or a UI.
 
 The shared storage package opens the database and applies migrations
 atomically. Version 2 adds worker records; version 3 moves worker guidance to
-the shared [message inbox](inbox.md). It rejects databases with newer schema
-versions. See [worker storage](workers.md) for worker lifecycle and recovery
-behavior.
+the shared [message inbox](inbox.md); version 4 adds ordered conversation
+turns and run state. It rejects databases with newer schema versions. See
+[worker storage](workers.md) for worker lifecycle and recovery behavior.
 
 ## Driver choice
 

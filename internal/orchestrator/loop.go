@@ -1,0 +1,261 @@
+// This file runs bounded orchestrator turns using an injected model.
+package orchestrator
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"falco/internal/storage"
+)
+
+const (
+	maxLoopContext  = 512 << 10
+	maxLoopMessages = 4096
+	maxLoopArgument = 32 << 10
+	maxLoopOutput   = 64 << 10
+	maxReadOutput   = 448 << 10
+)
+
+// ErrLoopLimit means a run reached a configured or hard safety limit.
+var ErrLoopLimit = errors.New("orchestrator reached a limit")
+
+// ConversationModel produces one internal call or one final answer.
+type ConversationModel interface {
+	Next(context.Context, ConversationRequest) (ConversationTurn, error)
+}
+
+// ConversationRequest supplies ordered history and available internal operations.
+type ConversationRequest struct {
+	Messages []ConversationMessage
+	Tools    []ToolDescriptor
+}
+
+// ConversationCall names an internal operation and its JSON object arguments.
+type ConversationCall struct {
+	Name      string
+	Arguments []byte
+}
+
+// ConversationTurn contains exactly one internal call or final answer.
+type ConversationTurn struct {
+	Call   *ConversationCall
+	Answer string
+}
+
+// LoopConfig bounds each run and the amount of history sent to the model.
+type LoopConfig struct {
+	MaxModelCalls   int
+	MaxToolCalls    int
+	MaxSeconds      int
+	MaxMessages     int
+	MaxContextBytes int
+	LoopThreshold   int
+}
+
+// Loop combines a durable conversation, the gateway and an injected model.
+type Loop struct {
+	db      *sql.DB
+	gateway *Gateway
+	model   ConversationModel
+	config  LoopConfig
+}
+
+// NewLoop validates limits and ensures the inbox and gateway share one file.
+func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model ConversationModel, config LoopConfig) (*Loop, error) {
+	if db == nil || gateway == nil || model == nil ||
+		config.MaxModelCalls < 1 || config.MaxModelCalls > 1000 ||
+		config.MaxToolCalls < 1 || config.MaxToolCalls > 1000 ||
+		config.MaxSeconds < 1 || config.MaxSeconds > 3600 ||
+		config.MaxMessages < 1 || config.MaxMessages > maxLoopMessages ||
+		config.MaxContextBytes < 1 || config.MaxContextBytes > maxLoopContext ||
+		config.LoopThreshold < 2 || config.LoopThreshold > 100 {
+		return nil, errors.New("invalid orchestrator loop configuration")
+	}
+	path, err := storage.DatabasePath(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("check conversation database: %w", err)
+	}
+	gatewayPath, err := gateway.workers.DatabasePath(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check gateway database: %w", err)
+	}
+	if path == "" || path != gatewayPath {
+		return nil, errors.New("conversation and gateway must share a file-backed database")
+	}
+	return &Loop{db: db, gateway: gateway, model: model, config: config}, nil
+}
+
+// Run processes a conversation until a final answer, error or limit.
+func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error) {
+	owner, err := l.claim(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(l.config.MaxSeconds)*time.Second)
+	defer cancel()
+	defer func() {
+		if runErr != nil && !errors.Is(runErr, ErrUncertain) &&
+			errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			runErr = errors.Join(ErrLoopLimit, runErr)
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		outcome := "completed"
+		if errors.Is(runErr, ErrLoopLimit) {
+			outcome = "limit_reached"
+		} else if runErr != nil {
+			outcome = "failed"
+		}
+		if err := l.release(writeCtx, id, owner, outcome, errors.Is(runErr, ErrUncertain)); err != nil {
+			answer = ""
+			runErr = errors.Join(runErr, err)
+		}
+	}()
+	var modelCalls, toolCalls, repeats int
+	var previous string
+	for {
+		if _, err := l.importInbox(runCtx, id); err != nil {
+			return "", err
+		}
+		messages, err := l.contextMessages(runCtx, id)
+		if err != nil {
+			return "", err
+		}
+		if modelCalls >= l.config.MaxModelCalls {
+			return "", fmt.Errorf("%w: model calls", ErrLoopLimit)
+		}
+		modelCalls++
+		turn, err := l.model.Next(runCtx, ConversationRequest{Messages: messages, Tools: toolDescriptors()})
+		if err != nil {
+			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				return "", fmt.Errorf("%w: time", ErrLoopLimit)
+			}
+			return "", fmt.Errorf("model call failed: %w", err)
+		}
+		if err := runCtx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return "", fmt.Errorf("%w: time", ErrLoopLimit)
+			}
+			return "", err
+		}
+		var precondition error
+		var kind, name, content string
+		var nextRepeats int
+		if (turn.Call == nil) == (turn.Answer == "") {
+			precondition = errors.New("model returned an invalid turn")
+		} else if turn.Call == nil {
+			kind, content = "assistant", turn.Answer
+			if len(turn.Answer) > maxLoopOutput {
+				precondition = fmt.Errorf("%w: answer size", ErrLoopLimit)
+			} else if !utf8.ValidString(turn.Answer) || strings.TrimSpace(turn.Answer) == "" {
+				precondition = errors.New("model returned an invalid answer")
+			}
+		} else {
+			kind, name = "call", turn.Call.Name
+			args, err := canonicalCall(name, turn.Call.Arguments)
+			if err != nil {
+				precondition = err
+			} else {
+				content = string(args)
+				if toolCalls >= l.config.MaxToolCalls {
+					precondition = fmt.Errorf("%w: tool calls", ErrLoopLimit)
+				}
+				key := name + "\x00" + content
+				nextRepeats = 1
+				if key == previous {
+					nextRepeats = repeats + 1
+				}
+				if precondition == nil && nextRepeats >= l.config.LoopThreshold {
+					precondition = fmt.Errorf("%w: repeated tool call", ErrLoopLimit)
+				}
+			}
+		}
+		turnID, err := l.saveResponse(runCtx, id, owner, kind, name, content, precondition)
+		if errors.Is(err, errInterrupted) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if kind == "assistant" {
+			return turn.Answer, nil
+		}
+		previous, repeats = name+"\x00"+content, nextRepeats
+		toolCalls++
+		output, mutating, callErr := l.dispatch(runCtx, name, []byte(content))
+		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		uncertain := mutating && callErr != nil
+		if callErr != nil {
+			output = `{"error":"internal operation failed"}`
+			if uncertain {
+				output = `{"error":"operation outcome unknown; review before continuing"}`
+			}
+		}
+		saveErr := l.saveResult(writeCtx, id, owner, turnID, name, output, uncertain)
+		writeCancel()
+		if saveErr != nil {
+			return "", fmt.Errorf("record operation outcome: %w", saveErr)
+		}
+		if callErr != nil {
+			if uncertain {
+				return "", errors.Join(ErrUncertain, callErr)
+			}
+			return "", fmt.Errorf("internal operation failed: %w", callErr)
+		}
+	}
+}
+
+// contextMessages reads the complete transcript only when it fits the budget.
+func (l *Loop) contextMessages(ctx context.Context, id string) ([]ConversationMessage, error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT id, kind, content, name, COALESCE(inbox_id, 0)
+		FROM conversation_turns WHERE conversation_id = ? ORDER BY id LIMIT ?`, id, l.config.MaxMessages+1)
+	if err != nil {
+		return nil, fmt.Errorf("read conversation: %w", err)
+	}
+	defer rows.Close()
+	var messages []ConversationMessage
+	var size int
+	for rows.Next() {
+		var m ConversationMessage
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Content, &m.Name, &m.InboxID); err != nil {
+			return nil, err
+		}
+		size += len(m.Name) + len(m.Content)
+		messages = append(messages, m)
+		if size > l.config.MaxContextBytes || len(messages) > l.config.MaxMessages {
+			return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
+		}
+	}
+	return messages, rows.Err()
+}
+
+// canonicalCall validates and normalizes a bounded JSON object for loop detection.
+func canonicalCall(name string, raw []byte) ([]byte, error) {
+	if len(raw) > maxLoopArgument {
+		return nil, fmt.Errorf("%w: operation arguments", ErrLoopLimit)
+	}
+	if findTool(name) == nil || len(raw) == 0 || !utf8.Valid(raw) || !json.Valid(raw) {
+		return nil, errors.New("invalid or unauthorized internal operation")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || object == nil {
+		return nil, errors.New("internal operation arguments must be an object")
+	}
+	canonical, err := json.Marshal(object)
+	if err != nil {
+		return nil, err
+	}
+	if len(canonical) > maxLoopArgument {
+		return nil, fmt.Errorf("%w: operation arguments", ErrLoopLimit)
+	}
+	return canonical, nil
+}

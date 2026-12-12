@@ -4,8 +4,9 @@ Falco is an open-source personal agent system in early development.
 
 The current components store bounded, searchable text results and durable
 worker state and ordered messages in SQLite. A worker executor is tested with
-model and tool doubles, alongside an internal orchestrator gateway. Real
-integrations and an application interface are not available yet.
+model and tool doubles, alongside an internal orchestrator gateway and bounded
+conversation loop. Real integrations and an application interface are not
+available yet.
 
 ## Requirements
 
