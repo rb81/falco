@@ -17,6 +17,11 @@ import (
 )
 
 const (
+	// MaxToolCalls is the absolute ceiling for a worker's selected limit.
+	MaxToolCalls = 1000
+	// MaxRunSeconds is the absolute ceiling for a worker's selected run time.
+	MaxRunSeconds = 86400
+
 	maxGoalBytes         = 4096
 	maxInstructionsBytes = 32768
 	maxModelBytes        = 256
@@ -134,8 +139,8 @@ func validateDefinition(def Definition) error {
 	if !validText(def.Goal, maxGoalBytes, true) ||
 		!validText(def.Instructions, maxInstructionsBytes, false) ||
 		!validText(def.Model, maxModelBytes, true) ||
-		def.MaxToolCalls < 1 || def.MaxToolCalls > 1000 ||
-		def.MaxSeconds < 1 || def.MaxSeconds > 86400 || len(def.Tools) > maxTools {
+		def.MaxToolCalls < 1 || def.MaxToolCalls > MaxToolCalls ||
+		def.MaxSeconds < 1 || def.MaxSeconds > MaxRunSeconds || len(def.Tools) > maxTools {
 		return errors.New("invalid worker definition")
 	}
 	seen := make(map[string]bool, len(def.Tools))

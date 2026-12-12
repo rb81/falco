@@ -173,6 +173,11 @@ func (r *Runner) Stop(ctx context.Context, id string) error {
 	return nil
 }
 
+// DatabasePath identifies the database shared by the runner's stores.
+func (r *Runner) DatabasePath(ctx context.Context) (string, error) {
+	return r.workers.DatabasePath(ctx)
+}
+
 // outcome separates a worker's result from the caller-visible execution error.
 type outcome struct {
 	status    workers.Status
