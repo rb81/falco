@@ -1,0 +1,291 @@
+// This file builds bounded model context without changing durable conversation history.
+package orchestrator
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// contextReader lets context assembly use the same snapshot as inbox delivery.
+type contextReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// contextMessages builds the model's view from durable turns.
+func (l *Loop) contextMessages(ctx context.Context, id string) ([]ConversationMessage, error) {
+	return l.contextMessagesFrom(ctx, l.db, id)
+}
+
+// contextMessagesFrom replaces old reloadable results only in the returned view.
+func (l *Loop) contextMessagesFrom(ctx context.Context, db contextReader, id string) ([]ConversationMessage, error) {
+	var count int
+	var size int64
+	err := db.QueryRowContext(ctx, `SELECT count(*),
+		COALESCE(sum(length(CAST(content AS BLOB)) + length(CAST(name AS BLOB))), 0)
+		FROM conversation_turns WHERE conversation_id = ?`, id).Scan(&count, &size)
+	if err != nil {
+		return nil, fmt.Errorf("measure conversation: %w", err)
+	}
+	if count > l.config.MaxMessages {
+		return nil, fmt.Errorf("%w: conversation message count", ErrLoopLimit)
+	}
+	replacements := make(map[int64]string)
+	trigger := int64(l.config.MaxContextBytes * l.config.PruneTriggerPercent / 100)
+	target := int64(l.config.MaxContextBytes * l.config.PruneTargetPercent / 100)
+	if size > trigger {
+		// Keep the latest user turn intact, or the final message without a user turn.
+		var replacementBytes int
+		var after int64
+		for {
+			var turnID int64
+			var name, content, arguments string
+			err := db.QueryRowContext(ctx, prunableResultsQuery, id, after, maxReadOutput, maxLoopArgument).
+				Scan(&turnID, &name, &content, &arguments)
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("find reloadable result: %w", err)
+			}
+			after = turnID
+			placeholder, ok := resultPlaceholder(name, arguments, content)
+			if !ok || len(placeholder) >= len(content) {
+				continue
+			}
+			available, err := resultStillAvailable(ctx, db, name, content)
+			if err != nil {
+				return nil, fmt.Errorf("check stored result: %w", err)
+			}
+			if !available {
+				continue
+			}
+			replacementBytes += len(placeholder)
+			if replacementBytes > l.config.MaxContextBytes {
+				return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
+			}
+			replacements[turnID] = placeholder
+			size -= int64(len(content) - len(placeholder))
+			if size <= target {
+				break
+			}
+		}
+	}
+	if size > int64(l.config.MaxContextBytes) {
+		return nil, fmt.Errorf("%w: conversation context cannot be reclaimed", ErrLoopLimit)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, kind,
+		CASE WHEN length(CAST(content AS BLOB)) <= ? THEN content ELSE '' END,
+		CASE WHEN length(CAST(name AS BLOB)) <= ? THEN name ELSE '' END,
+		COALESCE(inbox_id, 0), length(CAST(content AS BLOB)), length(CAST(name AS BLOB))
+		FROM conversation_turns WHERE conversation_id = ? ORDER BY id LIMIT ?`,
+		maxReadOutput, maxLoopArgument, id, l.config.MaxMessages+1)
+	if err != nil {
+		return nil, fmt.Errorf("read conversation: %w", err)
+	}
+	defer rows.Close()
+	messages := make([]ConversationMessage, 0, count)
+	var actualSize int
+	for rows.Next() {
+		var m ConversationMessage
+		var contentBytes, nameBytes int
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Content, &m.Name, &m.InboxID, &contentBytes, &nameBytes); err != nil {
+			return nil, fmt.Errorf("scan conversation: %w", err)
+		}
+		if contentBytes > maxReadOutput || nameBytes > maxLoopArgument {
+			return nil, fmt.Errorf("%w: oversized conversation turn", ErrLoopLimit)
+		}
+		if replacement, ok := replacements[m.ID]; ok {
+			m.Content = replacement
+		}
+		actualSize += len(m.Name) + len(m.Content)
+		if actualSize > l.config.MaxContextBytes || len(messages) >= l.config.MaxMessages {
+			return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
+		}
+		messages = append(messages, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation: %w", err)
+	}
+	return messages, nil
+}
+
+// prunableResultsQuery selects one older, paired result at a time to bound memory.
+const prunableResultsQuery = `
+SELECT t.id, t.name, t.content, c.content
+FROM conversation_turns t
+JOIN conversation_turns c ON c.id = (SELECT max(p.id) FROM conversation_turns p
+ WHERE p.conversation_id = t.conversation_id AND p.id < t.id)
+WHERE t.conversation_id = ? AND t.id > ? AND t.kind = 'tool' AND c.kind = 'call' AND c.name = t.name
+ AND t.name IN ('read_result', 'inspect', 'search_results')
+ AND t.id < COALESCE(
+  (SELECT max(u.id) FROM conversation_turns u WHERE u.conversation_id = t.conversation_id AND u.kind = 'user'),
+  (SELECT max(last.id) FROM conversation_turns last WHERE last.conversation_id = t.conversation_id))
+ AND length(CAST(t.content AS BLOB)) <= ? AND length(CAST(c.content AS BLOB)) <= ?
+ORDER BY t.id LIMIT 1`
+
+// resultStillAvailable checks the original content against the shared result store.
+func resultStillAvailable(ctx context.Context, db contextReader, name, content string) (bool, error) {
+	switch name {
+	case "read_result":
+		var page ChunkPage
+		if !decodeStored(content, &page) {
+			return false, nil
+		}
+		var infoMatches bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM results WHERE id = ?
+			AND bytes = ? AND chunk_count = ? AND incomplete = ? AND truncated = ?)`,
+			page.Info.ID, page.Info.Bytes, page.Info.ChunkCount, page.Info.Incomplete, page.Info.Truncated).Scan(&infoMatches)
+		if err != nil || !infoMatches {
+			return false, err
+		}
+		for _, chunk := range page.Chunks {
+			var matches bool
+			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM result_chunks
+				WHERE result_id = ? AND number = ? AND content = ?)`, chunk.ResultID, chunk.Number, chunk.Text).Scan(&matches)
+			if err != nil || !matches {
+				return false, err
+			}
+		}
+		return true, nil
+	case "inspect":
+		var view WorkerView
+		if !decodeStored(content, &view) || view.Result == nil || view.Result.Inline == nil {
+			return false, nil
+		}
+		info := view.Result.Info
+		var matches bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM results r WHERE r.id = ?
+			AND r.task_id = ? AND r.bytes = ? AND r.chunk_count = ? AND r.incomplete = ? AND r.truncated = ?
+			AND ((r.chunk_count = 0 AND ? = '') OR (r.chunk_count = 1 AND EXISTS
+				(SELECT 1 FROM result_chunks c WHERE c.result_id = r.id AND c.number = 1 AND c.content = ?))))`,
+			info.ID, info.TaskID, info.Bytes, info.ChunkCount, info.Incomplete, info.Truncated,
+			*view.Result.Inline, *view.Result.Inline).Scan(&matches)
+		return matches, err
+	case "search_results":
+		var page SearchPage
+		if !decodeStored(content, &page) {
+			return false, nil
+		}
+		for _, hit := range page.Hits {
+			var text string
+			err := db.QueryRowContext(ctx, `SELECT content FROM result_chunks
+				WHERE result_id = ? AND number = ? AND length(CAST(content AS BLOB)) <= ?`,
+				hit.ResultID, hit.ChunkNumber, maxReadBytes).Scan(&text)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			if !strings.HasPrefix(text, hit.Excerpt) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// resultPlaceholder retains retrieval information only for recognized complete shapes.
+func resultPlaceholder(name, arguments, content string) (string, bool) {
+	switch name {
+	case "read_result":
+		var args struct {
+			ResultID string `json:"result_id"`
+			Start    int    `json:"start"`
+			Count    int    `json:"count"`
+		}
+		var page ChunkPage
+		if !decodeStored(arguments, &args) || !decodeStored(content, &page) ||
+			args.ResultID == "" || args.ResultID != page.Info.ID ||
+			args.Start < 1 || args.Count < 1 || args.Count > maxReadChunks ||
+			len(page.Chunks) == 0 || len(page.Chunks) > args.Count {
+			return "", false
+		}
+		for i, chunk := range page.Chunks {
+			if chunk.ResultID != args.ResultID || chunk.Number != args.Start+i || chunk.Number > page.Info.ChunkCount {
+				return "", false
+			}
+		}
+		next := args.Start + len(page.Chunks)
+		if next > page.Info.ChunkCount {
+			next = 0
+		}
+		if page.NextChunk != next {
+			return "", false
+		}
+		placeholder := struct {
+			Pruned       bool   `json:"pruned"`
+			ResultID     string `json:"result_id"`
+			Bytes        int    `json:"bytes"`
+			ChunkCount   int    `json:"chunk_count"`
+			Incomplete   bool   `json:"incomplete"`
+			Truncated    bool   `json:"truncated"`
+			Start        int    `json:"start"`
+			Count        int    `json:"count"`
+			NextChunk    int    `json:"next_chunk"`
+			Instructions string `json:"instructions"`
+		}{true, args.ResultID, page.Info.Bytes, page.Info.ChunkCount, page.Info.Incomplete,
+			page.Info.Truncated, args.Start, len(page.Chunks), page.NextChunk,
+			"Text omitted from context; reload this page with read_result using result_id, start and count."}
+		return encodePlaceholder(placeholder)
+	case "inspect":
+		var args struct {
+			WorkerID string `json:"worker_id"`
+		}
+		var view WorkerView
+		if !decodeStored(arguments, &args) || !decodeStored(content, &view) ||
+			view.Result == nil || view.Result.Inline == nil || args.WorkerID == "" ||
+			view.Worker.ID != args.WorkerID || view.Result.Info.ID == "" ||
+			view.Result.Info.TaskID != args.WorkerID || view.Result.Info.ChunkCount > 1 {
+			return "", false
+		}
+		view.Result.Inline = nil
+		view.Result.RetrievalHint = "Inline text omitted from context; reload it with read_result using Info.ID, start 1 and count 1."
+		return encodePlaceholder(view)
+	case "search_results":
+		var args struct {
+			Query  string `json:"query"`
+			Offset int    `json:"offset"`
+			Limit  int    `json:"limit"`
+		}
+		var page SearchPage
+		if !decodeStored(arguments, &args) || !decodeStored(content, &page) ||
+			args.Query == "" || args.Offset < 0 || args.Limit < 1 || args.Limit > maxSearchHits ||
+			len(page.Hits) == 0 || len(page.Hits) > args.Limit {
+			return "", false
+		}
+		for i := range page.Hits {
+			if page.Hits[i].ResultID == "" || page.Hits[i].ChunkNumber < 1 {
+				return "", false
+			}
+			page.Hits[i].Excerpt = "Excerpt omitted from context; use read_result with ResultID and ChunkNumber."
+			page.Hits[i].ExcerptTruncated = true
+		}
+		return encodePlaceholder(page)
+	}
+	return "", false
+}
+
+// decodeStored rejects malformed or unrecognized historical output structures.
+func decodeStored(text string, target any) bool {
+	decoder := json.NewDecoder(bytes.NewBufferString(text))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return false
+	}
+	return errors.Is(decoder.Decode(new(any)), io.EOF)
+}
+
+// encodePlaceholder converts a compact reload hint into a tool-result message.
+func encodePlaceholder(value any) (string, bool) {
+	encoded, err := json.Marshal(value)
+	return string(encoded), err == nil
+}

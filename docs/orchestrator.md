@@ -50,10 +50,25 @@ up to 448 KiB of serialized JSON so a 64 KiB chunk and its metadata still fit
 after worst-case escaping. The configured context must have enough space for
 the serialized page and existing history. Reaching a bound returns
 `ErrLoopLimit`; malformed responses and gateway failures return errors.
-Timeouts require the model and gateway to honor cancellation. The current
-context policy fails when history no longer fits; it does not prune, summarize
-or count model tokens. Tool outcomes can be saved beyond the context budget
-so their effects are not lost, and may prevent further runs.
+Timeouts require the model and gateway to honor cancellation.
+
+The context limit measures message content and names in bytes, not tokens.
+When the assembled view exceeds `PruneTriggerPercent` (default 80), the loop
+tries to reduce it to `PruneTargetPercent` (default 60). Both are percentages
+of `MaxContextBytes`; the target must be positive and below the trigger.
+Oldest first, it replaces reloadable `read_result` pages, inline `inspect`
+results and `search_results` excerpts with hints preserving result IDs,
+chunk locations and relevant status. It checks that the original stored
+content is still available and keeps each call and result together. All messages
+from the latest user message onward remain intact; without a user message,
+the final message remains intact. The database and `History` retain the original
+text, and the same view is used to check new inbox messages and answers.
+
+The target is best effort; if the view still fits the hard limit it may remain
+above the target. Otherwise the loop returns `ErrLoopLimit`, leaving inbox
+messages pending. Results in the latest user turn can exceed the context limit
+until a later user message makes them eligible for pruning. The loop does not prune skills, summarize
+history or count model tokens.
 
 Only one loop run can own a conversation, including across database
 connections. A run that loses ownership returns an error rather than a

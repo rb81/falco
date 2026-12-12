@@ -51,12 +51,14 @@ type ConversationTurn struct {
 
 // LoopConfig bounds each run and the amount of history sent to the model.
 type LoopConfig struct {
-	MaxModelCalls   int
-	MaxToolCalls    int
-	MaxSeconds      int
-	MaxMessages     int
-	MaxContextBytes int
-	LoopThreshold   int
+	MaxModelCalls       int
+	MaxToolCalls        int
+	MaxSeconds          int
+	MaxMessages         int
+	MaxContextBytes     int
+	LoopThreshold       int
+	PruneTriggerPercent int
+	PruneTargetPercent  int
 }
 
 // Loop combines a durable conversation, the gateway and an injected model.
@@ -69,13 +71,18 @@ type Loop struct {
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.
 func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model ConversationModel, config LoopConfig) (*Loop, error) {
+	if config.PruneTriggerPercent == 0 && config.PruneTargetPercent == 0 {
+		config.PruneTriggerPercent, config.PruneTargetPercent = 80, 60
+	}
 	if db == nil || gateway == nil || model == nil ||
 		config.MaxModelCalls < 1 || config.MaxModelCalls > 1000 ||
 		config.MaxToolCalls < 1 || config.MaxToolCalls > 1000 ||
 		config.MaxSeconds < 1 || config.MaxSeconds > 3600 ||
 		config.MaxMessages < 1 || config.MaxMessages > maxLoopMessages ||
 		config.MaxContextBytes < 1 || config.MaxContextBytes > maxLoopContext ||
-		config.LoopThreshold < 2 || config.LoopThreshold > 100 {
+		config.LoopThreshold < 2 || config.LoopThreshold > 100 ||
+		config.PruneTargetPercent < 1 || config.PruneTargetPercent >= config.PruneTriggerPercent ||
+		config.PruneTriggerPercent > 100 {
 		return nil, errors.New("invalid orchestrator loop configuration")
 	}
 	path, err := storage.DatabasePath(ctx, db)
@@ -210,30 +217,6 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", fmt.Errorf("internal operation failed: %w", callErr)
 		}
 	}
-}
-
-// contextMessages reads the complete transcript only when it fits the budget.
-func (l *Loop) contextMessages(ctx context.Context, id string) ([]ConversationMessage, error) {
-	rows, err := l.db.QueryContext(ctx, `SELECT id, kind, content, name, COALESCE(inbox_id, 0)
-		FROM conversation_turns WHERE conversation_id = ? ORDER BY id LIMIT ?`, id, l.config.MaxMessages+1)
-	if err != nil {
-		return nil, fmt.Errorf("read conversation: %w", err)
-	}
-	defer rows.Close()
-	var messages []ConversationMessage
-	var size int
-	for rows.Next() {
-		var m ConversationMessage
-		if err := rows.Scan(&m.ID, &m.Kind, &m.Content, &m.Name, &m.InboxID); err != nil {
-			return nil, err
-		}
-		size += len(m.Name) + len(m.Content)
-		messages = append(messages, m)
-		if size > l.config.MaxContextBytes || len(messages) > l.config.MaxMessages {
-			return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
-		}
-	}
-	return messages, rows.Err()
 }
 
 // canonicalCall validates and normalizes a bounded JSON object for loop detection.
