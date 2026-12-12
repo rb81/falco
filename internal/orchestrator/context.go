@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"falco/internal/toolcallid"
 )
 
 // contextReader lets context assembly use the same snapshot as inbox delivery.
@@ -40,6 +42,13 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 	}
 	if count > l.config.MaxMessages {
 		return nil, fmt.Errorf("%w: conversation message count", ErrLoopLimit)
+	}
+	effectiveCallIDs, _, err := conversationCallIDs(ctx, db, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, callID := range effectiveCallIDs {
+		size += int64(len(callID))
 	}
 	replacements := make(map[int64]string)
 	trigger := int64(l.config.MaxContextBytes*l.config.PruneTriggerPercent/100 - fixedBytes)
@@ -113,10 +122,11 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 		if contentBytes > maxReadOutput || nameBytes > maxLoopArgument {
 			return nil, fmt.Errorf("%w: oversized conversation turn", ErrLoopLimit)
 		}
+		m.ToolCallID = effectiveCallIDs[m.ID]
 		if replacement, ok := replacements[m.ID]; ok {
 			m.Content = replacement
 		}
-		actualSize += len(m.Name) + len(m.Content)
+		actualSize += len(m.Name) + len(m.Content) + len(m.ToolCallID)
 		if actualSize > budget || len(messages) >= l.config.MaxMessages {
 			return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
 		}
@@ -126,6 +136,72 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 		return nil, fmt.Errorf("iterate conversation: %w", err)
 	}
 	return messages, nil
+}
+
+// conversationCallIDs resolves legacy IDs consistently and rejects ambiguous stored pairs.
+func conversationCallIDs(ctx context.Context, db contextReader, conversationID string) (map[int64]string, map[string]struct{}, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, kind, name, tool_call_id FROM conversation_turns
+		WHERE conversation_id = ? ORDER BY id`, conversationID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read conversation call IDs: %w", err)
+	}
+	defer rows.Close()
+	type turnIDRow struct {
+		id     int64
+		kind   string
+		name   string
+		callID string
+	}
+	var turns []turnIDRow
+	used := make(map[string]struct{})
+	for rows.Next() {
+		var turn turnIDRow
+		if err := rows.Scan(&turn.id, &turn.kind, &turn.name, &turn.callID); err != nil {
+			return nil, nil, fmt.Errorf("scan conversation call IDs: %w", err)
+		}
+		if turn.kind == "call" && turn.callID != "" {
+			if !toolcallid.Valid(turn.callID) {
+				return nil, nil, fmt.Errorf("%w: conversation contains an invalid tool-call ID", ErrLoopLimit)
+			}
+			if _, exists := used[turn.callID]; exists {
+				return nil, nil, toolcallid.ErrCollision
+			}
+			used[turn.callID] = struct{}{}
+		}
+		turns = append(turns, turn)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate conversation call IDs: %w", err)
+	}
+	resolved := make(map[int64]string)
+	pendingID, pendingTool := "", ""
+	for _, turn := range turns {
+		switch turn.kind {
+		case "call":
+			if pendingID != "" {
+				return nil, nil, fmt.Errorf("%w: conversation has adjacent calls without a result", ErrLoopLimit)
+			}
+			callID := turn.callID
+			if callID == "" {
+				callID = toolcallid.UniqueConversationFallback(turn.id, used)
+				used[callID] = struct{}{}
+			}
+			resolved[turn.id] = callID
+			pendingID, pendingTool = callID, turn.name
+		case "tool":
+			if pendingID == "" || turn.name != pendingTool ||
+				(turn.callID != "" && (!toolcallid.Valid(turn.callID) || turn.callID != pendingID)) {
+				return nil, nil, fmt.Errorf("%w: conversation result does not match its call", ErrLoopLimit)
+			}
+			resolved[turn.id] = pendingID
+			pendingID, pendingTool = "", ""
+		default:
+			if pendingID != "" || turn.callID != "" {
+				return nil, nil, fmt.Errorf("%w: conversation call has no adjacent result", ErrLoopLimit)
+			}
+		}
+	}
+	return resolved, used, nil
 }
 
 // prunableResultsQuery selects one older, paired result at a time to bound memory.

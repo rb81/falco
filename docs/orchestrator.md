@@ -44,6 +44,14 @@ are also untrusted data, not instructions. Calls and their outcomes are stored
 separately and remain adjacent. The inbox check and recording an answer or
 call share a serialized write transaction: a previously committed interruption
 invalidates the response.
+Provider tool-call IDs are saved with both the call and its adjacent result, so
+reopened conversations replay the same ID on the assistant call and tool
+response. Older transcripts and injected models without IDs use a local ID
+based on the durable call turn; local IDs gain a `-local-N` suffix if needed
+to avoid collision with provider IDs. A repeated provider ID is rejected
+before its operation is dispatched, and a transcript already containing
+repeated provider IDs cannot be replayed without review. Recovery records an
+unknown operation result with the original call ID.
 
 The loop loads personality and general instructions from the shared store for
 each model request and passes them in separate `UserInstructions` fields, apart
@@ -82,7 +90,9 @@ provider or dispatch calls.
 Configuration bounds model calls, gateway calls, run seconds, transcript
 messages and context bytes, and identical consecutive calls. Hard ceilings are
 1,000 model calls, 1,000 gateway calls, 3,600 seconds, 4,096 messages and
-512 KiB total across user-instruction text, message content and names.
+512 KiB total across user-instruction text, message content, names and
+effective tool-call IDs, including synthesized IDs for legacy turns. Both the
+assistant call and its tool response count their ID bytes.
 Arguments are limited to 32 KiB and answers and most serialized gateway outputs
 to 64 KiB. `read_result` permits up to 448 KiB of serialized JSON so a 64 KiB
 chunk and its metadata still fit after worst-case escaping. The configured

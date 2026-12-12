@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"falco/internal/results"
+	"falco/internal/toolcallid"
 	"falco/internal/workers"
 )
 
@@ -18,7 +19,8 @@ import (
 func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	var messages []Message
 	var progress strings.Builder
-	var historyBytes, calls, repeats int
+	historyBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
+	var calls, repeats int
 	var previous string
 	for {
 		guidanceIDs, stopped, err := r.loadGuidance(ctx, worker.ID, &messages, &historyBytes)
@@ -33,6 +35,10 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		if err := ctx.Err(); err != nil {
 			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
+		}
+		usedCallIDs, err := usedHistoryCallIDs(messages)
+		if err != nil {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
 		}
 		def := worker.Definition
 		def.Tools = append([]string(nil), def.Tools...)
@@ -69,6 +75,15 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Completed, output: final.Output, summary: final.Summary}
 		}
 		call := turn.Call
+		if call.ToolCallID != "" && !toolcallid.Valid(call.ToolCallID) {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid tool-call ID")}
+		}
+		callID := call.ToolCallID
+		if callID == "" {
+			callID = toolcallid.UniqueWorkerFallback(calls+1, usedCallIDs)
+		} else if _, exists := usedCallIDs[callID]; exists {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: toolcallid.ErrCollision}
+		}
 		args, err := canonicalArgs(call.Arguments)
 		if err != nil || !allowed(worker.Definition.Tools, call.Name) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
@@ -123,19 +138,49 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		if callErr != nil {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("tool call failed: %w", callErr)}
 		}
-		message := Message{Kind: "tool", Tool: call.Name, Arguments: string(args),
+		message := Message{Kind: "tool", Tool: call.Name, ToolCallID: callID, Arguments: string(args),
 			ResultID: saved.ID, Bytes: saved.Bytes, ChunkCount: saved.ChunkCount,
 			Incomplete: saved.Incomplete, Truncated: saved.Truncated}
 		if saved.ChunkCount <= 1 && !saved.Incomplete {
 			message.Text = text
 		}
-		size := len(message.Text) + len(message.Tool) + len(message.Arguments) + len(message.ResultID)
+		size := len(message.Text) + len(message.Tool) + 2*len(message.ToolCallID) + len(message.Arguments) + len(message.ResultID)
 		if historyBytes+size > maxHistoryBytes || len(messages) >= maxMessages {
 			return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: ErrLimited}
 		}
 		historyBytes += size
 		messages = append(messages, message)
 	}
+}
+
+// usedHistoryCallIDs validates prior pairs and reserves IDs before another dispatch.
+func usedHistoryCallIDs(messages []Message) (map[string]struct{}, error) {
+	used := make(map[string]struct{})
+	for _, message := range messages {
+		if message.Kind != "tool" || message.ToolCallID == "" {
+			continue
+		}
+		if !toolcallid.Valid(message.ToolCallID) {
+			return nil, errors.New("worker history contains an invalid tool-call ID")
+		}
+		if _, exists := used[message.ToolCallID]; exists {
+			return nil, toolcallid.ErrCollision
+		}
+		used[message.ToolCallID] = struct{}{}
+	}
+	callNumber := 0
+	for _, message := range messages {
+		if message.Kind != "tool" {
+			continue
+		}
+		callNumber++
+		callID := message.ToolCallID
+		if callID == "" {
+			callID = toolcallid.UniqueWorkerFallback(callNumber, used)
+			used[callID] = struct{}{}
+		}
+	}
+	return used, nil
 }
 
 // acknowledgeGuidance records ordered delivery after a valid model response.

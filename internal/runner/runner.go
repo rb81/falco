@@ -49,6 +49,7 @@ type Message struct {
 	Kind       string
 	Text       string
 	Tool       string
+	ToolCallID string
 	Arguments  string
 	ResultID   string
 	Bytes      int
@@ -59,8 +60,9 @@ type Message struct {
 
 // ToolCall is one named operation with a JSON object as arguments.
 type ToolCall struct {
-	Name      string
-	Arguments []byte
+	ToolCallID string
+	Name       string
+	Arguments  []byte
 }
 
 // Completion is the worker's final output and concise explanation.

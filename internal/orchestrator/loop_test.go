@@ -16,6 +16,7 @@ import (
 	"falco/internal/results"
 	"falco/internal/runner"
 	"falco/internal/storage"
+	"falco/internal/toolcallid"
 )
 
 // conversationModelFunc adapts a function to the conversation model.
@@ -146,6 +147,167 @@ func TestLoopInterruptionAndRestart(t *testing.T) {
 	}
 }
 
+// TestToolCallIDSurvivesRestart reloads a completed provider call from durable history.
+func TestToolCallIDSurvivesRestart(t *testing.T) {
+	ctx := context.Background()
+	turns := 0
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		turns++
+		if turns == 1 {
+			return ConversationTurn{Call: &ConversationCall{
+				ToolCallID: "provider-conversation-call",
+				Name:       "list",
+				Arguments:  []byte(`{"limit":1,"offset":0}`),
+			}}, nil
+		}
+		if len(req.Messages) < 3 || req.Messages[1].Kind != "call" || req.Messages[2].Kind != "tool" ||
+			req.Messages[1].ToolCallID != "provider-conversation-call" ||
+			req.Messages[2].ToolCallID != "provider-conversation-call" {
+			t.Fatalf("call ID was not paired before restart: %#v", req.Messages)
+		}
+		return ConversationTurn{Answer: "done"}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "first question"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "done" {
+		t.Fatalf("initial run: %q, %v", answer, err)
+	}
+	path, err := storage.DatabasePath(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := storage.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	restartedModel := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		var callID, resultID string
+		for _, message := range req.Messages {
+			if message.Kind == "call" {
+				callID = message.ToolCallID
+			}
+			if message.Kind == "tool" {
+				resultID = message.ToolCallID
+			}
+		}
+		if callID != "provider-conversation-call" || resultID != callID {
+			t.Fatalf("provider ID changed after restart: %#v", req.Messages)
+		}
+		return ConversationTurn{Answer: "continued"}, nil
+	})
+	restarted, err := NewLoop(ctx, reopened, loop.gateway, restartedModel, loop.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, reopened, inbox.Conversation(id), "second question"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := restarted.Run(ctx, id); err != nil || answer != "continued" {
+		t.Fatalf("restarted run: %q, %v", answer, err)
+	}
+}
+
+// TestInjectedCallsWithoutIDsUseDistinctLocalIDs keeps deterministic models compatible.
+func TestInjectedCallsAndFallbacksStayDistinct(t *testing.T) {
+	ctx := context.Background()
+	turns := 0
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		turns++
+		switch turns {
+		case 1:
+			return ConversationTurn{Call: &ConversationCall{
+				ToolCallID: "falco-turn-3", Name: "list", Arguments: []byte(`{"limit":1}`),
+			}}, nil
+		case 2:
+			if len(req.Messages) != 2 || req.Messages[0].ToolCallID != "falco-turn-3" ||
+				req.Messages[1].ToolCallID != "falco-turn-3" {
+				t.Fatalf("provider call pair: %#v", req.Messages)
+			}
+			return ConversationTurn{Call: &ConversationCall{Name: "list", Arguments: []byte(`{"limit":2}`)}}, nil
+		default:
+			if len(req.Messages) != 4 || req.Messages[2].ToolCallID != "falco-turn-3-local-1" ||
+				req.Messages[3].ToolCallID != "falco-turn-3-local-1" ||
+				req.Messages[0].ToolCallID == req.Messages[2].ToolCallID {
+				t.Fatalf("fallback IDs crossed call turns: %#v", req.Messages)
+			}
+			return ConversationTurn{Answer: "done"}, nil
+		}
+	})
+	loop, _, id := loopFixture(t, model, loopConfig())
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "done" {
+		t.Fatalf("run without model IDs: %q, %v", answer, err)
+	}
+}
+
+// TestConversationRejectsRepeatedProviderIDBeforeDispatch avoids an ambiguous transcript.
+func TestConversationRejectsRepeatedProviderIDBeforeDispatch(t *testing.T) {
+	ctx := context.Background()
+	turns := 0
+	model := conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		turns++
+		return ConversationTurn{Call: &ConversationCall{
+			ToolCallID: "same-provider-id",
+			Name:       "spawn",
+			Arguments:  []byte(fmt.Sprintf(`{"goal":"worker-%d","model":"test","tools":[],"max_tool_calls":1,"max_seconds":2}`, turns)),
+		}}, nil
+	})
+	loop, _, id := loopFixture(t, model, loopConfig())
+	if _, err := loop.Run(ctx, id); !errors.Is(err, toolcallid.ErrCollision) {
+		t.Fatalf("repeated provider ID accepted: %v", err)
+	}
+	workers, err := loop.gateway.List(ctx, 0, 10)
+	if err != nil || len(workers) != 1 {
+		t.Fatalf("second colliding call was dispatched: %#v, %v", workers, err)
+	}
+	history, err := loop.History(ctx, id, 0, 10)
+	if err != nil || len(history) != 2 || history[0].ToolCallID != "same-provider-id" ||
+		history[1].ToolCallID != "same-provider-id" {
+		t.Fatalf("colliding call changed history: %#v, %v", history, err)
+	}
+}
+
+// TestConversationRejectsProviderIDMatchingLegacyFallback preserves old rows and rejects ambiguity.
+func TestConversationRejectsProviderIDMatchingLegacyFallback(t *testing.T) {
+	ctx := context.Background()
+	const legacyTurnID = 100
+	fallback := fmt.Sprintf("falco-turn-%d", legacyTurnID)
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		if len(req.Messages) != 2 || req.Messages[0].ToolCallID != fallback ||
+			req.Messages[1].ToolCallID != fallback {
+			t.Fatalf("legacy fallback was not supplied to model: %#v", req.Messages)
+		}
+		return ConversationTurn{Call: &ConversationCall{
+			ToolCallID: fallback,
+			Name:       "spawn",
+			Arguments:  []byte(`{"goal":"new worker","model":"test","tools":[],"max_tool_calls":1,"max_seconds":2}`),
+		}}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(id, conversation_id, kind, name, content, created_at)
+		VALUES (?, ?, 'call', 'list', '{}', 'date'),
+			(?, ?, 'tool', 'list', 'legacy result', 'date')`, legacyTurnID, id, legacyTurnID+1, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, id); !errors.Is(err, toolcallid.ErrCollision) {
+		t.Fatalf("provider ID matching the legacy fallback accepted: %v", err)
+	}
+	workers, err := loop.gateway.List(ctx, 0, 10)
+	if err != nil || len(workers) != 0 {
+		t.Fatalf("colliding provider call was dispatched: %#v, %v", workers, err)
+	}
+	var persistedIDs int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM conversation_turns
+		WHERE id IN (?, ?) AND tool_call_id != ''`, legacyTurnID, legacyTurnID+1).Scan(&persistedIDs); err != nil || persistedIDs != 0 {
+		t.Fatalf("legacy transcript was rewritten: %d, %v", persistedIDs, err)
+	}
+}
+
 // TestLoopExclusiveClaim prevents two loop instances from processing one inbox.
 func TestLoopExclusiveClaim(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
@@ -245,6 +407,13 @@ func TestResponseCommitRechecksInbox(t *testing.T) {
 				for _, text := range []string{"first interruption", "second interruption"} {
 					if _, err := inbox.Send(ctx, sender, inbox.Conversation(id), text); err != nil {
 						t.Fatal(err)
+					}
+				}
+				if kind == "call" {
+					_, err := loop.saveResponseWithCallIDAndBudget(ctx, id, owner, "call", "list", `{"limit":1}`,
+						"bad\nid", nil, loop.config.MaxContextBytes, 0)
+					if !errors.Is(err, errInterrupted) {
+						t.Fatalf("invalid stale call ID took precedence over interruption: %v", err)
 					}
 				}
 				name, content := "", "stale"
@@ -398,7 +567,7 @@ func TestLoopContextLimitKeepsInboxPending(t *testing.T) {
 // TestLoopStoresOutcomeAtContextLimit keeps the result of an already-run call.
 func TestLoopStoresOutcomeAtContextLimit(t *testing.T) {
 	config := loopConfig()
-	config.MaxContextBytes = len("list") + len(`{"limit":1}`)
+	config.MaxContextBytes = len("list") + len(`{"limit":1}`) + len("falco-turn-1")
 	loop, _, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
 		return ConversationTurn{Call: &ConversationCall{Name: "list", Arguments: []byte(`{"limit":1}`)}}, nil
 	}), config)
@@ -426,7 +595,8 @@ func TestLoopRecoveryRequiresReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.saveResponse(ctx, id, owner, "call", "spawn", `{"goal":"work"}`, nil); err != nil {
+	if _, err := loop.saveResponseWithCallIDAndBudget(ctx, id, owner, "call", "spawn", `{"goal":"work"}`,
+		"provider-pending-call", nil, loop.config.MaxContextBytes, 0); err != nil {
 		t.Fatal(err)
 	}
 	path, err := storage.DatabasePath(ctx, db)
@@ -453,7 +623,8 @@ func TestLoopRecoveryRequiresReview(t *testing.T) {
 		t.Fatalf("uncertain run: %v", err)
 	}
 	history, err := recovered.History(ctx, id, 0, 10)
-	if err != nil || len(history) != 2 || !strings.Contains(history[1].Content, "unknown") {
+	if err != nil || len(history) != 2 || !strings.Contains(history[1].Content, "unknown") ||
+		history[0].ToolCallID != "provider-pending-call" || history[1].ToolCallID != history[0].ToolCallID {
 		t.Fatalf("recovery history: %#v, %v", history, err)
 	}
 	if err := recovered.ResolveUncertain(ctx, id, "No worker was created."); err != nil {
@@ -469,6 +640,30 @@ func TestLoopRecoveryRequiresReview(t *testing.T) {
 	workers, err := loop.gateway.List(ctx, 0, 10)
 	if err != nil || len(workers) != 0 {
 		t.Fatalf("replayed worker: %#v, %v", workers, err)
+	}
+}
+
+// TestRecoverLegacyPendingCallAssignsStableFallback pairs a pre-ID call with its recovered result.
+func TestRecoverLegacyPendingCallAssignsStableFallback(t *testing.T) {
+	ctx := context.Background()
+	loop, _, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{Answer: "unused"}, nil
+	}), loopConfig())
+	owner, err := loop.claim(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callTurnID, err := loop.saveResponse(ctx, id, owner, "call", "spawn", `{"goal":"work"}`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.Recover(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	history, err := loop.History(ctx, id, 0, 10)
+	wantID := fmt.Sprintf("falco-turn-%d", callTurnID)
+	if err != nil || len(history) != 2 || history[0].ToolCallID != wantID || history[1].ToolCallID != wantID {
+		t.Fatalf("legacy recovery IDs: %#v, %v", history, err)
 	}
 }
 

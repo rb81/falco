@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"falco/internal/results"
+	"falco/internal/toolcallid"
 	"falco/internal/workers"
 )
 
@@ -115,6 +116,189 @@ func TestCompletionAndGuidance(t *testing.T) {
 	chunks, err := rs.Read(ctx, finished.ResultID, 1, 10)
 	if err != nil || len(chunks) != 2 || chunks[0].Text+chunks[1].Text != "Final result" {
 		t.Fatalf("final output: %#v, %v", chunks, err)
+	}
+}
+
+// TestToolCallIDSurvivesRunnerHistory checks provider and local IDs in later model input.
+func TestToolCallIDSurvivesRunnerHistory(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 32, MaxBytes: 256})
+	createWorker(t, ws, 3, 10)
+	turns := 0
+	model := modelFunc(func(_ context.Context, req Request) (Turn, error) {
+		turns++
+		switch turns {
+		case 1:
+			return Turn{Call: &ToolCall{ToolCallID: "falco-worker-call-2", Name: "search", Arguments: []byte(`{"n":1}`)}}, nil
+		case 2:
+			if len(req.Messages) != 1 || req.Messages[0].ToolCallID != "falco-worker-call-2" {
+				t.Fatalf("provider ID missing from worker history: %#v", req.Messages)
+			}
+			return Turn{Call: &ToolCall{Name: "search", Arguments: []byte(`{"n":2}`)}}, nil
+		default:
+			if len(req.Messages) != 2 || req.Messages[0].ToolCallID != "falco-worker-call-2" ||
+				req.Messages[1].ToolCallID != "falco-worker-call-2-local-1" {
+				t.Fatalf("call IDs were not unique across worker turns: %#v", req.Messages)
+			}
+			return Turn{Complete: &Completion{Output: "done", Summary: "Done"}}, nil
+		}
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
+		return "result", nil
+	})
+	r, err := New(ctx, ws, rs, model, tools, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRunnerRejectsRepeatedProviderIDBeforeDispatch avoids an ambiguous next request.
+func TestRunnerRejectsRepeatedProviderIDBeforeDispatch(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 32, MaxBytes: 128})
+	createWorker(t, ws, 3, 10)
+	turns, calls := 0, 0
+	model := modelFunc(func(context.Context, Request) (Turn, error) {
+		turns++
+		return Turn{Call: &ToolCall{ToolCallID: "same-provider-id", Name: "search", Arguments: []byte(fmt.Sprintf(`{"n":%d}`, turns))}}, nil
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
+		calls++
+		return "result", nil
+	})
+	r, err := New(ctx, ws, rs, model, tools, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunNext(ctx); !errors.Is(err, toolcallid.ErrCollision) || calls != 1 {
+		t.Fatalf("repeated provider ID was dispatched: calls=%d err=%v", calls, err)
+	}
+}
+
+// TestRunnerHistoryLimitCountsBothProtocolIDCopies matches serialized request size.
+func TestRunnerHistoryLimitCountsBothProtocolIDCopies(t *testing.T) {
+	ctx := context.Background()
+	const callCount = 8
+	const nonIDBytesPerMessage = len("search") + len(`{"i":1}`) + 32
+	ws, rs := stores(t, results.Limits{ChunkBytes: 64 << 10, MaxBytes: 1 << 20})
+	worker := createWorker(t, ws, callCount, 30)
+	definitionBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
+	textTotal := maxHistoryBytes - definitionBytes - callCount*(nonIDBytesPerMessage+256) - 500
+	baseText, extraBytes := textTotal/callCount, textTotal%callCount
+	turns := 0
+	model := modelFunc(func(context.Context, Request) (Turn, error) {
+		turns++
+		if turns > callCount {
+			return Turn{Complete: &Completion{Output: "done", Summary: "Done"}}, nil
+		}
+		callID := fmt.Sprintf("%d%s", turns, strings.Repeat("x", 255))
+		return Turn{Call: &ToolCall{
+			ToolCallID: callID, Name: "search", Arguments: []byte(fmt.Sprintf(`{"i":%d}`, turns)),
+		}}, nil
+	})
+	calls := 0
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
+		calls++
+		size := baseText
+		if calls <= extraBytes {
+			size++
+		}
+		return strings.Repeat("r", size), nil
+	})
+	r, err := New(ctx, ws, rs, model, tools, 1, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunNext(ctx); !errors.Is(err, ErrLimited) || calls != callCount {
+		t.Fatalf("paired-ID history limit: calls=%d err=%v", calls, err)
+	}
+	worker, err = ws.Get(ctx, worker.ID)
+	if err != nil || worker.Status != workers.LimitReached || worker.Reason != workers.ContextLimit {
+		t.Fatalf("worker limit outcome: %#v, %v", worker, err)
+	}
+}
+
+// TestRunnerContextBudgetIncludesWorkerDefinition matches codec budget at its boundary.
+func TestRunnerContextBudgetIncludesWorkerDefinition(t *testing.T) {
+	const callCount = 9
+	const nonIDBytesPerMessage = len("search") + len(`{"i":1}`) + 32 + 2*len("p1")
+	for _, overLimit := range []int{0, 1} {
+		t.Run(fmt.Sprintf("over_%d", overLimit), func(t *testing.T) {
+			ctx := context.Background()
+			ws, rs := stores(t, results.Limits{ChunkBytes: 64 << 10, MaxBytes: 1 << 20})
+			worker := createWorker(t, ws, callCount, 30)
+			definitionBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
+			textTotal := maxHistoryBytes - definitionBytes + overLimit - callCount*nonIDBytesPerMessage
+			baseText, extraBytes := textTotal/callCount, textTotal%callCount
+			turns := 0
+			model := modelFunc(func(_ context.Context, req Request) (Turn, error) {
+				turns++
+				if turns > callCount {
+					return Turn{Complete: &Completion{Output: "done", Summary: "Done"}}, nil
+				}
+				return Turn{Call: &ToolCall{
+					ToolCallID: fmt.Sprintf("p%d", turns),
+					Name:       "search",
+					Arguments:  []byte(fmt.Sprintf(`{"i":%d}`, turns)),
+				}}, nil
+			})
+			calls := 0
+			tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
+				calls++
+				size := baseText
+				if calls <= extraBytes {
+					size++
+				}
+				return strings.Repeat("r", size), nil
+			})
+			r, err := New(ctx, ws, rs, model, tools, 1, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.RunNext(ctx)
+			current, getErr := ws.Get(ctx, worker.ID)
+			if overLimit == 0 {
+				if err != nil || getErr != nil || current.Status != workers.Completed || calls != callCount ||
+					turns != callCount+1 {
+					t.Fatalf("exact context boundary: calls=%d turns=%d worker=%#v err=%v readErr=%v",
+						calls, turns, current, err, getErr)
+				}
+				return
+			}
+			if !errors.Is(err, ErrLimited) || getErr != nil || current.Status != workers.LimitReached ||
+				current.Reason != workers.ContextLimit || calls != callCount || turns != callCount {
+				t.Fatalf("definition bytes were not included: calls=%d turns=%d worker=%#v err=%v readErr=%v",
+					calls, turns, current, err, getErr)
+			}
+		})
+	}
+}
+
+// TestRunnerRejectsInvalidToolCallIDBeforeDispatch rejects malformed model metadata.
+func TestRunnerRejectsInvalidToolCallIDBeforeDispatch(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 32, MaxBytes: 128})
+	worker := createWorker(t, ws, 1, 10)
+	model := modelFunc(func(context.Context, Request) (Turn, error) {
+		return Turn{Call: &ToolCall{ToolCallID: "bad\nid", Name: "search", Arguments: []byte(`{}`)}}, nil
+	})
+	calls := 0
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
+		calls++
+		return "unexpected", nil
+	})
+	r, err := New(ctx, ws, rs, model, tools, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunNext(ctx); err == nil || calls != 0 {
+		t.Fatalf("invalid ID dispatched: calls=%d err=%v", calls, err)
+	}
+	if current, err := ws.Get(ctx, worker.ID); err != nil || current.Status != workers.Failed {
+		t.Fatalf("worker state: %#v, %v", current, err)
 	}
 }
 

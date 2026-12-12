@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -61,7 +62,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version < 0 || version > 8 {
+	if version < 0 || version > 9 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	if version == 1 {
@@ -156,10 +157,61 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	} else if err := installTableGroup(ctx, tx, handoffTables, true); err != nil {
 		return fmt.Errorf("validate worker handoff schema: %w", err)
 	}
+	if version < 9 {
+		hasCallID, err := conversationToolCallIDColumn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !hasCallID {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE conversation_turns
+				ADD COLUMN tool_call_id TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("add conversation tool-call IDs: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 9"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	} else {
+		hasCallID, err := conversationToolCallIDColumn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !hasCallID {
+			return fmt.Errorf("version 9 schema is missing conversation tool-call IDs")
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)
 	}
 	return nil
+}
+
+// conversationToolCallIDColumn validates the full tool-call ID column contract when present.
+func conversationToolCallIDColumn(ctx context.Context, tx *sql.Tx) (bool, error) {
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info(conversation_turns)")
+	if err != nil {
+		return false, fmt.Errorf("inspect conversation turn columns: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var index, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&index, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, fmt.Errorf("read conversation turn columns: %w", err)
+		}
+		if name == "tool_call_id" {
+			if !strings.EqualFold(dataType, "TEXT") || notNull != 1 || primaryKey != 0 ||
+				!defaultValue.Valid || strings.TrimSpace(defaultValue.String) != "''" {
+				return false, fmt.Errorf("incompatible conversation tool-call ID column")
+			}
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate conversation turn columns: %w", err)
+	}
+	return false, nil
 }
 
 var handoffTables = []auxiliaryTable{

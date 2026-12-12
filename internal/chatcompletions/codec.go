@@ -15,6 +15,7 @@ import (
 	"falco/internal/instructions"
 	"falco/internal/orchestrator"
 	"falco/internal/runner"
+	"falco/internal/toolcallid"
 	"falco/internal/workers"
 )
 
@@ -143,6 +144,19 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if len(request.Messages) > maxConversationMessages {
 		return nil, requestError(ErrInvalidRequest, "too many conversation messages")
 	}
+	usedCallIDs := make(map[string]struct{})
+	for _, message := range request.Messages {
+		if message.Kind != "call" || message.ToolCallID == "" {
+			continue
+		}
+		if !toolcallid.Valid(message.ToolCallID) {
+			return nil, requestError(ErrInvalidRequest, "invalid internal operation call ID")
+		}
+		if _, exists := usedCallIDs[message.ToolCallID]; exists {
+			return nil, requestError(ErrInvalidRequest, "duplicate internal operation call ID")
+		}
+		usedCallIDs[message.ToolCallID] = struct{}{}
+	}
 	pendingCallID, pendingTool := "", ""
 	for _, message := range request.Messages {
 		totalBytes += len(message.Name) + len(message.Content)
@@ -186,7 +200,15 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 			if len(message.Content) > maxConversationArgument || !jsonObject([]byte(message.Content)) {
 				return nil, requestError(ErrInvalidRequest, "invalid internal operation arguments")
 			}
-			callID := fmt.Sprintf("falco-turn-%d", message.ID)
+			callID := message.ToolCallID
+			if callID == "" {
+				callID = toolcallid.UniqueConversationFallback(message.ID, usedCallIDs)
+			}
+			if !toolcallid.Valid(callID) {
+				return nil, requestError(ErrInvalidRequest, "invalid internal operation call ID")
+			}
+			usedCallIDs[callID] = struct{}{}
+			totalBytes += len(callID)
 			body.Messages = append(body.Messages, chatMessage{
 				Role: "assistant",
 				ToolCalls: []chatToolCall{{
@@ -196,15 +218,20 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 			})
 			pendingCallID, pendingTool = callID, message.Name
 		case "tool":
-			if pendingCallID == "" || message.Name != pendingTool || len(message.Content) > maxConversationToolOutput {
+			if pendingCallID == "" || message.Name != pendingTool || len(message.Content) > maxConversationToolOutput ||
+				(message.ToolCallID != "" && (!toolcallid.Valid(message.ToolCallID) || message.ToolCallID != pendingCallID)) {
 				return nil, requestError(ErrInvalidRequest, "operation result does not match its call")
 			}
+			totalBytes += len(pendingCallID)
 			body.Messages = append(body.Messages, chatMessage{
 				Role: "tool", Content: stringPointer(message.Content), ToolCallID: pendingCallID,
 			})
 			pendingCallID, pendingTool = "", ""
 		default:
 			return nil, requestError(ErrUnsupportedRequest, "unknown conversation message kind")
+		}
+		if message.Kind != "call" && message.Kind != "tool" && message.ToolCallID != "" {
+			return nil, requestError(ErrInvalidRequest, "tool-call ID on a non-call message")
 		}
 		if totalBytes > maxConversationContextBytes {
 			return nil, requestError(ErrInvalidRequest, "conversation context exceeds byte limit")
@@ -262,7 +289,7 @@ func DecodeConversationResponse(data []byte, request orchestrator.ConversationRe
 			return orchestrator.ConversationTurn{}, err
 		}
 		return orchestrator.ConversationTurn{
-			Call: &orchestrator.ConversationCall{Name: call.Name, Arguments: []byte(call.Arguments)},
+			Call: &orchestrator.ConversationCall{ToolCallID: choice.Message.ToolCalls[0].ID, Name: call.Name, Arguments: []byte(call.Arguments)},
 		}, nil
 	default:
 		return orchestrator.ConversationTurn{}, unsupportedFinish(choice.FinishReason)
@@ -302,6 +329,19 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 	if len(request.Messages) > maxWorkerMessages {
 		return nil, requestError(ErrInvalidRequest, "too many worker messages")
 	}
+	usedCallIDs := make(map[string]struct{})
+	for _, message := range request.Messages {
+		if message.Kind != "tool" || message.ToolCallID == "" {
+			continue
+		}
+		if !toolcallid.Valid(message.ToolCallID) {
+			return nil, requestError(ErrInvalidRequest, "invalid worker tool-call ID")
+		}
+		if _, exists := usedCallIDs[message.ToolCallID]; exists {
+			return nil, requestError(ErrInvalidRequest, "duplicate worker tool-call ID")
+		}
+		usedCallIDs[message.ToolCallID] = struct{}{}
+	}
 	var callNumber int
 	for _, message := range request.Messages {
 		totalBytes += len(message.Text) + len(message.Tool) + len(message.Arguments) + len(message.ResultID)
@@ -311,7 +351,7 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 		}
 		switch message.Kind {
 		case "guidance":
-			if message.Tool != "" || message.Arguments != "" || message.ResultID != "" ||
+			if message.ToolCallID != "" || message.Tool != "" || message.Arguments != "" || message.ResultID != "" ||
 				message.Bytes != 0 || message.ChunkCount != 0 || message.Incomplete || message.Truncated ||
 				len(message.Text) > 8192 || strings.TrimSpace(message.Text) == "" {
 				return nil, requestError(ErrInvalidRequest, "invalid guidance message")
@@ -324,7 +364,15 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 				return nil, requestError(ErrInvalidRequest, "invalid worker tool result")
 			}
 			callNumber++
-			callID := fmt.Sprintf("falco-worker-call-%d", callNumber)
+			callID := message.ToolCallID
+			if callID == "" {
+				callID = toolcallid.UniqueWorkerFallback(callNumber, usedCallIDs)
+			}
+			if !toolcallid.Valid(callID) {
+				return nil, requestError(ErrInvalidRequest, "invalid worker tool-call ID")
+			}
+			usedCallIDs[callID] = struct{}{}
+			totalBytes += 2 * len(callID)
 			body.Messages = append(body.Messages, chatMessage{
 				Role: "assistant",
 				ToolCalls: []chatToolCall{{
@@ -419,7 +467,11 @@ func DecodeWorkerResponse(data []byte, allowedTools []string) (runner.Turn, erro
 		if !validText(partial, maxWorkerHistoryBytes) {
 			return runner.Turn{}, responseError(ErrMalformedResponse, "invalid partial output")
 		}
-		return runner.Turn{Call: &runner.ToolCall{Name: call.Name, Arguments: []byte(call.Arguments)}, Partial: partial}, nil
+		return runner.Turn{Call: &runner.ToolCall{
+			ToolCallID: choice.Message.ToolCalls[0].ID,
+			Name:       call.Name,
+			Arguments:  []byte(call.Arguments),
+		}, Partial: partial}, nil
 	default:
 		return runner.Turn{}, unsupportedFinish(choice.FinishReason)
 	}
@@ -486,8 +538,10 @@ func decodeToolCall(call chatToolCall, allowed map[string]bool, maxArguments int
 	if call.Type != "function" {
 		return chatFunctionCall{}, responseError(ErrUnsupportedResponse, "non-function tool call")
 	}
-	if call.ID == "" || len(call.ID) > 256 || !utf8.ValidString(call.ID) ||
-		!functionNamePattern.MatchString(call.Function.Name) || !allowed[call.Function.Name] {
+	if !toolcallid.Valid(call.ID) {
+		return chatFunctionCall{}, responseError(ErrMalformedResponse, "invalid tool-call ID")
+	}
+	if !functionNamePattern.MatchString(call.Function.Name) || !allowed[call.Function.Name] {
 		return chatFunctionCall{}, responseError(ErrUnsupportedResponse, "unknown or invalid function call")
 	}
 	if len(call.Function.Arguments) > maxArguments || !jsonObject([]byte(call.Function.Arguments)) {

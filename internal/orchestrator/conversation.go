@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/toolcallid"
 	"falco/internal/workers"
 )
 
@@ -29,11 +30,12 @@ var errInterrupted = errors.New("conversation has pending messages")
 
 // ConversationMessage is a durable message; worker_completion content is untrusted.
 type ConversationMessage struct {
-	ID      int64
-	Kind    string
-	Content string
-	Name    string
-	InboxID int64
+	ID         int64
+	Kind       string
+	Content    string
+	Name       string
+	InboxID    int64
+	ToolCallID string
 }
 
 // RunStatus describes the current state and most recent run outcome.
@@ -70,7 +72,7 @@ func (l *Loop) History(ctx context.Context, id string, after int64, limit int) (
 		return nil, ErrConversationNotFound
 	}
 	rows, err := l.db.QueryContext(ctx, `SELECT id, CASE WHEN name = 'worker_completion' AND inbox_id IS NOT NULL
-		THEN 'worker_completion' ELSE kind END, content, name, COALESCE(inbox_id, 0)
+		THEN 'worker_completion' ELSE kind END, content, name, COALESCE(inbox_id, 0), tool_call_id
 		FROM conversation_turns WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?`, id, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read conversation history: %w", err)
@@ -79,7 +81,7 @@ func (l *Loop) History(ctx context.Context, id string, after int64, limit int) (
 	var messages []ConversationMessage
 	for rows.Next() {
 		var m ConversationMessage
-		if err := rows.Scan(&m.ID, &m.Kind, &m.Content, &m.Name, &m.InboxID); err != nil {
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Content, &m.Name, &m.InboxID, &m.ToolCallID); err != nil {
 			return nil, fmt.Errorf("scan conversation history: %w", err)
 		}
 		messages = append(messages, m)
@@ -197,25 +199,41 @@ func (l *Loop) importInboxWithBudget(ctx context.Context, id string, budget, fix
 }
 
 // appendTurnWithBudget admits a new message against the request's remaining context.
-func (l *Loop) appendTurnWithBudget(ctx context.Context, tx *sql.Tx, id, kind, name, content string, budget, fixedBytes int) (int64, error) {
-	result, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
-		VALUES (?, ?, ?, ?, ?)`, id, kind, name, content, time.Now().UTC().Format(time.RFC3339Nano))
+func (l *Loop) appendTurnWithBudget(ctx context.Context, tx *sql.Tx, id, kind, name, content, callID string,
+	usedCallIDs map[string]struct{}, budget, fixedBytes int) (int64, error) {
+	result, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, tool_call_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, id, kind, name, content, callID, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, fmt.Errorf("store conversation turn: %w", err)
+	}
+	turnID, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("read conversation turn ID: %w", err)
+	}
+	if kind == "call" && callID == "" {
+		callID = toolcallid.UniqueConversationFallback(turnID, usedCallIDs)
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET tool_call_id = ? WHERE id = ?`, callID, turnID); err != nil {
+			return 0, fmt.Errorf("store local tool-call ID: %w", err)
+		}
 	}
 	if _, err := l.contextMessagesFromBudget(ctx, tx, id, budget, fixedBytes); err != nil {
 		return 0, err
 	}
-	return result.LastInsertId()
+	return turnID, nil
 }
 
 // saveResponse serializes the inbox check with recording an answer or call.
 func (l *Loop) saveResponse(ctx context.Context, id, owner, kind, name, content string, precondition error) (int64, error) {
-	return l.saveResponseWithBudget(ctx, id, owner, kind, name, content, precondition, l.config.MaxContextBytes, 0)
+	return l.saveResponseWithCallIDAndBudget(ctx, id, owner, kind, name, content, "", precondition, l.config.MaxContextBytes, 0)
 }
 
 // saveResponseWithBudget preserves the inbox write boundary and checks response admission.
 func (l *Loop) saveResponseWithBudget(ctx context.Context, id, owner, kind, name, content string, precondition error, budget, fixedBytes int) (int64, error) {
+	return l.saveResponseWithCallIDAndBudget(ctx, id, owner, kind, name, content, "", precondition, budget, fixedBytes)
+}
+
+// saveResponseWithCallIDAndBudget persists a model response and its provider call ID atomically.
+func (l *Loop) saveResponseWithCallIDAndBudget(ctx context.Context, id, owner, kind, name, content, callID string, precondition error, budget, fixedBytes int) (int64, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -248,7 +266,26 @@ func (l *Loop) saveResponseWithBudget(ctx context.Context, id, owner, kind, name
 	if precondition != nil {
 		return 0, precondition
 	}
-	turnID, err := l.appendTurnWithBudget(ctx, tx, id, kind, name, content, budget, fixedBytes)
+	if kind == "call" {
+		if callID != "" && !toolcallid.Valid(callID) {
+			return 0, errors.New("invalid tool-call ID")
+		}
+	} else if callID != "" {
+		return 0, errors.New("tool-call ID on a non-call turn")
+	}
+	usedCallIDs := make(map[string]struct{})
+	if kind == "call" {
+		_, usedCallIDs, err = conversationCallIDs(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		if callID != "" {
+			if _, exists := usedCallIDs[callID]; exists {
+				return 0, toolcallid.ErrCollision
+			}
+		}
+	}
+	turnID, err := l.appendTurnWithBudget(ctx, tx, id, kind, name, content, callID, usedCallIDs, budget, fixedBytes)
 	if err != nil {
 		return 0, err
 	}
@@ -279,9 +316,28 @@ func (l *Loop) saveResult(ctx context.Context, id, owner string, callID int64, n
 		return err
 	}
 	defer tx.Rollback()
+	var storedCallID string
+	if err := tx.QueryRowContext(ctx, `SELECT tool_call_id FROM conversation_turns
+		WHERE id = ? AND conversation_id = ? AND kind = 'call' AND name = ?`, callID, id, name).Scan(&storedCallID); err != nil {
+		return fmt.Errorf("read operation call ID: %w", err)
+	}
+	effectiveCallIDs, _, err := conversationCallIDs(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	providerID := effectiveCallIDs[callID]
+	if providerID == "" {
+		return errors.New("operation call has no usable tool-call ID")
+	}
+	if storedCallID == "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET tool_call_id = ?
+			WHERE id = ? AND conversation_id = ? AND kind = 'call'`, providerID, callID, id); err != nil {
+			return fmt.Errorf("store local operation call ID: %w", err)
+		}
+	}
 	// Always record a bounded outcome, even if it fills the next model context.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
-		VALUES (?, 'tool', ?, ?, ?)`, id, name, content, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, tool_call_id, created_at)
+		VALUES (?, 'tool', ?, ?, ?, ?)`, id, name, content, providerID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	state, outcome := "running", "running"
@@ -321,10 +377,28 @@ func (l *Loop) Recover(ctx context.Context, id string) error {
 	}
 	next, outcome := "idle", "interrupted"
 	if pending.Valid {
+		effectiveCallIDs, _, err := conversationCallIDs(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		providerID := effectiveCallIDs[pending.Int64]
+		if providerID == "" {
+			return errors.New("pending call has no usable tool-call ID")
+		}
+		var storedCallID string
+		if err := tx.QueryRowContext(ctx, `SELECT tool_call_id FROM conversation_turns WHERE id = ?`, pending.Int64).Scan(&storedCallID); err != nil {
+			return fmt.Errorf("read abandoned call ID: %w", err)
+		}
+		if storedCallID == "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET tool_call_id = ?
+				WHERE id = ? AND conversation_id = ? AND kind = 'call'`, providerID, pending.Int64, id); err != nil {
+				return err
+			}
+		}
 		// Recovery must work even when the ordinary context budget was exhausted.
-		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
-			VALUES (?, 'tool', ?, 'Operation outcome unknown; review before continuing.', ?)`,
-			id, name, time.Now().UTC().Format(time.RFC3339Nano))
+		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, tool_call_id, created_at)
+			VALUES (?, 'tool', ?, 'Operation outcome unknown; review before continuing.', ?, ?)`,
+			id, name, providerID, time.Now().UTC().Format(time.RFC3339Nano))
 		if err != nil {
 			return err
 		}

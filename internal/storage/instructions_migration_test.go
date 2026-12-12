@@ -31,7 +31,7 @@ func TestInstructionsMigrationUpgradesVersionSix(t *testing.T) {
 	}
 	defer db.Close()
 	var version, count int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 8 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 9 {
 		t.Fatalf("schema version: %d, %v", version, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM agent_instructions`).Scan(&count); err != nil || count != 0 {
@@ -104,7 +104,7 @@ func TestCurrentVersionRejectsMissingInstructions(t *testing.T) {
 	}
 	defer raw.Close()
 	var version, count int
-	if err := raw.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 8 {
+	if err := raw.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 9 {
 		t.Fatalf("schema version: %d, %v", version, err)
 	}
 	if err := raw.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='agent_instructions'`).Scan(&count); err != nil || count != 0 {

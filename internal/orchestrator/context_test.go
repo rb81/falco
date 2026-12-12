@@ -48,13 +48,41 @@ func readArgs(id string) string {
 	return fmt.Sprintf(`{"result_id":%q,"start":1,"count":8}`, id)
 }
 
-// historyBytes measures the same text fields used by the context limit.
+// historyBytes measures the transcript fields counted by the context limit.
 func historyBytes(messages []ConversationMessage) int {
 	var size int
 	for _, m := range messages {
-		size += len(m.Name) + len(m.Content)
+		size += len(m.Name) + len(m.Content) + len(m.ToolCallID)
 	}
 	return size
+}
+
+// TestLegacyFallbackIDsCountTowardContextWithoutRewritingHistory aligns model and codec bounds.
+func TestLegacyFallbackIDsCountTowardContextWithoutRewritingHistory(t *testing.T) {
+	ctx := context.Background()
+	const callTurnID = 100
+	fallbackID := fmt.Sprintf("falco-turn-%d", callTurnID)
+	config := loopConfig()
+	config.MaxContextBytes = len("list") + len("{}") + len("list") + len("result") + 2*len(fallbackID)
+	loop, db, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		t.Fatal("context read should not invoke the model")
+		return ConversationTurn{}, nil
+	}), config)
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(id, conversation_id, kind, name, content, created_at)
+		VALUES (?, ?, 'call', 'list', '{}', 'date'),
+			(?, ?, 'tool', 'list', 'result', 'date')`, callTurnID, id, callTurnID+1, id); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := loop.contextMessages(ctx, id)
+	if err != nil || len(messages) != 2 || historyBytes(messages) != config.MaxContextBytes ||
+		messages[0].ToolCallID != fallbackID || messages[1].ToolCallID != fallbackID ||
+		messages[0].Content != "{}" || messages[1].Content != "result" {
+		t.Fatalf("legacy context and budget: %#v, %v", messages, err)
+	}
+	var storedIDs int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM conversation_turns WHERE tool_call_id != ''`).Scan(&storedIDs); err != nil || storedIDs != 0 {
+		t.Fatalf("legacy rows were rewritten: %d, %v", storedIDs, err)
+	}
 }
 
 // TestContextPrunesOldestResultForInbox preserves history and reloadable pages.

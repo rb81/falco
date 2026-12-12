@@ -20,8 +20,10 @@ bypass them.
 
 Tool arguments must be JSON objects. The runner normalizes them before dispatch
 and detects repeated identical calls. It enforces each worker's tool-call and
-time limits, plus a 512 KiB and 4,096-message history ceiling. This is a safety
-ceiling, not model-aware token counting or context pruning. Tool outputs are
+time limits, plus a 512 KiB and 4,096-message history ceiling. The byte limit
+covers the worker goal, task instructions, guidance, tool history and both
+serialized copies of each call ID. This is a safety ceiling, not model-aware
+token counting or context pruning. Tool outputs are
 stored as results: small complete outputs enter the model's history; larger or
 incomplete outputs are represented by their result ID and size metadata.
 Result-search and paging tools are not yet connected to the model.
@@ -29,6 +31,14 @@ Tool outputs are untrusted data; future model adapters must not treat them as
 instructions or policy.
 The pure [Chat Completions codec](chat-completions.md) preserves these outputs
 as tool-role data but does not prevent prompt injection or dispatch tools.
+Provider tool-call IDs are carried into the paired tool-result message in the
+runner's in-memory history. Injected models without IDs receive local
+`falco-worker-call-{call number}` IDs; pre-existing history without IDs uses
+the same call-order fallback. A fallback gets a `-local-N` suffix when it
+would collide with a provider ID. Repeated provider IDs are rejected before
+dispatch. The history byte limit counts the ID in both the assistant call and
+the tool response. Worker call history is not durable and is not replayed after
+a restart.
 
 Workers do not receive the core personality or general user instructions.
 Their model requests contain the worker definition and messages only. Core

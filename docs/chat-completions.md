@@ -37,11 +37,31 @@ shapes through `ErrMalformedResponse`, `ErrUnsupportedResponse` and
 refusals, deprecated function calls and non-stop finish reasons are not
 represented. The codec itself has no service endpoint or network integration.
 
-Internal history does not store provider-issued tool-call IDs. The codec
-therefore creates local IDs to pair each assistant call with its tool result
-within a request. This has not been tested against compatible servers that
-require the original provider IDs in later requests. No persistence or schema
-migration is included.
+Provider-issued tool-call IDs are retained on both the durable orchestrator
+call and its matching tool result, and are replayed unchanged in later
+assistant and tool messages. Worker calls retain their IDs in the runner's
+in-memory history for that run. Worker call history is not durable and is not
+replayed after worker recovery.
+The worker's 512 KiB history budget includes its goal and task instructions,
+plus both the assistant-call and tool-response copies of each ID.
+
+Pre-ID conversation transcripts and injected models that omit an ID remain
+usable. Falco assigns `falco-turn-{turn ID}` for a conversation call and
+`falco-worker-call-{call number}` for a worker call. The conversation fallback
+is based on the durable turn ID, and the worker fallback on call order. If a
+provider ID already uses a fallback value, Falco appends `-local-N` to the
+generated fallback rather than rewriting the provider ID. Legacy rows remain
+unchanged; their effective fallback is resolved consistently for the current
+transcript.
+IDs must be nonempty, valid UTF-8, at most 256 bytes and contain no control
+characters; the codec does not trim or rewrite valid provider IDs.
+
+Repeated provider IDs in one replay history are rejected because preserving
+them would make call/result matching ambiguous. A newly returned ID that
+collides with an earlier call is rejected before that operation is dispatched.
+There is no lossless way to repair a transcript that already contains repeated
+provider IDs without changing provider data; such a history needs review before
+it can be replayed.
 
 The protocol mapping follows the
 [OpenAI Chat Completions API reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/)

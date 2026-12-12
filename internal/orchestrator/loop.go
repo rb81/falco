@@ -14,6 +14,7 @@ import (
 
 	"falco/internal/instructions"
 	"falco/internal/storage"
+	"falco/internal/toolcallid"
 )
 
 const (
@@ -42,8 +43,9 @@ type ConversationRequest struct {
 
 // ConversationCall names an internal operation and its JSON object arguments.
 type ConversationCall struct {
-	Name      string
-	Arguments []byte
+	ToolCallID string
+	Name       string
+	Arguments  []byte
 }
 
 // ConversationTurn contains exactly one internal call or final answer.
@@ -171,7 +173,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", err
 		}
 		var precondition error
-		var kind, name, content string
+		var kind, name, content, callID string
 		var nextRepeats int
 		if (turn.Call == nil) == (turn.Answer == "") {
 			precondition = errors.New("model returned an invalid turn")
@@ -184,11 +186,19 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 		} else {
 			kind, name = "call", turn.Call.Name
+			callID = turn.Call.ToolCallID
+			if callID != "" && !toolcallid.Valid(callID) {
+				precondition = errors.New("model returned an invalid tool-call ID")
+			}
 			args, err := canonicalCall(name, turn.Call.Arguments)
 			if err != nil {
-				precondition = err
+				if precondition == nil {
+					precondition = err
+				}
 			} else {
 				content = string(args)
+			}
+			if precondition == nil {
 				if toolCalls >= l.config.MaxToolCalls {
 					precondition = fmt.Errorf("%w: tool calls", ErrLoopLimit)
 				}
@@ -197,13 +207,13 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				if key == previous {
 					nextRepeats = repeats + 1
 				}
-				if precondition == nil && nextRepeats >= l.config.LoopThreshold {
+				if nextRepeats >= l.config.LoopThreshold {
 					precondition = fmt.Errorf("%w: repeated tool call", ErrLoopLimit)
 				}
 			}
 		}
-		turnID, err := l.saveResponseWithBudget(
-			runCtx, id, owner, kind, name, content, precondition, messageBudget, instructionBytes,
+		turnID, err := l.saveResponseWithCallIDAndBudget(
+			runCtx, id, owner, kind, name, content, callID, precondition, messageBudget, instructionBytes,
 		)
 		if errors.Is(err, errInterrupted) {
 			continue

@@ -36,7 +36,12 @@ with inserts, updates and deletes. Version 7 adds bounded, user-editable agent
 validate its table rather than recreating it if missing. Version 8 adds worker
 origins and a durable handoff queue without changing existing workers or inbox
 history; earlier workers have no inferred origin. Later opens validate the
-handoff tables. Schema matching
+handoff tables. Version 9 adds durable tool-call IDs to conversation turns so
+provider IDs are replayed unchanged on the paired call and tool result. Existing
+turns retain an empty ID and use the codec's turn-scoped local fallback.
+An existing column with an incompatible type, nullability or default is
+rejected rather than adopted by name.
+Schema matching
 is deliberately conservative: equivalent but differently written definitions
 may also be rejected. Migrations run in one transaction; failure leaves the
 previous schema, version and records intact. This is not a general validation of
