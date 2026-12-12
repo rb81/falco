@@ -61,7 +61,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version < 0 || version > 7 {
+	if version < 0 || version > 8 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	if version == 1 {
@@ -143,10 +143,37 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	} else if err := installTableGroup(ctx, tx, instructionsTables, true); err != nil {
 		return fmt.Errorf("validate instructions schema: %w", err)
 	}
+	if version < 8 {
+		if err := installTableGroup(ctx, tx, handoffTables, false); err != nil {
+			return fmt.Errorf("create worker handoff schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX worker_handoffs_pending ON worker_handoffs(inbox_id, id)`); err != nil {
+			return fmt.Errorf("create worker handoff index: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 8"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	} else if err := installTableGroup(ctx, tx, handoffTables, true); err != nil {
+		return fmt.Errorf("validate worker handoff schema: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)
 	}
 	return nil
+}
+
+var handoffTables = []auxiliaryTable{
+	{"worker_origins", `CREATE TABLE worker_origins (
+ worker_id TEXT PRIMARY KEY REFERENCES workers(id),
+ conversation_id TEXT NOT NULL REFERENCES conversations(id)
+)`},
+	{"worker_handoffs", `CREATE TABLE worker_handoffs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ worker_id TEXT NOT NULL UNIQUE REFERENCES worker_origins(worker_id),
+ content TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ inbox_id INTEGER UNIQUE REFERENCES inbox_messages(id)
+)`},
 }
 
 const resultsSchema = `

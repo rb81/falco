@@ -69,7 +69,7 @@ func TestAdoptLegacyTables(t *testing.T) {
 				if err != nil || hash != "stored hash" || core != "core" || pref != "preference" || sessions != 1 {
 					t.Fatalf("legacy data: %q %q %q %d, %v", hash, core, pref, sessions, err)
 				}
-				if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
+				if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
 					t.Fatalf("version: %d, %v", version, err)
 				}
 				db.Close()
@@ -180,7 +180,7 @@ func TestVersionFourAddsMissingTables(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM conversations WHERE id='existing'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("existing conversation: %d, %v", count, err)
 	}
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 7 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 8 {
 		t.Fatalf("upgraded version: %d, %v", version, err)
 	}
 	if err := db.QueryRow(`PRAGMA schema_version`).Scan(&schemaVersion); err != nil {
@@ -225,7 +225,7 @@ func TestVersionSevenRejectsMissingTables(t *testing.T) {
 	}
 	defer raw.Close()
 	var version, count int
-	if err := raw.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 7 {
+	if err := raw.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 8 {
 		t.Fatalf("version changed: %d, %v", version, err)
 	}
 	if err := raw.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='auth_sessions'`).Scan(&count); err != nil || count != 0 {

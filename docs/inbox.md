@@ -1,9 +1,16 @@
 <!-- Describes message delivery and internal conversation search. -->
 # Message inbox
 
-The internal inbox stores user messages for conversations and guidance for
-workers using the same ordered queue. It does not connect a model or provide a
-user interface.
+Worker completion notifications share the conversation inbox but are
+identified as untrusted `worker_completion` messages when imported into the
+orchestrator transcript. A durable handoff waits outside the bounded inbox if
+it is full and is retried by the conversation loop. Direct inbox consumers
+must coordinate ownership and must not acknowledge messages intended for
+that loop. See [worker storage](workers.md).
+
+The internal inbox stores user messages and worker notifications for
+conversations, and guidance for workers, using the same ordered queue. It does
+not connect a model or provide a user interface.
 
 Create a conversation before sending it messages. Each message contains
 non-blank UTF-8 text of at most 8,192 bytes. Each recipient can have at most

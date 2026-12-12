@@ -118,6 +118,11 @@ func decodeArgs(name string, raw []byte, target any) error {
 
 // dispatch validates arguments and calls exactly one allowed gateway operation.
 func (l *Loop) dispatch(ctx context.Context, name string, raw []byte) (string, bool, error) {
+	return l.dispatchForConversation(ctx, "", name, raw)
+}
+
+// dispatchForConversation binds creation to the core-selected conversation.
+func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name string, raw []byte) (string, bool, error) {
 	var value any
 	var err error
 	mutating := false
@@ -153,11 +158,14 @@ func (l *Loop) dispatch(ctx context.Context, name string, raw []byte) (string, b
 		if err := decodeArgs(name, raw, &a); err != nil {
 			return "", false, err
 		}
+		if conversationID == "" {
+			return "", false, errors.New("worker spawn requires an originating conversation")
+		}
 		mutating = true
-		value, err = l.gateway.Spawn(ctx, workers.Definition{
+		value, err = l.gateway.spawn(ctx, workers.Definition{
 			Goal: a.Goal, Instructions: a.Instructions, Model: a.Model,
 			Tools: a.Tools, MaxToolCalls: a.MaxToolCalls, MaxSeconds: a.MaxSeconds,
-		})
+		}, conversationID)
 	case "list":
 		var a struct {
 			Offset int `json:"offset"`

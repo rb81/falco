@@ -109,9 +109,17 @@ func New(ctx context.Context, ws *workers.Store, rs *results.Store, run *runner.
 
 // Spawn queues a worker only when its requested limits fit the configured policy.
 func (g *Gateway) Spawn(ctx context.Context, definition workers.Definition) (workers.Worker, error) {
+	return g.spawn(ctx, definition, "")
+}
+
+// spawn applies policy and binds loop-created workers to their originating conversation.
+func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conversationID string) (workers.Worker, error) {
 	if definition.MaxToolCalls < 1 || definition.MaxToolCalls > g.limits.MaxToolCalls ||
 		definition.MaxSeconds < 1 || definition.MaxSeconds > g.limits.MaxSeconds {
 		return workers.Worker{}, errors.New("worker limits exceed configured policy")
+	}
+	if conversationID != "" {
+		return g.workers.CreateForConversation(ctx, definition, conversationID)
 	}
 	return g.workers.Create(ctx, definition)
 }

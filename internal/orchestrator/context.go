@@ -80,7 +80,8 @@ func (l *Loop) contextMessagesFrom(ctx context.Context, db contextReader, id str
 	if size > int64(l.config.MaxContextBytes) {
 		return nil, fmt.Errorf("%w: conversation context cannot be reclaimed", ErrLoopLimit)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id, kind,
+	rows, err := db.QueryContext(ctx, `SELECT id,
+		CASE WHEN name = 'worker_completion' AND inbox_id IS NOT NULL THEN 'worker_completion' ELSE kind END,
 		CASE WHEN length(CAST(content AS BLOB)) <= ? THEN content ELSE '' END,
 		CASE WHEN length(CAST(name AS BLOB)) <= ? THEN name ELSE '' END,
 		COALESCE(inbox_id, 0), length(CAST(content AS BLOB)), length(CAST(name AS BLOB))

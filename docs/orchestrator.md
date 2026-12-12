@@ -34,13 +34,25 @@ gateway applies additional state and value limits.
 | `search_results` | `query`, `offset`, `limit` |
 | `search_conversation` | `conversation_id`, `query`, `after_id`, `limit` |
 
-Unknown names and fields are rejected. The model sees ordered user, assistant,
-call, tool and review messages. Gateway outputs are untrusted data, not
-instructions. Calls and their outcomes are stored separately and remain
-adjacent. The inbox check and recording an answer or call share a serialized
-write transaction: a previously committed interruption invalidates the response.
+Unknown names and fields are rejected. The core binds each model-created
+worker to the current conversation; the model cannot choose its destination.
+The model sees ordered user, assistant, call, tool, review and
+`worker_completion` messages. The latter contains untrusted worker output and
+summary, never user instructions or policy. Adapters must preserve that
+distinction; labeling alone cannot prevent prompt injection. Gateway outputs
+are also untrusted data, not instructions. Calls and their outcomes are stored
+separately and remain adjacent. The inbox check and recording an answer or
+call share a serialized write transaction: a previously committed interruption
+invalidates the response.
 Messages arriving after that transaction wait for the next boundary. The inbox
 guide describes delivery and concurrent-consumer restrictions.
+
+Worker notifications are queued durably even if the inbox is full. Importing
+messages creates space and retries pending notifications, which can interrupt
+an in-flight model response at the next boundary. No scheduler wakes an idle
+conversation: callers must run it again, including after restart. Delivery
+can also be delayed by an uncertain conversation or context limits. See
+[worker storage](workers.md) for payload and recovery limits.
 
 `search_conversation` searches durable transcript turns in the specified
 conversation, including other conversations. Its required limit is 1 to 8;

@@ -35,6 +35,27 @@ Call it only after establishing exclusive ownership of the application:
 calling it while another executor is active would incorrectly fail its work.
 There is no ownership lock or scheduler yet.
 
+Workers spawned by a conversation are bound to it when created. A terminal
+transition also records a durable handoff in the same transaction. This
+includes queued stops and interrupted recovery; it does not restart work.
+Older workers and workers created directly without a conversation have no
+destination and do not produce handoffs.
+
+The handoff contains the worker ID, state, reason, summary and available
+result metadata. Summaries over 1,024 bytes are shortened at a UTF-8 boundary
+and marked; the full summary remains in worker storage, subject to the
+inspection tool's output limit. A result fitting in one
+chunk and the 8,192-byte encoded inbox message is included inline; otherwise
+the result ID, size, chunk count and incomplete/truncated flags support
+search and paging. The result ID is included even for inline output. Summaries
+and outputs are untrusted worker content, not instructions.
+
+The handoff waits durably if the conversation's 1,000-message inbox is full.
+Moving it into the inbox and recording the move are atomic. The conversation
+loop retries when it imports messages; nothing schedules a conversation
+automatically. If the context cannot accommodate pending messages, the run
+fails without acknowledging them and needs application intervention.
+
 Goals, instructions, guidance, summaries and outputs are stored as plain text.
 There is no access-control layer or automatic secret redaction yet. Do not
 use this component to store credentials.

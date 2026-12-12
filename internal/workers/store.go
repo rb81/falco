@@ -158,6 +158,19 @@ func nowText() string {
 
 // Create stores a queued worker and its first event together.
 func (s *Store) Create(ctx context.Context, def Definition) (Worker, error) {
+	return s.create(ctx, def, "")
+}
+
+// CreateForConversation binds the worker to an existing conversation atomically.
+func (s *Store) CreateForConversation(ctx context.Context, def Definition, conversationID string) (Worker, error) {
+	if conversationID == "" {
+		return Worker{}, errors.New("empty originating conversation")
+	}
+	return s.create(ctx, def, conversationID)
+}
+
+// create persists the worker, optional origin and creation event together.
+func (s *Store) create(ctx context.Context, def Definition, conversationID string) (Worker, error) {
 	if err := validateDefinition(def); err != nil {
 		return Worker{}, err
 	}
@@ -182,6 +195,11 @@ func (s *Store) Create(ctx context.Context, def Definition) (Worker, error) {
 		def.Model, string(tools), def.MaxToolCalls, def.MaxSeconds, Queued, now, now)
 	if err != nil {
 		return Worker{}, fmt.Errorf("create worker: %w", err)
+	}
+	if conversationID != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_origins(worker_id, conversation_id) VALUES (?, ?)`, workerID, conversationID); err != nil {
+			return Worker{}, fmt.Errorf("bind worker origin: %w", err)
+		}
 	}
 	if err := addEvent(ctx, tx, workerID, Queued, "created", now); err != nil {
 		return Worker{}, err
@@ -329,6 +347,11 @@ func (s *Store) RequestStop(ctx context.Context, id string) error {
 	if err := addEvent(ctx, tx, id, status, detail, now); err != nil {
 		return err
 	}
+	if status == Stopped {
+		if err := recordHandoff(ctx, tx, id, now); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit stop request: %w", err)
 	}
@@ -368,6 +391,9 @@ func (s *Store) Finish(ctx context.Context, id string, status Status, reason Rea
 	if err := addEvent(ctx, tx, id, status, string(reason), now); err != nil {
 		return err
 	}
+	if err := recordHandoff(ctx, tx, id, now); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit worker finish: %w", err)
 	}
@@ -405,6 +431,9 @@ func (s *Store) Recover(ctx context.Context) (int, error) {
 	}
 	for _, id := range ids {
 		if err := addEvent(ctx, tx, id, Failed, string(Interrupted), now); err != nil {
+			return 0, err
+		}
+		if err := recordHandoff(ctx, tx, id, now); err != nil {
 			return 0, err
 		}
 	}

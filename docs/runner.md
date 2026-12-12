@@ -35,6 +35,9 @@ Limit, stop and failure outcomes store an incomplete worker result and reason.
 Tool errors can also leave a separate incomplete tool result. Saving the result
 and changing worker state are separate transactions; a crash between them can
 leave an unlinked result and an interrupted worker.
+The terminal state and its conversation handoff are committed together.
+Recovery reports interruption rather than replaying a worker whose result may
+have been saved before a crash.
 
 `Stop` records the request and cancels an active call. Time limits and stop
 requests rely on the model and tool dispatcher honoring their contexts. If

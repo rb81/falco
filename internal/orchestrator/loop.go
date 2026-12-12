@@ -196,7 +196,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 		previous, repeats = name+"\x00"+content, nextRepeats
 		toolCalls++
-		output, mutating, callErr := l.dispatch(runCtx, name, []byte(content))
+		output, mutating, callErr := l.dispatchForConversation(runCtx, id, name, []byte(content))
 		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		uncertain := mutating && callErr != nil
 		if callErr != nil {

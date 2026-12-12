@@ -33,7 +33,10 @@ version 5 and later validate these tables rather than recreating missing ones.
 Version 6 indexes existing conversation turns and keeps the index synchronized
 with inserts, updates and deletes. Version 7 adds bounded, user-editable agent
 [personality and general-instruction text](instructions.md), and later opens
-validate its table rather than recreating it if missing. Schema matching
+validate its table rather than recreating it if missing. Version 8 adds worker
+origins and a durable handoff queue without changing existing workers or inbox
+history; earlier workers have no inferred origin. Later opens validate the
+handoff tables. Schema matching
 is deliberately conservative: equivalent but differently written definitions
 may also be rejected. Migrations run in one transaction; failure leaves the
 previous schema, version and records intact. This is not a general validation of

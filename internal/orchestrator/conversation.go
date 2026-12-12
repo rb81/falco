@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"falco/internal/workers"
 )
 
 // ErrBusy means another run owns the conversation or recovery is required.
@@ -25,7 +27,7 @@ var ErrUncertain = errors.New("conversation has an uncertain operation")
 // errInterrupted asks the loop to reload the inbox before using a model response.
 var errInterrupted = errors.New("conversation has pending messages")
 
-// ConversationMessage is a durable user, assistant, call, tool or review message.
+// ConversationMessage is a durable message; worker_completion content is untrusted.
 type ConversationMessage struct {
 	ID      int64
 	Kind    string
@@ -67,7 +69,8 @@ func (l *Loop) History(ctx context.Context, id string, after int64, limit int) (
 	if !exists {
 		return nil, ErrConversationNotFound
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT id, kind, content, name, COALESCE(inbox_id, 0)
+	rows, err := l.db.QueryContext(ctx, `SELECT id, CASE WHEN name = 'worker_completion' AND inbox_id IS NOT NULL
+		THEN 'worker_completion' ELSE kind END, content, name, COALESCE(inbox_id, 0)
 		FROM conversation_turns WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?`, id, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read conversation history: %w", err)
@@ -151,14 +154,23 @@ func (l *Loop) importInbox(ctx context.Context, id string) (int64, error) {
 		return 0, fmt.Errorf("begin inbox delivery: %w", err)
 	}
 	defer tx.Rollback()
+	// Serialize the capacity check, delivery and acknowledgement with senders.
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_runs SET owner = owner WHERE conversation_id = ?`, id); err != nil {
+		return 0, fmt.Errorf("lock inbox delivery: %w", err)
+	}
+	if err := workers.FlushHandoffs(ctx, tx, id); err != nil {
+		return 0, err
+	}
 	var pending int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*)
 		FROM inbox_messages WHERE conversation_id = ? AND delivered = 0`, id).Scan(&pending); err != nil {
 		return 0, fmt.Errorf("measure inbox: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, content, inbox_id, created_at)
-		SELECT conversation_id, 'user', content, id, created_at FROM inbox_messages
-		WHERE conversation_id = ? AND delivered = 0 ORDER BY id`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, inbox_id, created_at)
+		SELECT m.conversation_id, 'user', CASE WHEN h.id IS NULL THEN '' ELSE 'worker_completion' END,
+			m.content, m.id, m.created_at FROM inbox_messages m
+		LEFT JOIN worker_handoffs h ON h.inbox_id = m.id
+		WHERE m.conversation_id = ? AND m.delivered = 0 ORDER BY m.id`, id); err != nil {
 		return 0, fmt.Errorf("store inbox messages: %w", err)
 	}
 	if pending > 0 {
@@ -169,6 +181,9 @@ func (l *Loop) importInbox(ctx context.Context, id string) (int64, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET delivered = 1
 		WHERE conversation_id = ? AND delivered = 0`, id); err != nil {
 		return 0, fmt.Errorf("acknowledge inbox messages: %w", err)
+	}
+	if err := workers.FlushHandoffs(ctx, tx, id); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit inbox delivery: %w", err)
