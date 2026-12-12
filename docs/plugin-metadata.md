@@ -1,0 +1,81 @@
+# Plugin metadata
+
+`internal/pluginmeta` reads metadata without executing JavaScript. It does not
+install plugins, grant permissions, make requests or provide a runtime.
+
+A UTF-8 plugin starts immediately with a comment containing one YAML document:
+
+```js
+/*
+---
+id: example-provider
+name: Example provider
+version: 1.0.0
+adapter: inference
+purpose: Connect to a compatible service.
+permissions:
+  helpers: [http, log]
+  destinations:
+    - from_setting: base_url
+  secret_bindings:
+    - setting: api_key
+      destination:
+        from_setting: base_url
+      header: Authorization
+  raw_secrets: []
+settings:
+  - name: base_url
+    label: Base URL
+    type: url
+    required: true
+  - name: api_key
+    label: API key
+    type: secret
+skill: |
+  Describe how to use this provider here.
+supports: [temperature]
+capabilities: [tools, streaming]
+---
+*/
+```
+
+The whole file is limited to 1 MiB and the YAML to 64 KiB. LF and CRLF line
+endings work. Unknown or duplicate keys, aliases, anchors, nulls, multiple
+documents and incompatible YAML types are rejected. The parser also limits
+YAML depth and node count. A comment terminator cannot occur in the YAML.
+
+IDs use lowercase letters, digits and internal hyphens; versions use semantic
+versioning. `name`, `purpose`, `adapter` and `permissions` are required.
+Adapters currently recognized are `inference` and `mcp`. Only inference accepts
+`supports`, `capabilities`, and `options`. The current supported declarations
+are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
+`tools`, `streaming`, `vision`. An `options` schema requires `options` in
+`supports`; it uses the same list format as settings. These lists are initial
+metadata conventions, not implemented adapter contracts.
+
+Each setting has a unique lowercase underscore-separated `name`, a `label`,
+and a `type`: `string`, `url`, `secret`, `integer`, `number`, `boolean` or
+`enum`. Optional fields are `help`, `required`, `min_length`, `max_length`,
+`pattern`, `min`, `max`, `options` and `default`. Text lengths count Unicode
+code points; patterns use Go's RE2 syntax. Enum options are unique nonempty
+strings. Rules must match the setting type and defaults must satisfy the rules.
+Secret defaults are forbidden. URLs must be absolute HTTP(S), without user
+credentials or fragments. This syntax check does not authorize destinations,
+resolve DNS, or block private addresses.
+
+`ValidateSettings` accepts a map of setting names to Go values: strings,
+booleans, and `int`, `int64`, or `float64` numbers. Integers must be exact and
+within the safe JSON integer range. Text values are bounded to 64 KiB.
+Unknown, missing required and invalid values return errors without printing the
+values. A valid default satisfies a missing required setting, but the method
+does not insert defaults. Call it only on metadata returned by `Parse`.
+
+The helper allow-list is `http`, `log`, `crypto`, and `time`. Each destination
+specifies either `url` or `from_setting`; the latter must refer to a URL
+setting. Destinations require the `http` helper. A `raw_secrets` entry names a
+secret setting the plugin asks to read. Every other secret setting needs at
+least one `secret_bindings` entry naming a declared destination and an HTTP
+header. Bindings describe the intended injection scope; no injection or
+permission enforcement exists here. Actual secret handling, destination
+matching, redirects, DNS and network restrictions must be enforced by future
+code before a plugin is run.

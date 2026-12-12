@@ -1,0 +1,315 @@
+// This file validates metadata declarations and supplied setting values.
+package pluginmeta
+
+import (
+	"fmt"
+	"math"
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+)
+
+var (
+	idPattern      = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	namePattern    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	headerPattern  = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+)
+
+// validate checks cross-field rules that YAML types alone cannot express.
+func (m *Metadata) validate(root *yaml.Node) error {
+	if len(m.ID) > 128 || !idPattern.MatchString(m.ID) {
+		return fmt.Errorf("id must be a lowercase hyphenated identifier")
+	}
+	if strings.TrimSpace(m.Name) == "" || strings.TrimSpace(m.Purpose) == "" {
+		return fmt.Errorf("name and purpose must not be empty")
+	}
+	match := versionPattern.FindStringSubmatch(m.Version)
+	if len(m.Version) > 128 || match == nil {
+		return fmt.Errorf("version must be semantic versioning")
+	}
+	for _, part := range strings.Split(match[4], ".") {
+		if len(part) > 1 && part[0] == '0' && strings.Trim(part, "0123456789") == "" {
+			return fmt.Errorf("version has a numeric prerelease with a leading zero")
+		}
+	}
+	if m.Adapter != "inference" && m.Adapter != "mcp" {
+		return fmt.Errorf("unknown adapter %q", m.Adapter)
+	}
+	if !hasField(root, "permissions") {
+		return fmt.Errorf("permissions is required")
+	}
+	if m.Adapter != "inference" && (hasField(root, "supports") || hasField(root, "capabilities") || hasField(root, "options")) {
+		return fmt.Errorf("supports, capabilities and options are only defined for inference")
+	}
+	if err := uniqueAllowed("helpers", m.Permissions.Helpers, map[string]bool{"http": true, "log": true, "crypto": true, "time": true}); err != nil {
+		return err
+	}
+	if err := uniqueAllowed("capabilities", m.Capabilities, map[string]bool{"tools": true, "streaming": true, "vision": true}); err != nil {
+		return err
+	}
+	if err := uniqueAllowed("supports", m.Supports, map[string]bool{"temperature": true, "top_p": true, "stop": true, "reasoning": true, "options": true}); err != nil {
+		return err
+	}
+	settings, err := validateSchema(m.Settings)
+	if err != nil {
+		return fmt.Errorf("settings: %w", err)
+	}
+	if _, err := validateSchema(m.Options); err != nil {
+		return fmt.Errorf("options: %w", err)
+	}
+	if hasField(root, "options") && !contains(m.Supports, "options") {
+		return fmt.Errorf("options schema requires options in supports")
+	}
+	if len(m.Permissions.Destinations) > 0 && !contains(m.Permissions.Helpers, "http") {
+		return fmt.Errorf("destinations require the http helper")
+	}
+	destinations := map[string]bool{}
+	for _, d := range m.Permissions.Destinations {
+		if (d.URL == nil) == (d.FromSetting == nil) {
+			return fmt.Errorf("destination must select exactly one of url or from_setting")
+		}
+		if d.URL != nil {
+			if !validURL(*d.URL) {
+				return fmt.Errorf("destination url must be an absolute HTTP(S) URL without credentials or fragment")
+			}
+		} else {
+			if settings[*d.FromSetting] != "url" {
+				return fmt.Errorf("destination from_setting %q must name a url setting", *d.FromSetting)
+			}
+		}
+		key := destinationKey(d)
+		if destinations[key] {
+			return fmt.Errorf("duplicate destination")
+		}
+		destinations[key] = true
+	}
+	secrets := map[string]bool{}
+	for _, name := range m.Permissions.RawSecrets {
+		if secrets[name] || settings[name] != "secret" {
+			return fmt.Errorf("raw_secrets must uniquely name secret settings: %q", name)
+		}
+		secrets[name] = true
+	}
+	bindings := map[string]bool{}
+	bound := map[string]bool{}
+	for _, binding := range m.Permissions.SecretBindings {
+		d := binding.Destination
+		if settings[binding.Setting] != "secret" || (d.URL == nil) == (d.FromSetting == nil) ||
+			!destinations[destinationKey(d)] || len(binding.Header) > 256 || !headerPattern.MatchString(binding.Header) {
+			return fmt.Errorf("secret binding must name a secret, declared destination and valid header")
+		}
+		key := binding.Setting + "\x00" + destinationKey(d) + "\x00" + strings.ToLower(binding.Header)
+		if bindings[key] {
+			return fmt.Errorf("duplicate secret binding for %q", binding.Setting)
+		}
+		bindings[key] = true
+		bound[binding.Setting] = true
+	}
+	for name, typ := range settings {
+		if typ == "secret" && !secrets[name] && !bound[name] {
+			return fmt.Errorf("secret setting %q requires a binding or raw_secrets declaration", name)
+		}
+	}
+	return nil
+}
+
+// destinationKey identifies an already validated destination by its declaration.
+func destinationKey(d Destination) string {
+	if d.URL != nil {
+		return "url:" + *d.URL
+	}
+	if d.FromSetting != nil {
+		return "setting:" + *d.FromSetting
+	}
+	return ""
+}
+
+// hasField distinguishes an omitted field from an explicitly empty field.
+func hasField(n *yaml.Node, name string) bool {
+	for i := 0; i < len(n.Content); i += 2 {
+		if n.Content[i].Value == name {
+			return true
+		}
+	}
+	return false
+}
+
+// uniqueAllowed rejects repeated and unsupported declarations.
+func uniqueAllowed(field string, values []string, allowed map[string]bool) error {
+	seen := map[string]bool{}
+	for _, value := range values {
+		if !allowed[value] || seen[value] {
+			return fmt.Errorf("%s contains unknown or duplicate value %q", field, value)
+		}
+		seen[value] = true
+	}
+	return nil
+}
+
+// contains reports whether a declaration includes a particular value.
+func contains(values []string, value string) bool {
+	for _, v := range values {
+		if v == value {
+			return true
+		}
+	}
+	return false
+}
+
+// validateSchema checks each setting and returns its type by name.
+func validateSchema(schema []Setting) (map[string]string, error) {
+	names := map[string]string{}
+	for _, s := range schema {
+		if len(s.Name) > 128 || !namePattern.MatchString(s.Name) || names[s.Name] != "" {
+			return nil, fmt.Errorf("invalid or duplicate setting name %q", s.Name)
+		}
+		if strings.TrimSpace(s.Label) == "" {
+			return nil, fmt.Errorf("%s: label is required", s.Name)
+		}
+		switch s.Type {
+		case "string", "url", "secret", "integer", "number", "boolean", "enum":
+		default:
+			return nil, fmt.Errorf("%s: unknown type %q", s.Name, s.Type)
+		}
+		names[s.Name] = s.Type
+		text := s.Type == "string" || s.Type == "url" || s.Type == "secret"
+		numeric := s.Type == "integer" || s.Type == "number"
+		if !text && (s.MinLength != nil || s.MaxLength != nil || s.Pattern != "") {
+			return nil, fmt.Errorf("%s: text rules require a text type", s.Name)
+		}
+		if s.MinLength != nil && *s.MinLength < 0 || s.MaxLength != nil && *s.MaxLength < 0 ||
+			s.MinLength != nil && s.MaxLength != nil && *s.MinLength > *s.MaxLength {
+			return nil, fmt.Errorf("%s: invalid length bounds", s.Name)
+		}
+		if s.Pattern != "" {
+			if _, err := regexp.Compile(s.Pattern); err != nil {
+				return nil, fmt.Errorf("%s: invalid pattern: %w", s.Name, err)
+			}
+		}
+		if !numeric && (s.Min != nil || s.Max != nil) {
+			return nil, fmt.Errorf("%s: numeric rules require a numeric type", s.Name)
+		}
+		if s.Min != nil && (math.IsNaN(*s.Min) || math.IsInf(*s.Min, 0)) ||
+			s.Max != nil && (math.IsNaN(*s.Max) || math.IsInf(*s.Max, 0)) ||
+			s.Min != nil && s.Max != nil && *s.Min > *s.Max {
+			return nil, fmt.Errorf("%s: invalid numeric bounds", s.Name)
+		}
+		if s.Type == "enum" {
+			if len(s.Options) == 0 {
+				return nil, fmt.Errorf("%s: enum requires options", s.Name)
+			}
+			seen := map[string]bool{}
+			for _, option := range s.Options {
+				if strings.TrimSpace(option) == "" || seen[option] {
+					return nil, fmt.Errorf("%s: enum options must be nonempty and unique", s.Name)
+				}
+				seen[option] = true
+			}
+		} else if s.Options != nil {
+			return nil, fmt.Errorf("%s: options require an enum", s.Name)
+		}
+		if s.Default.Kind != 0 {
+			if s.Type == "secret" {
+				return nil, fmt.Errorf("%s: secret defaults are not allowed", s.Name)
+			}
+			if s.Type == "integer" && s.Default.Tag != "!!int" {
+				return nil, fmt.Errorf("%s: integer default must be an integer", s.Name)
+			}
+			var value any
+			if err := s.Default.Decode(&value); err != nil {
+				return nil, fmt.Errorf("%s: invalid default", s.Name)
+			}
+			if err := validateValue(s, value); err != nil {
+				return nil, fmt.Errorf("%s: invalid default: %w", s.Name, err)
+			}
+		}
+	}
+	return names, nil
+}
+
+// ValidateSettings rejects unknown, missing, or invalid supplied settings.
+// It does not insert defaults or grant the declared permissions.
+func (m *Metadata) ValidateSettings(values map[string]any) error {
+	schema := make(map[string]Setting, len(m.Settings))
+	for _, setting := range m.Settings {
+		schema[setting.Name] = setting
+	}
+	for name, value := range values {
+		setting, ok := schema[name]
+		if !ok {
+			return fmt.Errorf("unknown setting %q", name)
+		}
+		if err := validateValue(setting, value); err != nil {
+			return fmt.Errorf("setting %q: %w", name, err)
+		}
+	}
+	for _, setting := range m.Settings {
+		if _, ok := values[setting.Name]; !ok && setting.Required && setting.Default.Kind == 0 {
+			return fmt.Errorf("required setting %q is missing", setting.Name)
+		}
+	}
+	return nil
+}
+
+// validateValue checks a value without including potentially secret contents in errors.
+func validateValue(s Setting, value any) error {
+	switch s.Type {
+	case "string", "url", "secret", "enum":
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("expected %s", s.Type)
+		}
+		length := utf8.RuneCountInString(v)
+		if len(v) > MaxFrontmatterBytes || !utf8.ValidString(v) || s.Required && strings.TrimSpace(v) == "" ||
+			s.MinLength != nil && length < *s.MinLength || s.MaxLength != nil && length > *s.MaxLength {
+			return fmt.Errorf("invalid text length or content")
+		}
+		if s.Pattern != "" {
+			pattern, err := regexp.Compile(s.Pattern)
+			if err != nil || !pattern.MatchString(v) {
+				return fmt.Errorf("invalid pattern or value does not match pattern")
+			}
+		}
+		if s.Type == "url" && !validURL(v) {
+			return fmt.Errorf("expected an absolute HTTP(S) URL without credentials or fragment")
+		}
+		if s.Type == "enum" && !contains(s.Options, v) {
+			return fmt.Errorf("value is not an allowed option")
+		}
+	case "boolean":
+		if _, ok := value.(bool); !ok {
+			return fmt.Errorf("expected boolean")
+		}
+	case "integer", "number":
+		var number float64
+		switch v := value.(type) {
+		case int:
+			number = float64(v)
+		case int64:
+			number = float64(v)
+		case float64:
+			number = v
+		default:
+			return fmt.Errorf("expected %s", s.Type)
+		}
+		if math.IsNaN(number) || math.IsInf(number, 0) ||
+			s.Type == "integer" && (math.Trunc(number) != number || math.Abs(number) > 9007199254740991) ||
+			s.Min != nil && number < *s.Min || s.Max != nil && number > *s.Max {
+			return fmt.Errorf("invalid %s or out of bounds", s.Type)
+		}
+	default:
+		return fmt.Errorf("unknown setting type")
+	}
+	return nil
+}
+
+// validURL checks syntax only; it does not authorize or resolve a destination.
+func validURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
+		u.Hostname() != "" && u.User == nil && u.Fragment == "" && !strings.Contains(raw, "#")
+}

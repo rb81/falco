@@ -1,0 +1,220 @@
+// Package pluginmeta parses and validates plugin metadata without running JavaScript.
+package pluginmeta
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	// MaxPluginBytes bounds the complete input, including JavaScript.
+	MaxPluginBytes = 1 << 20
+	// MaxFrontmatterBytes bounds the YAML inside the leading comment.
+	MaxFrontmatterBytes = 64 << 10
+)
+
+// Metadata describes a plugin and its declared settings and permissions.
+type Metadata struct {
+	ID           string      `yaml:"id"`
+	Name         string      `yaml:"name"`
+	Version      string      `yaml:"version"`
+	Adapter      string      `yaml:"adapter"`
+	Purpose      string      `yaml:"purpose"`
+	Permissions  Permissions `yaml:"permissions"`
+	Settings     []Setting   `yaml:"settings"`
+	Skill        string      `yaml:"skill"`
+	Capabilities []string    `yaml:"capabilities"`
+	Supports     []string    `yaml:"supports"`
+	Options      []Setting   `yaml:"options"`
+}
+
+// Permissions lists capabilities requested by the plugin, not grants.
+type Permissions struct {
+	Helpers        []string        `yaml:"helpers"`
+	Destinations   []Destination   `yaml:"destinations"`
+	RawSecrets     []string        `yaml:"raw_secrets"`
+	SecretBindings []SecretBinding `yaml:"secret_bindings"`
+}
+
+// Destination selects either a fixed URL or a URL supplied by a setting.
+type Destination struct {
+	URL         *string `yaml:"url"`
+	FromSetting *string `yaml:"from_setting"`
+}
+
+// SecretBinding limits a secret's intended injection to one destination and header.
+type SecretBinding struct {
+	Setting     string      `yaml:"setting"`
+	Destination Destination `yaml:"destination"`
+	Header      string      `yaml:"header"`
+}
+
+// Setting describes a typed value and its optional validation rules.
+type Setting struct {
+	Name      string    `yaml:"name"`
+	Label     string    `yaml:"label"`
+	Help      string    `yaml:"help"`
+	Type      string    `yaml:"type"`
+	Required  bool      `yaml:"required"`
+	MinLength *int      `yaml:"min_length"`
+	MaxLength *int      `yaml:"max_length"`
+	Pattern   string    `yaml:"pattern"`
+	Min       *float64  `yaml:"min"`
+	Max       *float64  `yaml:"max"`
+	Options   []string  `yaml:"options"`
+	Default   yaml.Node `yaml:"default"`
+}
+
+// Parse reads one bounded plugin file and validates its leading YAML comment.
+// The JavaScript after that comment is never interpreted or executed.
+func Parse(r io.Reader) (*Metadata, error) {
+	if r == nil {
+		return nil, errors.New("plugin: nil reader")
+	}
+	data, err := io.ReadAll(io.LimitReader(r, MaxPluginBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("plugin: read: %w", err)
+	}
+	if len(data) > MaxPluginBytes {
+		return nil, errors.New("plugin: file exceeds size limit")
+	}
+	if !utf8.Valid(data) {
+		return nil, errors.New("plugin: file is not UTF-8")
+	}
+	// Requiring the delimiter immediately after the opening comment avoids
+	// accidentally treating a later JavaScript comment as metadata.
+	if !bytes.HasPrefix(data, []byte("/*\n---\n")) && !bytes.HasPrefix(data, []byte("/*\r\n---\r\n")) {
+		return nil, errors.New("plugin: expected leading frontmatter comment")
+	}
+	end := bytes.Index(data, []byte("*/"))
+	if end < 0 {
+		return nil, errors.New("plugin: unterminated frontmatter comment")
+	}
+	rawComment := string(data[2:end])
+	comment := strings.ReplaceAll(rawComment, "\r\n", "\n")
+	lines := strings.Split(comment, "\n")
+	if len(lines) < 4 || lines[0] != "" || lines[1] != "---" || lines[len(lines)-1] != "" || lines[len(lines)-2] != "---" {
+		return nil, errors.New("plugin: expected closing frontmatter delimiter on its own line")
+	}
+	yamlText := strings.Join(lines[2:len(lines)-2], "\n")
+	rawLines := strings.Split(rawComment, "\n")
+	rawYAML := strings.Join(rawLines[2:len(rawLines)-2], "\n")
+	if len(rawYAML) > MaxFrontmatterBytes {
+		return nil, errors.New("plugin: frontmatter exceeds size limit")
+	}
+	var root yaml.Node
+	decoder := yaml.NewDecoder(strings.NewReader(yamlText))
+	if err := decoder.Decode(&root); err != nil {
+		return nil, fmt.Errorf("plugin: invalid YAML: %w", err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("plugin: multiple YAML documents")
+		}
+		return nil, fmt.Errorf("plugin: invalid YAML: %w", err)
+	}
+	if len(root.Content) != 1 {
+		return nil, errors.New("plugin: frontmatter must be a mapping")
+	}
+	count := 0
+	if err := checkNode(root.Content[0], reflect.TypeOf(Metadata{}), 0, &count); err != nil {
+		return nil, fmt.Errorf("plugin: %w", err)
+	}
+	var meta Metadata
+	strict := yaml.NewDecoder(strings.NewReader(yamlText))
+	strict.KnownFields(true)
+	if err := strict.Decode(&meta); err != nil {
+		return nil, fmt.Errorf("plugin: invalid fields: %w", err)
+	}
+	if err := meta.validate(root.Content[0]); err != nil {
+		return nil, fmt.Errorf("plugin: %w", err)
+	}
+	return &meta, nil
+}
+
+// checkNode rejects ambiguous YAML and checks types before YAML can coerce them.
+func checkNode(n *yaml.Node, typ reflect.Type, depth int, count *int) error {
+	*count++
+	if depth > 32 || *count > 4096 {
+		return errors.New("YAML complexity limit exceeded")
+	}
+	if n.Anchor != "" || n.Kind == yaml.AliasNode {
+		return fmt.Errorf("line %d: YAML anchors and aliases are not allowed", n.Line)
+	}
+	if typ == reflect.TypeOf(yaml.Node{}) {
+		if n.Kind != yaml.ScalarNode || (n.Tag != "!!str" && n.Tag != "!!int" && n.Tag != "!!float" && n.Tag != "!!bool") {
+			return fmt.Errorf("line %d: default must be a scalar value", n.Line)
+		}
+		return nil
+	}
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	switch typ.Kind() {
+	case reflect.Struct:
+		if n.Kind != yaml.MappingNode || n.Tag != "!!map" {
+			return fmt.Errorf("line %d: expected mapping", n.Line)
+		}
+		seen := map[string]bool{}
+		for i := 0; i < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || key.Value == "<<" || key.Anchor != "" {
+				return fmt.Errorf("line %d: expected a plain string field name", key.Line)
+			}
+			if seen[key.Value] {
+				return fmt.Errorf("line %d: duplicate field %q", key.Line, key.Value)
+			}
+			seen[key.Value] = true
+			var field reflect.StructField
+			found := false
+			for j := 0; j < typ.NumField(); j++ {
+				field = typ.Field(j)
+				if field.Tag.Get("yaml") == key.Value {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("line %d: unknown field %q", key.Line, key.Value)
+			}
+			if err := checkNode(value, field.Type, depth+1, count); err != nil {
+				return fmt.Errorf("%s: %w", key.Value, err)
+			}
+		}
+	case reflect.Slice:
+		if n.Kind != yaml.SequenceNode || n.Tag != "!!seq" {
+			return fmt.Errorf("line %d: expected sequence", n.Line)
+		}
+		for _, child := range n.Content {
+			if err := checkNode(child, typ.Elem(), depth+1, count); err != nil {
+				return err
+			}
+		}
+	default:
+		valid := n.Kind == yaml.ScalarNode
+		switch typ.Kind() {
+		case reflect.String:
+			valid = valid && n.Tag == "!!str"
+		case reflect.Bool:
+			valid = valid && n.Tag == "!!bool"
+		case reflect.Int:
+			valid = valid && n.Tag == "!!int"
+		case reflect.Float64:
+			valid = valid && (n.Tag == "!!int" || n.Tag == "!!float")
+		default:
+			valid = false
+		}
+		if !valid {
+			return fmt.Errorf("line %d: wrong value type", n.Line)
+		}
+	}
+	return nil
+}
