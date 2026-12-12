@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"falco/internal/inbox"
+	"falco/internal/instructions"
 	"falco/internal/results"
 	"falco/internal/workers"
 )
@@ -353,6 +354,55 @@ func TestContextTriggerBoundary(t *testing.T) {
 	contextAboveLimit, err := loop.contextMessages(ctx, id)
 	if err != nil || !strings.Contains(contextAboveLimit[1].Content, `"pruned":true`) {
 		t.Fatalf("result not pruned above threshold: %v", err)
+	}
+}
+
+// TestContextTriggerCountsInstructions uses the full assembled context threshold.
+func TestContextTriggerCountsInstructions(t *testing.T) {
+	ctx := context.Background()
+	const instructionBytes = 200
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		if len(req.UserInstructions.GeneralInstructions) != instructionBytes {
+			t.Fatalf("model instructions: %d bytes", len(req.UserInstructions.GeneralInstructions))
+		}
+		if len(req.Messages) < 3 || !strings.Contains(req.Messages[1].Content, `"pruned":true`) {
+			t.Fatalf("total context did not trigger pruning: %#v", req.Messages)
+		}
+		return ConversationTurn{Answer: "done"}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	if err := instructions.New(db).SetGeneralInstructions(ctx, strings.Repeat("i", instructionBytes)); err != nil {
+		t.Fatal(err)
+	}
+	result := saveContextResult(t, loop, "task", strings.Repeat("x", 400))
+	owner, err := loop.claim(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordOperation(t, loop, id, owner, "read_result", readArgs(result.ID))
+	if err := loop.release(ctx, id, owner, "completed", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "latest"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.importInbox(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	history, err := loop.History(ctx, id, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	totalBytes := historyBytes(history)
+	config := loopConfig()
+	config.MaxContextBytes = (totalBytes*100+79)/80 + instructionBytes
+	config.PruneTriggerPercent, config.PruneTargetPercent = 80, 60
+	loop, err = NewLoop(ctx, db, loop.gateway, model, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "done" {
+		t.Fatalf("run with instruction-aware pruning: %q, %v", answer, err)
 	}
 }
 

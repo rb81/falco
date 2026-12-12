@@ -6,12 +6,11 @@ database: personality and general instructions. Each value is limited to 16 KiB
 of UTF-8 text. Invalid UTF-8, NUL bytes and oversized values are rejected,
 never truncated. Empty text is allowed and clears that value.
 
-The package is storage only. These values are data, not policy: they cannot
-approve or authorize tools, override fixed policy, or change permissions. The
-package does not load them into a prompt or pass them to workers. In particular,
-workers do not inherit personality text. Application integrations must keep
-these fields separate from fixed policy and make any future role-specific use
-explicit.
+The store is storage only. The orchestrator loads both fields and passes them
+as separate request data, apart from conversation and tool messages. The
+values are user configuration, not policy: they cannot approve or authorize
+tools, override fixed policy, or change permissions. Workers do not receive
+personality or general instructions.
 
 Create a store with `instructions.New(db)` using a database opened through
 `storage.Open`. `Get` returns both values; `SetPersonality` and

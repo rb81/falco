@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/instructions"
 	"falco/internal/storage"
 )
 
@@ -31,10 +32,12 @@ type ConversationModel interface {
 	Next(context.Context, ConversationRequest) (ConversationTurn, error)
 }
 
-// ConversationRequest supplies ordered history and available internal operations.
+// ConversationRequest supplies user configuration, ordered history and available operations.
 type ConversationRequest struct {
-	Messages []ConversationMessage
-	Tools    []ToolDescriptor
+	// UserInstructions holds editable settings apart from conversation data.
+	UserInstructions instructions.Settings
+	Messages         []ConversationMessage
+	Tools            []ToolDescriptor
 }
 
 // ConversationCall names an internal operation and its JSON object arguments.
@@ -63,10 +66,11 @@ type LoopConfig struct {
 
 // Loop combines a durable conversation, the gateway and an injected model.
 type Loop struct {
-	db      *sql.DB
-	gateway *Gateway
-	model   ConversationModel
-	config  LoopConfig
+	db           *sql.DB
+	gateway      *Gateway
+	model        ConversationModel
+	instructions *instructions.Store
+	config       LoopConfig
 }
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.
@@ -96,7 +100,10 @@ func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model Conversati
 	if path == "" || path != gatewayPath {
 		return nil, errors.New("conversation and gateway must share a file-backed database")
 	}
-	return &Loop{db: db, gateway: gateway, model: model, config: config}, nil
+	return &Loop{
+		db: db, gateway: gateway, model: model,
+		instructions: instructions.New(db), config: config,
+	}, nil
 }
 
 // Run processes a conversation until a final answer, error or limit.
@@ -128,10 +135,19 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 	var modelCalls, toolCalls, repeats int
 	var previous string
 	for {
-		if _, err := l.importInbox(runCtx, id); err != nil {
+		settings, err := l.instructions.Get(runCtx)
+		if err != nil {
+			return "", fmt.Errorf("load conversation instructions: %w", err)
+		}
+		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions)
+		messageBudget := l.config.MaxContextBytes - instructionBytes
+		if messageBudget < 1 {
+			return "", fmt.Errorf("%w: user instructions exceed conversation context", ErrLoopLimit)
+		}
+		if _, err := l.importInboxWithBudget(runCtx, id, messageBudget, instructionBytes); err != nil {
 			return "", err
 		}
-		messages, err := l.contextMessages(runCtx, id)
+		messages, err := l.contextMessagesWithBudget(runCtx, id, messageBudget, instructionBytes)
 		if err != nil {
 			return "", err
 		}
@@ -139,7 +155,9 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", fmt.Errorf("%w: model calls", ErrLoopLimit)
 		}
 		modelCalls++
-		turn, err := l.model.Next(runCtx, ConversationRequest{Messages: messages, Tools: toolDescriptors()})
+		turn, err := l.model.Next(runCtx, ConversationRequest{
+			UserInstructions: settings, Messages: messages, Tools: toolDescriptors(),
+		})
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 				return "", fmt.Errorf("%w: time", ErrLoopLimit)
@@ -184,7 +202,9 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				}
 			}
 		}
-		turnID, err := l.saveResponse(runCtx, id, owner, kind, name, content, precondition)
+		turnID, err := l.saveResponseWithBudget(
+			runCtx, id, owner, kind, name, content, precondition, messageBudget, instructionBytes,
+		)
 		if errors.Is(err, errInterrupted) {
 			continue
 		}

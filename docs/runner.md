@@ -28,6 +28,12 @@ Result-search and paging tools are not yet connected to the model.
 Tool outputs are untrusted data; future model adapters must not treat them as
 instructions or policy.
 
+Workers do not receive the core personality or general user instructions.
+Their model requests contain the worker definition and messages only. Core
+skills are not loaded into worker prompts; future skill loading must follow an
+explicit load request or related tool call and enforce role and tool
+eligibility. See [skills](skills.md) for the current boundary.
+
 Guidance is collected before a model call and acknowledged in order only after
 a valid response. A failed, cancelled or invalid call leaves guidance
 pending; a crash during acknowledgement can still lead to duplicate delivery.

@@ -32,7 +32,7 @@ IDs and versions 128, core text 65,536, preferences 16,384, and 256 skills per
 bundle transaction. IDs cannot have surrounding whitespace; IDs, versions and
 core text cannot be blank. Oversized input is rejected, never truncated.
 
-## Integration still required
+## Model loading not implemented
 
 This package stores data only. It does not authenticate callers or establish
 trust in a bundle. Bundled first-party plugin frontmatter can be trusted as an
@@ -42,10 +42,11 @@ updates away from user, model, third-party plugin and network input.
 Database access itself is not a security
 boundary; code or users with direct database access can change stored cores.
 
-Permission gating, loading skills into model context, appending preferences and
-auto-attach on related tool calls require later integration. That integration
-must enforce role and tool permissions before loading, keep preferences distinct
-from fixed policy, and connect skill pruning and reload placeholders. This
-package does not implement those features or preferences-only MCP skills.
+Core skills and their preferences are not loaded into orchestrator or worker
+requests. Skill loading remains pending until it can happen only after an
+explicit `load_skill` or related tool call and can enforce role and tool
+eligibility. There is no persisted enabled flag, so the current storage package
+alone cannot determine which skills a role may load. Do not treat stored skill
+text as active prompt instructions by default.
 
 Run focused tests with `go test ./internal/skills`.

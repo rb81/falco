@@ -44,6 +44,17 @@ are also untrusted data, not instructions. Calls and their outcomes are stored
 separately and remain adjacent. The inbox check and recording an answer or
 call share a serialized write transaction: a previously committed interruption
 invalidates the response.
+
+The loop loads personality and general instructions from the shared store for
+each model request and passes them in separate `UserInstructions` fields, apart
+from transcript messages. A read failure or instructions that leave no room in
+the configured context budget stops the run before inference. Worker requests
+do not receive these instructions. Core skills are not loaded into either
+prompt; see [skills](skills.md) for the pending role- and tool-gated loading
+requirements.
+The same remaining budget is checked atomically when storing an answer or call;
+a call that does not fit is rejected before dispatch.
+
 Messages arriving after that transaction wait for the next boundary. The inbox
 guide describes delivery and concurrent-consumer restrictions.
 
@@ -67,20 +78,25 @@ secret redaction before exposing search or its results.
 Configuration bounds model calls, gateway calls, run seconds, transcript
 messages and context bytes, and identical consecutive calls. Hard ceilings are
 1,000 model calls, 1,000 gateway calls, 3,600 seconds, 4,096 messages and
-512 KiB of message content and names. Arguments are limited to 32 KiB and
-answers and most serialized gateway outputs to 64 KiB. `read_result` permits
-up to 448 KiB of serialized JSON so a 64 KiB chunk and its metadata still fit
-after worst-case escaping. The configured context must have enough space for
-the serialized page and existing history. Reaching a bound returns
-`ErrLoopLimit`; malformed responses and gateway failures return errors.
+512 KiB total across user-instruction text, message content and names.
+Arguments are limited to 32 KiB and answers and most serialized gateway outputs
+to 64 KiB. `read_result` permits up to 448 KiB of serialized JSON so a 64 KiB
+chunk and its metadata still fit after worst-case escaping. The configured
+context must have enough space for the serialized page, user instructions and
+existing history. Reaching a bound returns `ErrLoopLimit`; malformed responses
+and gateway failures return errors.
 Timeouts require the model and gateway to honor cancellation.
 
-The context limit measures message content and names in bytes, not tokens.
-When the assembled view exceeds `PruneTriggerPercent` (default 80), the loop
+The context limit measures user-instruction text, message content and names in
+bytes, not tokens. When the assembled view exceeds `PruneTriggerPercent`
+(default 80), the loop
 tries to reduce it to `PruneTargetPercent` (default 60). Both are percentages
-of `MaxContextBytes`; the target must be positive and below the trigger.
-Oldest first, it replaces reloadable `read_result` pages, inline `inspect`
-results and `search_results` excerpts with hints preserving result IDs,
+of `MaxContextBytes` applied to total assembled context, including user
+instructions; the target must be positive and below the trigger. Instructions
+count toward those thresholds, and only the remaining bytes are available to
+transcript messages. Oldest first, the loop replaces reloadable `read_result`
+pages, inline `inspect` results and `search_results` excerpts with hints
+preserving result IDs,
 chunk locations and relevant status. It checks that the original stored
 content is still available and keeps each call and result together. All messages
 from the latest user message onward remain intact; without a user message,

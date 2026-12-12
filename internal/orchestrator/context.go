@@ -20,11 +20,16 @@ type contextReader interface {
 
 // contextMessages builds the model's view from durable turns.
 func (l *Loop) contextMessages(ctx context.Context, id string) ([]ConversationMessage, error) {
-	return l.contextMessagesFrom(ctx, l.db, id)
+	return l.contextMessagesWithBudget(ctx, id, l.config.MaxContextBytes, 0)
 }
 
-// contextMessagesFrom replaces old reloadable results only in the returned view.
-func (l *Loop) contextMessagesFrom(ctx context.Context, db contextReader, id string) ([]ConversationMessage, error) {
+// contextMessagesWithBudget reserves space for non-transcript model context.
+func (l *Loop) contextMessagesWithBudget(ctx context.Context, id string, budget, fixedBytes int) ([]ConversationMessage, error) {
+	return l.contextMessagesFromBudget(ctx, l.db, id, budget, fixedBytes)
+}
+
+// contextMessagesFromBudget assembles messages within the caller's remaining byte budget.
+func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, id string, budget, fixedBytes int) ([]ConversationMessage, error) {
 	var count int
 	var size int64
 	err := db.QueryRowContext(ctx, `SELECT count(*),
@@ -37,8 +42,14 @@ func (l *Loop) contextMessagesFrom(ctx context.Context, db contextReader, id str
 		return nil, fmt.Errorf("%w: conversation message count", ErrLoopLimit)
 	}
 	replacements := make(map[int64]string)
-	trigger := int64(l.config.MaxContextBytes * l.config.PruneTriggerPercent / 100)
-	target := int64(l.config.MaxContextBytes * l.config.PruneTargetPercent / 100)
+	trigger := int64(l.config.MaxContextBytes*l.config.PruneTriggerPercent/100 - fixedBytes)
+	target := int64(l.config.MaxContextBytes*l.config.PruneTargetPercent/100 - fixedBytes)
+	if trigger < 0 {
+		trigger = 0
+	}
+	if target < 0 {
+		target = 0
+	}
 	if size > trigger {
 		// Keep the latest user turn intact, or the final message without a user turn.
 		var replacementBytes int
@@ -67,7 +78,7 @@ func (l *Loop) contextMessagesFrom(ctx context.Context, db contextReader, id str
 				continue
 			}
 			replacementBytes += len(placeholder)
-			if replacementBytes > l.config.MaxContextBytes {
+			if replacementBytes > budget {
 				return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
 			}
 			replacements[turnID] = placeholder
@@ -77,7 +88,7 @@ func (l *Loop) contextMessagesFrom(ctx context.Context, db contextReader, id str
 			}
 		}
 	}
-	if size > int64(l.config.MaxContextBytes) {
+	if size > int64(budget) {
 		return nil, fmt.Errorf("%w: conversation context cannot be reclaimed", ErrLoopLimit)
 	}
 	rows, err := db.QueryContext(ctx, `SELECT id,
@@ -106,7 +117,7 @@ func (l *Loop) contextMessagesFrom(ctx context.Context, db contextReader, id str
 			m.Content = replacement
 		}
 		actualSize += len(m.Name) + len(m.Content)
-		if actualSize > l.config.MaxContextBytes || len(messages) >= l.config.MaxMessages {
+		if actualSize > budget || len(messages) >= l.config.MaxMessages {
 			return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
 		}
 		messages = append(messages, m)

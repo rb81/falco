@@ -149,6 +149,11 @@ func (l *Loop) release(ctx context.Context, id, owner, outcome string, allowUnce
 
 // importInbox atomically appends all pending messages and acknowledges them.
 func (l *Loop) importInbox(ctx context.Context, id string) (int64, error) {
+	return l.importInboxWithBudget(ctx, id, l.config.MaxContextBytes, 0)
+}
+
+// importInboxWithBudget checks delivery against the remaining model context.
+func (l *Loop) importInboxWithBudget(ctx context.Context, id string, budget, fixedBytes int) (int64, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("begin inbox delivery: %w", err)
@@ -174,7 +179,7 @@ func (l *Loop) importInbox(ctx context.Context, id string) (int64, error) {
 		return 0, fmt.Errorf("store inbox messages: %w", err)
 	}
 	if pending > 0 {
-		if _, err := l.contextMessagesFrom(ctx, tx, id); err != nil {
+		if _, err := l.contextMessagesFromBudget(ctx, tx, id, budget, fixedBytes); err != nil {
 			return 0, err
 		}
 	}
@@ -191,14 +196,14 @@ func (l *Loop) importInbox(ctx context.Context, id string) (int64, error) {
 	return int64(pending), nil
 }
 
-// appendTurn stores one bounded message and returns its durable ID.
-func (l *Loop) appendTurn(ctx context.Context, tx *sql.Tx, id, kind, name, content string) (int64, error) {
+// appendTurnWithBudget admits a new message against the request's remaining context.
+func (l *Loop) appendTurnWithBudget(ctx context.Context, tx *sql.Tx, id, kind, name, content string, budget, fixedBytes int) (int64, error) {
 	result, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
 		VALUES (?, ?, ?, ?, ?)`, id, kind, name, content, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, fmt.Errorf("store conversation turn: %w", err)
 	}
-	if _, err := l.contextMessagesFrom(ctx, tx, id); err != nil {
+	if _, err := l.contextMessagesFromBudget(ctx, tx, id, budget, fixedBytes); err != nil {
 		return 0, err
 	}
 	return result.LastInsertId()
@@ -206,6 +211,11 @@ func (l *Loop) appendTurn(ctx context.Context, tx *sql.Tx, id, kind, name, conte
 
 // saveResponse serializes the inbox check with recording an answer or call.
 func (l *Loop) saveResponse(ctx context.Context, id, owner, kind, name, content string, precondition error) (int64, error) {
+	return l.saveResponseWithBudget(ctx, id, owner, kind, name, content, precondition, l.config.MaxContextBytes, 0)
+}
+
+// saveResponseWithBudget preserves the inbox write boundary and checks response admission.
+func (l *Loop) saveResponseWithBudget(ctx context.Context, id, owner, kind, name, content string, precondition error, budget, fixedBytes int) (int64, error) {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -238,7 +248,7 @@ func (l *Loop) saveResponse(ctx context.Context, id, owner, kind, name, content 
 	if precondition != nil {
 		return 0, precondition
 	}
-	turnID, err := l.appendTurn(ctx, tx, id, kind, name, content)
+	turnID, err := l.appendTurnWithBudget(ctx, tx, id, kind, name, content, budget, fixedBytes)
 	if err != nil {
 		return 0, err
 	}
