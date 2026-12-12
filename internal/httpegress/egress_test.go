@@ -1,0 +1,331 @@
+// These tests exercise policy and HTTPS using in-memory connections only.
+package httpegress
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+// testClient builds a client with a deterministic resolver and a failing dialer.
+func testClient(t *testing.T, addresses ...string) *Client {
+	t.Helper()
+	c, err := New([]Destination{{Hostname: "example.com", Port: 443}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.resolve = func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		if network != "ip" || host != "example.com." {
+			t.Errorf("unexpected lookup %q %q", network, host)
+		}
+		var result []netip.Addr
+		for _, address := range addresses {
+			result = append(result, netip.MustParseAddr(address))
+		}
+		return result, nil
+	}
+	c.dial = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("unexpected dial")
+		return nil, errors.New("unexpected dial")
+	}
+	return c
+}
+
+// TestDeniedRequests checks approvals and malformed requests before DNS or dialing.
+func TestDeniedRequests(t *testing.T) {
+	c := testClient(t, "8.8.8.8")
+	c.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Error("unexpected DNS lookup")
+		return nil, nil
+	}
+	tests := []Request{
+		{Method: "GET", URL: "http://example.com"},
+		{Method: "GET", URL: "https://user@example.com"},
+		{Method: "GET", URL: "https://example.com:444/"},
+		{Method: "GET", URL: "https://other.example.com/"},
+		{Method: "GET", URL: "https://example.com./"},
+		{Method: "GET", URL: "https://example.com:/"},
+		{Method: "GET", URL: "https://example.com/#fragment"},
+		{Method: "GET", URL: "https://127.0.0.1/"},
+		{Method: "GET", URL: "https://[::1]/"},
+		{Method: "CONNECT", URL: "https://example.com/"},
+		{Method: "GET", URL: "https://example.com/", Headers: http.Header{"Host": {"other.example"}}},
+		{Method: "GET", URL: "https://example.com/", Headers: http.Header{"Proxy-Authorization": {"value"}}},
+		{Method: "GET", URL: "https://example.com/", Headers: http.Header{"X-Test": {"bad\r\nvalue"}}},
+		{Method: "GET", URL: "https://example.com/", Headers: http.Header{"X-Test": {strings.Repeat("x", MaxHeaderBytes)}}},
+		{Method: "GET", URL: "https://example.com/", Headers: http.Header{strings.Repeat("X", 8192): {"", "", "", ""}}},
+		{Method: "POST", URL: "https://example.com/", Body: make([]byte, MaxBodyBytes+1)},
+	}
+	for _, request := range tests {
+		if _, err := c.Do(context.Background(), request); !errors.Is(err, ErrDenied) {
+			t.Errorf("%s %q: got %v", request.Method, request.URL, err)
+		}
+	}
+	empty, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := empty.Do(context.Background(), Request{Method: "GET", URL: "https://example.com"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("empty approvals: %v", err)
+	}
+	for _, d := range []Destination{{"127.0.0.1", 443}, {"localhost", 443}, {"example.com", 0}, {"example.com.", 443}, {"example.123", 443}} {
+		if _, err := New([]Destination{d}); !errors.Is(err, ErrDenied) {
+			t.Errorf("invalid destination %+v: %v", d, err)
+		}
+	}
+}
+
+// TestHeaderLineAccounting counts each repeated name and its framing against the limit.
+func TestHeaderLineAccounting(t *testing.T) {
+	const name = "X-Test"
+	lineOverhead := len(name) + 4
+	value := strings.Repeat("x", MaxHeaderBytes-2*lineOverhead)
+	if !validHeaders(http.Header{name: {"", value}}) {
+		t.Fatal("headers exactly at the limit were rejected")
+	}
+	if validHeaders(http.Header{name: {"", value + "x"}}) {
+		t.Fatal("headers over the limit were accepted")
+	}
+}
+
+// TestAddressPolicy rejects special ranges, including mixed DNS answers and mapped IPv4.
+func TestAddressPolicy(t *testing.T) {
+	for _, ip := range []string{
+		"0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254",
+		"172.16.0.1", "192.0.2.1", "192.168.1.1", "198.18.0.1", "203.0.113.1",
+		"224.0.0.1", "240.0.0.1", "::", "::1", "::ffff:127.0.0.1", "fc00::1",
+		"fe80::1", "ff02::1", "2001:db8::1", "2002:0808:0808::1", "3fff::1",
+	} {
+		t.Run(ip, func(t *testing.T) {
+			c := testClient(t, "8.8.8.8", ip)
+			_, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://example.com"})
+			if !errors.Is(err, ErrDenied) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	for _, ip := range []string{"8.8.8.8", "2606:4700:4700::1111", "::ffff:8.8.8.8"} {
+		if !publicAddress(netip.MustParseAddr(ip)) {
+			t.Errorf("public address rejected: %s", ip)
+		}
+	}
+	for _, addresses := range [][]string{nil, make([]string, 65)} {
+		c := testClient(t, addresses...)
+		if len(addresses) > 0 {
+			c.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+				return make([]netip.Addr, 65), nil
+			}
+		}
+		if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://example.com"}); !errors.Is(err, ErrDenied) {
+			t.Fatalf("address count: %v", err)
+		}
+	}
+}
+
+// testCertificate creates a short-lived in-memory certificate for the approved host.
+func testCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "example.com"},
+		DNSNames: []string{"example.com"}, NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := tls.X509KeyPair(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots.AddCert(parsed)
+	return cert, roots
+}
+
+// pipeServer installs a TLS peer without opening a network listener.
+func pipeServer(t *testing.T, c *Client, response string) <-chan error {
+	t.Helper()
+	cert, roots := testCertificate(t)
+	c.roots = roots
+	result := make(chan error, 1)
+	c.dial = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != "8.8.8.8:443" {
+			return nil, fmt.Errorf("unexpected dial %s %s", network, address)
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			peer := tls.Server(server, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+			if err := peer.Handshake(); err != nil {
+				result <- err
+				return
+			}
+			if peer.ConnectionState().ServerName != "example.com" {
+				result <- errors.New("wrong TLS server name")
+				return
+			}
+			req, err := http.ReadRequest(bufio.NewReader(peer))
+			if err != nil {
+				result <- err
+				return
+			}
+			if req.Host != "EXAMPLE.com" || req.URL.Path != "/path" {
+				result <- fmt.Errorf("wrong request target: %s %s", req.Host, req.URL.Path)
+				return
+			}
+			_, err = io.WriteString(peer, response)
+			result <- err
+		}()
+		return client, nil
+	}
+	return result
+}
+
+// TestHTTPSRequests checks verified TLS, direct vetted dialing, redirects and response limits.
+func TestHTTPSRequests(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	tests := []struct {
+		name, response string
+		wantErr        error
+	}{
+		{"success", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", nil},
+		{"redirect", "HTTP/1.1 302 Found\r\nLocation: https://other.example/\r\nContent-Length: 0\r\n\r\n", ErrRedirect},
+		{"body limit", "HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n" + strings.Repeat("x", MaxBodyBytes+1), ErrTooLarge},
+		{"header limit", "HTTP/1.1 200 OK\r\nX-Large: " + strings.Repeat("x", MaxHeaderBytes+1) + "\r\n\r\n", errors.New("header")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testClient(t, "8.8.8.8")
+			server := pipeServer(t, c, tt.response)
+			resp, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://EXAMPLE.com/path"})
+			if tt.wantErr == nil {
+				if err != nil || resp.StatusCode != 200 || string(resp.Body) != "ok" {
+					t.Fatalf("response %#v, error %v", resp, err)
+				}
+			} else if err == nil || tt.name != "header limit" && !errors.Is(err, tt.wantErr) {
+				t.Fatalf("got %v, want %v", err, tt.wantErr)
+			}
+			if serverErr := <-server; serverErr != nil && tt.name != "redirect" && tt.name != "header limit" {
+				t.Fatal(serverErr)
+			}
+		})
+	}
+}
+
+// TestCancellationAndTLSFailure checks DNS cancellation and certificate verification.
+func TestCancellationAndTLSFailure(t *testing.T) {
+	c := testClient(t, "8.8.8.8")
+	c.resolve = func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Do(ctx, Request{Method: "GET", URL: "https://example.com"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	c = testClient(t, "8.8.8.8")
+	server := pipeServer(t, c, "")
+	c.roots = x509.NewCertPool()
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://example.com"}); err == nil {
+		t.Fatal("untrusted certificate accepted")
+	}
+	<-server
+	c, err := New([]Destination{{Hostname: "other.example", Port: 443}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	}
+	server = pipeServer(t, c, "")
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://other.example"}); err == nil {
+		t.Fatal("certificate for a different hostname accepted")
+	}
+	<-server
+}
+
+// TestDialCancellationAndFallback checks that dialing uses vetted IPs and stops on cancellation.
+func TestDialCancellationAndFallback(t *testing.T) {
+	c := testClient(t, "8.8.8.8", "1.1.1.1")
+	var dialed []string
+	stopped := make(chan struct{})
+	c.dial = func(ctx context.Context, _, address string) (net.Conn, error) {
+		dialed = append(dialed, address)
+		if len(dialed) == 1 {
+			return nil, errors.New("unreachable")
+		}
+		<-ctx.Done()
+		close(stopped)
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := c.Do(ctx, Request{Method: "GET", URL: "https://example.com"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial cancellation: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("dial continued after request deadline")
+	}
+	if strings.Join(dialed, ",") != "8.8.8.8:443,1.1.1.1:443" {
+		t.Fatalf("unexpected dial sequence: %v", dialed)
+	}
+}
+
+// TestApprovalCopiesAndPorts checks exact port matching and copied configuration.
+func TestApprovalCopiesAndPorts(t *testing.T) {
+	approvals := []Destination{{"EXAMPLE.com", 8443}}
+	c, err := New(approvals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals[0] = Destination{"other.example", 443}
+	c.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	}
+	dialed := ""
+	c.dial = func(_ context.Context, _, address string) (net.Conn, error) {
+		dialed = address
+		return nil, errors.New("test dial failure")
+	}
+	_, err = c.Do(context.Background(), Request{Method: "GET", URL: "https://example.com:8443/path"})
+	if err == nil || errors.Is(err, ErrDenied) || dialed != "8.8.8.8:8443" {
+		t.Fatalf("approved port: dialed %q, error %v", dialed, err)
+	}
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://example.com"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unapproved port: %v", err)
+	}
+}
