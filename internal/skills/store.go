@@ -6,12 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
-	_ "modernc.org/sqlite"
+	"falco/internal/storage"
 )
 
 const (
@@ -46,66 +44,33 @@ type Skill struct {
 	Preferences string
 }
 
-// Store owns a SQLite connection and only the skills package's tables.
+// Store uses shared storage, owning the connection only when opened by Open.
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	owned bool
 }
 
-// Open opens a file (or :memory:) and initializes the skills schema atomically.
+// Open opens and owns a shared database file (or :memory:).
 func Open(ctx context.Context, path string) (*Store, error) {
 	if strings.TrimSpace(path) == "" || strings.ContainsRune(path, '\x00') {
 		return nil, fmt.Errorf("%w: database path", ErrInvalid)
 	}
-	dsn := "file::memory:"
-	if path != ":memory:" {
-		absolute, err := filepath.Abs(path)
-		if err != nil {
-			return nil, fmt.Errorf("resolve skills path: %w", err)
-		}
-		dsn = (&url.URL{Scheme: "file", Path: absolute}).String()
-	}
-	dsn += "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := storage.Open(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("open skills database: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	if err := initialize(ctx, db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &Store{db: db}, nil
+	return &Store{db: db, owned: true}, nil
 }
 
-// Close releases the store's database connection.
+// New uses a caller-owned database already initialized by shared migrations.
+func New(db *sql.DB) *Store {
+	return &Store{db: db}
+}
+
+// Close releases a database opened by Open, but leaves a caller-owned one open.
 func (s *Store) Close() error {
-	return s.db.Close()
-}
-
-// initialize uses a package-specific version without touching shared migrations.
-func initialize(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin skills schema: %w", err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS skills_schema (
-		id INTEGER PRIMARY KEY CHECK(id = 1), version INTEGER NOT NULL);
-		INSERT INTO skills_schema(id, version) VALUES(1, 1) ON CONFLICT(id) DO NOTHING;`); err != nil {
-		return fmt.Errorf("initialize skills version: %w", err)
-	}
-	var version int
-	if err := tx.QueryRowContext(ctx, `SELECT version FROM skills_schema WHERE id = 1`).Scan(&version); err != nil {
-		return fmt.Errorf("read skills version: %w", err)
-	}
-	if version != 1 {
-		return fmt.Errorf("unsupported skills schema version %d", version)
-	}
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
-		return fmt.Errorf("initialize skills tables: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit skills schema: %w", err)
+	if s.owned {
+		return s.db.Close()
 	}
 	return nil
 }
@@ -217,14 +182,3 @@ func (s *Store) SetPreferences(ctx context.Context, id, text string) error {
 
 const selectSkills = `SELECT c.id, c.version, c.text, COALESCE(p.text, '')
 	FROM skills_core c LEFT JOIN skills_preferences p ON p.skill_id = c.id`
-
-const schema = `
-CREATE TABLE IF NOT EXISTS skills_core (
- id TEXT PRIMARY KEY NOT NULL CHECK(length(CAST(id AS BLOB)) BETWEEN 1 AND 128),
- version TEXT NOT NULL CHECK(length(CAST(version AS BLOB)) BETWEEN 1 AND 128),
- text TEXT NOT NULL CHECK(length(CAST(text AS BLOB)) BETWEEN 1 AND 65536)
-);
-CREATE TABLE IF NOT EXISTS skills_preferences (
- skill_id TEXT PRIMARY KEY NOT NULL REFERENCES skills_core(id),
- text TEXT NOT NULL CHECK(length(CAST(text AS BLOB)) <= 16384)
-);`

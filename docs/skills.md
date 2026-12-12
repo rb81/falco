@@ -1,10 +1,13 @@
-<!-- Documents the standalone skills store and its integration boundaries. -->
+<!-- Documents the skills store and its integration boundaries. -->
 # Skills store
 
-`internal/skills` owns a standalone SQLite store. It uses the existing SQLite
-driver but does not call shared storage or change its migrations or
-`PRAGMA user_version`. `Open(ctx, path)` opens a file or `:memory:`; `Close()`
-releases it. Its own schema version rejects unsupported versions.
+`internal/skills` uses the version 5 shared SQLite schema. `Open(ctx, path)` opens a file
+or `:memory:`, applies shared migrations and owns the connection; `Close()`
+releases it. Alternatively, `New(db)` uses an already migrated caller-owned
+database such as one returned by `storage.Open`; its `Close()` does not close
+the database. The caller manages that database's lifetime and settings.
+Recognized standalone version-1 skills records are preserved during migration.
+See [storage](storage.md) for compatibility and rollback limits.
 
 ## Bundled text and preferences
 

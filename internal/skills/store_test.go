@@ -4,14 +4,13 @@ package skills
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+
+	"falco/internal/storage"
 )
 
 // openTestStore creates a memory store and closes it after the test.
@@ -309,66 +308,23 @@ func TestDatabaseFailures(t *testing.T) {
 	}
 }
 
-// TestSchemaIsolation checks shared version isolation and rejects future skills schemas.
-func TestSchemaIsolation(t *testing.T) {
+// TestSharedDatabase keeps the caller's connection open when the store closes.
+func TestSharedDatabase(t *testing.T) {
 	ctx := context.Background()
-	path := testDatabasePath(t)
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: absolute}).String())
+	db, err := storage.Open(ctx, ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, `PRAGMA user_version = 77;
-		CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('keep');`); err != nil {
-		t.Fatal(err)
-	}
-	store, err := Open(ctx, path)
-	if err != nil {
+	store := New(db)
+	if err := store.SeedBundle(ctx, []CoreSkill{{ID: "shared", Version: "1", Text: "core"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	var version int
-	var value string
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT value FROM unrelated`).Scan(&value); err != nil {
-		t.Fatal(err)
-	}
-	if version != 77 || value != "keep" {
-		t.Fatal("skills initialization changed unrelated state")
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE skills_schema SET version = 2;
-		DROP TABLE skills_preferences; DROP TABLE skills_core;`); err != nil {
-		t.Fatal(err)
-	}
-	if store, err := Open(ctx, path); err == nil {
-		store.Close()
-		t.Fatal("future schema accepted")
-	}
-	rows, err := db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var tables []string
-	for rows.Next() {
-		var table string
-		if err := rows.Scan(&table); err != nil {
-			t.Fatal(err)
-		}
-		tables = append(tables, table)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(tables, []string{"skills_schema", "unrelated"}) {
-		t.Fatalf("rejected open changed tables: %v", tables)
+	var text string
+	if err := db.QueryRowContext(ctx, `SELECT text FROM skills_core WHERE id = 'shared'`).Scan(&text); err != nil || text != "core" {
+		t.Fatalf("shared database closed or data lost: %q, %v", text, err)
 	}
 }

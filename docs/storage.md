@@ -1,3 +1,4 @@
+<!-- Describes shared SQLite migrations and result storage. -->
 # Results storage
 
 The results package stores result metadata and text in SQLite. It is an
@@ -21,7 +22,17 @@ message search, embedding search, access control, backups or a UI.
 The shared storage package opens the database and applies migrations
 atomically. Version 2 adds worker records; version 3 moves worker guidance to
 the shared [message inbox](inbox.md); version 4 adds ordered conversation
-turns and run state. It rejects databases with newer schema versions. See
+turns and run state. Version 5 adds authentication and skills tables and
+advances existing version 4 databases on open. The version 5 migration runs
+once and adopts complete, recognized standalone auth and version-1 skills
+tables without replacing their records, including standalone skills databases
+with `user_version` 0 or 1. It rejects future versions, incomplete or changed
+auth/skills definitions and broken skill preference references. On later opens,
+version 5 validates these tables rather than recreating missing ones. Schema matching
+is deliberately conservative: equivalent but differently written definitions
+may also be rejected. Migrations run in one transaction; failure leaves the
+previous schema, version and records intact. This is not a general validation of
+all existing shared tables or their data. See
 [worker storage](workers.md) for worker lifecycle and recovery behavior.
 
 ## Driver choice

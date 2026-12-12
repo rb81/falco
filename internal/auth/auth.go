@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/storage"
+
 	"golang.org/x/crypto/argon2"
 )
 
@@ -45,32 +47,10 @@ func New(db *sql.DB) *Store {
 	return &Store{db: db, now: time.Now}
 }
 
-// InitSchema creates the standalone tables atomically without changing the
-// shared database's migration version.
+// InitSchema applies shared migrations without taking ownership of the database.
+// Prefer storage.Open, which also configures SQLite connection settings.
 func InitSchema(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin auth schema: %w", err)
-	}
-	defer tx.Rollback()
-	for _, statement := range []string{
-		`CREATE TABLE IF NOT EXISTS auth_admin (
-			id INTEGER PRIMARY KEY CHECK(id = 1),
-			password_hash TEXT NOT NULL CHECK(typeof(password_hash) = 'text')
-		)`,
-		`CREATE TABLE IF NOT EXISTS auth_sessions (
-			token_digest BLOB PRIMARY KEY NOT NULL CHECK(typeof(token_digest) = 'blob' AND length(token_digest) = 32),
-			expires_at INTEGER NOT NULL CHECK(typeof(expires_at) = 'integer')
-		)`,
-	} {
-		if _, err := tx.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("create auth schema: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit auth schema: %w", err)
-	}
-	return nil
+	return storage.Migrate(ctx, db)
 }
 
 // Setup atomically creates the sole administrator and never replaces one.

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/storage"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -34,6 +36,44 @@ func testStore(t *testing.T) (*Store, *sql.DB) {
 		t.Fatal(err)
 	}
 	return New(db), db
+}
+
+// TestLegacyAuthenticationMigration retains usable credentials and sessions.
+func TestLegacyAuthenticationMigration(t *testing.T) {
+	ctx := context.Background()
+	name := testDatabaseFile(t)
+	db := openTestDatabase(t, name)
+	if _, err := db.Exec(`CREATE TABLE auth_admin (
+		id INTEGER PRIMARY KEY CHECK(id = 1),
+		password_hash TEXT NOT NULL CHECK(typeof(password_hash) = 'text'));
+		CREATE TABLE auth_sessions (
+		token_digest BLOB PRIMARY KEY NOT NULL CHECK(typeof(token_digest) = 'blob' AND length(token_digest) = 32),
+		expires_at INTEGER NOT NULL CHECK(typeof(expires_at) = 'integer'));`); err != nil {
+		t.Fatal(err)
+	}
+	old := New(db)
+	if err := old.Setup(ctx, "a longer password"); err != nil {
+		t.Fatal(err)
+	}
+	token, err := old.Login(ctx, "a longer password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := storage.Open(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	store := New(migrated)
+	if err := store.CheckSession(ctx, token); err != nil {
+		t.Fatalf("legacy session: %v", err)
+	}
+	if _, err := store.Login(ctx, "a longer password"); err != nil {
+		t.Fatalf("legacy credentials: %v", err)
+	}
 }
 
 // testDatabaseFile reserves an isolated SQLite file and removes it after the test.
@@ -311,7 +351,7 @@ func TestSchemaAndDatabaseErrors(t *testing.T) {
 		t.Fatalf("repeat schema initialization: %v", err)
 	}
 	var version int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 0 {
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
 		t.Fatalf("schema changed migration version: %d %v", version, err)
 	}
 	if err := db.Close(); err != nil {

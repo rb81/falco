@@ -33,7 +33,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if err := migrate(ctx, db); err != nil {
+	if err := Migrate(ctx, db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -49,8 +49,9 @@ func DatabasePath(ctx context.Context, db *sql.DB) (string, error) {
 	return path, nil
 }
 
-// migrate advances the database atomically and refuses unknown future versions.
-func migrate(ctx context.Context, db *sql.DB) error {
+// Migrate advances an existing SQLite database atomically without owning it.
+// Callers supplying their own database must configure its connection settings.
+func Migrate(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin schema migration: %w", err)
@@ -60,8 +61,33 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version > 4 {
+	if version < 0 || version > 5 {
 		return fmt.Errorf("unsupported schema version %d", version)
+	}
+	if version == 1 {
+		legacySkills, err := tableMatches(ctx, tx, legacySkillsVersion)
+		if err != nil {
+			return err
+		}
+		if legacySkills {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master
+			WHERE name IN ('results', 'result_chunks', 'workers', 'worker_guidance',
+				'conversations', 'inbox_messages', 'conversation_runs', 'conversation_turns')`).Scan(&count); err != nil {
+				return fmt.Errorf("identify legacy skills database: %w", err)
+			}
+			if count == 0 {
+				version = 0
+			} else {
+				var results int
+				if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'results'`).Scan(&results); err != nil {
+					return fmt.Errorf("identify shared database: %w", err)
+				}
+				if results != 1 {
+					return fmt.Errorf("incomplete version 1 shared schema")
+				}
+			}
+		}
 	}
 	if version < 1 {
 		if _, err := tx.ExecContext(ctx, resultsSchema); err != nil {
@@ -88,6 +114,16 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
 			return fmt.Errorf("set schema version: %w", err)
 		}
+	}
+	if version < 5 {
+		if err := installAuxiliarySchemas(ctx, tx, false); err != nil {
+			return fmt.Errorf("migrate auth and skills schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 5"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	} else if err := installAuxiliarySchemas(ctx, tx, true); err != nil {
+		return fmt.Errorf("validate auth and skills schema: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)

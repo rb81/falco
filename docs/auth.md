@@ -1,13 +1,14 @@
+<!-- Describes administrator authentication and its storage requirements. -->
 # Administrator authentication core
 
-`internal/auth` is a standalone SQLite-backed core for one administrator.
-Call `auth.InitSchema(ctx, db)` explicitly before using `auth.New(db)`. Schema
-creation is transactional and repeatable and does not change
-`PRAGMA user_version`; it must be incorporated into the shared migration
-system before application integration. It assumes its table names are not
-already used by another schema. The caller owns the database and must configure
-SQLite connection and busy-timeout settings. Lock or database errors are
-returned to the caller; a failed setup can be retried.
+`internal/auth` is a SQLite-backed core for one administrator. Open the database
+with `storage.Open(ctx, path)` before calling `auth.New(db)`. Shared migrations
+create the auth tables and preserve recognized standalone auth records.
+`auth.InitSchema(ctx, db)` remains available for an existing caller-owned
+connection; it now applies all shared migrations, including `user_version` 5,
+and does not configure connection settings. The caller owns and closes the
+database. Lock or database errors are returned; a failed setup can be retried.
+See [storage](storage.md) for schema compatibility and rollback limits.
 
 The package requires `golang.org/x/crypto` v0.61.0, including its Argon2
 implementation; integrating that version also requires `golang.org/x/sys`
