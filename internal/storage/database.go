@@ -1,0 +1,118 @@
+// Package storage opens Falco's SQLite database and applies its schema migrations.
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+// Open configures each connection and applies all supported migrations.
+func Open(ctx context.Context, path string) (*sql.DB, error) {
+	if path == "" {
+		return nil, fmt.Errorf("database path is empty")
+	}
+	var dsn string
+	if path == ":memory:" {
+		dsn = "file::memory:"
+	} else {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve database path: %w", err)
+		}
+		dsn = (&url.URL{Scheme: "file", Path: absolute}).String()
+	}
+	// SQLite PRAGMAs are connection-local, so set them when each connection opens.
+	dsn += "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := migrate(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// migrate advances the database atomically and refuses unknown future versions.
+func migrate(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin schema migration: %w", err)
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if version > 2 {
+		return fmt.Errorf("unsupported schema version %d", version)
+	}
+	if version < 1 {
+		if _, err := tx.ExecContext(ctx, resultsSchema); err != nil {
+			return fmt.Errorf("create results schema: %w", err)
+		}
+	}
+	if version < 2 {
+		if _, err := tx.ExecContext(ctx, workersSchema); err != nil {
+			return fmt.Errorf("create workers schema: %w", err)
+		}
+	}
+	if version < 2 {
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 2"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit schema migration: %w", err)
+	}
+	return nil
+}
+
+const resultsSchema = `
+CREATE TABLE results (
+ id TEXT PRIMARY KEY, task_id TEXT NOT NULL, tool TEXT NOT NULL,
+ created_at TEXT NOT NULL, bytes INTEGER NOT NULL, chunk_count INTEGER NOT NULL,
+ incomplete INTEGER NOT NULL, truncated INTEGER NOT NULL
+);
+CREATE TABLE result_chunks (
+ id INTEGER PRIMARY KEY, result_id TEXT NOT NULL REFERENCES results(id) ON DELETE CASCADE,
+ number INTEGER NOT NULL, content TEXT NOT NULL, UNIQUE(result_id, number)
+);
+CREATE VIRTUAL TABLE result_chunks_fts USING fts5(content, content='result_chunks', content_rowid='id');
+CREATE TRIGGER result_chunks_insert AFTER INSERT ON result_chunks BEGIN
+ INSERT INTO result_chunks_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER result_chunks_delete AFTER DELETE ON result_chunks BEGIN
+ INSERT INTO result_chunks_fts(result_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;`
+
+const workersSchema = `
+CREATE TABLE workers (
+ queue_order INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+ goal TEXT NOT NULL, instructions TEXT NOT NULL,
+ model TEXT NOT NULL, tools TEXT NOT NULL, max_tool_calls INTEGER NOT NULL,
+ max_seconds INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN
+ ('queued', 'running', 'completed', 'stopped', 'limit_reached', 'failed')),
+ stop_requested INTEGER NOT NULL DEFAULT 0,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ summary TEXT NOT NULL DEFAULT '', result_id TEXT REFERENCES results(id),
+ error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX workers_queue ON workers(status, queue_order);
+CREATE TABLE worker_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, worker_id TEXT NOT NULL REFERENCES workers(id),
+ created_at TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE INDEX worker_events_worker ON worker_events(worker_id, id);
+CREATE TABLE worker_guidance (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, worker_id TEXT NOT NULL REFERENCES workers(id),
+ content TEXT NOT NULL, created_at TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX worker_guidance_pending ON worker_guidance(worker_id, delivered, id);`

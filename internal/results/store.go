@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "modernc.org/sqlite"
+	"falco/internal/storage"
 )
 
 const (
@@ -74,63 +74,11 @@ func Open(ctx context.Context, path string, limits Limits) (*Store, error) {
 	if path == "" || limits.ChunkBytes < 4 || limits.ChunkBytes > maxChunkBytes || limits.MaxBytes < 1 || limits.MaxBytes > maxResultBytes || limits.ChunkBytes > limits.MaxBytes {
 		return nil, errors.New("invalid database path or result limits")
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := storage.Open(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("open results database: %w", err)
 	}
-	// SQLite settings such as foreign_keys are per connection.
-	db.SetMaxOpenConns(1)
-	if err := initialize(ctx, db); err != nil {
-		db.Close()
-		return nil, err
-	}
 	return &Store{db: db, limits: limits}, nil
-}
-
-// initialize creates the initial schema atomically and rejects newer schemas.
-func initialize(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
-		return fmt.Errorf("enable foreign keys: %w", err)
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin schema migration: %w", err)
-	}
-	defer tx.Rollback()
-	var version int
-	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read schema version: %w", err)
-	}
-	if version > 1 {
-		return fmt.Errorf("unsupported results schema version %d", version)
-	}
-	if version == 0 {
-		const schema = `
-CREATE TABLE results (
- id TEXT PRIMARY KEY, task_id TEXT NOT NULL, tool TEXT NOT NULL,
- created_at TEXT NOT NULL, bytes INTEGER NOT NULL, chunk_count INTEGER NOT NULL,
- incomplete INTEGER NOT NULL, truncated INTEGER NOT NULL
-);
-CREATE TABLE result_chunks (
- id INTEGER PRIMARY KEY, result_id TEXT NOT NULL REFERENCES results(id) ON DELETE CASCADE,
- number INTEGER NOT NULL, content TEXT NOT NULL, UNIQUE(result_id, number)
-);
-CREATE VIRTUAL TABLE result_chunks_fts USING fts5(content, content='result_chunks', content_rowid='id');
-CREATE TRIGGER result_chunks_insert AFTER INSERT ON result_chunks BEGIN
- INSERT INTO result_chunks_fts(rowid, content) VALUES (new.id, new.content);
-END;
-CREATE TRIGGER result_chunks_delete AFTER DELETE ON result_chunks BEGIN
- INSERT INTO result_chunks_fts(result_chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
-END;
-PRAGMA user_version = 1;`
-		if _, err := tx.ExecContext(ctx, schema); err != nil {
-			return fmt.Errorf("create results schema: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit schema migration: %w", err)
-	}
-	return nil
 }
 
 // Close releases the database connection.

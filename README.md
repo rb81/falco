@@ -2,8 +2,8 @@
 
 Falco is an open-source personal agent system in early development.
 
-The results store is the first component. It stores bounded, searchable text
-results in SQLite. There is no application interface yet.
+The current components store bounded, searchable text results and durable
+worker state in SQLite. There is no worker executor or application interface yet.
 
 ## Requirements
 
@@ -18,8 +18,8 @@ go test ./...
 go vet ./...
 ```
 
-The [storage guide](docs/storage.md) describes the results package and its
-current limitations.
+The [storage guide](docs/storage.md) and [worker guide](docs/workers.md)
+describe the components and their current limitations.
 
 ## License
 
