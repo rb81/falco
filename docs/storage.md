@@ -1,0 +1,34 @@
+# Results storage
+
+The results package stores result metadata and text in SQLite. It is an
+internal component; no application or user interface is available yet.
+
+Each result belongs to a task and records its source tool, creation time,
+stored byte count, chunk count and completion state. Text is split into
+bounded UTF-8 chunks, preferring line boundaries. Limits are configured by the
+caller in bytes, not tokens. Output exceeding the configured maximum is
+truncated and marked both truncated and incomplete. The caller can also mark
+an output incomplete for other reasons. Hard ceilings are 16 MiB per result,
+64 KiB per chunk and 8,192 chunks per result; exceeding the chunk count
+returns an error without saving a partial record.
+
+`Info` returns metadata; `Read` retrieves numbered chunks; `Search` matches
+literal keyword terms using SQLite FTS5. Search results and reads are limited
+to 100 chunks per call and support paging. Search is keyword-only. Save and indexing happen in
+one transaction. This package does not yet expose deletion, message search,
+embedding search, access control, backups or a UI.
+
+## Driver choice
+
+The store uses `modernc.org/sqlite`, a pure-Go driver, to avoid a C compiler
+dependency in normal builds. A small local in-memory FTS5 comparison inserted
+1,000 short rows in one transaction and ran 100 count queries: modernc took
+3.70 ms and 4.90 ms respectively; `mattn/go-sqlite3` took 2.97 ms and
+2.61 ms. This single synthetic run is not a production benchmark. Both
+drivers supported the test; the latter required cgo and its `sqlite_fts5`
+build tag. The package tests check the selected driver's FTS5 support and
+reopening a file-backed database. Build portability beyond the tested platform
+is not established.
+
+Driver documentation: [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)
+and [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3).

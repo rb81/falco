@@ -1,0 +1,6 @@
+/.local/
+/AGENTS.md
+/falco
+*.db
+*.db-shm
+*.db-wal
