@@ -1,0 +1,77 @@
+# External tool authorization
+
+`internal/toolpolicy` is a deterministic, in-memory core for authorizing external
+tools. It is independent of discovery, networking and UI. A newly discovered
+tool is denied unless code explicitly calls `Policy.Approve` for it. Server
+filters or search results—including Exa results—do not grant approval.
+
+An approval binds to all of the following:
+
+- A stable server identity supplied by the caller. Use an identity that
+  distinguishes server instances; do not use a display name or a temporary
+  connection identifier.
+- The exact, case-sensitive tool name.
+- The tool version string.
+- The exact JSON bytes of the complete tool definition. Include every field
+  relevant to invocation, such as the input schema. The definition must be a
+  valid JSON object. Byte differences, including whitespace or key order, need
+  a new approval; this conservative rule requires reapproval for any
+  byte-level change, including non-semantic re-encoding.
+
+Inputs are bounded to keep untrusted discovery data from causing unbounded
+validation work or retained state:
+
+- Each server identity, tool name and version is at most 256 UTF-8 bytes.
+  Server identities and names must be nonempty; an empty version is allowed.
+  Identifiers containing NUL, invalid UTF-8 or surrounding whitespace are
+  rejected.
+- A complete JSON definition is at most 64 KiB and must be valid UTF-8 and a
+  valid JSON object.
+- One policy retains at most 4,096 distinct approvals. Approving an already
+  approved reference is idempotent even at the limit. A new approval beyond
+  the limit returns `toolpolicy.ErrApprovalLimit`; invalid or oversized
+  references return `toolpolicy.ErrInvalidTool`. `Authorize` denies both.
+
+For example:
+
+```go
+import (
+    "encoding/json"
+
+    "falco/internal/toolpolicy"
+)
+
+policy := &toolpolicy.Policy{}
+tool := toolpolicy.Tool{
+    ServerID:   "configured-server-17",
+    Name:       "lookup",
+    Version:    "2",
+    Definition: json.RawMessage(`{"description":"Look up a record","inputSchema":{"type":"object"}}`),
+}
+
+if err := policy.Approve(tool); err != nil {
+    // Handle an invalid tool reference.
+}
+allowed := policy.Authorize(tool)
+```
+
+`Authorize` denies invalid references and anything not explicitly approved.
+Its result is a point-in-time decision: a concurrent revocation may happen
+immediately after it returns. To prevent a dispatch from racing with
+revocation, integrations must coordinate authorization plus dispatch as one
+operation and require revocations to use the same synchronization mechanism.
+For example, hold an application-level guard from the authorization check
+through dispatch, and require revocation to take that guard too; do not treat a
+prior `true` result as a lasting grant.
+`Revoke` removes one exact approval; `RevokeTool` removes every version and
+definition for a server tool; `RevokeServer` removes all approvals for one
+server. Policy operations are safe to make concurrently, and the zero value
+denies by default. Policy state is in memory only, so applications that need
+approvals to survive restarts must persist and restore them through a
+separately designed integration.
+
+This package makes the decision only. It does not discover tools, authenticate
+server identity, persist approvals, execute tools, or coordinate with an
+orchestrator or UI. Integrations must use the same validated definition for
+approval and authorization checks, and must not treat a discovery or filtering
+result as approval.
