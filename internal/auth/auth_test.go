@@ -347,11 +347,15 @@ func TestMalformedData(t *testing.T) {
 func TestSchemaAndDatabaseErrors(t *testing.T) {
 	ctx := context.Background()
 	store, db := testStore(t)
+	var before int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
 	if err := InitSchema(ctx, db); err != nil {
 		t.Fatalf("repeat schema initialization: %v", err)
 	}
 	var version int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != before {
 		t.Fatalf("schema changed migration version: %d %v", version, err)
 	}
 	if err := db.Close(); err != nil {

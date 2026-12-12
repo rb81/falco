@@ -17,7 +17,8 @@ exceeding the chunk count returns an error without saving a partial record.
 literal keyword terms using SQLite FTS5. Search results and reads are limited
 to 100 chunks per call and support paging. Search is keyword-only. Save and
 indexing happen in one transaction. This package does not yet expose deletion,
-message search, embedding search, access control, backups or a UI.
+embedding search, access control, backups or a UI. Conversation transcript
+search is described in the [message inbox](inbox.md).
 
 The shared storage package opens the database and applies migrations
 atomically. Version 2 adds worker records; version 3 moves worker guidance to
@@ -28,7 +29,9 @@ once and adopts complete, recognized standalone auth and version-1 skills
 tables without replacing their records, including standalone skills databases
 with `user_version` 0 or 1. It rejects future versions, incomplete or changed
 auth/skills definitions and broken skill preference references. On later opens,
-version 5 validates these tables rather than recreating missing ones. Schema matching
+version 5 and later validate these tables rather than recreating missing ones.
+Version 6 indexes existing conversation turns and keeps the index synchronized
+with inserts, updates and deletes. Schema matching
 is deliberately conservative: equivalent but differently written definitions
 may also be rejected. Migrations run in one transaction; failure leaves the
 previous schema, version and records intact. This is not a general validation of

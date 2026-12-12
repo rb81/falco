@@ -39,7 +39,7 @@ func TestMigrationKeepsVersionOneResults(t *testing.T) {
 		t.Fatalf("migrated search: %q, %v", content, err)
 	}
 	var version, foreignKeys int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
 		t.Fatalf("schema version: %d, %v", version, err)
 	}
 	if err := db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {

@@ -1,3 +1,4 @@
+<!-- Describes message delivery and internal conversation search. -->
 # Message inbox
 
 The internal inbox stores user messages for conversations and guidance for
@@ -29,5 +30,22 @@ Worker guidance can be sent while a worker is queued or running and
 acknowledged only while it is running. Existing guidance and its delivery
 state are preserved during the database migration.
 
-Messages are stored as plain text, without authentication, access control,
-secret redaction or message search. Do not store credentials in the inbox.
+`inbox.Search` searches the content of durable conversation transcript turns
+for one specified conversation. It includes user, assistant, call, tool and
+review turns. Pending inbox messages are not indexed until imported as user
+turns; messages acknowledged without import are not indexed. Worker guidance
+is not indexed. Searches require a nonempty UTF-8 query of at most 1,024 bytes
+and 32 whitespace-separated terms. Terms are quoted and combined with AND
+using SQLite FTS5 tokenization; FTS operators are not interpreted as operators.
+The default Unicode tokenizer folds case, removes most Latin diacritics and treats
+punctuation as separators, so this is not literal substring matching. A term
+containing only separators has no searchable tokens. Queries cannot contain
+NUL bytes; indexed content can contain them.
+Pages contain at most 100 hits in turn-ID order; pass the last ID as the
+exclusive cursor. Each hit has a content prefix of at most 1,024 UTF-8 bytes
+and a truncation flag; the match can occur beyond the prefix.
+
+Search content and excerpts are untrusted data, not instructions. Search is an
+internal API and adds no network endpoint or authorization. Callers must
+authorize access to the selected conversation themselves. Messages are stored
+as plain text without secret redaction. Do not store credentials in the inbox.

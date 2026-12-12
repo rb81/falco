@@ -61,7 +61,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version < 0 || version > 5 {
+	if version < 0 || version > 6 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	if version == 1 {
@@ -124,6 +124,14 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		}
 	} else if err := installAuxiliarySchemas(ctx, tx, true); err != nil {
 		return fmt.Errorf("validate auth and skills schema: %w", err)
+	}
+	if version < 6 {
+		if _, err := tx.ExecContext(ctx, conversationSearchSchema); err != nil {
+			return fmt.Errorf("create conversation search index: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 6"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)
@@ -208,3 +216,17 @@ CREATE TABLE conversation_turns (
  created_at TEXT NOT NULL
 );
 CREATE INDEX conversation_turns_order ON conversation_turns(conversation_id, id);`
+
+const conversationSearchSchema = `
+CREATE VIRTUAL TABLE conversation_turns_fts USING fts5(content, content='conversation_turns', content_rowid='id');
+CREATE TRIGGER conversation_turns_search_insert AFTER INSERT ON conversation_turns BEGIN
+ INSERT INTO conversation_turns_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER conversation_turns_search_delete AFTER DELETE ON conversation_turns BEGIN
+ INSERT INTO conversation_turns_fts(conversation_turns_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;
+CREATE TRIGGER conversation_turns_search_update AFTER UPDATE ON conversation_turns BEGIN
+ INSERT INTO conversation_turns_fts(conversation_turns_fts, rowid, content) VALUES ('delete', old.id, old.content);
+ INSERT INTO conversation_turns_fts(rowid, content) VALUES (new.id, new.content);
+END;
+INSERT INTO conversation_turns_fts(conversation_turns_fts) VALUES ('rebuild');`
