@@ -60,7 +60,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	if version < 1 {
@@ -73,8 +73,11 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("create workers schema: %w", err)
 		}
 	}
-	if version < 2 {
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 2"); err != nil {
+	if version < 3 {
+		if _, err := tx.ExecContext(ctx, inboxSchema); err != nil {
+			return fmt.Errorf("create inbox schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 3"); err != nil {
 			return fmt.Errorf("set schema version: %w", err)
 		}
 	}
@@ -125,3 +128,21 @@ CREATE TABLE worker_guidance (
  content TEXT NOT NULL, created_at TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX worker_guidance_pending ON worker_guidance(worker_id, delivered, id);`
+
+const inboxSchema = `
+CREATE TABLE conversations (
+ id TEXT PRIMARY KEY, created_at TEXT NOT NULL
+);
+CREATE TABLE inbox_messages (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ worker_id TEXT REFERENCES workers(id),
+ conversation_id TEXT REFERENCES conversations(id),
+ content TEXT NOT NULL, created_at TEXT NOT NULL,
+ delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0, 1)),
+ CHECK((worker_id IS NOT NULL) != (conversation_id IS NOT NULL))
+);
+CREATE INDEX inbox_worker ON inbox_messages(worker_id, delivered, id);
+CREATE INDEX inbox_conversation ON inbox_messages(conversation_id, delivered, id);
+INSERT INTO inbox_messages(id, worker_id, content, created_at, delivered)
+ SELECT id, worker_id, content, created_at, delivered FROM worker_guidance ORDER BY id;
+DROP TABLE worker_guidance;`

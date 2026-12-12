@@ -3,24 +3,20 @@ package workers
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"time"
+
+	"falco/internal/inbox"
 )
 
 // AddGuidance queues a bounded message only while the worker is active.
 func (s *Store) AddGuidance(ctx context.Context, workerID, content string) (int64, error) {
-	if !validText(content, maxGuidanceBytes, true) {
-		return 0, errors.New("invalid worker guidance")
+	if workerID == "" {
+		return 0, ErrConflict
 	}
-	var id int64
-	err := s.db.QueryRowContext(ctx, `INSERT INTO worker_guidance(worker_id, content, created_at)
-		SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM workers WHERE id = ? AND status IN (?, ?))
-		AND (SELECT count(*) FROM worker_guidance WHERE worker_id = ? AND delivered = 0) < ?
-		RETURNING id`, workerID, content, nowText(), workerID, Queued, Running,
-		workerID, maxPendingGuidance).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+	id, err := inbox.Send(ctx, s.db, inbox.Worker(workerID), content)
+	if errors.Is(err, inbox.ErrConflict) {
 		return 0, ErrConflict
 	}
 	if err != nil {
@@ -39,53 +35,33 @@ func (s *Store) PendingGuidanceAfter(ctx context.Context, workerID string, after
 	if afterID < 0 || limit < 1 || limit > maxPageSize {
 		return nil, errors.New("invalid guidance page")
 	}
-	if _, err := s.Get(ctx, workerID); err != nil {
-		return nil, err
+	if workerID == "" {
+		return nil, ErrNotFound
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, content, created_at FROM worker_guidance
-		WHERE worker_id = ? AND delivered = 0 AND id > ? ORDER BY id LIMIT ?`, workerID, afterID, limit)
+	messages, err := inbox.Pending(ctx, s.db, inbox.Worker(workerID), afterID, limit)
+	if errors.Is(err, inbox.ErrNotFound) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read worker guidance: %w", err)
 	}
-	defer rows.Close()
-	var messages []Guidance
-	for rows.Next() {
-		var message Guidance
-		var created string
-		if err := rows.Scan(&message.ID, &message.Content, &created); err != nil {
-			return nil, fmt.Errorf("scan worker guidance: %w", err)
-		}
-		message.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
-		if err != nil {
-			return nil, fmt.Errorf("parse guidance time: %w", err)
-		}
-		messages = append(messages, message)
+	var guidance []Guidance
+	for _, message := range messages {
+		guidance = append(guidance, Guidance{ID: message.ID, Content: message.Content, CreatedAt: message.CreatedAt})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate worker guidance: %w", err)
-	}
-	return messages, nil
+	return guidance, nil
 }
 
 // AcknowledgeGuidance records delivery in order after the executor applies a message.
 func (s *Store) AcknowledgeGuidance(ctx context.Context, workerID string, id int64) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE worker_guidance SET delivered = 1
-		WHERE id = ? AND worker_id = ? AND delivered = 0
-		AND EXISTS (SELECT 1 FROM workers WHERE id = ? AND status = ?)
-		AND NOT EXISTS (SELECT 1 FROM worker_guidance earlier
-			WHERE earlier.worker_id = ? AND earlier.delivered = 0 AND earlier.id < ?)`,
-		id, workerID, workerID, Running, workerID, id)
-	if err != nil {
-		return fmt.Errorf("acknowledge worker guidance: %w", err)
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("count acknowledged guidance: %w", err)
-	}
-	if count != 1 {
+	if workerID == "" {
 		return ErrConflict
 	}
-	return nil
+	err := inbox.Acknowledge(ctx, s.db, inbox.Worker(workerID), id)
+	if errors.Is(err, inbox.ErrConflict) {
+		return ErrConflict
+	}
+	return err
 }
 
 // Events returns a bounded page of lifecycle events after the supplied event ID.

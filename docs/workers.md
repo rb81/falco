@@ -22,7 +22,8 @@ worker. Failed, limited and stopped workers may link to their own partial
 result. This storage layer cannot create partial results for a crashed
 executor. Error events contain reason codes, not model or tool logs.
 
-Guidance is queued in order, with at most 1,000 pending messages per worker.
+Guidance uses the shared [message inbox](inbox.md), with at most 1,000 pending
+messages per worker.
 The executor reads it before a model call and acknowledges each message in
 order after a valid response. A crash between delivery and acknowledgement
 can cause a message to be delivered again; exactly-once delivery is not

@@ -27,8 +27,6 @@ const (
 	maxModelBytes        = 256
 	maxToolBytes         = 256
 	maxTools             = 64
-	maxGuidanceBytes     = 8192
-	maxPendingGuidance   = 1000
 	maxSummaryBytes      = 32768
 	maxPageSize          = 100
 )
