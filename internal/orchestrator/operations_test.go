@@ -4,13 +4,156 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"falco/internal/inbox"
 	"falco/internal/results"
 	"falco/internal/storage"
 )
+
+// TestModelSearchesAnotherConversation checks explicit scope and ordered paging.
+func TestModelSearchesAnotherConversation(t *testing.T) {
+	ctx := context.Background()
+	var other string
+	var firstID int64
+	calls := 0
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		switch calls {
+		case 1:
+			found := false
+			for _, tool := range req.Tools {
+				if tool.Name == "search_conversation" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("conversation search descriptor missing")
+			}
+			return ConversationTurn{Call: &ConversationCall{Name: "search_conversation",
+				Arguments: []byte(fmt.Sprintf(`{"conversation_id":%q,"query":"needle","limit":1}`, other))}}, nil
+		case 2:
+			var hits []inbox.SearchHit
+			if len(req.Messages) != 2 || json.Unmarshal([]byte(req.Messages[1].Content), &hits) != nil ||
+				len(hits) != 1 || hits[0].ID != firstID || hits[0].Excerpt != "needle first" {
+				t.Fatalf("first search page: %#v", req.Messages)
+			}
+			return ConversationTurn{Call: &ConversationCall{Name: "search_conversation",
+				Arguments: []byte(fmt.Sprintf(`{"conversation_id":%q,"query":"needle","after_id":%d,"limit":1}`, other, firstID))}}, nil
+		default:
+			var hits []inbox.SearchHit
+			if len(req.Messages) != 4 || json.Unmarshal([]byte(req.Messages[3].Content), &hits) != nil ||
+				len(hits) != 1 || hits[0].ID <= firstID || hits[0].Excerpt != "needle second" {
+				t.Fatalf("second search page: %#v", req.Messages)
+			}
+			return ConversationTurn{Answer: "Found both."}, nil
+		}
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	var err error
+	other, err = inbox.CreateConversation(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"needle first", "needle second"} {
+		if _, err := inbox.Send(ctx, db, inbox.Conversation(other), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := loop.importInbox(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	history, err := loop.History(ctx, other, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID = history[0].ID
+	decoy, err := inbox.CreateConversation(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(decoy), "needle unrelated"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.importInbox(ctx, decoy); err != nil {
+		t.Fatal(err)
+	}
+	pendingID, err := inbox.Send(ctx, db, inbox.Conversation(id), "needle current pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the model's current thread empty so it can assert paired search turns.
+	if err := inbox.Acknowledge(ctx, db, inbox.Conversation(id), pendingID); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "Found both." {
+		t.Fatalf("search run: %q, %v", answer, err)
+	}
+}
+
+// TestConversationSearchLimitsBoundsAndErrors checks output encoding and invalid requests.
+func TestConversationSearchLimitsBoundsAndErrors(t *testing.T) {
+	ctx := context.Background()
+	loop, db, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{}, nil
+	}), loopConfig())
+	for range maxConversationSearchHits + 1 {
+		if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "needle "+strings.Repeat("\x01", 1100)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := loop.importInbox(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	args := []byte(fmt.Sprintf(`{"conversation_id":%q,"query":"needle","limit":8}`, id))
+	output, mutating, err := loop.dispatch(ctx, "search_conversation", args)
+	if err != nil || mutating || len(output) > maxLoopOutput {
+		t.Fatalf("bounded search: %d bytes, mutating=%t, %v", len(output), mutating, err)
+	}
+	var hits []inbox.SearchHit
+	if err := json.Unmarshal([]byte(output), &hits); err != nil || len(hits) != maxConversationSearchHits {
+		t.Fatalf("search hits: %d, %v", len(hits), err)
+	}
+	for _, hit := range hits {
+		if !hit.Truncated || len(hit.Excerpt) > inbox.SearchMaxExcerptBytes {
+			t.Fatalf("unbounded excerpt: %#v", hit)
+		}
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "unimported"); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"unimported", "absent"} {
+		raw := []byte(fmt.Sprintf(`{"conversation_id":%q,"query":%q,"limit":1}`, id, query))
+		output, _, err := loop.dispatch(ctx, "search_conversation", raw)
+		var empty []inbox.SearchHit
+		if err != nil || output != "[]" || json.Unmarshal([]byte(output), &empty) != nil || len(empty) != 0 {
+			t.Fatalf("unexpected match for %s: %s, %v", query, output, err)
+		}
+	}
+	for _, raw := range []string{
+		fmt.Sprintf(`{"conversation_id":%q,"query":"needle","limit":9}`, id),
+		fmt.Sprintf(`{"conversation_id":%q,"query":"needle","limit":0}`, id),
+		fmt.Sprintf(`{"conversation_id":%q,"query":"needle","limit":1,"after_id":-1}`, id),
+		fmt.Sprintf(`{"conversation_id":%q,"query":"","limit":1}`, id),
+		fmt.Sprintf(`{"conversation_id":%q,"query":%q,"limit":1}`, id, strings.Repeat("x", inbox.SearchMaxQueryBytes+1)),
+	} {
+		if _, mutating, err := loop.dispatch(ctx, "search_conversation", []byte(raw)); err == nil || mutating {
+			t.Fatalf("invalid search accepted: %s, %v", raw, err)
+		}
+	}
+	if _, mutating, err := loop.dispatch(ctx, "search_conversation",
+		[]byte(`{"conversation_id":"missing","query":"needle","limit":1}`)); !errors.Is(err, inbox.ErrNotFound) || mutating {
+		t.Fatalf("missing conversation search: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := loop.dispatch(cancelled, "search_conversation", args); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled search: %v", err)
+	}
+}
 
 // TestToolDescriptorsMatchDispatch checks published fields against accepted arguments.
 func TestToolDescriptorsMatchDispatch(t *testing.T) {

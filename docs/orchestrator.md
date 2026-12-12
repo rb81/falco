@@ -32,6 +32,7 @@ gateway applies additional state and value limits.
 | `result_info` | `result_id` |
 | `read_result` | `result_id`, `start`, `count` |
 | `search_results` | `query`, `offset`, `limit` |
+| `search_conversation` | `conversation_id`, `query`, `after_id`, `limit` |
 
 Unknown names and fields are rejected. The model sees ordered user, assistant,
 call, tool and review messages. Gateway outputs are untrusted data, not
@@ -40,6 +41,16 @@ adjacent. The inbox check and recording an answer or call share a serialized
 write transaction: a previously committed interruption invalidates the response.
 Messages arriving after that transaction wait for the next boundary. The inbox
 guide describes delivery and concurrent-consumer restrictions.
+
+`search_conversation` searches durable transcript turns in the specified
+conversation, including other conversations. Its required limit is 1 to 8;
+each hit contains at most 1,024 bytes of untrusted excerpt text. Pass the last
+hit's `ID` as `after_id` to continue (default 0). Query and conversation ID
+are bounded to 1,024 UTF-8 bytes. Search is keyword-only and uses the
+[inbox search](inbox.md) rules; pending messages are not searchable until
+imported. This remains an internal operation with no network endpoint.
+Future application integration must enforce conversation authorization and
+secret redaction before exposing search or its results.
 
 Configuration bounds model calls, gateway calls, run seconds, transcript
 messages and context bytes, and identical consecutive calls. Hard ceilings are
