@@ -1,13 +1,14 @@
 # Worker storage
 
 The worker store records definitions, state changes and guidance in SQLite.
-It does not run workers, call models or tools, enforce tool permissions, cancel
-requests, or provide an interface. The future executor must do those things.
+It does not itself run workers, enforce permissions or provide an interface.
+The separate [worker executor](runner.md) currently uses test doubles only.
 
 Each definition has a goal, instructions, model, selected tools, tool-call
 limit and time limit. Callers must supply the limits: the planned defaults
 are 20 tool calls and 600 seconds. The store rejects values above 1,000 calls
-or 86,400 seconds, but does not measure usage or enforce the time limit.
+or 86,400 seconds. The store does not measure usage; the executor enforces
+the configured limits when its injected calls honor cancellation.
 
 Workers start queued. `ClaimNext` atomically claims the oldest queued worker;
 the executor must not run a worker without claiming it. A queued stop takes
@@ -22,10 +23,10 @@ result. This storage layer cannot create partial results for a crashed
 executor. Error events contain reason codes, not model or tool logs.
 
 Guidance is queued in order, with at most 1,000 pending messages per worker.
-The executor reads it and acknowledges each message in order only after
-applying it at a safe boundary. This component does not interrupt an in-flight
-request. A crash between application and acknowledgement can cause a message
-to be delivered again; exactly-once delivery is not guaranteed.
+The executor reads it before a model call and acknowledges each message in
+order after a valid response. A crash between delivery and acknowledgement
+can cause a message to be delivered again; exactly-once delivery is not
+guaranteed.
 
 At startup, `Recover` marks previously running workers as failed with reason
 `interrupted`. Queued workers and unacknowledged guidance remain stored.

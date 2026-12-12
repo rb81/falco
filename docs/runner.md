@@ -1,0 +1,49 @@
+# Worker executor
+
+The runner executes one queued worker at a time per `RunNext` call. Its model
+and tool dispatcher are injected interfaces; tests use doubles. No real model,
+MCP server or plugin is connected yet.
+
+The caller supplies worker and result stores over the same file-backed database,
+a model, a tool dispatcher, a concurrency limit and a loop threshold. The
+constructor rejects different files and independent in-memory stores. Use one runner
+per application: its concurrency limit is in-process, not a distributed lock.
+The caller is responsible for scheduling `RunNext`, startup recovery and
+exclusive application ownership.
+
+Each model turn requests one tool or returns a final output and summary. The
+runner checks the worker's tool list before dispatch and passes the worker ID
+to the dispatcher. It does not yet enforce global enable/disable settings,
+tool-specific schemas or destination policy. Those controls must be implemented
+before connecting real tools. The worker's selected tools are not permission to
+bypass them.
+
+Tool arguments must be JSON objects. The runner normalizes them before dispatch
+and detects repeated identical calls. It enforces each worker's tool-call and
+time limits, plus a 512 KiB and 4,096-message history ceiling. This is a safety
+ceiling, not model-aware token counting or context pruning. Tool outputs are
+stored as results: small complete outputs enter the model's history; larger or
+incomplete outputs are represented by their result ID and size metadata.
+Result-search and paging tools are not yet connected to the model.
+Tool outputs are untrusted data; future model adapters must not treat them as
+instructions or policy.
+
+Guidance is collected before a model call and acknowledged in order only after
+a valid response. A failed, cancelled or invalid call leaves guidance
+pending; a crash during acknowledgement can still lead to duplicate delivery.
+Limit, stop and failure outcomes store an incomplete worker result and reason.
+Tool errors can also leave a separate incomplete tool result. Saving the result
+and changing worker state are separate transactions; a crash between them can
+leave an unlinked result and an interrupted worker.
+
+`Stop` records the request and cancels an active call. Time limits and stop
+requests rely on the model and tool dispatcher honoring their contexts. If
+they do not, the call continues to occupy its slot, and the worker is not
+reported as stopped until it returns. Cancellation cannot undo an external
+side effect.
+
+There is no secret redaction, authentication, durable tool-call log, retry
+policy or plugin isolation in this component. Do not connect real services or
+untrusted code until those boundaries are implemented and reviewed. Errors
+from injected implementations are returned to the caller and may contain
+sensitive data.

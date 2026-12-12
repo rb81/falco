@@ -8,15 +8,15 @@ stored byte count, chunk count and completion state. Text is split into
 bounded UTF-8 chunks, preferring line boundaries. Limits are configured by the
 caller in bytes, not tokens. Output exceeding the configured maximum is
 truncated and marked both truncated and incomplete. The caller can also mark
-an output incomplete for other reasons. Hard ceilings are 16 MiB per result,
-64 KiB per chunk and 8,192 chunks per result; exceeding the chunk count
-returns an error without saving a partial record.
+an output incomplete or report truncation performed before storage. Hard
+ceilings are 16 MiB per result, 64 KiB per chunk and 8,192 chunks per result;
+exceeding the chunk count returns an error without saving a partial record.
 
 `Info` returns metadata; `Read` retrieves numbered chunks; `Search` matches
 literal keyword terms using SQLite FTS5. Search results and reads are limited
 to 100 chunks per call and support paging. Search is keyword-only. Save and
-indexing happen in one transaction. This package does not yet expose deletion, message search,
-embedding search, access control, backups or a UI.
+indexing happen in one transaction. This package does not yet expose deletion,
+message search, embedding search, access control, backups or a UI.
 
 The shared storage package opens the database and applies migrations
 atomically. Version 2 adds worker records without changing version 1 results.

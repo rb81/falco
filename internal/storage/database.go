@@ -40,6 +40,15 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// DatabasePath returns SQLite's main file path, or an empty string for memory.
+func DatabasePath(ctx context.Context, db *sql.DB) (string, error) {
+	var path string
+	if err := db.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path); err != nil {
+		return "", fmt.Errorf("read database identity: %w", err)
+	}
+	return path, nil
+}
+
 // migrate advances the database atomically and refuses unknown future versions.
 func migrate(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)

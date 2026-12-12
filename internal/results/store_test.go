@@ -88,6 +88,10 @@ func TestTruncationAndPartialOutput(t *testing.T) {
 	if err != nil || !partial.Incomplete || partial.Truncated {
 		t.Fatalf("partial result: %#v, %v", partial, err)
 	}
+	upstream, err := store.Save(ctx, Input{TaskID: "task", Text: "ok", Truncated: true})
+	if err != nil || !upstream.Incomplete || !upstream.Truncated {
+		t.Fatalf("upstream truncation: %#v, %v", upstream, err)
+	}
 }
 
 // TestInvalidRequests covers input limits, cancellation and missing results.

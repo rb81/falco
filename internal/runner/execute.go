@@ -1,0 +1,219 @@
+// This file runs worker turns and enforces their tool and context limits.
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"falco/internal/results"
+	"falco/internal/workers"
+)
+
+// execute runs one worker until it completes, stops, fails or reaches a limit.
+func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
+	var messages []Message
+	var progress strings.Builder
+	var historyBytes, calls, repeats int
+	var previous string
+	for {
+		guidanceIDs, stopped, err := r.loadGuidance(ctx, worker.ID, &messages, &historyBytes)
+		if err != nil {
+			if errors.Is(err, ErrLimited) {
+				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: err}
+			}
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
+		}
+		if stopped {
+			return outcome{status: workers.Stopped, output: progress.String(), cause: ErrStopped}
+		}
+		if err := ctx.Err(); err != nil {
+			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
+		}
+		def := worker.Definition
+		def.Tools = append([]string(nil), def.Tools...)
+		turn, err := r.model.Next(ctx, Request{Definition: def, Messages: append([]Message(nil), messages...)})
+		if !utf8.ValidString(turn.Partial) {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned invalid partial output")}
+		}
+		if progress.Len()+len(turn.Partial) > maxHistoryBytes {
+			progress.WriteString(prefix(turn.Partial, maxHistoryBytes-progress.Len()))
+			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), truncated: true, cause: ErrLimited}
+		}
+		progress.WriteString(turn.Partial)
+		if err != nil {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("model call failed: %w", err)}
+		}
+		if err := ctx.Err(); err != nil {
+			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
+		}
+		if (turn.Call == nil) == (turn.Complete == nil) {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid turn")}
+		}
+		if turn.Complete != nil {
+			final := turn.Complete
+			if !utf8.ValidString(final.Output) || !utf8.ValidString(final.Summary) ||
+				strings.TrimSpace(final.Output) == "" || strings.TrimSpace(final.Summary) == "" || len(final.Summary) > maxSummaryBytes {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid completion")}
+			}
+			if len(final.Output) > maxOutputBytes {
+				return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: prefix(final.Output, maxOutputBytes), truncated: true, cause: ErrLimited}
+			}
+			if err := r.acknowledgeGuidance(ctx, worker.ID, guidanceIDs); err != nil {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
+			}
+			return outcome{status: workers.Completed, output: final.Output, summary: final.Summary}
+		}
+		call := turn.Call
+		args, err := canonicalArgs(call.Arguments)
+		if err != nil || !allowed(worker.Definition.Tools, call.Name) {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
+		}
+		if calls >= worker.Definition.MaxToolCalls {
+			return outcome{status: workers.LimitReached, reason: workers.ToolLimit, output: progress.String(), cause: ErrLimited}
+		}
+		key := call.Name + "\x00" + string(args)
+		if key == previous {
+			repeats++
+		} else {
+			previous, repeats = key, 1
+		}
+		if repeats >= r.loopThreshold {
+			return outcome{status: workers.LimitReached, reason: workers.LoopGuard, output: progress.String(), cause: ErrLimited}
+		}
+		// Check again after inference: a stop may have arrived while it ran.
+		current, err := r.workers.Get(ctx, worker.ID)
+		if err != nil {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
+		}
+		if current.StopRequested {
+			return outcome{status: workers.Stopped, output: progress.String(), cause: ErrStopped}
+		}
+		if err := ctx.Err(); err != nil {
+			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
+		}
+		if err := r.acknowledgeGuidance(ctx, worker.ID, guidanceIDs); err != nil {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
+		}
+		calls++
+		text, callErr := r.tools.Call(ctx, worker.ID, call.Name, append([]byte(nil), args...))
+		if !utf8.ValidString(text) {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("tool returned invalid output")}
+		}
+		oversized := len(text) > maxOutputBytes
+		if oversized {
+			text = prefix(text, maxOutputBytes)
+		}
+		// Preserve returned tool output even if the request was cancelled.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+		saved, saveErr := r.results.Save(writeCtx, results.Input{
+			TaskID: worker.ID, Tool: call.Name, Text: text, Incomplete: callErr != nil || ctx.Err() != nil, Truncated: oversized,
+		})
+		cancel()
+		if saveErr != nil {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("store tool output: %w", saveErr)}
+		}
+		if oversized {
+			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), cause: ErrLimited}
+		}
+		if callErr != nil {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("tool call failed: %w", callErr)}
+		}
+		message := Message{Kind: "tool", Tool: call.Name, Arguments: string(args),
+			ResultID: saved.ID, Bytes: saved.Bytes, ChunkCount: saved.ChunkCount,
+			Incomplete: saved.Incomplete, Truncated: saved.Truncated}
+		if saved.ChunkCount <= 1 && !saved.Incomplete {
+			message.Text = text
+		}
+		size := len(message.Text) + len(message.Tool) + len(message.Arguments) + len(message.ResultID)
+		if historyBytes+size > maxHistoryBytes || len(messages) >= maxMessages {
+			return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: ErrLimited}
+		}
+		historyBytes += size
+		messages = append(messages, message)
+	}
+}
+
+// acknowledgeGuidance records ordered delivery after a valid model response.
+func (r *Runner) acknowledgeGuidance(ctx context.Context, workerID string, ids []int64) error {
+	for _, id := range ids {
+		if err := r.workers.AcknowledgeGuidance(ctx, workerID, id); err != nil {
+			return fmt.Errorf("acknowledge guidance: %w", err)
+		}
+	}
+	return nil
+}
+
+// prefix keeps at most size bytes without splitting a UTF-8 character.
+func prefix(text string, size int) string {
+	if len(text) <= size {
+		return text
+	}
+	for size > 0 && !utf8.RuneStart(text[size]) {
+		size--
+	}
+	return text[:size]
+}
+
+// loadGuidance collects queued messages without acknowledging them before inference.
+func (r *Runner) loadGuidance(ctx context.Context, id string, messages *[]Message, size *int) ([]int64, bool, error) {
+	current, err := r.workers.Get(ctx, id)
+	if err != nil {
+		return nil, false, fmt.Errorf("read worker state: %w", err)
+	}
+	if current.StopRequested {
+		return nil, true, nil
+	}
+	var ids []int64
+	var after int64
+	for {
+		guidance, err := r.workers.PendingGuidanceAfter(ctx, id, after, 100)
+		if err != nil {
+			return nil, false, fmt.Errorf("read guidance: %w", err)
+		}
+		if len(guidance) == 0 {
+			return ids, false, nil
+		}
+		for _, item := range guidance {
+			if *size+len(item.Content) > maxHistoryBytes || len(*messages) >= maxMessages {
+				return nil, false, ErrLimited
+			}
+			*messages = append(*messages, Message{Kind: "guidance", Text: item.Content})
+			*size += len(item.Content)
+			ids = append(ids, item.ID)
+			after = item.ID
+		}
+	}
+}
+
+// allowed checks the worker's immutable list before any tool is called.
+func allowed(tools []string, name string) bool {
+	for _, tool := range tools {
+		if tool == name {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalArgs normalizes a bounded JSON object before comparison and dispatch.
+func canonicalArgs(raw []byte) ([]byte, error) {
+	if len(raw) == 0 || len(raw) > maxArgsBytes || !utf8.Valid(raw) || !json.Valid(raw) {
+		return nil, errors.New("invalid tool arguments")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || object == nil {
+		return nil, errors.New("tool arguments must be an object")
+	}
+	canonical, err := json.Marshal(object)
+	if err != nil || len(canonical) > maxArgsBytes {
+		return nil, errors.New("invalid canonical tool arguments")
+	}
+	return canonical, nil
+}

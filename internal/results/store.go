@@ -48,6 +48,7 @@ type Input struct {
 	Tool       string
 	Text       string
 	Incomplete bool
+	Truncated  bool
 }
 
 // Result describes stored content without loading all of its text.
@@ -86,6 +87,11 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// DatabasePath identifies the backing file so related stores can be matched.
+func (s *Store) DatabasePath(ctx context.Context) (string, error) {
+	return storage.DatabasePath(ctx, s.db)
+}
+
 // Save records a result and all of its search chunks in one transaction.
 func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	if strings.TrimSpace(in.TaskID) == "" || !utf8.ValidString(in.Text) || !utf8.ValidString(in.TaskID) || !utf8.ValidString(in.Tool) || len(in.TaskID) > 1024 || len(in.Tool) > 1024 {
@@ -96,8 +102,8 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("generate result ID: %w", err)
 	}
 	text := in.Text
-	truncated := len(text) > s.limits.MaxBytes
-	if truncated {
+	truncated := in.Truncated || len(text) > s.limits.MaxBytes
+	if len(text) > s.limits.MaxBytes {
 		text = text[:s.limits.MaxBytes]
 		for !utf8.ValidString(text) {
 			text = text[:len(text)-1]

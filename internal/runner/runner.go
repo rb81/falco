@@ -1,0 +1,237 @@
+// Package runner executes claimed workers using injected model and tool interfaces.
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"falco/internal/results"
+	"falco/internal/workers"
+)
+
+const (
+	maxConcurrency  = 64
+	maxHistoryBytes = 512 << 10
+	maxMessages     = 4096
+	maxOutputBytes  = 16 << 20
+	maxSummaryBytes = 32768
+	maxArgsBytes    = 32768
+	persistTimeout  = 10 * time.Second
+)
+
+// ErrLimited reports that an execution reached a configured or safety limit.
+var ErrLimited = errors.New("worker reached a limit")
+
+// ErrStopped reports that a worker stopped after an explicit request.
+var ErrStopped = errors.New("worker was stopped")
+
+// Model produces one tool request or a final answer per call.
+type Model interface {
+	Next(context.Context, Request) (Turn, error)
+}
+
+// Tools calls an injected tool implementation after the worker scope check.
+type Tools interface {
+	Call(ctx context.Context, workerID, name string, args []byte) (string, error)
+}
+
+// Request gives the model the worker's definition and accumulated messages.
+type Request struct {
+	Definition workers.Definition
+	Messages   []Message
+}
+
+// Message carries guidance or a tool call and its stored result.
+type Message struct {
+	Kind       string
+	Text       string
+	Tool       string
+	Arguments  string
+	ResultID   string
+	Bytes      int
+	ChunkCount int
+	Incomplete bool
+	Truncated  bool
+}
+
+// ToolCall is one named operation with a JSON object as arguments.
+type ToolCall struct {
+	Name      string
+	Arguments []byte
+}
+
+// Completion is the worker's final output and concise explanation.
+type Completion struct {
+	Output  string
+	Summary string
+}
+
+// Turn contains exactly one tool call or completion and optional partial output.
+type Turn struct {
+	Call     *ToolCall
+	Complete *Completion
+	Partial  string
+}
+
+// Runner limits concurrent runs in this process and tracks cancellable calls.
+type Runner struct {
+	workers       *workers.Store
+	results       *results.Store
+	model         Model
+	tools         Tools
+	loopThreshold int
+	slots         chan struct{}
+	mu            sync.Mutex
+	active        map[string]context.CancelFunc
+}
+
+// New constructs a runner after checking that both stores share a file.
+func New(ctx context.Context, workerStore *workers.Store, resultStore *results.Store, model Model, tools Tools, concurrency, loopThreshold int) (*Runner, error) {
+	if workerStore == nil || resultStore == nil || model == nil || tools == nil ||
+		concurrency < 1 || concurrency > maxConcurrency || loopThreshold < 2 || loopThreshold > 100 {
+		return nil, errors.New("invalid runner configuration")
+	}
+	workerPath, err := workerStore.DatabasePath(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check worker database: %w", err)
+	}
+	resultPath, err := resultStore.DatabasePath(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check result database: %w", err)
+	}
+	if workerPath == "" || workerPath != resultPath {
+		return nil, errors.New("worker and result stores must share a file-backed database")
+	}
+	return &Runner{
+		workers: workerStore, results: resultStore, model: model, tools: tools,
+		loopThreshold: loopThreshold, slots: make(chan struct{}, concurrency),
+		active: make(map[string]context.CancelFunc),
+	}, nil
+}
+
+// RunNext claims and runs one worker, returning its ID even if execution fails.
+func (r *Runner) RunNext(ctx context.Context) (string, error) {
+	select {
+	case r.slots <- struct{}{}:
+		defer func() { <-r.slots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	worker, err := r.workers.ClaimNext(ctx)
+	if err != nil {
+		return "", err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(worker.Definition.MaxSeconds)*time.Second)
+	r.mu.Lock()
+	r.active[worker.ID] = cancel
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.active, worker.ID)
+		r.mu.Unlock()
+		cancel()
+	}()
+
+	result := r.execute(runCtx, worker)
+	// Cancellation must not prevent recording the outcome.
+	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	defer writeCancel()
+	if runCtx.Err() != nil {
+		current, err := r.workers.Get(writeCtx, worker.ID)
+		if err != nil {
+			return worker.ID, fmt.Errorf("inspect cancelled worker: %w", err)
+		}
+		switch {
+		case current.StopRequested:
+			result = outcome{status: workers.Stopped, output: result.output, truncated: result.truncated, cause: ErrStopped}
+		case errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+			result = outcome{status: workers.LimitReached, reason: workers.TimeLimit, output: result.output, truncated: result.truncated, cause: ErrLimited}
+		default:
+			result = outcome{status: workers.Failed, reason: workers.Interrupted, output: result.output, truncated: result.truncated, cause: runCtx.Err()}
+		}
+	}
+	if err := r.finish(writeCtx, worker.ID, result); err != nil {
+		return worker.ID, err
+	}
+	return worker.ID, result.cause
+}
+
+// Stop records a stop request and cancels an active cooperative call.
+func (r *Runner) Stop(ctx context.Context, id string) error {
+	if err := r.workers.RequestStop(ctx, id); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	cancel := r.active[id]
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// outcome separates a worker's result from the caller-visible execution error.
+type outcome struct {
+	status    workers.Status
+	reason    workers.Reason
+	summary   string
+	output    string
+	truncated bool
+	cause     error
+}
+
+// finish persists a final or partial result before recording its terminal state.
+func (r *Runner) finish(ctx context.Context, id string, result outcome) error {
+	if result.summary == "" {
+		switch result.status {
+		case workers.Stopped:
+			result.summary = "Stopped before completion."
+		case workers.LimitReached:
+			result.summary = "Stopped after reaching a limit."
+		case workers.Failed:
+			result.summary = "Execution did not complete."
+		}
+	}
+	saved, err := r.results.Save(ctx, results.Input{
+		TaskID: id, Text: result.output, Incomplete: result.status != workers.Completed, Truncated: result.truncated,
+	})
+	if err != nil {
+		finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
+		return errors.Join(fmt.Errorf("store worker output: %w", err), finishErr)
+	}
+	if result.status == workers.Completed && saved.Incomplete {
+		result.status = workers.LimitReached
+		result.reason = workers.OutputLimit
+		result.summary = "Output exceeded the storage limit."
+		result.cause = ErrLimited
+	}
+	err = r.workers.Finish(ctx, id, result.status, result.reason, result.summary, saved.ID)
+	if errors.Is(err, workers.ErrConflict) && result.status == workers.Completed {
+		current, getErr := r.workers.Get(ctx, id)
+		if getErr != nil {
+			return fmt.Errorf("inspect worker finish conflict: %w", getErr)
+		}
+		if current.StopRequested && current.Status == workers.Running {
+			partial, saveErr := r.results.Save(ctx, results.Input{TaskID: id, Text: result.output, Incomplete: true})
+			if saveErr != nil {
+				finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
+				return errors.Join(fmt.Errorf("store stopped worker output: %w", saveErr), finishErr)
+			}
+			if stopErr := r.workers.Finish(ctx, id, workers.Stopped, "", "", partial.ID); stopErr != nil {
+				return fmt.Errorf("finish stopped worker: %w", stopErr)
+			}
+			return ErrStopped
+		}
+	}
+	if err != nil {
+		finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
+		return errors.Join(fmt.Errorf("finish worker: %w", err), finishErr)
+	}
+	if result.cause != nil && errors.Is(result.cause, ErrLimited) {
+		return ErrLimited
+	}
+	return nil
+}

@@ -49,6 +49,8 @@ const (
 	TimeLimit      Reason = "time_limit"
 	ToolLimit      Reason = "tool_limit"
 	LoopGuard      Reason = "loop_guard"
+	ContextLimit   Reason = "context_limit"
+	OutputLimit    Reason = "output_limit"
 )
 
 // ErrNotFound means the worker does not exist.
@@ -115,6 +117,11 @@ func Open(ctx context.Context, path string) (*Store, error) {
 // Close releases the database connection.
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+// DatabasePath identifies the backing file so related stores can be matched.
+func (s *Store) DatabasePath(ctx context.Context) (string, error) {
+	return storage.DatabasePath(ctx, s.db)
 }
 
 // validText checks the byte limit and rejects malformed UTF-8.
@@ -330,7 +337,7 @@ func (s *Store) Finish(ctx context.Context, id string, status Status, reason Rea
 	validReason := (status == Completed && reason == "" && resultID != "" && validText(summary, maxSummaryBytes, true)) ||
 		(status == Stopped && reason == "") ||
 		(status == Failed && (reason == ExecutionError || reason == Interrupted)) ||
-		(status == LimitReached && (reason == TimeLimit || reason == ToolLimit || reason == LoopGuard))
+		(status == LimitReached && (reason == TimeLimit || reason == ToolLimit || reason == LoopGuard || reason == ContextLimit || reason == OutputLimit))
 	if !validReason || !validText(summary, maxSummaryBytes, false) || !validText(resultID, 128, false) {
 		return errors.New("invalid terminal worker state")
 	}

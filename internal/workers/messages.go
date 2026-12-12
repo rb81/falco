@@ -31,14 +31,19 @@ func (s *Store) AddGuidance(ctx context.Context, workerID, content string) (int6
 
 // PendingGuidance returns the oldest undelivered messages without acknowledging them.
 func (s *Store) PendingGuidance(ctx context.Context, workerID string, limit int) ([]Guidance, error) {
-	if limit < 1 || limit > maxPageSize {
+	return s.PendingGuidanceAfter(ctx, workerID, 0, limit)
+}
+
+// PendingGuidanceAfter pages through undelivered messages without acknowledging them.
+func (s *Store) PendingGuidanceAfter(ctx context.Context, workerID string, afterID int64, limit int) ([]Guidance, error) {
+	if afterID < 0 || limit < 1 || limit > maxPageSize {
 		return nil, errors.New("invalid guidance page")
 	}
 	if _, err := s.Get(ctx, workerID); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, content, created_at FROM worker_guidance
-		WHERE worker_id = ? AND delivered = 0 ORDER BY id LIMIT ?`, workerID, limit)
+		WHERE worker_id = ? AND delivered = 0 AND id > ? ORDER BY id LIMIT ?`, workerID, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read worker guidance: %w", err)
 	}
