@@ -54,6 +54,9 @@ type ConversationCall struct {
 type ConversationTurn struct {
 	Call   *ConversationCall
 	Answer string
+	// Narration is optional text the model wrote before a call. It is kept in
+	// the conversation so the user can read it and the model sees it again.
+	Narration string
 }
 
 // LoopConfig bounds each run and the amount of history sent to the model.
@@ -249,6 +252,18 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				if nextRepeats >= l.config.LoopThreshold {
 					precondition = fmt.Errorf("%w: repeated tool call", ErrLoopLimit)
 				}
+			}
+		}
+		if kind == "call" && precondition == nil && turn.Narration != "" &&
+			len(turn.Narration) <= maxLoopOutput && utf8.ValidString(turn.Narration) && strings.TrimSpace(turn.Narration) != "" {
+			_, err := l.saveResponseWithCallIDAndBudget(
+				runCtx, id, owner, "assistant", "", turn.Narration, "", nil, messageBudget, instructionBytes,
+			)
+			if errors.Is(err, errInterrupted) {
+				continue
+			}
+			if err != nil {
+				return "", err
 			}
 		}
 		turnID, err := l.saveResponseWithCallIDAndBudget(

@@ -738,3 +738,37 @@ func TestLongToolRunSummarizesInsteadOfFailing(t *testing.T) {
 		t.Fatalf("request of %d bytes exceeds the %d byte budget", largest, config.MaxContextBytes)
 	}
 }
+
+// TestNarrationBesideCallIsKept stores the text a model writes before a call,
+// in order, so it can be shown and is sent back to the model.
+func TestNarrationBesideCallIsKept(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	var seen []ConversationMessage
+	loop, db, id := loopFixture(t, conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		seen = req.Messages
+		if calls == 1 {
+			return ConversationTurn{Narration: "Checking the workers.",
+				Call: &ConversationCall{Name: "list", Arguments: []byte(`{"limit":1}`)}}, nil
+		}
+		return ConversationTurn{Answer: "done"}, nil
+	}), loopConfig())
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "done" {
+		t.Fatalf("run: %q, %v", answer, err)
+	}
+	history, err := loop.History(ctx, id, 0, 10)
+	kinds := ""
+	for _, m := range history {
+		kinds += m.Kind + ","
+	}
+	if err != nil || kinds != "user,assistant,call,tool,assistant," || history[1].Content != "Checking the workers." {
+		t.Fatalf("history: %s %v", kinds, err)
+	}
+	if len(seen) != 4 || seen[1].Kind != "assistant" {
+		t.Fatalf("model did not see the narration: %#v", seen)
+	}
+}
