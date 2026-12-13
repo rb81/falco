@@ -71,6 +71,13 @@ revoke other sessions. Other application endpoints are **not** protected by this
 handler: their integration needs its own session authorization and CSRF
 enforcement for every mutation.
 
+The application embedding this handler can use `CSRFToken(sessionToken)` and
+`CookieName(secure)` to check a session and CSRF header on its own endpoints,
+and `HasAdministrator` to tell the UI whether first-run setup is needed.
+`internal/web` does this for every `/api` route except setup, login and the
+setup-state check. Concurrent setup attempts yield one success; the others get
+409 (or 503 if they collide with the one in progress).
+
 Cookies are host-only, HttpOnly, SameSite=Strict and scoped to `/`. HTTPS uses
 the Secure `__Host-falco_session` cookie; loopback HTTP uses a non-Secure
 `falco_session` cookie, which provides no transport encryption. Server-side

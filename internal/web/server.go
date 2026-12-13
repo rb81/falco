@@ -72,13 +72,26 @@ type Deps struct {
 	Policy       *toolpolicy.Store
 	MCP          *mcpclient.Client
 	Gateway      *orchestrator.Gateway
-	Loop         *orchestrator.Loop
+	Loop         ChatLoop
 	Results      *results.Store
 	Workers      *workers.Store
 	Waker        *scheduler.Waker
 	Hub          *Hub
 	// Redactor returns the current known-secret redactor (nil means unavailable).
 	Redactor func() *redact.Redactor
+	// Reload is optional. It applies saved model, limit, skill and tool settings
+	// to the running components and reports whether a restart is still needed.
+	Reload func(ctx context.Context) (restartRequired bool)
+}
+
+// ChatLoop is what the chat endpoints need from the orchestrator. The
+// application supplies an implementation that can swap the loop when
+// settings change.
+type ChatLoop interface {
+	Status(ctx context.Context, id string) (orchestrator.RunStatus, error)
+	History(ctx context.Context, id string, after int64, limit int) ([]orchestrator.ConversationMessage, error)
+	ResolveUncertain(ctx context.Context, id, note string) error
+	PendingConversations(ctx context.Context) ([]string, error)
 }
 
 // Server is the HTTP application.
@@ -260,9 +273,52 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && s.d.Reload != nil && configPath(r.URL.Path) {
+			w = &reloadWriter{ResponseWriter: w, reload: func() { s.d.Reload(r.Context()) }}
+		}
 		next.ServeHTTP(w, r)
 	})
 }
+
+// configPath reports whether a path changes settings that running components use.
+func configPath(p string) bool {
+	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp"} {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// reloadWriter applies saved settings just before a successful reply is sent,
+// so a client that sees success also sees the new behaviour.
+type reloadWriter struct {
+	http.ResponseWriter
+	reload func()
+	done   bool
+}
+
+// WriteHeader runs the reload once for a success status, then sends the header.
+func (w *reloadWriter) WriteHeader(code int) {
+	if !w.done {
+		w.done = true
+		if code < 300 {
+			w.reload()
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Write makes sure the header (and so the reload) comes first.
+func (w *reloadWriter) Write(b []byte) (int, error) {
+	if !w.done {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the real writer.
+func (w *reloadWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // authState tells the login page whether first-run setup is still needed.
 func (s *Server) authState(w http.ResponseWriter, r *http.Request) {

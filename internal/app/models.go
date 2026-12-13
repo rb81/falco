@@ -32,20 +32,6 @@ const (
 	maxErrorBytes = 400
 )
 
-// convKey carries the conversation ID in a context.
-type convKey struct{}
-
-// convRunner runs conversations and records which one a run belongs to. It
-// implements scheduler.Conversations by embedding the loop.
-type convRunner struct {
-	*orchestrator.Loop
-}
-
-// Run runs one conversation with its ID available to the model wrapper.
-func (c *convRunner) Run(ctx context.Context, id string) (string, error) {
-	return c.Loop.Run(context.WithValue(ctx, convKey{}, id), id)
-}
-
 // chatModel wraps the orchestrator model.
 type chatModel struct {
 	inner    orchestrator.ConversationModel

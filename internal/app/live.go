@@ -1,0 +1,198 @@
+// This file lets saved settings take effect without a restart. A LiveLoop
+// holds the current orchestrator loop and is replaced when the limits or the
+// model window change. Reload applies tool approvals, skill copies, worker
+// context pruning and the loop settings.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync"
+
+	"falco/internal/appconfig"
+	"falco/internal/ctxprune"
+	"falco/internal/inference"
+	"falco/internal/orchestrator"
+)
+
+// convKey carries the conversation ID in a context so streamed text reaches
+// the right browser.
+type convKey struct{}
+
+// LiveLoop is the orchestrator the rest of the application talks to. It
+// forwards every call to the current loop, which Reload may replace. A loop that
+// is replaced finishes the run it already started; conversation state lives in
+// the database, so the new loop continues from it.
+type LiveLoop struct {
+	mu   sync.RWMutex
+	loop *orchestrator.Loop
+}
+
+// current returns the loop in use now.
+func (l *LiveLoop) current() *orchestrator.Loop {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.loop
+}
+
+// set swaps in a new loop.
+func (l *LiveLoop) set(loop *orchestrator.Loop) {
+	l.mu.Lock()
+	l.loop = loop
+	l.mu.Unlock()
+}
+
+// Run runs one conversation with its ID available to the model wrapper.
+func (l *LiveLoop) Run(ctx context.Context, id string) (string, error) {
+	return l.current().Run(context.WithValue(ctx, convKey{}, id), id)
+}
+
+// HasPending reports whether a conversation has unanswered messages.
+func (l *LiveLoop) HasPending(ctx context.Context, id string) (bool, error) {
+	return l.current().HasPending(ctx, id)
+}
+
+// PendingConversations lists conversations that need a run.
+func (l *LiveLoop) PendingConversations(ctx context.Context) ([]string, error) {
+	return l.current().PendingConversations(ctx)
+}
+
+// Status reports a conversation's run state.
+func (l *LiveLoop) Status(ctx context.Context, id string) (orchestrator.RunStatus, error) {
+	return l.current().Status(ctx, id)
+}
+
+// History returns stored conversation messages after a position.
+func (l *LiveLoop) History(ctx context.Context, id string, after int64, limit int) ([]orchestrator.ConversationMessage, error) {
+	return l.current().History(ctx, id, after, limit)
+}
+
+// ResolveUncertain records the user's decision about an interrupted tool call.
+func (l *LiveLoop) ResolveUncertain(ctx context.Context, id, note string) error {
+	return l.current().ResolveUncertain(ctx, id, note)
+}
+
+// Recover marks a run that was interrupted by a restart.
+func (l *LiveLoop) Recover(ctx context.Context, id string) error {
+	return l.current().Recover(ctx, id)
+}
+
+// loopSettings is everything a loop is built from; equal values need no rebuild.
+type loopSettings struct {
+	maxToolCalls  int
+	loopThreshold int
+	trigger       int
+	target        int
+	window        int
+}
+
+// buildLoop creates an orchestrator loop for the given settings.
+func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loop, error) {
+	return orchestrator.NewLoop(ctx, a.DB, a.gateway, a.chat, orchestrator.LoopConfig{
+		MaxModelCalls: 4 * ls.maxToolCalls, MaxToolCalls: ls.maxToolCalls,
+		MaxSeconds: 600, MaxMessages: 1000, MaxContextBytes: 256 << 10, LoopThreshold: ls.loopThreshold,
+		PruneTriggerPercent: ls.trigger, PruneTargetPercent: ls.target, ContextWindowTokens: ls.window,
+	},
+		orchestrator.WithSkills(a.skills, map[string]string{orchestratorSkillID: "spawn"}),
+		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries))
+}
+
+// catalogLength returns the context length the cached model catalog reports
+// for a model, or zero when it is unknown. It never uses the network.
+func (a *App) catalogLength(ctx context.Context, model string) int64 {
+	cached, err := a.Config.GetCatalog(ctx, inference.CatalogSource)
+	if err != nil {
+		return 0
+	}
+	var list []inference.Model
+	if json.Unmarshal(cached.Models, &list) != nil {
+		return 0
+	}
+	for _, m := range list {
+		if m.ID == model {
+			return m.ContextLength
+		}
+	}
+	return 0
+}
+
+// window resolves one model's context window in tokens.
+func (a *App) window(ctx context.Context, model string, options json.RawMessage) int {
+	return ctxprune.ResolveWindow(options, a.catalogLength(ctx, model))
+}
+
+// orchestratorWindow is the window of the orchestrator's model.
+func (a *App) orchestratorWindow(ctx context.Context) int {
+	role, err := a.Config.GetRole(ctx, appconfig.RoleOrchestrator)
+	if err != nil {
+		return ctxprune.DefaultWindowTokens
+	}
+	return a.window(ctx, role.Model, role.Options)
+}
+
+// workerWindow is the smallest window among all models a worker may use, so
+// one setting is safe whichever model a worker is given.
+func (a *App) workerWindow(ctx context.Context) int {
+	var windows []int
+	if role, err := a.Config.GetRole(ctx, appconfig.RoleWorker); err == nil {
+		windows = append(windows, a.window(ctx, role.Model, role.Options))
+	}
+	if list, err := a.Config.ListWorkerModels(ctx); err == nil {
+		for _, wm := range list {
+			windows = append(windows, a.window(ctx, wm.Model, wm.Options))
+		}
+	}
+	if len(windows) == 0 {
+		return ctxprune.DefaultWindowTokens
+	}
+	return slices.Min(windows)
+}
+
+// applyLimits pushes the saved runtime settings and model windows into the
+// worker runner (always) and the orchestrator loop (when they changed).
+func (a *App) applyLimits(ctx context.Context) error {
+	settings, err := a.Config.GetRuntimeSettings(ctx)
+	if err != nil {
+		return err
+	}
+	policy, err := ctxprune.PolicyFor(settings, a.workerWindow(ctx))
+	if err != nil {
+		return err
+	}
+	if err := a.runner.SetPruning(ctxprune.Config{Policy: policy, Summarizer: a.summarizer, Store: a.summaries}); err != nil {
+		return err
+	}
+	ls := loopSettings{
+		maxToolCalls: settings.MaxOrchestratorToolCalls, loopThreshold: settings.LoopThreshold,
+		trigger: settings.PruneTriggerPercent, target: settings.PruneTargetPercent,
+		window: a.orchestratorWindow(ctx),
+	}
+	if ls == a.applied {
+		return nil
+	}
+	loop, err := a.buildLoop(ctx, ls)
+	if err != nil {
+		return err
+	}
+	a.Loop.set(loop)
+	a.applied = ls
+	return nil
+}
+
+// Reload applies saved settings to the running components. It reports whether
+// a restart is still needed (a new or changed tool definition). Problems are
+// reported through the hub; they never stop the application.
+func (a *App) Reload(ctx context.Context) (restartRequired bool) {
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
+	restartRequired, err := a.tools.sync(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		a.Hub.SetError("", "could not apply tool settings")
+	}
+	if err := a.applyLimits(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		a.Hub.SetError("", "could not apply limit settings")
+	}
+	return restartRequired
+}

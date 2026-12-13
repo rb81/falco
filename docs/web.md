@@ -67,7 +67,15 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 Storage, secrets, plugin store (bundled OpenAI-compatible plugin, Exa seed),
 live redactor (via `runner.WithRedactorSource`), inference resolver, worker
 runner, gateway, orchestrator loop, scheduler and waker, then the web server.
-On start, workers left running are marked interrupted and pending conversations
+Skills: the orchestrator loads the bundled `worker-delegation` skill with
+`load_skill`; workers get the `mcp` plugin skill attached to each approved tool.
+Preferences edited in the UI reach the next model call. Context pruning reads
+the percentages from runtime settings and the window from the model options or
+cached catalog (default 8,192 tokens; workers use the smallest window of their
+models). Saving a role, worker model, provider, setting, skill or tool calls
+`Reload` before the reply, so these apply live: orchestrator limits and pruning
+(the loop is swapped; a running turn finishes on the old one), worker pruning,
+worker limits and concurrency. On start, workers left running are marked interrupted and pending conversations
 are woken.
 
 ## Accessibility
@@ -79,10 +87,16 @@ keyboard use (Ctrl+Enter sends), visible focus and high-contrast colours.
 ## Limitations
 
 - One administrator.
-- Skills are stored and editable but are not yet attached to worker runs or the
-  orchestrator in this wiring; context summaries are not wired either.
-- Some runtime limits (loop config, chunk size, prune percentages) apply after a
-  restart; worker limits and concurrency apply live.
+- Tools approved or changed after start are enforced at once (a revoked or
+  changed tool is refused), but a newly approved tool becomes usable by workers
+  only after a restart; the Tools view then shows a "restart required" notice.
+  Loop threshold and chunk size also need a restart.
+- Worker skills are one derived copy (`mcp:<tool alias>`) of the plugin skill
+  per bound tool, hidden from the skills view; edit the original (`mcp`).
+- The orchestrator summarises old turns with a model-free extract and keeps
+  summaries in memory: it prunes inside a database transaction, where a model
+  call would deadlock the single database connection. Workers use the model
+  summariser and a stored summary.
 - A running orchestrator turn cannot be cancelled; interruption queues a new
   message that is handled next.
 - Tool listings reach models as prompt text because the codec has no dynamic
@@ -94,3 +108,12 @@ keyboard use (Ctrl+Enter sends), visible focus and high-contrast colours.
 `go test -race ./internal/app` starts the real server with a fake
 OpenAI-compatible provider and checks setup, model tests, chat with a worker,
 redaction, Exa rules, restart, and the auth/CSRF/origin/host/size denial paths.
+
+`internal/app/acceptance_test.go` scripts the first-slice scenarios that need no
+browser or live model: first-admin setup race, chat while a worker runs,
+guidance and stop, restart leaving no worker running, skill loading with
+preferences, context pruning under a long conversation, containment of private
+addresses and the fixed Exa URL, and SSE streams (session needed, secrets
+absent, at most 8 open). Not automated: accessibility in a browser, real-model
+quality and the live Exa service. Package tests cover plugin hardening, install
+parsing, result chunking, limits and crash handling.

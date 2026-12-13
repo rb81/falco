@@ -99,7 +99,11 @@ func (s *Server) getMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	s.json(w, http.StatusOK, map[string]any{"servers": out})
+	restart := false
+	if s.d.Reload != nil {
+		restart = s.d.Reload(r.Context())
+	}
+	s.json(w, http.StatusOK, map[string]any{"servers": out, "restart_required": restart})
 }
 
 // mcpIn is the body of MCP server create and update requests.

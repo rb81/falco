@@ -5,6 +5,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"falco/internal/appconfig"
 	"falco/internal/instructions"
@@ -128,6 +129,14 @@ type skillJSON struct {
 	Preferences string `json:"preferences"`
 }
 
+// internalSkill reports whether a skill ID is a per-tool copy the application
+// manages itself; users edit the original skill instead.
+func internalSkill(id string) bool { return strings.HasPrefix(id, DerivedSkillPrefix) }
+
+// DerivedSkillPrefix starts the ID of a skill the application derives for one
+// worker tool from a plugin skill (see docs/web.md).
+const DerivedSkillPrefix = "mcp:"
+
 // getSkills lists skills with their preferences.
 func (s *Server) getSkills(w http.ResponseWriter, r *http.Request) {
 	list, err := s.d.Skills.List(r.Context())
@@ -137,6 +146,9 @@ func (s *Server) getSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]skillJSON, 0, len(list))
 	for _, sk := range list {
+		if internalSkill(sk.Core.ID) {
+			continue
+		}
 		out = append(out, skillJSON{sk.Core.ID, sk.Core.Version, sk.Core.Text, sk.Preferences})
 	}
 	s.json(w, http.StatusOK, map[string]any{"skills": out})
@@ -148,6 +160,10 @@ func (s *Server) putSkill(w http.ResponseWriter, r *http.Request) {
 		Preferences string `json:"preferences"`
 	}
 	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if internalSkill(r.PathValue("id")) {
+		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
 	err := s.d.Skills.SetPreferences(r.Context(), r.PathValue("id"), in.Preferences)

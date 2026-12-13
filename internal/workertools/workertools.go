@@ -1,6 +1,7 @@
 // This file connects workers to approved MCP tools. It gives every approved
-// tool a model-safe name (alias), runs calls through the tool dispatcher with
-// the current approvals, and writes short tool descriptions for prompts.
+// tool a model-safe name (alias), lists the approved tools as dispatcher
+// bindings, and writes short tool descriptions for prompts.
+// Running the calls is the tool dispatcher's job (see internal/app).
 package workertools
 
 import (
@@ -14,7 +15,6 @@ import (
 
 	"falco/internal/tooldispatch"
 	"falco/internal/toolpolicy"
-	"falco/internal/workers"
 )
 
 // maxAlias is the longest function name the model protocol accepts.
@@ -47,22 +47,20 @@ func Alias(serverID, name string) string {
 	return alias + suffix
 }
 
-// Tools runs worker tool calls. It implements runner.Tools.
+// Tools describes the approved worker tools to models and dispatchers.
 type Tools struct {
-	workers  *workers.Store
-	policy   *toolpolicy.Store
-	executor tooldispatch.Executor
+	policy *toolpolicy.Store
 }
 
-// New creates Tools. executor is normally *mcpclient.Client.
-func New(ws *workers.Store, policy *toolpolicy.Store, executor tooldispatch.Executor) *Tools {
-	return &Tools{workers: ws, policy: policy, executor: executor}
+// New creates Tools over the stored tool approvals.
+func New(policy *toolpolicy.Store) *Tools {
+	return &Tools{policy: policy}
 }
 
-// approved returns the currently approved tools in a stable order, each with
+// Bindings returns the currently approved tools in a stable order, each with
 // its alias. If two tools would share an alias the later one is left out, so
 // one odd name can never disable the rest.
-func (t *Tools) approved(ctx context.Context) ([]tooldispatch.Binding, error) {
+func (t *Tools) Bindings(ctx context.Context) ([]tooldispatch.Binding, error) {
 	list, err := t.policy.LoadApproved(ctx)
 	if err != nil {
 		return nil, err
@@ -86,27 +84,6 @@ func (t *Tools) approved(ctx context.Context) ([]tooldispatch.Binding, error) {
 	return out, nil
 }
 
-// Call runs one tool for a worker. A dispatcher is built from the approvals
-// stored right now, so a tool approved or revoked in the UI takes effect on
-// the very next call. The dispatcher also checks that the worker was given
-// this tool and is still running.
-func (t *Tools) Call(ctx context.Context, workerID, name string, args []byte) (string, error) {
-	bindings, err := t.approved(ctx)
-	if err != nil {
-		return "", err
-	}
-	d, err := tooldispatch.New(t.workers, t.executor, bindings)
-	if err != nil {
-		return "", err
-	}
-	for _, b := range bindings {
-		if err := d.Approve(b.Tool); err != nil {
-			return "", err
-		}
-	}
-	return d.Call(ctx, workerID, name, args)
-}
-
 // definition is the stored shape of a discovered tool.
 type definition struct {
 	Description string          `json:"description"`
@@ -116,7 +93,7 @@ type definition struct {
 // Listing describes every approved tool for the orchestrator in at most
 // maxBytes bytes. Descriptions are untrusted server text and are marked so.
 func (t *Tools) Listing(ctx context.Context, maxBytes int) string {
-	bindings, err := t.approved(ctx)
+	bindings, err := t.Bindings(ctx)
 	if err != nil || len(bindings) == 0 {
 		return ""
 	}
@@ -137,7 +114,7 @@ func (t *Tools) Listing(ctx context.Context, maxBytes int) string {
 // Describe documents the named tools for a worker prompt, including each input
 // schema, in at most maxBytes bytes. Unknown names are skipped.
 func (t *Tools) Describe(ctx context.Context, aliases []string, maxBytes int) string {
-	bindings, err := t.approved(ctx)
+	bindings, err := t.Bindings(ctx)
 	if err != nil || len(aliases) == 0 {
 		return ""
 	}

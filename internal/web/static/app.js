@@ -679,6 +679,7 @@ async function toolsView() {
     if (x.ok) reload(); else setStatus(aout, errMsg(x), "bad");
   });
   render(heading("Tools"), h("p", {}, "External tools come from MCP servers. Nothing is usable until you approve that exact tool; if a server later changes a tool, the approval is withdrawn."),
+    r.data.restart_required ? h("p", { role: "status", class: "bad" }, "Restart Falco to give workers the tools you approved or changed. Withdrawing an approval takes effect at once.") : null,
     r.data.servers.map(serverCard), h("details", {}, h("summary", {}, "Add an MCP server"), aform));
 }
 

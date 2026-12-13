@@ -17,6 +17,7 @@ import (
 	"falco/internal/appconfig"
 	"falco/internal/auth"
 	"falco/internal/bundled"
+	"falco/internal/ctxprune"
 	"falco/internal/inference"
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
@@ -54,12 +55,24 @@ type App struct {
 	DB        *sql.DB
 	Workers   *workers.Store
 	Results   *results.Store
-	Loop      *orchestrator.Loop
+	Loop      *LiveLoop
 	Waker     *scheduler.Waker
 	Scheduler *scheduler.Scheduler
 	Plugins   *plugins.Store
 	Config    *appconfig.Store
 	Hub       *web.Hub
+
+	gateway    *orchestrator.Gateway
+	chat       *chatModel
+	runner     *runner.Runner
+	tools      *toolRuntime
+	skills     *skills.Store
+	summarizer *modelSummarizer
+	summaries  *ctxprune.SQLStore
+	// loopSummaries serves the orchestrator, which prunes inside a transaction.
+	loopSummaries memorySummaries
+	reloadMu      sync.Mutex
+	applied       loopSettings
 
 	engine  *pluginrt.WazeroEngine
 	closers []func() error
@@ -159,13 +172,30 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, err
 	}
 	redactor := pluginStore.Redactor().Snapshot
-	tools := workertools.New(ws, policy, mcp)
-
-	run, err := runner.New(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools}, tools,
-		64, settings.LoopThreshold, runner.WithRedactorSource(redactor))
+	tools := workertools.New(policy)
+	if err := skillStore.SeedBundle(ctx, []skills.CoreSkill{{ID: orchestratorSkillID, Version: "1", Text: orchestratorSkill}}); err != nil {
+		return nil, fmt.Errorf("seed orchestrator skill: %w", err)
+	}
+	rt, err := newToolRuntime(ctx, ws, mcp, policy, skillStore, tools)
+	if err != nil {
+		return nil, err
+	}
+	if err := rt.syncSkills(ctx); err != nil {
+		return nil, fmt.Errorf("prepare tool skills: %w", err)
+	}
+	a.tools, a.skills = rt, skillStore
+	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools},
+		rt.disp, skillStore, rt.associations(), 64, settings.LoopThreshold, runner.WithRedactorSource(redactor))
 	if err != nil {
 		return nil, fmt.Errorf("build runner: %w", err)
 	}
+	a.runner = run
+	summaries, err := ctxprune.NewSQLStore(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("open summaries: %w", err)
+	}
+	a.summaries = summaries
+	a.summarizer = &modelSummarizer{config: cfg, resolver: resolver, redactor: redactor}
 
 	a.Hub = web.NewHub()
 	var sched *scheduler.Scheduler
@@ -185,16 +215,13 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, fmt.Errorf("build gateway: %w", err)
 	}
 
-	model := &chatModel{inner: resolver.ConversationModel(), hub: a.Hub, tools: tools, redactor: redactor}
-	loop, err := orchestrator.NewLoop(ctx, db, gateway, model, orchestrator.LoopConfig{
-		MaxModelCalls: 4 * settings.MaxOrchestratorToolCalls, MaxToolCalls: settings.MaxOrchestratorToolCalls,
-		MaxSeconds: 600, MaxMessages: 1000, MaxContextBytes: 256 << 10, LoopThreshold: settings.LoopThreshold,
-		PruneTriggerPercent: settings.PruneTriggerPercent, PruneTargetPercent: settings.PruneTargetPercent,
-	})
-	if err != nil {
+	a.gateway = gateway
+	a.chat = &chatModel{inner: resolver.ConversationModel(), hub: a.Hub, tools: tools, redactor: redactor}
+	a.Loop = &LiveLoop{}
+	if err := a.applyLimits(ctx); err != nil {
 		return nil, fmt.Errorf("build orchestrator: %w", err)
 	}
-	a.Loop = loop
+	loop := a.Loop
 
 	hub := a.Hub
 	report := func(id string, err error) {
@@ -204,7 +231,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		hub.SetError(id, errorText(err, redactor))
 	}
 	a.Waker, err = scheduler.NewWaker(scheduler.WakerConfig{
-		Conversations: &convRunner{Loop: loop}, Origin: ws.Origin, OnError: report,
+		Conversations: loop, Origin: ws.Origin, OnError: report,
 	})
 	if err != nil {
 		return nil, err
@@ -230,7 +257,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Gateway: gateway,
-		Loop: loop, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub,
+		Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {
