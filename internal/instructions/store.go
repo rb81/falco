@@ -79,6 +79,44 @@ func (s *Store) SetGeneralInstructions(ctx context.Context, text string) error {
 	return nil
 }
 
+// MaxNameBytes and MaxDescriptionBytes bound the agent profile text.
+const (
+	MaxNameBytes        = 80
+	MaxDescriptionBytes = 500
+)
+
+// Profile is the agent's display name and short description.
+type Profile struct {
+	Name        string
+	Description string
+}
+
+// GetProfile returns the saved agent profile, or empty fields when unset.
+func (s *Store) GetProfile(ctx context.Context) (Profile, error) {
+	var p Profile
+	err := s.db.QueryRowContext(ctx, `SELECT name, description FROM agent_profile WHERE id = 1`).Scan(&p.Name, &p.Description)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Profile{}, nil
+	}
+	if err != nil {
+		return Profile{}, fmt.Errorf("read profile: %w", err)
+	}
+	return p, nil
+}
+
+// SetProfile saves the agent name and description together.
+func (s *Store) SetProfile(ctx context.Context, p Profile) error {
+	if !validText(p.Name, MaxNameBytes) || !validText(p.Description, MaxDescriptionBytes) {
+		return fmt.Errorf("%w: profile", ErrInvalid)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_profile (id, name, description) VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description`, p.Name, p.Description)
+	if err != nil {
+		return fmt.Errorf("write profile: %w", err)
+	}
+	return nil
+}
+
 // validText checks UTF-8, NUL and byte-length constraints without truncation.
 func validText(text string, max int) bool {
 	return utf8.ValidString(text) && len(text) <= max && !strings.ContainsRune(text, '\x00')

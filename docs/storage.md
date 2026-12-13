@@ -44,6 +44,8 @@ rejected rather than adopted by name. Version 10 adds application configuration
 and persistence tables (`plugins`, `plugin_instances`, `mcp_tools`, `model_roles`,
 `worker_models`, `model_catalog_cache`, `runtime_settings`, and
 `worker_call_logs`) and validates their definitions on subsequent opens.
+Version 11 adds a `title` column to `conversations` and the one-row
+`agent_profile` table (agent name and description).
 Schema matching
 is deliberately conservative: equivalent but differently written definitions
 may also be rejected. Migrations run in one transaction; failure leaves the

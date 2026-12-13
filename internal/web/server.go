@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"falco/internal/appconfig"
@@ -92,6 +93,11 @@ type ChatLoop interface {
 	History(ctx context.Context, id string, after int64, limit int) ([]orchestrator.ConversationMessage, error)
 	ResolveUncertain(ctx context.Context, id, note string) error
 	PendingConversations(ctx context.Context) ([]string, error)
+	// Stop cancels the run in progress and reports whether one was active.
+	Stop(id string) bool
+	SetTitle(ctx context.Context, id, title string) error
+	Delete(ctx context.Context, id string) error
+	Rewind(ctx context.Context, id string, turn int64) (string, error)
 }
 
 // Server is the HTTP application.
@@ -106,6 +112,9 @@ type Server struct {
 	handler     http.Handler
 	streams     chan struct{}
 	tests       chan struct{}
+	// health remembers the latest reachability check of each MCP server.
+	healthMu sync.Mutex
+	health   map[string]mcpHealth
 }
 
 // New validates the configuration and builds the server.
@@ -173,7 +182,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/chat.js", "/settings.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

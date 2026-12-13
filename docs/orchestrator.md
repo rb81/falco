@@ -3,7 +3,15 @@
 The internal gateway gives the orchestrator access to worker and result
 operations. A bounded internal model loop uses an injected model and the
 durable inbox; tests use model and worker doubles. Background scheduling is in
-[scheduler](scheduler.md). There is no UI or network integration.
+[scheduler](scheduler.md). The web interface is described in [web](web.md).
+
+Also on this package (`manage.go`): `SetTitle` renames a conversation,
+`Delete` removes it with its turns, handoffs and inbox rows, and `Rewind(id,
+turn)` drops a user turn and everything after it and returns the original text
+(used for retry and edit). All three take the run slot first, so they return
+`ErrBusy` while a run is active; the caller stops the run first. A run cancelled
+with `ErrStopped` ends with the outcome `stopped`. If an agent name is set it
+is added to the start of the general instructions.
 
 ## Conversation loop
 

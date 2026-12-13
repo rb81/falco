@@ -40,6 +40,10 @@ func (s *Server) chatRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/conversations/{id}/messages", s.postMessage)
 	m.HandleFunc("POST /api/conversations/{id}/resolve", s.resolve)
 	m.HandleFunc("GET /api/conversations/{id}/stream", s.stream)
+	m.HandleFunc("POST /api/conversations/{id}/stop", s.stopRun)
+	m.HandleFunc("PUT /api/conversations/{id}", s.renameConversation)
+	m.HandleFunc("DELETE /api/conversations/{id}", s.deleteConversation)
+	m.HandleFunc("POST /api/conversations/{id}/rewind", s.rewind)
 }
 
 // messageJSON is one chat message. Untrusted marks worker output, which the
@@ -97,7 +101,13 @@ func (s *Server) toPending(in []inbox.Message) []pendingJSON {
 
 // listConversations lists the newest conversations.
 func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT id, created_at FROM conversations ORDER BY created_at DESC, id LIMIT ?`, maxConversations)
+	// The title is the one the user chose, or else the start of the first message.
+	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT c.id, c.created_at, c.title,
+		COALESCE((SELECT substr(t.content, 1, 80) FROM conversation_turns t WHERE t.conversation_id = c.id
+			AND t.kind = 'user' AND t.name <> 'worker_completion' ORDER BY t.id LIMIT 1), ''),
+		COALESCE(r.state, 'idle')
+		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
+		ORDER BY c.created_at DESC, c.id LIMIT ?`, maxConversations)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list conversations")
 		return
@@ -106,13 +116,20 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	type conv struct {
 		ID      string `json:"id"`
 		Created string `json:"created_at"`
+		Title   string `json:"title"`
+		State   string `json:"state"`
 	}
 	out := []conv{}
 	for rows.Next() {
 		var c conv
-		if err := rows.Scan(&c.ID, &c.Created); err != nil {
+		var custom, first string
+		if err := rows.Scan(&c.ID, &c.Created, &custom, &first, &c.State); err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not list conversations")
 			return
+		}
+		c.Title = s.redact(custom)
+		if c.Title == "" {
+			c.Title = s.redact(first)
 		}
 		out = append(out, c)
 	}
@@ -323,4 +340,119 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// stopRun cancels the run in progress. Stopping an idle conversation is not an error.
+func (s *Server) stopRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.convID(w, r)
+	if !ok {
+		return
+	}
+	s.json(w, http.StatusOK, map[string]bool{"stopped": s.d.Loop.Stop(id)})
+}
+
+// renameConversation sets the title; an empty title goes back to the automatic one.
+func (s *Server) renameConversation(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.convID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Title string `json:"title"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if err := s.d.Loop.SetTitle(r.Context(), id, in.Title); err != nil {
+		s.fail(w, http.StatusBadRequest, "the title must be plain text of up to 120 bytes")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]string{"title": s.redact(in.Title)})
+}
+
+// whenFree runs op, retrying briefly while a run that was just stopped winds
+// down. It answers 409 if the conversation stays busy.
+func (s *Server) whenFree(w http.ResponseWriter, r *http.Request, id string, op func() error) bool {
+	s.d.Loop.Stop(id)
+	var err error
+	for i := 0; i < 30; i++ {
+		if err = op(); !errors.Is(err, orchestrator.ErrBusy) {
+			break
+		}
+		select {
+		case <-r.Context().Done():
+			return false
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, orchestrator.ErrBusy):
+		s.fail(w, http.StatusConflict, "the conversation is busy or needs review; try again in a moment")
+	case errors.Is(err, orchestrator.ErrNotRewindable):
+		s.fail(w, http.StatusBadRequest, "only your own messages can be edited or retried")
+	case errors.Is(err, orchestrator.ErrConversationNotFound):
+		s.fail(w, http.StatusNotFound, "not found")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not change the conversation")
+	}
+	return false
+}
+
+// deleteConversation removes a conversation, stopping any run first.
+func (s *Server) deleteConversation(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.convID(w, r)
+	if !ok {
+		return
+	}
+	if s.whenFree(w, r, id, func() error { return s.d.Loop.Delete(r.Context(), id) }) {
+		s.d.Hub.ClearError(id)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// rewind drops a user message and everything after it, then (optionally) sends
+// replacement text. With no text it sends the dropped message again, which is
+// how retry works; with text it is edit and resend.
+func (s *Server) rewind(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.convID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		From    int64  `json:"from"`
+		Content string `json:"content"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	text := ""
+	if in.Content != "" {
+		var good bool
+		if text, good = cleanText(in.Content, maxMessageBytes); !good {
+			s.fail(w, http.StatusBadRequest, "write a message of up to 8192 bytes")
+			return
+		}
+	}
+	var original string
+	if !s.whenFree(w, r, id, func() (err error) {
+		original, err = s.d.Loop.Rewind(r.Context(), id, in.From)
+		return err
+	}) {
+		return
+	}
+	if text == "" {
+		text = original
+	}
+	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), text)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "the earlier messages were removed but the new one could not be sent")
+		return
+	}
+	s.d.Hub.ClearError(id)
+	if s.d.Waker != nil {
+		s.d.Waker.Wake(id)
+	}
+	s.json(w, http.StatusAccepted, map[string]int64{"id": msgID})
 }

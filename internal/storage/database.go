@@ -13,7 +13,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 10
+const CurrentSchemaVersion = 11
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -199,6 +199,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		}
 	} else if err := installTableGroup(ctx, tx, applicationTables, true); err != nil {
 		return fmt.Errorf("validate application schema: %w", err)
+	}
+	if err := migrateV11(ctx, tx, version); err != nil {
+		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
 	for _, ddl := range []string{
@@ -436,3 +439,32 @@ CREATE TRIGGER conversation_turns_search_update AFTER UPDATE ON conversation_tur
  INSERT INTO conversation_turns_fts(rowid, content) VALUES (new.id, new.content);
 END;
 INSERT INTO conversation_turns_fts(conversation_turns_fts) VALUES ('rebuild');`
+
+// migrateV11 adds the optional conversation title and the agent profile
+// (name and description). Both are plain editable text. The title column is
+// added only when missing so the step can be repeated safely.
+func migrateV11(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 11 {
+		return nil
+	}
+	var hasTitle bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'title')`).Scan(&hasTitle); err != nil {
+		return fmt.Errorf("inspect conversation columns: %w", err)
+	}
+	if !hasTitle {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE conversations ADD COLUMN title TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add conversation title: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agent_profile (
+ id INTEGER PRIMARY KEY CHECK(id = 1),
+ name TEXT NOT NULL DEFAULT '',
+ description TEXT NOT NULL DEFAULT ''
+)`); err != nil {
+		return fmt.Errorf("create agent profile: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 11"); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}

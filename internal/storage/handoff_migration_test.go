@@ -17,7 +17,7 @@ func TestHandoffMigrationPreservesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = db.Exec(`INSERT INTO conversations VALUES ('conversation', 'date');
+	_, err = db.Exec(`INSERT INTO conversations(id, created_at) VALUES ('conversation', 'date');
 		INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at)
 		VALUES ('worker', 'goal', '', 'model', '[]', 1, 1, 'queued', 'date', 'date');
 		INSERT INTO inbox_messages(worker_id, content, created_at, delivered) VALUES ('worker', 'old guidance', 'date', 1);

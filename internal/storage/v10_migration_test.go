@@ -38,9 +38,9 @@ func TestVersionTenMigrationAndValidation(t *testing.T) {
 		t.Fatalf("upgrade v9 -> v10 failed: %v", err)
 	}
 	var version int
-	if err := upgraded.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 10 {
+	if err := upgraded.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != CurrentSchemaVersion {
 		upgraded.Close()
-		t.Fatalf("got version %d, want 10 (err=%v)", version, err)
+		t.Fatalf("got version %d, want %d (err=%v)", version, CurrentSchemaVersion, err)
 	}
 	// Dropping a v10 table must fail validation on subsequent open rather than silently recreating it.
 	if _, err := upgraded.Exec(`DROP TABLE mcp_tools`); err != nil {

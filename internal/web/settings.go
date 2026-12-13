@@ -87,6 +87,8 @@ func (s *Server) putRuntime(w http.ResponseWriter, r *http.Request) {
 type instructionsJSON struct {
 	Personality string `json:"personality"`
 	General     string `json:"general_instructions"`
+	Name        string `json:"agent_name"`
+	Description string `json:"agent_description"`
 }
 
 // getInstructions returns the saved instruction texts.
@@ -96,7 +98,12 @@ func (s *Server) getInstructions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not load instructions")
 		return
 	}
-	s.json(w, http.StatusOK, instructionsJSON{st.Personality, st.GeneralInstructions})
+	pr, err := s.d.Instructions.GetProfile(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load instructions")
+		return
+	}
+	s.json(w, http.StatusOK, instructionsJSON{st.Personality, st.GeneralInstructions, pr.Name, pr.Description})
 }
 
 // putInstructions saves both instruction texts.
@@ -107,6 +114,16 @@ func (s *Server) putInstructions(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(in.General) > maxGeneralBytes || len(in.Personality) > instructions.MaxPersonalityBytes {
 		s.fail(w, http.StatusBadRequest, "text is too long")
+		return
+	}
+	name, okName := cleanText(in.Name, instructions.MaxNameBytes)
+	desc, okDesc := cleanText(in.Description, instructions.MaxDescriptionBytes)
+	if (in.Name != "" && !okName) || (in.Description != "" && !okDesc) {
+		s.fail(w, http.StatusBadRequest, "the name (80 bytes) or description (500 bytes) is not valid text")
+		return
+	}
+	if err := s.d.Instructions.SetProfile(r.Context(), instructions.Profile{Name: name, Description: desc}); err != nil {
+		s.fail(w, http.StatusBadRequest, "the name or description is not valid text")
 		return
 	}
 	if err := s.d.Instructions.SetPersonality(r.Context(), in.Personality); err != nil {

@@ -16,5 +16,8 @@ Create a store with `instructions.New(db)` using a database opened through
 `storage.Open`. `Get` returns both values; `SetPersonality` and
 `SetGeneralInstructions` update one value each, so concurrent edits to
 different fields do not overwrite each other. The database and its lifetime
-remain caller-owned. See [storage](storage.md) for migration and rollback
+remain caller-owned.
+
+`GetProfile` and `SetProfile` store the agent's name (80 bytes at most) and
+description (500 bytes at most) together, with the same text rules. See [storage](storage.md) for migration and rollback
 behavior.

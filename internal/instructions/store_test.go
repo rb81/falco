@@ -139,3 +139,30 @@ func TestConcurrentIndependentEdits(t *testing.T) {
 		t.Fatalf("concurrent settings: %#v, %v", settings, err)
 	}
 }
+
+// TestProfileRoundTripAndLimits checks the agent name and description are saved
+// together and that over-long or invalid text is refused.
+func TestProfileRoundTripAndLimits(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := New(db)
+	if p, err := store.GetProfile(ctx); err != nil || p != (Profile{}) {
+		t.Fatalf("initial profile: %#v, %v", p, err)
+	}
+	want := Profile{Name: "Ada", Description: "Research helper"}
+	if err := store.SetProfile(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := store.GetProfile(ctx); err != nil || p != want {
+		t.Fatalf("saved profile: %#v, %v", p, err)
+	}
+	for _, bad := range []Profile{{Name: strings.Repeat("x", MaxNameBytes+1)}, {Description: strings.Repeat("x", MaxDescriptionBytes+1)}, {Name: "a\x00b"}} {
+		if err := store.SetProfile(ctx, bad); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted %#v: %v", bad, err)
+		}
+	}
+}

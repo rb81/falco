@@ -152,7 +152,9 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		outcome := "completed"
-		if errors.Is(runErr, ErrLoopLimit) {
+		if errors.Is(context.Cause(ctx), ErrStopped) {
+			outcome = "stopped"
+		} else if errors.Is(runErr, ErrLoopLimit) {
 			outcome = "limit_reached"
 		} else if runErr != nil {
 			outcome = "failed"
@@ -168,6 +170,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		settings, err := l.instructions.Get(runCtx)
 		if err != nil {
 			return "", fmt.Errorf("load conversation instructions: %w", err)
+		}
+		// The agent's name is shown to the model so it can answer to it. The
+		// web layer keeps general instructions short enough to leave room.
+		if profile, perr := l.instructions.GetProfile(runCtx); perr == nil && profile.Name != "" {
+			settings.GeneralInstructions = "Your name is " + profile.Name + ".\n\n" + settings.GeneralInstructions
 		}
 		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions)
 		messageBudget := l.config.MaxContextBytes - instructionBytes

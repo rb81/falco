@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"falco/internal/mcpclient"
 	"falco/internal/plugins"
@@ -42,11 +43,44 @@ type toolView struct {
 	Billable    bool   `json:"billable"`
 }
 
-// serverView is one MCP server with its tools.
+// mcpHealth is the outcome of the latest reachability check. State is "ok",
+// "error" or "unchecked"; a switched-off server is reported as "off" without
+// being checked. Detail is a short redacted reason shown next to the status.
+type mcpHealth struct {
+	State     string `json:"state"`
+	Detail    string `json:"detail,omitempty"`
+	CheckedAt string `json:"checked_at,omitempty"`
+}
+
+// serverView is one MCP server with its tools and health.
 type serverView struct {
 	instanceView
 	Builtin bool       `json:"builtin"`
+	Health  mcpHealth  `json:"health"`
 	Tools   []toolView `json:"tools"`
+}
+
+// setHealth records a check result for a server.
+func (s *Server) setHealth(id, state, detail string) {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	if s.health == nil {
+		s.health = map[string]mcpHealth{}
+	}
+	s.health[id] = mcpHealth{State: state, Detail: detail, CheckedAt: time.Now().UTC().Format(time.RFC3339)}
+}
+
+// healthOf returns what is known about a server's health.
+func (s *Server) healthOf(in plugins.Instance) mcpHealth {
+	if !in.Enabled {
+		return mcpHealth{State: "off"}
+	}
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	if h, ok := s.health[in.ID]; ok {
+		return h
+	}
+	return mcpHealth{State: "unchecked"}
 }
 
 // viewTools converts stored tools for the browser, redacting their text.
@@ -77,7 +111,7 @@ func (s *Server) loadServer(r *http.Request, in plugins.Instance) (serverView, e
 	if err != nil {
 		return serverView{}, err
 	}
-	return serverView{instanceView: viewInstance(in), Builtin: in.ID == mcpclient.ExaInstanceID, Tools: s.viewTools(in.ID, list)}, nil
+	return serverView{instanceView: viewInstance(in), Builtin: in.ID == mcpclient.ExaInstanceID, Health: s.healthOf(in), Tools: s.viewTools(in.ID, list)}, nil
 }
 
 // getMCP lists MCP servers and their tools.
@@ -260,6 +294,8 @@ func (s *Server) deleteMCP(w http.ResponseWriter, r *http.Request) {
 }
 
 // discoverMCP asks the server for its tools. New or changed tools arrive denied.
+// It doubles as the health check: success means the server is reachable and
+// answering, and the result is remembered for the status light.
 func (s *Server) discoverMCP(w http.ResponseWriter, r *http.Request) {
 	cur, ok := s.mcpInstance(w, r)
 	if !ok {
@@ -278,9 +314,11 @@ func (s *Server) discoverMCP(w http.ResponseWriter, r *http.Request) {
 		} else if errors.Is(err, mcpclient.ErrRateLimited) {
 			msg = "the server is rate limiting requests; try again later"
 		}
+		s.setHealth(cur.ID, "error", msg)
 		s.fail(w, status, msg)
 		return
 	}
+	s.setHealth(cur.ID, "ok", "")
 	rejected := []map[string]string{}
 	for _, rj := range res.Rejected {
 		rejected = append(rejected, map[string]string{"name": s.redact(rj.Name), "reason": s.redact(rj.Reason)})

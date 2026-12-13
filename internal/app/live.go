@@ -28,6 +28,11 @@ type convKey struct{}
 type LiveLoop struct {
 	mu   sync.RWMutex
 	loop *orchestrator.Loop
+
+	// stops holds the cancel function of every run in progress, so the user
+	// can stop one.
+	stopMu sync.Mutex
+	stops  map[string]context.CancelCauseFunc
 }
 
 // current returns the loop in use now.
@@ -46,7 +51,53 @@ func (l *LiveLoop) set(loop *orchestrator.Loop) {
 
 // Run runs one conversation with its ID available to the model wrapper.
 func (l *LiveLoop) Run(ctx context.Context, id string) (string, error) {
-	return l.current().Run(context.WithValue(ctx, convKey{}, id), id)
+	runCtx, cancel := context.WithCancelCause(context.WithValue(ctx, convKey{}, id))
+	l.stopMu.Lock()
+	if l.stops == nil {
+		l.stops = map[string]context.CancelCauseFunc{}
+	}
+	l.stops[id] = cancel
+	l.stopMu.Unlock()
+	defer func() {
+		l.stopMu.Lock()
+		delete(l.stops, id)
+		l.stopMu.Unlock()
+		cancel(nil)
+	}()
+	answer, err := l.current().Run(runCtx, id)
+	if err != nil && errors.Is(context.Cause(runCtx), orchestrator.ErrStopped) {
+		// A stop the user asked for is not an error to report.
+		return "", nil
+	}
+	return answer, err
+}
+
+// Stop cancels the run in progress for a conversation. It reports whether a
+// run was active.
+func (l *LiveLoop) Stop(id string) bool {
+	l.stopMu.Lock()
+	cancel := l.stops[id]
+	l.stopMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel(orchestrator.ErrStopped)
+	return true
+}
+
+// SetTitle renames a conversation.
+func (l *LiveLoop) SetTitle(ctx context.Context, id, title string) error {
+	return l.current().SetTitle(ctx, id, title)
+}
+
+// Delete removes a conversation.
+func (l *LiveLoop) Delete(ctx context.Context, id string) error {
+	return l.current().Delete(ctx, id)
+}
+
+// Rewind drops a user message and everything after it.
+func (l *LiveLoop) Rewind(ctx context.Context, id string, turn int64) (string, error) {
+	return l.current().Rewind(ctx, id, turn)
 }
 
 // HasPending reports whether a conversation has unanswered messages.
