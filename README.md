@@ -5,12 +5,21 @@ Falco is an open-source personal agent system in early development.
 The current components store bounded, searchable text results and durable
 worker state and ordered messages in SQLite. A worker executor is tested with
 model and tool doubles, alongside an internal orchestrator gateway and bounded
-conversation loop. Real integrations and an application interface are not
-available yet.
+conversation loop. `cmd/falco` runs them behind a local web interface.
 
 ## Requirements
 
 Go 1.26 or newer is required to build and test the current code.
+
+## Running
+
+```sh
+go run ./cmd/falco   # then open http://127.0.0.1:8484 and set an administrator password
+```
+
+The server listens on loopback only unless you give TLS files and an origin.
+See [Web server and application](docs/web.md) for flags, security model and
+limitations.
 
 ## Development
 
@@ -43,6 +52,7 @@ The guides in [docs](docs) document the current components and their boundaries:
 - [Message inbox and transcript search](docs/inbox.md)
 - [Orchestrator operations](docs/orchestrator.md)
 - [Chat Completions codec](docs/chat-completions.md)
+- [Web server and application](docs/web.md)
 
 ## License
 

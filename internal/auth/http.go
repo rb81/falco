@@ -373,3 +373,24 @@ func (h *httpAuth) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, h.sessionCookie("", -1))
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// CSRFToken returns the CSRF token the HTTP handler issues for a session bearer.
+// Other handlers in the same application use it to protect their own endpoints.
+func CSRFToken(sessionToken string) string { return csrfToken(sessionToken) }
+
+// CookieName returns the session cookie name used for plain or HTTPS origins.
+func CookieName(secure bool) string {
+	if secure {
+		return "__Host-falco_session"
+	}
+	return "falco_session"
+}
+
+// HasAdministrator reports whether first-run setup has already completed.
+func (s *Store) HasAdministrator(ctx context.Context) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM auth_admin`).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}

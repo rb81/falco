@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Falco web UI shell. All content is built by app.js with textContent only;
+     there is no inline script or style, so the strict CSP applies. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Falco</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <h1>Falco</h1>
+  <nav id="nav" aria-label="Sections" hidden>
+    <button type="button" data-view="chat">Chat</button>
+    <button type="button" data-view="tasks">Tasks</button>
+    <button type="button" data-view="models">Models</button>
+    <button type="button" data-view="settings">Settings</button>
+    <button type="button" data-view="tools">Tools</button>
+    <button type="button" id="logout">Log out</button>
+  </nav>
+</header>
+<div id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="banner" class="banner" role="alert" hidden></div>
+<main id="main"><noscript><p>Falco needs JavaScript to run its interface.</p></noscript></main>
+<script src="/app.js"></script>
+</body>
+</html>

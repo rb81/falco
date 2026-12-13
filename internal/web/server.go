@@ -1,0 +1,359 @@
+// This file builds the web server: configuration, dependencies, routing and the
+// security layers every request passes through (authority check, secure
+// headers, session, CSRF and size limits).
+package web
+
+import (
+	"context"
+	"crypto/hmac"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"falco/internal/appconfig"
+	"falco/internal/auth"
+	"falco/internal/inference"
+	"falco/internal/instructions"
+	"falco/internal/mcpclient"
+	"falco/internal/orchestrator"
+	"falco/internal/plugins"
+	"falco/internal/redact"
+	"falco/internal/results"
+	"falco/internal/scheduler"
+	"falco/internal/skills"
+	"falco/internal/toolpolicy"
+	"falco/internal/workers"
+)
+
+//go:embed static
+var staticFiles embed.FS
+
+const (
+	// DefaultMaxBodyBytes bounds every API request body.
+	DefaultMaxBodyBytes = 64 << 10
+	// requestHeader and csrfHeader match the names the auth handler uses.
+	requestHeader = "X-Falco-Request"
+	csrfHeader    = "X-Falco-CSRF"
+	// maxStreams bounds simultaneous live chat connections.
+	maxStreams = 8
+	// maxConcurrentTests bounds simultaneous model capability tests.
+	maxConcurrentTests = 2
+)
+
+// Config holds the server's own settings.
+type Config struct {
+	// Origin is the exact browser origin, such as http://127.0.0.1:8484.
+	// HTTP is accepted only for loopback; anything else needs HTTPS served by
+	// this process (see internal/auth).
+	Origin string
+	// MaxBodyBytes bounds request bodies; zero means DefaultMaxBodyBytes.
+	MaxBodyBytes int64
+}
+
+// Deps are the core components the web layer drives. All fields except
+// Catalog and Waker are required.
+type Deps struct {
+	DB           *sql.DB
+	Auth         *auth.Store
+	Config       *appconfig.Store
+	Plugins      *plugins.Store
+	Resolver     *inference.Resolver
+	Catalog      *inference.Catalog
+	Instructions *instructions.Store
+	Skills       *skills.Store
+	Policy       *toolpolicy.Store
+	MCP          *mcpclient.Client
+	Gateway      *orchestrator.Gateway
+	Loop         *orchestrator.Loop
+	Results      *results.Store
+	Workers      *workers.Store
+	Waker        *scheduler.Waker
+	Hub          *Hub
+	// Redactor returns the current known-secret redactor (nil means unavailable).
+	Redactor func() *redact.Redactor
+}
+
+// Server is the HTTP application.
+type Server struct {
+	cfg         Config
+	d           Deps
+	origin      string
+	secure      bool
+	cookie      string
+	hosts       map[string]bool
+	authHandler http.Handler
+	handler     http.Handler
+	streams     chan struct{}
+	tests       chan struct{}
+}
+
+// New validates the configuration and builds the server.
+func New(cfg Config, d Deps) (*Server, error) {
+	if d.DB == nil || d.Auth == nil || d.Config == nil || d.Plugins == nil || d.Resolver == nil ||
+		d.Instructions == nil || d.Skills == nil || d.Policy == nil || d.MCP == nil || d.Gateway == nil ||
+		d.Loop == nil || d.Results == nil || d.Workers == nil || d.Hub == nil || d.Redactor == nil {
+		return nil, errors.New("web: missing dependency")
+	}
+	if cfg.MaxBodyBytes <= 0 {
+		cfg.MaxBodyBytes = DefaultMaxBodyBytes
+	}
+	ah, err := auth.NewHTTPHandler(d.Auth, cfg.Origin)
+	if err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(cfg.Origin) // already validated by the auth handler
+	s := &Server{
+		cfg: cfg, d: d, origin: u.Scheme + "://" + u.Host, secure: u.Scheme == "https",
+		hosts: map[string]bool{}, authHandler: ah,
+		streams: make(chan struct{}, maxStreams), tests: make(chan struct{}, maxConcurrentTests),
+	}
+	s.cookie = auth.CookieName(s.secure)
+	s.hosts[strings.ToLower(u.Host)] = true
+	if u.Port() == "" {
+		port := "80"
+		if s.secure {
+			port = "443"
+		}
+		s.hosts[strings.ToLower(net.JoinHostPort(u.Hostname(), port))] = true
+	}
+	s.handler = s.routes()
+	return s, nil
+}
+
+// Handler returns the complete HTTP handler.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+// routes wires every path. Static files and the auth bootstrap are the only
+// paths reachable without a session; everything under /api/ requires one.
+func (s *Server) routes() http.Handler {
+	root := http.NewServeMux()
+	static, _ := fs.Sub(staticFiles, "static")
+	root.Handle("/", s.staticHandler(http.FileServerFS(static)))
+	root.HandleFunc("GET /api/auth/state", s.authState)
+	root.Handle("/api/auth/", http.StripPrefix("/api/auth", s.sameOriginAPI(s.authHandler)))
+
+	api := http.NewServeMux()
+	s.modelRoutes(api)
+	s.settingsRoutes(api)
+	s.mcpRoutes(api)
+	s.chatRoutes(api)
+	s.taskRoutes(api)
+	api.HandleFunc("GET /api/status", s.status)
+	root.Handle("/api/", s.requireSession(api))
+	return s.secureHeaders(s.checkAuthority(root))
+}
+
+// staticHandler serves only the known UI files so no other path leaks.
+func (s *Server) staticHandler(files http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.URL.Path {
+		case "/", "/index.html", "/app.js", "/app.css":
+			files.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+// secureHeaders sets the browser protections on every response. The CSP allows
+// only this origin's files, no inline script or style, and no framing.
+func (s *Server) secureHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "+
+			"base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Cache-Control", "no-store")
+		if s.secure {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// checkAuthority rejects requests addressed to any host other than the
+// configured one (which blocks DNS rebinding) or over the wrong transport.
+func (s *Server) checkAuthority(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.hosts[strings.ToLower(r.Host)] || (r.TLS != nil) != s.secure {
+			http.Error(w, "invalid request authority", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOriginAPI requires the marker header and a same-origin browser context.
+// Browsers cannot add the marker header cross-site without a CORS preflight,
+// which this server never approves.
+func (s *Server) sameOriginAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.sameOriginOK(r) {
+			http.Error(w, "same-origin request required", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOriginOK checks the marker header, Origin and Fetch Metadata headers.
+func (s *Server) sameOriginOK(r *http.Request) bool {
+	if v := r.Header.Values(requestHeader); len(v) != 1 || v[0] != "1" {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	unsafe := r.Method != http.MethodGet && r.Method != http.MethodHead
+	if len(origins) > 1 || (len(origins) == 1 && origins[0] != s.origin) || (unsafe && len(origins) != 1) {
+		return false
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	return true
+}
+
+// requireSession is the gate for every /api/ endpoint: same-origin checks, a
+// valid session cookie and, for anything that changes state, the CSRF token.
+func (s *Server) requireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.sameOriginOK(r) {
+			http.Error(w, "same-origin request required", http.StatusForbidden)
+			return
+		}
+		cookies := r.CookiesNamed(s.cookie)
+		if len(cookies) != 1 {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		token := cookies[0].Value
+		if err := s.d.Auth.CheckSession(r.Context(), token); err != nil {
+			if errors.Is(err, auth.ErrInvalidSession) {
+				http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			} else {
+				http.Error(w, "authentication unavailable", http.StatusInternalServerError)
+			}
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			got := r.Header.Values(csrfHeader)
+			if len(got) != 1 || !hmac.Equal([]byte(got[0]), []byte(auth.CSRFToken(token))) {
+				http.Error(w, "invalid CSRF token", http.StatusForbidden)
+				return
+			}
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// authState tells the login page whether first-run setup is still needed.
+func (s *Server) authState(w http.ResponseWriter, r *http.Request) {
+	if !s.sameOriginOK(r) {
+		http.Error(w, "same-origin request required", http.StatusForbidden)
+		return
+	}
+	ok, err := s.d.Auth.HasAdministrator(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "authentication unavailable")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]bool{"setup_required": !ok})
+}
+
+// Serve runs the server on ln until ctx ends, then shuts down gracefully.
+// When certFile is set the listener serves HTTPS. Live streams are ended by
+// cancelling the base context before the graceful wait.
+func (s *Server) Serve(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	srv := &http.Server{
+		Handler: s.handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10,
+		BaseContext: func(net.Listener) context.Context { return baseCtx },
+	}
+	errc := make(chan error, 1)
+	go func() {
+		if certFile != "" {
+			errc <- srv.ServeTLS(ln, certFile, keyFile)
+		} else {
+			errc <- srv.Serve(ln)
+		}
+	}()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	cancelBase()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		_ = srv.Close()
+	}
+	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// IsLoopbackAddr reports whether a listen address binds only to loopback.
+func IsLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// intParam reads a bounded integer query parameter with a default.
+func intParam(r *http.Request, name string, def, min, max int) int {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return min + clamp(n-min, 0, max-min)
+}
+
+// clamp limits n to the range [lo, hi].
+func clamp(n, lo, hi int) int {
+	if n < lo {
+		return lo
+	}
+	if n > hi {
+		return hi
+	}
+	return n
+}
+
+// errText formats an error for the user without secrets: error text from the
+// core may mention a URL or host but never stored secret values, and it is
+// passed through the redactor anyway.
+func (s *Server) errText(err error) string {
+	return s.redact(fmt.Sprint(err))
+}
