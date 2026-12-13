@@ -190,6 +190,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, fmt.Errorf("build runner: %w", err)
 	}
 	a.runner = run
+	rt.runner = run
 	summaries, err := ctxprune.NewSQLStore(ctx, db)
 	if err != nil {
 		return nil, fmt.Errorf("open summaries: %w", err)

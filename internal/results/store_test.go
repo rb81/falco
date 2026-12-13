@@ -170,3 +170,27 @@ func TestChunkCeilingRejectsTheWholeResult(t *testing.T) {
 		t.Fatalf("rejected output was indexed: %#v, %v", found, err)
 	}
 }
+
+// TestSetChunkBytes checks that a new chunk size applies to new results only.
+func TestSetChunkBytes(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "r.db"), Limits{ChunkBytes: 8, MaxBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	before, err := store.Save(ctx, Input{TaskID: "t", Text: strings.Repeat("a", 32)})
+	if err != nil || before.ChunkCount != 4 {
+		t.Fatalf("before: %+v, %v", before, err)
+	}
+	if err := store.SetChunkBytes(16); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.Save(ctx, Input{TaskID: "t", Text: strings.Repeat("a", 32)})
+	if err != nil || after.ChunkCount != 2 {
+		t.Fatalf("after: %+v, %v", after, err)
+	}
+	if store.SetChunkBytes(2) == nil || store.SetChunkBytes(2048) == nil {
+		t.Fatal("invalid sizes must be rejected")
+	}
+}

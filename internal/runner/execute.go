@@ -149,7 +149,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: toolcallid.ErrCollision}
 		}
 		args, err := canonicalArgs(call.Arguments)
-		internalLoad := r.skills != nil && len(r.associations) > 0 && call.Name == LoadSkillTool
+		internalLoad := r.skills != nil && len(*r.assoc()) > 0 && call.Name == LoadSkillTool
 		if err != nil || (!internalLoad && !allowed(worker.Definition.Tools, call.Name)) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
 		}
@@ -162,7 +162,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		} else {
 			previous, repeats = key, 1
 		}
-		if repeats >= r.loopThreshold {
+		if repeats >= int(r.loopThreshold.Load()) {
 			return outcome{status: workers.LimitReached, reason: workers.LoopGuard, output: progress.String(), cause: ErrLimited}
 		}
 		// Check again after inference: a stop may have arrived while it ran.

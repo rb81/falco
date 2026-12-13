@@ -125,7 +125,8 @@ func (p Policy) Target() int { return p.WindowTokens * p.TargetPercent / 100 }
 // same input always gives the same output, and pruning the output again changes
 // nothing further. On ErrTooLarge the best-effort result is still returned.
 // System messages, the latest user message and the newest
-// KeepRecent messages are never changed.
+// KeepRecent messages are never changed; the messages between that user
+// message and the newest ones can be pruned or summarized.
 func Prune(ctx context.Context, messages []Message, cfg Config) (Result, error) {
 	if err := cfg.Policy.Validate(); err != nil {
 		return Result{}, err
@@ -159,25 +160,29 @@ func Prune(ctx context.Context, messages []Message, cfg Config) (Result, error) 
 }
 
 // protectedFrom returns the index where the never-pruned tail starts. It covers
-// the latest user message and the newest keep messages, widened backwards so a
-// tool result is never separated from its call.
+// the newest keep messages, widened backwards so a tool result is never
+// separated from its call. The latest user message is kept by pinnedUser, not
+// here: a long run of tool calls after one request must still be prunable.
 func protectedFrom(messages []Message, keep int) int {
 	start := len(messages) - keep
 	if start < 0 {
 		start = 0
 	}
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == User && !messages[i].Summary {
-			if i < start {
-				start = i
-			}
-			break
-		}
-	}
 	for start > 0 && start < len(messages) && messages[start].Role == Tool {
 		start--
 	}
 	return start
+}
+
+// pinnedUser returns the index of the latest real user message, or -1. Its text
+// is never replaced or summarized, because it holds what the user asked for.
+func pinnedUser(messages []Message) int {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == User && !messages[i].Summary {
+			return i
+		}
+	}
+	return -1
 }
 
 // pruneStored runs steps 1 to 3 over the unprotected part and returns the new total.

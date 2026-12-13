@@ -701,3 +701,40 @@ func TestSharedPruneSkillArgumentsAndSummary(t *testing.T) {
 		t.Fatalf("summary not applied: %+v %v", got, err)
 	}
 }
+
+// TestLongToolRunSummarizesInsteadOfFailing runs many tool calls, far more than
+// fit the context budget. Old turns must be summarized (not rejected with a
+// "cannot be reclaimed" error), the run must finish, and every request must fit.
+func TestLongToolRunSummarizesInsteadOfFailing(t *testing.T) {
+	ctx := context.Background()
+	config := loopConfig()
+	config.MaxModelCalls, config.MaxToolCalls, config.MaxMessages, config.MaxSeconds = 400, 400, 1000, 120
+	config.MaxContextBytes = 16 << 10
+	var calls int
+	var largest int
+	loop, db, id := loopFixture(t, conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		if size := historyBytes(req.Messages); size > largest {
+			largest = size
+		}
+		calls++
+		if calls > 300 {
+			return ConversationTurn{Answer: "done"}, nil
+		}
+		return ConversationTurn{Call: &ConversationCall{Name: "list", Arguments: []byte(fmt.Sprintf(`{"limit":1,"offset":%d}`, calls))}}, nil
+	}), config)
+	store, err := ctxprune.NewSQLStore(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.summarizer, loop.summaries = summaryStub{}, store
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "start"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := loop.Run(ctx, id)
+	if err != nil || answer != "done" {
+		t.Fatalf("run: %q, %v", answer, err)
+	}
+	if largest > config.MaxContextBytes {
+		t.Fatalf("request of %d bytes exceeds the %d byte budget", largest, config.MaxContextBytes)
+	}
+}

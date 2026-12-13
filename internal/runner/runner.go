@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"falco/internal/ctxprune"
@@ -97,13 +98,13 @@ type Runner struct {
 	results       *results.Store
 	model         Model
 	tools         Tools
-	loopThreshold int
+	loopThreshold atomic.Int64
 	slots         chan struct{}
 	mu            sync.Mutex
 	active        map[string]context.CancelFunc
 	skills        *skills.Store
 	dispatcher    *tooldispatch.Dispatcher
-	associations  map[string]tooldispatch.Binding
+	associations  atomic.Pointer[map[string]tooldispatch.Binding] // replaced whole, never edited
 	redactor      *redact.Redactor
 	source        func() *redact.Redactor
 	prune         *ctxprune.Config
@@ -121,9 +122,10 @@ func New(ctx context.Context, workerStore *workers.Store, resultStore *results.S
 	// Apply trusted reporting protection before any database identity check.
 	r := &Runner{
 		workers: workerStore, results: resultStore, model: model, tools: tools,
-		loopThreshold: loopThreshold, slots: make(chan struct{}, concurrency),
+		slots:  make(chan struct{}, concurrency),
 		active: make(map[string]context.CancelFunc),
 	}
+	r.loopThreshold.Store(int64(loopThreshold))
 	if len(options) == 1 {
 		r.redactor = options[0].redactor
 		r.source = options[0].source
@@ -295,5 +297,15 @@ func (r *Runner) finish(ctx context.Context, id string, result outcome) error {
 	if result.cause != nil && errors.Is(result.cause, ErrLimited) {
 		return ErrLimited
 	}
+	return nil
+}
+
+// SetLoopThreshold changes how many identical calls in a row stop a worker.
+// Workers already running pick it up on their next call.
+func (r *Runner) SetLoopThreshold(n int) error {
+	if n < 2 || n > 100 {
+		return errors.New("invalid loop threshold")
+	}
+	r.loopThreshold.Store(int64(n))
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -39,7 +40,27 @@ type Limits struct {
 // Store manages one SQLite database and its result index.
 type Store struct {
 	db     *sql.DB
+	mu     sync.RWMutex // guards limits, which can change while the app runs
 	limits Limits
+}
+
+// SetChunkBytes changes the chunk size used for results saved from now on.
+// Results already stored keep their chunks.
+func (s *Store) SetChunkBytes(n int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n < 4 || n > maxChunkBytes || n > s.limits.MaxBytes {
+		return errors.New("invalid chunk size")
+	}
+	s.limits.ChunkBytes = n
+	return nil
+}
+
+// currentLimits returns the limits in force right now.
+func (s *Store) currentLimits() Limits {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.limits
 }
 
 // Input describes a completed or incomplete output and its source.
@@ -102,14 +123,15 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("generate result ID: %w", err)
 	}
 	text := in.Text
-	truncated := in.Truncated || len(text) > s.limits.MaxBytes
-	if len(text) > s.limits.MaxBytes {
-		text = text[:s.limits.MaxBytes]
+	limits := s.currentLimits()
+	truncated := in.Truncated || len(text) > limits.MaxBytes
+	if len(text) > limits.MaxBytes {
+		text = text[:limits.MaxBytes]
 		for !utf8.ValidString(text) {
 			text = text[:len(text)-1]
 		}
 	}
-	chunks, err := split(text, s.limits.ChunkBytes)
+	chunks, err := split(text, limits.ChunkBytes)
 	if err != nil {
 		return Result{}, err
 	}

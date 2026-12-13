@@ -497,3 +497,42 @@ func TestBulkRevocation(t *testing.T) {
 		}
 	}
 }
+
+// TestBindAfterStart checks that a tool added while the app runs can be
+// approved and called, that a new version replaces the old one, and that one
+// server tool cannot get two names.
+func TestBindAfterStart(t *testing.T) {
+	ctx := context.Background()
+	store, d, _ := setup(t, executorFunc(func(context.Context, string, toolpolicy.Tool, []byte) (string, error) {
+		return "ok", nil
+	}))
+	w := worker(t, store, "late")
+	claim(t, store)
+	late := toolpolicy.Tool{ServerID: "server-2", Name: "fetch", Version: "1", Definition: []byte(`{"type":"object"}`)}
+	if _, err := d.Call(ctx, w.ID, "late", []byte(`{}`)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unbound tool: %v", err)
+	}
+	if err := d.Bind(Binding{Name: "late", Tool: late}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Call(ctx, w.ID, "late", []byte(`{}`)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("bound but unapproved tool: %v", err)
+	}
+	if err := d.Approve(late); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := d.Call(ctx, w.ID, "late", []byte(`{}`)); err != nil || out != "ok" {
+		t.Fatalf("approved tool: %q, %v", out, err)
+	}
+	v2 := late
+	v2.Version = "2"
+	if err := d.Bind(Binding{Name: "late", Tool: v2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Call(ctx, w.ID, "late", []byte(`{}`)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("new version must need its own approval: %v", err)
+	}
+	if err := d.Bind(Binding{Name: "other-name", Tool: late}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("second name for one tool: %v", err)
+	}
+}

@@ -1,14 +1,16 @@
 // This file runs worker tool calls and worker skills. The worker runner needs
-// a fixed set of tool bindings when it starts, so the dispatcher is built from
-// the tools approved at that moment. Approvals are still checked live: a tool
-// revoked in the UI stops working at once, and a tool approved or changed after
-// start needs a restart (reported as restart_required).
+// tool bindings, which are built from the tools approved at start and then kept
+// in line with the approvals saved in the UI: a tool approved or changed while
+// the app runs is bound and approved at once, and a revoked tool stops working
+// at once. No restart is needed.
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 
 	"falco/internal/runner"
@@ -56,8 +58,9 @@ type toolRuntime struct {
 	policy *toolpolicy.Store
 	skills *skills.Store
 
-	disp  *tooldispatch.Dispatcher
-	bound []tooldispatch.Binding
+	disp   *tooldispatch.Dispatcher
+	runner *runner.Runner // set once the runner exists; receives skill associations
+	bound  []tooldispatch.Binding
 
 	mu       sync.Mutex
 	approved map[toolKey]bool // what the dispatcher currently approves
@@ -97,25 +100,52 @@ func (t *toolRuntime) associations() []runner.SkillAssociation {
 // derivedSkillID names the per-tool copy of the plugin skill.
 func derivedSkillID(alias string) string { return web.DerivedSkillPrefix + alias }
 
-// sync brings the dispatcher approvals and the skill copies in line with the
-// stored approvals. restart is true when an approved tool is not one the
-// dispatcher was built with.
-func (t *toolRuntime) sync(ctx context.Context) (restart bool, err error) {
+// sync brings the dispatcher, the runner's skill associations and the skill
+// copies in line with the stored approvals. New and changed tools are bound
+// first, then approvals are granted or revoked to match.
+func (t *toolRuntime) sync(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now, err := t.tools.Bindings(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	current := map[toolKey]bool{}
+	known := map[string]tooldispatch.Binding{}
+	for _, b := range t.bound {
+		known[b.Name] = b
+	}
+	changed := false
 	for _, b := range now {
 		current[keyOf(b.Tool)] = true
+		old, ok := known[b.Name]
+		if ok && keyOf(old.Tool) == keyOf(b.Tool) && bytes.Equal(old.Tool.Definition, b.Tool.Definition) {
+			continue
+		}
+		if bindErr := t.disp.Bind(b); bindErr != nil {
+			err = errors.Join(err, bindErr)
+			continue
+		}
+		if ok && t.approved[keyOf(old.Tool)] {
+			t.disp.Revoke(old.Tool)
+			t.approved[keyOf(old.Tool)] = false
+		}
+		known[b.Name] = b
+		changed = true
 	}
+	next := make([]tooldispatch.Binding, 0, len(known))
+	for _, b := range known {
+		next = append(next, b)
+	}
+	sort.Slice(next, func(i, j int) bool { return next[i].Name < next[j].Name })
+	t.bound = next
 	for _, b := range t.bound {
 		k := keyOf(b.Tool)
 		switch {
 		case current[k] && !t.approved[k]:
-			if err = errors.Join(err, t.disp.Approve(b.Tool)); err == nil {
+			if approveErr := t.disp.Approve(b.Tool); approveErr != nil {
+				err = errors.Join(err, approveErr)
+			} else {
 				t.approved[k] = true
 			}
 		case !current[k] && t.approved[k]:
@@ -123,16 +153,10 @@ func (t *toolRuntime) sync(ctx context.Context) (restart bool, err error) {
 			t.approved[k] = false
 		}
 	}
-	boundSet := map[toolKey]bool{}
-	for _, b := range t.bound {
-		boundSet[keyOf(b.Tool)] = true
+	if changed && t.runner != nil {
+		err = errors.Join(err, t.runner.SetAssociations(t.associations()))
 	}
-	for k := range current {
-		if !boundSet[k] {
-			restart = true
-		}
-	}
-	return restart, errors.Join(err, t.syncSkills(ctx))
+	return errors.Join(err, t.syncSkills(ctx))
 }
 
 // syncSkills copies the plugin skill (core text and the user's preferences)

@@ -31,8 +31,60 @@ func (l *Loop) contextMessagesWithBudget(ctx context.Context, id string, budget,
 	return l.contextMessagesFromBudget(ctx, l.db, id, budget, fixedBytes)
 }
 
-// contextMessagesFromBudget assembles messages within the caller's remaining byte budget.
+// maxRawContext bounds how much stored history is read into memory before
+// pruning. Stored history may be larger than the model budget: pruning and
+// summaries bring it down, and only the final result must fit the budget.
+const maxRawContext = 8 << 20
+
+// contextMessagesFromBudget builds the pruned model context. It may call the
+// summarizer, so it must not run inside a database transaction (the database
+// has one connection). The pruned result must fit the budget and message limit.
 func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, id string, budget, fixedBytes int) ([]ConversationMessage, error) {
+	messages, err := l.assembleContext(ctx, db, id, budget, fixedBytes)
+	if err != nil {
+		return nil, err
+	}
+	pruned, err := l.sharedPrune(ctx, id, messages, fixedBytes)
+	if err != nil {
+		return nil, err
+	}
+	return pruned, fitsBudget(pruned, budget, l.config.MaxMessages)
+}
+
+// admitContext is the check made while a turn is stored inside a transaction.
+// It never summarizes. When a summarizer is configured, a history that is only
+// too large is accepted, because the model-call step will summarize it. Without
+// one, it must already fit.
+func (l *Loop) admitContext(ctx context.Context, db contextReader, id string, budget, fixedBytes int) error {
+	messages, err := l.assembleContext(ctx, db, id, budget, fixedBytes)
+	if err != nil {
+		return err
+	}
+	if l.summarizer != nil && l.summaries != nil {
+		return nil
+	}
+	pruned, err := l.sharedPrune(ctx, id, messages, fixedBytes)
+	if err != nil {
+		return err
+	}
+	return fitsBudget(pruned, budget, l.config.MaxMessages)
+}
+
+// fitsBudget checks the final, pruned context against the byte and message limits.
+func fitsBudget(messages []ConversationMessage, budget, maxMessages int) error {
+	var size int
+	for _, m := range messages {
+		size += len(m.Name) + len(m.Content) + len(m.ToolCallID)
+	}
+	if size > budget || len(messages) > maxMessages {
+		return fmt.Errorf("%w: conversation context cannot be reclaimed", ErrLoopLimit)
+	}
+	return nil
+}
+
+// assembleContext reads the stored turns, checks their pairing and replaces
+// old reloadable results by short placeholders. It does not summarize.
+func (l *Loop) assembleContext(ctx context.Context, db contextReader, id string, budget, fixedBytes int) ([]ConversationMessage, error) {
 	var count int
 	var size int64
 	err := db.QueryRowContext(ctx, `SELECT count(*),
@@ -41,7 +93,7 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 	if err != nil {
 		return nil, fmt.Errorf("measure conversation: %w", err)
 	}
-	if count > l.config.MaxMessages {
+	if count > maxLoopMessages {
 		return nil, fmt.Errorf("%w: conversation message count", ErrLoopLimit)
 	}
 	effectiveCallIDs, _, err := conversationCallIDs(ctx, db, id)
@@ -61,7 +113,7 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 		target = 0
 	}
 	if size > trigger {
-		// Keep the latest user turn intact, or the final message without a user turn.
+		// Results before the latest user turn, or older than the newest eight turns, may become short reload hints.
 		var replacementBytes int
 		var after int64
 		for {
@@ -88,7 +140,7 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 				continue
 			}
 			replacementBytes += len(placeholder)
-			if replacementBytes > budget {
+			if replacementBytes > maxRawContext {
 				return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
 			}
 			replacements[turnID] = placeholder
@@ -98,7 +150,7 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 			}
 		}
 	}
-	if size > int64(budget) {
+	if size > maxRawContext {
 		return nil, fmt.Errorf("%w: conversation context cannot be reclaimed", ErrLoopLimit)
 	}
 	rows, err := db.QueryContext(ctx, `SELECT id,
@@ -107,7 +159,7 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 		CASE WHEN length(CAST(name AS BLOB)) <= ? THEN name ELSE '' END,
 		COALESCE(inbox_id, 0), length(CAST(content AS BLOB)), length(CAST(name AS BLOB))
 		FROM conversation_turns WHERE conversation_id = ? ORDER BY id LIMIT ?`,
-		maxReadOutput, maxLoopArgument, id, l.config.MaxMessages+1)
+		maxReadOutput, maxLoopArgument, id, maxLoopMessages+1)
 	if err != nil {
 		return nil, fmt.Errorf("read conversation: %w", err)
 	}
@@ -128,7 +180,7 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 			m.Content = replacement
 		}
 		actualSize += len(m.Name) + len(m.Content) + len(m.ToolCallID)
-		if actualSize > budget || len(messages) >= l.config.MaxMessages {
+		if actualSize > maxRawContext || len(messages) >= maxLoopMessages {
 			return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
 		}
 		messages = append(messages, m)
@@ -136,7 +188,7 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate conversation: %w", err)
 	}
-	return l.sharedPrune(ctx, id, messages, fixedBytes)
+	return messages, nil
 }
 
 // sharedPrune applies the shared, model-aware pruning steps (skill reload
@@ -304,9 +356,11 @@ JOIN conversation_turns c ON c.id = (SELECT max(p.id) FROM conversation_turns p
  WHERE p.conversation_id = t.conversation_id AND p.id < t.id)
 WHERE t.conversation_id = ? AND t.id > ? AND t.kind = 'tool' AND c.kind = 'call' AND c.name = t.name
  AND t.name IN ('read_result', 'inspect', 'search_results')
- AND t.id < COALESCE(
-  (SELECT max(u.id) FROM conversation_turns u WHERE u.conversation_id = t.conversation_id AND u.kind = 'user'),
-  (SELECT max(last.id) FROM conversation_turns last WHERE last.conversation_id = t.conversation_id))
+ AND t.id < max(
+  COALESCE((SELECT max(u.id) FROM conversation_turns u WHERE u.conversation_id = t.conversation_id AND u.kind = 'user'),
+   (SELECT max(last.id) FROM conversation_turns last WHERE last.conversation_id = t.conversation_id)),
+  COALESCE((SELECT min(r.id) FROM (SELECT id FROM conversation_turns
+   WHERE conversation_id = t.conversation_id ORDER BY id DESC LIMIT 8) r), 0))
  AND length(CAST(t.content AS BLOB)) <= ? AND length(CAST(c.content AS BLOB)) <= ?
 ORDER BY t.id LIMIT 1`
 

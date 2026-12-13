@@ -212,6 +212,12 @@ func (a *App) applyLimits(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := a.runner.SetLoopThreshold(settings.LoopThreshold); err != nil {
+		return err
+	}
+	if err := a.Results.SetChunkBytes(settings.ChunkTokens * 4); err != nil {
+		return err
+	}
 	if err := a.runner.SetPruning(ctxprune.Config{Policy: policy, Summarizer: a.summarizer, Store: a.summaries}); err != nil {
 		return err
 	}
@@ -232,18 +238,16 @@ func (a *App) applyLimits(ctx context.Context) error {
 	return nil
 }
 
-// Reload applies saved settings to the running components. It reports whether
-// a restart is still needed (a new or changed tool definition). Problems are
-// reported through the hub; they never stop the application.
-func (a *App) Reload(ctx context.Context) (restartRequired bool) {
+// Reload applies saved settings to the running components, so no restart is
+// needed. Problems are reported through the hub; they never stop the application.
+func (a *App) Reload(ctx context.Context) {
 	a.reloadMu.Lock()
 	defer a.reloadMu.Unlock()
-	restartRequired, err := a.tools.sync(ctx)
+	err := a.tools.sync(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		a.Hub.SetError("", "could not apply tool settings")
 	}
 	if err := a.applyLimits(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		a.Hub.SetError("", "could not apply limit settings")
 	}
-	return restartRequired
 }

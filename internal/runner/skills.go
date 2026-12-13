@@ -89,23 +89,46 @@ func NewWithSkills(ctx context.Context, ws *workers.Store, rs *results.Store, mo
 	if path != skillPath || path != dispatchPath {
 		return nil, errors.New("skill loading components must share a file-backed database")
 	}
-	r.associations = make(map[string]tooldispatch.Binding, len(associations))
+	r.skills, r.dispatcher = store, dispatcher
+	if err := r.SetAssociations(associations); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// assoc returns the current skill associations. The map is never edited, only
+// replaced, so callers may read it without a lock.
+func (r *Runner) assoc() *map[string]tooldispatch.Binding {
+	if m := r.associations.Load(); m != nil {
+		return m
+	}
+	empty := map[string]tooldispatch.Binding{}
+	return &empty
+}
+
+// SetAssociations replaces the skill associations, for example after a tool
+// was approved while the app is running. Each must match a dispatcher binding.
+func (r *Runner) SetAssociations(associations []SkillAssociation) error {
+	if len(associations) > skills.MaxBundleSkills {
+		return errors.New("invalid skill configuration")
+	}
+	next := make(map[string]tooldispatch.Binding, len(associations))
 	for _, association := range associations {
 		id := association.ID
 		if id == "" || id != strings.TrimSpace(id) || len(id) > skills.MaxIDBytes ||
 			!utf8.ValidString(id) || strings.ContainsRune(id, 0) ||
-			association.Binding.Name == LoadSkillTool || !dispatcher.Matches(association.Binding) {
-			return nil, errors.New("invalid skill association")
+			association.Binding.Name == LoadSkillTool || !r.dispatcher.Matches(association.Binding) {
+			return errors.New("invalid skill association")
 		}
-		if _, exists := r.associations[id]; exists {
-			return nil, errors.New("duplicate skill association")
+		if _, exists := next[id]; exists {
+			return errors.New("duplicate skill association")
 		}
 		binding := association.Binding
 		binding.Tool.Definition = append([]byte(nil), binding.Tool.Definition...)
-		r.associations[id] = binding
+		next[id] = binding
 	}
-	r.skills, r.dispatcher = store, dispatcher
-	return r, nil
+	r.associations.Store(&next)
+	return nil
 }
 
 // skillBytes measures every retained skill field, including separate preferences.
@@ -220,15 +243,16 @@ func (r *Runner) eligibleSkills(ctx context.Context, workerID string, state *ski
 	if r.skills == nil {
 		return nil, nil
 	}
-	index := make([]SkillIndexEntry, 0, len(r.associations))
-	authorized := make(map[string]bool, len(r.associations))
-	ids := make([]string, 0, len(r.associations))
-	for id := range r.associations {
+	associations := *r.assoc()
+	index := make([]SkillIndexEntry, 0, len(associations))
+	authorized := make(map[string]bool, len(associations))
+	ids := make([]string, 0, len(associations))
+	for id := range associations {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		binding := r.associations[id]
+		binding := associations[id]
 		var exists bool
 		err := r.dispatcher.WithAuthorized(ctx, workerID, binding.Name, func() error {
 			var readErr error
@@ -273,7 +297,7 @@ func (r *Runner) skillCall(ctx context.Context, workerID, name string, args []by
 			json.Unmarshal(fields["skill_id"], &id) != nil {
 			return "", errors.New("load_skill requires only a skill_id string")
 		}
-		binding, ok := r.associations[id]
+		binding, ok := (*r.assoc())[id]
 		if !ok {
 			return "", tooldispatch.ErrDenied
 		}
@@ -299,7 +323,7 @@ func (r *Runner) skillCall(ctx context.Context, workerID, name string, args []by
 // relatedSkills returns deterministic IDs explicitly associated with an alias.
 func (r *Runner) relatedSkills(name string) []string {
 	var ids []string
-	for id, binding := range r.associations {
+	for id, binding := range *r.assoc() {
 		if binding.Name == name {
 			ids = append(ids, id)
 		}

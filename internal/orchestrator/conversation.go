@@ -181,7 +181,7 @@ func (l *Loop) importInboxWithBudget(ctx context.Context, id string, budget, fix
 		return 0, fmt.Errorf("store inbox messages: %w", err)
 	}
 	if pending > 0 {
-		if _, err := l.contextMessagesFromBudget(ctx, tx, id, budget, fixedBytes); err != nil {
+		if err := l.admitContext(ctx, tx, id, budget, fixedBytes); err != nil {
 			return 0, err
 		}
 	}
@@ -216,7 +216,7 @@ func (l *Loop) appendTurnWithBudget(ctx context.Context, tx *sql.Tx, id, kind, n
 			return 0, fmt.Errorf("store local tool-call ID: %w", err)
 		}
 	}
-	if _, err := l.contextMessagesFromBudget(ctx, tx, id, budget, fixedBytes); err != nil {
+	if err := l.admitContext(ctx, tx, id, budget, fixedBytes); err != nil {
 		return 0, err
 	}
 	return turnID, nil

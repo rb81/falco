@@ -87,6 +87,28 @@ func copyTool(tool toolpolicy.Tool) toolpolicy.Tool {
 	return tool
 }
 
+// Bind adds a binding, or replaces the binding of the same name (for example
+// when a server reports a new version of a tool). It grants no approval. It
+// waits for calls already in flight, like Approve and Revoke do.
+func (d *Dispatcher) Bind(binding Binding) error {
+	if !validName(binding.Name) {
+		return ErrInvalidConfig
+	}
+	var validation toolpolicy.Policy
+	if err := validation.Approve(binding.Tool); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	d.gate.lock()
+	defer d.gate.unlock()
+	for name, tool := range d.bindings {
+		if name != binding.Name && tool.ServerID == binding.Tool.ServerID && tool.Name == binding.Tool.Name {
+			return ErrInvalidConfig
+		}
+	}
+	d.bindings[binding.Name] = copyTool(binding.Tool)
+	return nil
+}
+
 // Approve explicitly grants one exact tool identity; configuration alone never grants access.
 func (d *Dispatcher) Approve(tool toolpolicy.Tool) error {
 	d.gate.lock()

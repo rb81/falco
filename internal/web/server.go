@@ -81,8 +81,8 @@ type Deps struct {
 	// Redactor returns the current known-secret redactor (nil means unavailable).
 	Redactor func() *redact.Redactor
 	// Reload is optional. It applies saved model, limit, skill and tool settings
-	// to the running components and reports whether a restart is still needed.
-	Reload func(ctx context.Context) (restartRequired bool)
+	// to the running components, so no restart is needed.
+	Reload func(ctx context.Context)
 }
 
 // ChatLoop is what the chat endpoints need from the orchestrator. The

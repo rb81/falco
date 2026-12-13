@@ -58,6 +58,15 @@ func summarizeOldest(ctx context.Context, msgs []Message, keep int, cfg Config, 
 			start++
 		}
 		end := protectedFrom(msgs, keep)
+		// The latest user message stays as it is. Summarize what comes before it
+		// first, then what comes after it.
+		if pin := pinnedUser(msgs); pin >= start && pin < end {
+			if pin-start > 1 || (pin-start == 1 && !msgs[start].Summary) {
+				end = pin
+			} else {
+				start = pin + 1
+			}
+		}
 		size := end - start
 		if size <= 0 || (size == 1 && msgs[start].Summary) {
 			break
