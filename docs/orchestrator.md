@@ -183,6 +183,9 @@ An inspection includes the worker state and any final result metadata.
 Complete results with at most one chunk are included inline. Larger or
 incomplete results provide a retrieval hint and retain their status flags.
 Use result info, chunk reads and keyword search to inspect stored text.
+The fixed policy tells the orchestrator to finish its turn after starting a
+worker (the completion message arrives by itself), not to poll `inspect`,
+`logs` or `events`, and to read each result part once.
 
 Worker lists contain at most 50 short goal excerpts, without full instructions.
 Search returns at most 20 excerpts of at most 1,024 bytes each. An excerpt is

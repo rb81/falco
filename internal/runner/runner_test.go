@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"falco/internal/results"
 	"falco/internal/toolcallid"
@@ -82,8 +83,8 @@ func TestCompletionAndGuidance(t *testing.T) {
 			t.Fatalf("tool result and later guidance: %#v", req.Messages)
 		}
 		message := req.Messages[1]
-		if message.Text != "" || message.ChunkCount <= 1 || message.ResultID == "" || message.Arguments != `{"q":"test"}` {
-			t.Fatalf("large result sent inline: %#v", message)
+		if message.Text == "" || message.ChunkCount <= 1 || message.ResultID == "" || message.Arguments != `{"q":"test"}` {
+			t.Fatalf("multi-chunk result must carry its text: %#v", message)
 		}
 		info, err := rs.Info(ctx, message.ResultID)
 		if err != nil || info.Tool != "search" || info.TaskID != worker.ID {
@@ -181,6 +182,7 @@ func TestRunnerRejectsRepeatedProviderIDBeforeDispatch(t *testing.T) {
 // TestRunnerHistoryLimitCountsBothProtocolIDCopies matches serialized request size.
 func TestRunnerHistoryLimitCountsBothProtocolIDCopies(t *testing.T) {
 	ctx := context.Background()
+	raiseInlineCap(t)
 	const callCount = 8
 	const nonIDBytesPerMessage = len("search") + len(`{"i":1}`) + 32
 	ws, rs := stores(t, results.Limits{ChunkBytes: 64 << 10, MaxBytes: 1 << 20})
@@ -223,6 +225,7 @@ func TestRunnerHistoryLimitCountsBothProtocolIDCopies(t *testing.T) {
 
 // TestRunnerContextBudgetIncludesWorkerDefinition matches codec budget at its boundary.
 func TestRunnerContextBudgetIncludesWorkerDefinition(t *testing.T) {
+	raiseInlineCap(t)
 	const callCount = 9
 	const nonIDBytesPerMessage = len("search") + len(`{"i":1}`) + 32 + 2*len("p1")
 	for _, overLimit := range []int{0, 1} {
@@ -791,4 +794,27 @@ func TestInvalidTurnLeavesGuidancePending(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("guidance was acknowledged: %#v, %v", pending, err)
 	}
+}
+
+// TestInlineTextCutsOnlyHugeResults checks that normal results reach the worker
+// whole and a huge one is cut on a character boundary with a note.
+func TestInlineTextCutsOnlyHugeResults(t *testing.T) {
+	small := strings.Repeat("a", 30000)
+	if inlineText(small) != small {
+		t.Fatal("a 30 KB result must be shown whole")
+	}
+	huge := strings.Repeat("é", maxInlineBytes)
+	out := inlineText(huge)
+	if !strings.Contains(out, "bytes are shown here") || !utf8.ValidString(out) || len(out) > maxInlineBytes+100 {
+		t.Fatalf("huge result: %d bytes", len(out))
+	}
+}
+
+// raiseInlineCap lets a test put 64 KiB results fully into worker history, so
+// it can check the history byte budget at its exact boundary.
+func raiseInlineCap(t *testing.T) {
+	t.Helper()
+	old := maxInlineBytes
+	maxInlineBytes = 64 << 10
+	t.Cleanup(func() { maxInlineBytes = old })
 }

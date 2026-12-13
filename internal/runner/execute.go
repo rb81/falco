@@ -241,9 +241,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		message := Message{Kind: "tool", Tool: call.Name, ToolCallID: callID, Arguments: string(args),
 			ResultID: saved.ID, Bytes: saved.Bytes, ChunkCount: saved.ChunkCount,
 			Incomplete: saved.Incomplete, Truncated: saved.Truncated}
-		if saved.ChunkCount <= 1 && !saved.Incomplete {
-			message.Text = text
-		}
+		// The worker has no tool to read stored chunks, so it must see the text
+		// itself. Only an unusually large result is cut, and says so.
+		message.Text = inlineText(text)
 		size := len(message.Text) + len(message.Tool) + 2*len(message.ToolCallID) + len(message.Arguments) + len(message.ResultID)
 		if historyBytes+size > maxHistoryBytes || len(messages) >= maxMessages {
 			return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: ErrLimited}
@@ -388,4 +388,21 @@ func (r *Runner) recordCallLog(ctx context.Context, workerID string, kind worker
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
 	return r.persistenceError(r.workers.AppendCallLog(writeCtx, workerID, kind, name, detail))
+}
+
+// maxInlineBytes is the most tool-result text shown to a worker model at once.
+// The full result is always stored for the orchestrator.
+var maxInlineBytes = 40 << 10
+
+// inlineText returns the text a worker model sees for one tool result. A result
+// over maxInlineBytes is cut at a character boundary with a plain note.
+func inlineText(text string) string {
+	if len(text) <= maxInlineBytes {
+		return text
+	}
+	cut := maxInlineBytes
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + fmt.Sprintf("\n[Only the first %d of %d bytes are shown here.]", cut, len(text))
 }

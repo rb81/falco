@@ -28,9 +28,10 @@ time limits, plus a 512 KiB and 4,096-message history ceiling. The byte limit
 covers the worker goal, task instructions, guidance, tool history and both
 serialized copies of each call ID. This is a safety ceiling, not model-aware
 token counting or context pruning. Tool outputs are
-stored as results: small complete outputs enter the model's history; larger or
-incomplete outputs are represented by their result ID and size metadata.
-Result-search and paging tools are not yet connected to the model.
+stored as results. The worker model sees the output text itself, up to 40 KiB
+per result; a longer one is cut with a note. The whole result stays stored for
+the orchestrator. (A worker has no tool to page stored results, so showing only
+an ID and size would make it believe the output was empty.)
 Tool outputs are untrusted data; future model adapters must not treat them as
 instructions or policy.
 The pure [Chat Completions codec](chat-completions.md) preserves these outputs
