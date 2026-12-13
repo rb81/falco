@@ -1,0 +1,83 @@
+// This file holds optional, trusted gateway and loop configuration.
+package orchestrator
+
+import (
+	"context"
+
+	"falco/internal/appconfig"
+	"falco/internal/redact"
+	"falco/internal/skills"
+)
+
+// WorkerModelCatalog lists and resolves named worker models.
+// appconfig.Store implements it.
+type WorkerModelCatalog interface {
+	ListWorkerModels(ctx context.Context) ([]appconfig.WorkerModel, error)
+	ResolveWorkerModel(ctx context.Context, name string) (appconfig.WorkerModel, error)
+}
+
+// SettingsReader reads the current runtime settings; appconfig.Store implements it.
+type SettingsReader interface {
+	GetRuntimeSettings(ctx context.Context) (appconfig.RuntimeSettings, error)
+}
+
+// GatewayOption is trusted application configuration, never model input.
+type GatewayOption func(*Gateway)
+
+// WithWorkerModels lets spawn select a worker model by name. The resolved name
+// is stored in the worker definition.
+func WithWorkerModels(catalog WorkerModelCatalog) GatewayOption {
+	return func(g *Gateway) { g.models = catalog }
+}
+
+// WithLimitsSource re-reads worker limits on every spawn so settings changes apply.
+func WithLimitsSource(source func(context.Context) (Limits, error)) GatewayOption {
+	return func(g *Gateway) { g.limitsSource = source }
+}
+
+// SettingsLimits builds a limits source from saved runtime settings.
+func SettingsLimits(reader SettingsReader) func(context.Context) (Limits, error) {
+	return func(ctx context.Context) (Limits, error) {
+		settings, err := reader.GetRuntimeSettings(ctx)
+		if err != nil {
+			return Limits{}, err
+		}
+		return Limits{
+			MaxToolCalls: settings.MaxWorkerToolCalls, MaxSeconds: settings.MaxWorkerSeconds,
+			DefaultToolCalls: settings.DefaultWorkerToolCalls, DefaultSeconds: settings.DefaultWorkerSeconds,
+		}, nil
+	}
+}
+
+// WithSpawnNotify calls notify after each worker is queued, for example to wake a scheduler.
+// The function must not block.
+func WithSpawnNotify(notify func()) GatewayOption {
+	return func(g *Gateway) { g.notify = notify }
+}
+
+// WithLogRedactor redacts call-log details with the current secrets when they are read.
+func WithLogRedactor(source func() *redact.Redactor) GatewayOption {
+	return func(g *Gateway) { g.redactor = source }
+}
+
+// LoopOption is trusted application configuration, never model input.
+type LoopOption func(*Loop)
+
+// WithSkills enables the load_skill tool. The map binds each loadable skill ID
+// to the internal tool it explains; every tool must be an internal orchestrator
+// tool, so skills for external or MCP tools can never be loaded here.
+func WithSkills(store *skills.Store, internalToolBySkill map[string]string) LoopOption {
+	return func(l *Loop) {
+		l.skills = store
+		l.skillTools = make(map[string]string, len(internalToolBySkill))
+		for id, tool := range internalToolBySkill {
+			l.skillTools[id] = tool
+		}
+	}
+}
+
+// The application configuration store provides both lookups.
+var (
+	_ WorkerModelCatalog = (*appconfig.Store)(nil)
+	_ SettingsReader     = (*appconfig.Store)(nil)
+)

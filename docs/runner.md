@@ -129,6 +129,12 @@ for exact matching limits: this does not detect unknown or transformed secrets.
 Worker definitions, guidance, tool arguments, other direct store callers,
 external side effects and process memory are outside this output boundary.
 
+`RunNext` returns `workers.ErrQueueEmpty` when nothing is queued. The
+[scheduler](scheduler.md) calls it in a bounded pool, and the worker's
+`Definition.Model` (a worker model name) is passed to the model adapter, which
+resolves it to a provider and model. Limits come from the definition, which the
+orchestrator gateway has already capped to the configured maximums.
+
 There is still no authentication, retry policy or plugin isolation wired into
 the runner itself. When `runner` runs with `WithRedactor`, it records redacted,
 bounded `worker_call_logs` entries (`tool_call`, `tool_result`, `tool_error`,

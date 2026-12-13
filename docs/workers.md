@@ -36,7 +36,8 @@ At startup, `Recover` marks previously running workers as failed with reason
 `interrupted`. Queued workers and unacknowledged guidance remain stored.
 Call it only after establishing exclusive ownership of the application:
 calling it while another executor is active would incorrectly fail its work.
-There is no ownership lock or scheduler yet.
+There is no ownership lock. The [scheduler](scheduler.md) calls it once at
+startup before it runs any worker.
 
 Workers spawned by a conversation are bound to it when created. A terminal
 transition also records a durable handoff in the same transaction. This
@@ -55,9 +56,14 @@ and outputs are untrusted worker content, not instructions.
 
 The handoff waits durably if the conversation's 1,000-message inbox is full.
 Moving it into the inbox and recording the move are atomic. The conversation
-loop retries when it imports messages; nothing schedules a conversation
-automatically. If the context cannot accommodate pending messages, the run
+loop retries when it imports messages. The [scheduler](scheduler.md) `Waker`
+starts idle conversations; `Store.Origin` finds a worker's conversation. If the context cannot accommodate pending messages, the run
 fails without acknowledging them and needs application intervention.
+
+`Store.CallLogs` pages a worker's call log. The orchestrator reads it through
+its `logs` tool (see [orchestrator](orchestrator.md)), which bounds and
+redacts the entries. The stored model name is the worker model name chosen at
+spawn.
 
 Goals, instructions, guidance, summaries and outputs are stored as plain text.
 There is no access-control layer or automatic secret redaction yet. Do not

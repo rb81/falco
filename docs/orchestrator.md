@@ -2,8 +2,8 @@
 
 The internal gateway gives the orchestrator access to worker and result
 operations. A bounded internal model loop uses an injected model and the
-durable inbox; tests use model and worker doubles. There is no scheduler, UI
-or network integration.
+durable inbox; tests use model and worker doubles. Background scheduling is in
+[scheduler](scheduler.md). There is no UI or network integration.
 
 ## Conversation loop
 
@@ -13,8 +13,10 @@ Construct a `Loop` with that database, the gateway, an injected model and
 explicit `LoopConfig` limits, then call `Run`. `History` pages the ordered
 transcript and `Status` reports the latest run state and outcome. A new
 conversation has idle status; a missing conversation returns
-`ErrConversationNotFound`. The caller starts each run; queued messages do not
-start one automatically.
+`ErrConversationNotFound`. The caller starts each run, or the
+[scheduler](scheduler.md) `Waker` does when messages are waiting.
+`HasPending` and `PendingConversations` tell a caller which conversations
+have undelivered messages or worker completions.
 
 Each model response is either one answer or one JSON-object call. The allowed
 names and argument fields are listed below. Every request includes independent,
@@ -24,10 +26,12 @@ gateway applies additional state and value limits.
 
 | Name | JSON fields |
 |---|---|
-| `spawn` | `goal`, `instructions`, `model`, `tools`, `max_tool_calls`, `max_seconds` |
+| `spawn` | `goal` (required); `instructions`, `model`, `tools`, `max_tool_calls`, `max_seconds` |
 | `list` | `offset`, `limit` |
 | `inspect`, `stop` | `worker_id` |
 | `events` | `worker_id`, `after_id`, `limit` |
+| `logs` | `worker_id`, `after_id`, `limit` (1 to 50) |
+| `load_skill` | `skill_id` (only when skills are configured) |
 | `guide` | `worker_id`, `text` |
 | `result_info` | `result_id` |
 | `read_result` | `result_id`, `start`, `count` |
@@ -68,8 +72,9 @@ guide describes delivery and concurrent-consumer restrictions.
 
 Worker notifications are queued durably even if the inbox is full. Importing
 messages creates space and retries pending notifications, which can interrupt
-an in-flight model response at the next boundary. No scheduler wakes an idle
-conversation: callers must run it again, including after restart. Delivery
+an in-flight model response at the next boundary. The `Waker` in
+[scheduler](scheduler.md) starts a run for an idle conversation when a
+completion or message is waiting, including after restart. Delivery
 can also be delayed by an uncertain conversation or context limits. See
 [worker storage](workers.md) for payload and recovery limits.
 
@@ -158,8 +163,47 @@ chunk. Chunk reads return at most 16 whole chunks and 64 KiB per page; a
 continuation identifies the next chunk when more content remains. These
 limits do not delete stored content.
 
-Lifecycle events currently record state changes and reason codes, not a full
-model or tool-call log. Completion notifications are not yet automatic.
+## Spawning, limits and models
+
+`New` accepts trusted options: `WithWorkerModels` (a list of named worker
+models; `appconfig.Store` fits), `WithLimitsSource` / `SettingsLimits` (limits
+re-read from saved runtime settings on each spawn), `WithSpawnNotify` (called
+after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
+
+- `spawn` needs only `goal`. Omitted `max_tool_calls` and `max_seconds` use the
+  configured defaults (20 calls and 10 minutes at first). The orchestrator may
+  lower them but never exceed the configured maximums; a settings change
+  applies to the next spawn.
+- `model` is a worker model **name**. If it is omitted the first configured
+  model is used. An unknown name, or a model without the `text` capability,
+  is refused with a clear error and nothing is stored. The resolved name is
+  saved in the worker definition and is what the runner's model adapter
+  receives. The `spawn` description lists the configured names and
+  capabilities. Only text workers run for now. Without a configured list,
+  `model` must be given.
+- A refused spawn is a plain failure, not an "uncertain" outcome.
+
+## Worker logs
+
+`inspect` returns the worker (including instructions), its first 20
+lifecycle events and result metadata. `logs` pages the worker's call log:
+tool calls, tool errors, model errors and reasoning. Each entry is cut to
+1 KiB and, when `WithLogRedactor` is set, redacted again with the current
+secrets. Redaction only catches known values, so logs are still untrusted
+data and may hold sensitive text. The worker ID is the task ID. Use
+`next_after_id` from a page as `after_id` for the next one.
+
+## Skills
+
+`WithSkills(store, map[skillID]internalTool)` enables `load_skill`. Every
+mapped tool must be an internal orchestrator tool; skills of external or MCP
+tools cannot be configured, and any other ID is refused. The reply holds the
+trusted core text and the user's preferences as separate fields. The skill
+text is saved as the tool result like any other, so pruning can later replace
+it with a placeholder that points back to `load_skill` and its `skill_id`
+(pruning itself is not part of this change). Without `WithSkills` the tool is
+neither listed nor callable.
+
 Worker instructions and results are untrusted content; a future model adapter
 must preserve that distinction. See [worker storage](workers.md) and
 [worker executor](runner.md) for cancellation, recovery and other limitations.

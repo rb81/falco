@@ -65,3 +65,7 @@ is not established.
 
 Driver documentation: [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)
 and [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3).
+
+## Transactions
+
+`storage.Open` starts every transaction by taking the write lock (`_txlock=immediate`), so concurrent writers wait (up to the busy timeout) instead of failing with "database is locked" after reading first.

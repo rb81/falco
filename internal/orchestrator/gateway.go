@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/appconfig"
+	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/runner"
 	"falco/internal/workers"
@@ -20,20 +23,38 @@ const (
 	maxSnippetBytes = 1024
 	maxWorkerList   = 50
 	maxGoalBytes    = 256
+	maxWorkerModels = 20
+	// maxInspectEvents bounds the lifecycle events embedded in an inspection.
+	maxInspectEvents = 20
+	// maxLogEntries bounds one page of call logs.
+	maxLogEntries = 50
+	// maxLogDetailBytes bounds each call-log detail returned to the orchestrator.
+	maxLogDetailBytes = 1024
 )
 
+// errRejected marks a spawn refused before anything was written, so the caller
+// can treat it as a plain validation failure rather than an uncertain outcome.
+var errRejected = errors.New("worker request rejected")
+
 // Limits bounds the per-worker limits an orchestrator may select.
+// Default values apply when the orchestrator omits a limit; zero means "use the maximum".
 type Limits struct {
-	MaxToolCalls int
-	MaxSeconds   int
+	MaxToolCalls     int
+	MaxSeconds       int
+	DefaultToolCalls int
+	DefaultSeconds   int
 }
 
 // Gateway connects internal operations to a shared database and runner.
 type Gateway struct {
-	workers *workers.Store
-	results *results.Store
-	runner  *runner.Runner
-	limits  Limits
+	workers      *workers.Store
+	results      *results.Store
+	runner       *runner.Runner
+	limits       Limits
+	limitsSource func(context.Context) (Limits, error)
+	models       WorkerModelCatalog
+	notify       func()
+	redactor     func() *redact.Redactor
 }
 
 // ResultView describes a result and includes small complete text inline.
@@ -43,10 +64,38 @@ type ResultView struct {
 	RetrievalHint string
 }
 
-// WorkerView combines worker state with its result when available.
+// WorkerView combines worker state, its first lifecycle events and its result when available.
 type WorkerView struct {
-	Worker workers.Worker
-	Result *ResultView
+	Worker     workers.Worker
+	Events     []workers.Event
+	EventsMore bool
+	Result     *ResultView
+}
+
+// LogEntry is one redacted, bounded call-log entry.
+type LogEntry struct {
+	ID              int64
+	CreatedAt       time.Time
+	Kind            workers.LogKind
+	Name            string
+	Detail          string
+	DetailTruncated bool
+}
+
+// LogPage is a page of call logs; use NextAfterID to continue when More is true.
+type LogPage struct {
+	WorkerID    string
+	Status      workers.Status
+	Entries     []LogEntry
+	NextAfterID int64
+	More        bool
+}
+
+// WorkerModelInfo describes a selectable worker model for the orchestrator.
+type WorkerModelInfo struct {
+	Name         string
+	Capabilities []string
+	Default      bool
 }
 
 // WorkerSummary keeps list responses small while identifying each worker.
@@ -83,10 +132,8 @@ type ChunkPage struct {
 }
 
 // New connects stores and runner only when they use the same file-backed database.
-func New(ctx context.Context, ws *workers.Store, rs *results.Store, run *runner.Runner, limits Limits) (*Gateway, error) {
-	if ws == nil || rs == nil || run == nil ||
-		limits.MaxToolCalls < 1 || limits.MaxToolCalls > workers.MaxToolCalls ||
-		limits.MaxSeconds < 1 || limits.MaxSeconds > workers.MaxRunSeconds {
+func New(ctx context.Context, ws *workers.Store, rs *results.Store, run *runner.Runner, limits Limits, options ...GatewayOption) (*Gateway, error) {
+	if ws == nil || rs == nil || run == nil || !validLimits(limits) {
 		return nil, errors.New("invalid orchestrator configuration")
 	}
 	workerPath, err := ws.DatabasePath(ctx)
@@ -104,7 +151,34 @@ func New(ctx context.Context, ws *workers.Store, rs *results.Store, run *runner.
 	if workerPath == "" || workerPath != resultPath || workerPath != runnerPath {
 		return nil, errors.New("orchestrator components must share a file-backed database")
 	}
-	return &Gateway{workers: ws, results: rs, runner: run, limits: limits}, nil
+	g := &Gateway{workers: ws, results: rs, runner: run, limits: limits}
+	for _, option := range options {
+		option(g)
+	}
+	return g, nil
+}
+
+// validLimits checks maximums against hard ceilings and defaults against maximums.
+func validLimits(l Limits) bool {
+	return l.MaxToolCalls >= 1 && l.MaxToolCalls <= workers.MaxToolCalls &&
+		l.MaxSeconds >= 1 && l.MaxSeconds <= workers.MaxRunSeconds &&
+		l.DefaultToolCalls >= 0 && l.DefaultToolCalls <= l.MaxToolCalls &&
+		l.DefaultSeconds >= 0 && l.DefaultSeconds <= l.MaxSeconds
+}
+
+// currentLimits re-reads configured limits so settings changes apply to new workers.
+func (g *Gateway) currentLimits(ctx context.Context) (Limits, error) {
+	if g.limitsSource == nil {
+		return g.limits, nil
+	}
+	limits, err := g.limitsSource(ctx)
+	if err != nil {
+		return Limits{}, fmt.Errorf("read worker limits: %w", err)
+	}
+	if !validLimits(limits) {
+		return Limits{}, errors.New("configured worker limits are invalid")
+	}
+	return limits, nil
 }
 
 // Spawn queues a worker only when its requested limits fit the configured policy.
@@ -112,16 +186,103 @@ func (g *Gateway) Spawn(ctx context.Context, definition workers.Definition) (wor
 	return g.spawn(ctx, definition, "")
 }
 
-// spawn applies policy and binds loop-created workers to their originating conversation.
+// spawn applies defaults and policy, resolves the worker model and binds
+// loop-created workers to their originating conversation.
 func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conversationID string) (workers.Worker, error) {
-	if definition.MaxToolCalls < 1 || definition.MaxToolCalls > g.limits.MaxToolCalls ||
-		definition.MaxSeconds < 1 || definition.MaxSeconds > g.limits.MaxSeconds {
-		return workers.Worker{}, errors.New("worker limits exceed configured policy")
+	limits, err := g.currentLimits(ctx)
+	if err != nil {
+		return workers.Worker{}, err
 	}
+	if definition.MaxToolCalls == 0 {
+		definition.MaxToolCalls = firstPositive(limits.DefaultToolCalls, limits.MaxToolCalls)
+	}
+	if definition.MaxSeconds == 0 {
+		definition.MaxSeconds = firstPositive(limits.DefaultSeconds, limits.MaxSeconds)
+	}
+	if definition.MaxToolCalls < 1 || definition.MaxToolCalls > limits.MaxToolCalls ||
+		definition.MaxSeconds < 1 || definition.MaxSeconds > limits.MaxSeconds {
+		return workers.Worker{}, fmt.Errorf("%w: worker limits exceed configured policy", errRejected)
+	}
+	if g.models != nil {
+		name, err := g.resolveModel(ctx, definition.Model)
+		if err != nil {
+			return workers.Worker{}, err
+		}
+		definition.Model = name
+	} else if definition.Model == "" {
+		return workers.Worker{}, fmt.Errorf("%w: worker model is required", errRejected)
+	}
+	var worker workers.Worker
 	if conversationID != "" {
-		return g.workers.CreateForConversation(ctx, definition, conversationID)
+		worker, err = g.workers.CreateForConversation(ctx, definition, conversationID)
+	} else {
+		worker, err = g.workers.Create(ctx, definition)
 	}
-	return g.workers.Create(ctx, definition)
+	if err == nil && g.notify != nil {
+		g.notify()
+	}
+	return worker, err
+}
+
+// firstPositive returns value when set, otherwise the fallback.
+func firstPositive(value, fallback int) int {
+	if value > 0 {
+		return value
+	}
+	return fallback
+}
+
+// resolveModel maps a requested name (empty means the first entry) to a
+// configured text-capable worker model and returns its canonical name.
+func (g *Gateway) resolveModel(ctx context.Context, name string) (string, error) {
+	model, err := g.models.ResolveWorkerModel(ctx, name)
+	if errors.Is(err, appconfig.ErrNotFound) {
+		if name == "" {
+			return "", fmt.Errorf("%w: no worker models are configured", errRejected)
+		}
+		return "", fmt.Errorf("%w: unknown worker model %q; choose a configured model name", errRejected, excerptName(name))
+	}
+	if err != nil {
+		return "", fmt.Errorf("resolve worker model: %w", err)
+	}
+	if !slices.Contains(model.Capabilities, "text") {
+		return "", fmt.Errorf("%w: worker model %q does not support text tasks", errRejected, model.Name)
+	}
+	return model.Name, nil
+}
+
+// excerptName keeps model-supplied names short inside error messages.
+func excerptName(name string) string {
+	text, _ := excerpt(name, 64)
+	return text
+}
+
+// WorkerModels lists the configured worker models with their capabilities.
+// The first entry is the default. The list is bounded for use in prompts.
+func (g *Gateway) WorkerModels(ctx context.Context) ([]WorkerModelInfo, error) {
+	if g.models == nil {
+		return nil, nil
+	}
+	list, err := g.models.ListWorkerModels(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list worker models: %w", err)
+	}
+	var infos []WorkerModelInfo
+	for i, model := range list {
+		if i >= maxWorkerModels {
+			break
+		}
+		info := WorkerModelInfo{Name: excerptName(model.Name), Default: i == 0}
+		for j, capability := range model.Capabilities {
+			if j >= 16 {
+				break
+			}
+			text, _ := excerpt(capability, 64)
+			info.Capabilities = append(info.Capabilities, text)
+		}
+		infos = append(infos, info)
+	}
+	return infos, nil
 }
 
 // List returns a bounded page of worker summaries without full instructions.
@@ -152,6 +313,14 @@ func (g *Gateway) Inspect(ctx context.Context, workerID string) (WorkerView, err
 		return WorkerView{}, err
 	}
 	view := WorkerView{Worker: worker}
+	events, err := g.workers.Events(ctx, workerID, 0, maxInspectEvents+1)
+	if err != nil {
+		return WorkerView{}, fmt.Errorf("read worker events: %w", err)
+	}
+	if len(events) > maxInspectEvents {
+		events, view.EventsMore = events[:maxInspectEvents], true
+	}
+	view.Events = events
 	if worker.ResultID == "" {
 		return view, nil
 	}
@@ -186,6 +355,47 @@ func (g *Gateway) Inspect(ctx context.Context, workerID string) (WorkerView, err
 // Events returns a page of worker lifecycle events after an event ID.
 func (g *Gateway) Events(ctx context.Context, workerID string, afterID int64, limit int) ([]workers.Event, error) {
 	return g.workers.Events(ctx, workerID, afterID, limit)
+}
+
+// Logs returns a bounded page of worker call logs (tool calls, tool errors,
+// model errors and reasoning). Details are redacted again with the current
+// secrets and cut to a small size; secrets that were never registered cannot
+// be caught, so the output is still untrusted data.
+func (g *Gateway) Logs(ctx context.Context, workerID string, afterID int64, limit int) (LogPage, error) {
+	if afterID < 0 || limit < 1 || limit > maxLogEntries {
+		return LogPage{}, errors.New("invalid log page")
+	}
+	worker, err := g.workers.Get(ctx, workerID)
+	if err != nil {
+		return LogPage{}, err
+	}
+	stored, err := g.workers.CallLogs(ctx, workerID, afterID, limit+1)
+	if err != nil {
+		return LogPage{}, err
+	}
+	page := LogPage{WorkerID: worker.ID, Status: worker.Status, More: len(stored) > limit}
+	if page.More {
+		stored = stored[:limit]
+	}
+	var redactor *redact.Redactor
+	if g.redactor != nil {
+		redactor = g.redactor()
+	}
+	for _, entry := range stored {
+		detail := entry.Detail
+		if redactor != nil {
+			if detail, err = redactor.Redact(detail); err != nil {
+				detail = "[log detail withheld: redaction failed]"
+			}
+		}
+		text, truncated := excerpt(detail, maxLogDetailBytes)
+		page.Entries = append(page.Entries, LogEntry{
+			ID: entry.ID, CreatedAt: entry.CreatedAt, Kind: entry.Kind,
+			Name: entry.Name, Detail: text, DetailTruncated: truncated,
+		})
+		page.NextAfterID = entry.ID
+	}
+	return page, nil
 }
 
 // Guide queues guidance for an active worker.

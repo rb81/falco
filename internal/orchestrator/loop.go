@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"falco/internal/instructions"
+	"falco/internal/skills"
 	"falco/internal/storage"
 	"falco/internal/toolcallid"
 )
@@ -73,10 +74,12 @@ type Loop struct {
 	model        ConversationModel
 	instructions *instructions.Store
 	config       LoopConfig
+	skills       *skills.Store
+	skillTools   map[string]string
 }
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.
-func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model ConversationModel, config LoopConfig) (*Loop, error) {
+func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model ConversationModel, config LoopConfig, options ...LoopOption) (*Loop, error) {
 	if config.PruneTriggerPercent == 0 && config.PruneTargetPercent == 0 {
 		config.PruneTriggerPercent, config.PruneTargetPercent = 80, 60
 	}
@@ -102,10 +105,28 @@ func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model Conversati
 	if path == "" || path != gatewayPath {
 		return nil, errors.New("conversation and gateway must share a file-backed database")
 	}
-	return &Loop{
+	l := &Loop{
 		db: db, gateway: gateway, model: model,
 		instructions: instructions.New(db), config: config,
-	}, nil
+	}
+	for _, option := range options {
+		option(l)
+	}
+	if l.skills != nil {
+		skillPath, err := l.skills.DatabasePath(ctx)
+		if err != nil || skillPath != path || len(l.skillTools) > skills.MaxBundleSkills {
+			return nil, errors.New("skills must share the conversation database")
+		}
+		for id, tool := range l.skillTools {
+			// Only skills that explain an internal tool may ever be loaded here.
+			if id == "" || len(id) > skills.MaxIDBytes || tool == "load_skill" || findTool(tool) == nil {
+				return nil, errors.New("invalid orchestrator skill association")
+			}
+		}
+	} else if l.skillTools != nil {
+		return nil, errors.New("invalid orchestrator skill configuration")
+	}
+	return l, nil
 }
 
 // Run processes a conversation until a final answer, error or limit.
@@ -157,8 +178,12 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", fmt.Errorf("%w: model calls", ErrLoopLimit)
 		}
 		modelCalls++
+		tools, err := l.tools(runCtx)
+		if err != nil {
+			return "", err
+		}
 		turn, err := l.model.Next(runCtx, ConversationRequest{
-			UserInstructions: settings, Messages: messages, Tools: toolDescriptors(),
+			UserInstructions: settings, Messages: messages, Tools: tools,
 		})
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
@@ -190,7 +215,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			if callID != "" && !toolcallid.Valid(callID) {
 				precondition = errors.New("model returned an invalid tool-call ID")
 			}
-			args, err := canonicalCall(name, turn.Call.Arguments)
+			args, err := l.canonicalCall(name, turn.Call.Arguments)
 			if err != nil {
 				if precondition == nil {
 					precondition = err
@@ -250,11 +275,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 }
 
 // canonicalCall validates and normalizes a bounded JSON object for loop detection.
-func canonicalCall(name string, raw []byte) ([]byte, error) {
+func (l *Loop) canonicalCall(name string, raw []byte) ([]byte, error) {
 	if len(raw) > maxLoopArgument {
 		return nil, fmt.Errorf("%w: operation arguments", ErrLoopLimit)
 	}
-	if findTool(name) == nil || len(raw) == 0 || !utf8.Valid(raw) || !json.Valid(raw) {
+	if !l.toolAllowed(name) || len(raw) == 0 || !utf8.Valid(raw) || !json.Valid(raw) {
 		return nil, errors.New("invalid or unauthorized internal operation")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))

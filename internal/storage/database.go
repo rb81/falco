@@ -31,7 +31,11 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		dsn = (&url.URL{Scheme: "file", Path: absolute}).String()
 	}
 	// SQLite PRAGMAs are connection-local, so set them when each connection opens.
-	dsn += "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// Transactions take the write lock when they begin: a transaction that reads
+	// first and writes later fails at once with "database is locked" when another
+	// handle (such as a background worker) writes in between, and busy_timeout
+	// cannot help in that case.
+	dsn += "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
