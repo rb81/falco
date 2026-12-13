@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/ctxprune"
 	"falco/internal/inbox"
 	"falco/internal/instructions"
 	"falco/internal/results"
@@ -645,5 +646,58 @@ func TestPruneThresholdBounds(t *testing.T) {
 		if _, err := NewLoop(context.Background(), db, loop.gateway, loop.model, config); err == nil {
 			t.Fatalf("invalid thresholds accepted: %v", pair)
 		}
+	}
+}
+
+// summaryStub is a fixed summarizer for shared-pruning tests.
+type summaryStub struct{}
+
+// Summarize returns a short fixed text.
+func (summaryStub) Summarize(context.Context, []ctxprune.Message) (string, error) {
+	return "earlier work summarized", nil
+}
+
+// TestSharedPruneSkillArgumentsAndSummary checks the shared steps on conversation messages.
+func TestSharedPruneSkillArgumentsAndSummary(t *testing.T) {
+	ctx := context.Background()
+	config := loopConfig()
+	config.ContextWindowTokens = 1000
+	loop, db, _ := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{}, nil
+	}), config)
+	store, err := ctxprune.NewSQLStore(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("s", 2400)
+	messages := []ConversationMessage{
+		{ID: 1, Kind: "user", Content: "first"},
+		{ID: 2, Kind: "call", Name: "load_skill", Content: `{"skill_id":"files"}`, ToolCallID: "c1"},
+		{ID: 3, Kind: "tool", Name: "load_skill", Content: big, ToolCallID: "c1"},
+		{ID: 4, Kind: "call", Name: "list", Content: `{"filler":"` + big + `"}`, ToolCallID: "c2"},
+		{ID: 5, Kind: "tool", Name: "list", Content: "ok", ToolCallID: "c2"},
+		{ID: 6, Kind: "assistant", Content: "answer"},
+		{ID: 7, Kind: "assistant", Content: "more"},
+		{ID: 8, Kind: "assistant", Content: "more"},
+		{ID: 9, Kind: "user", Content: "latest"},
+	}
+	got, err := loop.sharedPrune(ctx, "c", messages, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(messages) || !strings.Contains(got[2].Content, `skill_id "files"`) ||
+		strings.Contains(got[3].Content, big) || got[1].Content != messages[1].Content {
+		t.Fatalf("unexpected pruning: %+v", got)
+	}
+	if messages[2].Content != big {
+		t.Fatal("input was modified")
+	}
+	// A tiny window forces the stored summary.
+	loop.config.ContextWindowTokens = 120
+	loop.summarizer, loop.summaries = summaryStub{}, store
+	got, err = loop.sharedPrune(ctx, "c", messages, 0)
+	if err != nil || got[0].Kind != "review" || !strings.Contains(got[0].Content, "turn:4") ||
+		got[len(got)-1].Content != "latest" {
+		t.Fatalf("summary not applied: %+v %v", got, err)
 	}
 }

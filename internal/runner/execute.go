@@ -60,8 +60,15 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 				def.Tools = append(def.Tools, LoadSkillTool)
 			}
 		}
+		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, len(worker.Definition.Goal)+len(worker.Definition.Instructions))
+		if err != nil {
+			if errors.Is(err, ErrLimited) {
+				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: err}
+			}
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
+		}
 		request := Request{
-			Definition: def, Messages: append([]Message(nil), messages...),
+			Definition: def, Messages: viewMessages,
 			CoreSkillLoading:  r.skills != nil,
 			Skills:            append([]skills.Skill(nil), skillState.active...),
 			SkillIndex:        append([]SkillIndexEntry(nil), skillIndex...),

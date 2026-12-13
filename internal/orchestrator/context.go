@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"falco/internal/ctxprune"
 	"fmt"
 	"io"
 	"strings"
@@ -135,7 +136,98 @@ func (l *Loop) contextMessagesFromBudget(ctx context.Context, db contextReader, 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate conversation: %w", err)
 	}
-	return messages, nil
+	return l.sharedPrune(ctx, id, messages, fixedBytes)
+}
+
+// sharedPrune applies the shared, model-aware pruning steps (skill reload
+// placeholders, old call arguments and the optional stored summary) when the
+// estimated tokens pass the configured trigger. Messages keep their order and
+// call/result pairing; only content is replaced or a prefix becomes a summary.
+func (l *Loop) sharedPrune(ctx context.Context, conversationID string, messages []ConversationMessage, fixedBytes int) ([]ConversationMessage, error) {
+	window := l.config.ContextWindowTokens
+	if window == 0 {
+		window = ctxprune.TokensForBytes(l.config.MaxContextBytes)
+	}
+	window -= ctxprune.TokensForBytes(fixedBytes)
+	if window < 1 {
+		return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)
+	}
+	cfg := ctxprune.Config{
+		Policy:     ctxprune.Policy{WindowTokens: window, TriggerPercent: l.config.PruneTriggerPercent, TargetPercent: l.config.PruneTargetPercent},
+		Summarizer: l.summarizer, Store: l.summaries, Scope: "conversation:" + conversationID,
+	}
+	// A trailing call still waiting for its result stays as it is.
+	var pending []ConversationMessage
+	if n := len(messages); n > 0 && messages[n-1].Kind == "call" {
+		messages, pending = messages[:n-1], messages[n-1:]
+	}
+	neutral, byRef := toNeutral(messages)
+	result, err := ctxprune.Prune(ctx, neutral, cfg)
+	if errors.Is(err, ctxprune.ErrTooLarge) && l.config.ContextWindowTokens > 0 {
+		return nil, fmt.Errorf("%w: conversation context cannot be reclaimed", ErrLoopLimit)
+	}
+	// With a derived window the byte budget, already enforced above, is the hard limit.
+	if err != nil && !errors.Is(err, ctxprune.ErrTooLarge) {
+		return nil, fmt.Errorf("prune conversation context: %w", err)
+	}
+	return append(fromNeutral(result.Messages, byRef), pending...), nil
+}
+
+// turnRef names a stored conversation turn for summary source references.
+func turnRef(id int64) string { return fmt.Sprintf("turn:%d", id) }
+
+// toNeutral converts conversation messages to the shared pruning form.
+// load_skill results get a reload hint taken from their paired call.
+func toNeutral(messages []ConversationMessage) ([]ctxprune.Message, map[string]ConversationMessage) {
+	byRef := make(map[string]ConversationMessage, len(messages))
+	out := make([]ctxprune.Message, 0, len(messages))
+	var callArgs string
+	for _, m := range messages {
+		ref := turnRef(m.ID)
+		byRef[ref] = m
+		switch m.Kind {
+		case "call":
+			callArgs = m.Content
+			out = append(out, ctxprune.Message{Ref: ref, Role: ctxprune.Assistant,
+				ToolCalls: []ctxprune.ToolCall{{ID: m.ToolCallID, Name: m.Name, Arguments: m.Content}}})
+		case "tool":
+			var args struct {
+				SkillID string `json:"skill_id"`
+			}
+			reload := ""
+			if m.Name == ctxprune.LoadSkillTool && json.Unmarshal([]byte(callArgs), &args) == nil && args.SkillID != "" {
+				reload = fmt.Sprintf("call load_skill again with skill_id %q", args.SkillID)
+			}
+			out = append(out, ctxprune.Message{Ref: ref, Role: ctxprune.Tool, ToolCallID: m.ToolCallID,
+				ToolName: m.Name, Content: m.Content, Reload: reload})
+		case "assistant":
+			out = append(out, ctxprune.Message{Ref: ref, Role: ctxprune.Assistant, Content: m.Content})
+		default:
+			out = append(out, ctxprune.Message{Ref: ref, Role: ctxprune.User, Content: m.Content})
+		}
+	}
+	return out, byRef
+}
+
+// fromNeutral maps pruned messages back onto the original conversation messages.
+// A stored summary becomes one "review" message, the codec's text-only user kind.
+func fromNeutral(pruned []ctxprune.Message, byRef map[string]ConversationMessage) []ConversationMessage {
+	out := make([]ConversationMessage, 0, len(pruned))
+	for _, p := range pruned {
+		if p.Summary {
+			out = append(out, ConversationMessage{Kind: "review", Content: p.Content})
+			continue
+		}
+		m := byRef[p.Ref]
+		switch m.Kind {
+		case "call":
+			m.Content = p.ToolCalls[0].Arguments
+		case "tool", "assistant", "user", "worker_completion", "review":
+			m.Content = p.Content
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // conversationCallIDs resolves legacy IDs consistently and rejects ambiguous stored pairs.

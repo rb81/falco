@@ -1,0 +1,62 @@
+# Context pruning (`internal/ctxprune`)
+
+One shared strategy keeps model context inside the model's window for both the
+orchestrator and workers. Pruning changes only what the model sees; stored
+messages, results and logs are never changed.
+
+## Use
+
+Convert messages to `ctxprune.Message`, call `Prune(ctx, messages, Config)`,
+convert back. `Policy` has the window (tokens) and the trigger and target
+percentages. `PolicyFor(appconfig.RuntimeSettings, window)` builds it from the
+saved `prune_trigger_percent` (default 80) and `prune_target_percent` (default
+60). `ResolveWindow(modelOptionsJSON, catalogContextLength)` finds the model's
+window from `context_window`/`context_length` in its options, then the catalog
+length, then a conservative 8192.
+
+Nothing happens until the estimate passes the trigger. Then steps run, oldest
+message first, until the estimate reaches the target:
+
+1. Tool results stored elsewhere (`Message.Reload` set) become a placeholder
+   with the size and how to re-fetch them.
+2. `load_skill` results become a placeholder saying to call `load_skill` again.
+3. Old tool-call arguments become a small valid JSON object. `load_skill`
+   arguments are kept so the reload stays possible.
+4. Last resort, only with a `Summarizer` and `SummaryStore`: the oldest half of
+   the unprotected messages becomes one user-role summary message.
+
+Never changed: system messages, the latest user message, and the newest
+`KeepRecent` messages (default 4, widened so a result keeps its call). Every
+call keeps its result, so the chat-completions codec still accepts the list.
+The input is copied. Output is deterministic and pruning it again changes
+nothing. Placeholders are recognized by their prefix.
+
+## Summaries
+
+A summary is saved before use (`SQLStore`: `context_summaries` plus
+`context_summary_sources`, created on demand) with the `Ref` of each source
+message, for example `turn:42`. Originals stay in the database, so they can be
+found by reference (`FindByRef`) or by searching the conversation. The key is a
+hash of the sources, so the same input reuses the stored summary instead of
+calling the model again. A summary of a summary lists the earlier summary as a
+source (`summary:N`), which leads back to the originals. Summary text is capped
+(default 6000 bytes).
+
+## Estimates and errors
+
+No tokenizer is bundled: the estimate is one token per 3 bytes plus fixed
+per-message overhead. It overcounts on purpose, so pruning may start early.
+`ErrInvalidStructure` means an unpaired call or result. `ErrTooLarge` means the
+context still exceeds the window after all steps; the best-effort result is
+returned with it. A single oversized protected message cannot be shrunk.
+
+## Integration
+
+- Orchestrator: runs after its byte-based result pruning; see
+  [orchestrator](orchestrator.md). Option `WithContextSummaries`.
+- Runner: `Runner.SetPruning`; see [runner](runner.md).
+
+## Limits
+
+Estimates are not exact. The summarizer is caller-supplied; no model-backed one
+is included yet. Oversized single messages are not split or truncated.

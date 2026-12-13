@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"falco/internal/ctxprune"
 	"fmt"
 	"strings"
 	"time"
@@ -65,6 +66,9 @@ type LoopConfig struct {
 	LoopThreshold       int
 	PruneTriggerPercent int
 	PruneTargetPercent  int
+	// ContextWindowTokens is the model's context window for shared pruning.
+	// Zero derives a conservative estimate from MaxContextBytes.
+	ContextWindowTokens int
 }
 
 // Loop combines a durable conversation, the gateway and an injected model.
@@ -76,6 +80,8 @@ type Loop struct {
 	config       LoopConfig
 	skills       *skills.Store
 	skillTools   map[string]string
+	summarizer   ctxprune.Summarizer
+	summaries    ctxprune.SummaryStore
 }
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.
@@ -91,7 +97,8 @@ func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model Conversati
 		config.MaxContextBytes < 1 || config.MaxContextBytes > maxLoopContext ||
 		config.LoopThreshold < 2 || config.LoopThreshold > 100 ||
 		config.PruneTargetPercent < 1 || config.PruneTargetPercent >= config.PruneTriggerPercent ||
-		config.PruneTriggerPercent > 100 {
+		config.PruneTriggerPercent > 100 || config.ContextWindowTokens < 0 ||
+		config.ContextWindowTokens > ctxprune.MaxWindowTokens {
 		return nil, errors.New("invalid orchestrator loop configuration")
 	}
 	path, err := storage.DatabasePath(ctx, db)

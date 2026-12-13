@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"falco/internal/ctxprune"
 	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/skills"
@@ -105,6 +106,7 @@ type Runner struct {
 	associations  map[string]tooldispatch.Binding
 	redactor      *redact.Redactor
 	source        func() *redact.Redactor
+	prune         *ctxprune.Config
 }
 
 // New constructs a runner after checking that both stores share a file.

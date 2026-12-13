@@ -56,8 +56,18 @@ is unchanged. An authorized metadata-only index lets the model discover IDs;
 evicted text leaves bounded reload placeholders. Newly loaded text is protected
 until the next model receives it, including a budget check for its paired
 result; otherwise the worker reports a context limit. The fixed 80/60 worker
-eviction is interim, not configurable central pruning. See [skills](skills.md)
+eviction of skill text is separate from the shared message pruning below. See [skills](skills.md)
 for setup, reload and revocation semantics.
+
+`SetPruning(ctxprune.Config)` turns on the shared, model-aware pruning
+described in [ctxprune](ctxprune.md). Before each model call the runner sends a
+pruned copy of its history: old tool results with a result ID become reload
+placeholders, `load_skill` results say to call it again, and old arguments are
+shortened. With a summarizer and store set, the oldest messages become a stored
+summary sent as a guidance message. Messages and call IDs stay paired. The
+runner's own history, call log and stored results are not changed. The goal and
+instructions are subtracted from the window; loaded skill text is not. Without
+`SetPruning`, behavior is unchanged.
 
 Guidance is collected before a model call and acknowledged in order only after
 a valid response. A failed, cancelled or invalid call leaves guidance

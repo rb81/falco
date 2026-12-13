@@ -3,6 +3,7 @@ package orchestrator
 
 import (
 	"context"
+	"falco/internal/ctxprune"
 
 	"falco/internal/appconfig"
 	"falco/internal/redact"
@@ -81,3 +82,10 @@ var (
 	_ WorkerModelCatalog = (*appconfig.Store)(nil)
 	_ SettingsReader     = (*appconfig.Store)(nil)
 )
+
+// WithContextSummaries enables the last-resort pruning step: when nothing else
+// fits, the oldest messages are replaced by a stored summary. The originals stay
+// in the conversation and remain searchable by their turn references.
+func WithContextSummaries(summarizer ctxprune.Summarizer, store ctxprune.SummaryStore) LoopOption {
+	return func(l *Loop) { l.summarizer, l.summaries = summarizer, store }
+}

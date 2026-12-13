@@ -126,8 +126,16 @@ text, and the same view is used to check new inbox messages and answers.
 The target is best effort; if the view still fits the hard limit it may remain
 above the target. Otherwise the loop returns `ErrLoopLimit`, leaving inbox
 messages pending. Results in the latest user turn can exceed the context limit
-until a later user message makes them eligible for pruning. The loop does not prune skills, summarize
-history or count model tokens.
+until a later user message makes them eligible for pruning.
+
+After that byte-based step, the loop applies the shared, model-aware strategy
+from [ctxprune](ctxprune.md): `load_skill` results become reload placeholders,
+old call arguments are shortened, and, only if `WithContextSummaries` is set,
+the oldest messages become one stored summary (sent as a `review` message).
+It uses `PruneTriggerPercent` and `PruneTargetPercent` against
+`ContextWindowTokens`, the model's window in estimated tokens. Zero derives a
+conservative window from `MaxContextBytes`; then the byte limit stays the only
+hard limit. An explicit window that cannot be met returns `ErrLoopLimit`.
 
 Only one loop run can own a conversation, including across database
 connections. A run that loses ownership returns an error rather than a
@@ -201,7 +209,7 @@ tools cannot be configured, and any other ID is refused. The reply holds the
 trusted core text and the user's preferences as separate fields. The skill
 text is saved as the tool result like any other, so pruning can later replace
 it with a placeholder that points back to `load_skill` and its `skill_id`
-(pruning itself is not part of this change). Without `WithSkills` the tool is
+(see [ctxprune](ctxprune.md)). Without `WithSkills` the tool is
 neither listed nor callable.
 
 Worker instructions and results are untrusted content; a future model adapter
