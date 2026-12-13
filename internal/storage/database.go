@@ -196,6 +196,17 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	} else if err := installTableGroup(ctx, tx, applicationTables, true); err != nil {
 		return fmt.Errorf("validate application schema: %w", err)
 	}
+	// Plugin versions are immutable: their source and digest can never change or be removed.
+	for _, ddl := range []string{
+		`CREATE TRIGGER IF NOT EXISTS plugins_no_update BEFORE UPDATE ON plugins
+		 BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END`,
+		`CREATE TRIGGER IF NOT EXISTS plugins_no_delete BEFORE DELETE ON plugins
+		 BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END`,
+	} {
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("create plugin immutability trigger: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)
 	}

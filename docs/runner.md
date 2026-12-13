@@ -93,6 +93,10 @@ Matching precedes result chunking and storage truncation, including matches
 across partial turns. Inputs and expanded output are bounded at 16 MiB.
 Partial output exceeding its 512 KiB accumulation ceiling is withheld rather
 than cut before matching. A summary expanded beyond 32 KiB is also withheld.
+Use `runner.WithRedactorSource(func() *redact.Redactor)` (for example
+`plugins.LiveRedactor.Snapshot`) to apply the latest snapshot on every write, so
+rotated secrets are covered without restarting. A nil snapshot fails closed.
+
 Unsafe redaction returns `ErrRedaction`, attempts to record a failed worker with
 `execution_error`, and writes no output or supplied summary for that failure.
 Previously saved, safely redacted results remain. Cancellation does not

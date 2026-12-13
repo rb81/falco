@@ -24,6 +24,7 @@ var ErrPersistence = errors.New("worker persistence failed")
 // Option carries trusted constructor configuration, never model or tool input.
 type Option struct {
 	redactor *redact.Redactor
+	source   func() *redact.Redactor
 }
 
 // WithRedactor opts into exact known-secret protection with a validated snapshot.
@@ -32,12 +33,29 @@ func WithRedactor(redactor *redact.Redactor) Option {
 	return Option{redactor: redactor}
 }
 
+// WithRedactorSource opts into known-secret protection using the latest snapshot
+// returned by source, so rotated or newly added secrets are covered without a restart.
+// The source must return a snapshot at construction; a nil snapshot later fails closed.
+func WithRedactorSource(source func() *redact.Redactor) Option {
+	if source == nil {
+		return Option{}
+	}
+	return Option{redactor: source(), source: source}
+}
+
 // redactOutput leaves legacy construction unchanged and never falls back on error.
 func (r *Runner) redactOutput(text string) (string, error) {
 	if r.redactor == nil {
 		return text, nil
 	}
-	safe, err := r.redactor.RedactOutput(text)
+	current := r.redactor
+	if r.source != nil {
+		current = r.source()
+	}
+	if current == nil {
+		return "", ErrRedaction
+	}
+	safe, err := current.RedactOutput(text)
 	if err != nil {
 		return "", ErrRedaction
 	}

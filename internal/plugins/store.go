@@ -123,17 +123,24 @@ func (s *Store) Redactor() *LiveRedactor {
 	return s.redactor
 }
 
-// RefreshRedactor rebuilds the live redactor snapshot from all stored secrets, failing closed on error.
+// RefreshRedactor rebuilds the live redactor snapshot from all stored secrets.
+// On failure the live snapshot is cleared so consumers fail closed instead of using a stale one.
 func (s *Store) RefreshRedactor(ctx context.Context) (*redact.Redactor, error) {
-	if s.secrets == nil {
-		r, err := redact.New(nil)
-		if err != nil {
-			return nil, err
-		}
-		s.redactor.current.Store(r)
-		return r, nil
+	r, err := buildRedactor(ctx, s.secrets)
+	if err != nil {
+		s.redactor.current.Store(nil)
+		return nil, err
 	}
-	rawValues, err := s.secrets.AllValues(ctx)
+	s.redactor.current.Store(r)
+	return r, nil
+}
+
+// buildRedactor builds a redactor over every stored secret value, or an empty one without a store.
+func buildRedactor(ctx context.Context, sec *secrets.Store) (*redact.Redactor, error) {
+	if sec == nil {
+		return redact.New(nil)
+	}
+	rawValues, err := sec.AllValues(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load secret snapshot: %w", err)
 	}
@@ -148,8 +155,34 @@ func (s *Store) RefreshRedactor(ctx context.Context) (*redact.Redactor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRedactionLimit, err)
 	}
-	s.redactor.current.Store(r)
 	return r, nil
+}
+
+// commitWithRedactor runs write inside one transaction that also covers secret changes.
+// A redactor covering the new secret set is built before commit, so a change that
+// cannot be redacted is rolled back; the live snapshot is replaced only after commit.
+func (s *Store) commitWithRedactor(ctx context.Context, write func(tx *sql.Tx, sec *secrets.Store) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin plugin change: %w", err)
+	}
+	defer tx.Rollback()
+	var sec *secrets.Store
+	if s.secrets != nil {
+		sec = s.secrets.WithTx(tx)
+	}
+	if err := write(tx, sec); err != nil {
+		return err
+	}
+	r, err := buildRedactor(ctx, sec)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit plugin change: %w", err)
+	}
+	s.redactor.current.Store(r)
+	return nil
 }
 
 // InstallBuiltIn validates front matter without running JS and records an immutable built-in plugin.
@@ -298,21 +331,23 @@ func (s *Store) CreateInstance(ctx context.Context, in CreateInstanceInput) (Ins
 		copy(approvedDigest, plugin.Digest[:])
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO plugin_instances
-		(id, plugin_id, plugin_version, name, enabled, deletable, settings_json, approved_digest,
-		 approved_http_insecure, approved_private_net, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		instanceID, plugin.ID, plugin.Version, in.Name, in.Enabled, in.Deletable,
-		string(settingsJSON), approvedDigest, in.ApproveHTTPInsecure, in.ApprovePrivateNet, nowStr, nowStr); err != nil {
-		return Instance{}, fmt.Errorf("create plugin instance: %w", err)
-	}
-
-	for name, val := range secretUpdates {
-		if err := s.secrets.Set(ctx, secretScope(instanceID), name, []byte(val)); err != nil {
-			return Instance{}, fmt.Errorf("store plugin secret: %w", err)
+	err = s.commitWithRedactor(ctx, func(tx *sql.Tx, sec *secrets.Store) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_instances
+			(id, plugin_id, plugin_version, name, enabled, deletable, settings_json, approved_digest,
+			 approved_http_insecure, approved_private_net, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			instanceID, plugin.ID, plugin.Version, in.Name, in.Enabled, in.Deletable,
+			string(settingsJSON), approvedDigest, in.ApproveHTTPInsecure, in.ApprovePrivateNet, nowStr, nowStr); err != nil {
+			return fmt.Errorf("create plugin instance: %w", err)
 		}
-	}
-	if _, err := s.RefreshRedactor(ctx); err != nil {
+		for name, val := range secretUpdates {
+			if err := sec.Set(ctx, secretScope(instanceID), name, []byte(val)); err != nil {
+				return fmt.Errorf("store plugin secret: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return Instance{}, err
 	}
 	return s.getInstanceLocked(ctx, instanceID)
@@ -383,26 +418,28 @@ func (s *Store) UpdateSettings(ctx context.Context, instanceID string, settings 
 		privateNet = *approvePrivateNet
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := s.db.ExecContext(ctx, `UPDATE plugin_instances
-		SET settings_json = ?, approved_http_insecure = ?, approved_private_net = ?, updated_at = ?
-		WHERE id = ?`, string(settingsJSON), httpInsecure, privateNet, nowStr, instanceID); err != nil {
-		return Instance{}, fmt.Errorf("update plugin instance: %w", err)
-	}
-
-	for name := range clearMap {
-		if s.secrets != nil {
-			err := s.secrets.Delete(ctx, secretScope(instanceID), name)
-			if err != nil && !errors.Is(err, secrets.ErrNotFound) {
-				return Instance{}, fmt.Errorf("delete plugin secret: %w", err)
+	err = s.commitWithRedactor(ctx, func(tx *sql.Tx, sec *secrets.Store) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE plugin_instances
+			SET settings_json = ?, approved_http_insecure = ?, approved_private_net = ?, updated_at = ?
+			WHERE id = ?`, string(settingsJSON), httpInsecure, privateNet, nowStr, instanceID); err != nil {
+			return fmt.Errorf("update plugin instance: %w", err)
+		}
+		for name := range clearMap {
+			if sec == nil {
+				continue
+			}
+			if err := sec.Delete(ctx, secretScope(instanceID), name); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+				return fmt.Errorf("delete plugin secret: %w", err)
 			}
 		}
-	}
-	for name, val := range secretUpdates {
-		if err := s.secrets.Set(ctx, secretScope(instanceID), name, []byte(val)); err != nil {
-			return Instance{}, fmt.Errorf("rotate plugin secret: %w", err)
+		for name, val := range secretUpdates {
+			if err := sec.Set(ctx, secretScope(instanceID), name, []byte(val)); err != nil {
+				return fmt.Errorf("rotate plugin secret: %w", err)
+			}
 		}
-	}
-	if _, err := s.RefreshRedactor(ctx); err != nil {
+		return nil
+	})
+	if err != nil {
 		return Instance{}, err
 	}
 	return s.getInstanceLocked(ctx, instanceID)
@@ -461,21 +498,24 @@ func (s *Store) DeleteInstance(ctx context.Context, instanceID string) error {
 	if !inst.Deletable {
 		return fmt.Errorf("%w: instance %q cannot be deleted", ErrConflict, instanceID)
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM plugin_instances WHERE id = ?`, instanceID); err != nil {
-		return fmt.Errorf("delete plugin instance: %w", err)
-	}
+	var refs []secrets.Ref
 	if s.secrets != nil {
-		refs, err := s.secrets.ListRefs(ctx, secretScope(instanceID))
-		if err != nil {
+		if refs, err = s.secrets.ListRefs(ctx, secretScope(instanceID)); err != nil {
 			return err
 		}
+	}
+	err = s.commitWithRedactor(ctx, func(tx *sql.Tx, sec *secrets.Store) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_instances WHERE id = ?`, instanceID); err != nil {
+			// A model role or worker model still references the instance.
+			return fmt.Errorf("%w: instance %q is still in use: %v", ErrConflict, instanceID, err)
+		}
 		for _, ref := range refs {
-			if err := s.secrets.Delete(ctx, ref.Scope, ref.Name); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+			if err := sec.Delete(ctx, ref.Scope, ref.Name); err != nil && !errors.Is(err, secrets.ErrNotFound) {
 				return err
 			}
 		}
-	}
-	_, err = s.RefreshRedactor(ctx)
+		return nil
+	})
 	return err
 }
 

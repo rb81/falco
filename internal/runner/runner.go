@@ -104,6 +104,7 @@ type Runner struct {
 	dispatcher    *tooldispatch.Dispatcher
 	associations  map[string]tooldispatch.Binding
 	redactor      *redact.Redactor
+	source        func() *redact.Redactor
 }
 
 // New constructs a runner after checking that both stores share a file.
@@ -123,6 +124,7 @@ func New(ctx context.Context, workerStore *workers.Store, resultStore *results.S
 	}
 	if len(options) == 1 {
 		r.redactor = options[0].redactor
+		r.source = options[0].source
 	}
 	workerPath, err := workerStore.DatabasePath(ctx)
 	if err != nil {

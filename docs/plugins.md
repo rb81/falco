@@ -26,7 +26,12 @@ known-secret redaction across the core.
   secrets remain within `redact.Redactor` limits; oversized or excess secrets
   fail closed with `ErrRedactionLimit` without modifying the database.
 - `RefreshRedactor` decrypts all stored secrets and atomically replaces the
-  `LiveRedactor` snapshot.
+  `LiveRedactor` snapshot. If it fails, the snapshot is cleared so consumers
+  fail closed rather than use a stale one.
+- Creating, updating and deleting an instance changes settings and secrets in
+  one transaction. A redactor for the new secret set is built before commit,
+  so a change that cannot be redacted is rolled back and the old snapshot stays.
+- Plugin rows are immutable: database triggers reject updates and deletes.
 - `RuntimeConfig` verifies that the instance is enabled and its
   `approved_digest` matches the installed plugin's digest (`ErrUnapproved`
   otherwise), checks explicit opt-in flags for plain HTTP

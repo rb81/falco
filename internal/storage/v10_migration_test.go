@@ -65,3 +65,23 @@ func TestVersionTenMigrationAndValidation(t *testing.T) {
 		t.Fatalf("missing table recreated: %d, %v", count, err)
 	}
 }
+
+// TestPluginVersionsAreImmutable verifies stored plugin rows cannot be changed or removed.
+func TestPluginVersionsAreImmutable(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "immutable.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('p', '1', 'mcp', zeroblob(32), 'src', '{}', 1, 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE plugins SET source = 'changed'`); err == nil {
+		t.Fatal("plugin source was updated")
+	}
+	if _, err := db.Exec(`DELETE FROM plugins`); err == nil {
+		t.Fatal("plugin row was deleted")
+	}
+}

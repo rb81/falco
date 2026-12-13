@@ -195,3 +195,36 @@ func TestInstanceSecretsRedactionAndApproval(t *testing.T) {
 		t.Fatalf("live redactor did not scrub rotated secret: %q (%v)", redacted, err)
 	}
 }
+
+// TestRejectedSecretLeavesStateUnchanged verifies an unredactable secret rolls back the whole change
+// and the previous live redactor snapshot keeps working.
+func TestRejectedSecretLeavesStateUnchanged(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "i1", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "one",
+		Settings: map[string]any{"base_url": "https://example.com", "api_key": "old-secret-value"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat("x", redact.MaxSecretBytes+1)
+	_, err = store.UpdateSettings(ctx, inst.ID, map[string]any{"base_url": "https://changed.example.com", "api_key": huge}, nil, nil, nil)
+	if err == nil {
+		t.Fatal("oversized secret accepted")
+	}
+	after, err := store.GetInstance(ctx, inst.ID)
+	if err != nil || after.Settings["base_url"] != "https://example.com" {
+		t.Fatalf("settings changed after rejected update: %+v %v", after.Settings, err)
+	}
+	snap := store.Redactor().Snapshot()
+	if snap == nil {
+		t.Fatal("live redactor was cleared by a rejected change")
+	}
+	if out, err := snap.Redact("old-secret-value"); err != nil || strings.Contains(out, "old-secret-value") {
+		t.Fatalf("old secret no longer redacted: %q %v", out, err)
+	}
+}

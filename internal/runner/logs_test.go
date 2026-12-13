@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/workers"
 )
@@ -82,5 +83,41 @@ func TestRunnerCallLogsAndRedaction(t *testing.T) {
 	if err != nil || len(logs2) != 1 || logs2[0].Kind != workers.LogModelError ||
 		strings.Contains(logs2[0].Detail, secret) || !strings.Contains(logs2[0].Detail, "[REDACTED]") {
 		t.Fatalf("unexpected error log: %+v (%v)", logs2, err)
+	}
+}
+
+// TestRunnerRedactorSourceRotation verifies a rotated snapshot applies without rebuilding the runner
+// and that a cleared snapshot fails closed.
+func TestRunnerRedactorSourceRotation(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 64, MaxBytes: 1024})
+	const first, second = "first-secret-value", "second-secret-value"
+	current := knownRedactor(t, first)
+	model := modelFunc(func(context.Context, Request) (Turn, error) {
+		return Turn{Complete: &Completion{Output: first + " " + second, Summary: "ok"}}, nil
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) { return "ok", nil })
+	r, err := New(ctx, ws, rs, model, tools, 1, 3, WithRedactorSource(func() *redact.Redactor { return current }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() (string, error) {
+		w, err := ws.Create(ctx, workers.Definition{Goal: "g", Model: "m", Tools: []string{"search"}, MaxToolCalls: 2, MaxSeconds: 30})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, runErr := r.RunNext(ctx)
+		text, _ := persistedText(t, rs)
+		_ = w
+		return text, runErr
+	}
+	current = knownRedactor(t, first, second)
+	text, err := run()
+	if err != nil || strings.Contains(text, first) || strings.Contains(text, second) {
+		t.Fatalf("rotated secrets not redacted: %q %v", text, err)
+	}
+	current = nil
+	if _, err := run(); !errors.Is(err, ErrRedaction) {
+		t.Fatalf("expected fail-closed ErrRedaction, got %v", err)
 	}
 }

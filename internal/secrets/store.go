@@ -35,8 +35,21 @@ var (
 
 // Store uses the caller's SQLite connection and keeps its encryption key in memory.
 type Store struct {
-	db   *sql.DB
+	db   queryer
 	aead cipher.AEAD
+}
+
+// queryer is the part of *sql.DB and *sql.Tx that the store needs.
+type queryer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// WithTx returns a view of the store whose reads and writes run inside tx,
+// so secret changes can commit or roll back together with related rows.
+func (s *Store) WithTx(tx *sql.Tx) *Store {
+	return &Store{db: tx, aead: s.aead}
 }
 
 // Initialize creates a new key and standalone schema; it never replaces either.
