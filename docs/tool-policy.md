@@ -79,3 +79,18 @@ result as approval.
 The separate [worker tool dispatcher](tool-dispatch.md) owns a policy and
 coordinates its revocations with injected executor calls. It does not connect
 external services.
+
+## Persistent approvals
+
+`toolpolicy.Store` (`NewStore(db)`) persists discovered tools and explicit user
+approvals in the `mcp_tools` SQLite table:
+
+- `RecordDiscovered(ctx, serverID, tools)` stores a complete server tool list.
+  Newly discovered tools start with `approved = 0`, existing tools lose approval
+  automatically if their version or definition digest changes, and tools no
+  longer advertised by the server are removed.
+- `Approve`, `Revoke`, `RevokeTool`, and `RevokeServer` update durable approval
+  flags for exact identities and definitions.
+- `LoadApproved` and `LoadPolicy` return only tools whose `approved = 1`,
+  parent `plugin_instances.enabled = 1`, and `approved_digest` matches the
+  installed plugin digest.

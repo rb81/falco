@@ -44,7 +44,7 @@ func TestToolCallIDMigrationPreservesLegacyTurns(t *testing.T) {
 	}
 	defer migrated.Close()
 	var version int
-	if err := migrated.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 9 {
+	if err := migrated.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != CurrentSchemaVersion {
 		t.Fatalf("migrated schema version: %d, %v", version, err)
 	}
 	rows, err := migrated.Query(`SELECT kind, content, tool_call_id FROM conversation_turns ORDER BY id`)

@@ -1,0 +1,197 @@
+// These tests cover plugin installation, instance settings, secret isolation, redaction and runtime config.
+package plugins
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"falco/internal/redact"
+	"falco/internal/secrets"
+	"falco/internal/skills"
+	"falco/internal/storage"
+)
+
+const testInferencePlugin = `/*
+---
+id: openai-compatible
+name: OpenAI-compatible
+version: 1.0.0
+adapter: inference
+purpose: Chat with any OpenAI-compatible endpoint.
+permissions:
+  helpers: [http, log]
+  destinations:
+    - from_setting: base_url
+  secret_bindings:
+    - setting: api_key
+      destination:
+        from_setting: base_url
+      header: Authorization
+  raw_secrets: []
+settings:
+  - name: base_url
+    label: Base URL
+    type: url
+    required: true
+  - name: api_key
+    label: API Key
+    type: secret
+skill: |
+  Use this provider carefully.
+supports: [temperature]
+capabilities: [tools, streaming]
+---
+*/
+export default { async chat(req) { return req; } };
+`
+
+func newPluginFixture(t *testing.T) (*Store, *skills.Store) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("linux key storage test")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dir, "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	keyDir := filepath.Join(dir, "keys")
+	if err := os.Mkdir(keyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	secStore, err := secrets.Initialize(ctx, db, filepath.Join(keyDir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skillStore := skills.New(db)
+	return NewStore(db, secStore, skillStore), skillStore
+}
+
+// TestPluginInstallAndSkillSeeding checks immutable digests, third-party gating and skill preservation.
+func TestPluginInstallAndSkillSeeding(t *testing.T) {
+	ctx := context.Background()
+	store, skillStore := newPluginFixture(t)
+
+	if _, err := store.InstallThirdParty(ctx, testInferencePlugin); !errors.Is(err, ErrThirdPartyDisabled) {
+		t.Fatalf("third-party install must be disabled: got %v", err)
+	}
+
+	p, err := store.InstallBuiltIn(ctx, testInferencePlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ID != "openai-compatible" || !p.BuiltIn {
+		t.Fatalf("unexpected plugin: %+v", p)
+	}
+	// Re-installing identical bytes succeeds and preserves user preferences.
+	if err := skillStore.SetPreferences(ctx, "openai-compatible", "my pref"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	sk, err := skillStore.Get(ctx, "openai-compatible")
+	if err != nil || sk.Preferences != "my pref" {
+		t.Fatalf("skill preferences lost: %+v (%v)", sk, err)
+	}
+
+	// Installing same ID/version with changed bytes fails with ErrConflict.
+	modified := strings.Replace(testInferencePlugin, "return req;", "return {};", 1)
+	if _, err := store.InstallBuiltIn(ctx, modified); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict on digest change, got %v", err)
+	}
+}
+
+// TestInstanceSecretsRedactionAndApproval checks secret isolation, rotation, redactor limits and non-deletable Exa.
+func TestInstanceSecretsRedactionAndApproval(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+
+	// Secret exceeding redact.MaxSecretBytes must fail closed without saving.
+	oversized := strings.Repeat("s", redact.MaxSecretBytes+1)
+	_, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID:                 "bad-secret",
+		PluginID:           "openai-compatible",
+		PluginVersion:      "1.0.0",
+		Name:               "Bad",
+		Enabled:            true,
+		Deletable:          true,
+		ApprovePermissions: true,
+		Settings: map[string]any{
+			"base_url": "https://api.example.com/v1",
+			"api_key":  oversized,
+		},
+	})
+	if !errors.Is(err, ErrRedactionLimit) {
+		t.Fatalf("expected ErrRedactionLimit, got %v", err)
+	}
+	if _, err := store.GetInstance(ctx, "bad-secret"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("failed instance should not exist, got %v", err)
+	}
+
+	// Non-deletable HTTP instance requires explicit ApproveHTTPInsecure for RuntimeConfig.
+	inst, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID:                 "exa",
+		PluginID:           "openai-compatible",
+		PluginVersion:      "1.0.0",
+		Name:               "Local",
+		Enabled:            true,
+		Deletable:          false,
+		ApprovePermissions: true,
+		Settings: map[string]any{
+			"base_url": "http://127.0.0.1:8080/v1",
+			"api_key":  "secret-alpha",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, hasKey := inst.Settings["api_key"]; hasKey || len(inst.ConfiguredSecrets) != 1 {
+		t.Fatalf("secret leaked into non-secret Settings: %+v", inst)
+	}
+	if err := store.DeleteInstance(ctx, "exa"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("non-deletable instance was deleted: %v", err)
+	}
+
+	// Without ApproveHTTPInsecure, RuntimeConfig denies plain HTTP.
+	if _, _, err := store.RuntimeConfig(ctx, "exa"); !errors.Is(err, ErrUnapproved) {
+		t.Fatalf("expected ErrUnapproved for unapproved HTTP, got %v", err)
+	}
+
+	// Approve HTTP + Private, rotate secret, and verify RuntimeConfig & LiveRedactor.
+	tr := true
+	if _, err := store.UpdateSettings(ctx, "exa", map[string]any{
+		"base_url": "http://127.0.0.1:8080/v1",
+		"api_key":  "secret-beta",
+	}, nil, &tr, &tr); err != nil {
+		t.Fatal(err)
+	}
+
+	callCfg, jsSettings, err := store.RuntimeConfig(ctx, "exa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, has := jsSettings["api_key"]; has {
+		t.Fatal("non-raw secret leaked into jsSettings")
+	}
+	if callCfg.Secrets["api_key"] != "secret-beta" || len(callCfg.Permissions.SecretBindings) != 1 ||
+		!callCfg.Permissions.Destinations[0].AllowInsecureHTTP || !callCfg.Permissions.Destinations[0].AllowPrivate {
+		t.Fatalf("unexpected runtime config: %+v", callCfg)
+	}
+	redacted, err := callCfg.Redactor.Redact("leak secret-beta here")
+	if err != nil || redacted != "leak [REDACTED] here" {
+		t.Fatalf("live redactor did not scrub rotated secret: %q (%v)", redacted, err)
+	}
+}

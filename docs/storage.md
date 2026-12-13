@@ -40,7 +40,10 @@ handoff tables. Version 9 adds durable tool-call IDs to conversation turns so
 provider IDs are replayed unchanged on the paired call and tool result. Existing
 turns retain an empty ID and use the codec's turn-scoped local fallback.
 An existing column with an incompatible type, nullability or default is
-rejected rather than adopted by name.
+rejected rather than adopted by name. Version 10 adds application configuration
+and persistence tables (`plugins`, `plugin_instances`, `mcp_tools`, `model_roles`,
+`worker_models`, `model_catalog_cache`, `runtime_settings`, and
+`worker_call_logs`) and validates their definitions on subsequent opens.
 Schema matching
 is deliberately conservative: equivalent but differently written definitions
 may also be rejected. Migrations run in one transaction; failure leaves the

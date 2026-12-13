@@ -1,0 +1,786 @@
+// Package plugins manages versioned plugin records, instance settings, approvals and secret redaction.
+package plugins
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"falco/internal/pluginmeta"
+	"falco/internal/pluginrt"
+	"falco/internal/redact"
+	"falco/internal/secrets"
+	"falco/internal/skills"
+)
+
+var (
+	// ErrNotFound means the requested plugin or instance does not exist.
+	ErrNotFound = errors.New("plugins: not found")
+	// ErrConflict means an operation conflicts with immutable digest, version, or deletability rules.
+	ErrConflict = errors.New("plugins: conflict")
+	// ErrInvalid means plugin input, settings, or permissions failed validation.
+	ErrInvalid = errors.New("plugins: invalid input")
+	// ErrThirdPartyDisabled means installing unbundled third-party plugins is currently disabled.
+	ErrThirdPartyDisabled = errors.New("plugins: third-party plugin installation is disabled")
+	// ErrUnapproved means the instance is disabled or its plugin digest is unapproved.
+	ErrUnapproved = errors.New("plugins: instance is disabled or unapproved")
+	// ErrRedactionLimit means storing a secret would exceed fail-closed redactor limits.
+	ErrRedactionLimit = errors.New("plugins: secret exceeds redaction limits")
+)
+
+// Plugin stores one immutable, content-addressed JavaScript plugin version.
+type Plugin struct {
+	ID        string
+	Version   string
+	Adapter   string
+	Digest    [sha256.Size]byte
+	Source    string
+	Meta      pluginmeta.Metadata
+	BuiltIn   bool
+	CreatedAt time.Time
+}
+
+// Instance represents one configured plugin instance with non-secret settings and approval state.
+type Instance struct {
+	ID                   string
+	PluginID             string
+	PluginVersion        string
+	Name                 string
+	Enabled              bool
+	Deletable            bool
+	Settings             map[string]any
+	ConfiguredSecrets    []string
+	ApprovedDigest       [sha256.Size]byte
+	PluginDigest         [sha256.Size]byte
+	ApprovedHTTPInsecure bool
+	ApprovedPrivateNet   bool
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+}
+
+// CreateInstanceInput configures a new plugin instance.
+type CreateInstanceInput struct {
+	ID                  string
+	PluginID            string
+	PluginVersion       string
+	Name                string
+	Enabled             bool
+	Deletable           bool
+	Settings            map[string]any
+	ApprovePermissions  bool
+	ApproveHTTPInsecure bool
+	ApprovePrivateNet   bool
+}
+
+// LiveRedactor maintains the latest validated known-secret redaction snapshot.
+type LiveRedactor struct {
+	current atomic.Pointer[redact.Redactor]
+}
+
+// Snapshot returns the current validated redactor snapshot, or nil if uninitialized.
+func (l *LiveRedactor) Snapshot() *redact.Redactor {
+	if l == nil {
+		return nil
+	}
+	return l.current.Load()
+}
+
+// Store persists plugins, instances, non-secret settings, and coordinates secrets and redaction.
+type Store struct {
+	db       *sql.DB
+	secrets  *secrets.Store
+	skills   *skills.Store
+	redactor *LiveRedactor
+	mu       sync.Mutex
+}
+
+// NewStore creates a plugin store over an initialized v10 database.
+// secretsStore and skillsStore may be nil in tests that do not exercise secrets or bundled skills.
+func NewStore(db *sql.DB, secretsStore *secrets.Store, skillsStore *skills.Store) *Store {
+	return &Store{
+		db:       db,
+		secrets:  secretsStore,
+		skills:   skillsStore,
+		redactor: &LiveRedactor{},
+	}
+}
+
+// Redactor returns the live atomic redactor holder maintained by this store.
+func (s *Store) Redactor() *LiveRedactor {
+	return s.redactor
+}
+
+// RefreshRedactor rebuilds the live redactor snapshot from all stored secrets, failing closed on error.
+func (s *Store) RefreshRedactor(ctx context.Context) (*redact.Redactor, error) {
+	if s.secrets == nil {
+		r, err := redact.New(nil)
+		if err != nil {
+			return nil, err
+		}
+		s.redactor.current.Store(r)
+		return r, nil
+	}
+	rawValues, err := s.secrets.AllValues(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load secret snapshot: %w", err)
+	}
+	values := make([]string, 0, len(rawValues))
+	for _, v := range rawValues {
+		if !utf8.Valid(v) || len(v) == 0 {
+			return nil, ErrRedactionLimit
+		}
+		values = append(values, string(v))
+	}
+	r, err := redact.New(values)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRedactionLimit, err)
+	}
+	s.redactor.current.Store(r)
+	return r, nil
+}
+
+// InstallBuiltIn validates front matter without running JS and records an immutable built-in plugin.
+func (s *Store) InstallBuiltIn(ctx context.Context, source string) (Plugin, error) {
+	return s.install(ctx, source, true)
+}
+
+// InstallThirdParty rejects unbundled third-party plugins until the containment gate is lifted.
+func (s *Store) InstallThirdParty(ctx context.Context, source string) (Plugin, error) {
+	return Plugin{}, ErrThirdPartyDisabled
+}
+
+// install parses front matter without running JS and stores an immutable plugin record.
+func (s *Store) install(ctx context.Context, source string, builtIn bool) (Plugin, error) {
+	if !builtIn {
+		return Plugin{}, ErrThirdPartyDisabled
+	}
+	meta, err := pluginmeta.Parse(strings.NewReader(source))
+	if err != nil {
+		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	digest := sha256.Sum256([]byte(source))
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		return Plugin{}, fmt.Errorf("encode plugin metadata: %w", err)
+	}
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var existingDigest []byte
+	var existingCreated string
+	err = s.db.QueryRowContext(ctx, `SELECT digest, created_at FROM plugins WHERE id = ? AND version = ?`,
+		meta.ID, meta.Version).Scan(&existingDigest, &existingCreated)
+	if err == nil {
+		if !bytes.Equal(existingDigest, digest[:]) {
+			return Plugin{}, fmt.Errorf("%w: plugin %s@%s already installed with different digest", ErrConflict, meta.ID, meta.Version)
+		}
+		created, _ := time.Parse(time.RFC3339Nano, existingCreated)
+		if err := s.seedPluginSkill(ctx, meta); err != nil {
+			return Plugin{}, err
+		}
+		return Plugin{
+			ID: meta.ID, Version: meta.Version, Adapter: meta.Adapter, Digest: digest,
+			Source: source, Meta: *meta, BuiltIn: builtIn, CreatedAt: created,
+		}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Plugin{}, fmt.Errorf("check existing plugin: %w", err)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		meta.ID, meta.Version, meta.Adapter, digest[:], source, string(metaJSON), builtIn, nowStr); err != nil {
+		return Plugin{}, fmt.Errorf("store plugin: %w", err)
+	}
+	if err := s.seedPluginSkill(ctx, meta); err != nil {
+		return Plugin{}, err
+	}
+	return Plugin{
+		ID: meta.ID, Version: meta.Version, Adapter: meta.Adapter, Digest: digest,
+		Source: source, Meta: *meta, BuiltIn: builtIn, CreatedAt: now,
+	}, nil
+}
+
+// seedPluginSkill seeds a built-in plugin's core skill while keeping user preferences.
+func (s *Store) seedPluginSkill(ctx context.Context, meta *pluginmeta.Metadata) error {
+	if s.skills == nil || strings.TrimSpace(meta.Skill) == "" {
+		return nil
+	}
+	return s.skills.SeedBundle(ctx, []skills.CoreSkill{{
+		ID:      meta.ID,
+		Version: meta.Version,
+		Text:    meta.Skill,
+	}})
+}
+
+// GetPlugin loads one stored plugin version and its parsed manifest.
+func (s *Store) GetPlugin(ctx context.Context, id, version string) (Plugin, error) {
+	var p Plugin
+	var digest []byte
+	var metaJSON, created string
+	err := s.db.QueryRowContext(ctx, `SELECT id, version, adapter, digest, source, metadata_json, built_in, created_at
+		FROM plugins WHERE id = ? AND version = ?`, id, version).
+		Scan(&p.ID, &p.Version, &p.Adapter, &digest, &p.Source, &metaJSON, &p.BuiltIn, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Plugin{}, ErrNotFound
+	}
+	if err != nil {
+		return Plugin{}, fmt.Errorf("read plugin: %w", err)
+	}
+	if len(digest) != sha256.Size || sha256.Sum256([]byte(p.Source)) != [32]byte(digest) {
+		return Plugin{}, fmt.Errorf("%w: plugin digest mismatch", ErrConflict)
+	}
+	copy(p.Digest[:], digest)
+	if err := json.Unmarshal([]byte(metaJSON), &p.Meta); err != nil {
+		return Plugin{}, fmt.Errorf("decode plugin metadata: %w", err)
+	}
+	p.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return Plugin{}, fmt.Errorf("parse plugin creation time: %w", err)
+	}
+	return p, nil
+}
+
+// CreateInstance validates settings against the plugin schema, isolates secrets, and saves the instance.
+func (s *Store) CreateInstance(ctx context.Context, in CreateInstanceInput) (Instance, error) {
+	if strings.TrimSpace(in.Name) == "" || len(in.Name) > 128 || !utf8.ValidString(in.Name) {
+		return Instance{}, fmt.Errorf("%w: invalid instance name", ErrInvalid)
+	}
+	instanceID := strings.TrimSpace(in.ID)
+	if instanceID == "" {
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			return Instance{}, fmt.Errorf("generate instance ID: %w", err)
+		}
+		instanceID = hex.EncodeToString(raw)
+	} else if len(instanceID) > 128 || !utf8.ValidString(instanceID) || strings.ContainsAny(instanceID, " \t\r\n\x00") {
+		return Instance{}, fmt.Errorf("%w: invalid instance ID", ErrInvalid)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	plugin, err := s.GetPlugin(ctx, in.PluginID, in.PluginVersion)
+	if err != nil {
+		return Instance{}, err
+	}
+	if err := plugin.Meta.ValidateSettings(in.Settings); err != nil {
+		return Instance{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+
+	nonSecret, secretUpdates := splitSettings(plugin.Meta, in.Settings)
+	if err := s.validateCandidateSecrets(ctx, instanceID, secretUpdates, nil); err != nil {
+		return Instance{}, err
+	}
+	settingsJSON, err := json.Marshal(nonSecret)
+	if err != nil {
+		return Instance{}, fmt.Errorf("encode instance settings: %w", err)
+	}
+
+	approvedDigest := make([]byte, sha256.Size)
+	if in.ApprovePermissions {
+		copy(approvedDigest, plugin.Digest[:])
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO plugin_instances
+		(id, plugin_id, plugin_version, name, enabled, deletable, settings_json, approved_digest,
+		 approved_http_insecure, approved_private_net, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		instanceID, plugin.ID, plugin.Version, in.Name, in.Enabled, in.Deletable,
+		string(settingsJSON), approvedDigest, in.ApproveHTTPInsecure, in.ApprovePrivateNet, nowStr, nowStr); err != nil {
+		return Instance{}, fmt.Errorf("create plugin instance: %w", err)
+	}
+
+	for name, val := range secretUpdates {
+		if err := s.secrets.Set(ctx, secretScope(instanceID), name, []byte(val)); err != nil {
+			return Instance{}, fmt.Errorf("store plugin secret: %w", err)
+		}
+	}
+	if _, err := s.RefreshRedactor(ctx); err != nil {
+		return Instance{}, err
+	}
+	return s.getInstanceLocked(ctx, instanceID)
+}
+
+// UpdateSettings updates non-secret settings, rotates/clears write-only secrets, and refreshes redaction.
+// Omitted secret settings preserve their previously stored encrypted values.
+func (s *Store) UpdateSettings(ctx context.Context, instanceID string, settings map[string]any, clearSecrets []string,
+	approveHTTPInsecure, approvePrivateNet *bool) (Instance, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return Instance{}, err
+	}
+	plugin, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return Instance{}, err
+	}
+
+	secretSet := secretSettingNames(plugin.Meta)
+	clearMap := make(map[string]bool, len(clearSecrets))
+	for _, name := range clearSecrets {
+		if !secretSet[name] {
+			return Instance{}, fmt.Errorf("%w: unknown secret setting %q", ErrInvalid, name)
+		}
+		clearMap[name] = true
+	}
+
+	// Build complete validation map combining supplied values with existing stored secrets
+	// (except cleared ones) so ValidateSettings enforces required secret presence accurately.
+	merged := make(map[string]any, len(settings)+len(inst.ConfiguredSecrets))
+	for k, v := range settings {
+		merged[k] = v
+	}
+	for _, name := range inst.ConfiguredSecrets {
+		if clearMap[name] {
+			continue
+		}
+		if _, supplied := merged[name]; !supplied && s.secrets != nil {
+			raw, err := s.secrets.Get(ctx, secretScope(instanceID), name)
+			if err != nil {
+				return Instance{}, fmt.Errorf("read existing secret: %w", err)
+			}
+			merged[name] = string(raw)
+		}
+	}
+	if err := plugin.Meta.ValidateSettings(merged); err != nil {
+		return Instance{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+
+	nonSecret, secretUpdates := splitSettings(plugin.Meta, settings)
+	if err := s.validateCandidateSecrets(ctx, instanceID, secretUpdates, clearMap); err != nil {
+		return Instance{}, err
+	}
+
+	settingsJSON, err := json.Marshal(nonSecret)
+	if err != nil {
+		return Instance{}, fmt.Errorf("encode instance settings: %w", err)
+	}
+	httpInsecure := inst.ApprovedHTTPInsecure
+	if approveHTTPInsecure != nil {
+		httpInsecure = *approveHTTPInsecure
+	}
+	privateNet := inst.ApprovedPrivateNet
+	if approvePrivateNet != nil {
+		privateNet = *approvePrivateNet
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `UPDATE plugin_instances
+		SET settings_json = ?, approved_http_insecure = ?, approved_private_net = ?, updated_at = ?
+		WHERE id = ?`, string(settingsJSON), httpInsecure, privateNet, nowStr, instanceID); err != nil {
+		return Instance{}, fmt.Errorf("update plugin instance: %w", err)
+	}
+
+	for name := range clearMap {
+		if s.secrets != nil {
+			err := s.secrets.Delete(ctx, secretScope(instanceID), name)
+			if err != nil && !errors.Is(err, secrets.ErrNotFound) {
+				return Instance{}, fmt.Errorf("delete plugin secret: %w", err)
+			}
+		}
+	}
+	for name, val := range secretUpdates {
+		if err := s.secrets.Set(ctx, secretScope(instanceID), name, []byte(val)); err != nil {
+			return Instance{}, fmt.Errorf("rotate plugin secret: %w", err)
+		}
+	}
+	if _, err := s.RefreshRedactor(ctx); err != nil {
+		return Instance{}, err
+	}
+	return s.getInstanceLocked(ctx, instanceID)
+}
+
+// SetEnabled enables or disables an instance without deleting it.
+func (s *Store) SetEnabled(ctx context.Context, instanceID string, enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `UPDATE plugin_instances SET enabled = ?, updated_at = ? WHERE id = ?`,
+		enabled, nowStr, instanceID)
+	if err != nil {
+		return fmt.Errorf("set instance enabled: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ApproveInstance marks the instance's current plugin digest and network flags as user-approved.
+func (s *Store) ApproveInstance(ctx context.Context, instanceID string, httpInsecure, privateNet bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	plugin, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return err
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = s.db.ExecContext(ctx, `UPDATE plugin_instances
+		SET approved_digest = ?, approved_http_insecure = ?, approved_private_net = ?, updated_at = ?
+		WHERE id = ?`, plugin.Digest[:], httpInsecure, privateNet, nowStr, instanceID)
+	if err != nil {
+		return fmt.Errorf("approve plugin instance: %w", err)
+	}
+	return nil
+}
+
+// DeleteInstance deletes a deletable instance and removes its encrypted secrets.
+func (s *Store) DeleteInstance(ctx context.Context, instanceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	if !inst.Deletable {
+		return fmt.Errorf("%w: instance %q cannot be deleted", ErrConflict, instanceID)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM plugin_instances WHERE id = ?`, instanceID); err != nil {
+		return fmt.Errorf("delete plugin instance: %w", err)
+	}
+	if s.secrets != nil {
+		refs, err := s.secrets.ListRefs(ctx, secretScope(instanceID))
+		if err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			if err := s.secrets.Delete(ctx, ref.Scope, ref.Name); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+				return err
+			}
+		}
+	}
+	_, err = s.RefreshRedactor(ctx)
+	return err
+}
+
+// GetInstance returns one instance without exposing secret values.
+func (s *Store) GetInstance(ctx context.Context, instanceID string) (Instance, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.getInstanceLocked(ctx, instanceID)
+}
+
+// getInstanceLocked reads one plugin instance and its secret-setting names under s.mu.
+func (s *Store) getInstanceLocked(ctx context.Context, instanceID string) (Instance, error) {
+	var inst Instance
+	var settingsJSON, created, updated string
+	var approvedDigest, pluginDigest []byte
+	err := s.db.QueryRowContext(ctx, `SELECT i.id, i.plugin_id, i.plugin_version, i.name, i.enabled, i.deletable,
+		i.settings_json, i.approved_digest, p.digest, i.approved_http_insecure, i.approved_private_net,
+		i.created_at, i.updated_at
+		FROM plugin_instances i
+		JOIN plugins p ON p.id = i.plugin_id AND p.version = i.plugin_version
+		WHERE i.id = ?`, instanceID).
+		Scan(&inst.ID, &inst.PluginID, &inst.PluginVersion, &inst.Name, &inst.Enabled, &inst.Deletable,
+			&settingsJSON, &approvedDigest, &pluginDigest, &inst.ApprovedHTTPInsecure, &inst.ApprovedPrivateNet,
+			&created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Instance{}, ErrNotFound
+	}
+	if err != nil {
+		return Instance{}, fmt.Errorf("read plugin instance: %w", err)
+	}
+	if len(approvedDigest) == sha256.Size {
+		copy(inst.ApprovedDigest[:], approvedDigest)
+	}
+	if len(pluginDigest) == sha256.Size {
+		copy(inst.PluginDigest[:], pluginDigest)
+	}
+	inst.Settings = make(map[string]any)
+	if err := json.Unmarshal([]byte(settingsJSON), &inst.Settings); err != nil {
+		return Instance{}, fmt.Errorf("decode instance settings: %w", err)
+	}
+	inst.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return Instance{}, err
+	}
+	inst.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+	if err != nil {
+		return Instance{}, err
+	}
+	if s.secrets != nil {
+		refs, err := s.secrets.ListRefs(ctx, secretScope(instanceID))
+		if err != nil {
+			return Instance{}, err
+		}
+		for _, ref := range refs {
+			inst.ConfiguredSecrets = append(inst.ConfiguredSecrets, ref.Name)
+		}
+	}
+	return inst, nil
+}
+
+// ListInstances returns all configured plugin instances ordered by ID.
+func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM plugin_instances ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("list plugin instances: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	instances := make([]Instance, 0, len(ids))
+	for _, id := range ids {
+		inst, err := s.getInstanceLocked(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		instances = append(instances, inst)
+	}
+	return instances, nil
+}
+
+// RuntimeConfig builds a validated, permission-checked pluginrt.Call template for an enabled, approved instance.
+func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.Call, map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return pluginrt.Call{}, nil, err
+	}
+	if !inst.Enabled || inst.ApprovedDigest != inst.PluginDigest {
+		return pluginrt.Call{}, nil, ErrUnapproved
+	}
+	plugin, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return pluginrt.Call{}, nil, err
+	}
+
+	// Decrypt secrets for Go-side binding injection and fail-closed redaction.
+	secretMap := make(map[string]string)
+	if s.secrets != nil {
+		refs, err := s.secrets.ListRefs(ctx, secretScope(instanceID))
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		for _, ref := range refs {
+			raw, err := s.secrets.Get(ctx, ref.Scope, ref.Name)
+			if err != nil {
+				return pluginrt.Call{}, nil, fmt.Errorf("read runtime secret: %w", err)
+			}
+			secretMap[ref.Name] = string(raw)
+		}
+	}
+
+	// Build complete settings map for plugin validation without exposing non-raw secrets to JS.
+	fullValidation := make(map[string]any, len(inst.Settings)+len(secretMap))
+	jsSettings := make(map[string]any, len(inst.Settings))
+	for k, v := range inst.Settings {
+		fullValidation[k] = v
+		jsSettings[k] = v
+	}
+	for k, v := range secretMap {
+		fullValidation[k] = v
+	}
+	for _, name := range plugin.Meta.Permissions.RawSecrets {
+		if v, ok := secretMap[name]; ok {
+			jsSettings[name] = v
+		}
+	}
+	if err := plugin.Meta.ValidateSettings(fullValidation); err != nil {
+		return pluginrt.Call{}, nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+
+	dests := make([]pluginrt.ApprovedDestination, 0, len(plugin.Meta.Permissions.Destinations))
+	for _, d := range plugin.Meta.Permissions.Destinations {
+		ad, err := resolveDestination(d, inst.Settings, inst.ApprovedHTTPInsecure, inst.ApprovedPrivateNet)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		dests = append(dests, ad)
+	}
+	bindings := make([]pluginrt.SecretBinding, 0, len(plugin.Meta.Permissions.SecretBindings))
+	for _, b := range plugin.Meta.Permissions.SecretBindings {
+		ad, err := resolveDestination(b.Destination, inst.Settings, inst.ApprovedHTTPInsecure, inst.ApprovedPrivateNet)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		bindings = append(bindings, pluginrt.SecretBinding{
+			Setting: b.Setting, Scheme: ad.Scheme, Hostname: ad.Hostname, Port: ad.Port, Header: b.Header,
+		})
+	}
+
+	snap, err := s.RefreshRedactor(ctx)
+	if err != nil {
+		return pluginrt.Call{}, nil, err
+	}
+
+	call := pluginrt.Call{
+		PluginID:   plugin.ID,
+		InstanceID: inst.ID,
+		Code:       plugin.Source,
+		Permissions: pluginrt.Permissions{
+			Helpers:        append([]string(nil), plugin.Meta.Permissions.Helpers...),
+			Destinations:   dests,
+			SecretBindings: bindings,
+			RawSecrets:     append([]string(nil), plugin.Meta.Permissions.RawSecrets...),
+		},
+		Secrets:  secretMap,
+		Redactor: snap,
+	}
+	return call, jsSettings, nil
+}
+
+// resolveDestination converts a manifest destination declaration into an approved target.
+func resolveDestination(d pluginmeta.Destination, settings map[string]any, allowHTTP, allowPrivate bool) (pluginrt.ApprovedDestination, error) {
+	var raw string
+	if d.URL != nil {
+		raw = *d.URL
+	} else if d.FromSetting != nil {
+		val, ok := settings[*d.FromSetting].(string)
+		if !ok {
+			return pluginrt.ApprovedDestination{}, fmt.Errorf("%w: missing url setting %q", ErrInvalid, *d.FromSetting)
+		}
+		raw = val
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return pluginrt.ApprovedDestination{}, fmt.Errorf("%w: invalid destination URL", ErrInvalid)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	var port uint64
+	switch scheme {
+	case "https":
+		port = 443
+	case "http":
+		if !allowHTTP {
+			return pluginrt.ApprovedDestination{}, ErrUnapproved
+		}
+		port = 80
+	default:
+		return pluginrt.ApprovedDestination{}, ErrInvalid
+	}
+	if u.Port() != "" {
+		port, err = strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return pluginrt.ApprovedDestination{}, ErrInvalid
+		}
+	}
+	return pluginrt.ApprovedDestination{
+		Scheme:            scheme,
+		Hostname:          strings.ToLower(u.Hostname()),
+		Port:              uint16(port),
+		AllowPrivate:      allowPrivate,
+		AllowInsecureHTTP: allowHTTP,
+	}, nil
+}
+
+// validateCandidateSecrets ensures updated secrets fit within fail-closed redactor limits.
+func (s *Store) validateCandidateSecrets(ctx context.Context, instanceID string, updates map[string]string, cleared map[string]bool) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	if s.secrets == nil {
+		return fmt.Errorf("%w: secrets store is required for secret settings", ErrInvalid)
+	}
+	// Collect existing secrets across all scopes, overriding this instance's updated/cleared keys,
+	// and verify redact.New succeeds so an unredactable secret can never be persisted.
+	var candidate []string
+	refs, err := s.secrets.ListRefs(ctx, "")
+	if err != nil {
+		return err
+	}
+	scope := secretScope(instanceID)
+	seenUpdated := make(map[string]bool)
+	for _, ref := range refs {
+		if ref.Scope == scope {
+			if cleared[ref.Name] {
+				continue
+			}
+			if val, ok := updates[ref.Name]; ok {
+				candidate = append(candidate, val)
+				seenUpdated[ref.Name] = true
+				continue
+			}
+		}
+		raw, err := s.secrets.Get(ctx, ref.Scope, ref.Name)
+		if err != nil {
+			return err
+		}
+		candidate = append(candidate, string(raw))
+	}
+	for name, val := range updates {
+		if !seenUpdated[name] {
+			candidate = append(candidate, val)
+		}
+	}
+	if _, err := redact.New(candidate); err != nil {
+		return fmt.Errorf("%w: %v", ErrRedactionLimit, err)
+	}
+	return nil
+}
+
+// secretScope returns the secrets.Store scope namespace for an instance.
+func secretScope(instanceID string) string {
+	return "plugin:" + instanceID
+}
+
+// secretSettingNames returns the set of setting names declared with type "secret".
+func secretSettingNames(meta pluginmeta.Metadata) map[string]bool {
+	out := make(map[string]bool)
+	for _, s := range meta.Settings {
+		if s.Type == "secret" {
+			out[s.Name] = true
+		}
+	}
+	return out
+}
+
+// splitSettings separates non-secret settings from secret values before storage.
+func splitSettings(meta pluginmeta.Metadata, values map[string]any) (map[string]any, map[string]string) {
+	secretNames := secretSettingNames(meta)
+	nonSecret := make(map[string]any)
+	secretUpdates := make(map[string]string)
+	for k, v := range values {
+		if secretNames[k] {
+			if s, ok := v.(string); ok {
+				secretUpdates[k] = s
+			}
+		} else {
+			nonSecret[k] = v
+		}
+	}
+	return nonSecret, secretUpdates
+}

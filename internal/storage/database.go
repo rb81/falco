@@ -12,6 +12,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
+const CurrentSchemaVersion = 10
+
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if path == "" {
@@ -62,7 +65,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version < 0 || version > 9 {
+	if version < 0 || version > CurrentSchemaVersion {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	if version == 1 {
@@ -180,6 +183,19 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("version 9 schema is missing conversation tool-call IDs")
 		}
 	}
+	if version < 10 {
+		if err := installTableGroup(ctx, tx, applicationTables, false); err != nil {
+			return fmt.Errorf("create application schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS worker_call_logs_worker ON worker_call_logs(worker_id, id)`); err != nil {
+			return fmt.Errorf("create worker call log index: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 10"); err != nil {
+			return fmt.Errorf("set schema version: %w", err)
+		}
+	} else if err := installTableGroup(ctx, tx, applicationTables, true); err != nil {
+		return fmt.Errorf("validate application schema: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema migration: %w", err)
 	}
@@ -225,6 +241,92 @@ var handoffTables = []auxiliaryTable{
  content TEXT NOT NULL,
  created_at TEXT NOT NULL,
  inbox_id INTEGER UNIQUE REFERENCES inbox_messages(id)
+)`},
+}
+
+var applicationTables = []auxiliaryTable{
+	{"plugins", `CREATE TABLE plugins (
+ id TEXT NOT NULL,
+ version TEXT NOT NULL,
+ adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp')),
+ digest BLOB NOT NULL CHECK(typeof(digest) = 'blob' AND length(digest) = 32),
+ source TEXT NOT NULL,
+ metadata_json TEXT NOT NULL,
+ built_in INTEGER NOT NULL CHECK(built_in IN (0, 1)),
+ created_at TEXT NOT NULL,
+ PRIMARY KEY(id, version)
+)`},
+	{"plugin_instances", `CREATE TABLE plugin_instances (
+ id TEXT PRIMARY KEY,
+ plugin_id TEXT NOT NULL,
+ plugin_version TEXT NOT NULL,
+ name TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+ deletable INTEGER NOT NULL CHECK(deletable IN (0, 1)),
+ settings_json TEXT NOT NULL,
+ approved_digest BLOB NOT NULL CHECK(typeof(approved_digest) = 'blob' AND length(approved_digest) = 32),
+ approved_http_insecure INTEGER NOT NULL DEFAULT 0 CHECK(approved_http_insecure IN (0, 1)),
+ approved_private_net INTEGER NOT NULL DEFAULT 0 CHECK(approved_private_net IN (0, 1)),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ FOREIGN KEY(plugin_id, plugin_version) REFERENCES plugins(id, version)
+)`},
+	{"mcp_tools", `CREATE TABLE mcp_tools (
+ instance_id TEXT NOT NULL REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ name TEXT NOT NULL,
+ version TEXT NOT NULL,
+ definition_json TEXT NOT NULL,
+ definition_digest BLOB NOT NULL CHECK(typeof(definition_digest) = 'blob' AND length(definition_digest) = 32),
+ approved INTEGER NOT NULL DEFAULT 0 CHECK(approved IN (0, 1)),
+ discovered_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(instance_id, name)
+)`},
+	{"model_roles", `CREATE TABLE model_roles (
+ role TEXT PRIMARY KEY CHECK(role IN ('orchestrator', 'worker')),
+ instance_id TEXT NOT NULL REFERENCES plugin_instances(id),
+ model TEXT NOT NULL,
+ stream INTEGER NOT NULL DEFAULT 1 CHECK(stream IN (0, 1)),
+ options_json TEXT NOT NULL DEFAULT '{}',
+ updated_at TEXT NOT NULL
+)`},
+	{"worker_models", `CREATE TABLE worker_models (
+ name TEXT PRIMARY KEY,
+ sort_order INTEGER NOT NULL,
+ instance_id TEXT NOT NULL REFERENCES plugin_instances(id),
+ model TEXT NOT NULL,
+ capabilities_json TEXT NOT NULL,
+ stream INTEGER NOT NULL DEFAULT 1 CHECK(stream IN (0, 1)),
+ options_json TEXT NOT NULL DEFAULT '{}',
+ updated_at TEXT NOT NULL
+)`},
+	{"model_catalog_cache", `CREATE TABLE model_catalog_cache (
+ source TEXT PRIMARY KEY,
+ models_json TEXT NOT NULL,
+ fetched_at TEXT NOT NULL
+)`},
+	{"runtime_settings", `CREATE TABLE runtime_settings (
+ id INTEGER PRIMARY KEY CHECK(id = 1),
+ max_concurrent_workers INTEGER NOT NULL,
+ max_orchestrator_tool_calls INTEGER NOT NULL,
+ default_worker_tool_calls INTEGER NOT NULL,
+ default_worker_seconds INTEGER NOT NULL,
+ max_worker_tool_calls INTEGER NOT NULL,
+ max_worker_seconds INTEGER NOT NULL,
+ max_model_retries INTEGER NOT NULL,
+ loop_threshold INTEGER NOT NULL,
+ chunk_tokens INTEGER NOT NULL,
+ prune_trigger_percent INTEGER NOT NULL,
+ prune_target_percent INTEGER NOT NULL,
+ updated_at TEXT NOT NULL
+)`},
+	{"worker_call_logs", `CREATE TABLE worker_call_logs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ worker_id TEXT NOT NULL REFERENCES workers(id),
+ kind TEXT NOT NULL CHECK(kind IN ('tool_call', 'tool_result', 'tool_error', 'model_error', 'reasoning')),
+ name TEXT NOT NULL DEFAULT '',
+ detail TEXT NOT NULL,
+ created_at TEXT NOT NULL
 )`},
 }
 

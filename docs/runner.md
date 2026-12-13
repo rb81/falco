@@ -125,6 +125,9 @@ for exact matching limits: this does not detect unknown or transformed secrets.
 Worker definitions, guidance, tool arguments, other direct store callers,
 external side effects and process memory are outside this output boundary.
 
-There is still no authentication, durable tool-call log, retry policy or plugin
-isolation here. Do not connect real services or untrusted code until those
-boundaries and trusted redactor wiring are implemented and reviewed.
+There is still no authentication, retry policy or plugin isolation wired into
+the runner itself. When `runner` runs with `WithRedactor`, it records redacted,
+bounded `worker_call_logs` entries (`tool_call`, `tool_result`, `tool_error`,
+`model_error`, and optional `reasoning`) and fails closed with `ErrRedaction` if
+redacting a log entry fails. Do not connect real services or untrusted code until
+application wiring and domain adapters are reviewed.

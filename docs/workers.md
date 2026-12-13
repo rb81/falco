@@ -20,7 +20,10 @@ workers cannot be restarted or changed.
 Completion requires a summary and a complete stored result belonging to that
 worker. Failed, limited and stopped workers may link to their own partial
 result. This storage layer cannot create partial results for a crashed
-executor. Error events contain reason codes, not model or tool logs.
+executor. Lifecycle events in `worker_events` contain reason codes, not model
+or tool logs. `AppendCallLog` and `CallLogs` persist and page bounded
+(`MaxCallLogDetailBytes` = 8,192 bytes) `worker_call_logs` entries classified as
+`tool_call`, `tool_result`, `tool_error`, `model_error`, or `reasoning`.
 
 Guidance uses the shared [message inbox](inbox.md), with at most 1,000 pending
 messages per worker.

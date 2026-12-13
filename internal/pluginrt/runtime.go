@@ -312,40 +312,40 @@ func installLockedWASI(ctx context.Context, rt wazero.Runtime) error {
 	)
 	_, err := rt.NewHostModuleBuilder("wasi_snapshot_preview1").
 		NewFunctionBuilder().WithFunc(func(_ context.Context, m api.Module, clockID uint32, _ uint64, timePtr uint32) uint32 {
-			if clockID > 3 {
-				return errnoInval
-			}
-			now := uint64(time.Now().UTC().UnixNano())
-			if !m.Memory().WriteUint64Le(timePtr, now) {
-				return errnoFault
-			}
-			return errnoSuccess
-		}).Export("clock_time_get").
+		if clockID > 3 {
+			return errnoInval
+		}
+		now := uint64(time.Now().UTC().UnixNano())
+		if !m.Memory().WriteUint64Le(timePtr, now) {
+			return errnoFault
+		}
+		return errnoSuccess
+	}).Export("clock_time_get").
 		NewFunctionBuilder().WithFunc(func(context.Context, api.Module, uint32) uint32 {
-			return errnoBadF
-		}).Export("fd_close").
+		return errnoBadF
+	}).Export("fd_close").
 		NewFunctionBuilder().WithFunc(func(context.Context, api.Module, uint32, uint32) uint32 {
-			return errnoBadF
-		}).Export("fd_fdstat_get").
+		return errnoBadF
+	}).Export("fd_fdstat_get").
 		NewFunctionBuilder().WithFunc(func(context.Context, api.Module, uint32, uint64, uint32, uint32) uint32 {
-			return errnoBadF
-		}).Export("fd_seek").
+		return errnoBadF
+	}).Export("fd_seek").
 		NewFunctionBuilder().WithFunc(func(context.Context, api.Module, uint32, uint32, uint32, uint32) uint32 {
-			return errnoBadF
-		}).Export("fd_write").
+		return errnoBadF
+	}).Export("fd_write").
 		NewFunctionBuilder().WithFunc(func(_ context.Context, m api.Module, bufPtr, bufLen uint32) uint32 {
-			if bufLen > 64<<10 {
-				return errnoInval
-			}
-			buf, ok := m.Memory().Read(bufPtr, bufLen)
-			if !ok {
-				return errnoFault
-			}
-			if _, err := rand.Read(buf); err != nil {
-				return errnoFault
-			}
-			return errnoSuccess
-		}).Export("random_get").
+		if bufLen > 64<<10 {
+			return errnoInval
+		}
+		buf, ok := m.Memory().Read(bufPtr, bufLen)
+		if !ok {
+			return errnoFault
+		}
+		if _, err := rand.Read(buf); err != nil {
+			return errnoFault
+		}
+		return errnoSuccess
+	}).Export("random_get").
 		Instantiate(ctx)
 	return err
 }
@@ -354,55 +354,55 @@ func installLockedWASI(ctx context.Context, rt wazero.Runtime) error {
 func installFalcoHost(ctx context.Context, rt wazero.Runtime) error {
 	_, err := rt.NewHostModuleBuilder("falco").
 		NewFunctionBuilder().WithFunc(func(ctx context.Context, _ api.Module) int32 {
-			if ctx.Err() != nil {
-				return 1
-			}
-			if d, ok := ctx.Value(dispatcherContextKey{}).(*callDispatcher); ok && d != nil && d.fatal() != nil {
-				return 1
-			}
-			return 0
-		}).Export("should_interrupt").
+		if ctx.Err() != nil {
+			return 1
+		}
+		if d, ok := ctx.Value(dispatcherContextKey{}).(*callDispatcher); ok && d != nil && d.fatal() != nil {
+			return 1
+		}
+		return 0
+	}).Export("should_interrupt").
 		NewFunctionBuilder().WithFunc(func(ctx context.Context, mod api.Module,
-			opPtr, opLen, reqPtr, reqLen, respPtrOut, respLenOut uint32) int32 {
-			d, ok := ctx.Value(dispatcherContextKey{}).(*callDispatcher)
-			if !ok || d == nil {
-				return -1
-			}
-			if opLen == 0 || opLen > 128 || reqLen > 4<<20 {
-				return -1
-			}
-			opBytes, ok := mod.Memory().Read(opPtr, opLen)
+		opPtr, opLen, reqPtr, reqLen, respPtrOut, respLenOut uint32) int32 {
+		d, ok := ctx.Value(dispatcherContextKey{}).(*callDispatcher)
+		if !ok || d == nil {
+			return -1
+		}
+		if opLen == 0 || opLen > 128 || reqLen > 4<<20 {
+			return -1
+		}
+		opBytes, ok := mod.Memory().Read(opPtr, opLen)
+		if !ok {
+			return -1
+		}
+		var reqBytes []byte
+		if reqLen > 0 {
+			raw, ok := mod.Memory().Read(reqPtr, reqLen)
 			if !ok {
 				return -1
 			}
-			var reqBytes []byte
-			if reqLen > 0 {
-				raw, ok := mod.Memory().Read(reqPtr, reqLen)
-				if !ok {
-					return -1
-				}
-				reqBytes = append([]byte(nil), raw...)
-			}
-			resp, catchable, fatal := d.dispatch(string(opBytes), reqBytes)
-			if fatal != nil {
+			reqBytes = append([]byte(nil), raw...)
+		}
+		resp, catchable, fatal := d.dispatch(string(opBytes), reqBytes)
+		if fatal != nil {
+			return -1
+		}
+		if catchable != "" {
+			writeHostError(ctx, mod, catchable, respPtrOut, respLenOut)
+			return 1
+		}
+		if len(resp) > 0 {
+			ptr, err := writeGuestBytes(ctx, mod, resp)
+			if err != nil {
 				return -1
 			}
-			if catchable != "" {
-				writeHostError(ctx, mod, catchable, respPtrOut, respLenOut)
-				return 1
+			if !mod.Memory().WriteUint32Le(respPtrOut, ptr) || !mod.Memory().WriteUint32Le(respLenOut, uint32(len(resp))) {
+				freeGuestPtr(mod, ptr)
+				return -1
 			}
-			if len(resp) > 0 {
-				ptr, err := writeGuestBytes(ctx, mod, resp)
-				if err != nil {
-					return -1
-				}
-				if !mod.Memory().WriteUint32Le(respPtrOut, ptr) || !mod.Memory().WriteUint32Le(respLenOut, uint32(len(resp))) {
-					freeGuestPtr(mod, ptr)
-					return -1
-				}
-			}
-			return 0
-		}).Export("host_call").
+		}
+		return 0
+	}).Export("host_call").
 		Instantiate(ctx)
 	return err
 }

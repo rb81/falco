@@ -1,0 +1,25 @@
+# Application and model configuration
+
+`internal/appconfig` stores model-role bindings, named worker model presets,
+cached model catalog suggestions, and configurable runtime limits in SQLite.
+
+## Model roles and worker models
+
+- `SetRole` and `GetRole` bind the `orchestrator` and `worker` roles to an
+  existing `inference` plugin instance, model name, streaming flag (`Stream`,
+  on by default in callers), and bounded JSON options object.
+- `PutWorkerModel`, `ListWorkerModels`, `ResolveWorkerModel`, and
+  `DeleteWorkerModel` manage ordered worker model presets with declared
+  capabilities (for example `["text"]`). `ResolveWorkerModel` selects a named
+  preset or falls back to the first ordered entry when `name` is empty.
+- `SaveCatalog` and `GetCatalog` store cached model suggestion payloads (such
+  as OpenRouter's public catalog) up to 4 MiB.
+
+## Runtime limits and pruning thresholds
+
+`GetRuntimeSettings` returns saved settings or defaults matching the core
+policy (4 concurrent workers, 25 orchestrator tool calls, 20 default worker
+tool calls / 600s default run time, 100 max worker tool calls / 3600s max run
+time, 3 model retries, loop threshold 3, 2000 chunk tokens, 80% prune trigger,
+60% prune target). `SetRuntimeSettings` enforces hard ceilings and requires
+`1 <= PruneTargetPercent < PruneTriggerPercent <= 100`.

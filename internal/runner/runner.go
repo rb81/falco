@@ -82,11 +82,12 @@ type Completion struct {
 	Summary string
 }
 
-// Turn contains exactly one tool call or completion and optional partial output.
+// Turn contains exactly one tool call or completion, optional partial output and optional reasoning.
 type Turn struct {
-	Call     *ToolCall
-	Complete *Completion
-	Partial  string
+	Call      *ToolCall
+	Complete  *Completion
+	Partial   string
+	Reasoning string
 }
 
 // Runner limits concurrent runs in this process and tracks cancellable calls.

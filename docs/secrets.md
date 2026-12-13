@@ -32,7 +32,10 @@ the key protected separately; a database-only backup cannot recover values.
 There is no backup or restore workflow in this package.
 
 `Set` adds or replaces a credential, `Delete` removes it, and `Get` returns
-plaintext to trusted application code. Scopes are namespaces, **not access
+plaintext to trusted application code. `ListRefs` lists stored `(scope, name)`
+identifiers without decrypting values, and `AllValues` decrypts all stored
+values for trusted core redaction snapshot assembly (failing closed if any
+record fails authentication). Scopes are namespaces, **not access
 control**: the caller must authorize each operation and ensure credentials are
 only supplied to the intended request. UI fields must be write-only when
 integrated; this package provides no UI, redaction, request injection or

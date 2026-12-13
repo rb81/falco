@@ -95,10 +95,21 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		progress.WriteString(turn.Partial)
 		if err != nil {
+			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogModelError, "", err.Error()); errors.Is(logErr, ErrRedaction) {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
+			}
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("model call failed: %w", err)}
 		}
 		if err := ctx.Err(); err != nil {
 			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
+		}
+		if turn.Reasoning != "" {
+			if !utf8.ValidString(turn.Reasoning) {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned invalid reasoning")}
+			}
+			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogReasoning, "", turn.Reasoning); logErr != nil {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: logErr}
+			}
 		}
 		if (turn.Call == nil) == (turn.Complete == nil) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid turn")}
@@ -162,6 +173,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
 		}
 		calls++
+		if logErr := r.recordCallLog(ctx, worker.ID, workers.LogToolCall, call.Name, string(args)); logErr != nil {
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: logErr}
+		}
 		var text string
 		var callErr error
 		if r.skills != nil {
@@ -191,6 +205,22 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		cancel()
 		if saveErr != nil {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: r.persistenceError(fmt.Errorf("store tool output: %w", saveErr))}
+		}
+		if callErr != nil {
+			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogToolError, call.Name, callErr.Error()); errors.Is(logErr, ErrRedaction) {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
+			}
+		} else {
+			summaryJSON, _ := json.Marshal(struct {
+				ResultID   string `json:"result_id"`
+				Bytes      int    `json:"bytes"`
+				ChunkCount int    `json:"chunk_count"`
+				Incomplete bool   `json:"incomplete"`
+				Truncated  bool   `json:"truncated"`
+			}{saved.ID, saved.Bytes, saved.ChunkCount, saved.Incomplete, saved.Truncated})
+			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogToolResult, call.Name, string(summaryJSON)); logErr != nil {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: logErr}
+			}
 		}
 		if oversized {
 			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), cause: ErrLimited}
@@ -330,4 +360,25 @@ func canonicalArgs(raw []byte) ([]byte, error) {
 		return nil, errors.New("invalid canonical tool arguments")
 	}
 	return canonical, nil
+}
+
+// recordCallLog redacts, bounds and persists one worker call-log entry fail-closed.
+func (r *Runner) recordCallLog(ctx context.Context, workerID string, kind workers.LogKind, name, detail string) error {
+	if !utf8.ValidString(detail) {
+		if r.redactor != nil {
+			return ErrRedaction
+		}
+		detail = strings.ToValidUTF8(detail, "")
+	}
+	if r.redactor != nil {
+		var err error
+		detail, err = r.redactOutput(detail)
+		if err != nil {
+			return err
+		}
+	}
+	detail = prefix(detail, workers.MaxCallLogDetailBytes)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	defer cancel()
+	return r.persistenceError(r.workers.AppendCallLog(writeCtx, workerID, kind, name, detail))
 }

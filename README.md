@@ -32,6 +32,8 @@ The guides in [docs](docs) document the current components and their boundaries:
 - [Outbound HTTPS egress](docs/http-egress.md)
 - [Plugin metadata parser](docs/plugin-metadata.md)
 - [Plugin runtime](docs/plugin-runtime.md)
+- [Plugin registry and instances](docs/plugins.md)
+- [Application and model configuration](docs/appconfig.md)
 - [Skills store](docs/skills.md)
 - [Editable agent instructions](docs/instructions.md)
 - [External tool authorization](docs/tool-policy.md)

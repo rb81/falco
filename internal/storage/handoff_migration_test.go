@@ -36,7 +36,7 @@ func TestHandoffMigrationPreservesHistory(t *testing.T) {
 	}
 	defer db.Close()
 	var version, workers, messages, origins int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 9 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != CurrentSchemaVersion {
 		t.Fatalf("version: %d %v", version, err)
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM workers WHERE id='worker' AND status='queued'`).Scan(&workers); err != nil || workers != 1 {
