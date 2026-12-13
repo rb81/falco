@@ -288,9 +288,9 @@ func DecodeConversationResponse(data []byte, request orchestrator.ConversationRe
 		if len(choice.Message.ToolCalls) != 1 {
 			return orchestrator.ConversationTurn{}, responseError(ErrUnsupportedResponse, "exactly one tool call is supported")
 		}
-		if choice.Message.Content != nil && *choice.Message.Content != "" {
-			return orchestrator.ConversationTurn{}, responseError(ErrUnsupportedResponse, "tool call text cannot be represented")
-		}
+		// Models often narrate before calling a tool. That text is not part of
+		// the conversation record, so it is dropped; the final answer carries
+		// the reply.
 		call, err := decodeToolCall(choice.Message.ToolCalls[0], conversationAllowed(request.Tools), maxConversationArgument)
 		if err != nil {
 			return orchestrator.ConversationTurn{}, err

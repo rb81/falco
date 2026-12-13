@@ -736,3 +736,15 @@ func TestProtocolBoundsRejectOversizedText(t *testing.T) {
 		t.Fatalf("expected protocol body limit error, got %v", err)
 	}
 }
+
+// TestDecodeConversationResponseIgnoresTextBesideToolCall checks that a model
+// narrating before a tool call still produces a usable call.
+func TestDecodeConversationResponseIgnoresTextBesideToolCall(t *testing.T) {
+	request := orchestrator.ConversationRequest{Tools: []orchestrator.ToolDescriptor{{
+		Name: "list", InputSchema: json.RawMessage(`{"type":"object"}`),
+	}}}
+	turn, err := DecodeConversationResponse([]byte(`{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"Let me check.","tool_calls":[{"id":"c1","type":"function","function":{"name":"list","arguments":"{}"}}]}}]}`), request)
+	if err != nil || turn.Call == nil || turn.Call.Name != "list" || turn.Answer != "" {
+		t.Fatalf("call beside text was not decoded: %#v, %v", turn, err)
+	}
+}

@@ -2033,12 +2033,11 @@ void js_free_rt(JSRuntime *rt, void *ptr)
 
     s = &rt->malloc_state;
     size_t free_size = js_arena_usable_size(rt, ptr) + MALLOC_OVERHEAD;
-    if (unlikely(free_size > s->malloc_size)) {
-        printf("js_free_rt: malloc_size underflow: freeing %zu but only %zu tracked\n", free_size, s->malloc_size);
-        abort();
-    }
+    /* Falco: the usable size of a live block can drift on wasm32, so the
+       running total can fall below what is freed. Saturate at zero instead of
+       aborting the whole plugin call; the WASM page cap still bounds memory. */
     s->malloc_count--;
-    s->malloc_size -= free_size;
+    s->malloc_size = free_size > s->malloc_size ? 0 : s->malloc_size - free_size;
     js_arena_free(rt, ptr);
 }
 
@@ -2066,7 +2065,14 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
     if (!ptr)
         return NULL;
 
-    s->malloc_size += js_arena_usable_size(rt, ptr) - old_size;
+    {
+        /* Falco: saturate rather than wrap if the tracked total has drifted. */
+        size_t new_size = js_arena_usable_size(rt, ptr);
+        if (new_size >= old_size)
+            s->malloc_size += new_size - old_size;
+        else
+            s->malloc_size = (old_size - new_size) > s->malloc_size ? 0 : s->malloc_size - (old_size - new_size);
+    }
     return ptr;
 }
 

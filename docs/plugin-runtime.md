@@ -59,3 +59,9 @@ encrypted secrets in SQLite, implement domain adapters, or authorize UI user
 actions. Containing first-party plugins in WASM does not make third-party
 untrusted plugins safe to install without persistence, approval UI, and
 domain-adapter validation.
+
+The JavaScript engine's memory counter (in `qjs/quickjs.c`) can drift on
+wasm32 because the size the allocator reports for a live block can change. It
+now stops at zero instead of aborting, so a long-running plugin is no longer
+killed with a false "memory limit exceeded". The hard memory limit is still
+enforced by the WASM runtime. Regression test: `TestLongStringGrowth`.

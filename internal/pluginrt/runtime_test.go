@@ -347,3 +347,22 @@ func TestStrictDefaultEgressDeniesPrivate(t *testing.T) {
 		t.Fatalf("expected httpegress.ErrDenied, got %v", err)
 	}
 }
+
+// TestLongStringGrowth verifies a plugin can build a long string piece by piece.
+// This is how streamed model replies are assembled; it once aborted the guest
+// because the allocator's running total drifted below zero.
+func TestLongStringGrowth(t *testing.T) {
+	eng := newTestEngine(t)
+	resp, err := eng.Call(context.Background(), Call{
+		PluginID: "grow", InstanceID: "1", Operation: "run",
+		Code: `export default { async run() {
+			let s = "";
+			for (let i = 0; i < 20000; i++) s += "word" + i + " ";
+			return { n: s.length };
+		} };`,
+		Limits: Limits{Timeout: 20 * time.Second},
+	})
+	if err != nil || !strings.Contains(string(resp.Output), `"n":`) {
+		t.Fatalf("string growth failed: %v (%s)", err, resp.Output)
+	}
+}
