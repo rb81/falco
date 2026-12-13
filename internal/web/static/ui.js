@@ -1,0 +1,488 @@
+// Falco web UI: shared building blocks. Plain JavaScript, no libraries and no
+// network access beyond this server. All text from the server is inserted with
+// textContent (never innerHTML), so model, worker and tool output cannot inject
+// markup. This file has the API client, small components (switch, select,
+// combo box, dialogs, toasts) and a safe Markdown renderer.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+let csrf = ""; // session token sent with every state-changing request
+let onUnauthorized = () => {}; // set by app.js
+
+// h builds an element: h("button", {class: "x", onclick: fn}, "text", child).
+// Children may be nested arrays; null, false and undefined are skipped.
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (v === true) el.setAttribute(k, "");
+    else el.setAttribute(k, v);
+  }
+  appendKids(el, kids);
+  return el;
+}
+
+// appendKids adds children to an element, flattening arrays at any depth.
+function appendKids(el, kids) {
+  for (const kid of kids) {
+    if (kid === undefined || kid === null || kid === false) continue;
+    if (Array.isArray(kid)) appendKids(el, kid);
+    else el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+}
+
+// ---- icons ----------------------------------------------------------------
+
+const ICONS = {
+  send: "M12 19V5M5 12l7-7 7 7",
+  stop: "M7 7h10v10H7z",
+  plus: "M12 5v14M5 12h14",
+  edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z",
+  trash: "M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6",
+  retry: "M23 4v6h-6M20.5 15a9 9 0 1 1-2.1-9.4L23 10",
+  copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  check: "M20 6L9 17l-5-5",
+  down: "M6 9l6 6 6-6",
+  menu: "M3 12h18M3 6h18M3 18h18",
+  x: "M18 6L6 18M6 6l12 12",
+  sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+  chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  tasks: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
+  out: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
+  tool: "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z",
+  search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
+};
+
+// fill replaces an element's children, skipping null and false so they never
+// show up as the text "null".
+function fill(el, ...kids) {
+  el.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
+  return el;
+}
+
+// icon returns a small decorative SVG for a named shape.
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", ICONS[name] || "");
+  svg.append(path);
+  return svg;
+}
+
+// iconButton is a button that shows only an icon; the label is for screen
+// readers and the hover tooltip.
+function iconButton(name, label, onclick, cls) {
+  return h("button", { type: "button", class: "icon-btn " + (cls || ""), title: label, "aria-label": label, onclick }, icon(name));
+}
+
+// ---- small helpers -------------------------------------------------------
+
+let uid = 0;
+// nextId returns a unique element id.
+function nextId(prefix) { return (prefix || "x") + "-" + (++uid); }
+
+// announce tells screen readers something happened without moving focus.
+function announce(text) {
+  const box = $("toasts");
+  const live = h("span", { class: "sr-only" }, text);
+  box.append(live);
+  setTimeout(() => live.remove(), 1500);
+}
+
+// toast shows a short message that fades after a few seconds. Errors stay longer.
+function toast(text, kind) {
+  const t = h("div", { class: "toast " + (kind || "") }, text);
+  $("toasts").append(t);
+  setTimeout(() => t.remove(), kind === "bad" ? 8000 : 3500);
+}
+
+// errMsg extracts a readable error from an api() result.
+function errMsg(r) {
+  return (r.data && r.data.error) || "Request failed (" + r.status + ").";
+}
+
+// relTime renders a timestamp as a short "5 min ago" style label.
+function relTime(iso) {
+  const t = Date.parse(iso);
+  if (!t) return "";
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago";
+  if (s < 86400 * 7) return Math.floor(s / 86400) + " d ago";
+  return new Date(t).toLocaleDateString();
+}
+
+// slugify turns a display name into a provider or server id.
+function slugify(name) {
+  const s = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  return s || "item";
+}
+
+// ---- API client ----------------------------------------------------------
+
+// api calls the server and returns {ok, status, data}. Non-JSON error bodies
+// are wrapped as {error}. A 401 outside the auth routes sends the user to log in.
+async function api(method, path, body) {
+  const headers = { "X-Falco-Request": "1" };
+  if (csrf) headers["X-Falco-CSRF"] = csrf;
+  const opts = { method, headers, credentials: "same-origin" };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, opts);
+  } catch (e) {
+    return { ok: false, status: 0, data: { error: "Cannot reach the server." } };
+  }
+  let data = null;
+  const text = await res.text();
+  if (text) {
+    try { data = JSON.parse(text); } catch (e) { data = { error: text.trim() }; }
+  }
+  if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    csrf = "";
+    onUnauthorized();
+  }
+  return { ok: res.ok, status: res.status, data: data || {} };
+}
+
+// ---- form pieces -----------------------------------------------------------
+
+// field wraps a control with a visible label and an optional hint. The label
+// and hint are linked to the control for assistive technology.
+function field(label, control, hint) {
+  const id = nextId("f");
+  control.id = id;
+  const wrap = h("div", { class: "field" }, h("label", { for: id }, label), control);
+  if (hint) {
+    const hid = id + "-h";
+    wrap.append(h("p", { class: "hint", id: hid }, hint));
+    control.setAttribute("aria-describedby", hid);
+  }
+  return wrap;
+}
+
+// input builds a text-like input with an initial value.
+function input(type, value, attrs) {
+  const el = h("input", Object.assign({ type, autocomplete: "off", spellcheck: "false" }, attrs || {}));
+  el.value = value == null ? "" : value;
+  return el;
+}
+
+// textarea builds a multi-line input with an initial value.
+function textarea(value, rows, attrs) {
+  const el = h("textarea", Object.assign({ rows: rows || 4 }, attrs || {}));
+  el.value = value || "";
+  return el;
+}
+
+// switchEl is an on/off toggle (role "switch"). onChange may be async and may
+// return false to refuse the change, which reverts the switch. texts, if given,
+// is [offText, onText] shown beside the switch; label is then read by screen
+// readers only.
+function switchEl(label, checked, onChange, texts) {
+  let on = !!checked;
+  const state = texts ? h("span", { class: "switch-state" }, texts[on ? 1 : 0]) : null;
+  const btn = h("button", { type: "button", role: "switch", class: "switch", "aria-checked": String(on), "aria-label": texts ? label : null },
+    h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })),
+    texts ? state : h("span", { class: "switch-label" }, label));
+  const set = (v) => { on = v; btn.setAttribute("aria-checked", String(on)); if (state) state.textContent = texts[on ? 1 : 0]; };
+  btn.addEventListener("click", async () => {
+    const want = !on;
+    set(want);
+    btn.disabled = true;
+    let keep = true;
+    try { if (onChange) keep = (await onChange(want)) !== false; } finally { btn.disabled = false; }
+    if (!keep) set(!want);
+  });
+  return { el: btn, get value() { return on; }, set };
+}
+
+// statusLight shows a coloured dot plus a text label, so colour is never the
+// only signal. state is one of ok, bad, warn, busy, off.
+function statusLight(state, text) {
+  return h("span", { class: "light light-" + state }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { class: "light-text" }, text));
+}
+
+// badge is a small neutral or coloured label.
+function badge(text, kind) { return h("span", { class: "badge " + (kind || "") }, text); }
+
+// checkbox is a labelled checkbox; read .box.checked.
+function checkbox(label, checked) {
+  const box = h("input", { type: "checkbox" });
+  box.checked = !!checked;
+  return { box, el: h("label", { class: "check" }, box, h("span", {}, label)) };
+}
+
+// button builds a button with optional kind (primary, danger, ghost).
+function button(text, onclick, kind, attrs) {
+  return h("button", Object.assign({ type: "button", class: "btn " + (kind || ""), onclick }, attrs || {}), text);
+}
+
+// busy runs an async action while disabling a button and showing a label, then
+// restores it. It returns the action's result.
+async function busy(btn, label, action) {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try { return await action(); } finally { btn.disabled = false; btn.textContent = old; }
+}
+
+// ---- listbox (shared by select and combo) -------------------------------
+
+// listbox builds the popup list used by the custom select and combo box. Items
+// are {value, label, detail}. It tracks the highlighted option for keyboard use.
+function listbox(onPick) {
+  const ul = h("ul", { role: "listbox", class: "lb", id: nextId("lb"), tabindex: "-1" });
+  let items = [], active = -1, emptyText = "Nothing to show";
+  const mark = () => {
+    [...ul.children].forEach((li, i) => {
+      li.classList.toggle("active", i === active);
+      if (i === active && li.scrollIntoView) li.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const api = {
+    ul,
+    // set replaces the options. selected is highlighted first.
+    set(list, selected, empty) {
+      items = list;
+      emptyText = empty || emptyText;
+      ul.replaceChildren(...list.map((it, i) => h("li", {
+        role: "option", id: ul.id + "-" + i, class: "opt", "aria-selected": String(it.value === selected),
+        onmousedown: (e) => { e.preventDefault(); onPick(it); },
+      }, h("span", { class: "opt-main" }, it.label), it.detail ? h("span", { class: "opt-detail" }, it.detail) : null)));
+      if (!list.length) ul.append(h("li", { class: "opt-empty", role: "presentation" }, emptyText));
+      active = Math.max(0, list.findIndex((it) => it.value === selected));
+      if (!list.length) active = -1;
+      mark();
+    },
+    // move highlights the next or previous option (wrapping).
+    move(d) {
+      if (!items.length) return;
+      active = (active + d + items.length) % items.length;
+      mark();
+    },
+    // edge highlights the first (-1) or last (1) option.
+    edge(side) { if (items.length) { active = side < 0 ? 0 : items.length - 1; mark(); } },
+    current() { return items[active]; },
+    get activeId() { return active >= 0 ? ul.id + "-" + active : ""; },
+    get size() { return items.length; },
+  };
+  return api;
+}
+
+// select is a custom drop-down list. options are {value, label, detail}.
+// It follows the ARIA "select-only combobox" pattern.
+function select(options, value, onChange, label) {
+  let opts = options, current = value;
+  const lb = listbox((it) => pick(it));
+  const btn = h("button", {
+    type: "button", class: "select-btn", role: "combobox", "aria-haspopup": "listbox", "aria-expanded": "false",
+    "aria-controls": lb.ul.id, "aria-label": label || null,
+  });
+  const wrap = h("div", { class: "select" }, btn, lb.ul);
+  lb.ul.hidden = true;
+  const show = () => {
+    const it = opts.find((o) => o.value === current);
+    btn.replaceChildren(h("span", { class: "select-text" }, it ? it.label : "Choose…"), icon("down"));
+  };
+  const open = () => { lb.set(opts, current); lb.ul.hidden = false; btn.setAttribute("aria-expanded", "true"); btn.setAttribute("aria-activedescendant", lb.activeId); };
+  const close = () => { lb.ul.hidden = true; btn.setAttribute("aria-expanded", "false"); btn.removeAttribute("aria-activedescendant"); };
+  function pick(it) { current = it.value; show(); close(); btn.focus(); if (onChange) onChange(current); }
+  btn.addEventListener("click", () => (lb.ul.hidden ? open() : close()));
+  btn.addEventListener("blur", close);
+  btn.addEventListener("keydown", (e) => {
+    const isOpen = !lb.ul.hidden;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!isOpen) open(); else lb.move(e.key === "ArrowDown" ? 1 : -1);
+      btn.setAttribute("aria-activedescendant", lb.activeId);
+    } else if (e.key === "Home" || e.key === "End") {
+      if (isOpen) { e.preventDefault(); lb.edge(e.key === "Home" ? -1 : 1); btn.setAttribute("aria-activedescendant", lb.activeId); }
+    } else if ((e.key === "Enter" || e.key === " ") && isOpen) {
+      e.preventDefault();
+      if (lb.current()) pick(lb.current()); else close();
+    } else if (e.key === "Escape" && isOpen) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  show();
+  return {
+    el: wrap, btn,
+    get value() { return current; },
+    set value(v) { current = v; show(); },
+    // setOptions swaps the choices, keeping the value if it still exists.
+    setOptions(list) { opts = list; if (!list.some((o) => o.value === current)) current = list.length ? list[0].value : ""; show(); },
+  };
+}
+
+// combo is a text box with a filtered suggestion list. Any typed value is
+// allowed; suggestions only help. setState shows loading or a problem message.
+function combo(value, attrs) {
+  let all = [], note = "";
+  const lb = listbox((it) => { inp.value = it.value; close(); inp.dispatchEvent(new Event("input", { bubbles: true })); });
+  const inp = h("input", Object.assign({
+    type: "text", class: "combo-input", role: "combobox", autocomplete: "off", spellcheck: "false", "aria-autocomplete": "list",
+    "aria-expanded": "false", "aria-controls": lb.ul.id,
+  }, attrs || {}));
+  inp.value = value || "";
+  const wrap = h("div", { class: "combo" }, inp, lb.ul);
+  lb.ul.hidden = true;
+  const noteEl = h("div", { class: "combo-note", hidden: true });
+  lb.ul.after(noteEl);
+  const refresh = () => {
+    const q = inp.value.trim().toLowerCase();
+    const list = all.filter((m) => !q || m.value.toLowerCase().includes(q) || (m.label || "").toLowerCase().includes(q)).slice(0, 200);
+    lb.set(list, inp.value, note || (all.length ? "No match. Your text will be used as typed." : "No suggestions. Type a model name."));
+    inp.setAttribute("aria-activedescendant", lb.activeId);
+    noteEl.hidden = !note || !list.length;
+    noteEl.textContent = note;
+  };
+  const open = () => { refresh(); lb.ul.hidden = false; inp.setAttribute("aria-expanded", "true"); };
+  function close() { lb.ul.hidden = true; inp.setAttribute("aria-expanded", "false"); }
+  inp.addEventListener("focus", open);
+  inp.addEventListener("click", () => { if (lb.ul.hidden) open(); });
+  inp.addEventListener("input", () => { if (lb.ul.hidden) open(); else refresh(); });
+  inp.addEventListener("blur", close);
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (lb.ul.hidden) open(); else lb.move(e.key === "ArrowDown" ? 1 : -1);
+      inp.setAttribute("aria-activedescendant", lb.activeId);
+    } else if (e.key === "Enter" && !lb.ul.hidden && lb.current() && inp.value !== lb.current().value) {
+      e.preventDefault();
+      lb.current() && (inp.value = lb.current().value);
+      close();
+    } else if (e.key === "Escape" && !lb.ul.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  return {
+    el: wrap, input: inp,
+    get value() { return inp.value.trim(); },
+    set value(v) { inp.value = v; },
+    // setOptions provides suggestions: [{value, label, detail}].
+    setOptions(list, message) { all = list; note = message || ""; if (!lb.ul.hidden) refresh(); },
+  };
+}
+
+// ---- dialogs -------------------------------------------------------------
+
+// openDialog shows content in a modal <dialog> and resolves with what the
+// content passes to close(). Escape or the close button resolves with null.
+function openDialog(title, build, wide) {
+  return new Promise((resolve) => {
+    const dlg = h("dialog", { class: "dialog" + (wide ? " wide" : ""), "aria-labelledby": "dlg-title" });
+    const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
+    dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); });
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) done(null); });
+    dlg.append(h("div", { class: "dialog-head" }, h("h2", { id: "dlg-title" }, title), iconButton("x", "Close", () => done(null))), build(done));
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+// confirmDialog asks a yes/no question. It resolves true only on confirm.
+async function confirmDialog(title, body, confirmLabel, danger) {
+  const ok = await openDialog(title, (done) => h("div", { class: "dialog-body" },
+    h("p", {}, body),
+    h("div", { class: "row end" }, button("Cancel", () => done(null), "ghost"), button(confirmLabel || "Confirm", () => done(true), danger ? "danger" : "primary", { autofocus: true }))));
+  return ok === true;
+}
+
+// promptDialog asks for one line of text. It resolves with the text or null.
+async function promptDialog(title, label, value, maxlength) {
+  return openDialog(title, (done) => {
+    const inp = input("text", value, { maxlength: maxlength || 120 });
+    const form = h("form", { class: "dialog-body" }, field(label, inp),
+      h("div", { class: "row end" }, button("Cancel", () => done(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save")));
+    form.addEventListener("submit", (e) => { e.preventDefault(); done(inp.value); });
+    setTimeout(() => inp.select(), 0);
+    return form;
+  });
+}
+
+// ---- Markdown ------------------------------------------------------------
+
+// safeUrl allows only web and mail links, so a reply cannot smuggle a
+// javascript: or data: URL into the page.
+function safeUrl(u) { return /^(https?:\/\/|mailto:)/i.test(u) ? u : null; }
+
+// inlineMd turns **bold**, *italic*, `code` and [text](url) into DOM nodes.
+function inlineMd(text) {
+  const out = [];
+  const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[[^\]\n]+\]\([^\s)]+\))|(\*[^*\n]+\*)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const t = m[0];
+    if (m[1]) out.push(h("code", {}, t.slice(1, -1)));
+    else if (m[2]) out.push(h("strong", {}, t.slice(2, -2)));
+    else if (m[4]) out.push(h("em", {}, t.slice(1, -1)));
+    else {
+      const i = t.indexOf("](");
+      const href = safeUrl(t.slice(i + 2, -1));
+      out.push(href ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, t.slice(1, i)) : t);
+    }
+    last = m.index + t.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+// codeBlock renders a fenced code block with a copy button.
+function codeBlock(code, lang) {
+  const copy = h("button", { type: "button", class: "code-copy", onclick: async () => {
+    try { await navigator.clipboard.writeText(code); copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); } catch (e) { toast("Copy is not available here.", "bad"); }
+  } }, "Copy");
+  return h("div", { class: "code" }, h("div", { class: "code-bar" }, h("span", {}, lang || "text"), copy), h("pre", {}, h("code", {}, code)));
+}
+
+// renderMarkdown converts a reply to safe DOM. It supports paragraphs,
+// headings, lists, quotes and code blocks; anything else shows as plain text.
+function renderMarkdown(src) {
+  const root = h("div", { class: "md" });
+  const lines = src.replace(/\r\n/g, "\n").split("\n");
+  let i = 0, para = [];
+  const flush = () => { if (para.length) { root.append(h("p", {}, inlineMd(para.join("\n")))); para = []; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^```\s*([\w+-]*)\s*$/);
+    if (fence) {
+      flush();
+      const body = [];
+      i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) body.push(lines[i++]);
+      i++;
+      root.append(codeBlock(body.join("\n"), fence[1]));
+      continue;
+    }
+    const head = line.match(/^(#{1,4})\s+(.*)$/);
+    if (head) { flush(); root.append(h("h" + Math.min(6, head[1].length + 2), {}, inlineMd(head[2]))); i++; continue; }
+    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+      flush();
+      const ordered = /^\s*\d+\./.test(line);
+      const items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(h("li", {}, inlineMd(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ""))));
+      root.append(h(ordered ? "ol" : "ul", {}, items));
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      flush();
+      const q = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ""));
+      root.append(h("blockquote", {}, inlineMd(q.join("\n"))));
+      continue;
+    }
+    if (line.trim() === "") { flush(); i++; continue; }
+    para.push(line);
+    i++;
+  }
+  flush();
+  return root;
+}

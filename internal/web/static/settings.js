@@ -1,0 +1,466 @@
+// Falco web UI: the settings screen. Settings are grouped into vertical tabs:
+// Agent, Models, Tools, Skills and Advanced. Everyday choices live in the first
+// tabs; limits that rarely need changing are kept in Advanced.
+"use strict";
+
+const SETTINGS_TABS = [
+  { id: "agent", label: "Agent", icon: "chat", sub: "Name, description and behaviour", build: agentTab },
+  { id: "models", label: "Models", icon: "sliders", sub: "Providers and which model does what", build: modelsTab },
+  { id: "tools", label: "Tools", icon: "tool", sub: "Connected tool servers (MCP)", build: toolsTab },
+  { id: "skills", label: "Skills", icon: "tasks", sub: "Built-in abilities and your preferences", build: skillsTab },
+  { id: "advanced", label: "Advanced", icon: "sliders", sub: "Limits and context handling", build: advancedTab },
+];
+
+// settingsView builds the tabbed settings screen into root. tabId picks the open tab.
+async function settingsView(root, tabId) {
+  const tab = SETTINGS_TABS.find((t) => t.id === tabId) || SETTINGS_TABS[0];
+  const list = h("div", { class: "tabs", role: "tablist", "aria-orientation": "vertical", "aria-label": "Settings sections" });
+  const panel = h("div", { class: "tabpanel", role: "tabpanel", id: "tabpanel", "aria-labelledby": "tab-" + tab.id, tabindex: "-1" });
+  const buttons = SETTINGS_TABS.map((t) => {
+    const b = h("a", {
+      role: "tab", id: "tab-" + t.id, class: "tab" + (t === tab ? " current" : ""), href: "#/settings/" + t.id,
+      "aria-selected": String(t === tab), "aria-controls": "tabpanel", tabindex: t === tab ? "0" : "-1",
+    }, icon(t.icon), h("span", { class: "tab-text" }, h("span", { class: "tab-name" }, t.label), h("span", { class: "tab-sub" }, t.sub)));
+    return b;
+  });
+  list.append(...buttons);
+  // Arrow keys move between tabs, as in the ARIA tabs pattern.
+  list.addEventListener("keydown", (e) => {
+    const keys = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 };
+    const i = buttons.indexOf(document.activeElement);
+    if (i < 0) return;
+    let n = -1;
+    if (keys[e.key]) n = (i + keys[e.key] + buttons.length) % buttons.length;
+    else if (e.key === "Home") n = 0;
+    else if (e.key === "End") n = buttons.length - 1;
+    if (n < 0) return;
+    e.preventDefault();
+    buttons[n].focus();
+  });
+  root.replaceChildren(h("div", { class: "settings" }, h("h1", { class: "page-title" }, "Settings"), h("div", { class: "settings-body" }, list, panel)));
+  panel.append(h("h2", { class: "panel-title" }, tab.label), h("p", { class: "lede" }, tab.sub));
+  const body = h("div", { class: "panel-body" }, h("p", { class: "loading" }, "Loading…"));
+  panel.append(body);
+  let cleanup = null;
+  try { cleanup = await tab.build(body); } catch (e) { body.replaceChildren(h("p", { class: "notice bad" }, "Could not load this page. " + (e && e.message || ""))); }
+  return () => { if (typeof cleanup === "function") cleanup(); };
+}
+
+// card is a titled block used to group related settings.
+function card(title, desc, ...children) {
+  return h("section", { class: "card" }, h("header", { class: "card-head" }, h("h3", {}, title), desc ? h("p", { class: "hint" }, desc) : null), ...children);
+}
+
+// loadOr fetches a path and returns data, or shows the error inside box and returns null.
+async function loadOr(box, path) {
+  const r = await api("GET", path);
+  if (!r.ok) { box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return null; }
+  return r.data;
+}
+
+// ---- Agent tab ---------------------------------------------------------------
+
+// agentTab edits the agent's name, description, personality and general instructions.
+async function agentTab(box) {
+  const d = await loadOr(box, "/api/instructions");
+  if (!d) return;
+  const name = input("text", d.agent_name, { maxlength: 80, placeholder: "Falco" });
+  const desc = textarea(d.agent_description, 3, { maxlength: 500, placeholder: "What this agent is for, in a sentence or two" });
+  const pers = textarea(d.personality, 6, { maxlength: 16384, placeholder: "How the agent should sound and behave" });
+  const gen = textarea(d.general_instructions, 8, { maxlength: 12288, placeholder: "Standing rules it should always follow" });
+  const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
+  const form = h("form", { class: "stack" },
+    card("Identity", "Shown in the chat and told to the agent.", field("Name", name, "The agent introduces itself with this name."), field("Description", desc, "A short note for you. It is also given to the agent as context.")),
+    card("Behaviour", "Tone and standing rules.", field("Personality", pers, "Tone and style of replies."), field("General instructions", gen, "Rules that apply to every chat.")),
+    h("div", { class: "row end" }, save));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await busy(save, "Saving…", () => api("PUT", "/api/instructions", {
+      personality: pers.value, general_instructions: gen.value, agent_name: name.value.trim(), agent_description: desc.value.trim() }));
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    agentName = name.value.trim() || "Falco";
+    toast("Saved.");
+  });
+  box.replaceChildren(form);
+}
+
+// ---- Models tab --------------------------------------------------------------
+
+// hostOf returns the host part of a URL, or an empty string.
+function hostOf(u) { try { return new URL(u).hostname; } catch (e) { return ""; } }
+
+// modelPicker builds a provider drop-down plus a model box that fills itself in
+// from the chosen provider. It returns {el, get(), setBusy()}.
+function modelPicker(models, current) {
+  const providers = models.providers.filter((p) => p.enabled);
+  const provOpts = providers.map((p) => ({ value: p.id, label: p.name, detail: hostOf(p.settings && p.settings.base_url) }));
+  const start = current && providers.some((p) => p.id === current.instance_id) ? current.instance_id : (providers[0] ? providers[0].id : "");
+  const model = combo(current ? current.model : "", { "aria-label": "Model", placeholder: "Choose or type a model" });
+  const prov = select(provOpts, start, () => load(), "Provider");
+  const stream = switchEl("Stream replies", current ? current.stream : true, null, ["Off", "On"]);
+  let seq = 0;
+
+  // load asks the provider for its models and offers them as suggestions.
+  async function load() {
+    const id = prov.value;
+    if (!id) return;
+    const n = ++seq;
+    model.setOptions([], "Loading models…");
+    const p = providers.find((x) => x.id === id);
+    const r = await api("POST", "/api/providers/" + encodeURIComponent(id) + "/list-models");
+    if (n !== seq) return;
+    let list = r.ok && r.data.models ? r.data.models : [];
+    let note = "";
+    if (!r.ok) note = errMsg(r) + " You can still type a model name.";
+    else if (r.data.error) note = r.data.error + " You can still type a model name.";
+    if (!list.length && hostOf(p && p.settings && p.settings.base_url).includes("openrouter")) {
+      const c = await api("GET", "/api/catalog");
+      if (n !== seq) return;
+      if (c.ok && c.data.models) list = c.data.models;
+    }
+    model.setOptions(list.map((m) => ({ value: m.id, label: m.name && m.name !== m.id ? m.name : m.id, detail: m.name && m.name !== m.id ? m.id : (m.context_length ? m.context_length.toLocaleString() + " tokens" : "") })), list.length ? "" : (note || "No models were listed. Type a model name."));
+  }
+  if (provOpts.length) load();
+  const el = h("div", { class: "picker" }, field("Provider", prov.el), field("Model", model.el, "Pick from the list or type any model name."),
+    h("div", { class: "field" }, stream.el));
+  return { el, get: () => ({ instance_id: prov.value, model: model.value, stream: stream.value }), hasProviders: provOpts.length > 0 };
+}
+
+// testReport shows what the capability check found.
+function testReport(test) {
+  if (!test) return null;
+  const row = (label, t) => h("li", {}, statusLight(t && t.passed ? "ok" : "bad", label + ": " + (t && t.passed ? "passed" : (t && t.detail) || "failed")));
+  return h("ul", { class: "report" }, row("Replies with text", test.text), row("Can call tools", test.tool_call));
+}
+
+// modelsTab manages providers, the main model, the default worker and worker presets.
+async function modelsTab(box) {
+  let models = await loadOr(box, "/api/models");
+  if (!models) return;
+  const render = async () => {
+    const m = await loadOr(box, "/api/models");
+    if (!m) return;
+    models = m;
+    box.replaceChildren(providersCard(), roleCard("Main model", "The model you chat with. It must support tool calls.", "orchestrator"),
+      roleCard("Default worker model", "Used by background tasks. Optional.", "worker"), presetsCard());
+  };
+
+  // providersCard lists connected providers with add, key and remove actions.
+  function providersCard() {
+    const rows = models.providers.map((p) => {
+      const host = hostOf(p.settings && p.settings.base_url);
+      const keyState = p.configured_secrets && p.configured_secrets.length ? "Key saved" : "No key";
+      const en = switchEl("Enabled", p.enabled, async (v) => {
+        const r = await api("PUT", "/api/providers/" + encodeURIComponent(p.id), { enabled: v });
+        if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+        render();
+      }, ["Off", "On"]);
+      const actions = h("div", { class: "row" }, button("Change key", () => changeKey(p), "small ghost"),
+        p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger") : null);
+      return h("li", { class: "item" }, h("div", { class: "item-main" }, h("strong", {}, p.name), h("span", { class: "hint" }, host + " · " + keyState)), en.el, actions);
+    });
+    return card("Providers", "Services that run models for you.", h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "No providers yet.")),
+      h("div", { class: "row" }, button("Add a provider", addProvider, "primary")));
+  }
+
+  // roleCard edits one role (main or worker) with test-then-save.
+  function roleCard(title, desc, role) {
+    const cur = models.roles[role];
+    const pk = modelPicker(models, cur);
+    const out = h("div", { class: "report-slot", "aria-live": "polite" });
+    const saveBtn = h("button", { type: "button", class: "btn primary" }, "Test and save");
+    saveBtn.addEventListener("click", () => saveRole(role, pk, out, saveBtn));
+    const active = cur ? statusLight("ok", "Active: " + cur.model) : statusLight("off", "Not set");
+    const children = [h("div", { class: "row between" }, active), pk.hasProviders ? pk.el : h("p", { class: "hint" }, "Add a provider first."), out];
+    if (pk.hasProviders) children.push(h("div", { class: "row end" }, saveBtn));
+    return card(title, desc, ...children);
+  }
+  async function saveRole(role, pk, out, btn) {
+    const v = pk.get();
+    if (!v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter or choose a model first.")); return; }
+    out.replaceChildren(statusLight("busy", "Testing the model…"));
+    const r = await busy(btn, "Testing…", () => api("PUT", "/api/roles/" + role, v));
+    if (r.ok) { toast("Saved. The model passed its checks."); render(); return; }
+    fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), testReport(r.data && r.data.test));
+  }
+
+  // presetsCard manages named worker model presets.
+  function presetsCard() {
+    const rows = models.worker_models.map((w) => h("li", { class: "item" },
+      h("div", { class: "item-main" }, h("strong", {}, w.name), h("span", { class: "hint" }, w.model)),
+      button("Remove", async () => {
+        if (!await confirmDialog("Remove " + w.name + "?", "Tasks can no longer be given this model.", "Remove", true)) return;
+        const r = await api("DELETE", "/api/worker-models/" + encodeURIComponent(w.name));
+        if (!r.ok) toast(errMsg(r), "bad"); else render();
+      }, "small ghost danger")));
+    return card("Worker model presets", "Named models the agent can pick for particular tasks, for example a cheaper or faster one.",
+      h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "None yet.")),
+      h("div", { class: "row" }, button("Add a preset", addPreset, "primary")));
+  }
+  async function addPreset() {
+    if (!models.providers.some((p) => p.enabled)) { toast("Add a provider first.", "bad"); return; }
+    const done = await openDialog("Add a worker model preset", (close) => {
+      const nm = input("text", "", { maxlength: 64, placeholder: "fast" });
+      const pk = modelPicker(models, null);
+      const out = h("div", { "aria-live": "polite" });
+      const save = h("button", { type: "submit", class: "btn primary" }, "Test and save");
+      const f = h("form", { class: "dialog-body stack" }, field("Name", nm, "Letters, digits, dot, underscore and hyphen."), pk.el, out,
+        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
+      f.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const v = pk.get();
+        if (!nm.value.trim() || !v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter a name and a model.")); return; }
+        const r = await busy(save, "Testing…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
+        if (r.ok) close(true); else fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), testReport(r.data && r.data.test));
+      });
+      return f;
+    }, true);
+    if (done) { toast("Preset saved."); render(); }
+  }
+  async function changeKey(p) {
+    const done = await openDialog("Key for " + p.name, (close) => {
+      const key = input("password", "", { autocomplete: "new-password", placeholder: "Paste a new key" });
+      const f = h("form", { class: "dialog-body stack" }, field("API key", key, "Stored on this computer. It is never shown again."),
+        h("div", { class: "row end" }, button("Remove key", () => close("clear"), "ghost danger"), button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save key")));
+      f.addEventListener("submit", (e) => { e.preventDefault(); if (key.value) close("set:" + key.value); });
+      return f;
+    });
+    if (!done) return;
+    const body = done === "clear" ? { clear_api_key: true } : { api_key: done.slice(4) };
+    const r = await api("PUT", "/api/providers/" + encodeURIComponent(p.id), body);
+    if (!r.ok) toast(errMsg(r), "bad"); else { toast("Key updated."); render(); }
+  }
+  async function removeProvider(p) {
+    if (!await confirmDialog("Remove " + p.name + "?", "Its saved key is deleted. This fails if a model still uses it.", "Remove", true)) return;
+    const r = await api("DELETE", "/api/providers/" + encodeURIComponent(p.id));
+    if (!r.ok) toast(errMsg(r), "bad"); else render();
+  }
+
+  // addProvider walks through connecting a new provider with a few presets.
+  async function addProvider() {
+    const presets = [
+      { value: "openrouter", label: "OpenRouter", detail: "Many models, one key", url: "https://openrouter.ai/api/v1" },
+      { value: "openai", label: "OpenAI", detail: "api.openai.com", url: "https://api.openai.com/v1" },
+      { value: "ollama", label: "Ollama (this computer)", detail: "localhost, no key", url: "http://localhost:11434/v1" },
+      { value: "custom", label: "Other (OpenAI-compatible)", detail: "Your own address", url: "" },
+    ];
+    const done = await openDialog("Add a provider", (close) => {
+      const nm = input("text", "OpenRouter", { maxlength: 60 });
+      const url = input("url", presets[0].url, { placeholder: "https://…/v1" });
+      const key = input("password", "", { autocomplete: "new-password", placeholder: "Leave empty for local servers" });
+      const pre = select(presets, "openrouter", (v) => {
+        const p = presets.find((x) => x.value === v);
+        nm.value = p.value === "custom" ? "" : p.label.replace(" (this computer)", "");
+        url.value = p.url;
+      }, "Preset");
+      const ok = checkbox("", false);
+      const hostNote = h("span", {});
+      const upd = () => { hostNote.textContent = "I trust " + (hostOf(url.value) || "this address") + " to receive my messages and key."; };
+      upd(); url.addEventListener("input", upd);
+      ok.el.querySelector("span").replaceWith(hostNote);
+      const out = h("div", { "aria-live": "polite" });
+      const save = h("button", { type: "submit", class: "btn primary" }, "Add provider");
+      const f = h("form", { class: "dialog-body stack" }, field("Type", pre.el), field("Name", nm), field("Address", url), field("API key", key, "Stored on this computer."), ok.el, out,
+        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
+      f.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!ok.box.checked) { out.replaceChildren(h("p", { class: "notice bad" }, "Please confirm you trust this address.")); return; }
+        const host = hostOf(url.value);
+        const id = slugify(nm.value) || "provider";
+        const priv = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
+        const r = await busy(save, "Adding…", () => api("POST", "/api/providers", {
+          id, name: nm.value.trim(), base_url: url.value.trim(), api_key: key.value, approve: true,
+          allow_insecure_http: url.value.trim().startsWith("http://"), allow_private_network: priv }));
+        if (r.ok) close(true); else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+      });
+      return f;
+    }, true);
+    if (done) { toast("Provider added."); render(); }
+  }
+  await render();
+}
+
+// ---- Tools tab ---------------------------------------------------------------
+
+// toolsTab lists tool servers with a live status light and per-tool approval.
+async function toolsTab(box) {
+  let data = await loadOr(box, "/api/mcp");
+  if (!data) return;
+  let gone = false;
+  const lights = {};
+
+  // healthLight turns a server's health into a status light.
+  const healthLight = (s) => {
+    if (!s.enabled) return statusLight("off", "Off");
+    const hl = s.health || {};
+    if (hl.state === "ok") return statusLight("ok", "Connected · " + s.tools.length + (s.tools.length === 1 ? " tool" : " tools"));
+    if (hl.state === "error") return statusLight("bad", hl.detail || "Cannot connect");
+    return statusLight("warn", "Not checked yet");
+  };
+  const render = () => {
+    const banner = data.restart_required ? h("p", { class: "notice warn", role: "status" }, "Restart Falco for tool approval changes to take full effect.") : null;
+    fill(box, banner, data.servers.map(serverCard),
+      h("div", { class: "row" }, button("Add a tool server", addServer, "primary")));
+  };
+  const refresh = async () => { const d = await loadOr(box, "/api/mcp"); if (d) { data = d; render(); } };
+
+  // check runs discovery for one server and updates its light in place.
+  async function check(s, slot) {
+    slot.replaceChildren(statusLight("busy", "Checking…"));
+    const r = await api("POST", "/api/mcp/servers/" + encodeURIComponent(s.id) + "/discover");
+    if (gone) return;
+    await refresh();
+    if (!r.ok) toast(s.name + ": " + errMsg(r), "bad");
+  }
+
+  function serverCard(s) {
+    const slot = h("div", { class: "light-slot", "aria-live": "polite" }, healthLight(s));
+    lights[s.id] = slot;
+    const en = switchEl("Enabled", s.enabled, async (v) => {
+      const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id), { enabled: v });
+      if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+      refresh();
+    }, ["Off", "On"]);
+    const keySet = s.configured_secrets && s.configured_secrets.length;
+    const url = s.settings && s.settings.server_url ? hostOf(s.settings.server_url) : "";
+    const tools = s.tools.length ? h("ul", { class: "tools" }, s.tools.map((t) => toolRow(s, t))) : h("p", { class: "hint" }, s.enabled ? "No tools found yet. Use “Check now”." : "Turn the server on to see its tools.");
+    const actions = h("div", { class: "row" }, s.enabled ? button("Check now", () => check(s, slot), "small") : null,
+      button(keySet ? "Change key" : "Add key", () => setKey(s, keySet), "small ghost"),
+      !s.builtin ? button("Change address", () => setUrl(s), "small ghost") : null,
+      !s.builtin ? button("Remove", () => removeServer(s), "small ghost danger") : null);
+    return h("section", { class: "card server" }, h("header", { class: "card-head row between" }, h("div", {}, h("h3", {}, s.name, s.builtin ? badge("Built-in") : null), h("p", { class: "hint" }, url + (keySet ? " · Key saved" : " · No key"))), en.el),
+      slot, tools, actions);
+  }
+
+  // toolRow shows one tool with its approval switch.
+  function toolRow(s, t) {
+    const sw = switchEl("Approve " + t.name, t.approved, async (v) => {
+      if (v && t.billable && !await confirmDialog("This tool may cost money", t.name + " is marked as billable. Allow the agent to use it?", "Allow", false)) return false;
+      const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id) + "/tools/" + encodeURIComponent(t.name), { approved: v, version: t.version });
+      if (!r.ok) { toast(errMsg(r), "bad"); if (r.status === 409) refresh(); return false; }
+      refresh();
+    }, ["Blocked", "Allowed"]);
+    return h("li", { class: "tool" }, h("div", { class: "item-main" }, h("strong", {}, t.name, t.billable ? badge("May cost money", "warn") : null, t.recommended ? badge("Recommended") : null), h("span", { class: "hint" }, t.description || "")), sw.el);
+  }
+  async function setKey(s, has) {
+    const done = await openDialog("Key for " + s.name, (close) => {
+      const key = input("password", "", { autocomplete: "new-password", placeholder: "Paste a key" });
+      const f = h("form", { class: "dialog-body stack" }, field("API key", key, "Stored on this computer. It is never shown again."),
+        h("div", { class: "row end" }, has ? button("Remove key", () => close("clear"), "ghost danger") : null, button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save key")));
+      f.addEventListener("submit", (e) => { e.preventDefault(); if (key.value) close("set:" + key.value); });
+      return f;
+    });
+    if (!done) return;
+    const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id), done === "clear" ? { clear_api_key: true } : { api_key: done.slice(4) });
+    if (!r.ok) toast(errMsg(r), "bad"); else { toast("Key updated."); refresh(); }
+  }
+  async function setUrl(s) {
+    const v = await promptDialog("Address for " + s.name, "Server address (changing it resets tool approvals)", s.settings.server_url, 500);
+    if (v === null) return;
+    const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id), { server_url: v.trim() });
+    if (!r.ok) toast(errMsg(r), "bad"); else { toast("Address updated. Tool approvals were reset."); refresh(); }
+  }
+  async function removeServer(s) {
+    if (!await confirmDialog("Remove " + s.name + "?", "The server, its key and its tool approvals are deleted.", "Remove", true)) return;
+    const r = await api("DELETE", "/api/mcp/servers/" + encodeURIComponent(s.id));
+    if (!r.ok) toast(errMsg(r), "bad"); else refresh();
+  }
+  async function addServer() {
+    const done = await openDialog("Add a tool server", (close) => {
+      const nm = input("text", "", { maxlength: 60 });
+      const url = input("url", "", { placeholder: "https://example.com/mcp" });
+      const key = input("password", "", { autocomplete: "new-password", placeholder: "Optional" });
+      const ok = checkbox("", false);
+      const hostNote = h("span", {});
+      const upd = () => { hostNote.textContent = "I trust " + (hostOf(url.value) || "this address") + " with what the agent sends it."; };
+      upd(); url.addEventListener("input", upd);
+      ok.el.querySelector("span").replaceWith(hostNote);
+      const out = h("div", { "aria-live": "polite" });
+      const save = h("button", { type: "submit", class: "btn primary" }, "Add server");
+      const f = h("form", { class: "dialog-body stack" }, field("Name", nm), field("Address", url, "The MCP server's web address."), field("API key", key), ok.el, out,
+        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
+      f.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!ok.box.checked) { out.replaceChildren(h("p", { class: "notice bad" }, "Please confirm you trust this address.")); return; }
+        const host = hostOf(url.value);
+        const priv = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
+        const r = await busy(save, "Adding…", () => api("POST", "/api/mcp/servers", {
+          id: slugify(nm.value) || "server", name: nm.value.trim(), server_url: url.value.trim(), api_key: key.value, approve: true,
+          allow_insecure_http: url.value.trim().startsWith("http://"), allow_private_network: priv }));
+        if (r.ok) close(true); else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+      });
+      return f;
+    }, true);
+    if (done) { toast("Server added."); await refresh(); }
+  }
+
+  render();
+  // Check each enabled server once on opening so the lights are current.
+  for (const s of data.servers.filter((x) => x.enabled)) {
+    if (gone) break;
+    const slot = lights[s.id];
+    if (slot) await check(s, slot);
+  }
+  return () => { gone = true; };
+}
+
+// ---- Skills tab --------------------------------------------------------------
+
+// skillsTab shows each skill's built-in text and lets you add preferences.
+async function skillsTab(box) {
+  const d = await loadOr(box, "/api/skills");
+  if (!d) return;
+  if (!d.skills.length) { box.replaceChildren(h("p", { class: "hint" }, "There are no skills installed.")); return; }
+  box.replaceChildren(...d.skills.map((s) => {
+    const pref = textarea(s.preferences, 4, { maxlength: 8192, placeholder: "Your preferences for this skill" });
+    const save = h("button", { type: "submit", class: "btn primary small" }, "Save");
+    const f = h("form", { class: "stack" }, h("details", { class: "fold" }, h("summary", {}, "What this skill does"), h("pre", {}, s.core_text)),
+      field("Your preferences", pref, "Added to the skill's instructions."), h("div", { class: "row end" }, save));
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const r = await busy(save, "Saving…", () => api("PUT", "/api/skills/" + encodeURIComponent(s.id), { preferences: pref.value }));
+      if (!r.ok) toast(errMsg(r), "bad"); else toast("Saved.");
+    });
+    return card(s.id, "Version " + s.version, f);
+  }));
+}
+
+// ---- Advanced tab ------------------------------------------------------------
+
+const LIMIT_GROUPS = [
+  { title: "Background workers", desc: "How much work happens in the background.", items: [
+    ["max_concurrent_workers", "Tasks at the same time", "How many background tasks may run together."],
+    ["default_worker_tool_calls", "Tool calls per task (default)", "Used when the agent does not choose a limit."],
+    ["max_worker_tool_calls", "Tool calls per task (maximum)", "The most a single task may use."],
+    ["default_worker_seconds", "Seconds per task (default)", "Used when the agent does not choose a limit."],
+    ["max_worker_seconds", "Seconds per task (maximum)", "The longest a single task may run."]] },
+  { title: "Conversation", desc: "Limits for each chat reply.", items: [
+    ["max_orchestrator_tool_calls", "Tool calls per reply", "Stops runaway replies."],
+    ["max_model_retries", "Retries when a model fails", "Automatic tries before giving up."],
+    ["loop_threshold", "Repeat detection", "Stops the agent after this many identical steps."]] },
+  { title: "Long chats", desc: "How old messages are shortened when a chat gets long.", items: [
+    ["chunk_tokens", "Size of stored result pieces", "Tokens per piece."],
+    ["prune_trigger_percent", "Start shortening at (%)", "Share of the model's memory used."],
+    ["prune_target_percent", "Shorten down to (%)", "Must be lower than the start value."]] },
+];
+
+// advancedTab edits the numeric runtime limits, grouped by purpose.
+async function advancedTab(box) {
+  const d = await loadOr(box, "/api/settings/runtime");
+  if (!d) return;
+  const inputs = {};
+  const groups = LIMIT_GROUPS.map((g) => card(g.title, g.desc, ...g.items.map(([key, label, hint]) => {
+    inputs[key] = input("number", d[key], { min: "0", step: "1", inputmode: "numeric" });
+    return field(label, inputs[key], hint);
+  })));
+  const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
+  const form = h("form", { class: "stack" }, h("p", { class: "notice info" }, "These suit most people. Change them only if you know you need to."), ...groups, h("div", { class: "row end" }, save));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = {};
+    for (const k of Object.keys(inputs)) body[k] = parseInt(inputs[k].value, 10);
+    const r = await busy(save, "Saving…", () => api("PUT", "/api/settings/runtime", body));
+    if (!r.ok) toast(errMsg(r), "bad"); else toast("Saved.");
+  });
+  box.replaceChildren(form);
+}

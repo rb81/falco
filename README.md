@@ -1,58 +1,73 @@
 # Falco
 
-Falco is an open-source personal agent system in early development.
+Falco is a personal AI agent that runs on your own computer. You chat with it
+in your browser. For bigger jobs it starts background tasks, which you can
+follow on the Tasks page. Your data, keys and chat history stay on your
+machine.
 
-The current components store bounded, searchable text results and durable
-worker state and ordered messages in SQLite. A worker executor is tested with
-model and tool doubles, alongside an internal orchestrator gateway and bounded
-conversation loop. `cmd/falco` runs them behind a local web interface.
+## What you need
 
-## Requirements
+- A computer running Linux, macOS or Windows.
+- [Go](https://go.dev/dl/) 1.26 or newer, to build and run it.
+- An account with an AI provider such as [OpenRouter](https://openrouter.ai),
+  OpenAI, or a local server such as Ollama. The provider's model must support
+  tool calls.
 
-Go 1.26 or newer is required to build and test the current code.
-
-## Running
+## Start Falco
 
 ```sh
-go run ./cmd/falco   # then open http://127.0.0.1:8484 and set an administrator password
+go run ./cmd/falco
 ```
 
-The server listens on loopback only unless you give TLS files and an origin.
-See [Web server and application](docs/web.md) for flags, security model and
-limitations.
+Then open <http://127.0.0.1:8484> in your browser.
 
-## Development
+The first time, Falco asks you to choose a password (at least 15 characters).
+There is no email recovery, so keep it safe.
 
-Run the tests and checks from the project directory:
+## First-time setup
+
+1. Open **Settings → Models** and choose **Add a provider**. Pick your provider,
+   paste your API key and confirm you trust it.
+2. Under **Main model**, the model list fills in by itself. Choose one and press
+   **Test and save**. Falco checks that the model can reply and call tools
+   before it saves.
+3. Go to **Chat** and say hello.
+
+## Using Falco
+
+- **Chat**: Enter sends, Shift+Enter adds a new line. **Stop** ends a reply in
+  progress. Hover a message for **Copy**, **Edit and resend** and **Retry**.
+  Rename or delete a chat from its header.
+- **Tasks**: see what the agent is doing in the background. You can give a task
+  extra guidance or stop it.
+- **Settings**
+  - **Agent**: the name, description, personality and standing rules.
+  - **Models**: providers, the main model, the default worker model, and named
+    worker models.
+  - **Tools**: tool servers (MCP). A green light means connected. Each tool must
+    be approved before the agent may use it. Web search through Exa is built
+    in; add its key if you have one.
+  - **Skills**: built-in abilities and your preferences for them.
+  - **Advanced**: limits and how long chats are shortened. The defaults suit
+    most people.
+
+## Options
+
+| Flag | Meaning |
+| --- | --- |
+| `-data DIR` | Where Falco keeps its data. Default `~/.local/share/falco`. |
+| `-listen ADDR` | Address to listen on. Default `127.0.0.1:8484` (this computer only). |
+| `-origin URL`, `-tls-cert FILE`, `-tls-key FILE` | Needed together to make Falco reachable from other computers. Use HTTPS. |
+
+## For developers
 
 ```sh
 go test ./...
 go vet ./...
 ```
 
-## Documentation
-
-The guides in [docs](docs) document the current components and their boundaries:
-
-- [Storage and migrations](docs/storage.md)
-- [Administrator authentication](docs/auth.md)
-- [Encrypted secret storage](docs/secrets.md)
-- [Known-secret redaction](docs/redaction.md)
-- [Outbound HTTPS egress](docs/http-egress.md)
-- [Plugin metadata parser](docs/plugin-metadata.md)
-- [Plugin runtime](docs/plugin-runtime.md)
-- [Plugin registry and instances](docs/plugins.md)
-- [Application and model configuration](docs/appconfig.md)
-- [Skills store](docs/skills.md)
-- [Editable agent instructions](docs/instructions.md)
-- [External tool authorization](docs/tool-policy.md)
-- [Worker tool dispatcher](docs/tool-dispatch.md)
-- [Worker storage](docs/workers.md)
-- [Worker executor](docs/runner.md)
-- [Message inbox and transcript search](docs/inbox.md)
-- [Orchestrator operations](docs/orchestrator.md)
-- [Chat Completions codec](docs/chat-completions.md)
-- [Web server and application](docs/web.md)
+Technical notes for each part of the code are in [docs](docs). Start with
+[Web server and application](docs/web.md).
 
 ## License
 

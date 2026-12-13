@@ -1,5 +1,7 @@
 # Web server and application (`internal/web`, `internal/app`, `cmd/falco`)
 
+*Developer notes. If you only want to use Falco, read the [README](../README.md).*
+
 `cmd/falco` is the program. `internal/app` wires every component together.
 `internal/web` serves the JSON API and the built-in web page (plain HTML, CSS
 and JavaScript embedded in the binary; no CDN, no external requests).
@@ -33,8 +35,8 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   configured origin.
 - JSON bodies must be `application/json`, have no unknown fields, and stay
   under the size limit (413 otherwise).
-- Responses carry a strict CSP (`default-src 'self'`, no inline script or
-  style), `nosniff`, `no-referrer`, frame denial and `no-store` for API data.
+- Responses carry a strict CSP (`default-src 'none'`, scripts, styles, images
+  and connections from this origin only; no inline script or style), `nosniff`, `no-referrer`, frame denial and `no-store` for API data.
 - Text from the API (model output, tool output, worker logs) is passed through
   the live redactor and is shown with `textContent` only. Tool and worker text is
   marked untrusted in the UI.
@@ -49,14 +51,19 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   `PUT|DELETE worker-models/{name}`. Saving a role or worker model first runs a
   text test and a tool-call test; a failing choice is **not** saved (422).
   Plain HTTP and private addresses need explicit approval flags.
-- Settings: `settings/runtime`, `instructions`, `skills`, `skills/{id}`
+- Settings: `settings/runtime`, `instructions` (personality, general instructions, agent name and
+  description), `skills`, `skills/{id}`
   (preferences only; core text is not editable).
-- Tools (MCP): `mcp`, `mcp/servers`, `…/{id}/discover`, `…/{id}/tools/{name}`
+- Tools (MCP): `mcp` (each server carries a `health` state: `ok`, `error`,
+  `unchecked` or `off`, set by the last `discover`), `mcp/servers`, `…/{id}/discover`, `…/{id}/tools/{name}`
   (approve with the version you saw; 409 if it changed). New tools are denied
   until approved. The Exa instance can be toggled and given a key, but cannot be
   deleted or re-addressed.
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
-  `…/stream` (SSE: `messages`, `pending`, `status`, `snapshot`, `turn_end`,
+  `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,
+  `…/stop`, `…/rewind` (`{from, content?}`: drop that user message and all
+  after it, then resend it, or resend `content` instead; this is retry and
+  edit), `…/stream` (SSE: `messages`, `pending`, `status`, `snapshot`, `turn_end`,
   `error`). The stream is read with `fetch` so the headers can be sent.
   Sending while the agent is busy queues the message (interruption).
 - Tasks: `workers`, `workers/{id}`, `…/logs`, `…/stop`, `…/guidance`,
@@ -78,11 +85,19 @@ models). Saving a role, worker model, provider, setting, skill or tool calls
 worker limits and concurrency. On start, workers left running are marked interrupted and pending conversations
 are woken.
 
-## Accessibility
+## The page
 
-Semantic landmarks, a skip link, labelled fields, focus moved to the heading
-on view change, `aria-live` regions for streamed replies and errors, full
-keyboard use (Ctrl+Enter sends), visible focus and high-contrast colours.
+Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
+component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
+`chat.js`, `settings.js` and `app.js` (login, navigation, tasks). Styles are in
+`app.css`. Everything is built with `textContent`; Markdown is rendered by our
+own small renderer that never produces raw HTML. Screens: Chat (conversation
+list, stop, retry, edit and resend, rename, delete), Tasks, and Settings with
+vertical tabs (Agent, Models, Tools, Skills, Advanced).
+
+Accessibility: landmarks, skip link, labelled fields, ARIA tabs, listboxes and
+switches with keyboard use, live regions for replies and errors, visible focus,
+reduced-motion support and contrast checked for light and dark themes.
 
 ## Limitations
 
@@ -97,8 +112,9 @@ keyboard use (Ctrl+Enter sends), visible focus and high-contrast colours.
   summaries in memory: it prunes inside a database transaction, where a model
   call would deadlock the single database connection. Workers use the model
   summariser and a stored summary.
-- A running orchestrator turn cannot be cancelled; interruption queues a new
-  message that is handled next.
+- Stop cancels the running turn. If it lands in the middle of a tool call the
+  chat may be marked "needs review" and must be marked reviewed before it
+  continues. Deleting or rewinding such a chat needs that review first.
 - Tool listings reach models as prompt text because the codec has no dynamic
   tool list.
 - Worker-model capability tests cover text and tool calls only.

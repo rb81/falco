@@ -1,29 +1,31 @@
 <!doctype html>
-<!-- Falco web UI shell. All content is built by app.js with textContent only;
-     there is no inline script or style, so the strict CSP applies. -->
+<!-- Falco web UI shell. Every piece of content is built by the scripts with
+     textContent only; there is no inline script or style, so the strict
+     content security policy applies. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Falco</title>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<header class="bar">
-  <h1>Falco</h1>
-  <nav id="nav" aria-label="Sections" hidden>
-    <button type="button" data-view="chat">Chat</button>
-    <button type="button" data-view="tasks">Tasks</button>
-    <button type="button" data-view="models">Models</button>
-    <button type="button" data-view="settings">Settings</button>
-    <button type="button" data-view="tools">Tools</button>
-    <button type="button" id="logout">Log out</button>
+<div id="app" class="app" hidden>
+  <nav id="rail" class="rail" aria-label="Main">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Falco</span></div>
+    <ul id="rail-links" class="rail-links"></ul>
+    <button type="button" id="logout" class="rail-out"></button>
   </nav>
-</header>
-<div id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-<div id="banner" class="banner" role="alert" hidden></div>
-<main id="main"><noscript><p>Falco needs JavaScript to run its interface.</p></noscript></main>
+  <main id="main" class="main" tabindex="-1"></main>
+</div>
+<div id="auth" class="auth" hidden></div>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<noscript><p class="noscript">Falco needs JavaScript to run its interface.</p></noscript>
+<script src="/ui.js"></script>
+<script src="/chat.js"></script>
+<script src="/settings.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
