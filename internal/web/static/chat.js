@@ -1,338 +1,489 @@
-// Falco web UI: the chat screen. It lists conversations, shows the live
-// transcript (streamed over fetch, because EventSource cannot send the headers
-// the API requires) and offers stop, retry, edit and resend on messages.
+// Falco web UI: the chat screen and the chat list in the sidebar.
+//
+// The transcript is drawn by a small keyed renderer: every message or group of
+// tool steps has a stable key, is created once, and is only touched again when
+// its own data changes. Events from the server only change state and ask for a
+// redraw; redraws are batched into one per animation frame. This keeps long
+// tool runs (hundreds of steps) smooth and stops text from flickering or
+// disappearing while a reply streams in.
+//
+// The stream is read with fetch because EventSource cannot send the headers
+// the API requires.
 "use strict";
 
 let agentName = "Falco"; // display name of the assistant; updated from settings
 
-const RUN_NOTES = {
-  limit_reached: "Stopped: it reached its limit for one reply. You can ask it to continue.",
-  stopped: "Stopped.",
-  interrupted: "The last run was interrupted. You can retry.",
+// later runs a function on the next frame (or soon after, where there are no frames).
+const later = (fn) => (window.requestAnimationFrame ? window.requestAnimationFrame(fn) : setTimeout(fn, 16));
+
+// ---- chat list (sidebar) ---------------------------------------------------
+
+const Convs = {
+  list: [], current: "", box: null, timer: null,
+
+  // mount puts the list into the sidebar element and starts light polling.
+  mount(box) { this.box = box; },
+
+  // load fetches the list again and redraws it.
+  async load() {
+    const r = await api("GET", "/api/conversations");
+    if (!r.ok) return false;
+    this.list = r.data.conversations || [];
+    this.draw();
+    return true;
+  },
+
+  // titleOf is the display name of a chat.
+  titleOf(id) {
+    const c = this.list.find((x) => x.id === id);
+    return c && c.title ? c.title : "New chat";
+  },
+
+  // setCurrent marks which chat is open.
+  setCurrent(id) { this.current = id || ""; this.draw(); },
+
+  // draw renders the sidebar list.
+  draw() {
+    if (!this.box) return;
+    if (!this.list.length) { fill(this.box, h("p", { class: "conv-empty" }, "Your chats will appear here.")); return; }
+    fill(this.box, h("div", { class: "side-label" }, "Recent"), h("ul", { class: "conv-list" }, this.list.map((c) => h("li", {},
+      h("a", { class: "conv" + (c.id === this.current ? " current" : ""), href: "#/chat/" + c.id, "aria-current": c.id === this.current ? "page" : null },
+        h("span", { class: "conv-title" }, c.title || "New chat"),
+        c.state === "running" ? statusLight("busy", "Working") : null)))));
+  },
+
+  // start begins refreshing the list every few seconds while the page is visible.
+  start() { this.stop(); this.timer = setInterval(() => { if (!document.hidden) this.load(); }, 8000); },
+  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; },
 };
 
-// chatView builds the chat screen into root and returns a cleanup function.
-async function chatView(root) {
+// ---- explaining problems ---------------------------------------------------
+
+// explain turns a server error into a title, plain advice and whether the
+// problem is a limit (where "Continue" makes sense).
+function explain(text) {
+  const t = (text || "").toLowerCase();
+  if (t.includes("limit")) {
+    return { title: "This reply hit a safety limit", limit: true,
+      body: "It stopped before it finished, but your chat is safe. Choose Continue to let it carry on, or raise the limits under Settings, Advanced." };
+  }
+  if (t.includes("timeout") || t.includes("deadline")) {
+    return { title: "The model took too long to answer", body: "Nothing was lost. Try again, or pick a faster model under Settings, Models." };
+  }
+  return { title: "This reply failed", body: "Try again. If it keeps happening, check your model and tools under Settings." };
+}
+
+const OUTCOME_NOTES = {
+  stopped: "You stopped this reply.",
+  interrupted: "This reply was interrupted, for example by a restart. You can retry it.",
+};
+
+// ---- chat screen -----------------------------------------------------------
+
+// chatView builds the chat screen for conversation convId ("" is a new, empty
+// chat that is only created on the first message). It returns a cleanup function.
+async function chatView(root, convId) {
   const S = {
-    convs: [], current: "", messages: [], pending: [], run: { state: "idle", outcome: "", error: "" },
-    live: "", gen: 0, ctl: null, lastId: 0, closed: false, stick: true, hasModel: true,
+    id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", lastId: 0,
+    ctl: null, closed: false, stick: true, hasModel: true, editing: 0, queued: false, liveTimer: 0,
   };
+  const cache = new Map(); // block key -> {el, sig, upd}
 
   // ---- structure ---------------------------------------------------------
-  const listEl = h("ul", { class: "conv-list" });
-  const drawer = h("aside", { class: "convs", "aria-label": "Conversations" },
-    h("div", { class: "convs-head" }, h("h2", {}, "Chats"), button("New chat", () => newChat(), "ghost small")),
-    listEl);
-  const scrim = h("div", { class: "scrim", onclick: () => closeDrawer() });
-  const titleEl = h("h2", { class: "pane-title" }, "New chat");
-  const stateEl = h("div", { class: "pane-state" });
-  const renameBtn = iconButton("edit", "Rename chat", () => rename());
-  const deleteBtn = iconButton("trash", "Delete chat", () => remove());
-  const thread = h("div", { class: "thread", role: "log", "aria-label": "Conversation", tabindex: "0" });
   const inner = h("div", { class: "thread-inner" });
-  thread.append(inner);
+  const thread = h("div", { class: "thread", role: "log", "aria-label": "Conversation", tabindex: "0" }, inner);
+  const emptyEl = h("div", {});
+  const pendEl = h("div", { class: "pend" });
+  const liveEl = h("article", { class: "msg msg-assistant live", hidden: true });
+  const thinkEl = h("div", { class: "thinking", hidden: true, role: "status" }, h("span", { class: "typing", "aria-hidden": "true" }, h("span"), h("span"), h("span")), h("span", {}, "Working…"));
+  const tailEl = h("div", { class: "tail" }, pendEl, liveEl, thinkEl);
   const jump = h("button", { type: "button", class: "jump", hidden: true, onclick: () => scrollDown(true) }, icon("down"), "Latest");
   const notice = h("div", { class: "notice-slot" });
-  const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName + "…", "aria-label": "Message" });
+  const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName, "aria-label": "Message" });
   const sendBtn = h("button", { type: "submit", class: "send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
-  const stopBtn = h("button", { type: "button", class: "stop", title: "Stop", "aria-label": "Stop the reply", hidden: true, onclick: () => stop() }, icon("stop"), h("span", {}, "Stop"));
-  const form = h("form", { class: "composer" }, h("div", { class: "composer-box" }, box, stopBtn, sendBtn),
-    h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. You can send more while it works."));
-  const pane = h("section", { class: "pane", "aria-label": "Chat" },
-    h("header", { class: "pane-head" },
-      h("button", { type: "button", class: "icon-btn only-narrow", "aria-label": "Show chats", onclick: () => openDrawer() }, icon("menu")),
-      titleEl, stateEl, renameBtn, deleteBtn),
-    h("div", { class: "thread-wrap" }, thread, jump), notice, form);
-  const wrap = h("div", { class: "chat" }, drawer, scrim, pane);
-  root.replaceChildren(wrap);
+  const stopBtn = h("button", { type: "button", class: "stop", hidden: true, onclick: () => stop() }, icon("stop"), h("span", {}, "Stop"));
+  const form = h("form", { class: "dock-inner" }, notice,
+    h("div", { class: "composer-box" }, box, stopBtn, sendBtn),
+    h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong."));
+  root.replaceChildren(h("div", { class: "chat" }, thread, jump, h("div", { class: "dock" }, form)));
+  inner.append(emptyEl, tailEl);
 
-  // ---- drawer (small screens) -------------------------------------------
-  function openDrawer() { wrap.classList.add("drawer-open"); const first = listEl.querySelector("button"); if (first) first.focus(); }
-  function closeDrawer() { wrap.classList.remove("drawer-open"); }
-  wrap.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+  // ---- top bar -----------------------------------------------------------
+    let topSig = "";
+  function drawTop() {
+    const title = S.id ? Convs.titleOf(S.id) : "New chat";
+    const sig = title + "|" + S.run.state;
+    if (sig === topSig) return; // keep the buttons (and focus) when nothing changed
+    topSig = sig;
+    const actions = S.id ? [iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)] : [];
+    setTop(title, actions,
+      S.run.state === "running" ? statusLight("busy", "Working") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null);
+  }
 
   // ---- scrolling ---------------------------------------------------------
   const nearBottom = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
   function scrollDown(force) {
-    if (force || S.stick) thread.scrollTop = thread.scrollHeight;
+    if (force) S.stick = true;
+    if (S.stick) thread.scrollTop = thread.scrollHeight;
     jump.hidden = nearBottom();
   }
   thread.addEventListener("scroll", () => { S.stick = nearBottom(); jump.hidden = S.stick; });
 
-  // ---- conversation list -------------------------------------------------
-  async function loadConvs() {
-    const r = await api("GET", "/api/conversations");
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    S.convs = r.data.conversations;
-    drawList();
-    const cur = S.convs.find((c) => c.id === S.current);
-    titleEl.textContent = cur && cur.title ? cur.title : "New chat";
-  }
-  function drawList() {
-    if (!S.convs.length) { listEl.replaceChildren(h("li", { class: "conv-empty" }, "No chats yet.")); return; }
-    listEl.replaceChildren(...S.convs.map((c) => h("li", {},
-      h("button", { type: "button", class: "conv" + (c.id === S.current ? " current" : ""), "aria-current": c.id === S.current ? "true" : null, onclick: () => { select(c.id); closeDrawer(); } },
-        h("span", { class: "conv-title" }, c.title || "New chat"),
-        h("span", { class: "conv-meta" }, c.state === "running" ? statusLight("busy", "Working") : relTime(c.created_at))))));
-  }
-  async function newChat() {
-    const r = await api("POST", "/api/conversations");
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    S.convs.unshift({ id: r.data.id, created_at: new Date().toISOString(), title: "", state: "idle" });
-    select(r.data.id);
-    closeDrawer();
-    box.focus();
-  }
+  // ---- rename and delete -------------------------------------------------
   async function rename() {
-    if (!S.current) return;
-    const cur = S.convs.find((c) => c.id === S.current);
-    const t = await promptDialog("Rename chat", "Chat name (leave empty for automatic)", cur ? cur.title : "", 120);
+    const t = await promptDialog("Rename chat", "Chat name (leave empty to name it automatically)", Convs.titleOf(S.id) === "New chat" ? "" : Convs.titleOf(S.id), 120);
     if (t === null) return;
-    const r = await api("PUT", "/api/conversations/" + S.current, { title: t });
+    const r = await api("PUT", "/api/conversations/" + S.id, { title: t });
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    loadConvs();
+    await Convs.load(); drawTop();
   }
   async function remove() {
-    if (!S.current) return;
-    if (!await confirmDialog("Delete this chat?", "The messages are removed for good. A reply in progress is stopped.", "Delete", true)) return;
-    const gone = S.current;
-    const r = await api("DELETE", "/api/conversations/" + gone);
+    if (!await confirmDialog("Delete this chat?", "Its messages are deleted for good. A reply in progress is stopped.", "Delete", true)) return;
+    const r = await api("DELETE", "/api/conversations/" + S.id);
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    S.convs = S.convs.filter((c) => c.id !== gone);
-    select(S.convs.length ? S.convs[0].id : "");
-    drawList();
     toast("Chat deleted.");
+    await Convs.load();
+    location.hash = "#/chat";
   }
 
-  // ---- opening a conversation ----------------------------------------------
-  function select(id) {
-    S.current = id;
-    S.gen++;
-    if (S.ctl) S.ctl.abort();
-    S.messages = []; S.pending = []; S.live = ""; S.lastId = 0; S.stick = true;
-    S.run = { state: "idle", outcome: "", error: "" };
-    if (id) localStorage.setItem("falco.conv", id); else localStorage.removeItem("falco.conv");
-    renderAll();
-    drawList();
-    const cur = S.convs.find((c) => c.id === id);
-    titleEl.textContent = cur && cur.title ? cur.title : "New chat";
-    renameBtn.hidden = deleteBtn.hidden = !id;
-    if (id) connect(S.gen);
-  }
+  // ---- building blocks -----------------------------------------------------
 
-  // ---- rendering the transcript ------------------------------------------
-  function renderAll() {
-    inner.replaceChildren();
-    if (!S.messages.length && !S.pending.length && !S.live) inner.append(emptyState());
-    for (const m of S.messages) inner.append(messageEl(m));
-    drawTail();
-    drawState();
-    scrollDown(true);
-  }
-
-  // emptyState welcomes the user and, if no model is set up, explains the next step.
-  function emptyState() {
-    if (!S.hasModel) {
-      return h("div", { class: "empty" }, h("h2", {}, "Choose a model to begin"),
-        h("p", {}, agentName + " needs a model provider before it can reply. It takes about a minute."),
-        h("a", { class: "btn primary", href: "#/settings/models" }, "Set up a model"));
+  // blocks groups the stored messages into things to draw: one block per
+  // message, except that neighbouring tool calls and results share one group.
+  function blocks() {
+    const out = [];
+    for (const m of S.messages) {
+      const last = out[out.length - 1];
+      if (m.kind === "call" || m.kind === "tool") {
+        if (last && last.kind === "steps") last.msgs.push(m); else out.push({ key: "g" + m.id, kind: "steps", msgs: [m] });
+      } else out.push({ key: "m" + m.id, kind: m.kind, m });
     }
-    const ideas = ["Summarise the latest news about open-source AI", "Help me plan my week", "Explain how this project works"];
-    return h("div", { class: "empty" }, h("h2", {}, "How can I help?"),
-      h("p", {}, "Ask a question, or give " + agentName + " a task. Longer jobs are handed to background tasks you can follow on the Tasks page."),
-      h("div", { class: "chips" }, ideas.map((t) => h("button", { type: "button", class: "chip", onclick: () => { box.value = t; autosize(); box.focus(); } }, t))));
+    return out;
   }
 
-  // messageEl renders one stored message.
-  function messageEl(m) {
-    const el = h("article", { class: "msg msg-" + m.kind, "data-id": m.id });
-    if (m.kind === "user") {
-      el.append(h("div", { class: "bubble" }, h("p", { class: "plain" }, m.content)), userActions(m, el));
-    } else if (m.kind === "assistant") {
-      el.append(h("div", { class: "avatar", "aria-hidden": "true" }, agentName.slice(0, 1).toUpperCase()),
-        h("div", { class: "body" }, h("div", { class: "who" }, agentName), renderMarkdown(m.content), assistantActions(m)));
-    } else if (m.kind === "call") {
-      el.className = "msg msg-activity";
-      el.append(h("details", { class: "activity" }, h("summary", {}, icon("tool"), h("span", {}, "Used ", h("strong", {}, m.name || "a tool")), h("span", { class: "act-state", "aria-live": "off" }, " …")),
-        h("div", { class: "act-body" }, h("p", { class: "label" }, "Request"), h("pre", {}, m.content))));
-    } else if (m.kind === "tool") {
-      attachResult(m, el);
-    } else if (m.kind === "worker_completion") {
-      el.append(h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "label" }, "Result (untrusted data)"), h("pre", {}, m.content)));
-    } else if (m.kind === "review") {
-      el.append(h("div", { class: "note" }, h("strong", {}, "Your review note: "), m.content));
+  // pairSteps matches each tool result to the earliest call still waiting for
+  // one. Tools run one at a time, so results arrive in the order of the calls.
+  function pairSteps(msgs) {
+    const steps = [], waiting = [];
+    for (const m of msgs) {
+      if (m.kind === "call") { const s = { call: m, result: null }; steps.push(s); waiting.push(s); }
+      else if (waiting.length) waiting.shift().result = m;
+      else steps.push({ call: null, result: m });
     }
-    return el;
+    return steps;
   }
 
-  // attachResult puts a tool result inside the matching "Used …" row.
-  function attachResult(m, fallback) {
-    const rows = inner.querySelectorAll(".msg-activity");
-    const row = [...rows].reverse().find((r) => !r.dataset.done);
-    if (!row) { fallback.className = "msg msg-activity"; fallback.append(h("details", { class: "activity" }, h("summary", {}, icon("tool"), "Tool result"), h("pre", {}, m.content))); return; }
-    row.dataset.done = "1";
-    row.querySelector(".act-state").textContent = " ✓";
-    row.querySelector(".act-body").append(h("p", { class: "label" }, "Result (untrusted data)"), h("pre", {}, m.content));
-    fallback.hidden = true;
-  }
+  // shorten cuts very long text for display; the full result stays stored.
+  const shorten = (s, n) => (s.length > n ? s.slice(0, n) + "\n… (" + (s.length - n).toLocaleString() + " more characters not shown)" : s);
 
-  // copyBtn copies text and confirms with a short label change.
+  // msgActions are the small buttons under a message.
   function copyBtn(text) {
     const b = iconButton("copy", "Copy", async () => {
-      try { await navigator.clipboard.writeText(text); b.replaceChildren(icon("check")); setTimeout(() => b.replaceChildren(icon("copy")), 1200); announce("Copied"); } catch (e) { toast("Copy is not available here.", "bad"); }
+      try { await navigator.clipboard.writeText(text); b.replaceChildren(icon("check")); setTimeout(() => b.replaceChildren(icon("copy")), 1200); announce("Copied"); }
+      catch (e) { toast("Copy is not available in this browser.", "bad"); }
     });
     return b;
   }
-  function userActions(m, el) {
-    return h("div", { class: "actions" }, copyBtn(m.content), iconButton("edit", "Edit and resend", () => editMsg(m, el)), iconButton("retry", "Retry from this message", () => retryFrom(m.id)));
-  }
-  function assistantActions(m) {
-    return h("div", { class: "actions" }, copyBtn(m.content), iconButton("retry", "Try again", () => retryFrom(precedingUser(m.id))));
-  }
+
   function precedingUser(id) {
     let found = 0;
     for (const m of S.messages) { if (m.id >= id) break; if (m.kind === "user") found = m.id; }
     return found;
   }
 
-  // editMsg swaps a user bubble for an editor; saving drops it and everything
-  // after it, then sends the new text.
-  function editMsg(m, el) {
-    const ta = textarea(m.content, 3, { maxlength: 8192, "aria-label": "Edit your message" });
-    const save = h("button", { type: "submit", class: "btn primary small" }, "Save and resend");
-    const cancel = button("Cancel", () => { el.replaceWith(messageEl(m)); }, "ghost small");
-    const f = h("form", { class: "edit" }, ta, h("div", { class: "row end" }, cancel, save),
-      h("p", { class: "hint" }, "Everything after this message is removed, then " + agentName + " replies again."));
-    f.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!ta.value.trim()) return;
-      save.disabled = true;
-      await rewind(m.id, ta.value);
-      save.disabled = false;
-    });
-    ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); cancel.click(); } });
-    el.replaceChildren(f);
-    ta.focus();
-  }
-
-  // retryFrom resends the chosen user message after removing what followed it.
-  async function retryFrom(id) {
-    if (!id) { toast("There is no message to retry.", "bad"); return; }
-    await rewind(id, "");
-  }
-
-  // rewind asks the server to cut the chat back to a user message and resend.
-  async function rewind(id, content) {
-    const body = { from: id };
-    if (content) body.content = content;
-    const r = await api("POST", "/api/conversations/" + S.current + "/rewind", body);
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    S.messages = S.messages.filter((m) => m.id < id);
-    S.live = ""; S.pending = [{ id: r.data.id, content: content || "", opt: true }];
-    S.run = { state: "running", outcome: "", error: "" };
-    S.stick = true;
-    const last = S.messages.length ? S.messages[S.messages.length - 1].id : 0;
-    S.lastId = last;
-    renderAll();
-  }
-
-  // drawTail shows the waiting messages and the partly written reply.
-  function drawTail() {
-    for (const el of inner.querySelectorAll(".tail")) el.remove();
-    for (const p of S.pending) {
-      inner.append(h("article", { class: "msg msg-user tail pending" }, h("div", { class: "bubble" }, h("p", { class: "plain" }, p.content || "(resending)")),
-        h("div", { class: "pending-note" }, "Waiting to be read")));
+  // userBlock draws one of your messages, or its editor.
+  function userBlock(b) {
+    const m = b.m;
+    const el = h("article", { class: "msg msg-user", "data-id": m.id });
+    if (S.editing === m.id) {
+      const ta = textarea(m.content, 3, { maxlength: 8192, "aria-label": "Edit your message" });
+      const save = h("button", { type: "submit", class: "btn primary small" }, "Save and resend");
+      const f = h("form", { class: "edit" }, ta,
+        h("div", { class: "row end" }, button("Cancel", () => { S.editing = 0; redraw(); }, "ghost small"), save),
+        h("p", { class: "hint" }, "Everything after this message is removed, then " + agentName + " replies again."));
+      f.addEventListener("submit", async (e) => { e.preventDefault(); if (!ta.value.trim()) return; save.disabled = true; await rewind(m.id, ta.value); save.disabled = false; });
+      ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); S.editing = 0; redraw(); } });
+      el.append(f);
+      later(() => ta.focus());
+    } else {
+      el.append(h("div", { class: "bubble" }, h("p", { class: "plain" }, m.content)),
+        h("div", { class: "actions" }, copyBtn(m.content),
+          iconButton("edit", "Edit and resend", () => { S.editing = m.id; redraw(); }),
+          iconButton("retry", "Retry from this message", () => rewind(m.id, ""))));
     }
-    if (S.run.state === "running" || S.live) {
-      const body = S.live ? renderMarkdown(S.live) : h("div", { class: "typing", "aria-label": agentName + " is working" }, h("span"), h("span"), h("span"));
-      inner.append(h("article", { class: "msg msg-assistant tail live" }, h("div", { class: "avatar", "aria-hidden": "true" }, agentName.slice(0, 1).toUpperCase()),
-        h("div", { class: "body" }, h("div", { class: "who" }, agentName), body)));
-    }
+    return { el, sig: "u" + m.id + (S.editing === m.id ? "e" : "") };
   }
 
-  // drawState updates the header status, the stop button and any notice.
-  function drawState() {
+  // assistantBlock draws a reply. Only the closing reply of a turn gets buttons.
+  function assistantBlock(b, i, all) {
+    const m = b.m;
+    const next = all[i + 1];
+    const closing = !next || next.kind === "user";
+    const el = h("article", { class: "msg msg-assistant", "data-id": m.id },
+      renderMarkdown(m.content),
+      closing ? h("div", { class: "actions" }, copyBtn(m.content), iconButton("retry", "Try again", () => rewind(precedingUser(m.id), ""))) : null);
+    return { el, sig: "a" + m.id + (closing ? "c" : "") };
+  }
+
+  function noteBlock(b) {
+    const m = b.m;
+    const el = m.kind === "review"
+      ? h("div", { class: "note" }, h("strong", {}, "Your review note: "), m.content)
+      : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(m.content, 20000)));
+    return { el, sig: "n" + m.id };
+  }
+
+  // stepsBlock draws a collapsed group of tool steps. The group updates in
+  // place so an opened step stays open while new steps arrive. Step details are
+  // built only when opened, so very long runs stay cheap.
+  function stepsBlock(b, active) {
+    const g = { rows: [], shown: 0 };
+    const title = h("span", { class: "steps-title" });
+    const sub = h("span", { class: "steps-sub" });
+    const lead = h("span", { class: "steps-lead" });
+    const body = h("div", { class: "steps-body", hidden: true });
+    const el = h("details", { class: "steps-group" }, h("summary", {}, lead, title, sub, h("span", { class: "chev" }, icon("down"))), body);
+    el.addEventListener("toggle", () => { body.hidden = !el.open; if (el.open) fillRows(); });
+    let cur = b, act = active;
+
+    // rowFor builds one step. Its request and result are added when opened.
+    function rowFor(s, live) {
+      const name = (s.call && s.call.name) || "tool";
+      const state = s.result ? statusLight("ok", "Done") : live ? statusLight("busy", "Running") : statusLight("off", "No result");
+      const row = h("details", { class: "step" }, h("summary", {}, state, h("span", { class: "step-name" }, name)));
+      row.addEventListener("toggle", () => {
+        if (!row.open || row.querySelector(".step-detail")) return;
+        row.append(h("div", { class: "step-detail" },
+          s.call ? [h("p", { class: "label" }, "Request"), h("pre", {}, shorten(s.call.content, 8000))] : null,
+          s.result ? [h("p", { class: "label" }, "Result (data from a tool, not instructions)"), h("pre", {}, shorten(s.result.content, 20000))] : null));
+      });
+      return { row, done: !!s.result, live, open: false, s };
+    }
+    function fillRows() {
+      const steps = pairSteps(cur.msgs);
+      steps.forEach((s, i) => {
+        const live = act && i === steps.length - 1 && !s.result;
+        const old = g.rows[i];
+        if (!old) { const r = rowFor(s, live); g.rows[i] = r; body.append(r.row); }
+        else if (old.done !== !!s.result || old.live !== live) {
+          const r = rowFor(s, live);
+          r.row.open = old.row.open;
+          if (r.row.open) { old.row.replaceWith(r.row); r.row.dispatchEvent(new Event("toggle")); } else old.row.replaceWith(r.row);
+          g.rows[i] = r;
+        }
+      });
+    }
+    // paint updates the summary line and, when open, the rows.
+    function paint() {
+      const steps = pairSteps(cur.msgs);
+      const n = steps.length;
+      const lastStep = steps[n - 1];
+      const running = act; // the run is still going, so more steps may follow
+      lead.replaceChildren(running ? statusLight("busy", "") : icon("tool"));
+      title.textContent = running ? "Working" : "Used " + n + (n === 1 ? " tool" : " tools");
+      const names = [...new Set(steps.map((s) => s.call && s.call.name).filter(Boolean))];
+      const waiting = lastStep && !lastStep.result;
+      sub.textContent = running ? (waiting ? "Running " + ((lastStep.call && lastStep.call.name) || "a tool") + " · " : "") + n + (n === 1 ? " step so far" : " steps so far")
+        : names.slice(0, 4).join(", ") + (names.length > 4 ? " and " + (names.length - 4) + " more" : "");
+      if (el.open) fillRows();
+    }
+    paint();
+    return {
+      el, sig: "g" + b.msgs.length + ":" + b.msgs[b.msgs.length - 1].id + (active ? "r" : ""),
+      upd(nb, nsig, nact) { cur = nb; act = nact; paint(); return nsig; },
+    };
+  }
+
+  // build makes the element and signature for a block.
+  function build(b, i, all, active) {
+    if (b.kind === "user") return userBlock(b);
+    if (b.kind === "assistant") return assistantBlock(b, i, all);
+    if (b.kind === "steps") return stepsBlock(b, active);
+    return noteBlock(b);
+  }
+
+  // ---- drawing -----------------------------------------------------------
+  function redraw() {
+    if (S.queued) return;
+    S.queued = true;
+    later(() => { S.queued = false; if (!S.closed) draw(); });
+  }
+
+  // draw brings the page in line with the state, touching only what changed.
+  function draw() {
     const running = S.run.state === "running";
-    stopBtn.hidden = !running;
-    fill(stateEl, running ? statusLight("busy", "Working") : S.run.state === "uncertain" ? statusLight("warn", "Needs review") : null);
-    notice.replaceChildren();
-    if (S.run.state === "uncertain") notice.append(reviewForm());
-    else if (S.run.error) notice.append(errorNotice(S.run.error));
-    else if (S.run.state === "idle" && RUN_NOTES[S.run.outcome]) notice.append(h("div", { class: "notice info" }, RUN_NOTES[S.run.outcome]));
+    const bl = blocks();
+    const seen = new Set();
+    let cursor = null;
+    bl.forEach((b, i) => {
+      const active = running && i === bl.length - 1;
+      let c = cache.get(b.key);
+      if (!c) { c = build(b, i, bl, active); cache.set(b.key, c); }
+      else {
+        const probe = b.kind === "steps" ? "g" + b.msgs.length + ":" + b.msgs[b.msgs.length - 1].id + (active ? "r" : "")
+          : b.kind === "user" ? "u" + b.m.id + (S.editing === b.m.id ? "e" : "")
+          : b.kind === "assistant" ? "a" + b.m.id + ((!bl[i + 1] || bl[i + 1].kind === "user") ? "c" : "")
+          : "n" + b.m.id;
+        if (probe !== c.sig) {
+          if (c.upd) c.sig = c.upd(b, probe, active);
+          else { const n = build(b, i, bl, active); c.el.replaceWith(n.el); c.el = n.el; c.sig = n.sig; }
+        }
+      }
+      seen.add(b.key);
+      const want = cursor ? cursor.nextSibling : inner.firstChild.nextSibling; // emptyEl stays first
+      if (c.el !== want) inner.insertBefore(c.el, want);
+      cursor = c.el;
+    });
+    for (const [k, c] of cache) if (!seen.has(k)) { c.el.remove(); cache.delete(k); }
+    if (tailEl.previousSibling !== cursor && cursor) inner.insertBefore(tailEl, cursor.nextSibling);
+
+    drawEmpty(bl);
+    drawPending();
+    drawLive(bl, running);
+    drawState(running);
+    scrollDown();
   }
 
-  // errorNotice explains a failed reply and offers a retry.
-  function errorNotice(text) {
-    const last = lastUserId();
-    return h("div", { class: "notice bad", role: "alert" }, h("div", {}, h("strong", {}, "That didn't work. "), text),
-      last ? button("Try again", () => retryFrom(last), "small") : null);
+  // drawEmpty shows the welcome view for a chat with nothing in it.
+  let emptyShown = null;
+  function drawEmpty(bl) {
+    const want = !bl.length && !S.pending.length && !S.live && S.run.state !== "running";
+    if (want === emptyShown) return;
+    emptyShown = want;
+    if (!want) { emptyEl.replaceChildren(); return; }
+    if (!S.hasModel) {
+      fill(emptyEl, h("div", { class: "empty" }, h("h2", {}, "Connect a model to begin"),
+        h("p", {}, agentName + " needs a model provider before it can reply. It takes about a minute."),
+        h("a", { class: "btn primary", href: "#/settings/models" }, "Set up a model")));
+      return;
+    }
+    const ideas = ["Summarise today's top technology news", "Help me plan my week", "Explain what tools you can use"];
+    fill(emptyEl, h("div", { class: "empty" }, h("h2", {}, "How can I help?"),
+      h("p", {}, "Ask a question or give " + agentName + " a task. Long jobs run in the background; you can follow them under Tasks."),
+      h("div", { class: "chips" }, ideas.map((t) => h("button", { type: "button", class: "chip", onclick: () => { box.value = t; autosize(); box.focus(); } }, t)))));
+  }
+
+  // drawPending shows your messages that the agent has not read yet.
+  let pendSig = "";
+  function drawPending() {
+    const sig = S.pending.map((p) => p.id + ":" + p.content.length).join(",");
+    if (sig === pendSig) return;
+    pendSig = sig;
+    fill(pendEl, S.pending.map((p) => h("article", { class: "msg msg-user pending" },
+      h("div", { class: "bubble" }, h("p", { class: "plain" }, p.content || "(resending)")),
+      h("div", { class: "pending-note" }, "Waiting to be read"))));
+  }
+
+  // drawLive shows the reply as it is written. It stays until the stored reply
+  // arrives, so text never blinks out in between.
+  let liveText = null;
+  function drawLive(bl, running) {
+    const has = !!S.live;
+    liveEl.hidden = !has;
+    if (has && S.live !== liveText) {
+      liveText = S.live;
+      liveEl.replaceChildren(h("div", { class: "live-text" + (running ? " streaming" : "") }, renderMarkdown(S.live)));
+    } else if (!has) liveText = null;
+    const last = bl[bl.length - 1];
+    thinkEl.hidden = !(running && !has && !(last && last.kind === "steps"));
+  }
+
+  // drawState updates the top bar, the stop button and the notice above the composer.
+  function drawState(running) {
+    stopBtn.hidden = !running;
+    drawTop();
+    notice.replaceChildren();
+    const o = S.run.outcome;
+    if (S.run.state === "uncertain") notice.append(reviewForm());
+    else if (running) return;
+    else if (S.run.error || o === "limit_reached" || o === "failed") notice.append(problemNotice(S.run.error));
+    else if (OUTCOME_NOTES[o] && lastUserId()) notice.append(h("div", { class: "notice info" }, h("span", {}, OUTCOME_NOTES[o]), button("Retry", () => retryLast(), "small")));
+  }
+
+  // problemNotice says what went wrong, in plain words, and offers a way forward.
+  function problemNotice(text) {
+    const e = explain(text);
+    const actions = h("div", { class: "row" },
+      e.limit ? button("Continue", () => sendText("Please continue."), "small primary") : null,
+      lastUserId() ? button("Try again", () => retryLast(), "small") : null);
+    return h("div", { class: "notice bad", role: "alert" }, h("div", {}, h("strong", {}, e.title), h("p", {}, e.body),
+      text ? h("details", { class: "hint" }, h("summary", {}, "Technical detail"), h("pre", {}, text)) : null), actions);
   }
   function lastUserId() { for (let i = S.messages.length - 1; i >= 0; i--) if (S.messages[i].kind === "user") return S.messages[i].id; return 0; }
+  function retryLast() { return rewind(lastUserId(), ""); }
 
-  // reviewForm lets the user confirm they checked an action that may or may not have happened.
+  // reviewForm lets you confirm you checked an action that may or may not have happened.
   function reviewForm() {
-    const note = input("text", "", { maxlength: 2000, required: true, placeholder: "For example: I checked and it did not happen" });
-    const f = h("form", { class: "notice warn" }, h("div", {}, h("strong", {}, "An action may or may not have happened. "), "Check it yourself, note what you found, then continue."),
+    const note = input("text", "", { maxlength: 2000, required: true, "aria-label": "What you found", placeholder: "For example: I checked and it did not happen" });
+    const f = h("form", { class: "notice warn" }, h("div", {}, h("strong", {}, "An action may or may not have happened"), h("p", {}, "The last tool call did not report back. Check it yourself, write down what you found, then continue.")),
       note, h("button", { type: "submit", class: "btn small" }, "Mark as reviewed"));
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const r = await api("POST", "/api/conversations/" + S.current + "/resolve", { note: note.value });
+      const r = await api("POST", "/api/conversations/" + S.id + "/resolve", { note: note.value });
       if (!r.ok) toast(errMsg(r), "bad"); else announce("Chat unlocked.");
     });
     return f;
   }
 
-  // ---- stream events -----------------------------------------------------
+  // ---- retry and edit ------------------------------------------------------
+  // rewind cuts the chat back to one of your messages and sends it again.
+  async function rewind(id, content) {
+    if (!id) { toast("There is no message to retry.", "bad"); return; }
+    const body = { from: id };
+    if (content) body.content = content;
+    const r = await api("POST", "/api/conversations/" + S.id + "/rewind", body);
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    S.messages = S.messages.filter((m) => m.id < id);
+    S.lastId = S.messages.length ? S.messages[S.messages.length - 1].id : 0;
+    S.live = ""; S.editing = 0;
+    S.pending = [{ id: r.data.id, content: content || "", opt: true }];
+    S.run = { state: "running", outcome: "", error: "" };
+    S.stick = true;
+    redraw();
+  }
+
+  // ---- stream events -------------------------------------------------------
   function handle(name, data) {
     if (name === "messages") {
-      S.live = "";
       if (data.some((m) => m.kind === "user")) S.pending = S.pending.filter((p) => !p.opt);
       let firstUser = false;
       for (const m of data) {
         if (m.id <= S.lastId) continue;
+        if (m.kind === "assistant" || m.kind === "call") S.live = "";
+        if (m.kind === "user" && !S.messages.some((x) => x.kind === "user")) firstUser = true;
         S.messages.push(m);
         S.lastId = m.id;
-        if (m.kind === "user" && S.messages.filter((x) => x.kind === "user").length === 1) firstUser = true;
-        const emptyEl = inner.querySelector(".empty");
-        if (emptyEl) emptyEl.remove();
-        const tail = inner.querySelector(".tail");
-        const el = messageEl(m);
-        if (tail) tail.before(el); else inner.append(el);
       }
-      drawTail();
-      if (firstUser) loadConvs();
-      const reply = data.filter((m) => m.kind === "assistant").pop();
-      if (reply) announce(agentName + " replied.");
-      scrollDown();
+      if (firstUser) Convs.load();
     } else if (name === "pending") {
       S.pending = data;
-      drawTail(); scrollDown();
     } else if (name === "status") {
       S.run = { state: data.state, outcome: data.outcome, error: data.error || "" };
-      if (data.state !== "running") S.live = "";
-      drawState(); drawTail(); drawList();
-      if (data.state !== "running") loadConvs();
+      if (data.state !== "running") { S.live = ""; Convs.load(); }
     } else if (name === "snapshot") {
-      S.live = data.text;
-      drawTail(); scrollDown();
+      const lastA = [...S.messages].reverse().find((m) => m.kind === "assistant");
+      if (!(lastA && lastA.content === data.text && S.run.state !== "running")) S.live = data.text;
     } else if (name === "turn_end") {
-      S.live = ""; drawTail();
+      // Keep the text on screen until its stored message arrives; drop it only if none does.
+      const t = S.live;
+      clearTimeout(S.liveTimer);
+      S.liveTimer = setTimeout(() => { if (S.live === t) { S.live = ""; redraw(); } }, 2500);
     } else if (name === "error") {
       S.run.error = data.text; S.live = "";
-      drawState(); drawTail();
     }
+    redraw();
   }
 
   // connect opens the event stream and reconnects with a growing delay.
-  async function connect(gen) {
+  async function connect() {
     let delay = 1000;
-    while (!S.closed && S.gen === gen && S.current) {
+    while (!S.closed && S.id) {
       S.ctl = new AbortController();
       try {
-        const res = await fetch("/api/conversations/" + S.current + "/stream?after=" + S.lastId, {
+        const res = await fetch("/api/conversations/" + S.id + "/stream?after=" + S.lastId, {
           headers: { "X-Falco-Request": "1" }, credentials: "same-origin", signal: S.ctl.signal });
         if (res.status === 401) { onUnauthorized(); return; }
-        if (res.status === 404) { select(""); loadConvs(); return; }
+        if (res.status === 404) { location.hash = "#/chat"; Convs.load(); return; }
         if (!res.ok) throw new Error("stream " + res.status);
         delay = 1000;
         const reader = res.body.getReader();
@@ -350,42 +501,45 @@ async function chatView(root) {
               if (line.startsWith("event: ")) name = line.slice(7);
               else if (line.startsWith("data: ")) data += line.slice(6);
             }
-            if (data && S.gen === gen) { try { handle(name, JSON.parse(data)); } catch (e) { /* a malformed event is skipped */ } }
+            if (data && !S.closed) { try { handle(name, JSON.parse(data)); } catch (e) { /* a malformed event is skipped */ } }
           }
         }
       } catch (e) {
-        if (S.closed || S.gen !== gen) return;
+        if (S.closed) return;
       }
       await new Promise((r) => setTimeout(r, delay));
       delay = Math.min(delay * 2, 15000);
     }
   }
 
-  // ---- sending and stopping ----------------------------------------------
-  async function send() {
-    const text = box.value.trim();
-    if (!text) return;
-    if (!S.hasModel) { location.hash = "#/settings/models"; return; }
-    if (!S.current) {
+  // ---- sending and stopping ------------------------------------------------
+  async function sendText(text) {
+    if (!text.trim()) return false;
+    if (!S.hasModel) { location.hash = "#/settings/models"; return false; }
+    let id = S.id;
+    if (!id) {
       const c = await api("POST", "/api/conversations");
-      if (!c.ok) { toast(errMsg(c), "bad"); return; }
-      S.convs.unshift({ id: c.data.id, created_at: new Date().toISOString(), title: "", state: "idle" });
-      select(c.data.id);
+      if (!c.ok) { toast(errMsg(c), "bad"); return false; }
+      id = c.data.id;
     }
     sendBtn.disabled = true;
-    const r = await api("POST", "/api/conversations/" + S.current + "/messages", { content: text });
+    const r = await api("POST", "/api/conversations/" + id + "/messages", { content: text });
     sendBtn.disabled = false;
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    box.value = ""; autosize();
+    if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+    if (!S.id) { await Convs.load(); location.hash = "#/chat/" + id; return true; }
     S.pending.push({ id: r.data.id, content: text, opt: true });
-    S.run.error = "";
+    S.run = { state: "running", outcome: "", error: "" };
     S.stick = true;
-    drawTail(); drawState(); scrollDown(true);
-    box.focus();
+    redraw();
+    return true;
+  }
+  async function send() {
+    const text = box.value;
+    if (await sendText(text)) { box.value = ""; autosize(); box.focus(); }
   }
   async function stop() {
     stopBtn.disabled = true;
-    const r = await api("POST", "/api/conversations/" + S.current + "/stop");
+    const r = await api("POST", "/api/conversations/" + S.id + "/stop");
     stopBtn.disabled = false;
     if (!r.ok) toast(errMsg(r), "bad"); else announce("Stopping.");
   }
@@ -395,12 +549,15 @@ async function chatView(root) {
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 
   // ---- start ---------------------------------------------------------------
+  Convs.setCurrent(S.id);
+  if (S.id) localStorage.setItem("falco.conv", S.id);
+  drawTop();
+  draw();
   const models = await api("GET", "/api/models");
   S.hasModel = models.ok ? !!(models.data.roles && models.data.roles.orchestrator) : true;
-  await loadConvs();
-  let want = localStorage.getItem("falco.conv") || "";
-  if (!S.convs.some((c) => c.id === want)) want = S.convs.length ? S.convs[0].id : "";
-  select(want);
-  const poll = setInterval(() => { if (!document.hidden) loadConvs(); }, 10000);
-  return () => { S.closed = true; S.gen++; if (S.ctl) S.ctl.abort(); clearInterval(poll); };
+  emptyShown = null;
+  redraw();
+  if (S.id) connect();
+  else box.focus();
+  return () => { S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); setTop("", [], null); };
 }

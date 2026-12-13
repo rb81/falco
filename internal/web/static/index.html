@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- Falco web UI shell. Every piece of content is built by the scripts with
      textContent only; there is no inline script or style, so the strict
-     content security policy applies. -->
+     content security policy applies. The shell has a sidebar (chats and
+     navigation), a top bar (title and actions) and the main area. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -13,12 +14,27 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div id="app" class="app" hidden>
-  <nav id="rail" class="rail" aria-label="Main">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Falco</span></div>
-    <ul id="rail-links" class="rail-links"></ul>
-    <button type="button" id="logout" class="rail-out"></button>
-  </nav>
-  <main id="main" class="main" tabindex="-1"></main>
+  <aside id="side" class="side" aria-label="Sidebar">
+    <div class="side-head">
+      <a class="brand" href="#/chat" aria-label="Falco, go to chat"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Falco</span></a>
+    </div>
+    <div class="side-new"><button type="button" id="new-chat" class="btn new-chat"></button></div>
+    <nav id="side-convs" class="side-convs" aria-label="Chats"></nav>
+    <nav class="side-nav" aria-label="Main">
+      <ul id="rail-links" class="rail-links"></ul>
+      <button type="button" id="logout" class="rail-link rail-out"></button>
+    </nav>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+  <div class="stage">
+    <header class="topbar">
+      <button type="button" id="side-toggle" class="icon-btn" aria-controls="side" aria-expanded="true" aria-label="Hide sidebar"></button>
+      <h1 id="view-title" class="view-title">Falco</h1>
+      <div id="top-state" class="top-state"></div>
+      <div id="top-actions" class="top-actions"></div>
+    </header>
+    <main id="main" class="main" tabindex="-1"></main>
+  </div>
 </div>
 <div id="auth" class="auth" hidden></div>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>

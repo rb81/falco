@@ -11,7 +11,9 @@ a model, a tool dispatcher, a concurrency limit and a loop threshold. The
 constructor rejects different files and independent in-memory stores. Use one runner
 per application: its concurrency limit is in-process, not a distributed lock.
 The caller is responsible for scheduling `RunNext`, startup recovery and
-exclusive application ownership.
+exclusive application ownership. `SetLoopThreshold` and `SetAssociations`
+change the loop threshold and the tool associations of a running runner; they
+apply to the next step.
 
 Each model turn requests one tool or returns a final output and summary. The
 runner checks the worker's tool list before dispatch and passes the worker ID

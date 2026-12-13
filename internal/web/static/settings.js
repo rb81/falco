@@ -4,11 +4,11 @@
 "use strict";
 
 const SETTINGS_TABS = [
-  { id: "agent", label: "Agent", icon: "chat", sub: "Name, description and behaviour", build: agentTab },
-  { id: "models", label: "Models", icon: "sliders", sub: "Providers and which model does what", build: modelsTab },
-  { id: "tools", label: "Tools", icon: "tool", sub: "Connected tool servers (MCP)", build: toolsTab },
-  { id: "skills", label: "Skills", icon: "tasks", sub: "Built-in abilities and your preferences", build: skillsTab },
-  { id: "advanced", label: "Advanced", icon: "sliders", sub: "Limits and context handling", build: advancedTab },
+  { id: "agent", label: "Agent", icon: "chat", sub: "Name, tone and standing rules", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
+  { id: "models", label: "Models", icon: "sliders", sub: "Providers and model choices", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab },
+  { id: "tools", label: "Tools", icon: "tool", sub: "What the agent can do", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab },
+  { id: "skills", label: "Skills", icon: "tasks", sub: "Built-in know-how", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab },
+  { id: "advanced", label: "Advanced", icon: "sliders", sub: "Limits and long chats", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
 ];
 
 // settingsView builds the tabbed settings screen into root. tabId picks the open tab.
@@ -37,8 +37,9 @@ async function settingsView(root, tabId) {
     e.preventDefault();
     buttons[n].focus();
   });
-  root.replaceChildren(h("div", { class: "settings" }, h("h1", { class: "page-title" }, "Settings"), h("div", { class: "settings-body" }, list, panel)));
-  panel.append(h("h2", { class: "panel-title" }, tab.label), h("p", { class: "lede" }, tab.sub));
+  root.replaceChildren(h("div", { class: "settings" }, h("div", { class: "settings-body" }, list, panel)));
+  panel.append(h("h2", { class: "panel-title" }, tab.label), h("p", { class: "lede" }, tab.lede),
+    h("p", { class: "applied" }, statusLight("ok", "Changes take effect straight away. You do not need to restart Falco.")));
   const body = h("div", { class: "panel-body" }, h("p", { class: "loading" }, "Loading…"));
   panel.append(body);
   let cleanup = null;
@@ -70,8 +71,8 @@ async function agentTab(box) {
   const gen = textarea(d.general_instructions, 8, { maxlength: 12288, placeholder: "Standing rules it should always follow" });
   const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
   const form = h("form", { class: "stack" },
-    card("Identity", "Shown in the chat and told to the agent.", field("Name", name, "The agent introduces itself with this name."), field("Description", desc, "A short note for you. It is also given to the agent as context.")),
-    card("Behaviour", "Tone and standing rules.", field("Personality", pers, "Tone and style of replies."), field("General instructions", gen, "Rules that apply to every chat.")),
+    card("Identity", "How the agent is named and described.", field("Name", name, "Shown in the chat. The agent also uses it to introduce itself."), field("Description", desc, "What this agent is for. It is shown to you and passed to the agent as background.")),
+    card("Behaviour", "Instructions the agent reads at the start of every chat.", field("Personality", pers, "How it should sound, for example brief and direct, or warm and detailed."), field("Standing rules", gen, "Things it should always or never do, for example “Ask before deleting anything”.")),
     h("div", { class: "row end" }, save));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -79,7 +80,7 @@ async function agentTab(box) {
       personality: pers.value, general_instructions: gen.value, agent_name: name.value.trim(), agent_description: desc.value.trim() }));
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
     agentName = name.value.trim() || "Falco";
-    toast("Saved.");
+    toast("Saved. New chats and replies use it now.");
   });
   box.replaceChildren(form);
 }
@@ -121,7 +122,7 @@ function modelPicker(models, current) {
     model.setOptions(list.map((m) => ({ value: m.id, label: m.name && m.name !== m.id ? m.name : m.id, detail: m.name && m.name !== m.id ? m.id : (m.context_length ? m.context_length.toLocaleString() + " tokens" : "") })), list.length ? "" : (note || "No models were listed. Type a model name."));
   }
   if (provOpts.length) load();
-  const el = h("div", { class: "picker" }, field("Provider", prov.el), field("Model", model.el, "Pick from the list or type any model name."),
+  const el = h("div", { class: "picker" }, field("Provider", prov.el), field("Model", model.el, "The list loads from the provider. You can also type a model name it did not list."),
     h("div", { class: "field" }, stream.el));
   return { el, get: () => ({ instance_id: prov.value, model: model.value, stream: stream.value }), hasProviders: provOpts.length > 0 };
 }
@@ -141,8 +142,8 @@ async function modelsTab(box) {
     const m = await loadOr(box, "/api/models");
     if (!m) return;
     models = m;
-    box.replaceChildren(providersCard(), roleCard("Main model", "The model you chat with. It must support tool calls.", "orchestrator"),
-      roleCard("Default worker model", "Used by background tasks. Optional.", "worker"), presetsCard());
+    box.replaceChildren(providersCard(), roleCard("Chat model", "The model that talks with you and decides what to do. It must be able to call tools; saving runs a quick check.", "orchestrator"),
+      roleCard("Background task model", "Used for background tasks. Leave it unset to use the chat model. A cheaper, faster model often works well here.", "worker"), presetsCard());
   };
 
   // providersCard lists connected providers with add, key and remove actions.
@@ -159,7 +160,7 @@ async function modelsTab(box) {
         p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger") : null);
       return h("li", { class: "item" }, h("div", { class: "item-main" }, h("strong", {}, p.name), h("span", { class: "hint" }, host + " · " + keyState)), en.el, actions);
     });
-    return card("Providers", "Services that run models for you.", h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "No providers yet.")),
+    return card("Providers", "Companies or programs that run models, such as OpenRouter, OpenAI or Ollama on your own computer. Your API key is stored on this computer.", h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "No providers yet.")),
       h("div", { class: "row" }, button("Add a provider", addProvider, "primary")));
   }
 
@@ -180,7 +181,7 @@ async function modelsTab(box) {
     if (!v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter or choose a model first.")); return; }
     out.replaceChildren(statusLight("busy", "Testing the model…"));
     const r = await busy(btn, "Testing…", () => api("PUT", "/api/roles/" + role, v));
-    if (r.ok) { toast("Saved. The model passed its checks."); render(); return; }
+    if (r.ok) { toast("Saved. The model passed its checks and is in use now."); render(); return; }
     fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), testReport(r.data && r.data.test));
   }
 
@@ -193,7 +194,7 @@ async function modelsTab(box) {
         const r = await api("DELETE", "/api/worker-models/" + encodeURIComponent(w.name));
         if (!r.ok) toast(errMsg(r), "bad"); else render();
       }, "small ghost danger")));
-    return card("Worker model presets", "Named models the agent can pick for particular tasks, for example a cheaper or faster one.",
+    return card("Task model presets", "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems.",
       h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "None yet.")),
       h("div", { class: "row" }, button("Add a preset", addPreset, "primary")));
   }
@@ -298,8 +299,7 @@ async function toolsTab(box) {
     return statusLight("warn", "Not checked yet");
   };
   const render = () => {
-    const banner = data.restart_required ? h("p", { class: "notice warn", role: "status" }, "Restart Falco for tool approval changes to take full effect.") : null;
-    fill(box, banner, data.servers.map(serverCard),
+    fill(box, data.servers.map(serverCard),
       h("div", { class: "row" }, button("Add a tool server", addServer, "primary")));
   };
   const refresh = async () => { const d = await loadOr(box, "/api/mcp"); if (d) { data = d; render(); } };
@@ -323,7 +323,7 @@ async function toolsTab(box) {
     }, ["Off", "On"]);
     const keySet = s.configured_secrets && s.configured_secrets.length;
     const url = s.settings && s.settings.server_url ? hostOf(s.settings.server_url) : "";
-    const tools = s.tools.length ? h("ul", { class: "tools" }, s.tools.map((t) => toolRow(s, t))) : h("p", { class: "hint" }, s.enabled ? "No tools found yet. Use “Check now”." : "Turn the server on to see its tools.");
+    const tools = s.tools.length ? h("ul", { class: "tools" }, s.tools.map((t) => toolRow(s, t))) : h("p", { class: "hint" }, s.enabled ? "No tools found yet. Choose “Check now” to look again." : "Turn the server on to see its tools.");
     const actions = h("div", { class: "row" }, s.enabled ? button("Check now", () => check(s, slot), "small") : null,
       button(keySet ? "Change key" : "Add key", () => setKey(s, keySet), "small ghost"),
       !s.builtin ? button("Change address", () => setUrl(s), "small ghost") : null,
@@ -339,7 +339,7 @@ async function toolsTab(box) {
       const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id) + "/tools/" + encodeURIComponent(t.name), { approved: v, version: t.version });
       if (!r.ok) { toast(errMsg(r), "bad"); if (r.status === 409) refresh(); return false; }
       refresh();
-    }, ["Blocked", "Allowed"]);
+    }, ["Not allowed", "Allowed"]);
     return h("li", { class: "tool" }, h("div", { class: "item-main" }, h("strong", {}, t.name, t.billable ? badge("May cost money", "warn") : null, t.recommended ? badge("Recommended") : null), h("span", { class: "hint" }, t.description || "")), sw.el);
   }
   async function setKey(s, has) {
@@ -377,7 +377,7 @@ async function toolsTab(box) {
       ok.el.querySelector("span").replaceWith(hostNote);
       const out = h("div", { "aria-live": "polite" });
       const save = h("button", { type: "submit", class: "btn primary" }, "Add server");
-      const f = h("form", { class: "dialog-body stack" }, field("Name", nm), field("Address", url, "The MCP server's web address."), field("API key", key), ok.el, out,
+      const f = h("form", { class: "dialog-body stack" }, field("Name", nm), field("Address", url, "The web address of the tool server. After adding it, you choose which of its tools the agent may use."), field("API key", key), ok.el, out,
         h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
       f.addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -414,12 +414,12 @@ async function skillsTab(box) {
   box.replaceChildren(...d.skills.map((s) => {
     const pref = textarea(s.preferences, 4, { maxlength: 8192, placeholder: "Your preferences for this skill" });
     const save = h("button", { type: "submit", class: "btn primary small" }, "Save");
-    const f = h("form", { class: "stack" }, h("details", { class: "fold" }, h("summary", {}, "What this skill does"), h("pre", {}, s.core_text)),
-      field("Your preferences", pref, "Added to the skill's instructions."), h("div", { class: "row end" }, save));
+    const f = h("form", { class: "stack" }, h("details", { class: "fold" }, h("summary", {}, "What this skill does"), h("div", { class: "fold-text" }, renderMarkdown(s.core_text))),
+      field("Your preferences", pref, "Added to this skill's instructions, for example your preferred sources or format."), h("div", { class: "row end" }, save));
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
       const r = await busy(save, "Saving…", () => api("PUT", "/api/skills/" + encodeURIComponent(s.id), { preferences: pref.value }));
-      if (!r.ok) toast(errMsg(r), "bad"); else toast("Saved.");
+      if (!r.ok) toast(errMsg(r), "bad"); else toast("Saved. The skill uses it from the next reply.");
     });
     return card(s.id, "Version " + s.version, f);
   }));
@@ -428,20 +428,20 @@ async function skillsTab(box) {
 // ---- Advanced tab ------------------------------------------------------------
 
 const LIMIT_GROUPS = [
-  { title: "Background workers", desc: "How much work happens in the background.", items: [
+  { title: "Background workers", desc: "Background tasks are long jobs the agent runs on its own.", items: [
     ["max_concurrent_workers", "Tasks at the same time", "How many background tasks may run together."],
     ["default_worker_tool_calls", "Tool calls per task (default)", "Used when the agent does not choose a limit."],
     ["max_worker_tool_calls", "Tool calls per task (maximum)", "The most a single task may use."],
     ["default_worker_seconds", "Seconds per task (default)", "Used when the agent does not choose a limit."],
     ["max_worker_seconds", "Seconds per task (maximum)", "The longest a single task may run."]] },
-  { title: "Conversation", desc: "Limits for each chat reply.", items: [
-    ["max_orchestrator_tool_calls", "Tool calls per reply", "Stops runaway replies."],
+  { title: "Conversation", desc: "How much the agent may do to answer one message.", items: [
+    ["max_orchestrator_tool_calls", "Tool calls per reply", "The most tools the agent may use for one message. Reaching it stops the reply; you can then choose Continue."],
     ["max_model_retries", "Retries when a model fails", "Automatic tries before giving up."],
-    ["loop_threshold", "Repeat detection", "Stops the agent after this many identical steps."]] },
-  { title: "Long chats", desc: "How old messages are shortened when a chat gets long.", items: [
-    ["chunk_tokens", "Size of stored result pieces", "Tokens per piece."],
-    ["prune_trigger_percent", "Start shortening at (%)", "Share of the model's memory used."],
-    ["prune_target_percent", "Shorten down to (%)", "Must be lower than the start value."]] },
+    ["loop_threshold", "Repeat detection", "Stops the agent if it repeats the same step this many times in a row."]] },
+  { title: "Long chats", desc: "Models can only read so much at once. When a chat gets long, old tool output is shortened and old messages are summarised so the chat can go on.", items: [
+    ["chunk_tokens", "Size of stored result pieces", "Large tool results are stored in pieces of about this many tokens and read piece by piece."],
+    ["prune_trigger_percent", "Start shortening at (%)", "Begin shortening once the chat fills this share of the model's memory."],
+    ["prune_target_percent", "Shorten down to (%)", "How full the chat should be afterwards. Must be lower than the start value."]] },
 ];
 
 // advancedTab edits the numeric runtime limits, grouped by purpose.
@@ -454,13 +454,13 @@ async function advancedTab(box) {
     return field(label, inputs[key], hint);
   })));
   const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
-  const form = h("form", { class: "stack" }, h("p", { class: "notice info" }, "These suit most people. Change them only if you know you need to."), ...groups, h("div", { class: "row end" }, save));
+  const form = h("form", { class: "stack" }, h("p", { class: "notice info" }, "These limits protect you from runaway cost and time. Raise one only if you keep hitting it."), ...groups, h("div", { class: "row end" }, save));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = {};
     for (const k of Object.keys(inputs)) body[k] = parseInt(inputs[k].value, 10);
     const r = await busy(save, "Saving…", () => api("PUT", "/api/settings/runtime", body));
-    if (!r.ok) toast(errMsg(r), "bad"); else toast("Saved.");
+    if (!r.ok) toast(errMsg(r), "bad"); else toast("Saved and applied.");
   });
   box.replaceChildren(form);
 }

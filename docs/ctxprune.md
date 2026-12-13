@@ -26,7 +26,10 @@ message first, until the estimate reaches the target:
    the unprotected messages becomes one user-role summary message.
 
 Never changed: system messages, the latest user message, and the newest
-`KeepRecent` messages (default 4, widened so a result keeps its call). Every
+`KeepRecent` messages (default 4, widened so a result keeps its call). Everything
+between them can be pruned, so one long run of tool calls after a single user
+message can still be shortened. Summaries are placed after the latest user
+message. Every
 call keeps its result, so the chat-completions codec still accepts the list.
 The input is copied. Output is deterministic and pruning it again changes
 nothing. Placeholders are recognized by their prefix.

@@ -32,6 +32,11 @@ bounded tool descriptors with descriptions and JSON input schemas. Required
 fields, field types and unknown fields are validated before dispatch; the
 gateway applies additional state and value limits.
 
+When a model writes text and also calls a tool, the text is saved as its own
+`assistant` turn just before the `call` turn, so it stays in the conversation
+and is replayed to the model. A run can therefore contain assistant turns
+before its final answer.
+
 | Name | JSON fields |
 |---|---|
 | `spawn` | `goal` (required); `instructions`, `model`, `tools`, `max_tool_calls`, `max_seconds` |
@@ -128,13 +133,17 @@ preserving result IDs,
 chunk locations and relevant status. It checks that the original stored
 content is still available and keeps each call and result together. All messages
 from the latest user message onward remain intact; without a user message,
-the final message remains intact. The database and `History` retain the original
+the final message remains intact. Results older than the newest 8 turns can be
+pruned even when no newer user message exists, so a long autonomous run does not
+exhaust the budget. The database and `History` retain the original
 text, and the same view is used to check new inbox messages and answers.
 
 The target is best effort; if the view still fits the hard limit it may remain
 above the target. Otherwise the loop returns `ErrLoopLimit`, leaving inbox
-messages pending. Results in the latest user turn can exceed the context limit
-until a later user message makes them eligible for pruning.
+messages pending. The raw history is read with a bound of 8 MiB before pruning, and the
+final view must fit the hard limit. Checks made inside database transactions
+never summarize, because that would use the single database connection while
+it is held.
 
 After that byte-based step, the loop applies the shared, model-aware strategy
 from [ctxprune](ctxprune.md): `load_skill` results become reload placeholders,

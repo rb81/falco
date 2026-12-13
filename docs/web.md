@@ -89,11 +89,23 @@ are woken.
 
 Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
 component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
-`chat.js`, `settings.js` and `app.js` (login, navigation, tasks). Styles are in
-`app.css`. Everything is built with `textContent`; Markdown is rendered by our
-own small renderer that never produces raw HTML. Screens: Chat (conversation
-list, stop, retry, edit and resend, rename, delete), Tasks, and Settings with
-vertical tabs (Agent, Models, Tools, Skills, Advanced).
+`chat.js`, `settings.js` and `app.js` (login, shell, routing, tasks). Styles
+are in `app.css`. Everything is built with `textContent`; Markdown is rendered
+by our own small renderer that never produces raw HTML.
+
+The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
+the main area. The sidebar collapses on wide screens and is a drawer on narrow
+ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
+retry from any message, edit and resend, rename, delete), Tasks, and Settings
+with vertical tabs (Agent, Models, Tools, Skills, Advanced).
+
+How the chat stays steady during long tool runs: events only update state, and
+one redraw runs per animation frame. Each message, and each run of tool calls,
+has a stable key and is drawn once; a group of tool steps updates in place and
+builds a step's details only when opened. A tool result is paired with the
+earliest call still waiting for one. Text the model writes before a tool call
+is stored as its own assistant message, so it stays visible. The live text of a
+reply stays on screen until its stored message arrives.
 
 Accessibility: landmarks, skip link, labelled fields, ARIA tabs, listboxes and
 switches with keyboard use, live regions for replies and errors, visible focus,
@@ -102,10 +114,8 @@ reduced-motion support and contrast checked for light and dark themes.
 ## Limitations
 
 - One administrator.
-- Tools approved or changed after start are enforced at once (a revoked or
-  changed tool is refused), but a newly approved tool becomes usable by workers
-  only after a restart; the Tools view then shows a "restart required" notice.
-  Loop threshold and chunk size also need a restart.
+- Saving settings applies them without a restart: tool approvals and changes,
+  the loop threshold, the result chunk size, pruning and the run limits.
 - Worker skills are one derived copy (`mcp:<tool alias>`) of the plugin skill
   per bound tool, hidden from the skills view; edit the original (`mcp`).
 - The orchestrator summarises old turns with a model-free extract and keeps
