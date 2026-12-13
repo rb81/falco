@@ -87,6 +87,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned invalid partial output")}
 		}
 		if progress.Len()+len(turn.Partial) > maxHistoryBytes {
+			if r.redactor != nil {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
+			}
 			progress.WriteString(prefix(turn.Partial, maxHistoryBytes-progress.Len()))
 			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), truncated: true, cause: ErrLimited}
 		}
@@ -107,6 +110,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid completion")}
 			}
 			if len(final.Output) > maxOutputBytes {
+				if r.redactor != nil {
+					return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
+				}
 				return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: prefix(final.Output, maxOutputBytes), truncated: true, cause: ErrLimited}
 			}
 			if err := r.acknowledgeGuidance(ctx, worker.ID, guidanceIDs); err != nil {
@@ -144,7 +150,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		// Check again after inference: a stop may have arrived while it ran.
 		current, err := r.workers.Get(ctx, worker.ID)
 		if err != nil {
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: r.persistenceError(err)}
 		}
 		if current.StopRequested {
 			return outcome{status: workers.Stopped, output: progress.String(), cause: ErrStopped}
@@ -168,6 +174,12 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("tool returned invalid output")}
 		}
 		oversized := len(text) > maxOutputBytes
+		if r.redactor != nil {
+			text, err = r.redactOutput(text)
+			if err != nil {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: err}
+			}
+		}
 		if oversized {
 			text = prefix(text, maxOutputBytes)
 		}
@@ -178,7 +190,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		})
 		cancel()
 		if saveErr != nil {
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("store tool output: %w", saveErr)}
+			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: r.persistenceError(fmt.Errorf("store tool output: %w", saveErr))}
 		}
 		if oversized {
 			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), cause: ErrLimited}
@@ -244,7 +256,7 @@ func usedHistoryCallIDs(messages []Message) (map[string]struct{}, error) {
 func (r *Runner) acknowledgeGuidance(ctx context.Context, workerID string, ids []int64) error {
 	for _, id := range ids {
 		if err := r.workers.AcknowledgeGuidance(ctx, workerID, id); err != nil {
-			return fmt.Errorf("acknowledge guidance: %w", err)
+			return r.persistenceError(fmt.Errorf("acknowledge guidance: %w", err))
 		}
 	}
 	return nil
@@ -265,7 +277,7 @@ func prefix(text string, size int) string {
 func (r *Runner) loadGuidance(ctx context.Context, id string, messages *[]Message, size *int) ([]int64, bool, error) {
 	current, err := r.workers.Get(ctx, id)
 	if err != nil {
-		return nil, false, fmt.Errorf("read worker state: %w", err)
+		return nil, false, r.persistenceError(fmt.Errorf("read worker state: %w", err))
 	}
 	if current.StopRequested {
 		return nil, true, nil
@@ -275,7 +287,7 @@ func (r *Runner) loadGuidance(ctx context.Context, id string, messages *[]Messag
 	for {
 		guidance, err := r.workers.PendingGuidanceAfter(ctx, id, after, 100)
 		if err != nil {
-			return nil, false, fmt.Errorf("read guidance: %w", err)
+			return nil, false, r.persistenceError(fmt.Errorf("read guidance: %w", err))
 		}
 		if len(guidance) == 0 {
 			return ids, false, nil

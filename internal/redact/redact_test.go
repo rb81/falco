@@ -6,6 +6,40 @@ import (
 	"testing"
 )
 
+// TestRedactOutputBounds checks whole-output matching and bounded marker expansion.
+func TestRedactOutputBounds(t *testing.T) {
+	r, err := New([]string{"needle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("x", MaxTextBytes-3) + "needle"
+	got, err := r.RedactOutput(text)
+	if err != nil || got != strings.Repeat("x", MaxTextBytes-3)+Marker {
+		t.Fatal("large output did not match across the small-text ceiling")
+	}
+	if got, err := r.Redact(text); err == nil || got != "" {
+		t.Fatal("small-text contract changed")
+	}
+	empty, _ := New(nil)
+	if got, err := empty.RedactOutput(strings.Repeat("x", MaxOutputBytes)); err != nil || len(got) != MaxOutputBytes {
+		t.Fatal("inclusive output bound rejected")
+	}
+	if got, err := r.RedactOutput(strings.Repeat("x", MaxOutputBytes+1)); err == nil || got != "" {
+		t.Fatal("oversized input did not fail closed")
+	}
+	expanding, _ := New([]string{"x"})
+	if got, err := expanding.RedactOutput(strings.Repeat("x ", MaxOutputBytes/2)); err == nil || got != "" {
+		t.Fatal("oversized marker expansion did not fail closed")
+	}
+	if got, err := r.RedactOutput("\xffneedle"); err == nil || got != "" {
+		t.Fatal("invalid UTF-8 did not fail closed")
+	}
+	var missing *Redactor
+	if got, err := missing.RedactOutput("needle"); err == nil || got != "" {
+		t.Fatal("nil redactor did not fail closed")
+	}
+}
+
 // TestRedactMatches checks that every original match contributes to the result.
 func TestRedactMatches(t *testing.T) {
 	tests := []struct {

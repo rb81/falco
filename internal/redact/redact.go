@@ -16,6 +16,8 @@ const (
 	MaxTotalSecretBytes = 64 * 1024
 	// MaxTextBytes limits the UTF-8 byte length of the input text.
 	MaxTextBytes = 256 * 1024
+	// MaxOutputBytes bounds worker output input and expanded redacted output.
+	MaxOutputBytes = 16 << 20
 	// Marker replaces each contiguous range covered by one or more matches.
 	Marker = "[REDACTED]"
 )
@@ -54,7 +56,18 @@ func New(secrets []string) (*Redactor, error) {
 // Redact replaces all ranges covered by exact matches in the original text.
 // It returns no text on invalid input or if the result contains a secret.
 func (r *Redactor) Redact(text string) (string, error) {
-	if len(text) > MaxTextBytes || !utf8.ValidString(text) {
+	return r.redact(text, MaxTextBytes)
+}
+
+// RedactOutput matches an entire bounded worker output before storage truncates it.
+// It fails without text if either input or expanded output exceeds the ceiling.
+func (r *Redactor) RedactOutput(text string) (string, error) {
+	return r.redact(text, MaxOutputBytes)
+}
+
+// redact shares exact matching and verification across the two input ceilings.
+func (r *Redactor) redact(text string, maxInput int) (string, error) {
+	if r == nil || len(text) > maxInput || !utf8.ValidString(text) {
 		return "", errors.New("invalid text")
 	}
 	if len(r.secrets) == 0 || len(text) == 0 {
@@ -79,6 +92,9 @@ func (r *Redactor) Redact(text string) (string, error) {
 			previous := active
 			active += delta[i]
 			if previous == 0 && active > 0 {
+				if result.Len()+i-plainStart+len(Marker) > MaxOutputBytes {
+					return "", errors.New("redacted output exceeds size limit")
+				}
 				result.WriteString(text[plainStart:i])
 				result.WriteString(Marker)
 			} else if previous > 0 && active == 0 {
@@ -86,6 +102,9 @@ func (r *Redactor) Redact(text string) (string, error) {
 			}
 		}
 		if active == 0 {
+			if result.Len()+len(text)-plainStart > MaxOutputBytes {
+				return "", errors.New("redacted output exceeds size limit")
+			}
 			result.WriteString(text[plainStart:])
 		}
 		output = result.String()

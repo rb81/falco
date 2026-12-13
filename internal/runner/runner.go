@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/skills"
 	"falco/internal/tooldispatch"
@@ -101,34 +102,45 @@ type Runner struct {
 	skills        *skills.Store
 	dispatcher    *tooldispatch.Dispatcher
 	associations  map[string]tooldispatch.Binding
+	redactor      *redact.Redactor
 }
 
 // New constructs a runner after checking that both stores share a file.
-func New(ctx context.Context, workerStore *workers.Store, resultStore *results.Store, model Model, tools Tools, concurrency, loopThreshold int) (*Runner, error) {
+func New(ctx context.Context, workerStore *workers.Store, resultStore *results.Store, model Model, tools Tools, concurrency, loopThreshold int, options ...Option) (*Runner, error) {
 	if workerStore == nil || resultStore == nil || model == nil || tools == nil ||
 		concurrency < 1 || concurrency > maxConcurrency || loopThreshold < 2 || loopThreshold > 100 {
 		return nil, errors.New("invalid runner configuration")
 	}
+	if len(options) > 1 || (len(options) == 1 && options[0].redactor == nil) {
+		return nil, errors.New("invalid runner redactor configuration")
+	}
+	// Apply trusted reporting protection before any database identity check.
+	r := &Runner{
+		workers: workerStore, results: resultStore, model: model, tools: tools,
+		loopThreshold: loopThreshold, slots: make(chan struct{}, concurrency),
+		active: make(map[string]context.CancelFunc),
+	}
+	if len(options) == 1 {
+		r.redactor = options[0].redactor
+	}
 	workerPath, err := workerStore.DatabasePath(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("check worker database: %w", err)
+		return nil, r.persistenceError(fmt.Errorf("check worker database: %w", err))
 	}
 	resultPath, err := resultStore.DatabasePath(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("check result database: %w", err)
+		return nil, r.persistenceError(fmt.Errorf("check result database: %w", err))
 	}
 	if workerPath == "" || workerPath != resultPath {
 		return nil, errors.New("worker and result stores must share a file-backed database")
 	}
-	return &Runner{
-		workers: workerStore, results: resultStore, model: model, tools: tools,
-		loopThreshold: loopThreshold, slots: make(chan struct{}, concurrency),
-		active: make(map[string]context.CancelFunc),
-	}, nil
+	return r, nil
 }
 
 // RunNext claims and runs one worker, returning its ID even if execution fails.
-func (r *Runner) RunNext(ctx context.Context) (string, error) {
+func (r *Runner) RunNext(ctx context.Context) (id string, err error) {
+	// Apply reporting protection to every exit, including failures before execution.
+	defer func() { err = r.protectedCause(err) }()
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
@@ -137,7 +149,7 @@ func (r *Runner) RunNext(ctx context.Context) (string, error) {
 	}
 	worker, err := r.workers.ClaimNext(ctx)
 	if err != nil {
-		return "", err
+		return "", r.persistenceError(err)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(worker.Definition.MaxSeconds)*time.Second)
 	r.mu.Lock()
@@ -154,10 +166,14 @@ func (r *Runner) RunNext(ctx context.Context) (string, error) {
 	// Cancellation must not prevent recording the outcome.
 	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer writeCancel()
-	if runCtx.Err() != nil {
+	if runCtx.Err() != nil && !errors.Is(result.cause, ErrRedaction) {
 		current, err := r.workers.Get(writeCtx, worker.ID)
 		if err != nil {
-			return worker.ID, fmt.Errorf("inspect cancelled worker: %w", err)
+			inspectionErr := r.persistenceError(fmt.Errorf("inspect cancelled worker: %w", err))
+			if r.redactor != nil {
+				inspectionErr = errors.Join(inspectionErr, runCtx.Err())
+			}
+			return worker.ID, inspectionErr
 		}
 		switch {
 		case current.StopRequested:
@@ -169,6 +185,9 @@ func (r *Runner) RunNext(ctx context.Context) (string, error) {
 		}
 	}
 	if err := r.finish(writeCtx, worker.ID, result); err != nil {
+		if r.redactor != nil {
+			return worker.ID, errors.Join(err, result.cause)
+		}
 		return worker.ID, err
 	}
 	return worker.ID, result.cause
@@ -177,7 +196,7 @@ func (r *Runner) RunNext(ctx context.Context) (string, error) {
 // Stop records a stop request and cancels an active cooperative call.
 func (r *Runner) Stop(ctx context.Context, id string) error {
 	if err := r.workers.RequestStop(ctx, id); err != nil {
-		return err
+		return r.persistenceError(err)
 	}
 	r.mu.Lock()
 	cancel := r.active[id]
@@ -190,7 +209,8 @@ func (r *Runner) Stop(ctx context.Context, id string) error {
 
 // DatabasePath identifies the database shared by the runner's stores.
 func (r *Runner) DatabasePath(ctx context.Context) (string, error) {
-	return r.workers.DatabasePath(ctx)
+	path, err := r.workers.DatabasePath(ctx)
+	return path, r.persistenceError(err)
 }
 
 // outcome separates a worker's result from the caller-visible execution error.
@@ -205,6 +225,9 @@ type outcome struct {
 
 // finish persists a final or partial result before recording its terminal state.
 func (r *Runner) finish(ctx context.Context, id string, result outcome) error {
+	if r.redactor != nil && errors.Is(result.cause, ErrRedaction) {
+		return r.redactionFailure(ctx, id)
+	}
 	if result.summary == "" {
 		switch result.status {
 		case workers.Stopped:
@@ -215,40 +238,54 @@ func (r *Runner) finish(ctx context.Context, id string, result outcome) error {
 			result.summary = "Execution did not complete."
 		}
 	}
+	var err error
+	result.output, err = r.redactOutput(result.output)
+	if err != nil {
+		return r.redactionFailure(ctx, id)
+	}
+	// Check the summary before any result write, including failure summaries.
+	result.summary, err = r.redactOutput(result.summary)
+	if err != nil || len(result.summary) > maxSummaryBytes {
+		return r.redactionFailure(ctx, id)
+	}
 	saved, err := r.results.Save(ctx, results.Input{
 		TaskID: id, Text: result.output, Incomplete: result.status != workers.Completed, Truncated: result.truncated,
 	})
 	if err != nil {
 		finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
-		return errors.Join(fmt.Errorf("store worker output: %w", err), finishErr)
+		return r.persistenceError(errors.Join(fmt.Errorf("store worker output: %w", err), finishErr))
 	}
 	if result.status == workers.Completed && saved.Incomplete {
 		result.status = workers.LimitReached
 		result.reason = workers.OutputLimit
 		result.summary = "Output exceeded the storage limit."
 		result.cause = ErrLimited
+		result.summary, err = r.redactOutput(result.summary)
+		if err != nil {
+			return r.redactionFailure(ctx, id)
+		}
 	}
 	err = r.workers.Finish(ctx, id, result.status, result.reason, result.summary, saved.ID)
 	if errors.Is(err, workers.ErrConflict) && result.status == workers.Completed {
 		current, getErr := r.workers.Get(ctx, id)
 		if getErr != nil {
-			return fmt.Errorf("inspect worker finish conflict: %w", getErr)
+			return r.persistenceError(fmt.Errorf("inspect worker finish conflict: %w", getErr))
 		}
 		if current.StopRequested && current.Status == workers.Running {
 			partial, saveErr := r.results.Save(ctx, results.Input{TaskID: id, Text: result.output, Incomplete: true})
 			if saveErr != nil {
 				finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
-				return errors.Join(fmt.Errorf("store stopped worker output: %w", saveErr), finishErr)
+				return r.persistenceError(errors.Join(fmt.Errorf("store stopped worker output: %w", saveErr), finishErr))
 			}
 			if stopErr := r.workers.Finish(ctx, id, workers.Stopped, "", "", partial.ID); stopErr != nil {
-				return fmt.Errorf("finish stopped worker: %w", stopErr)
+				return r.persistenceError(fmt.Errorf("finish stopped worker: %w", stopErr))
 			}
 			return ErrStopped
 		}
 	}
 	if err != nil {
 		finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
-		return errors.Join(fmt.Errorf("finish worker: %w", err), finishErr)
+		return r.persistenceError(errors.Join(fmt.Errorf("finish worker: %w", err), finishErr))
 	}
 	if result.cause != nil && errors.Is(result.cause, ErrLimited) {
 		return ErrLimited

@@ -65,26 +65,26 @@ func SkillMetadataBytes(index []SkillIndexEntry, placeholders []SkillPlaceholder
 // Associations are copied, default-deny and limited to worker external tools.
 func NewWithSkills(ctx context.Context, ws *workers.Store, rs *results.Store, model Model,
 	dispatcher *tooldispatch.Dispatcher, store *skills.Store, associations []SkillAssociation,
-	concurrency, loopThreshold int) (*Runner, error) {
+	concurrency, loopThreshold int, options ...Option) (*Runner, error) {
 	if dispatcher == nil || store == nil || len(associations) > skills.MaxBundleSkills ||
 		dispatcher.HasBinding(LoadSkillTool) {
 		return nil, errors.New("invalid skill configuration")
 	}
-	r, err := New(ctx, ws, rs, model, dispatcher, concurrency, loopThreshold)
+	r, err := New(ctx, ws, rs, model, dispatcher, concurrency, loopThreshold, options...)
 	if err != nil {
 		return nil, err
 	}
 	path, err := ws.DatabasePath(ctx)
 	if err != nil {
-		return nil, err
+		return nil, r.persistenceError(err)
 	}
 	skillPath, err := store.DatabasePath(ctx)
 	if err != nil {
-		return nil, err
+		return nil, r.persistenceError(err)
 	}
 	dispatchPath, err := dispatcher.DatabasePath(ctx)
 	if err != nil {
-		return nil, err
+		return nil, r.persistenceError(err)
 	}
 	if path != skillPath || path != dispatchPath {
 		return nil, errors.New("skill loading components must share a file-backed database")
@@ -117,7 +117,7 @@ func skillBytes(skill skills.Skill) int {
 func (r *Runner) activate(ctx context.Context, id string, state *skillContext, baseBytes int) error {
 	skill, err := r.skills.Get(ctx, id)
 	if err != nil {
-		return err
+		return r.persistenceError(err)
 	}
 	// Validate reads too: direct database edits are not a trusted bundle API.
 	if len(skill.Core.Text) > skills.MaxCoreBytes || len(skill.Preferences) > skills.MaxPreferencesBytes ||
@@ -233,7 +233,7 @@ func (r *Runner) eligibleSkills(ctx context.Context, workerID string, state *ski
 		err := r.dispatcher.WithAuthorized(ctx, workerID, binding.Name, func() error {
 			var readErr error
 			exists, readErr = r.skills.Has(ctx, id)
-			return readErr
+			return r.persistenceError(readErr)
 		})
 		if errors.Is(err, tooldispatch.ErrDenied) {
 			continue

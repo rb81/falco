@@ -1,9 +1,9 @@
 # Redaction
 
 `internal/redact` replaces explicitly supplied secret values in text. It is
-not yet connected to storage, display, or any other package. Callers must
-redact before sending text to those destinations and must handle errors
-without using the original text as a fallback.
+connected to the [worker runner](runner.md) only by explicit trusted constructor
+opt-in. Other callers must redact before sending text to storage or display and
+must handle errors without using the original text as a fallback.
 
 Create a redactor with `redact.New(secrets)` and call `Redact(text)`. Matching
 is exact, case-sensitive, and performed against the original UTF-8 text.
@@ -21,6 +21,14 @@ inclusive. Invalid inputs return an error without including the input, and
 `Redact` returns an empty result on error. The package does not log values.
 The output can be larger than the input because of replacement markers.
 Matching takes linear time per distinct secret, including overlapping matches.
+
+`RedactOutput(text)` uses the same matching and verification rules for worker
+output, with a 16 MiB ceiling on both input and expanded output. It matches the
+whole input, not independent chunks, so matches crossing storage or small-text
+boundaries are covered. It returns no text for invalid UTF-8, oversized input,
+oversized expansion, a nil receiver or failed verification. Working memory is
+bounded by the input ceiling (including a four-byte difference count per input
+byte) and output ceiling. `Redact` retains its existing 256 KiB input contract.
 
 This is not a general secret detector. Unknown, partial, encoded, transformed,
 or differently cased values may escape. Do not treat a successful result as

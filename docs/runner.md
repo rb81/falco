@@ -76,8 +76,55 @@ they do not, the call continues to occupy its slot, and the worker is not
 reported as stopped until it returns. Cancellation cannot undo an external
 side effect.
 
-There is no secret redaction, authentication, durable tool-call log, retry
-policy or plugin isolation in this component. Do not connect real services or
-untrusted code until those boundaries are implemented and reviewed. Errors
-from injected implementations are returned to the caller and may contain
-sensitive data.
+## Known-secret output protection
+
+Trusted application code can append `runner.WithRedactor(r)` to `New` or
+`NewWithSkills`, where `r` is a snapshot created by `redact.New(knownValues)`.
+Nil and duplicate options are rejected. No option preserves the existing,
+unprotected test/default behavior; it is not suitable for real service wiring.
+An explicitly empty snapshot protects no values.
+Constructor database identity failures are protected too: `New` and
+`NewWithSkills` return `ErrPersistence` and a nil runner, without raw store
+diagnostics or error chains. Configuration validation errors remain unchanged.
+
+Protected runs redact complete tool results before result storage and model
+history, and final/accumulated partial output and summaries before their writes.
+Matching precedes result chunking and storage truncation, including matches
+across partial turns. Inputs and expanded output are bounded at 16 MiB.
+Partial output exceeding its 512 KiB accumulation ceiling is withheld rather
+than cut before matching. A summary expanded beyond 32 KiB is also withheld.
+Unsafe redaction returns `ErrRedaction`, attempts to record a failed worker with
+`execution_error`, and writes no output or supplied summary for that failure.
+Previously saved, safely redacted results remain. Cancellation does not
+bypass these checks. Storage limits still report incomplete/truncated results
+and an output-limit outcome when appropriate.
+
+Protected runtime reporting discards diagnostic text and its unwrap chain on
+every run exit. Injected errors without a safe category become `ErrExecution`.
+Store failures return `ErrPersistence`; stop, limit, cancellation, redaction,
+empty-queue and store conflict/not-found categories retain their safe identities.
+Joined failures retain all applicable categories. `Stop` and `DatabasePath`
+also protect store errors. A failed cancellation inspection reports both the
+store failure and cancellation, without claiming a terminal state was saved.
+
+A failed terminal or fallback write may leave a worker running and a protected
+result unlinked. `ErrPersistence` never implies a committed terminal state;
+inspect or recover the worker before reporting its persisted outcome. If
+recording a redaction failure also fails, both `ErrRedaction` and `ErrPersistence`
+are returned. Default runs retain original diagnostics and error chains, which
+may contain sensitive data.
+Generated status metadata and handoff templates are not a general text
+redaction boundary. Handoffs copy only already-protected output and summaries;
+failure handoffs may generate their own fixed summary.
+
+The secrets store is not connected automatically. Future application wiring
+must choose the authorized values, validate the entire snapshot, and account
+for rotation before constructing a runner. Never omit protection or drop
+invalid values after lookup or validation failure. See [redaction](redaction.md)
+for exact matching limits: this does not detect unknown or transformed secrets.
+Worker definitions, guidance, tool arguments, other direct store callers,
+external side effects and process memory are outside this output boundary.
+
+There is still no authentication, durable tool-call log, retry policy or plugin
+isolation here. Do not connect real services or untrusted code until those
+boundaries and trusted redactor wiring are implemented and reviewed.
