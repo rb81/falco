@@ -101,8 +101,9 @@ existing history. Reaching a bound returns `ErrLoopLimit`; malformed responses
 and gateway failures return errors.
 Timeouts require the model and gateway to honor cancellation.
 
-The context limit measures user-instruction text, message content and names in
-bytes, not tokens. When the assembled view exceeds `PruneTriggerPercent`
+The context limit measures user-instruction text, message content, names and
+effective tool-call IDs in bytes, not tokens. When the assembled view exceeds
+`PruneTriggerPercent`
 (default 80), the loop
 tries to reduce it to `PruneTargetPercent` (default 60). Both are percentages
 of `MaxContextBytes` applied to total assembled context, including user

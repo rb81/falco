@@ -21,15 +21,26 @@ go test ./...
 go vet ./...
 ```
 
-The [storage guide](docs/storage.md), [worker guide](docs/workers.md) and
-[executor guide](docs/runner.md) describe their current limitations. The
-[orchestrator guide](docs/orchestrator.md) covers internal operations.
-The [inbox guide](docs/inbox.md) explains message delivery and its limits.
-The [redaction guide](docs/redaction.md) describes exact known-secret matching
-and trusted runner opt-in. The [Chat Completions codec guide](docs/chat-completions.md)
-describes the isolated protocol mapping, with no network integration.
-The [tool dispatcher guide](docs/tool-dispatch.md) describes the default-deny
-worker authorization foundation and its integration limits.
+## Documentation
+
+The guides in [docs](docs) document the current components and their boundaries:
+
+- [Storage and migrations](docs/storage.md)
+- [Administrator authentication](docs/auth.md)
+- [Encrypted secret storage](docs/secrets.md)
+- [Known-secret redaction](docs/redaction.md)
+- [Outbound HTTPS egress](docs/http-egress.md)
+- [Plugin metadata parser](docs/plugin-metadata.md)
+- [Plugin runtime](docs/plugin-runtime.md)
+- [Skills store](docs/skills.md)
+- [Editable agent instructions](docs/instructions.md)
+- [External tool authorization](docs/tool-policy.md)
+- [Worker tool dispatcher](docs/tool-dispatch.md)
+- [Worker storage](docs/workers.md)
+- [Worker executor](docs/runner.md)
+- [Message inbox and transcript search](docs/inbox.md)
+- [Orchestrator operations](docs/orchestrator.md)
+- [Chat Completions codec](docs/chat-completions.md)
 
 ## License
 

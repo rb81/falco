@@ -329,3 +329,84 @@ func TestApprovalCopiesAndPorts(t *testing.T) {
 		t.Fatalf("unapproved port: %v", err)
 	}
 }
+
+// TestPrivateAndInsecureOptions checks opt-in private IP/hostname and HTTP exceptions.
+func TestPrivateAndInsecureOptions(t *testing.T) {
+	// Default options deny HTTP and private IPs even when explicitly approved.
+	if _, err := NewWithOptions([]Destination{{"127.0.0.1", 8080}}, Options{}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("default options accepted IP literal: %v", err)
+	}
+	c, err := NewWithOptions([]Destination{{"127.0.0.1", 8080}, {"localhost", 11434}}, Options{AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "http://127.0.0.1:8080/v1/models"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("HTTP accepted without AllowInsecureHTTP: %v", err)
+	}
+	// Plain HTTP requires AllowInsecureHTTP alongside an exact host/port approval.
+	c, err = NewWithOptions([]Destination{{"127.0.0.1", 8080}}, Options{AllowPrivate: true, AllowInsecureHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.dial = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != "127.0.0.1:8080" {
+			return nil, fmt.Errorf("unexpected dial %s %s", network, address)
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+				return
+			}
+			_, _ = io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+		}()
+		return client, nil
+	}
+	resp, err := c.Do(context.Background(), Request{Method: "GET", URL: "http://127.0.0.1:8080/v1/models"})
+	if err != nil || resp.StatusCode != 200 || string(resp.Body) != "hi" {
+		t.Fatalf("approved local HTTP failed: %#v, %v", resp, err)
+	}
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "http://127.0.0.1:8081/v1/models"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unapproved local port accepted: %v", err)
+	}
+}
+
+// TestDoStream checks streamed reads, redirect rejection and the stream byte ceiling.
+func TestDoStream(t *testing.T) {
+	c := testClient(t, "8.8.8.8")
+	c.opts.MaxStreamBytes = 10
+	server := pipeServer(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+	sr, err := c.DoStream(context.Background(), Request{Method: "GET", URL: "https://EXAMPLE.com/path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(sr.Body)
+	sr.Body.Close()
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("stream read: %q, %v", data, err)
+	}
+	if serverErr := <-server; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+
+	c = testClient(t, "8.8.8.8")
+	c.opts.MaxStreamBytes = 4
+	server = pipeServer(t, c, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n123456")
+	sr, err = c.DoStream(context.Background(), Request{Method: "GET", URL: "https://EXAMPLE.com/path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(sr.Body)
+	sr.Body.Close()
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("stream limit: got %v, want ErrTooLarge", err)
+	}
+	<-server
+
+	c = testClient(t, "8.8.8.8")
+	server = pipeServer(t, c, "HTTP/1.1 302 Found\r\nLocation: https://other.example/\r\nContent-Length: 0\r\n\r\n")
+	if _, err := c.DoStream(context.Background(), Request{Method: "GET", URL: "https://EXAMPLE.com/path"}); !errors.Is(err, ErrRedirect) {
+		t.Fatalf("stream redirect: got %v, want ErrRedirect", err)
+	}
+	<-server
+}

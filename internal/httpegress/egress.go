@@ -26,8 +26,10 @@ const (
 	// MaxURLBytes bounds the complete request URL.
 	MaxURLBytes = 8 << 10
 	// Timeout bounds DNS resolution, connection, TLS, and response reading.
-	Timeout         = 15 * time.Second
-	maxDestinations = 256
+	Timeout = 15 * time.Second
+	// DefaultMaxStreamBytes bounds a streamed response body unless overridden.
+	DefaultMaxStreamBytes = 16 << 20
+	maxDestinations       = 256
 )
 
 var (
@@ -39,7 +41,17 @@ var (
 	ErrRedirect = errors.New("httpegress: redirect rejected")
 )
 
-// Destination identifies an exact approved DNS hostname and port.
+// Options configures explicit opt-in exceptions to the default public-HTTPS policy.
+type Options struct {
+	// AllowPrivate permits IP literals, single-label names, and private or loopback addresses.
+	AllowPrivate bool
+	// AllowInsecureHTTP permits plain HTTP in addition to HTTPS for approved destinations.
+	AllowInsecureHTTP bool
+	// MaxStreamBytes overrides DefaultMaxStreamBytes when positive.
+	MaxStreamBytes int
+}
+
+// Destination identifies an exact approved hostname or IP literal and port.
 type Destination struct {
 	Hostname string
 	Port     uint16
@@ -60,26 +72,43 @@ type Response struct {
 	Body       []byte
 }
 
-// Client holds an immutable approval set and uses direct, verified HTTPS.
+// StreamResponse delivers a bounded, unbuffered response body from an approved destination.
+type StreamResponse struct {
+	StatusCode int
+	Headers    http.Header
+	Body       io.ReadCloser
+}
+
+// Client holds an immutable approval set and uses direct, verified connections.
 type Client struct {
 	approved map[Destination]struct{}
+	opts     Options
 	resolve  func(context.Context, string, string) ([]netip.Addr, error)
 	dial     func(context.Context, string, string) (net.Conn, error)
 	roots    *x509.CertPool // Non-nil only in tests; production uses system roots.
 }
 
-// New constructs a client whose approvals are copied; an empty list denies all requests.
+// New constructs a strict public-HTTPS client whose approvals are copied; an empty list denies all requests.
 func New(approved []Destination) (*Client, error) {
-	if len(approved) > maxDestinations {
+	return NewWithOptions(approved, Options{})
+}
+
+// NewWithOptions constructs a client with explicit policy options; an empty list denies all requests.
+func NewWithOptions(approved []Destination, opts Options) (*Client, error) {
+	if len(approved) > maxDestinations || opts.MaxStreamBytes < 0 {
 		return nil, ErrDenied
+	}
+	if opts.MaxStreamBytes == 0 {
+		opts.MaxStreamBytes = DefaultMaxStreamBytes
 	}
 	c := &Client{
 		approved: make(map[Destination]struct{}, len(approved)),
+		opts:     opts,
 		resolve:  net.DefaultResolver.LookupNetIP,
 		dial:     (&net.Dialer{}).DialContext,
 	}
 	for _, d := range approved {
-		host, ok := hostname(d.Hostname)
+		host, ok := normalizeHost(d.Hostname, opts.AllowPrivate)
 		if !ok || d.Port == 0 {
 			return nil, ErrDenied
 		}
@@ -90,89 +119,17 @@ func New(approved []Destination) (*Client, error) {
 
 // Do validates and sends one request, reading its response within fixed limits.
 func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
-	if c == nil || ctx == nil || len(r.URL) > MaxURLBytes || len(r.Body) > MaxBodyBytes ||
-		!validHeaders(r.Headers) || !validMethod(r.Method) {
+	if ctx == nil {
 		return nil, ErrDenied
 	}
-	u, err := url.Parse(r.URL)
-	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil ||
-		u.Fragment != "" || u.Host == "" {
-		return nil, ErrDenied
-	}
-	host, ok := hostname(u.Hostname())
-	if !ok {
-		return nil, ErrDenied
-	}
-	port := uint64(443)
-	if u.Port() != "" {
-		port, err = strconv.ParseUint(u.Port(), 10, 16)
-		if err != nil || port == 0 {
-			return nil, ErrDenied
-		}
-	} else if strings.HasSuffix(u.Host, ":") {
-		return nil, ErrDenied
-	}
-	if _, ok := c.approved[Destination{Hostname: host, Port: uint16(port)}]; !ok {
-		return nil, ErrDenied
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	// The trailing dot disables resolver search-domain expansion.
-	addresses, err := c.resolve(ctx, "ip", host+".")
+	response, transport, err := c.open(ctx, r)
 	if err != nil {
-		return nil, fmt.Errorf("httpegress: DNS resolution failed: %w", err)
-	}
-	if len(addresses) == 0 || len(addresses) > 64 {
-		return nil, ErrDenied
-	}
-	for _, address := range addresses {
-		if !publicAddress(address) {
-			return nil, ErrDenied
-		}
-	}
-	transport := &http.Transport{
-		Proxy:                  nil,
-		DisableKeepAlives:      true,
-		DisableCompression:     true,
-		MaxResponseHeaderBytes: MaxHeaderBytes,
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host, RootCAs: c.roots},
-		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-			var last error
-			for _, address := range addresses {
-				conn, err := c.dial(ctx, "tcp", net.JoinHostPort(address.Unmap().String(), strconv.FormatUint(port, 10)))
-				if err == nil {
-					return conn, nil
-				}
-				last = err
-				if ctx.Err() != nil {
-					break
-				}
-			}
-			return nil, last
-		},
-	}
-	defer transport.CloseIdleConnections()
-	request, err := http.NewRequestWithContext(ctx, r.Method, u.String(), bytes.NewReader(r.Body))
-	if err != nil {
-		return nil, ErrDenied
-	}
-	request.Header = r.Headers.Clone()
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	response, err := client.Do(request)
-	if err != nil {
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		return nil, fmt.Errorf("httpegress: request failed: %w", err)
+		return nil, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		return nil, ErrRedirect
-	}
+	defer transport.CloseIdleConnections()
 	body, err := io.ReadAll(io.LimitReader(response.Body, MaxBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("httpegress: response read failed: %w", err)
@@ -183,14 +140,206 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	return &Response{StatusCode: response.StatusCode, Headers: response.Header.Clone(), Body: body}, nil
 }
 
-// hostname accepts only unambiguous ASCII DNS names and normalizes their case.
+// DoStream validates and opens a streaming response bounded by MaxStreamBytes and ctx.
+// Callers must close Body when finished.
+func (c *Client) DoStream(ctx context.Context, r Request) (*StreamResponse, error) {
+	if ctx == nil {
+		return nil, ErrDenied
+	}
+	response, transport, err := c.open(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return &StreamResponse{
+		StatusCode: response.StatusCode,
+		Headers:    response.Header.Clone(),
+		Body: &boundedStreamBody{
+			body:      response.Body,
+			transport: transport,
+			remaining: c.opts.MaxStreamBytes,
+		},
+	}, nil
+}
+
+// boundedStreamBody enforces MaxStreamBytes and closes idle connections on Close.
+type boundedStreamBody struct {
+	body      io.ReadCloser
+	transport *http.Transport
+	remaining int
+}
+
+func (b *boundedStreamBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if b.remaining <= 0 {
+		var probe [1]byte
+		n, err := b.body.Read(probe[:])
+		if n > 0 {
+			return 0, ErrTooLarge
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if len(p) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.body.Read(p)
+	b.remaining -= n
+	return n, err
+}
+
+func (b *boundedStreamBody) Close() error {
+	err := b.body.Close()
+	b.transport.CloseIdleConnections()
+	return err
+}
+
+// open validates the request, resolves and checks addresses, and performs the HTTP exchange.
+func (c *Client) open(ctx context.Context, r Request) (*http.Response, *http.Transport, error) {
+	if c == nil || ctx == nil || len(r.URL) > MaxURLBytes || len(r.Body) > MaxBodyBytes ||
+		!validHeaders(r.Headers) || !validMethod(r.Method) {
+		return nil, nil, ErrDenied
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil || u.Opaque != "" || u.User != nil || u.Fragment != "" || u.Host == "" {
+		return nil, nil, ErrDenied
+	}
+	var defaultPort uint64
+	switch u.Scheme {
+	case "https":
+		defaultPort = 443
+	case "http":
+		if !c.opts.AllowInsecureHTTP {
+			return nil, nil, ErrDenied
+		}
+		defaultPort = 80
+	default:
+		return nil, nil, ErrDenied
+	}
+	host, ok := normalizeHost(u.Hostname(), c.opts.AllowPrivate)
+	if !ok {
+		return nil, nil, ErrDenied
+	}
+	port := defaultPort
+	if u.Port() != "" {
+		port, err = strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return nil, nil, ErrDenied
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return nil, nil, ErrDenied
+	}
+	if _, ok := c.approved[Destination{Hostname: host, Port: uint16(port)}]; !ok {
+		return nil, nil, ErrDenied
+	}
+
+	var addresses []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !c.opts.AllowPrivate || !allowedAddress(ip, true) {
+			return nil, nil, ErrDenied
+		}
+		addresses = []netip.Addr{ip.Unmap()}
+	} else {
+		lookupHost := host
+		if strings.Contains(host, ".") {
+			// The trailing dot disables resolver search-domain expansion.
+			lookupHost = host + "."
+		}
+		resolveCtx, resolveCancel := context.WithTimeout(ctx, Timeout)
+		addresses, err = c.resolve(resolveCtx, "ip", lookupHost)
+		resolveCancel()
+		if err != nil {
+			return nil, nil, fmt.Errorf("httpegress: DNS resolution failed: %w", err)
+		}
+		if len(addresses) == 0 || len(addresses) > 64 {
+			return nil, nil, ErrDenied
+		}
+		for _, address := range addresses {
+			if !allowedAddress(address, c.opts.AllowPrivate) {
+				return nil, nil, ErrDenied
+			}
+		}
+	}
+
+	var tlsCfg *tls.Config
+	if u.Scheme == "https" {
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host, RootCAs: c.roots}
+	}
+	transport := &http.Transport{
+		Proxy:                  nil,
+		DisableKeepAlives:      true,
+		DisableCompression:     true,
+		MaxResponseHeaderBytes: MaxHeaderBytes,
+		ResponseHeaderTimeout:  Timeout,
+		TLSClientConfig:        tlsCfg,
+		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+			var last error
+			for _, address := range addresses {
+				conn, err := c.dial(dialCtx, "tcp", net.JoinHostPort(address.Unmap().String(), strconv.FormatUint(port, 10)))
+				if err == nil {
+					return conn, nil
+				}
+				last = err
+				if dialCtx.Err() != nil {
+					break
+				}
+			}
+			return nil, last
+		},
+	}
+	request, err := http.NewRequestWithContext(ctx, r.Method, u.String(), bytes.NewReader(r.Body))
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, nil, ErrDenied
+	}
+	request.Header = r.Headers.Clone()
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	response, err := client.Do(request)
+	if err != nil {
+		transport.CloseIdleConnections()
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, nil, fmt.Errorf("httpegress: request failed: %w", err)
+	}
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		response.Body.Close()
+		transport.CloseIdleConnections()
+		return nil, nil, ErrRedirect
+	}
+	return response, transport, nil
+}
+
+// normalizeHost validates and canonicalizes a DNS name or, when allowPrivate is true, an IP literal or single-label host.
+func normalizeHost(s string, allowPrivate bool) (string, bool) {
+	if allowPrivate {
+		if ip, err := netip.ParseAddr(s); err == nil && ip.IsValid() && ip.Zone() == "" {
+			return ip.Unmap().String(), true
+		}
+		return hostLabels(s, 1)
+	}
+	return hostname(s)
+}
+
+// hostname accepts only unambiguous multi-label ASCII DNS names and normalizes their case.
 func hostname(s string) (string, bool) {
+	return hostLabels(s, 2)
+}
+
+// hostLabels checks ASCII DNS label rules with a minimum label count.
+func hostLabels(s string, minLabels int) (string, bool) {
 	if len(s) == 0 || len(s) > 253 || strings.HasSuffix(s, ".") || net.ParseIP(s) != nil {
 		return "", false
 	}
 	s = strings.ToLower(s)
 	labels := strings.Split(s, ".")
-	if len(labels) < 2 {
+	if len(labels) < minLabels {
 		return "", false
 	}
 	for _, label := range labels {
@@ -273,6 +422,21 @@ var blockedPrefixes = func() []netip.Prefix {
 	}
 	return prefixes
 }()
+
+// allowedAddress enforces non-multicast/unspecified checks and optional public-only IP restrictions.
+func allowedAddress(ip netip.Addr, allowPrivate bool) bool {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if allowPrivate {
+		return ip.Is4() || ip.Is6()
+	}
+	return publicAddress(ip)
+}
 
 // publicAddress excludes non-global and special-purpose IP ranges before dialing.
 func publicAddress(ip netip.Addr) bool {

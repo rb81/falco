@@ -1,0 +1,210 @@
+// Package pluginrt runs single-file JavaScript plugins inside a contained QuickJS/WASI runtime.
+package pluginrt
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"falco/internal/httpegress"
+	"falco/internal/redact"
+)
+
+const (
+	// DefaultTimeout bounds one plugin operation call unless overridden within MaxTimeout.
+	DefaultTimeout = 30 * time.Second
+	// MaxTimeout is the hard wall-clock ceiling for one plugin call.
+	MaxTimeout = 5 * time.Minute
+	// DefaultMemoryPages caps linear WASM memory at 16 MiB (256 * 64 KiB pages).
+	DefaultMemoryPages uint32 = 256
+	// MaxMemoryPages is the hard linear WASM memory ceiling (64 MiB).
+	MaxMemoryPages uint32 = 1024
+	// DefaultJSMemoryBytes caps the QuickJS heap strictly below the WASM page ceiling.
+	DefaultJSMemoryBytes uint32 = 10 << 20
+	// DefaultJSStackBytes caps the QuickJS call stack to prevent deep recursion crashes.
+	DefaultJSStackBytes uint32 = 512 << 10
+	// DefaultMaxOutputBytes caps the final serialized JSON return value from a plugin.
+	DefaultMaxOutputBytes uint32 = 2 << 20
+	// DefaultMaxHelperCalls caps counted helper invocations per plugin call.
+	DefaultMaxHelperCalls = 64
+	// MaxHelperCallsCeiling is the hard cap for counted helper calls.
+	MaxHelperCallsCeiling = 256
+	// DefaultMaxStreamEvents caps ctx.emit events per call.
+	DefaultMaxStreamEvents = 4096
+	// DefaultMaxStreamEventBytes caps each ctx.emit event JSON payload.
+	DefaultMaxStreamEventBytes = 64 << 10
+	// DefaultMaxStreamTotalBytes caps cumulative ctx.emit bytes per call.
+	DefaultMaxStreamTotalBytes = 4 << 20
+	// DefaultMaxStreamHTTPBytes caps total bytes read from one http.stream response.
+	DefaultMaxStreamHTTPBytes = 16 << 20
+	// MaxStreamChunks caps http.stream_next reads for one open stream.
+	MaxStreamChunks = 16384
+)
+
+var (
+	// ErrInvalidCall reports malformed plugin inputs, limits or configuration.
+	ErrInvalidCall = errors.New("pluginrt: invalid plugin call")
+	// ErrPermissionDenied reports an attempt to use an undeclared helper, destination or secret.
+	ErrPermissionDenied = errors.New("pluginrt: permission denied")
+	// ErrTimeout reports cancellation or exceeded execution time.
+	ErrTimeout = errors.New("pluginrt: execution timed out or cancelled")
+	// ErrMemoryLimit reports exhausted QuickJS or WASM memory.
+	ErrMemoryLimit = errors.New("pluginrt: memory limit exceeded")
+	// ErrOutputLimit reports an oversized return payload or emitted event stream.
+	ErrOutputLimit = errors.New("pluginrt: output limit exceeded")
+	// ErrHelperLimit reports exceeding the per-call helper invocation limit.
+	ErrHelperLimit = errors.New("pluginrt: helper call limit exceeded")
+	// ErrPluginError reports an unhandled JavaScript exception or invalid return value.
+	ErrPluginError = errors.New("pluginrt: plugin execution error")
+	// ErrRequestID reports an unknown, expired, reused or mismatched request correlation ID.
+	ErrRequestID = errors.New("pluginrt: invalid or inactive request ID")
+)
+
+// Engine executes one plugin operation inside an isolated runtime.
+type Engine interface {
+	Call(ctx context.Context, call Call) (Response, error)
+	Close(ctx context.Context) error
+}
+
+// ApprovedDestination authorizes exact outbound HTTP(S) target host and port access.
+type ApprovedDestination struct {
+	Scheme            string
+	Hostname          string
+	Port              uint16
+	AllowPrivate      bool
+	AllowInsecureHTTP bool
+}
+
+// SecretBinding binds one secret setting to one destination and HTTP header name.
+type SecretBinding struct {
+	Setting  string
+	Scheme   string
+	Hostname string
+	Port     uint16
+	Header   string
+}
+
+// Permissions captures the core-enforced grants for one plugin call.
+type Permissions struct {
+	Helpers        []string
+	Destinations   []ApprovedDestination
+	SecretBindings []SecretBinding
+	RawSecrets     []string
+}
+
+// Limits configures per-invocation runtime resource ceilings.
+type Limits struct {
+	Timeout             time.Duration
+	JSMemoryBytes       uint32
+	JSStackBytes        uint32
+	MaxOutputBytes      uint32
+	MaxHelperCalls      int
+	MaxStreamEvents     int
+	MaxStreamEventBytes int
+	MaxStreamTotalBytes int
+	MaxStreamHTTPBytes  int
+}
+
+// Logger receives redacted log entries emitted by the plugin log helper.
+type Logger interface {
+	Log(level, message string, fields json.RawMessage)
+}
+
+// StateStore holds small, bounded, in-memory per-instance state across calls.
+type StateStore interface {
+	Get(key string) (json.RawMessage, bool, error)
+	Set(key string, value json.RawMessage) error
+	Delete(key string) (bool, error)
+	Keys() ([]string, error)
+}
+
+// HTTPTransport executes validated outbound HTTP requests and streams.
+type HTTPTransport interface {
+	Do(ctx context.Context, req httpegress.Request) (*httpegress.Response, error)
+	DoStream(ctx context.Context, req httpegress.Request) (*httpegress.StreamResponse, error)
+}
+
+// Call defines one isolated plugin invocation.
+type Call struct {
+	PluginID    string
+	InstanceID  string
+	Code        string
+	Operation   string
+	Request     any
+	Permissions Permissions
+	Secrets     map[string]string
+	Limits      Limits
+	State       StateStore
+	Logger      Logger
+	Redactor    *redact.Redactor
+	OnEmit      func(json.RawMessage) error
+	HTTPClient  HTTPTransport
+	Registry    *RequestRegistry
+}
+
+// Response holds the correlated output and emitted stream events from one call.
+type Response struct {
+	RequestID string
+	Output    json.RawMessage
+	Events    []json.RawMessage
+}
+
+// normalizeLimits fills defaults and rejects out-of-bounds ceilings.
+func normalizeLimits(l Limits, maxWASMBytes uint32) (Limits, error) {
+	if l.Timeout == 0 {
+		l.Timeout = DefaultTimeout
+	}
+	if l.Timeout < time.Millisecond || l.Timeout > MaxTimeout {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.JSMemoryBytes == 0 {
+		l.JSMemoryBytes = DefaultJSMemoryBytes
+	}
+	if l.JSMemoryBytes < 256<<10 || l.JSMemoryBytes >= maxWASMBytes {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.JSStackBytes == 0 {
+		l.JSStackBytes = DefaultJSStackBytes
+	}
+	if l.JSStackBytes < 16<<10 || l.JSStackBytes > 4<<20 {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.MaxOutputBytes == 0 {
+		l.MaxOutputBytes = DefaultMaxOutputBytes
+	}
+	if l.MaxOutputBytes > 16<<20 {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.MaxHelperCalls == 0 {
+		l.MaxHelperCalls = DefaultMaxHelperCalls
+	}
+	if l.MaxHelperCalls < 0 || l.MaxHelperCalls > MaxHelperCallsCeiling {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.MaxStreamEvents == 0 {
+		l.MaxStreamEvents = DefaultMaxStreamEvents
+	}
+	if l.MaxStreamEvents < 0 || l.MaxStreamEvents > 65536 {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.MaxStreamEventBytes == 0 {
+		l.MaxStreamEventBytes = DefaultMaxStreamEventBytes
+	}
+	if l.MaxStreamEventBytes < 64 || l.MaxStreamEventBytes > 1<<20 {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.MaxStreamTotalBytes == 0 {
+		l.MaxStreamTotalBytes = DefaultMaxStreamTotalBytes
+	}
+	if l.MaxStreamTotalBytes < 64 || l.MaxStreamTotalBytes > 16<<20 {
+		return Limits{}, ErrInvalidCall
+	}
+	if l.MaxStreamHTTPBytes == 0 {
+		l.MaxStreamHTTPBytes = DefaultMaxStreamHTTPBytes
+	}
+	if l.MaxStreamHTTPBytes < 64 || l.MaxStreamHTTPBytes > 64<<20 {
+		return Limits{}, ErrInvalidCall
+	}
+	return l, nil
+}
