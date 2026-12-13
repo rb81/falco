@@ -1,0 +1,85 @@
+# Inference adapter
+
+Package `internal/inference` sends chat requests to a model through an
+**inference plugin** (bundled: `openai-compatible.js`). The plugin talks to the
+provider. The adapter checks everything that goes in and comes out.
+
+## Pieces
+
+| Piece | Purpose |
+| --- | --- |
+| `Client` | One plugin instance: `Chat`, `ListModels`, `Test`. |
+| `NewWorkerModel`, `NewConversationModel` | Wrap a `Client` as `runner.Model` and `orchestrator.ConversationModel`. They reuse `internal/chatcompletions`. |
+| `Resolver` | Picks the model for the orchestrator role, a worker preset or the worker role. Reads config on every call, so settings changes apply to the next turn. |
+| `Catalog` | Optional model-name suggestions from OpenRouter's public list. |
+
+## Plugin contract
+
+The plugin exports `chat` (and optionally `list_models`).
+
+`chat` input: `model`, `messages` (`role`, `content`, optional `name`,
+`tool_calls`, `tool_call_id`), `tools` (`name`, `description`, `input_schema`),
+`max_output_tokens`, `stream`, and optional `temperature`, `top_p`, `stop`,
+`reasoning` (`{effort: low|medium|high}`), `options`. The adapter also adds
+`settings` (non-secret values) and `configured_secrets` (secret **names**
+only). Secret values never reach the plugin; the host adds the
+`Authorization: Bearer …` header from the `api_key` binding.
+
+`chat` output is either `{message:{content, tool_calls, reasoning?},
+finish_reason, usage:{input_tokens, output_tokens}}` or
+`{error:{code, message, retryable}}`.
+
+While streaming, the plugin calls `ctx.emit({type:"text"|"reasoning", delta})`.
+Pass a callback with `inference.WithStream(ctx, fn)` to receive them.
+
+## What the adapter enforces
+
+- Unknown fields, wrong types, oversize values and invalid UTF-8 are rejected in
+  both directions. Request JSON is at most 960 KiB; a message at most 1 MiB.
+- Optional fields (`temperature`, `top_p`, `stop`, `reasoning`, `options`) need a
+  matching `supports` entry in the plugin. Otherwise the call fails with
+  `ErrUnsupported`. Nothing is silently dropped.
+- `tools` and `stream` need the `tools` and `streaming` capabilities.
+- `options` must match the plugin's declared `options` schema.
+- `finish_reason` is one of `stop`, `length`, `tool_calls`, `content_filter`,
+  `other`. Tool calls must name an offered tool and carry a JSON-object
+  argument string up to 32 KiB. If calls are present and the reason is `stop`,
+  it becomes `tool_calls`. Empty call IDs get a generated one.
+- Usage numbers are non-negative.
+- Stream events: only `text` and `reasoning`, each delta up to 32 KiB. Streamed
+  text must equal the final message. Events on a non-stream request fail.
+- Plugin error messages are redacted of known secrets and cut to 600 bytes.
+
+The worker and conversation wrappers also refuse `tool_choice` or
+`parallel_tool_calls` values the neutral contract cannot express.
+
+## Streaming
+
+`Stream` is a per-role and per-preset setting. The default is **on**.
+Turn it off for servers that cannot stream. The final result is validated the
+same way either way.
+
+## Endpoints and approval
+
+`base_url` is the plugin's allowed destination. The user must approve the
+instance. `http://` URLs and private, local or loopback addresses need
+separate explicit approval; without it `Chat` returns `plugins.ErrUnapproved`.
+
+## Test and model list
+
+`Client.Test(ctx, model, opts)` runs a small text request and a tool-call
+request and reports each result. Use it before saving a model. `ListModels`
+calls the plugin's `list_models`. Both are optional helpers: a model name can
+always be typed by hand.
+
+`Catalog.Suggestions` fetches OpenRouter's list directly (not through a
+plugin), keeps `id`, `name` and `context_length`, and caches it for 24 hours.
+If a refresh fails it returns the old cache and an error that callers may ignore.
+
+## Limits to know
+
+- Non-streaming requests time out after 15 s (egress limit), so use streaming
+  for slow models.
+- Request and non-stream response bodies are limited to 1 MiB, so
+  `list_models` fails on very large lists. Streams are capped at 16 MiB.
+- `developer` messages are passed to the provider as-is.

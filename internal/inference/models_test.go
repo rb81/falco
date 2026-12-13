@@ -1,0 +1,219 @@
+// These tests cover the worker and conversation wrappers, the Resolver's
+// per-call config reads, and the OpenRouter suggestion Catalog.
+package inference
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"falco/internal/appconfig"
+	"falco/internal/httpegress"
+	"falco/internal/orchestrator"
+	"falco/internal/runner"
+	"falco/internal/workers"
+)
+
+// TestWorkerModelThroughCodec checks the worker wrapper: request mapping, max tokens, usage and reasoning.
+func TestWorkerModelThroughCodec(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","reasoning":"r",
+		"tool_calls":[{"id":"call-1","type":"function","function":{"name":"search","arguments":"{\"q\":\"x\"}"}}]}}],
+		"usage":{"prompt_tokens":4,"completion_tokens":2}}`)
+	}))
+	defer srv.Close()
+	c := newEnv(t).compat(t, "p1", srv.URL, false)
+
+	var rec UsageRecord
+	m, err := NewWorkerModel(c, ModelConfig{Model: "real-model", MaxOutputTokens: 321, OnUsage: func(u UsageRecord) { rec = u }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := m.Next(context.Background(), runner.Request{Definition: workers.Definition{
+		Goal: "find", Model: "preset", Tools: []string{"search"}, MaxToolCalls: 2, MaxSeconds: 10,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Call == nil || turn.Call.Name != "search" || turn.Call.ToolCallID != "call-1" {
+		t.Fatalf("turn: %+v", turn)
+	}
+	if body["model"] != "real-model" || body["max_tokens"] != float64(321) {
+		t.Fatalf("provider body: %v", body)
+	}
+	if rec.Model != "real-model" || rec.Usage.InputTokens != 4 || rec.Usage.OutputTokens != 2 || rec.InstanceID != "p1" {
+		t.Fatalf("usage: %+v", rec)
+	}
+	if turn.Reasoning != "r" {
+		t.Fatalf("reasoning: %q", turn.Reasoning)
+	}
+	if _, err := NewWorkerModel(c, ModelConfig{}); err == nil {
+		t.Fatal("empty model accepted")
+	}
+}
+
+// conversationRequest is a small valid orchestrator request.
+func conversationRequest() orchestrator.ConversationRequest {
+	return orchestrator.ConversationRequest{
+		Messages: []orchestrator.ConversationMessage{{ID: 1, Kind: "user", Content: "hello"}},
+		Tools: []orchestrator.ToolDescriptor{{
+			Name: "list", Description: "List.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+		}},
+	}
+}
+
+// TestConversationModelThroughCodec checks an answer is decoded and a bad reply is refused.
+func TestConversationModelThroughCodec(t *testing.T) {
+	reply := `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi there"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, reply) }))
+	defer srv.Close()
+	c := newEnv(t).compat(t, "p1", srv.URL, false)
+	m, err := NewConversationModel(c, ModelConfig{Model: "mm", Stream: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := m.Next(context.Background(), conversationRequest())
+	if err != nil || turn.Answer != "hi there" {
+		t.Fatalf("turn %+v err %v", turn, err)
+	}
+	// finish_reason "length" has no safe mapping, so the codec refuses it.
+	reply = `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":"cut"}}],"usage":{}}`
+	if _, err := m.Next(context.Background(), conversationRequest()); err == nil {
+		t.Fatal("truncated reply accepted")
+	}
+}
+
+// TestResolverReadsConfigEachCall checks UI changes apply to the next turn and routing rules.
+func TestResolverReadsConfigEachCall(t *testing.T) {
+	var models []string
+	var streams []bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b struct {
+			Model  string `json:"model"`
+			Stream bool   `json:"stream"`
+		}
+		_ = json.Unmarshal(raw, &b)
+		models = append(models, b.Model)
+		streams = append(streams, b.Stream)
+		if b.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":{}}`)
+	}))
+	defer srv.Close()
+	e := newEnv(t)
+	e.compat(t, "p1", srv.URL, false)
+	r, err := NewResolver(e.config, e.store, sharedEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	conv := r.ConversationModel()
+	if _, err := conv.Next(ctx, conversationRequest()); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("unconfigured: %v", err)
+	}
+	if err := e.config.SetRole(ctx, appconfig.RoleModel{Role: appconfig.RoleOrchestrator, InstanceID: "p1", Model: "first", Stream: true}); err != nil {
+		t.Fatal(err)
+	}
+	if turn, err := conv.Next(ctx, conversationRequest()); err != nil || turn.Answer != "ok" {
+		t.Fatalf("streaming turn: %+v %v", turn, err)
+	}
+	if err := e.config.SetRole(ctx, appconfig.RoleModel{Role: appconfig.RoleOrchestrator, InstanceID: "p1", Model: "second", Stream: false}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conv.Next(ctx, conversationRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(models, ",") != "first,second" || !streams[0] || streams[1] {
+		t.Fatalf("models %v streams %v", models, streams)
+	}
+
+	// Worker routing: no presets and no role -> not configured; preset by name; unknown name fails.
+	wreq := runner.Request{Definition: workers.Definition{Goal: "g", Tools: []string{"search"}, MaxToolCalls: 1, MaxSeconds: 5}}
+	work := r.WorkerModel()
+	if _, err := work.Next(ctx, wreq); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("worker unconfigured: %v", err)
+	}
+	if err := e.config.PutWorkerModel(ctx, appconfig.WorkerModel{Name: "fast", InstanceID: "p1", Model: "fast-model", Capabilities: []string{"text"}}); err != nil {
+		t.Fatal(err)
+	}
+	wreq.Definition.Model = "nope"
+	if _, err := work.Next(ctx, wreq); err == nil || !strings.Contains(err.Error(), "unknown worker model") {
+		t.Fatalf("unknown preset: %v", err)
+	}
+	wreq.Definition.Model = "fast"
+	// The model answers with text, which a worker turn treats as partial output (no error expected).
+	if _, err := work.Next(ctx, wreq); err != nil && !strings.Contains(err.Error(), "chat-completions") {
+		t.Fatalf("worker preset: %v", err)
+	}
+	if models[len(models)-1] != "fast-model" {
+		t.Fatalf("preset not used: %v", models)
+	}
+}
+
+// catalogServer serves an OpenRouter-style list and counts requests.
+func catalogServer(t *testing.T, status *atomic.Int32, hits *atomic.Int32) (*httptest.Server, *httpegress.Client) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if s := int(status.Load()); s != 200 {
+			w.WriteHeader(s)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"a/b","name":"AB","context_length":8000,"pricing":{"x":1}},{"id":"a/b"},{"id":""}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	client, err := httpegress.NewWithOptions([]httpegress.Destination{{Hostname: u.Hostname(), Port: uint16(port)}},
+		httpegress.Options{AllowPrivate: true, AllowInsecureHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv, client
+}
+
+// TestCatalogCacheAndFailure checks caching, TTL refresh and non-fatal failures.
+func TestCatalogCacheAndFailure(t *testing.T) {
+	e := newEnv(t)
+	var status, hits atomic.Int32
+	status.Store(200)
+	srv, client := catalogServer(t, &status, &hits)
+	cat := newCatalog(e.config, client, srv.URL, time.Hour)
+	ctx := context.Background()
+
+	models, err := cat.Suggestions(ctx)
+	if err != nil || len(models) != 1 || models[0].ID != "a/b" || models[0].ContextLength != 8000 {
+		t.Fatalf("first fetch: %+v %v", models, err)
+	}
+	if _, err := cat.Suggestions(ctx); err != nil || hits.Load() != 1 {
+		t.Fatalf("second call should use the cache: hits=%d err=%v", hits.Load(), err)
+	}
+	cat.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	status.Store(500)
+	models, err = cat.Suggestions(ctx)
+	if err == nil || len(models) != 1 {
+		t.Fatalf("stale cache should be returned with an error: %+v %v", models, err)
+	}
+
+	fresh := newEnv(t)
+	cat2 := newCatalog(fresh.config, client, srv.URL, time.Hour)
+	if models, err := cat2.Suggestions(ctx); err == nil || len(models) != 0 {
+		t.Fatalf("failure without cache: %+v %v", models, err)
+	}
+}

@@ -1,0 +1,188 @@
+// Package inference is Falco's inference adapter. It sends chat requests to an
+// inference plugin instance, validates every request going out and every
+// response coming back, and exposes the result to the worker runner and the
+// orchestrator. It knows nothing about vendors: all provider details live in
+// the plugin. See docs/inference.md for the contract.
+package inference
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Adapter-enforced bounds. They are deliberately smaller than the plugin
+// runtime's hard limits so that a request and its settings always fit.
+const (
+	// MaxRequestBytes bounds the JSON request handed to the plugin (the runtime allows 1 MiB including settings).
+	MaxRequestBytes = 960 << 10
+	// MaxMessages bounds the messages in one request.
+	MaxMessages = 4096
+	// MaxContentBytes bounds one message and one response text.
+	MaxContentBytes = 1 << 20
+	// MaxToolCalls bounds the tool calls in one message.
+	MaxToolCalls = 16
+	// MaxTools bounds the tool definitions in one request.
+	MaxTools = 128
+	// MaxToolArgumentBytes bounds one tool call's JSON arguments.
+	MaxToolArgumentBytes = 32 << 10
+	// MaxSchemaBytes bounds one tool input schema.
+	MaxSchemaBytes = 64 << 10
+	// MaxDescriptionBytes bounds one tool description.
+	MaxDescriptionBytes = 4 << 10
+	// MaxOutputTokensCeiling is the largest max_output_tokens accepted.
+	MaxOutputTokensCeiling = 1_000_000
+	// MaxOptionsBytes bounds the provider options object.
+	MaxOptionsBytes = 16 << 10
+	// MaxModelBytes bounds a model identifier.
+	MaxModelBytes = 256
+	// MaxStopSequences bounds the stop list length.
+	MaxStopSequences = 4
+	// MaxStopBytes bounds one stop sequence.
+	MaxStopBytes = 256
+	// MaxEventDeltaBytes bounds one stream event's text.
+	MaxEventDeltaBytes = 32 << 10
+	// MaxErrorMessageBytes bounds a plugin error message.
+	MaxErrorMessageBytes = 600
+	// MaxModels bounds a list_models answer.
+	MaxModels = 5000
+	// MaxTokenCount bounds reported token usage.
+	MaxTokenCount = 1 << 40
+
+	// DefaultTimeout is the wall-clock limit for one plugin call (the runtime's maximum).
+	DefaultTimeout = 5 * time.Minute
+)
+
+// Message roles accepted in a request.
+const (
+	RoleSystem    = "system"
+	RoleDeveloper = "developer"
+	RoleUser      = "user"
+	RoleAssistant = "assistant"
+	RoleTool      = "tool"
+)
+
+// Finish reasons a plugin may return.
+const (
+	FinishStop          = "stop"
+	FinishLength        = "length"
+	FinishToolCalls     = "tool_calls"
+	FinishContentFilter = "content_filter"
+	FinishOther         = "other"
+)
+
+// Request is the neutral chat request. Optional fields (Temperature, TopP,
+// Stop, Reasoning, Options) are sent only when the plugin declares them in
+// its `supports` list; the adapter rejects them otherwise.
+type Request struct {
+	Model           string     `json:"model"`
+	Messages        []Message  `json:"messages"`
+	Tools           []Tool     `json:"tools,omitempty"`
+	MaxOutputTokens int        `json:"max_output_tokens"`
+	Stream          bool       `json:"stream"`
+	Temperature     *float64   `json:"temperature,omitempty"`
+	TopP            *float64   `json:"top_p,omitempty"`
+	Stop            []string   `json:"stop,omitempty"`
+	Reasoning       *Reasoning `json:"reasoning,omitempty"`
+	// Options holds provider-specific settings as a flat JSON object. It is
+	// checked against the options schema in the plugin's front matter.
+	Options json.RawMessage `json:"options,omitempty"`
+}
+
+// Message is one conversation message. Name labels the source of a user or
+// developer message and is optional.
+type Message struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	Name       string     `json:"name,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+}
+
+// ToolCall is one function call requested by the model. Arguments is a JSON
+// object encoded as a string.
+type ToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// Tool describes one function the model may call.
+type Tool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"input_schema"`
+}
+
+// Reasoning asks the model to think harder or less (low, medium or high).
+type Reasoning struct {
+	Effort string `json:"effort"`
+}
+
+// Response is the validated neutral chat response.
+type Response struct {
+	Message      AssistantMessage `json:"message"`
+	FinishReason string           `json:"finish_reason"`
+	Usage        Usage            `json:"usage"`
+}
+
+// AssistantMessage is the model's reply. Reasoning is optional thinking text.
+type AssistantMessage struct {
+	Content   string     `json:"content"`
+	ToolCalls []ToolCall `json:"tool_calls"`
+	Reasoning string     `json:"reasoning,omitempty"`
+}
+
+// Usage reports token counts. Zero means the provider did not report a value.
+type Usage struct {
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+}
+
+// EventType names a stream event kind.
+type EventType string
+
+// Stream event kinds.
+const (
+	EventText      EventType = "text"
+	EventReasoning EventType = "reasoning"
+)
+
+// Event is one streamed fragment of the reply.
+type Event struct {
+	Type  EventType `json:"type"`
+	Delta string    `json:"delta"`
+}
+
+// Model describes one model reported by list_models.
+type Model struct {
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	ContextLength int64  `json:"context_length,omitempty"`
+}
+
+// Error is a failure reported by the plugin (the provider said no, the network
+// failed, and so on). Retryable tells callers whether trying again may help.
+type Error struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+
+// Error implements the error interface.
+func (e *Error) Error() string {
+	return fmt.Sprintf("inference: provider error %s: %s", e.Code, e.Message)
+}
+
+// Sentinel errors. Use errors.Is to test for them.
+var (
+	// ErrInvalidRequest means the request broke the adapter contract and was not sent.
+	ErrInvalidRequest = errors.New("inference: invalid request")
+	// ErrUnsupported means the request uses a feature the plugin did not declare.
+	ErrUnsupported = errors.New("inference: unsupported by plugin")
+	// ErrInvalidResponse means the plugin returned data that broke the contract.
+	ErrInvalidResponse = errors.New("inference: invalid plugin response")
+	// ErrNotInference means the instance does not belong to an inference plugin.
+	ErrNotInference = errors.New("inference: instance is not an inference plugin")
+)

@@ -1,0 +1,135 @@
+// This file fetches OpenRouter's public model list as optional suggestions
+// for the model picker. It goes through the egress client directly (not a
+// plugin), keeps only a few fields, and caches the result. A failure is never
+// fatal: the user can always type a model name by hand.
+package inference
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"falco/internal/appconfig"
+	"falco/internal/httpegress"
+)
+
+// Catalog constants.
+const (
+	// CatalogSource is the cache key for OpenRouter suggestions.
+	CatalogSource = "openrouter"
+	// CatalogURL is the public, unauthenticated model list.
+	CatalogURL = "https://openrouter.ai/api/v1/models"
+	// DefaultCatalogTTL is how long a cached list counts as fresh.
+	DefaultCatalogTTL = 24 * time.Hour
+	maxCatalogBytes   = 8 << 20
+)
+
+// Catalog serves cached model suggestions and refreshes them when stale.
+type Catalog struct {
+	config *appconfig.Store
+	http   *httpegress.Client
+	url    string
+	ttl    time.Duration
+	now    func() time.Time
+}
+
+// NewCatalog creates a catalog that fetches only from openrouter.ai over HTTPS.
+func NewCatalog(config *appconfig.Store) (*Catalog, error) {
+	client, err := httpegress.NewWithOptions(
+		[]httpegress.Destination{{Hostname: "openrouter.ai", Port: 443}},
+		httpegress.Options{MaxStreamBytes: maxCatalogBytes})
+	if err != nil {
+		return nil, err
+	}
+	return newCatalog(config, client, CatalogURL, DefaultCatalogTTL), nil
+}
+
+// newCatalog builds a catalog with an explicit client, URL and TTL (used by tests).
+func newCatalog(config *appconfig.Store, client *httpegress.Client, url string, ttl time.Duration) *Catalog {
+	return &Catalog{config: config, http: client, url: url, ttl: ttl, now: time.Now}
+}
+
+// Suggestions returns the cached list, refreshing it first when missing or
+// older than the TTL. If refreshing fails it returns whatever is cached
+// (possibly nothing) together with the error; callers may show the list and
+// ignore the error.
+func (c *Catalog) Suggestions(ctx context.Context) ([]Model, error) {
+	cached, err := c.config.GetCatalog(ctx, CatalogSource)
+	if err == nil && c.now().Sub(cached.FetchedAt) < c.ttl {
+		return decodeCatalog(cached.Models), nil
+	}
+	if err != nil && !errors.Is(err, appconfig.ErrNotFound) {
+		return nil, err
+	}
+	models, ferr := c.fetch(ctx)
+	if ferr != nil {
+		if err == nil {
+			return decodeCatalog(cached.Models), ferr
+		}
+		return nil, ferr
+	}
+	return models, nil
+}
+
+// decodeCatalog parses a stored list, returning nothing if it is damaged.
+func decodeCatalog(raw json.RawMessage) []Model {
+	var models []Model
+	if json.Unmarshal(raw, &models) != nil {
+		return nil
+	}
+	return models
+}
+
+// fetch downloads the list, keeps id, name and context length, and caches it.
+func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := c.http.DoStream(ctx, httpegress.Request{Method: http.MethodGet, URL: c.url, Headers: http.Header{"Accept": {"application/json"}}})
+	if err != nil {
+		return nil, fmt.Errorf("inference: fetch model catalog: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("inference: model catalog returned status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
+	if err != nil || len(body) > maxCatalogBytes {
+		return nil, errors.New("inference: model catalog response unreadable or too large")
+	}
+	var wire struct {
+		Data []struct {
+			ID            string  `json:"id"`
+			Name          string  `json:"name"`
+			ContextLength float64 `json:"context_length"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return nil, fmt.Errorf("inference: model catalog is not valid JSON: %w", err)
+	}
+	models := make([]Model, 0, len(wire.Data))
+	seen := map[string]bool{}
+	for _, d := range wire.Data {
+		if len(models) >= MaxModels {
+			break
+		}
+		m := Model{ID: d.ID, Name: d.Name, ContextLength: int64(d.ContextLength)}
+		if m.ID == "" || seen[m.ID] || !cleanText(m.ID, MaxModelBytes) || !cleanText(m.Name, MaxModelBytes) ||
+			m.ContextLength < 0 || m.ContextLength > MaxTokenCount {
+			continue
+		}
+		seen[m.ID] = true
+		models = append(models, m)
+	}
+	encoded, err := json.Marshal(models)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.config.SaveCatalog(ctx, CatalogSource, encoded); err != nil {
+		return nil, err
+	}
+	return models, nil
+}

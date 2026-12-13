@@ -124,7 +124,10 @@ func validStateKey(key string) bool {
 }
 
 type openStream struct {
-	body      io.ReadCloser
+	body io.ReadCloser
+	// carry holds the incomplete UTF-8 tail of the previous read so a multi-byte
+	// character is never split across two chunks handed to the plugin.
+	carry     []byte
 	bytes     int
 	chunks    int
 	truncated bool
@@ -160,7 +163,7 @@ func newCallDispatcher(ctx context.Context, call Call, limits Limits) (*callDisp
 	client := call.HTTPClient
 	if client == nil && allowed["http"] {
 		var err error
-		client, err = buildHTTPClient(call.Permissions.Destinations, limits.MaxStreamHTTPBytes)
+		client, err = buildHTTPClient(call.Permissions.Destinations, limits.MaxStreamHTTPBytes, limits.Timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -180,13 +183,15 @@ func newCallDispatcher(ctx context.Context, call Call, limits Limits) (*callDisp
 	}, nil
 }
 
-func buildHTTPClient(destinations []ApprovedDestination, maxStreamBytes int) (*httpegress.Client, error) {
+// buildHTTPClient builds the egress client; plain requests may take as long as the call timeout allows.
+func buildHTTPClient(destinations []ApprovedDestination, maxStreamBytes int, timeout time.Duration) (*httpegress.Client, error) {
 	if len(destinations) == 0 {
 		return httpegress.New(nil)
 	}
 	var dests []httpegress.Destination
 	var opts httpegress.Options
 	opts.MaxStreamBytes = maxStreamBytes
+	opts.RequestTimeout = timeout
 	for _, d := range destinations {
 		if d.AllowPrivate {
 			opts.AllowPrivate = true
@@ -567,10 +572,23 @@ func (d *callDispatcher) handleStreamNext(payload []byte) ([]byte, string, error
 		if stream.bytes > d.limits.MaxStreamHTTPBytes {
 			return nil, "", ErrOutputLimit
 		}
+		data := append(stream.carry, buf[:n]...)
+		cut := completeUTF8Prefix(data)
+		stream.carry = append([]byte(nil), data[cut:]...)
 		res, marshalErr := json.Marshal(struct {
 			Done bool   `json:"done"`
 			Data string `json:"data"`
-		}{Done: false, Data: string(buf[:n])})
+		}{Done: false, Data: string(data[:cut])})
+		return res, "", marshalErr
+	}
+	if errors.Is(err, io.EOF) && len(stream.carry) > 0 {
+		// Flush a dangling partial character (invalid UTF-8 becomes U+FFFD).
+		tail := stream.carry
+		stream.carry = nil
+		res, marshalErr := json.Marshal(struct {
+			Done bool   `json:"done"`
+			Data string `json:"data"`
+		}{Done: false, Data: string(tail)})
 		return res, "", marshalErr
 	}
 	if errors.Is(err, io.EOF) {
@@ -588,6 +606,21 @@ func (d *callDispatcher) handleStreamNext(payload []byte) ([]byte, string, error
 		return nil, "", ErrTimeout
 	}
 	return nil, err.Error(), nil
+}
+
+// completeUTF8Prefix returns the length of data without a trailing incomplete
+// UTF-8 sequence (at most three bytes), so chunks end on character boundaries.
+func completeUTF8Prefix(data []byte) int {
+	for back := 1; back <= utf8.UTFMax-1 && back <= len(data); back++ {
+		i := len(data) - back
+		if utf8.RuneStart(data[i]) {
+			if !utf8.FullRune(data[i:]) {
+				return i
+			}
+			break
+		}
+	}
+	return len(data)
 }
 
 func (d *callDispatcher) handleStreamClose(payload []byte) ([]byte, string, error) {

@@ -27,6 +27,8 @@ const (
 	MaxURLBytes = 8 << 10
 	// Timeout bounds DNS resolution, connection, TLS, and response reading.
 	Timeout = 15 * time.Second
+	// MaxRequestTimeout is the longest Options.RequestTimeout accepted.
+	MaxRequestTimeout = 10 * time.Minute
 	// DefaultMaxStreamBytes bounds a streamed response body unless overridden.
 	DefaultMaxStreamBytes = 16 << 20
 	maxDestinations       = 256
@@ -49,6 +51,9 @@ type Options struct {
 	AllowInsecureHTTP bool
 	// MaxStreamBytes overrides DefaultMaxStreamBytes when positive.
 	MaxStreamBytes int
+	// RequestTimeout overrides Timeout for Do and for response headers when positive.
+	// Slow, non-streamed model replies need longer than the default; it may not exceed MaxRequestTimeout.
+	RequestTimeout time.Duration
 }
 
 // Destination identifies an exact approved hostname or IP literal and port.
@@ -95,7 +100,8 @@ func New(approved []Destination) (*Client, error) {
 
 // NewWithOptions constructs a client with explicit policy options; an empty list denies all requests.
 func NewWithOptions(approved []Destination, opts Options) (*Client, error) {
-	if len(approved) > maxDestinations || opts.MaxStreamBytes < 0 {
+	if len(approved) > maxDestinations || opts.MaxStreamBytes < 0 ||
+		opts.RequestTimeout < 0 || opts.RequestTimeout > MaxRequestTimeout {
 		return nil, ErrDenied
 	}
 	if opts.MaxStreamBytes == 0 {
@@ -122,7 +128,7 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	if ctx == nil {
 		return nil, ErrDenied
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout())
 	defer cancel()
 	response, transport, err := c.open(ctx, r)
 	if err != nil {
@@ -138,6 +144,14 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 		return nil, ErrTooLarge
 	}
 	return &Response{StatusCode: response.StatusCode, Headers: response.Header.Clone(), Body: body}, nil
+}
+
+// requestTimeout returns the configured per-request bound, or the default.
+func (c *Client) requestTimeout() time.Duration {
+	if c.opts.RequestTimeout > 0 {
+		return c.opts.RequestTimeout
+	}
+	return Timeout
 }
 
 // DoStream validates and opens a streaming response bounded by MaxStreamBytes and ctx.
@@ -273,7 +287,7 @@ func (c *Client) open(ctx context.Context, r Request) (*http.Response, *http.Tra
 		DisableKeepAlives:      true,
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: MaxHeaderBytes,
-		ResponseHeaderTimeout:  Timeout,
+		ResponseHeaderTimeout:  c.requestTimeout(),
 		TLSClientConfig:        tlsCfg,
 		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
 			var last error

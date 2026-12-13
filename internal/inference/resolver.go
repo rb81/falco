@@ -1,0 +1,138 @@
+// This file chooses which model answers a turn. The Resolver re-reads the
+// saved configuration on every call, so changes made in the settings page
+// apply to the next turn without a restart.
+package inference
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"falco/internal/appconfig"
+	"falco/internal/orchestrator"
+	"falco/internal/pluginrt"
+	"falco/internal/plugins"
+	"falco/internal/runner"
+)
+
+// ErrNotConfigured means no model has been chosen for the requested role.
+var ErrNotConfigured = errors.New("inference: no model is configured")
+
+// Resolver builds models from the saved role and worker-model settings.
+type Resolver struct {
+	config   *appconfig.Store
+	plugins  *plugins.Store
+	engine   pluginrt.Engine
+	registry *pluginrt.RequestRegistry
+	options  []Option
+	// OnUsage, if set, receives usage after every successful call.
+	OnUsage func(UsageRecord)
+	// MaxOutputTokens overrides DefaultMaxOutputTokens when positive.
+	MaxOutputTokens int
+}
+
+// NewResolver creates a resolver. All clients it makes share one request registry.
+func NewResolver(config *appconfig.Store, store *plugins.Store, engine pluginrt.Engine, opts ...Option) (*Resolver, error) {
+	if config == nil || store == nil || engine == nil {
+		return nil, errors.New("inference: config, plugin store and engine are required")
+	}
+	r := &Resolver{config: config, plugins: store, engine: engine, registry: pluginrt.NewRequestRegistry()}
+	r.options = append([]Option{WithRegistry(r.registry)}, opts...)
+	return r, nil
+}
+
+// build makes a model config and client for one saved binding.
+func (r *Resolver) build(instanceID, model string, stream bool, options json.RawMessage) (*Client, ModelConfig, error) {
+	client, err := NewClient(r.plugins, r.engine, instanceID, r.options...)
+	if err != nil {
+		return nil, ModelConfig{}, err
+	}
+	cfg := ModelConfig{Model: model, Stream: stream, MaxOutputTokens: r.MaxOutputTokens, OnUsage: r.OnUsage}
+	if len(options) > 0 && string(options) != "{}" && string(options) != "null" {
+		cfg.Options = options
+	}
+	return client, cfg, nil
+}
+
+// ConversationModel returns the orchestrator's model. The role is read again on each turn.
+func (r *Resolver) ConversationModel() orchestrator.ConversationModel {
+	return conversationFunc(func(ctx context.Context, req orchestrator.ConversationRequest) (orchestrator.ConversationTurn, error) {
+		role, err := r.config.GetRole(ctx, appconfig.RoleOrchestrator)
+		if errors.Is(err, appconfig.ErrNotFound) {
+			return orchestrator.ConversationTurn{}, fmt.Errorf("%w: orchestrator", ErrNotConfigured)
+		}
+		if err != nil {
+			return orchestrator.ConversationTurn{}, err
+		}
+		client, cfg, err := r.build(role.InstanceID, role.Model, role.Stream, role.Options)
+		if err != nil {
+			return orchestrator.ConversationTurn{}, err
+		}
+		m, err := NewConversationModel(client, cfg)
+		if err != nil {
+			return orchestrator.ConversationTurn{}, err
+		}
+		return m.Next(ctx, req)
+	})
+}
+
+// WorkerModel returns the model for worker runs. The worker definition's
+// model field names a preset; an empty name picks the first preset, or the
+// worker role when no presets exist. Unknown names are an error.
+func (r *Resolver) WorkerModel() runner.Model {
+	return workerFunc(func(ctx context.Context, req runner.Request) (runner.Turn, error) {
+		name := req.Definition.Model
+		wm, err := r.config.ResolveWorkerModel(ctx, name)
+		var client *Client
+		var cfg ModelConfig
+		switch {
+		case err == nil:
+			if !slices.Contains(wm.Capabilities, "text") {
+				return runner.Turn{}, fmt.Errorf("inference: worker model %q lacks the text capability", wm.Name)
+			}
+			client, cfg, err = r.build(wm.InstanceID, wm.Model, wm.Stream, wm.Options)
+		case errors.Is(err, appconfig.ErrNotFound) && name == "":
+			var role appconfig.RoleModel
+			role, err = r.config.GetRole(ctx, appconfig.RoleWorker)
+			if errors.Is(err, appconfig.ErrNotFound) {
+				return runner.Turn{}, fmt.Errorf("%w: worker", ErrNotConfigured)
+			}
+			if err == nil {
+				client, cfg, err = r.build(role.InstanceID, role.Model, role.Stream, role.Options)
+			}
+		case errors.Is(err, appconfig.ErrNotFound):
+			return runner.Turn{}, fmt.Errorf("inference: unknown worker model %q", name)
+		}
+		if err != nil {
+			return runner.Turn{}, err
+		}
+		m, err := NewWorkerModel(client, cfg)
+		if err != nil {
+			return runner.Turn{}, err
+		}
+		return m.Next(ctx, req)
+	})
+}
+
+// Client returns a client for an instance, for the settings page (list and test).
+func (r *Resolver) Client(instanceID string) (*Client, error) {
+	return NewClient(r.plugins, r.engine, instanceID, r.options...)
+}
+
+// conversationFunc adapts a function to orchestrator.ConversationModel.
+type conversationFunc func(context.Context, orchestrator.ConversationRequest) (orchestrator.ConversationTurn, error)
+
+// Next calls the function.
+func (f conversationFunc) Next(ctx context.Context, r orchestrator.ConversationRequest) (orchestrator.ConversationTurn, error) {
+	return f(ctx, r)
+}
+
+// workerFunc adapts a function to runner.Model.
+type workerFunc func(context.Context, runner.Request) (runner.Turn, error)
+
+// Next calls the function.
+func (f workerFunc) Next(ctx context.Context, r runner.Request) (runner.Turn, error) {
+	return f(ctx, r)
+}

@@ -1,0 +1,401 @@
+/*
+---
+id: openai-compatible
+name: OpenAI-compatible
+version: 1.0.0
+adapter: inference
+purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
+permissions:
+  helpers: [http, log]
+  destinations:
+    - from_setting: base_url
+  secret_bindings:
+    - setting: api_key
+      destination:
+        from_setting: base_url
+      header: Authorization
+settings:
+  - name: base_url
+    label: Base URL
+    help: Address of the API, including the version path, for example https://openrouter.ai/api/v1. Plain http:// and local or private addresses need your explicit approval.
+    type: url
+    required: true
+  - name: api_key
+    label: API key
+    help: Optional. Sent only to the Base URL as a Bearer token. Leave empty for servers without authentication.
+    type: secret
+capabilities: [tools, streaming]
+supports: [temperature, top_p, stop, reasoning, options]
+options:
+  - name: max_tokens_field
+    label: Output limit field
+    help: Name of the request field that limits output tokens. Newer OpenAI reasoning models need max_completion_tokens.
+    type: enum
+    options: [max_tokens, max_completion_tokens]
+  - name: seed
+    label: Seed
+    help: Ask the provider for repeatable sampling.
+    type: integer
+  - name: top_k
+    label: Top K
+    help: Provider-specific sampling limit (not every provider accepts it).
+    type: integer
+    min: 1
+  - name: frequency_penalty
+    label: Frequency penalty
+    type: number
+    min: -2
+    max: 2
+  - name: presence_penalty
+    label: Presence penalty
+    type: number
+    min: -2
+    max: 2
+  - name: stream_usage
+    label: Request usage while streaming
+    help: Sends stream_options.include_usage. Turn off if the server rejects it.
+    type: boolean
+---
+*/
+
+// OpenAI-compatible inference plugin.
+//
+// Operations (called by Falco's inference adapter):
+//   chat        - one Chat Completions turn, streamed or not.
+//   list_models - GET {base_url}/models.
+//
+// Input: the adapter's neutral request plus `settings` (non-secret settings)
+// and `configured_secrets` (names only). The API key is never visible here:
+// it is attached by the core when the request is sent.
+//
+// Output: the adapter's neutral response, or {error: {code, message, retryable}}.
+// Stream events sent with ctx.emit: {type: "text"|"reasoning", delta: string}.
+
+const MAX_BODY_CHARS = 1000000; // the core refuses larger HTTP bodies
+const MAX_ACCUMULATED_CHARS = 1000000; // streamed text + reasoning + tool arguments
+const MAX_RAW_CHARS = 1000000; // plain JSON body returned to a streaming request
+const REQUEST_FIELDS = ["settings", "configured_secrets", "model", "messages", "tools", "max_output_tokens",
+  "stream", "temperature", "top_p", "stop", "reasoning", "options"];
+const OPTION_FIELDS = ["max_tokens_field", "seed", "top_k", "frequency_penalty", "presence_penalty", "stream_usage"];
+const FINISH_REASONS = { stop: "stop", length: "length", tool_calls: "tool_calls", function_call: "tool_calls", content_filter: "content_filter" };
+
+// Builds the error object the adapter expects in place of a response.
+function fail(code, message, retryable) {
+  return { error: { code: code, message: String(message).slice(0, 600), retryable: Boolean(retryable) } };
+}
+
+// Joins the base URL and a path without doubling slashes.
+function endpoint(settings, path) {
+  return String(settings.base_url).replace(/\/+$/, "") + path;
+}
+
+// Builds request headers. The Authorization value is a secret reference that
+// the core resolves; this code never holds the key.
+function buildHeaders(input, accept) {
+  const headers = { "Content-Type": "application/json", "Accept": accept };
+  if ((input.configured_secrets || []).indexOf("api_key") >= 0) {
+    headers.Authorization = { secret: "api_key", prefix: "Bearer " };
+  }
+  return headers;
+}
+
+// Maps an HTTP failure (status and raw body) to an adapter error.
+function httpError(status, bodyText) {
+  let message = "";
+  let providerCode = "";
+  try {
+    const parsed = JSON.parse(bodyText);
+    const e = parsed && parsed.error !== undefined ? parsed.error : parsed;
+    if (typeof e === "string") message = e;
+    else if (e && typeof e.message === "string") message = e.message;
+    if (e && (typeof e.code === "string" || typeof e.code === "number")) providerCode = String(e.code);
+  } catch (_) {
+    message = String(bodyText).slice(0, 300);
+  }
+  let code = "invalid_request";
+  let retryable = false;
+  if (status === 401 || status === 403) code = "auth";
+  else if (status === 402) code = "payment_required";
+  else if (status === 404) code = "not_found";
+  else if (status === 408) { code = "timeout"; retryable = true; }
+  else if (status === 429) { code = "rate_limit"; retryable = true; }
+  else if (status >= 500) { code = "server_error"; retryable = true; }
+  else if (status === 413 || providerCode === "context_length_exceeded" || /context length|maximum context/i.test(message)) code = "context_length";
+  return fail(code, "HTTP " + status + (message ? ": " + message : ""), retryable);
+}
+
+// Maps an error thrown by a helper (network, denied destination, limits).
+function transportError(e) {
+  const message = e && e.message ? String(e.message) : String(e);
+  const retryable = /timeout|timed out|reset|refused|EOF|temporar|unreachable/i.test(message) && !/denied/i.test(message);
+  return fail("transport", message, retryable);
+}
+
+// Rejects unknown top-level fields and checks optional fields. Returns an
+// error object, or null when the request is acceptable.
+function checkRequest(input) {
+  for (const key of Object.keys(input)) {
+    if (REQUEST_FIELDS.indexOf(key) < 0) return fail("unsupported_field", "unknown request field " + key, false);
+  }
+  if (input.temperature !== undefined && !(typeof input.temperature === "number" && input.temperature >= 0 && input.temperature <= 2)) {
+    return fail("invalid_field", "temperature must be a number from 0 to 2", false);
+  }
+  if (input.top_p !== undefined && !(typeof input.top_p === "number" && input.top_p >= 0 && input.top_p <= 1)) {
+    return fail("invalid_field", "top_p must be a number from 0 to 1", false);
+  }
+  if (input.stop !== undefined) {
+    const ok = Array.isArray(input.stop) && input.stop.length >= 1 && input.stop.length <= 4 &&
+      input.stop.every(function (s) { return typeof s === "string" && s.length > 0; });
+    if (!ok) return fail("invalid_field", "stop must be 1 to 4 non-empty strings", false);
+  }
+  if (input.reasoning !== undefined) {
+    const r = input.reasoning;
+    const keys = r && typeof r === "object" ? Object.keys(r) : [];
+    if (keys.length !== 1 || keys[0] !== "effort" || ["low", "medium", "high"].indexOf(r.effort) < 0) {
+      return fail("invalid_field", "reasoning must be {effort: low|medium|high}", false);
+    }
+  }
+  if (input.options !== undefined) {
+    const o = input.options;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return fail("invalid_field", "options must be an object", false);
+    for (const key of Object.keys(o)) {
+      if (OPTION_FIELDS.indexOf(key) < 0) return fail("unsupported_option", "unknown option " + key, false);
+    }
+  }
+  return null;
+}
+
+// Builds the Chat Completions request body from the neutral request.
+function buildBody(input) {
+  const options = input.options || {};
+  const body = { model: input.model, messages: [] };
+  for (const m of input.messages) {
+    const out = { role: m.role, content: m.content };
+    if (m.name) out.name = m.name;
+    if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
+    if (m.tool_calls && m.tool_calls.length > 0) {
+      out.tool_calls = m.tool_calls.map(function (c) {
+        return { id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } };
+      });
+      if (m.content === "") out.content = null;
+    }
+    body.messages.push(out);
+  }
+  if (input.tools && input.tools.length > 0) {
+    body.tools = input.tools.map(function (t) {
+      return { type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } };
+    });
+    body.tool_choice = "auto";
+    body.parallel_tool_calls = false;
+  }
+  body[options.max_tokens_field || "max_tokens"] = input.max_output_tokens;
+  if (input.temperature !== undefined) body.temperature = input.temperature;
+  if (input.top_p !== undefined) body.top_p = input.top_p;
+  if (input.stop !== undefined) body.stop = input.stop;
+  if (input.reasoning !== undefined) body.reasoning_effort = input.reasoning.effort;
+  for (const key of ["seed", "top_k", "frequency_penalty", "presence_penalty"]) {
+    if (options[key] !== undefined) body[key] = options[key];
+  }
+  if (input.stream) {
+    body.stream = true;
+    if (options.stream_usage !== false) body.stream_options = { include_usage: true };
+  }
+  return body;
+}
+
+// Reads token usage; providers that omit it report zero.
+function readUsage(u) {
+  const n = function (v) { return typeof v === "number" && v >= 0 && isFinite(v) ? Math.floor(v) : 0; };
+  return { input_tokens: n(u && u.prompt_tokens), output_tokens: n(u && u.completion_tokens) };
+}
+
+// Normalizes a tool-call arguments value into a JSON string.
+function argumentsText(value) {
+  if (typeof value === "string") return value === "" ? "{}" : value;
+  if (value && typeof value === "object") return JSON.stringify(value);
+  return "{}";
+}
+
+// Converts one non-streaming completion to the neutral response.
+function fromCompletion(c) {
+  const choice = c && Array.isArray(c.choices) ? c.choices[0] : null;
+  if (!choice || !choice.message) return fail("bad_response", "response has no choice", false);
+  const message = choice.message;
+  let content = "";
+  if (typeof message.content === "string") content = message.content;
+  else if (Array.isArray(message.content)) {
+    content = message.content.map(function (p) { return p && typeof p.text === "string" ? p.text : ""; }).join("");
+  }
+  const out = { content: content, tool_calls: [] };
+  for (const call of message.tool_calls || []) {
+    if (!call || !call.function) return fail("bad_response", "malformed tool call", false);
+    out.tool_calls.push({ id: typeof call.id === "string" ? call.id : "", name: String(call.function.name || ""), arguments: argumentsText(call.function.arguments) });
+  }
+  const reasoning = typeof message.reasoning_content === "string" ? message.reasoning_content :
+    (typeof message.reasoning === "string" ? message.reasoning : "");
+  if (reasoning !== "") out.reasoning = reasoning;
+  let finish = FINISH_REASONS[choice.finish_reason] || "other";
+  if (!choice.finish_reason) finish = out.tool_calls.length > 0 ? "tool_calls" : "stop";
+  return { message: out, finish_reason: finish, usage: readUsage(c.usage) };
+}
+
+// Runs a non-streaming chat request.
+async function chatOnce(input, url, body) {
+  let res;
+  try {
+    res = await http.request({ method: "POST", url: url, headers: buildHeaders(input, "application/json"), body: body });
+  } catch (e) {
+    return transportError(e);
+  }
+  if (res.status !== 200) return httpError(res.status, res.body);
+  let parsed;
+  try { parsed = JSON.parse(res.body); } catch (_) { return fail("bad_response", "response is not JSON", false); }
+  if (parsed && parsed.error) return httpError(200, res.body);
+  return fromCompletion(parsed);
+}
+
+// Runs a streaming chat request: parses server-sent events, emits text and
+// reasoning deltas, and assembles tool-call fragments into whole calls.
+async function chatStream(input, ctx, url, body) {
+  let buffer = "";
+  let raw = "";
+  let rawMode = false;
+  let started = false;
+  let text = "";
+  let reasoning = "";
+  let finish = null;
+  let usage = null;
+  let done = false;
+  let streamError = null;
+  let accumulated = 0;
+  let pendingText = "";
+  let pendingReasoning = "";
+  const calls = [];
+
+  // Applies one decoded SSE data object.
+  function apply(obj) {
+    if (obj.error) { streamError = httpError(200, JSON.stringify(obj)); return; }
+    if (obj.usage) usage = readUsage(obj.usage);
+    const choice = Array.isArray(obj.choices) ? obj.choices[0] : null;
+    if (!choice) return;
+    const delta = choice.delta || {};
+    if (typeof delta.content === "string" && delta.content !== "") {
+      text += delta.content; pendingText += delta.content; accumulated += delta.content.length;
+    }
+    const r = typeof delta.reasoning_content === "string" ? delta.reasoning_content :
+      (typeof delta.reasoning === "string" ? delta.reasoning : "");
+    if (r !== "") { reasoning += r; pendingReasoning += r; accumulated += r.length; }
+    for (const frag of delta.tool_calls || []) {
+      const index = typeof frag.index === "number" ? frag.index : (frag.id ? calls.length : Math.max(calls.length - 1, 0));
+      if (index < 0 || index > 64) { streamError = fail("bad_response", "tool call index out of range", false); return; }
+      while (calls.length <= index) calls.push({ id: "", name: "", arguments: "" });
+      const target = calls[index];
+      if (typeof frag.id === "string" && frag.id !== "") target.id = frag.id;
+      if (frag.function) {
+        if (typeof frag.function.name === "string") target.name += frag.function.name;
+        if (typeof frag.function.arguments === "string") { target.arguments += frag.function.arguments; accumulated += frag.function.arguments.length; }
+      }
+    }
+    if (choice.finish_reason) finish = FINISH_REASONS[choice.finish_reason] || "other";
+  }
+
+  // Handles one SSE line.
+  function line(l) {
+    if (l.indexOf("data:") !== 0) return;
+    const payload = l.slice(5).trim();
+    if (payload === "[DONE]") { done = true; return; }
+    if (payload === "") return;
+    let obj;
+    try { obj = JSON.parse(payload); } catch (_) { streamError = fail("bad_response", "invalid stream event", false); return; }
+    apply(obj);
+  }
+
+  let res;
+  try {
+    res = await http.stream({ method: "POST", url: url, headers: buildHeaders(input, "text/event-stream"), body: body }, function (chunk) {
+      if (ctx.cancelled()) throw new Error("cancelled");
+      if (!started) {
+        const first = chunk.replace(/^\s+/, "");
+        if (first === "") return;
+        started = true;
+        rawMode = first[0] === "{";
+      }
+      if (rawMode) {
+        raw += chunk;
+        if (raw.length > MAX_RAW_CHARS) throw new Error("response body too large");
+        return;
+      }
+      buffer += chunk;
+      let i;
+      while ((i = buffer.indexOf("\n")) >= 0) {
+        const l = buffer.slice(0, i).replace(/\r$/, "");
+        buffer = buffer.slice(i + 1);
+        line(l);
+      }
+      if (accumulated > MAX_ACCUMULATED_CHARS) throw new Error("response too large");
+      if (pendingText !== "") { ctx.emit({ type: "text", delta: pendingText }); pendingText = ""; }
+      if (pendingReasoning !== "") { ctx.emit({ type: "reasoning", delta: pendingReasoning }); pendingReasoning = ""; }
+    });
+  } catch (e) {
+    return transportError(e);
+  }
+  if (res.status !== 200) return httpError(res.status, raw !== "" ? raw : buffer);
+  if (rawMode) {
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (_) { return fail("bad_response", "response is not JSON", false); }
+    if (parsed && parsed.error) return httpError(200, raw);
+    return fromCompletion(parsed);
+  }
+  if (buffer.trim() !== "") line(buffer.replace(/\r$/, ""));
+  if (pendingText !== "") ctx.emit({ type: "text", delta: pendingText });
+  if (pendingReasoning !== "") ctx.emit({ type: "reasoning", delta: pendingReasoning });
+  if (streamError) return streamError;
+  if (finish === null && !done) return fail("bad_response", "stream ended early", true);
+  const out = { content: text, tool_calls: [] };
+  for (const c of calls) {
+    if (c.name === "") return fail("bad_response", "tool call without a name", false);
+    out.tool_calls.push({ id: c.id, name: c.name, arguments: c.arguments === "" ? "{}" : c.arguments });
+  }
+  if (reasoning !== "") out.reasoning = reasoning;
+  if (finish === null) finish = out.tool_calls.length > 0 ? "tool_calls" : "stop";
+  return { message: out, finish_reason: finish, usage: usage || { input_tokens: 0, output_tokens: 0 } };
+}
+
+export default {
+  // Sends one chat turn and returns the neutral response or an error object.
+  async chat(input, ctx) {
+    const problem = checkRequest(input);
+    if (problem) return problem;
+    const body = JSON.stringify(buildBody(input));
+    if (body.length > MAX_BODY_CHARS) return fail("request_too_large", "request body exceeds 1 MB", false);
+    const url = endpoint(input.settings, "/chat/completions");
+    const result = input.stream ? await chatStream(input, ctx, url, body) : await chatOnce(input, url, body);
+    if (result.error) log.warn("chat failed", { code: result.error.code });
+    return result;
+  },
+
+  // Lists model IDs offered by the endpoint (GET {base_url}/models).
+  async list_models(input) {
+    let res;
+    try {
+      res = await http.request({ method: "GET", url: endpoint(input.settings, "/models"), headers: buildHeaders(input, "application/json") });
+    } catch (e) {
+      return transportError(e);
+    }
+    if (res.status !== 200) return httpError(res.status, res.body);
+    let parsed;
+    try { parsed = JSON.parse(res.body); } catch (_) { return fail("bad_response", "response is not JSON", false); }
+    const list = parsed && Array.isArray(parsed.data) ? parsed.data : (Array.isArray(parsed) ? parsed : null);
+    if (!list) return fail("bad_response", "response has no model list", false);
+    const models = [];
+    for (const m of list) {
+      if (m && typeof m.id === "string" && m.id !== "") {
+        const entry = { id: m.id };
+        if (typeof m.name === "string" && m.name !== "") entry.name = m.name;
+        if (typeof m.context_length === "number" && m.context_length > 0) entry.context_length = Math.floor(m.context_length);
+        models.push(entry);
+      }
+    }
+    return { models: models };
+  },
+};
