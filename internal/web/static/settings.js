@@ -101,6 +101,25 @@ function modelPicker(models, current) {
   const stream = switchEl("Stream replies", current ? current.stream : true, null, ["Off", "On"]);
   let seq = 0;
 
+  // facts shows the chosen model's context size and price (from OpenRouter's
+  // public list, matched by name) a moment after the name stops changing.
+  const facts = h("p", { class: "hint", "aria-live": "polite" });
+  let factsTimer = 0, factsSeq = 0;
+  function showFacts() {
+    clearTimeout(factsTimer);
+    const name = model.value.trim();
+    if (!name) { facts.textContent = ""; return; }
+    factsTimer = setTimeout(async () => {
+      const n = ++factsSeq;
+      facts.textContent = "Looking up size and price…";
+      const r = await api("GET", "/api/model-info?model=" + encodeURIComponent(name));
+      if (n !== factsSeq) return;
+      facts.textContent = r.ok ? modelFacts(r.data) + ". Figures are approximate and come from OpenRouter." : "";
+    }, 500);
+  }
+  model.el.addEventListener("input", showFacts);
+  showFacts();
+
   // load asks the provider for its models and offers them as suggestions.
   async function load() {
     const id = prov.value;
@@ -122,7 +141,7 @@ function modelPicker(models, current) {
     model.setOptions(list.map((m) => ({ value: m.id, label: m.name && m.name !== m.id ? m.name : m.id, detail: m.name && m.name !== m.id ? m.id : (m.context_length ? m.context_length.toLocaleString() + " tokens" : "") })), list.length ? "" : (note || "No models were listed. Type a model name."));
   }
   if (provOpts.length) load();
-  const el = h("div", { class: "picker" }, field("Provider", prov.el), field("Model", model.el, "The list loads from the provider. You can also type a model name it did not list."),
+  const el = h("div", { class: "picker" }, field("Provider", prov.el), field("Model", model.el, "The list loads from the provider. You can also type a model name it did not list."), facts,
     h("div", { class: "field" }, stream.el));
   return { el, get: () => ({ instance_id: prov.value, model: model.value, stream: stream.value }), hasProviders: provOpts.length > 0 };
 }

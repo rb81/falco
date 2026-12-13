@@ -1,0 +1,124 @@
+// This file serves the model information shown in the chat top bar and the
+// model settings: how big the model's context is, what it roughly costs, and
+// how much of a conversation's context is in use. Sizes and prices come from
+// OpenRouter's public list, matched by name, so every figure is an estimate.
+package web
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"falco/internal/inference"
+)
+
+// listTimeout bounds waiting for the OpenRouter list on these screens.
+const listTimeout = 8 * time.Second
+
+// usageRoutes registers the model information endpoints.
+func (s *Server) usageRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/model-info", s.modelInfo)
+	m.HandleFunc("GET /api/conversations/{id}/usage", s.conversationUsage)
+}
+
+// info is what is known about one model name. Prices are US dollars per
+// million tokens. Matched is false when the list has no close entry.
+type info struct {
+	Model         string  `json:"model"`
+	Matched       bool    `json:"matched"`
+	MatchedID     string  `json:"matched_id,omitempty"`
+	Exact         bool    `json:"exact,omitempty"`
+	ContextLength int64   `json:"context_length,omitempty"`
+	InputPerM     float64 `json:"input_per_million,omitempty"`
+	OutputPerM    float64 `json:"output_per_million,omitempty"`
+}
+
+// catalogList returns the OpenRouter list, from cache when it is fresh. A
+// failed refresh falls back to whatever is cached; nil means nothing is known.
+func (s *Server) catalogList(ctx context.Context) []inference.Model {
+	if s.d.Catalog == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	list, _ := s.d.Catalog.Suggestions(ctx)
+	return list
+}
+
+// describe matches one model name against the list.
+func describe(list []inference.Model, name string) info {
+	out := info{Model: name}
+	m, ok := inference.BestMatch(list, name)
+	if !ok {
+		return out
+	}
+	out.Matched, out.MatchedID, out.Exact = true, m.Model.ID, m.Exact
+	out.ContextLength = m.Model.ContextLength
+	out.InputPerM = m.Model.PromptPrice * 1e6
+	out.OutputPerM = m.Model.CompletionPrice * 1e6
+	return out
+}
+
+// modelInfo answers for a model name given as ?model=.
+func (s *Server) modelInfo(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("model"))
+	if name == "" || len(name) > maxModelBytes {
+		s.fail(w, http.StatusBadRequest, "give a model name")
+		return
+	}
+	s.json(w, http.StatusOK, describe(s.catalogList(r.Context()), name))
+}
+
+// usageModel is one model's share of a conversation, with an estimated cost
+// (null when the model could not be priced).
+type usageModel struct {
+	info
+	Calls  int64    `json:"calls"`
+	Input  int64    `json:"input_tokens"`
+	Output int64    `json:"output_tokens"`
+	Cost   *float64 `json:"cost_usd"`
+}
+
+// conversationUsage reports tokens, context fill and estimated cost for the
+// chat model of one conversation. Worker model calls are not attributed to a
+// conversation and are not included.
+func (s *Server) conversationUsage(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.convID(w, r)
+	if !ok {
+		return
+	}
+	out := map[string]any{"models": []usageModel{}, "total_cost_usd": nil, "context_used": 0, "context_limit": 0}
+	if s.d.Usage == nil {
+		s.json(w, http.StatusOK, out)
+		return
+	}
+	sum, err := s.d.Usage.Conversation(r.Context(), id)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read usage")
+		return
+	}
+	list := s.catalogList(r.Context())
+	models := make([]usageModel, 0, len(sum.Models))
+	var total float64
+	priced := false
+	for _, u := range sum.Models {
+		m := usageModel{info: describe(list, u.Model), Calls: u.Calls, Input: u.Input, Output: u.Output}
+		if m.Matched && (m.InputPerM > 0 || m.OutputPerM > 0) {
+			c := (float64(u.Input)*m.InputPerM + float64(u.Output)*m.OutputPerM) / 1e6
+			m.Cost = &c
+			total += c
+			priced = true
+		}
+		models = append(models, m)
+	}
+	out["models"] = models
+	if priced {
+		out["total_cost_usd"] = total
+	}
+	out["context_used"] = sum.LastInput
+	if sum.LastModel != "" {
+		out["context_limit"] = describe(list, sum.LastModel).ContextLength
+	}
+	s.json(w, http.StatusOK, out)
+}

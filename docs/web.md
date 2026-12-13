@@ -45,6 +45,13 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 ## API (all under `/api`, JSON)
 
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
+- Model info: `GET model-info?model=` (context size and price per million
+  tokens, matched by name from OpenRouter's list) and
+  `GET conversations/{id}/usage` (tokens, context fill and estimated cost of the
+  chat model). Prices are estimates. Tokens are the provider's own counts,
+  recorded per call in the `model_usage` table (created by the `usage` package,
+  outside the main schema version). Background task model calls are not
+  attributed to a conversation and are not included.
 - Models: `GET models`, `GET catalog` (OpenRouter), `POST providers`,
   `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
   `POST models/test`, `PUT roles/{orchestrator|worker}`,

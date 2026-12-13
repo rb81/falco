@@ -32,6 +32,7 @@ import (
 	"falco/internal/skills"
 	"falco/internal/storage"
 	"falco/internal/toolpolicy"
+	"falco/internal/usage"
 	"falco/internal/web"
 	"falco/internal/workers"
 	"falco/internal/workertools"
@@ -167,6 +168,14 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	usageStore, err := usage.New(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	resolver.OnUsage = func(c context.Context, u inference.UsageRecord) {
+		conv, _ := c.Value(convKey{}).(string)
+		_ = usageStore.Record(context.WithoutCancel(c), conv, u.Model, u.Usage.InputTokens, u.Usage.OutputTokens)
+	}
 	catalog, err := inference.NewCatalog(cfg)
 	if err != nil {
 		return nil, err
@@ -258,7 +267,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Gateway: gateway,
-		Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub,
+		Usage: usageStore, Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

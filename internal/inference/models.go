@@ -34,8 +34,9 @@ type ModelConfig struct {
 	Options         json.RawMessage
 	MaxOutputTokens int
 	Reasoning       *Reasoning
-	// OnUsage, if set, is called after each successful call.
-	OnUsage func(UsageRecord)
+	// OnUsage, if set, is called after each successful call with the call's
+	// context (which can identify the conversation).
+	OnUsage func(context.Context, UsageRecord)
 }
 
 // wireRequest mirrors the codec's request JSON, rejecting fields it does not know.
@@ -152,7 +153,7 @@ func exchange(ctx context.Context, c *Client, cfg ModelConfig, request []byte) (
 		return nil, nil, err
 	}
 	if cfg.OnUsage != nil {
-		cfg.OnUsage(UsageRecord{InstanceID: c.instanceID, Model: cfg.Model, Stream: cfg.Stream, Usage: resp.Usage})
+		cfg.OnUsage(ctx, UsageRecord{InstanceID: c.instanceID, Model: cfg.Model, Stream: cfg.Stream, Usage: resp.Usage})
 	}
 	out, err := toChatCompletion(resp)
 	return out, resp, err

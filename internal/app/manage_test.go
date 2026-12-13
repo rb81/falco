@@ -45,6 +45,24 @@ func TestManageConversation(t *testing.T) {
 	id := chat(t, c, "please look something up")
 	waitFor(t, c, id, "All done")
 
+	// Token usage is recorded per conversation; prices need the OpenRouter list
+	// and are simply absent when it cannot be reached.
+	var use struct {
+		Models []struct {
+			Model string `json:"model"`
+			Input int64  `json:"input_tokens"`
+			Calls int64  `json:"calls"`
+		} `json:"models"`
+		ContextUsed int64 `json:"context_used"`
+	}
+	if err := json.Unmarshal([]byte(c.must(http.StatusOK, "GET", "/api/conversations/"+id+"/usage", nil)), &use); err != nil {
+		t.Fatal(err)
+	}
+	if len(use.Models) == 0 || use.Models[0].Calls == 0 || use.Models[0].Input == 0 || use.ContextUsed == 0 {
+		t.Fatalf("usage not recorded: %+v", use)
+	}
+	c.must(http.StatusBadRequest, "GET", "/api/model-info", nil)
+
 	// The list shows the first message as the title until a name is set.
 	if got := c.must(http.StatusOK, "GET", "/api/conversations", nil); !strings.Contains(got, "please look something up") {
 		t.Fatalf("automatic title missing: %s", got)

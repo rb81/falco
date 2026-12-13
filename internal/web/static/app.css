@@ -72,6 +72,15 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .topbar { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 16px; flex: none; }
 .view-title { font-size: 1rem; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-state { flex: 1; min-width: 0; }
+.top-state-row { display: flex; align-items: center; justify-content: flex-end; gap: 14px; flex-wrap: wrap; }
+.meter { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: .8125rem; cursor: pointer; font-variant-numeric: tabular-nums; }
+.meter:hover { background: var(--hover); }
+.meter-bar { width: 44px; height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; flex: none; }
+.meter-bar > span { display: block; height: 100%; background: #22a559; border-radius: 3px; }
+.meter-warn .meter-bar > span { background: #d99a1c; }
+.meter-bad .meter-bar > span { background: var(--bad); }
+.meter-bad { color: var(--bad); border-color: var(--bad); }
+@media (max-width: 599px) { .meter-text { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
 .top-actions { display: flex; gap: 4px; }
 .main { flex: 1; min-height: 0; overflow-y: auto; outline: none; display: flex; flex-direction: column; }
 .main.view-chat { overflow: hidden; }

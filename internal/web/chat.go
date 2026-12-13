@@ -408,6 +408,9 @@ func (s *Server) deleteConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.whenFree(w, r, id, func() error { return s.d.Loop.Delete(r.Context(), id) }) {
 		s.d.Hub.ClearError(id)
+		if s.d.Usage != nil {
+			_ = s.d.Usage.Delete(r.Context(), id)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

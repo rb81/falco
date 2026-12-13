@@ -31,6 +31,7 @@ import (
 	"falco/internal/scheduler"
 	"falco/internal/skills"
 	"falco/internal/toolpolicy"
+	"falco/internal/usage"
 	"falco/internal/workers"
 )
 
@@ -75,9 +76,11 @@ type Deps struct {
 	Gateway      *orchestrator.Gateway
 	Loop         ChatLoop
 	Results      *results.Store
-	Workers      *workers.Store
-	Waker        *scheduler.Waker
-	Hub          *Hub
+	// Usage is optional; without it the usage endpoint reports nothing.
+	Usage   *usage.Store
+	Workers *workers.Store
+	Waker   *scheduler.Waker
+	Hub     *Hub
 	// Redactor returns the current known-secret redactor (nil means unavailable).
 	Redactor func() *redact.Redactor
 	// Reload is optional. It applies saved model, limit, skill and tool settings
@@ -168,6 +171,7 @@ func (s *Server) routes() http.Handler {
 	s.mcpRoutes(api)
 	s.chatRoutes(api)
 	s.taskRoutes(api)
+	s.usageRoutes(api)
 	api.HandleFunc("GET /api/status", s.status)
 	root.Handle("/api/", s.requireSession(api))
 	return s.secureHeaders(s.checkAuthority(root))

@@ -28,7 +28,7 @@ type Resolver struct {
 	registry *pluginrt.RequestRegistry
 	options  []Option
 	// OnUsage, if set, receives usage after every successful call.
-	OnUsage func(UsageRecord)
+	OnUsage func(context.Context, UsageRecord)
 	// MaxOutputTokens overrides DefaultMaxOutputTokens when positive.
 	MaxOutputTokens int
 }

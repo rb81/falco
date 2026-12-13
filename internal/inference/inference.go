@@ -160,6 +160,10 @@ type Model struct {
 	ID            string `json:"id"`
 	Name          string `json:"name,omitempty"`
 	ContextLength int64  `json:"context_length,omitempty"`
+	// PromptPrice and CompletionPrice are US dollars per token, when the
+	// OpenRouter list gives them. Zero means unknown or free.
+	PromptPrice     float64 `json:"prompt_price,omitempty"`
+	CompletionPrice float64 `json:"completion_price,omitempty"`
 }
 
 // Error is a failure reported by the plugin (the provider said no, the network

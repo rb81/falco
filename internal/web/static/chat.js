@@ -85,7 +85,7 @@ const OUTCOME_NOTES = {
 async function chatView(root, convId) {
   const S = {
     id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", lastId: 0,
-    ctl: null, closed: false, stick: true, hasModel: true, editing: 0, queued: false, liveTimer: 0,
+    use: null, useTimer: 0, ctl: null, closed: false, stick: true, hasModel: true, editing: 0, queued: false, liveTimer: 0,
   };
   const cache = new Map(); // block key -> {el, sig, upd}
 
@@ -112,12 +112,49 @@ async function chatView(root, convId) {
     let topSig = "";
   function drawTop() {
     const title = S.id ? Convs.titleOf(S.id) : "New chat";
-    const sig = title + "|" + S.run.state;
+    const meter = usageSummary(S.use);
+    const sig = title + "|" + S.run.state + "|" + (meter ? meter.label : "");
     if (sig === topSig) return; // keep the buttons (and focus) when nothing changed
     topSig = sig;
     const actions = S.id ? [iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)] : [];
     setTop(title, actions,
-      S.run.state === "running" ? statusLight("busy", "Working") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null);
+      h("div", { class: "top-state-row" },
+        S.run.state === "running" ? statusLight("busy", "Working") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
+        meter ? usageMeter(meter) : null));
+  }
+
+  // usageMeter is the small context-and-cost readout. It opens a plain
+  // explanation of the figures, since they are estimates.
+  function usageMeter(m) {
+    const fill = h("span", {});
+    fill.style.width = (m.pct || 0) + "%"; // set through the style API; the CSP forbids style attributes
+    return h("button", { type: "button", class: "meter meter-" + m.level, onclick: showUsage, "aria-label": "Usage: " + m.label + ". Open details" },
+      m.pct === null ? null : h("span", { class: "meter-bar", "aria-hidden": "true" }, fill),
+      h("span", { class: "meter-text" }, m.label + (m.level === "bad" ? " (nearly full)" : "")));
+  }
+  function showUsage() {
+    const u = S.use;
+    if (!u) return;
+    const rows = u.models.map((x) => h("li", { class: "item" },
+      h("div", { class: "item-main" }, h("strong", {}, x.model), h("span", { class: "hint" }, modelFacts(x))),
+      h("div", { class: "hint" }, fmtTokens(x.input_tokens) + " in, " + fmtTokens(x.output_tokens) + " out · " + x.calls + (x.calls === 1 ? " call" : " calls") + (x.cost_usd !== null && x.cost_usd !== undefined ? " · about " + fmtMoney(x.cost_usd) : " · no price"))));
+    openDialog("Usage in this chat", (done) => h("div", { class: "dialog-body" },
+      h("p", {}, "Context: " + fmtTokens(u.context_used) + (u.context_limit ? " of " + fmtTokens(u.context_limit) + " tokens used by the last request." : " tokens used by the last request. The model's size is unknown.")),
+      h("ul", { class: "list" }, ...rows),
+      h("p", { class: "hint" }, "Token counts come from your model provider. Sizes and prices come from OpenRouter's public list, matched by name, so treat costs as estimates. Background task models are not included here."),
+      h("div", { class: "row end" }, button("Close", () => done(null), "primary"))));
+  }
+
+  // loadUsage fetches the figures, at most once every 1.5 seconds.
+  function loadUsage() {
+    if (!S.id || S.closed) return;
+    clearTimeout(S.useTimer);
+    S.useTimer = setTimeout(async () => {
+      const r = await api("GET", "/api/conversations/" + S.id + "/usage");
+      if (S.closed || !r.ok) return;
+      S.use = r.data;
+      drawTop();
+    }, 1500);
   }
 
   // ---- scrolling ---------------------------------------------------------
@@ -455,11 +492,12 @@ async function chatView(root, convId) {
         S.lastId = m.id;
       }
       if (firstUser) Convs.load();
+      loadUsage();
     } else if (name === "pending") {
       S.pending = data;
     } else if (name === "status") {
       S.run = { state: data.state, outcome: data.outcome, error: data.error || "" };
-      if (data.state !== "running") { S.live = ""; Convs.load(); }
+      if (data.state !== "running") { S.live = ""; Convs.load(); loadUsage(); }
     } else if (name === "snapshot") {
       const lastA = [...S.messages].reverse().find((m) => m.kind === "assistant");
       if (!(lastA && lastA.content === data.text && S.run.state !== "running")) S.live = data.text;
@@ -559,5 +597,5 @@ async function chatView(root, convId) {
   redraw();
   if (S.id) connect();
   else box.focus();
-  return () => { S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); setTop("", [], null); };
+  return () => { S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
 }

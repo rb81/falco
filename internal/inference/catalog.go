@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"falco/internal/appconfig"
@@ -20,7 +21,7 @@ import (
 // Catalog constants.
 const (
 	// CatalogSource is the cache key for OpenRouter suggestions.
-	CatalogSource = "openrouter"
+	CatalogSource = "openrouter2"
 	// CatalogURL is the public, unauthenticated model list.
 	CatalogURL = "https://openrouter.ai/api/v1/models"
 	// DefaultCatalogTTL is how long a cached list counts as fresh.
@@ -105,6 +106,10 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 			ID            string  `json:"id"`
 			Name          string  `json:"name"`
 			ContextLength float64 `json:"context_length"`
+			Pricing       struct {
+				Prompt     string `json:"prompt"`
+				Completion string `json:"completion"`
+			} `json:"pricing"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &wire); err != nil {
@@ -116,7 +121,8 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 		if len(models) >= MaxModels {
 			break
 		}
-		m := Model{ID: d.ID, Name: d.Name, ContextLength: int64(d.ContextLength)}
+		m := Model{ID: d.ID, Name: d.Name, ContextLength: int64(d.ContextLength),
+			PromptPrice: price(d.Pricing.Prompt), CompletionPrice: price(d.Pricing.Completion)}
 		if m.ID == "" || seen[m.ID] || !cleanText(m.ID, MaxModelBytes) || !cleanText(m.Name, MaxModelBytes) ||
 			m.ContextLength < 0 || m.ContextLength > MaxTokenCount {
 			continue
@@ -132,4 +138,14 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 		return nil, err
 	}
 	return models, nil
+}
+
+// price parses OpenRouter's per-token price string. Anything invalid or
+// negative (OpenRouter uses -1 for variable-priced routers) becomes zero.
+func price(s string) float64 {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 || v > 1 {
+		return 0
+	}
+	return v
 }

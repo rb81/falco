@@ -37,7 +37,7 @@ func TestWorkerModelThroughCodec(t *testing.T) {
 	c := newEnv(t).compat(t, "p1", srv.URL, false)
 
 	var rec UsageRecord
-	m, err := NewWorkerModel(c, ModelConfig{Model: "real-model", MaxOutputTokens: 321, OnUsage: func(u UsageRecord) { rec = u }})
+	m, err := NewWorkerModel(c, ModelConfig{Model: "real-model", MaxOutputTokens: 321, OnUsage: func(_ context.Context, u UsageRecord) { rec = u }})
 	if err != nil {
 		t.Fatal(err)
 	}

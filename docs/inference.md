@@ -73,8 +73,15 @@ calls the plugin's `list_models`. Both are optional helpers: a model name can
 always be typed by hand.
 
 `Catalog.Suggestions` fetches OpenRouter's list directly (not through a
-plugin), keeps `id`, `name` and `context_length`, and caches it for 24 hours.
+plugin), keeps `id`, `name`, `context_length` and the per-token prompt and completion
+prices, and caches it for 24 hours.
 If a refresh fails it returns the old cache and an error that callers may ignore.
+
+`BestMatch(list, name)` finds the list entry closest to a provider's model
+name. Names are split into lower-case words (vendor prefix and `:variant`
+removed, so `v4-1` and `v4.1` agree) and compared with a Dice score; a score
+below 0.7 is no match, and only a score of 1 is flagged `Exact`. Plain models
+beat `:free` or `:batch` variants on a tie. A match is a guess; screens say so.
 
 ## Limits to know
 
