@@ -275,3 +275,22 @@ func TestResolveWindowAndPolicy(t *testing.T) {
 		t.Fatal("target above trigger accepted")
 	}
 }
+
+// TestPruneTruncatesOversizedProtectedResult checks that one huge recent tool
+// result is cut to fit instead of failing, and the user message is untouched.
+func TestPruneTruncatesOversizedProtectedResult(t *testing.T) {
+	msgs := []Message{
+		{Ref: "turn:1", Role: User, Content: "search"},
+		{Ref: "turn:2", Role: Assistant, ToolCalls: []ToolCall{{ID: "c1", Name: "web", Arguments: "{}"}}},
+		{Ref: "turn:3", Role: Tool, ToolCallID: "c1", ToolName: "web", Content: strings.Repeat("x", 90000)},
+	}
+	cfg := Config{Policy: Policy{WindowTokens: 8000, TriggerPercent: 80, TargetPercent: 60}}
+	res, err := Prune(context.Background(), msgs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Messages[0].Content != "search" || len(res.Messages[2].Content) >= 90000 ||
+		!strings.Contains(res.Messages[2].Content, "text cut") {
+		t.Fatalf("unexpected result: %d bytes", len(res.Messages[2].Content))
+	}
+}

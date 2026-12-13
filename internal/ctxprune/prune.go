@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // LoadSkillTool is the tool whose results are replaced by a "call it again" placeholder.
@@ -151,6 +152,9 @@ func Prune(ctx context.Context, messages []Message, cfg Config) (Result, error) 
 			}
 		}
 	}
+	if total > cfg.Policy.WindowTokens {
+		total = truncateLargest(out, cfg.Policy.WindowTokens, total)
+	}
 	stats.TokensAfter = total
 	if total > cfg.Policy.WindowTokens {
 		// The best-effort result is returned too, for callers with their own hard limit.
@@ -255,4 +259,55 @@ func cloneMessages(in []Message) []Message {
 		out[i].ToolCalls = append([]ToolCall(nil), in[i].ToolCalls...)
 	}
 	return out
+}
+
+// minTruncated is the least text kept from a message cut by truncateLargest.
+const minTruncated = 2048
+
+// cutMarker ends every message cut by truncateLargest.
+const cutMarker = "\n[text cut to fit the model's context window; the full text is stored]"
+
+// truncateLargest is the last resort when the context still exceeds the window:
+// it cuts the largest tool, assistant or summary text, even in the protected
+// tail, until the estimate fits. A marker says text was cut; the stored original
+// is untouched. The latest user message and tool calls are never changed. It
+// returns the new token estimate.
+func truncateLargest(messages []Message, window, total int) int {
+	lastUser := -1
+	for i, m := range messages {
+		if m.Role == User && !m.Summary {
+			lastUser = i
+		}
+	}
+	for total > window {
+		best, bestLen := -1, minTruncated+len(cutMarker)
+		for i, m := range messages {
+			if i != lastUser && m.Role != System && len(m.Content) > bestLen {
+				best, bestLen = i, len(m.Content)
+			}
+		}
+		if best < 0 {
+			break
+		}
+		excess := (total - window) * bytesPerToken
+		keep := bestLen - len(cutMarker) - excess
+		if keep < minTruncated {
+			keep = minTruncated
+		}
+		before := estimateMessage(messages[best])
+		messages[best].Content = cutAtRune(messages[best].Content, keep) + cutMarker
+		total += estimateMessage(messages[best]) - before
+	}
+	return total
+}
+
+// cutAtRune returns at most n bytes of text without splitting a UTF-8 character.
+func cutAtRune(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n]
 }

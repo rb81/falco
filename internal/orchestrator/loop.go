@@ -13,10 +13,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/inbox"
 	"falco/internal/instructions"
+	"falco/internal/results"
 	"falco/internal/skills"
 	"falco/internal/storage"
 	"falco/internal/toolcallid"
+	"falco/internal/workers"
 )
 
 const (
@@ -283,8 +286,17 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		output, mutating, callErr := l.dispatchForConversation(runCtx, id, name, []byte(content))
 		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		uncertain := mutating && callErr != nil
+		// A read-only call the model got wrong (unknown id, bad arguments) is
+		// reported back so the model can correct it; it must not end the run.
+		feedback, recoverable := "", false
+		if callErr != nil && !mutating {
+			feedback, recoverable = recoverableOperationError(callErr)
+		}
 		if callErr != nil {
 			output = `{"error":"internal operation failed"}`
+			if recoverable {
+				output = feedback
+			}
 			if uncertain {
 				output = `{"error":"operation outcome unknown; review before continuing"}`
 			}
@@ -294,7 +306,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if saveErr != nil {
 			return "", fmt.Errorf("record operation outcome: %w", saveErr)
 		}
-		if callErr != nil {
+		if callErr != nil && !recoverable {
 			if uncertain {
 				return "", errors.Join(ErrUncertain, callErr)
 			}
@@ -325,4 +337,27 @@ func (l *Loop) canonicalCall(name string, raw []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: operation arguments", ErrLoopLimit)
 	}
 	return canonical, nil
+}
+
+// recoverableOperationError turns a read-only operation failure caused by the
+// model's own input into a short JSON error result. Anything else (database
+// faults, limits, cancellation) is not recoverable and ends the run.
+func recoverableOperationError(err error) (string, bool) {
+	var msg string
+	switch {
+	case errors.Is(err, ErrLoopLimit), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "", false
+	case errors.Is(err, inbox.ErrNotFound):
+		msg = "no conversation with that conversation_id exists; use the id of the current conversation or omit the search"
+	case errors.Is(err, workers.ErrNotFound):
+		msg = "no worker with that worker_id exists; call list to see valid ids"
+	case errors.Is(err, results.ErrNotFound):
+		msg = "no stored result with that result_id exists"
+	case strings.HasPrefix(err.Error(), "invalid "), strings.HasPrefix(err.Error(), "unauthorized internal operation"):
+		msg = err.Error()
+	default:
+		return "", false
+	}
+	out, _ := json.Marshal(map[string]string{"error": msg})
+	return string(out), true
 }

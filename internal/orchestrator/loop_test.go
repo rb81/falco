@@ -763,3 +763,30 @@ func TestLoopTimeLimit(t *testing.T) {
 		t.Fatal("deadline was not enforced")
 	}
 }
+
+// TestLoopReportsModelMistakesBackToModel checks that a read-only call with an
+// unknown conversation id returns an error result and the run carries on.
+func TestLoopReportsModelMistakesBackToModel(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		if calls == 1 {
+			return ConversationTurn{Call: &ConversationCall{Name: "search_conversation",
+				Arguments: []byte(`{"conversation_id":"missing","query":"news","limit":3}`)}}, nil
+		}
+		last := req.Messages[len(req.Messages)-1]
+		if last.Kind != "tool" || !strings.Contains(last.Content, "conversation_id") {
+			t.Fatalf("model did not see the error: %#v", last)
+		}
+		return ConversationTurn{Answer: "recovered"}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := loop.Run(ctx, id)
+	if err != nil || answer != "recovered" {
+		t.Fatalf("run: %q, %v", answer, err)
+	}
+}

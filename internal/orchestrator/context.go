@@ -200,6 +200,10 @@ func (l *Loop) sharedPrune(ctx context.Context, conversationID string, messages 
 	if window == 0 {
 		window = ctxprune.TokensForBytes(l.config.MaxContextBytes)
 	}
+	// The byte budget is a hard limit too, so the window never exceeds it.
+	if byBytes := ctxprune.TokensForBytes(l.config.MaxContextBytes); window > byBytes {
+		window = byBytes
+	}
 	window -= ctxprune.TokensForBytes(fixedBytes)
 	if window < 1 {
 		return nil, fmt.Errorf("%w: conversation context", ErrLoopLimit)

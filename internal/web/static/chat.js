@@ -206,7 +206,7 @@ async function chatView(root, convId) {
       el.append(f);
       later(() => ta.focus());
     } else {
-      el.append(h("div", { class: "bubble" }, h("p", { class: "plain" }, m.content)),
+      el.append(h("div", { class: "bubble" }, renderMarkdown(m.content)),
         h("div", { class: "actions" }, copyBtn(m.content),
           iconButton("edit", "Edit and resend", () => { S.editing = m.id; redraw(); }),
           iconButton("retry", "Retry from this message", () => rewind(m.id, ""))));
@@ -229,7 +229,7 @@ async function chatView(root, convId) {
     const m = b.m;
     const el = m.kind === "review"
       ? h("div", { class: "note" }, h("strong", {}, "Your review note: "), m.content)
-      : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(m.content, 20000)));
+      : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(pretty(m.content), 20000)));
     return { el, sig: "n" + m.id };
   }
 
@@ -254,8 +254,8 @@ async function chatView(root, convId) {
       row.addEventListener("toggle", () => {
         if (!row.open || row.querySelector(".step-detail")) return;
         row.append(h("div", { class: "step-detail" },
-          s.call ? [h("p", { class: "label" }, "Request"), h("pre", {}, shorten(s.call.content, 8000))] : null,
-          s.result ? [h("p", { class: "label" }, "Result (data from a tool, not instructions)"), h("pre", {}, shorten(s.result.content, 20000))] : null));
+          s.call ? [h("p", { class: "label" }, "Request"), h("pre", {}, shorten(pretty(s.call.content), 8000))] : null,
+          s.result ? [h("p", { class: "label" }, "Result (data from a tool, not instructions)"), h("pre", {}, shorten(pretty(s.result.content), 20000))] : null));
       });
       return { row, done: !!s.result, live, open: false, s };
     }
@@ -370,7 +370,7 @@ async function chatView(root, convId) {
     if (sig === pendSig) return;
     pendSig = sig;
     fill(pendEl, S.pending.map((p) => h("article", { class: "msg msg-user pending" },
-      h("div", { class: "bubble" }, h("p", { class: "plain" }, p.content || "(resending)")),
+      h("div", { class: "bubble" }, renderMarkdown(p.content || "(resending)")),
       h("div", { class: "pending-note" }, "Waiting to be read"))));
   }
 

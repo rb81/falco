@@ -91,7 +91,9 @@ Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
 component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
 `chat.js`, `settings.js` and `app.js` (login, shell, routing, tasks). Styles
 are in `app.css`. Everything is built with `textContent`; Markdown is rendered
-by our own small renderer that never produces raw HTML.
+by our own small renderer that never produces raw HTML. It is used for both
+your messages and the agent's. Tool requests, results, worker logs and task
+results that are valid JSON are shown indented.
 
 The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow

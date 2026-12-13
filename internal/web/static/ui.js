@@ -443,6 +443,14 @@ function codeBlock(code, lang) {
   return h("div", { class: "code" }, h("div", { class: "code-bar" }, h("span", {}, lang || "text"), copy), h("pre", {}, h("code", {}, code)));
 }
 
+// pretty re-indents text that is valid JSON; anything else is returned as is.
+function pretty(text) {
+  const t = String(text == null ? "" : text);
+  const c = t.trimStart()[0];
+  if ((c !== "{" && c !== "[") || t.length > 400000) return t;
+  try { return JSON.stringify(JSON.parse(t), null, 2); } catch (e) { return t; }
+}
+
 // renderMarkdown converts a reply to safe DOM. It supports paragraphs,
 // headings, lists, quotes and code blocks; anything else shows as plain text.
 function renderMarkdown(src) {

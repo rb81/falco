@@ -223,7 +223,8 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .thread-inner { max-width: var(--col); margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 .msg-user { align-self: flex-end; max-width: 85%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .msg-user .bubble { background: var(--raised); border-radius: 20px; padding: 10px 16px; overflow-wrap: anywhere; }
-.msg-user .plain { margin: 0; white-space: pre-wrap; }
+.msg-user .bubble > :first-child { margin-top: 0; }
+.msg-user .bubble > :last-child { margin-bottom: 0; }
 .msg-assistant .body, .msg-assistant { min-width: 0; }
 .actions { display: flex; gap: 2px; }
 .actions .icon-btn { width: 32px; height: 32px; }
@@ -278,7 +279,8 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .dock-inner { max-width: var(--col); margin: 0 auto; }
 .notice-slot { margin-bottom: 10px; }
 .composer-box { display: flex; align-items: flex-end; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 24px; padding: 8px 8px 8px 18px; box-shadow: var(--shadow); }
-.composer-box:focus-within { border-color: var(--accent); }
+.composer-box:focus-within { border-color: var(--accent); box-shadow: var(--shadow), 0 0 0 3px color-mix(in srgb, var(--focus) 28%, transparent); }
+.composer-box .composer-input:focus, .composer-box .composer-input:focus-visible { outline: none; box-shadow: none; }
 .composer-input { flex: 1; border: 0; background: none; resize: none; padding: 8px 0; min-height: 28px; max-height: 220px; outline: none; border-radius: 0; line-height: 1.5; }
 .send, .stop { flex: none; height: 40px; border: 0; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .send { width: 40px; background: var(--accent); color: var(--accent-text); }

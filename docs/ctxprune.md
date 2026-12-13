@@ -24,6 +24,10 @@ message first, until the estimate reaches the target:
    arguments are kept so the reload stays possible.
 4. Last resort, only with a `Summarizer` and `SummaryStore`: the oldest half of
    the unprotected messages becomes one user-role summary message.
+5. Final resort, when it still does not fit: the largest tool, assistant or
+   summary text is cut (even in the protected tail) to at least 2 KiB, with a
+   marker saying text was cut. The stored original is unchanged. The latest user
+   message and tool calls are never cut.
 
 Never changed: system messages, the latest user message, and the newest
 `KeepRecent` messages (default 4, widened so a result keeps its call). Everything
@@ -51,7 +55,7 @@ No tokenizer is bundled: the estimate is one token per 3 bytes plus fixed
 per-message overhead. It overcounts on purpose, so pruning may start early.
 `ErrInvalidStructure` means an unpaired call or result. `ErrTooLarge` means the
 context still exceeds the window after all steps; the best-effort result is
-returned with it. A single oversized protected message cannot be shrunk.
+returned with it. It occurs only when the latest user message, tool calls and minimum kept text alone exceed the window.
 
 ## Integration
 

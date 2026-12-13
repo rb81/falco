@@ -182,7 +182,7 @@ async function tasksView(root) {
     async function loadLogs() {
       const l = await api("GET", "/api/workers/" + id + "/logs?after=" + after);
       if (!l.ok) { toast(errMsg(l), "bad"); return; }
-      for (const e of l.data.entries) logs.append(h("li", { class: "log-row" }, h("div", { class: "who" }, e.kind + (e.name ? " · " + e.name : "")), h("pre", {}, e.detail + (e.truncated ? " […]" : ""))));
+      for (const e of l.data.entries) logs.append(h("li", { class: "log-row" }, h("div", { class: "who" }, e.kind + (e.name ? " · " + e.name : "")), h("pre", {}, pretty(e.detail) + (e.truncated ? " […]" : ""))));
       after = l.data.next_after || after;
       more.hidden = !l.data.more;
     }
@@ -190,7 +190,7 @@ async function tasksView(root) {
     if (w.result) {
       const info = w.result.info;
       res.append(h("h4", {}, "Result"), h("p", { class: "hint" }, info.chunk_count + " part(s), " + info.bytes + " bytes" + (info.incomplete ? ", incomplete" : "") + (info.truncated ? ", cut short" : "") + "."));
-      if (w.result.inline !== undefined) res.append(h("pre", { class: "code-plain" }, w.result.inline)); else res.append(chunkReader(info.id));
+      if (w.result.inline !== undefined) res.append(h("pre", { class: "code-plain" }, pretty(w.result.inline))); else res.append(chunkReader(info.id));
     }
     detail.replaceChildren(h("section", { class: "card", "aria-labelledby": "task-title" },
       h("h3", { id: "task-title", tabindex: "-1" }, w.goal),
@@ -209,7 +209,7 @@ async function tasksView(root) {
     const btn = button("Read result", async () => {
       const c = await api("GET", "/api/results/" + rid + "/chunks?start=" + next + "&count=3");
       if (!c.ok) { toast(errMsg(c), "bad"); return; }
-      for (const ch of c.data.chunks) box.append(h("h5", {}, "Part " + ch.number + " of " + c.data.info.chunk_count), h("pre", { class: "code-plain" }, ch.text));
+      for (const ch of c.data.chunks) box.append(h("h5", {}, "Part " + ch.number + " of " + c.data.info.chunk_count), h("pre", { class: "code-plain" }, pretty(ch.text)));
       if (c.data.next_chunk) { next = c.data.next_chunk; btn.textContent = "Read more"; } else btn.hidden = true;
     }, "small");
     let next = 1;
