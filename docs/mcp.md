@@ -1,0 +1,77 @@
+# MCP adapter
+
+Code: `internal/mcpclient` (adapter) and `internal/bundled/mcp.js` (plugin).
+The plugin talks to a remote MCP server over Streamable HTTP. The adapter
+validates everything and connects it to the tool policy.
+
+## Verified facts
+
+Checked against live sources in December 2026.
+
+- Latest MCP spec: **2026-07-28**
+  (<https://modelcontextprotocol.io/specification/latest>). Streamable HTTP is
+  stateless: no `initialize`, no session id. Each call is one POST with
+  `Accept: application/json, text/event-stream`, headers `MCP-Protocol-Version`
+  and `Mcp-Method` (plus `Mcp-Name` for `tools/call`), and protocol info in
+  `params._meta`. Replies are JSON or SSE.
+- Exa (<https://mcp.exa.ai/mcp>) does **not** support 2026-07-28. It answers
+  HTTP 400 "Unsupported protocol version" and supports 2025-11-25 and older.
+  Sources: <https://exa.ai/docs/get-started/exa-mcp>,
+  <https://github.com/exa-labs/exa-mcp-server>.
+- Exa works without an API key at a free rate limit (exact numbers not
+  published on the pages checked). Without a key it lists `web_search_exa` and
+  `web_fetch_exa` (both read-only). With a key header it also lists `agent_run`
+  and `agent_run_status`, which are billable. `web_search_advanced_exa` is
+  opt-in on Exa's side and was not tested.
+- The key goes in the `x-api-key` header. A bad key on `tools/call` returns
+  HTTP 200 with an error text containing `error (401)`; the plugin maps that to
+  an auth error.
+
+## Version handling
+
+The plugin tries 2026-07-28 first. If the server rejects it (HTTP 400/404/405
+that is not a modern protocol error), it falls back to the session protocols
+2025-11-25 and 2025-06-18: `initialize`, check the returned version, send
+`notifications/initialized`, then reuse `Mcp-Session-Id`. An expired session
+(404) is renewed once. Any other version, `input_required` results or task
+results fail with `ErrUnsupportedProtocol`.
+
+## Security
+
+- Discovery records tools as **denied**. New or changed tools stay denied until
+  a user approves the exact definition (`toolpolicy.Store`). Tools the server
+  stops listing are removed. A failed or partial list is never recorded.
+- `Execute` re-checks the stored approval and version before every call.
+- Server text is untrusted. Results are framed as external data; names and
+  descriptions are bounded and tool names must match `[A-Za-z0-9_.-]{1,128}`.
+- Limits: 32 KiB schema (depth 32), 4 KiB description, 256 tools, 16 pages,
+  64 KiB result text by default (cut on a character boundary, marked
+  truncated), 64 content blocks. Non-text blocks are dropped and only counted.
+  Unknown fields in plugin output are rejected.
+- The API key is write-only, injected by the host into `x-api-key` for the
+  server URL only. The plugin and its logs never see it.
+- Each call has a deadline (default 60 s) and follows context cancellation.
+
+## API
+
+- `New(engine, plugins, policy, Options) *Client`
+- `Client.Discover(ctx, instanceID)` lists, validates and records tools.
+- `Client.Execute(ctx, workerID, tool, args)` implements `tooldispatch.Executor`.
+- `Client.CallTool(ctx, instanceID, name, args)` raw call, no policy check.
+- `NewIndex(policy, maxBytes)`: `List` gives approved tools (name, one-line
+  description) within a byte budget; `Schema` returns one input schema on demand.
+- `SeedExa(ctx, plugins.Store)` installs the plugin and creates the `exa`
+  instance (not deletable, enabled, fixed URL) once. It approves nothing.
+- `RecommendedExaTools` (`web_search_exa`, `web_fetch_exa`) is a suggestion list
+  for one-click consent in the UI. Billable agent tools stay denied.
+
+Errors: `ErrAuth`, `ErrRateLimited`, `ErrTimeout`, `ErrUnsupportedProtocol`,
+`ErrMalformed`, `ErrServer`, `ErrServerDisabled`, `ErrToolDenied`,
+`ErrToolChanged`, `ErrInvalidArguments`.
+
+## Limits
+
+- No stdio servers, OAuth, server-initiated requests, tasks or `input_required`.
+- No explicit cancel message; a cancelled call closes the connection.
+- The plugin store does not lock the Exa URL; the UI should not offer editing it.
+- Live Exa check: `FALCO_LIVE_EXA=1 go test -run TestLiveExa ./internal/mcpclient`.
