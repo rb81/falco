@@ -5,6 +5,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -55,26 +56,60 @@ func (s *Server) workerErr(w http.ResponseWriter, err error) {
 	s.fail(w, http.StatusInternalServerError, "could not read the task")
 }
 
-// listWorkers lists recent workers.
+// chatNameSQL is the name shown for a chat (alias c): its title, or else the
+// start of its first message.
+const chatNameSQL = `COALESCE(NULLIF(c.title, ''), (SELECT substr(t.content, 1, 80) FROM conversation_turns t
+	WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name <> 'worker_completion' ORDER BY t.id LIMIT 1), '')`
+
+// listWorkers lists tasks, newest first, with the number and chat each one
+// belongs to. The brief is not included: it can be very long.
 func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
-	list, err := s.d.Gateway.List(r.Context(), intParam(r, "offset", 0, 0, 1<<20), intParam(r, "limit", 50, 1, 50))
+	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT w.queue_order, w.id, w.status, w.stop_requested, w.created_at, w.updated_at,
+		COALESCE(o.conversation_id, ''), `+chatNameSQL+`
+		FROM workers w LEFT JOIN worker_origins o ON o.worker_id = w.id LEFT JOIN conversations c ON c.id = o.conversation_id
+		ORDER BY w.queue_order DESC LIMIT ? OFFSET ?`,
+		intParam(r, "limit", 50, 1, 50), intParam(r, "offset", 0, 0, 1<<20))
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list tasks")
 		return
 	}
+	defer rows.Close()
 	type row struct {
+		Number        int64  `json:"number"`
 		ID            string `json:"id"`
-		Goal          string `json:"goal"`
 		Status        string `json:"status"`
 		StopRequested bool   `json:"stop_requested"`
 		Created       string `json:"created_at"`
 		Updated       string `json:"updated_at"`
+		ChatID        string `json:"chat_id"`
+		ChatTitle     string `json:"chat_title"`
 	}
-	out := make([]row, 0, len(list))
-	for _, w := range list {
-		out = append(out, row{w.ID, s.redact(w.Goal), string(w.Status), w.StopRequested, ts(w.CreatedAt), ts(w.UpdatedAt)})
+	out := []row{}
+	for rows.Next() {
+		var x row
+		var stop int
+		var created, updated string
+		if err := rows.Scan(&x.Number, &x.ID, &x.Status, &stop, &created, &updated, &x.ChatID, &x.ChatTitle); err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not list tasks")
+			return
+		}
+		x.StopRequested, x.Created, x.Updated = stop != 0, created, updated
+		x.ChatTitle = s.redact(x.ChatTitle)
+		out = append(out, x)
+	}
+	if rows.Err() != nil {
+		s.fail(w, http.StatusInternalServerError, "could not list tasks")
+		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"workers": out})
+}
+
+// taskMeta finds a task's number and the chat it belongs to.
+func (s *Server) taskMeta(ctx context.Context, id string) (number int64, chatID, chatTitle string) {
+	_ = s.d.DB.QueryRowContext(ctx, `SELECT w.queue_order, COALESCE(o.conversation_id, ''), `+chatNameSQL+`
+		FROM workers w LEFT JOIN worker_origins o ON o.worker_id = w.id LEFT JOIN conversations c ON c.id = o.conversation_id
+		WHERE w.id = ?`, id).Scan(&number, &chatID, &chatTitle)
+	return number, chatID, s.redact(chatTitle)
 }
 
 // resultJSON describes a stored result without its text.
@@ -114,8 +149,11 @@ func (s *Server) getWorker(w http.ResponseWriter, r *http.Request) {
 	for _, e := range v.Events {
 		events = append(events, event{ts(e.CreatedAt), string(e.Status), s.redact(e.Detail)})
 	}
+	number, chatID, chatTitle := s.taskMeta(r.Context(), id)
 	out := map[string]any{
-		"id": v.Worker.ID, "goal": s.redact(v.Worker.Definition.Goal), "model": v.Worker.Definition.Model,
+		"number": number, "chat_id": chatID, "chat_title": chatTitle,
+		"instructions": s.redact(v.Worker.Definition.Instructions),
+		"id":           v.Worker.ID, "goal": s.redact(v.Worker.Definition.Goal), "model": v.Worker.Definition.Model,
 		"status": string(v.Worker.Status), "reason": string(v.Worker.Reason), "stop_requested": v.Worker.StopRequested,
 		"max_tool_calls": v.Worker.Definition.MaxToolCalls, "max_seconds": v.Worker.Definition.MaxSeconds,
 		"summary": s.redact(v.Worker.Summary), "result_id": v.Worker.ResultID,
@@ -299,12 +337,37 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not read status")
 		return
 	}
+	active, byChat := s.activeTasks(r.Context())
 	var resCount, resBytes int64
 	_ = s.d.DB.QueryRowContext(r.Context(), `SELECT count(*), COALESCE(sum(bytes), 0) FROM results`).Scan(&resCount, &resBytes)
 	_, orchErr := s.d.Config.GetRole(r.Context(), appconfig.RoleOrchestrator)
 	_, workerErr := s.d.Config.GetRole(r.Context(), appconfig.RoleWorker)
 	s.json(w, http.StatusOK, map[string]any{
-		"workers": counts, "results": map[string]int64{"count": resCount, "bytes": resBytes},
+		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "results": map[string]int64{"count": resCount, "bytes": resBytes},
 		"orchestrator_configured": orchErr == nil, "worker_configured": workerErr == nil,
 	})
+}
+
+// activeTasks counts tasks that are waiting or running, in total and per chat.
+// The page uses it to show that background work is going on.
+func (s *Server) activeTasks(ctx context.Context) (total int, byChat map[string]int) {
+	byChat = map[string]int{}
+	rows, err := s.d.DB.QueryContext(ctx, `SELECT COALESCE(o.conversation_id, ''), count(*)
+		FROM workers w LEFT JOIN worker_origins o ON o.worker_id = w.id
+		WHERE w.status IN ('queued', 'running') GROUP BY 1`)
+	if err != nil {
+		return 0, byChat
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var chat string
+		var n int
+		if rows.Scan(&chat, &n) == nil {
+			total += n
+			if chat != "" {
+				byChat[chat] = n
+			}
+		}
+	}
+	return total, byChat
 }

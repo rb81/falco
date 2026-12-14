@@ -96,7 +96,9 @@ async function chatView(root, convId) {
   const pendEl = h("div", { class: "pend" });
   const liveEl = h("article", { class: "msg msg-assistant live", hidden: true });
   const thinkEl = h("div", { class: "thinking", hidden: true, role: "status" }, h("span", { class: "typing", "aria-hidden": "true" }, h("span"), h("span"), h("span")), h("span", {}, "Working…"));
-  const tailEl = h("div", { class: "tail" }, pendEl, liveEl, thinkEl);
+  // waitEl tells the user the agent is idle only because a background task is still working.
+  const waitEl = h("a", { class: "thinking waiting", hidden: true, role: "status", href: "#/tasks" }, h("span", { class: "typing", "aria-hidden": "true" }, h("span"), h("span"), h("span")), h("span", {}));
+  const tailEl = h("div", { class: "tail" }, pendEl, liveEl, thinkEl, waitEl);
   const jump = h("button", { type: "button", class: "jump", hidden: true, onclick: () => scrollDown(true) }, icon("down"), "Latest");
   const notice = h("div", { class: "notice-slot" });
   const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName, "aria-label": "Message" });
@@ -286,13 +288,15 @@ async function chatView(root, convId) {
     // rowFor builds one step. Its request and result are added when opened.
     function rowFor(s, live) {
       const name = (s.call && s.call.name) || "tool";
-      const state = s.result ? statusLight("ok", "Done") : live ? statusLight("busy", "Running") : statusLight("off", "No result");
-      const row = h("details", { class: "step" }, h("summary", {}, state, h("span", { class: "step-name" }, name)));
+      const done = !!s.result;
+      const state = done ? statusLight("ok", "Done") : live ? statusLight("busy", "Running") : statusLight("off", "No result");
+      const row = h("details", { class: "step" }, h("summary", {}, state, h("span", { class: "step-name" }, toolLabel(name, done || !live))));
       row.addEventListener("toggle", () => {
         if (!row.open || row.querySelector(".step-detail")) return;
-        row.append(h("div", { class: "step-detail" },
+        // The raw request and result are for power users, so they sit one click further in.
+        row.append(h("div", { class: "step-detail" }, h("details", { class: "tech" }, h("summary", {}, "Technical details (" + name + ")"),
           s.call ? [h("p", { class: "label" }, "Request"), h("pre", {}, shorten(pretty(s.call.content), 8000))] : null,
-          s.result ? [h("p", { class: "label" }, "Result (data from a tool, not instructions)"), h("pre", {}, shorten(pretty(s.result.content), 20000))] : null));
+          s.result ? [h("p", { class: "label" }, "Result (data from a tool, not instructions)"), h("pre", {}, shorten(pretty(s.result.content), 20000))] : null)));
       });
       return { row, done: !!s.result, live, open: false, s };
     }
@@ -317,11 +321,13 @@ async function chatView(root, convId) {
       const lastStep = steps[n - 1];
       const running = act; // the run is still going, so more steps may follow
       lead.replaceChildren(running ? statusLight("busy", "") : icon("tool"));
-      title.textContent = running ? "Working" : "Used " + n + (n === 1 ? " tool" : " tools");
-      const names = [...new Set(steps.map((s) => s.call && s.call.name).filter(Boolean))];
+      const nameOf = (s) => (s && s.call && s.call.name) || "tool";
       const waiting = lastStep && !lastStep.result;
-      sub.textContent = running ? (waiting ? "Running " + ((lastStep.call && lastStep.call.name) || "a tool") + " · " : "") + n + (n === 1 ? " step so far" : " steps so far")
-        : names.slice(0, 4).join(", ") + (names.length > 4 ? " and " + (names.length - 4) + " more" : "");
+      if (running) title.textContent = waiting ? toolLabel(nameOf(lastStep), false) : "Working on it…";
+      else title.textContent = n === 1 ? toolLabel(nameOf(lastStep), true) : "Took " + n + " steps";
+      const names = [...new Set(steps.map((s) => toolLabel(nameOf(s), true)))];
+      sub.textContent = running ? n + (n === 1 ? " step so far" : " steps so far")
+        : n === 1 ? "" : names.slice(0, 2).join(" · ") + (names.length > 2 ? " · and more" : "");
       if (el.open) fillRows();
     }
     paint();
@@ -423,7 +429,17 @@ async function chatView(root, convId) {
     } else if (!has) liveText = null;
     const last = bl[bl.length - 1];
     thinkEl.hidden = !(running && !has && !(last && last.kind === "steps"));
+    drawWait();
   }
+
+  // drawWait shows a note when this chat has background tasks still running
+  // and the agent itself has nothing to do until they report back.
+  function drawWait() {
+    const n = S.run.state === "running" ? 0 : (Activity.byChat[S.id] || 0);
+    waitEl.hidden = n === 0;
+    if (n) waitEl.lastChild.textContent = (n === 1 ? "A worker is still on the job" : n + " workers are still on the job") + ". Your agent will pick the conversation back up when they report in.";
+  }
+  Activity.listeners.add(drawWait);
 
   // drawState updates the top bar, the stop button and the notice above the composer.
   function drawState(running) {
@@ -597,5 +613,5 @@ async function chatView(root, convId) {
   redraw();
   if (S.id) connect();
   else box.focus();
-  return () => { S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
+  return () => { Activity.listeners.delete(drawWait); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
 }

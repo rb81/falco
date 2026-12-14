@@ -32,6 +32,8 @@ const orchestratorSkillID = "worker-delegation"
 const orchestratorSkill = `Delegating work to workers
 
 - Use spawn for anything that needs searching, reading or many steps. Give a clear goal, and the exact tool names from the approved tool list in "tools". A worker can use only the tools you give it.
+- Give each worker one focused question, and start several workers for several questions. A broad brief makes a worker search for a long time.
+- Leave out the limits unless the job is unusual; the defaults suit most work, and a lower limit than the default is raised to it.
 - Choose a worker model by name when a task needs a specific one; otherwise omit "model".
 - Workers run in the background. Keep talking to the user; you are told when a worker finishes.
 - Use status and inspect to look at a worker, guide to send it a hint, and stop to cancel it.

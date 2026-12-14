@@ -38,8 +38,10 @@ There is no email recovery, so keep it safe.
 - **Chat**: Enter sends, Shift+Enter adds a new line. **Stop** ends a reply in
   progress. Hover a message for **Copy**, **Edit and resend** and **Retry**.
   Rename or delete a chat from its header.
-- **Tasks**: see what the agent is doing in the background. You can give a task
-  extra guidance or stop it.
+- **Tasks**: a table of the agent's background work (chat, task number, status,
+  start time). Open one to read the brief and result, follow what the worker
+  did, add context or stop it. A badge shows whenever tasks are running.
+  Chats get a short title automatically.
 - **Settings**
   - **Agent**: the name, description, personality and standing rules.
   - **Models**: providers, the main model, the default worker model, and named

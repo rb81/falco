@@ -69,6 +69,7 @@ type App struct {
 	tools      *toolRuntime
 	skills     *skills.Store
 	summarizer *modelSummarizer
+	titles     *titler
 	summaries  *ctxprune.SQLStore
 	// loopSummaries serves the orchestrator, which prunes inside a transaction.
 	loopSummaries memorySummaries
@@ -208,6 +209,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.summarizer = &modelSummarizer{config: cfg, resolver: resolver, redactor: redactor}
 
 	a.Hub = web.NewHub()
+	a.titles = &titler{db: db, config: cfg, resolver: resolver, redactor: redactor}
 	var sched *scheduler.Scheduler
 	gateway, err := orchestrator.New(ctx, ws, rs, run, orchestrator.Limits{
 		MaxToolCalls: settings.MaxWorkerToolCalls, MaxSeconds: settings.MaxWorkerSeconds,
@@ -267,7 +269,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Gateway: gateway,
-		Usage: usageStore, Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub,
+		Usage: usageStore, Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

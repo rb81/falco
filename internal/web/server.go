@@ -81,6 +81,9 @@ type Deps struct {
 	Workers *workers.Store
 	Waker   *scheduler.Waker
 	Hub     *Hub
+	// AutoTitle is optional. It is called with a chat that has no title and its
+	// first message, and may name the chat in the background.
+	AutoTitle func(conversationID, firstMessage string)
 	// Redactor returns the current known-secret redactor (nil means unavailable).
 	Redactor func() *redact.Redactor
 	// Reload is optional. It applies saved model, limit, skill and tool settings

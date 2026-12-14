@@ -45,6 +45,7 @@ const ICONS = {
   copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   check: "M20 6L9 17l-5-5",
   down: "M6 9l6 6 6-6",
+  back: "M15 18l-6-6 6-6",
   menu: "M3 12h18M3 6h18M3 18h18",
   x: "M18 6L6 18M6 6l12 12",
   sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
@@ -215,6 +216,65 @@ function statusLight(state, text) {
 
 // badge is a small neutral or coloured label.
 function badge(text, kind) { return h("span", { class: "badge " + (kind || "") }, text); }
+
+// subTabs builds a horizontal tab strip with one panel per tab. Everyday
+// content goes in the first tab; technical detail goes in a later one so it is
+// easy to find but out of the way. Each tab is { id, label, build(box) }; the
+// content is built the first time its tab is opened. Arrow keys move between tabs.
+function subTabs(tabs, label) {
+  const uid = "st" + Math.random().toString(36).slice(2, 7);
+  const list = h("div", { class: "subtabs", role: "tablist", "aria-label": label || "Sections" });
+  const panel = h("div", { class: "subpanel", role: "tabpanel", tabindex: "-1" });
+  const built = new Map();
+  const buttons = tabs.map((t) => h("button", { type: "button", role: "tab", id: uid + t.id, class: "subtab", "aria-controls": uid + "panel", onclick: () => pick(t) }, t.label));
+  panel.id = uid + "panel";
+  list.append(...buttons);
+  // pick shows one tab's panel, building it on first use.
+  function pick(t) {
+    tabs.forEach((x, i) => { const on = x === t; buttons[i].classList.toggle("current", on); buttons[i].setAttribute("aria-selected", String(on)); buttons[i].tabIndex = on ? 0 : -1; });
+    panel.setAttribute("aria-labelledby", uid + t.id);
+    if (!built.has(t)) { const box = h("div", {}); built.set(t, box); Promise.resolve(t.build(box)); }
+    panel.replaceChildren(built.get(t));
+  }
+  list.addEventListener("keydown", (e) => {
+    const i = buttons.indexOf(document.activeElement);
+    if (i < 0 || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+    e.preventDefault();
+    const n = (i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    buttons[n].focus();
+    pick(tabs[n]);
+  });
+  pick(tabs[0]);
+  return h("div", { class: "subtabs-wrap" }, list, panel);
+}
+
+// TOOL_WORDS gives each built-in agent tool a short, friendly phrase. The
+// first is shown while it is running, the second once it has finished.
+const TOOL_WORDS = {
+  spawn: ["Sending a worker off with a task…", "Worker spawned with a task"],
+  list: ["Checking on the workers…", "Checked on the workers"],
+  inspect: ["Peeking at a worker…", "Peeked at a worker"],
+  logs: ["Reading a worker's notes…", "Read a worker's notes"],
+  events: ["Checking a worker's progress…", "Checked a worker's progress"],
+  guide: ["Passing a note to a worker…", "Passed a note to a worker"],
+  stop: ["Calling a worker back…", "Called a worker back"],
+  result_info: ["Looking at the findings…", "Looked at the findings"],
+  read_result: ["Reading the findings…", "Read the findings"],
+  search_results: ["Searching the findings…", "Searched the findings"],
+  load_skill: ["Brushing up on a skill…", "Brushed up on a skill"],
+  search_conversation: ["Flipping back through the chat…", "Flipped back through the chat"],
+};
+
+// toolLabel turns a tool name into friendly words. Tools from tool servers are
+// named server__tool; those get a plain guess from the name, never raw jargon.
+function toolLabel(name, done) {
+  const known = TOOL_WORDS[name];
+  if (known) return known[done ? 1 : 0];
+  const bare = String(name || "").split("__").pop().replace(/[_-]+/g, " ").trim();
+  if (/search/i.test(bare)) return done ? "Searched around" : "Searching around…";
+  if (/fetch|read|get|open/i.test(bare)) return done ? "Looked something up" : "Looking something up…";
+  return done ? "Used a tool: " + bare : "Using a tool: " + bare + "…";
+}
 
 // checkbox is a labelled checkbox; read .box.checked.
 function checkbox(label, checked) {

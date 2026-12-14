@@ -363,6 +363,40 @@ func TestDenialAndLoopLimits(t *testing.T) {
 	}
 }
 
+// TestSpentBudgetGetsToollessWrapUp checks the last turn offers no tools and
+// that a valid answer is kept instead of ending the worker with nothing.
+func TestSpentBudgetGetsToollessWrapUp(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 64, MaxBytes: 256})
+	worker := createWorker(t, ws, 2, 10)
+	turns, calls := 0, 0
+	var left []int
+	model := modelFunc(func(_ context.Context, req Request) (Turn, error) {
+		turns++
+		left = append(left, req.ToolCallsLeft)
+		if req.WrapUp {
+			return Turn{Complete: &Completion{Output: "best answer", Summary: "answered"}}, nil
+		}
+		return Turn{Call: &ToolCall{Name: "search", Arguments: []byte(fmt.Sprintf(`{"q":%d}`, turns))}}, nil
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
+		calls++
+		return "result", nil
+	})
+	r, err := New(ctx, ws, rs, model, tools, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ws.Get(ctx, worker.ID)
+	if err != nil || got.Status != workers.Completed || got.Summary != "answered" || calls != 2 || turns != 3 ||
+		left[0] != 2 || left[2] != 0 {
+		t.Fatalf("worker %#v calls=%d turns=%d left=%v err=%v", got, calls, turns, left, err)
+	}
+}
+
 // TestToolFailureKeepsPartialOutput preserves tool data without persisting errors.
 func TestToolFailureKeepsPartialOutput(t *testing.T) {
 	ctx := context.Background()

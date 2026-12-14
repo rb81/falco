@@ -336,7 +336,7 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 		textMessage("developer", "", policy),
 		textMessage("developer", "",
 			fmt.Sprintf("When completing without a tool call, return one JSON object with exactly two string fields: output and summary. Do not use a code block. The caller enforces a limit of %d tool calls and %d seconds; these are not model guarantees.",
-				definition.MaxToolCalls, definition.MaxSeconds)))
+				definition.MaxToolCalls, definition.MaxSeconds)+" "+workerBudgetNote(request)))
 	body.Messages = append(body.Messages,
 		textMessage("user", "worker_goal", definition.Goal),
 		textMessage("user", "worker_instructions", definition.Instructions))
@@ -499,7 +499,7 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 	if len(body.Messages) > maxWorkerMessages*2+6+skills.MaxBundleSkills*2 {
 		return nil, requestError(ErrInvalidRequest, "worker protocol message count exceeds byte bound")
 	}
-	if len(definition.Tools) > 0 {
+	if len(definition.Tools) > 0 && !request.WrapUp {
 		for _, name := range definition.Tools {
 			parameters := json.RawMessage(`{"type":"object","additionalProperties":true}`)
 			description := "Call this configured worker tool. The runner checks the allowlist and JSON-object shape; its dispatcher must validate tool-specific arguments."
@@ -520,6 +520,24 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 		body.ParallelToolCalls = &parallel
 	}
 	return marshalRequest(body)
+}
+
+// workerBudgetNote tells a worker how to spend its tool calls. Without it,
+// models tend to keep researching until the budget runs out and return nothing.
+func workerBudgetNote(request runner.Request) string {
+	if request.WrapUp {
+		return "No tool calls remain. Do not call tools. Using only what you have already gathered, return the " +
+			"completion JSON now with your best answer, and say plainly what you could not confirm."
+	}
+	note := "Work efficiently: search results already include page text, so fetch a page only when the text is " +
+		"missing or too thin. Stop researching as soon as you can answer, and do not repeat a query that worked."
+	if request.ToolCallsLeft > 0 {
+		note += fmt.Sprintf(" You have %d tool calls left.", request.ToolCallsLeft)
+	}
+	if request.ToolCallsLeft > 0 && request.ToolCallsLeft <= 3 {
+		note += " Finish soon: answer with what you have."
+	}
+	return note
 }
 
 // validHistoricalSkillLoad validates past core arguments without granting current availability.

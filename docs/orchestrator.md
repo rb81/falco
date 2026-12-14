@@ -202,8 +202,10 @@ re-read from saved runtime settings on each spawn), `WithSpawnNotify` (called
 after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
 
 - `spawn` needs only `goal`. Omitted `max_tool_calls` and `max_seconds` use the
-  configured defaults (20 calls and 10 minutes at first). The orchestrator may
-  lower them but never exceed the configured maximums; a settings change
+  configured defaults (20 calls and 10 minutes at first). The configured
+  default is a floor: a lower requested `max_tool_calls` is raised to it so a
+  worker is not starved. A request may go higher, but never past the
+  configured maximums; a settings change
   applies to the next spawn.
 - `model` is a worker model **name**. If it is omitted the first configured
   model is used. An unknown name, or a model without the `text` capability,

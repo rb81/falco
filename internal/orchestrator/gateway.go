@@ -196,6 +196,11 @@ func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conv
 	if definition.MaxToolCalls == 0 {
 		definition.MaxToolCalls = firstPositive(limits.DefaultToolCalls, limits.MaxToolCalls)
 	}
+	// A smaller request than the configured default only starves research
+	// workers, so the default is a floor.
+	if floor := firstPositive(limits.DefaultToolCalls, 0); definition.MaxToolCalls < floor {
+		definition.MaxToolCalls = floor
+	}
 	if definition.MaxSeconds == 0 {
 		definition.MaxSeconds = firstPositive(limits.DefaultSeconds, limits.MaxSeconds)
 	}

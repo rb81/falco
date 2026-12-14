@@ -55,6 +55,10 @@ type Request struct {
 	SkillIndex []SkillIndexEntry
 	// SkillPlaceholders explains how to reload currently eligible evicted skill text.
 	SkillPlaceholders []SkillPlaceholder
+	// ToolCallsLeft is how many tool calls the worker may still make.
+	ToolCallsLeft int
+	// WrapUp asks for a final answer now: no tools are offered.
+	WrapUp bool
 }
 
 // Message carries guidance or a tool call and its stored result.

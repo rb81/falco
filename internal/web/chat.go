@@ -4,6 +4,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -203,10 +204,22 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.d.Hub.ClearError(id)
+	s.autoTitle(r.Context(), id, text)
 	if s.d.Waker != nil {
 		s.d.Waker.Wake(id)
 	}
 	s.json(w, http.StatusAccepted, map[string]int64{"id": msgID})
+}
+
+// autoTitle asks for an automatic title when the chat has none yet.
+func (s *Server) autoTitle(ctx context.Context, id, text string) {
+	if s.d.AutoTitle == nil {
+		return
+	}
+	var title string
+	if err := s.d.DB.QueryRowContext(ctx, `SELECT title FROM conversations WHERE id = ?`, id).Scan(&title); err == nil && title == "" {
+		s.d.AutoTitle(id, text)
+	}
 }
 
 // resolve records the user's review of an uncertain operation and unlocks

@@ -1,13 +1,15 @@
 // Falco web UI: the settings screen. Settings are grouped into vertical tabs:
 // Agent, Models, Tools, Skills and Advanced. Everyday choices live in the first
-// tabs; limits that rarely need changing are kept in Advanced.
+// tabs; limits that rarely need changing are kept in Advanced. Pages that hold
+// technical data (Models, Tools, Skills) have a second "Technical" tab with the
+// raw JSON, so the first tab stays simple.
 "use strict";
 
 const SETTINGS_TABS = [
   { id: "agent", label: "Agent", icon: "chat", sub: "Name, tone and standing rules", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
-  { id: "models", label: "Models", icon: "sliders", sub: "Providers and model choices", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab },
-  { id: "tools", label: "Tools", icon: "tool", sub: "What the agent can do", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab },
-  { id: "skills", label: "Skills", icon: "tasks", sub: "Built-in know-how", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab },
+  { id: "models", label: "Models", icon: "sliders", sub: "Providers and model choices", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
+  { id: "tools", label: "Tools", icon: "tool", sub: "What the agent can do", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
+  { id: "skills", label: "Skills", icon: "tasks", sub: "Built-in know-how", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
   { id: "advanced", label: "Advanced", icon: "sliders", sub: "Limits and long chats", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
 ];
 
@@ -43,8 +45,26 @@ async function settingsView(root, tabId) {
   const body = h("div", { class: "panel-body" }, h("p", { class: "loading" }, "Loading…"));
   panel.append(body);
   let cleanup = null;
-  try { cleanup = await tab.build(body); } catch (e) { body.replaceChildren(h("p", { class: "notice bad" }, "Could not load this page. " + (e && e.message || ""))); }
+  try {
+    if (!tab.raw) cleanup = await tab.build(body);
+    else {
+      // Pages with technical data get a second tab for it, so the first stays simple.
+      body.replaceChildren(subTabs([
+        { id: "main", label: tab.label, build: async (b) => { cleanup = await tab.build(b); } },
+        { id: "technical", label: "Technical", build: (b) => technicalTab(b, tab) },
+      ], tab.label + " sections"));
+    }
+  } catch (e) { body.replaceChildren(h("p", { class: "notice bad" }, "Could not load this page. " + (e && e.message || ""))); }
   return () => { if (typeof cleanup === "function") cleanup(); };
+}
+
+// technicalTab shows a settings page's stored data as JSON for power users.
+// Secrets such as API keys are never part of it; only whether one is saved.
+async function technicalTab(box, tab) {
+  const d = await loadOr(box, tab.raw);
+  if (!d) return;
+  box.replaceChildren(card("Raw data", "The data behind this page, exactly as Falco stores it. This is read-only and meant for troubleshooting or scripting. API keys are never included.",
+    codeBlock(JSON.stringify(d, null, 2), "json"), h("p", { class: "hint" }, "Endpoint: " + tab.raw)));
 }
 
 // card is a titled block used to group related settings.

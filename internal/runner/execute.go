@@ -73,6 +73,8 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			Skills:            append([]skills.Skill(nil), skillState.active...),
 			SkillIndex:        append([]SkillIndexEntry(nil), skillIndex...),
 			SkillPlaceholders: append([]SkillPlaceholder(nil), skillState.evicted...),
+			ToolCallsLeft:     worker.Definition.MaxToolCalls - calls,
+			WrapUp:            calls >= worker.Definition.MaxToolCalls,
 		}
 		var turn Turn
 		infer := func() error {
@@ -121,6 +123,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		if (turn.Call == nil) == (turn.Complete == nil) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid turn")}
 		}
+		if request.WrapUp {
+			return r.wrapUp(ctx, worker.ID, turn, guidanceIDs, progress.String())
+		}
 		if turn.Complete != nil {
 			final := turn.Complete
 			if !utf8.ValidString(final.Output) || !utf8.ValidString(final.Summary) ||
@@ -152,9 +157,6 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		internalLoad := r.skills != nil && len(*r.assoc()) > 0 && call.Name == LoadSkillTool
 		if err != nil || (!internalLoad && !allowed(worker.Definition.Tools, call.Name)) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
-		}
-		if calls >= worker.Definition.MaxToolCalls {
-			return outcome{status: workers.LimitReached, reason: workers.ToolLimit, output: progress.String(), cause: ErrLimited}
 		}
 		key := call.Name + "\x00" + string(args)
 		if key == previous {
@@ -257,6 +259,23 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			}
 		}
 	}
+}
+
+// wrapUp handles the last model turn after the tool budget is spent. The model
+// was asked for a final answer from what it already gathered. If it gives a
+// valid one, the worker completes with it so work is not lost; otherwise the worker ends at its tool limit as before.
+func (r *Runner) wrapUp(ctx context.Context, id string, turn Turn, guidanceIDs []int64, progress string) outcome {
+	limited := outcome{status: workers.LimitReached, reason: workers.ToolLimit, output: progress, cause: ErrLimited}
+	final := turn.Complete
+	if final == nil || !utf8.ValidString(final.Output) || !utf8.ValidString(final.Summary) ||
+		strings.TrimSpace(final.Output) == "" || strings.TrimSpace(final.Summary) == "" ||
+		len(final.Output) > maxOutputBytes {
+		return limited
+	}
+	if err := r.acknowledgeGuidance(ctx, id, guidanceIDs); err != nil {
+		return limited
+	}
+	return outcome{status: workers.Completed, output: final.Output, summary: final.Summary}
 }
 
 // usedHistoryCallIDs validates prior pairs and reserves IDs before another dispatch.

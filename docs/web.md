@@ -73,8 +73,11 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   edit), `…/stream` (SSE: `messages`, `pending`, `status`, `snapshot`, `turn_end`,
   `error`). The stream is read with `fetch` so the headers can be sent.
   Sending while the agent is busy queues the message (interruption).
-- Tasks: `workers`, `workers/{id}`, `…/logs`, `…/stop`, `…/guidance`,
-  `results/search`, `results/{id}`, `…/chunks`, `status`.
+- Tasks: `workers` (newest first; each row has `number`, `chat_id`,
+  `chat_title`, `status` and `created_at`, never the brief), `workers/{id}`
+  (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,
+  `…/guidance`, `results/search`, `results/{id}`, `…/chunks`, `status`
+  (includes `active_tasks` and `active_by_chat`: queued or running tasks).
 
 ## Wiring (`internal/app`)
 
@@ -96,7 +99,8 @@ are woken.
 
 Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
 component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
-`chat.js`, `settings.js` and `app.js` (login, shell, routing, tasks). Styles
+`chat.js`, `settings.js`, `tasks.js` and `app.js` (login, shell, routing, the
+background-activity badge). Styles
 are in `app.css`. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
 your messages and the agent's. Tool requests, results, worker logs and task
@@ -107,6 +111,21 @@ the main area. The sidebar collapses on wide screens and is a drawer on narrow
 ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
 retry from any message, edit and resend, rename, delete), Tasks, and Settings
 with vertical tabs (Agent, Models, Tools, Skills, Advanced).
+
+Everyday content comes first and technical data sits one click away.
+`subTabs` in `ui.js` builds the tab strip. Models, Tools and Skills have a
+second **Technical** tab with the page's raw JSON (never API keys). A task
+opens at `#/tasks/<id>` with **Overview** (brief, result, add context, stop),
+**Activity** (plain-language steps) and **Technical** (IDs, limits, events, raw
+log). Tool steps in chat use short friendly phrases (`toolLabel`); the raw
+request and result are inside "Technical details". Every few seconds the page
+checks `status`: a pulsing badge in the top bar and on the Tasks link shows
+running tasks, and a chat shows a note while only workers are still busy.
+
+Chat titles: after the first message of an untitled chat, the chat model is
+asked once for a 2 to 6 word title. It is redacted and used only if the title
+is still empty. A title you set is never replaced, and on any failure the chat
+keeps the start of its first message as its name.
 
 How the chat stays steady during long tool runs: events only update state, and
 one redraw runs per animation frame. Each message, and each run of tool calls,

@@ -79,6 +79,12 @@ func TestSpawnModelSelectionAndLimits(t *testing.T) {
 	if w, err = gateway.Spawn(ctx, def); err != nil || w.Definition.Model != "deep" || w.Definition.MaxToolCalls != 25 {
 		t.Fatalf("named: %+v %v", w.Definition, err)
 	}
+	// A limit below the default is raised to it, so workers are not starved.
+	def.MaxToolCalls = 5
+	if w, err = gateway.Spawn(ctx, def); err != nil || w.Definition.MaxToolCalls != 20 {
+		t.Fatalf("floor: %+v %v", w.Definition, err)
+	}
+	def.MaxToolCalls = 25
 	// Lowered maximums apply to the next spawn without a restart.
 	maxCalls = 22
 	if _, err = gateway.Spawn(ctx, def); err == nil {
@@ -90,7 +96,7 @@ func TestSpawnModelSelectionAndLimits(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	if notified.Load() != 2 {
+	if notified.Load() != 3 {
 		t.Fatalf("notified %d times", notified.Load())
 	}
 	infos, err := gateway.WorkerModels(ctx)

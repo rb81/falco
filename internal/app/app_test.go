@@ -278,12 +278,22 @@ func TestEndToEnd(t *testing.T) {
 	// Worker inspection and result reading.
 	var ws struct {
 		Workers []struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
+			ID        string `json:"id"`
+			Status    string `json:"status"`
+			Number    int    `json:"number"`
+			ChatID    string `json:"chat_id"`
+			ChatTitle string `json:"chat_title"`
 		} `json:"workers"`
 	}
 	if err := json.Unmarshal([]byte(c.must(http.StatusOK, "GET", "/api/workers", nil)), &ws); err != nil || len(ws.Workers) != 1 || ws.Workers[0].Status != "completed" {
 		t.Fatalf("workers: %v %+v", err, ws)
+	}
+	// Each task carries its number and the chat it came from, never its brief.
+	if w := ws.Workers[0]; w.Number < 1 || w.ChatID != conv.ID || w.ChatTitle == "" {
+		t.Fatalf("task list lacks number or chat: %+v", w)
+	}
+	if got := c.must(http.StatusOK, "GET", "/api/status", nil); !strings.Contains(got, `"active_tasks":0`) {
+		t.Fatalf("status lacks the active task count: %s", got)
 	}
 	detail := c.must(http.StatusOK, "GET", "/api/workers/"+ws.Workers[0].ID, nil)
 	if !strings.Contains(detail, "found it") {

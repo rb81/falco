@@ -89,6 +89,14 @@ they do not, the call continues to occupy its slot, and the worker is not
 reported as stopped until it returns. Cancellation cannot undo an external
 side effect.
 
+## Tool budget and wrap-up
+
+Each request tells the model how many tool calls are left, and asks it to
+finish soon when few remain. When the budget is spent the runner makes one last
+call with no tools and asks for the completion JSON. A valid answer completes
+the worker normally; otherwise the worker ends as `limit_reached` with its
+progress text, so a worker that used all its calls still returns what it found.
+
 ## Known-secret output protection
 
 Trusted application code can append `runner.WithRedactor(r)` to `New` or
