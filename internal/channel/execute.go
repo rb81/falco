@@ -62,6 +62,10 @@ func (c *Client) SyncAll(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// conversationKey carries the calling worker's conversation to the send flow,
+// which records it on the message so an approval request can find its chat.
+type conversationKey struct{}
+
 // Execute runs a channel tool for a worker (tooldispatch.Executor). It
 // re-checks the instance, access level and stored approval first, so lowering
 // access stops calls at once. The result is framed as untrusted.
@@ -75,6 +79,9 @@ func (c *Client) Execute(ctx context.Context, workerID string, tool toolpolicy.T
 	}
 	if err := c.checkApproved(ctx, inst, p, tool); err != nil {
 		return "", err
+	}
+	if id := c.store.WorkerConversation(ctx, workerID); id != "" {
+		ctx = context.WithValue(ctx, conversationKey{}, id)
 	}
 	out, err := c.run(ctx, inst, p, tool.Name, args, "")
 	if err != nil {
@@ -369,6 +376,7 @@ func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plug
 	}
 	m.IdempotencyKey = key
 	m.Status = MsgSending
+	m.ConversationID, _ = ctx.Value(conversationKey{}).(string)
 	if !approved {
 		m.Status = MsgHeld
 	}

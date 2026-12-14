@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 20
+const CurrentSchemaVersion = 21
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -235,6 +235,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV20(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV21(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -862,6 +865,25 @@ func migrateV20(ctx context.Context, tx *sql.Tx, version int) error {
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate to version 20: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV21 lets a message remember the conversation whose agent wrote it, so
+// an approval request can be shown in that chat. It is empty for messages sent
+// by timers or logged before this version. It is plain text, not a foreign
+// key: messages outlive conversations, like all message records.
+func migrateV21(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 21 {
+		return nil
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE channel_messages ADD COLUMN conversation_id TEXT NOT NULL DEFAULT '' CHECK(length(conversation_id) <= 128)`,
+		"PRAGMA user_version = 21",
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 21: %w", err)
 		}
 	}
 	return nil

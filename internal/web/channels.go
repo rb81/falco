@@ -361,6 +361,16 @@ func (s *Server) getChannelMessages(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not load messages")
 		return
 	}
+	// conversation_id keeps only the messages written for one chat.
+	if conv := r.URL.Query().Get("conversation_id"); conv != "" {
+		kept := list[:0]
+		for _, m := range list {
+			if m.ConversationID == conv {
+				kept = append(kept, m)
+			}
+		}
+		list = kept
+	}
 	s.json(w, http.StatusOK, map[string]any{"messages": list})
 }
 

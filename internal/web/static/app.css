@@ -242,6 +242,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .bg-pill { display: inline-flex; align-items: center; min-height: 32px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--accent-soft); color: var(--text); text-decoration: none; font-size: .8125rem; flex: none; }
 .bg-pill:hover { background: var(--hover); }
 .nav-count { margin-left: auto; min-width: 22px; padding: 0 7px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: .75rem; font-weight: 600; text-align: center; animation: pulse 1.6s ease-in-out infinite; }
+.nav-count.steady { animation: none; background: var(--warn); color: var(--bg); }
 .waiting { color: var(--muted); text-decoration: none; }
 .waiting:hover { color: var(--text); }
 
@@ -327,8 +328,6 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .dock { flex: none; padding: 0 16px 14px; }
 .dock-inner { max-width: var(--col); margin: 0 auto; }
 .notice-slot { margin-bottom: 10px; }
-.approvals { display: flex; flex-direction: column; gap: var(--s2); max-height: 45vh; overflow-y: auto; }
-.approvals:not(:empty) { margin-bottom: 10px; }
 .composer-box { display: flex; align-items: flex-end; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 24px; padding: 8px 8px 8px 18px; box-shadow: var(--shadow); }
 .composer-box:focus-within { border-color: var(--accent); box-shadow: var(--shadow), 0 0 0 3px color-mix(in srgb, var(--focus) 28%, transparent); }
 .composer-box .composer-input:focus, .composer-box .composer-input:focus-visible { outline: none; box-shadow: none; }

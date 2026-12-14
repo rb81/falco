@@ -31,6 +31,10 @@ approval, so no contact is created and the message is only logged. It works at
 every access level, remembers the result for the status light, and reports
 failures in plain words without secrets. Only the user can reach it.
 
+A message written by a worker remembers the chat the worker was started from
+(`conversation_id`), so its approval request can open in that chat. Timer
+sends have none. `GET channel-messages` accepts `conversation_id` to filter.
+
 ## Contacts
 
 Every recipient becomes a contact linked to the plugin. A new contact is

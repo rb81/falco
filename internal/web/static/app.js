@@ -163,6 +163,13 @@ const Activity = {
       link.querySelector(".nav-count")?.remove();
       if (this.total) link.append(h("span", { class: "nav-count", "aria-label": this.total + " running" }, String(this.total)));
     }
+    const rv = r.data.review || {};
+    const waiting = (rv.held || 0) + (rv.quarantined || 0);
+    const rl = document.querySelector('#rail-links a[data-id="review"]');
+    if (rl) {
+      rl.querySelector(".nav-count")?.remove();
+      if (waiting) rl.append(h("span", { class: "nav-count steady", "aria-label": waiting + " waiting for review" }, String(waiting)));
+    }
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed
     this.listeners.forEach((f) => f());
   },

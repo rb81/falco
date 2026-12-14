@@ -131,13 +131,10 @@ async function chatView(root, convId) {
   const tailEl = h("div", { class: "tail" }, pendEl, liveEl, thinkEl, waitEl);
   const jump = h("button", { type: "button", class: "jump", hidden: true, onclick: () => scrollDown(true) }, icon("down"), "Latest");
   const notice = h("div", { class: "notice-slot" });
-  // approvals shows outgoing messages that wait for the user's approval, right
-  // above the composer, so the decision is one click away from the chat.
-  const approvals = h("div", { class: "approvals", "aria-live": "polite" });
   const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName, "aria-label": "Message" });
   const sendBtn = h("button", { type: "submit", class: "send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
   const stopBtn = h("button", { type: "button", class: "stop", hidden: true, onclick: () => stop() }, icon("stop"), h("span", {}, "Stop"));
-  const form = h("form", { class: "dock-inner" }, approvals, notice,
+  const form = h("form", { class: "dock-inner" }, notice,
     h("div", { class: "composer-box" }, box, stopBtn, sendBtn),
     h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong."));
   root.replaceChildren(h("div", { class: "chat" }, thread, jump, h("div", { class: "dock" }, form)));
@@ -477,17 +474,31 @@ async function chatView(root, convId) {
   Activity.listeners.add(drawWait);
   Activity.listeners.add(drawTop);
 
-  // loadApprovals fetches the messages waiting for approval and shows one card
-  // for each. A card is a form-free block, so its buttons do not submit the composer.
-  let approvalKey = "";
+  // loadApprovals opens a dialog when the agent in this chat has written to
+  // someone the user has not approved. Each request is offered once: closing the
+  // dialog with "Decide later" leaves it on the Review page, where the sidebar
+  // badge also points. The same card is used there.
+  const offered = new Set();
+  let asking = false;
   async function loadApprovals() {
-    const r = await api("GET", "/api/channel-messages?status=held");
-    if (S.closed || !r.ok) return;
-    const list = r.data.messages || [];
-    const key = list.map((m) => m.id).join(",");
-    if (key === approvalKey) return;
-    approvalKey = key;
-    approvals.replaceChildren(...list.map((m) => heldCard(m, () => { approvalKey = ""; loadApprovals(); })));
+    if (asking || !S.id) return;
+    const r = await api("GET", "/api/channel-messages?status=held&conversation_id=" + encodeURIComponent(S.id));
+    if (S.closed || asking || !r.ok) return;
+    const fresh = (r.data.messages || []).filter((m) => !offered.has(m.id));
+    if (!fresh.length) return;
+    fresh.forEach((m) => offered.add(m.id));
+    asking = true;
+    await openDialog("Approval needed", (close) => {
+      const list = h("div", { class: "stack" });
+      fresh.forEach((m) => {
+        const card = heldCard(m, (ok) => { if (!ok) return; card.remove(); if (!list.children.length) close(true); });
+        list.append(card);
+      });
+      return h("div", { class: "dialog-body stack" },
+        h("p", { class: "hint" }, "Your agent wants to message someone you have not approved yet. Nothing is sent until you approve."), list,
+        h("div", { class: "row end" }, button("Decide later", () => close(null), "ghost")));
+    }, true);
+    asking = false;
   }
   const approvalTimer = setInterval(() => { if (!document.hidden) loadApprovals(); }, 4000);
   loadApprovals();

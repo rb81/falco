@@ -369,10 +369,12 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	active, byChat := s.activeTasks(r.Context())
 	var resCount, resBytes int64
 	_ = s.d.DB.QueryRowContext(r.Context(), `SELECT count(*), COALESCE(sum(bytes), 0) FROM results`).Scan(&resCount, &resBytes)
+	var held, quarantined int
+	_ = s.d.DB.QueryRowContext(r.Context(), `SELECT COALESCE(sum(status = 'held'), 0), COALESCE(sum(status = 'quarantined'), 0) FROM channel_messages WHERE status IN ('held', 'quarantined')`).Scan(&held, &quarantined)
 	_, orchErr := s.d.Config.GetRole(r.Context(), appconfig.RoleOrchestrator)
 	_, workerErr := s.d.Config.GetRole(r.Context(), appconfig.RoleWorker)
 	s.json(w, http.StatusOK, map[string]any{
-		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "results": map[string]int64{"count": resCount, "bytes": resBytes},
+		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
 		"orchestrator_configured": orchErr == nil, "worker_configured": workerErr == nil,
 	})
 }

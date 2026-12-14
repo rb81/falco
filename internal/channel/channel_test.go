@@ -319,6 +319,30 @@ func TestIdempotencyAndOutcomes(t *testing.T) {
 	}
 }
 
+// TestHeldMessageRemembersConversation checks a message a worker holds is tied
+// to the chat the worker came from, so the approval request can appear there.
+func TestHeldMessageRemembersConversation(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	ctx := context.Background()
+	db := f.client.store.db
+	for _, q := range []string{
+		`INSERT INTO conversations(id, created_at) VALUES ('chat-1', 'now')`,
+		`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at) VALUES ('w', 'g', 'i', 'm', '[]', 1, 1, 'running', 'now', 'now')`,
+		`INSERT INTO worker_origins(worker_id, conversation_id) VALUES ('w', 'chat-1')`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if _, err := f.exec(t, "send", sendArgs); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+	if len(ms) != 1 || ms[0].ConversationID != "chat-1" {
+		t.Fatalf("held message: %+v", ms)
+	}
+}
+
 // TestRecoverSending checks a crash mid-send becomes uncertain, not resent.
 func TestRecoverSending(t *testing.T) {
 	f := newFixture(t, pluginmeta.AccessSend)

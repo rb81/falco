@@ -29,9 +29,9 @@ function personLabel(r) { return r.name ? r.name + " <" + r.identifier + ">" : r
 // heldCard is the approval request for one outgoing message to people the
 // user has not approved. It is used on the Review page and in the chat, so the
 // decision looks and works the same in both places. onChange runs after the
-// user decided (or the decision failed) so the caller can refresh.
+// user decided or the decision failed; it receives true when the request succeeded.
 function heldCard(m, onChange) {
-  const act = async (p) => { const r = await p; if (!r.ok) toast(errMsg(r), "bad"); onChange(); };
+  const act = async (p) => { const r = await p; if (!r.ok) toast(errMsg(r), "bad"); onChange(r.ok); };
   return h("section", { class: "card flush approval", "aria-label": "Approval request: " + (m.subject || "message") },
     h("div", { class: "card-top" },
       h("div", {}, h("h3", {}, m.subject || "(no subject)"), metaLine("To " + m.recipients.map(personLabel).join(", "), relTime(m.created_at))),

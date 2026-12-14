@@ -14,7 +14,8 @@ New screens reuse these parts; they do not add one-off styling.
    Secondary actions are plain buttons, quiet ones are ghost buttons, and
    destructive ones are red and confirmed when they cannot be undone.
 4. **Decide where you are.** An approval request appears where the user already
-   is (the chat) as well as on the Review page; both use the same card.
+   is: a dialog over the chat that caused it, with the Review page and a sidebar
+   count as the fallback. Both use the same card.
 5. **Empty states explain.** They say what will appear and when.
 
 ## Spacing

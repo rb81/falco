@@ -82,8 +82,10 @@ type Message struct {
 	IdempotencyKey string      `json:"-"`
 	Detail         string      `json:"detail,omitempty"`
 	Verdict        string      `json:"verdict,omitempty"`
-	CreatedAt      string      `json:"created_at"`
-	UpdatedAt      string      `json:"updated_at"`
+	// ConversationID is the chat whose agent wrote the message, when known.
+	ConversationID string `json:"conversation_id,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // Store reads and writes contacts and messages.
@@ -219,12 +221,12 @@ func (s *Store) DeleteContact(ctx context.Context, id int64) error {
 	return nil
 }
 
-const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, created_at, updated_at`
+const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, created_at, updated_at`
 
 func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var rec string
-	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.CreatedAt, &m.UpdatedAt)
+	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.CreatedAt, &m.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -245,9 +247,9 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		return 0, err
 	}
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '', ?, ?, ?, ?, ?)`,
-		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.IdempotencyKey, m.Detail, m.Verdict, ts, ts)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '', ?, ?, ?, ?, ?, ?)`,
+		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, ts, ts)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return 0, ErrDuplicate
@@ -375,4 +377,14 @@ func (s *Store) ListReceived(ctx context.Context, instanceID string, limit int) 
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// WorkerConversation returns the conversation a worker was started from, or
+// "" when it has none.
+func (s *Store) WorkerConversation(ctx context.Context, workerID string) string {
+	var id string
+	if err := s.db.QueryRowContext(ctx, `SELECT conversation_id FROM worker_origins WHERE worker_id = ?`, workerID).Scan(&id); err != nil {
+		return ""
+	}
+	return id
 }
