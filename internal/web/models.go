@@ -383,6 +383,9 @@ type modelIn struct {
 	Structured   string   `json:"structured"`
 	// Force saves a worker preset although the test was refused for billing reasons.
 	Force bool `json:"force"`
+	// SkipTest saves a worker preset without running the capability test, for
+	// slow models (such as deep research) that cannot finish a quick check.
+	SkipTest bool `json:"skip_test"`
 }
 
 // check validates the fields every model request needs.
@@ -552,9 +555,13 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
-	if !s.testReply(w, r, in.Model, res, err, in.Force) {
-		return
+	var res inference.TestResult
+	if !in.SkipTest {
+		var err error
+		res, err = s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
+		if !s.testReply(w, r, in.Model, res, err, in.Force) {
+			return
+		}
 	}
 	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream,
 		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes), Structured: in.Structured}

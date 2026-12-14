@@ -192,3 +192,7 @@ parsing, result chunking, limits and crash handling.
 ## Billing refusals during the capability test
 
 If the provider refuses the test for spending or credit reasons (for example a key limit too low for a model that charges per search), the model is not judged. The reply sets `can_save_anyway` when the tool check passed, and the worker preset dialog offers "Save without this check" (`force: true`). Other failures can never be forced.
+
+## Skipping the model test
+
+A worker preset can be saved without the capability check (`skip_test: true`; the dialog's "Test the model before saving" box). Use it for slow models, such as deep research, that cannot answer a quick check within the test timeout.

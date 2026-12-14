@@ -254,6 +254,9 @@ func TestEndToEnd(t *testing.T) {
 	if code, _ := c.do("PUT", "/api/worker-models/w2", map[string]any{"instance_id": "p1", "model": "bad"}); code != http.StatusUnprocessableEntity {
 		t.Fatalf("bad worker model accepted: %d", code)
 	}
+	// With the test skipped, the model that fails the check is still saved.
+	c.must(http.StatusOK, "PUT", "/api/worker-models/w2", map[string]any{"instance_id": "p1", "model": "bad", "skip_test": true})
+	c.must(http.StatusNoContent, "DELETE", "/api/worker-models/w2", nil)
 	if code, _ := c.do("DELETE", "/api/providers/p1", nil); code != http.StatusConflict {
 		t.Fatalf("provider in use deleted: %d", code)
 	}

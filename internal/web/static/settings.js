@@ -261,11 +261,15 @@ async function modelsTab(box) {
       });
       const notes = textarea(cur ? (cur.notes || "") : "", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
       const out = h("div", { "aria-live": "polite" });
-      const save = h("button", { type: "submit", class: "btn primary" }, cur ? "Test and save changes" : "Test and save");
+      const test = checkbox("Test the model before saving", true);
+      const label = () => (test.box.checked ? (cur ? "Test and save changes" : "Test and save") : (cur ? "Save changes" : "Save"));
+      const save = h("button", { type: "submit", class: "btn primary" }, label());
+      test.box.addEventListener("change", () => { save.textContent = label(); });
       const f = h("form", { class: "dialog-body stack" }, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el,
         field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
-        field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."), out,
+        field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."),
+        field("Check", test.el, "The check sends two short requests. Turn it off for slow models, such as deep research, that cannot answer quickly."), out,
         h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
       // submit tests and saves; force skips a test the provider refused for billing reasons.
       async function submit(force) {
@@ -273,7 +277,8 @@ async function modelsTab(box) {
         if (cur) v.sort_order = cur.sort_order || 0;
         if (!nm.value.trim() || !v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter a name and a model.")); return; }
         if (force) v.force = true;
-        const r = await busy(save, "Testing…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
+        if (!test.box.checked) v.skip_test = true;
+        const r = await busy(save, test.box.checked ? "Testing…" : "Saving…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
         if (r.ok) { close(true); return; }
         fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test),
           r.data && r.data.can_save_anyway ? h("div", { class: "row" }, button("Save without this check", () => submit(true), "small")) : null);
