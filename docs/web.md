@@ -107,12 +107,12 @@ are woken.
 
 Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
 component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
-`chat.js`, `settings.js`, `tasks.js`, `notes.js` (the bell and pop-ups) and `app.js` (login, shell, routing, the
+`chat.js`, `settings.js`, `tasks.js`, `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
 are in `app.css`. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
 your messages and the agent's. Tool requests, results, worker logs and task
-results that are valid JSON are shown indented.
+results that are valid JSON are shown indented. Markdown supports tables.
 
 The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow

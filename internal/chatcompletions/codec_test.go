@@ -706,8 +706,7 @@ func TestDecodeWorkerResponseRejectsMalformedOutput(t *testing.T) {
 		body string
 		want error
 	}{
-		{"missing summary", `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"output\":\"result\"}"}}]}`, ErrMalformedResponse},
-		{"extra field", `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"output\":\"result\",\"summary\":\"done\",\"extra\":true}"}}]}`, ErrMalformedResponse},
+		{"empty answer", `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"  "}}]}`, ErrMalformedResponse},
 		{"non-object arguments", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"read","arguments":"null"}}]}}]}`, ErrMalformedResponse},
 		{"unselected tool", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"write","arguments":"{}"}}]}}]}`, ErrUnsupportedResponse},
 		{"refusal", `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"no","refusal":"not available"}}]}`, ErrUnsupportedResponse},
@@ -717,6 +716,26 @@ func TestDecodeWorkerResponseRejectsMalformedOutput(t *testing.T) {
 			_, err := DecodeWorkerResponse([]byte(test.body), []string{"read"})
 			if !errors.Is(err, test.want) {
 				t.Fatalf("expected %v, got %v", test.want, err)
+			}
+		})
+	}
+}
+
+// TestParseCompletionIsForgiving accepts the ways models commonly bend the
+// final-answer format instead of failing the worker.
+func TestParseCompletionIsForgiving(t *testing.T) {
+	tests := []struct{ name, in, output, summary string }{
+		{"exact", `{"output":"result","summary":"done"}`, "result", "done"},
+		{"code block", "```json\n{\"output\":\"result\",\"summary\":\"done\"}\n```", "result", "done"},
+		{"missing summary", `{"output":"result"}`, "result", "result"},
+		{"extra field", `{"output":"result","summary":"done","extra":true}`, "result", "done"},
+		{"plain text", "Just the answer.", "Just the answer.", "Just the answer."},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			output, summary, ok := parseCompletion(test.in)
+			if !ok || output != test.output || summary != test.summary {
+				t.Fatalf("got %q, %q, %v", output, summary, ok)
 			}
 		})
 	}

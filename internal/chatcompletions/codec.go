@@ -569,16 +569,11 @@ func DecodeWorkerResponse(data []byte, allowedTools []string) (runner.Turn, erro
 		if len(choice.Message.ToolCalls) != 0 || choice.Message.Content == nil {
 			return runner.Turn{}, responseError(ErrMalformedResponse, "stop response must contain completion JSON")
 		}
-		var completion struct {
-			Output  string `json:"output"`
-			Summary string `json:"summary"`
+		output, summary, ok := parseCompletion(*choice.Message.Content)
+		if !ok {
+			return runner.Turn{}, responseError(ErrMalformedResponse, "completion must contain a non-empty, bounded answer")
 		}
-		if err := decodeStrictJSON([]byte(*choice.Message.Content), &completion); err != nil ||
-			!validText(completion.Output, maxWorkerOutput) || strings.TrimSpace(completion.Output) == "" ||
-			!validText(completion.Summary, maxWorkerSummary) || strings.TrimSpace(completion.Summary) == "" {
-			return runner.Turn{}, responseError(ErrMalformedResponse, "completion must contain bounded output and summary strings")
-		}
-		return runner.Turn{Complete: &runner.Completion{Output: completion.Output, Summary: completion.Summary}}, nil
+		return runner.Turn{Complete: &runner.Completion{Output: output, Summary: summary}}, nil
 	case "tool_calls":
 		if len(choice.Message.ToolCalls) != 1 {
 			return runner.Turn{}, responseError(ErrUnsupportedResponse, "exactly one tool call is supported")
@@ -675,6 +670,53 @@ func decodeToolCall(call chatToolCall, allowed map[string]bool, maxArguments int
 		return chatFunctionCall{}, responseError(ErrMalformedResponse, "function arguments must be a bounded JSON object")
 	}
 	return call.Function, nil
+}
+
+// parseCompletion reads a worker's final message. Models often ignore the
+// exact format, so it accepts the {output, summary} object (also inside a code
+// block, with extra fields, or missing one of the two) and, failing that,
+// treats the whole text as the answer. A missing summary is taken from the
+// start of the answer. It reports false only for empty or oversized text.
+func parseCompletion(content string) (output, summary string, ok bool) {
+	text := strings.TrimSpace(content)
+	if text == "" || !validText(text, maxWorkerOutput) {
+		return "", "", false
+	}
+	candidate := text
+	if strings.HasPrefix(candidate, "```") {
+		candidate = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(candidate, "```"), "```"))
+		candidate = strings.TrimSpace(strings.TrimPrefix(candidate, "json"))
+	}
+	var fields struct {
+		Output  *string `json:"output"`
+		Summary *string `json:"summary"`
+	}
+	if json.Unmarshal([]byte(candidate), &fields) == nil && (fields.Output != nil || fields.Summary != nil) {
+		if fields.Output != nil {
+			output = strings.TrimSpace(*fields.Output)
+		}
+		if fields.Summary != nil {
+			summary = strings.TrimSpace(*fields.Summary)
+		}
+		if output == "" {
+			output = summary
+		}
+	} else {
+		output = text
+	}
+	if output == "" {
+		return "", "", false
+	}
+	if summary == "" {
+		summary = output
+	}
+	if len(summary) > 300 {
+		summary = strings.ToValidUTF8(summary[:300], "") + "…"
+	}
+	if !validText(output, maxWorkerOutput) || !validText(summary, maxWorkerSummary) {
+		return "", "", false
+	}
+	return output, summary, true
 }
 
 // decodeStrictJSON rejects trailing data and fields outside a typed completion envelope.

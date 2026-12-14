@@ -50,6 +50,9 @@ const ICONS = {
   x: "M18 6L6 18M6 6l12 12",
   sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
   chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+  next: "M9 18l6-6-6-6",
+  checks: "M2 12l5 5L17 7M12 16l1 1L22 7",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
   tasks: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
   out: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
@@ -555,8 +558,32 @@ function pretty(text) {
   try { return JSON.stringify(JSON.parse(t), null, 2); } catch (e) { return t; }
 }
 
+// tableCells splits one table row into trimmed cell texts. A pipe written as
+// \| stays part of the cell.
+function tableCells(line) {
+  const t = line.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1");
+  return t.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim());
+}
+
+// isTableStart is true when a line is a header row and the next line is the
+// "---|---" divider that makes it a table.
+function isTableStart(line, next) {
+  return line.includes("|") && next !== undefined && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(next) && next.includes("-") && (next.includes("|") || tableCells(line).length === 1);
+}
+
+// tableBlock builds a table from its header, divider and body lines. Cells
+// follow the divider's alignment (:--, :-:, --:). The wrapper scrolls sideways
+// so a wide table never breaks the page.
+function tableBlock(head, divider, rows) {
+  const align = tableCells(divider).map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left"));
+  const cell = (tag, text, n) => h(tag, { class: "al-" + (align[n] || "left") }, inlineMd(text));
+  const header = tableCells(head);
+  const body = rows.map((r) => { const c = tableCells(r); return h("tr", {}, header.map((_, n) => cell("td", c[n] || "", n))); });
+  return h("div", { class: "md-table" }, h("table", {}, h("thead", {}, h("tr", {}, header.map((t, n) => cell("th", t, n)))), h("tbody", {}, body)));
+}
+
 // renderMarkdown converts a reply to safe DOM. It supports paragraphs,
-// headings, lists, quotes and code blocks; anything else shows as plain text.
+// headings, lists, quotes, tables and code blocks; anything else shows as plain text.
 function renderMarkdown(src) {
   const root = h("div", { class: "md" });
   const lines = src.replace(/\r\n/g, "\n").split("\n");
@@ -589,6 +616,15 @@ function renderMarkdown(src) {
       const q = [];
       while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ""));
       root.append(h("blockquote", {}, inlineMd(q.join("\n"))));
+      continue;
+    }
+    if (isTableStart(line, lines[i + 1])) {
+      flush();
+      const rows = [];
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim() !== "" && lines[j].includes("|")) rows.push(lines[j++]);
+      root.append(tableBlock(line, lines[i + 1], rows));
+      i = j;
       continue;
     }
     if (line.trim() === "") { flush(); i++; continue; }
