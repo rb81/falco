@@ -147,6 +147,11 @@ type callDispatcher struct {
 	eventsBytes  int
 	streams      map[string]*openStream
 	nextStreamID int
+	sockets      map[string]*socketConn
+	nextSocketID int
+	socketOps    int
+	socketBytes  int
+	dialer       SocketDialer
 	fatalErr     error
 }
 
@@ -154,7 +159,7 @@ func newCallDispatcher(ctx context.Context, call Call, limits Limits) (*callDisp
 	allowed := make(map[string]bool, len(call.Permissions.Helpers))
 	for _, h := range call.Permissions.Helpers {
 		switch h {
-		case "http", "log", "crypto", "time":
+		case "http", "log", "crypto", "time", "tcp":
 			allowed[h] = true
 		default:
 			return nil, ErrInvalidCall
@@ -180,6 +185,8 @@ func newCallDispatcher(ctx context.Context, call Call, limits Limits) (*callDisp
 		allowed:    allowed,
 		httpClient: client,
 		streams:    make(map[string]*openStream),
+		sockets:    make(map[string]*socketConn),
+		dialer:     call.Dialer,
 	}, nil
 }
 
@@ -214,6 +221,10 @@ func (d *callDispatcher) close() {
 	for id, s := range d.streams {
 		_ = s.body.Close()
 		delete(d.streams, id)
+	}
+	for id, s := range d.sockets {
+		_ = s.conn.Close()
+		delete(d.sockets, id)
 	}
 }
 
@@ -279,6 +290,14 @@ func (d *callDispatcher) dispatch(op string, payload []byte) (out []byte, catcha
 		return res, msg, fatal
 	case "http.stream_close":
 		return d.handleStreamClose(payload)
+	}
+
+	if strings.HasPrefix(op, "tcp.") {
+		res, msg, fatal := d.handleSocket(op, payload)
+		if fatal != nil {
+			d.setFatal(fatal)
+		}
+		return res, msg, fatal
 	}
 
 	if err := d.consumeHelperCall(); err != nil {

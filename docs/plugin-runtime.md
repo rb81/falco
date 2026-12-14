@@ -38,6 +38,18 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
   `Basic base64(name:secret)` itself, so the plugin never sees the password.
   `basic_user` cannot contain `:` or control characters and cannot be combined
   with `prefix` or `suffix`. Redirects are rejected.
+- `tcp.open({socket})`: opens a TLS-protected text socket the plugin's
+  metadata declares by name (see [plugin metadata](plugin-metadata.md)). The
+  core fixes host, port and mode (`tls` from the first byte, or `starttls`)
+  and dials through the same egress rules as HTTP. The handle has
+  `readLine()` (up to 16 KiB), `read(n)` (up to 1 MiB), `write(...parts)`,
+  `startTLS()`, `close()` and `secure`. A write part is a string or
+  `{secret, encode, user}`; `encode` is `raw`, `quoted`, `b64` or `plain_b64`
+  (SASL PLAIN, with `user`). Secrets must be listed in `socket_secrets`, are
+  encoded by the core and are refused until TLS is active. `startTLS()` fails
+  if unread plain-text data is buffered. Limits: 2 open sockets, 1,024
+  operations and 16 MiB read per call; plain text and unlisted sockets are
+  never allowed.
 - `log.info/warn/error(msg, fields)`: Scrubbed through `redact.Redactor`
   before reaching `Logger`; failed redaction fails closed without forwarding
   original text.

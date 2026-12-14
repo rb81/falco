@@ -410,3 +410,32 @@ func TestDoStream(t *testing.T) {
 	}
 	<-server
 }
+
+// TestDialTCPAppliesTheSamePolicy checks that raw TCP dialling needs an exact
+// approval and public addresses, and dials only the vetted address.
+func TestDialTCPAppliesTheSamePolicy(t *testing.T) {
+	ctx := context.Background()
+	c := testClient(t, "8.8.8.8")
+	if _, _, err := c.DialTCP(ctx, "example.com", 25); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unapproved port: %v", err)
+	}
+	if _, _, err := c.DialTCP(ctx, "other.example.com", 443); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unapproved host: %v", err)
+	}
+	var dialed string
+	c.dial = func(_ context.Context, _, address string) (net.Conn, error) {
+		dialed = address
+		a, b := net.Pipe()
+		_ = b.Close()
+		return a, nil
+	}
+	conn, host, err := c.DialTCP(ctx, "EXAMPLE.com", 443)
+	if err != nil || host != "example.com" || dialed != "8.8.8.8:443" {
+		t.Fatalf("dial %q host %q err %v", dialed, host, err)
+	}
+	_ = conn.Close()
+	private := testClient(t, "10.0.0.1")
+	if _, _, err := private.DialTCP(ctx, "example.com", 443); !errors.Is(err, ErrDenied) {
+		t.Fatalf("private address: %v", err)
+	}
+}

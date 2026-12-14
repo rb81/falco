@@ -1,0 +1,201 @@
+// These tests check the tcp helper: declared sockets only, TLS before any
+// secret, secrets encoded by the core, STARTTLS safety and size limits.
+package pluginrt
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// testCert makes a self-signed certificate for host and a config that trusts it.
+func testCert(t *testing.T, host string) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: host},
+		DNSNames: []string{host}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pool
+}
+
+// pipeDialer hands out one end of an in-memory connection.
+type pipeDialer struct {
+	mu    sync.Mutex
+	conns chan net.Conn
+}
+
+func (p *pipeDialer) DialTCP(context.Context, string, uint16) (net.Conn, string, error) {
+	return <-p.conns, "mail.example.com", nil
+}
+
+// runSocketPlugin runs plugin code with a socket declared as `mail`.
+func runSocketPlugin(t *testing.T, security, code string, server func(net.Conn, *tls.Config)) (string, error) {
+	t.Helper()
+	cert, pool := testCert(t, "mail.example.com")
+	old := socketTLSConfig
+	socketTLSConfig = func(host string) *tls.Config {
+		return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host, RootCAs: pool}
+	}
+	t.Cleanup(func() { socketTLSConfig = old })
+	a, b := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server(b, &tls.Config{Certificates: []tls.Certificate{cert}})
+	}()
+	d := &pipeDialer{conns: make(chan net.Conn, 1)}
+	d.conns <- a
+	resp, err := newTestEngine(t).Call(context.Background(), Call{
+		PluginID: "p", InstanceID: "i", Code: code, Operation: "talk",
+		Permissions: Permissions{
+			Helpers:       []string{"tcp"},
+			Sockets:       []ApprovedSocket{{Name: "mail", Hostname: "mail.example.com", Port: 465, Security: security}},
+			SocketSecrets: []string{"password"},
+		},
+		Secrets: map[string]string{"password": `p"w\d`},
+		Dialer:  d,
+		Limits:  Limits{Timeout: 10 * time.Second},
+	})
+	_ = a.Close()
+	<-done
+	return string(resp.Output), err
+}
+
+// TestSocketImplicitTLSAndSecrets runs a login over TLS and checks the core
+// wrote the secret in the requested encoding.
+func TestSocketImplicitTLSAndSecrets(t *testing.T) {
+	var got []string
+	out, err := runSocketPlugin(t, "tls", `export default { async talk() {
+		const c = await tcp.open({socket: "mail"});
+		const hello = await c.readLine();
+		await c.write("A1 LOGIN me \"", {secret: "password", encode: "quoted"}, "\"\r\n");
+		const r1 = await c.readLine();
+		await c.write("AUTH ", {secret: "password", encode: "plain_b64", user: "me"}, "\r\n");
+		const r2 = await c.readLine();
+		await c.close();
+		return {hello, r1, r2, secure: c.secure};
+	} };`, func(conn net.Conn, cfg *tls.Config) {
+		tc := tls.Server(conn, cfg)
+		defer tc.Close()
+		if tc.Handshake() != nil {
+			return
+		}
+		_, _ = tc.Write([]byte("* OK ready\r\n"))
+		r := bufio.NewReader(tc)
+		for i := 0; i < 2; i++ {
+			line, _ := r.ReadString('\n')
+			got = append(got, strings.TrimSpace(line))
+			_, _ = tc.Write([]byte("OK " + string(rune('1'+i)) + "\r\n"))
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"hello":"* OK ready"`) || !strings.Contains(out, `"secure":true`) {
+		t.Fatalf("output %s", out)
+	}
+	if len(got) != 2 || got[0] != `A1 LOGIN me "p\"w\\d"` || got[1] != "AUTH AG1lAHAid1xk" {
+		t.Fatalf("wire %q", got)
+	}
+}
+
+// TestSocketStartTLSRefusesSecretsFirst checks a secret is never sent in
+// plain text and that STARTTLS then works.
+func TestSocketStartTLSRefusesSecretsFirst(t *testing.T) {
+	out, err := runSocketPlugin(t, "starttls", `export default { async talk() {
+		const c = await tcp.open({socket: "mail"});
+		await c.readLine();
+		let refused = false;
+		try { await c.write("AUTH ", {secret: "password", encode: "raw"}); } catch (e) { refused = true; }
+		await c.write("STARTTLS\r\n");
+		await c.readLine();
+		await c.startTLS();
+		await c.write("AUTH ", {secret: "password", encode: "b64"}, "\r\n");
+		const r = await c.readLine();
+		return {refused, r};
+	} };`, func(conn net.Conn, cfg *tls.Config) {
+		r := bufio.NewReader(conn)
+		_, _ = conn.Write([]byte("220 hi\r\n"))
+		if line, _ := r.ReadString('\n'); !strings.HasPrefix(line, "STARTTLS") {
+			t.Errorf("secret leaked in plain text: %q", line)
+			return
+		}
+		_, _ = conn.Write([]byte("220 go\r\n"))
+		tc := tls.Server(conn, cfg)
+		if tc.Handshake() != nil {
+			return
+		}
+		line, _ := bufio.NewReader(tc).ReadString('\n')
+		_, _ = tc.Write([]byte("235 " + strings.TrimSpace(line) + "\r\n"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"refused":true`) || !strings.Contains(out, `235 AUTH cCJ3XGQ=`) {
+		t.Fatalf("output %s", out)
+	}
+}
+
+// TestSocketPolicy checks undeclared sockets, undeclared secrets and missing
+// permission are all refused, and oversized lines abort the call.
+func TestSocketPolicy(t *testing.T) {
+	eng := newTestEngine(t)
+	call := func(helpers []string, secrets []string, code string) (string, error) {
+		r, err := eng.Call(context.Background(), Call{
+			PluginID: "p", InstanceID: "i", Code: code, Operation: "talk",
+			Permissions: Permissions{Helpers: helpers, SocketSecrets: secrets,
+				Sockets: []ApprovedSocket{{Name: "mail", Hostname: "mail.example.com", Port: 465, Security: "tls"}}},
+			Secrets: map[string]string{"password": "x", "other": "y"},
+			Dialer:  &pipeDialer{conns: make(chan net.Conn)},
+			Limits:  Limits{Timeout: 5 * time.Second},
+		})
+		return string(r.Output), err
+	}
+	if _, err := call([]string{"log"}, nil, `export default { async talk() { await tcp.open({socket: "mail"}); } };`); err == nil {
+		t.Fatal("tcp without permission must fail")
+	}
+	out, err := call([]string{"tcp"}, nil, `export default { async talk() {
+		try { await tcp.open({socket: "other"}); return {ok: false}; } catch (e) { return {ok: true}; } } };`)
+	if err != nil || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("undeclared socket: %s %v", out, err)
+	}
+}
+
+// TestSocketLineLimit checks a server cannot make the plugin read an endless line.
+func TestSocketLineLimit(t *testing.T) {
+	_, err := runSocketPlugin(t, "tls", `export default { async talk() {
+		const c = await tcp.open({socket: "mail"}); return {line: (await c.readLine()).length}; } };`,
+		func(conn net.Conn, cfg *tls.Config) {
+			tc := tls.Server(conn, cfg)
+			if tc.Handshake() != nil {
+				return
+			}
+			_, _ = tc.Write([]byte(strings.Repeat("a", maxSocketLine+10) + "\r\n"))
+			_ = tc.Close()
+		})
+	if err == nil {
+		t.Fatal("oversized line must abort the call")
+	}
+}

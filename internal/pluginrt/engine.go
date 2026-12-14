@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"time"
 
 	"falco/internal/httpegress"
@@ -76,6 +77,24 @@ type ApprovedDestination struct {
 	AllowInsecureHTTP bool
 }
 
+// ApprovedSocket authorizes one named TLS-protected TCP endpoint. The plugin
+// can only open the endpoint by name; the host, port and security mode are
+// fixed by the core. Security is "tls" (encrypted from the first byte) or
+// "starttls" (plain greeting, then the plugin asks to upgrade). Plain text
+// beyond that point is never allowed.
+type ApprovedSocket struct {
+	Name         string
+	Hostname     string
+	Port         uint16
+	Security     string
+	AllowPrivate bool
+}
+
+// SocketDialer opens approved TCP connections. *httpegress.Client implements it.
+type SocketDialer interface {
+	DialTCP(ctx context.Context, hostname string, port uint16) (net.Conn, string, error)
+}
+
 // SecretBinding binds one secret setting to one destination and HTTP header name.
 type SecretBinding struct {
 	Setting  string
@@ -91,6 +110,11 @@ type Permissions struct {
 	Destinations   []ApprovedDestination
 	SecretBindings []SecretBinding
 	RawSecrets     []string
+	// Sockets are the endpoints the tcp helper may open, by name.
+	Sockets []ApprovedSocket
+	// SocketSecrets name secret settings the tcp helper may write to its
+	// sockets. The plugin never sees their values.
+	SocketSecrets []string
 }
 
 // Limits configures per-invocation runtime resource ceilings.
@@ -140,7 +164,9 @@ type Call struct {
 	Redactor    *redact.Redactor
 	OnEmit      func(json.RawMessage) error
 	HTTPClient  HTTPTransport
-	Registry    *RequestRegistry
+	// Dialer overrides the socket dialer (tests only); nil builds the default.
+	Dialer   SocketDialer
+	Registry *RequestRegistry
 }
 
 // Response holds the correlated output and emitted stream events from one call.

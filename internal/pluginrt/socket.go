@@ -1,0 +1,319 @@
+// This file implements the tcp helper: bounded, TLS-only text sockets for
+// plugins that speak line protocols such as SMTP and IMAP.
+//
+// A plugin may only open sockets its metadata declares, by name. The core
+// decides the host, port and security mode, dials through the same egress
+// rules as HTTP (public addresses only unless the user allowed private
+// networks) and refuses to send any secret before TLS is active. Secrets are
+// written by name and encoded here, so the plugin never sees them.
+package pluginrt
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"falco/internal/httpegress"
+)
+
+// Limits for the tcp helper.
+const (
+	maxOpenSockets     = 2
+	maxSocketOps       = 1024
+	maxSocketLine      = 16 << 10
+	maxSocketRead      = 1 << 20
+	maxSocketWrite     = 4 << 20
+	maxSocketTotalRead = 16 << 20
+)
+
+// socketConn is one open connection owned by a plugin call.
+type socketConn struct {
+	conn     net.Conn
+	r        *bufio.Reader
+	host     string
+	security string
+	secure   bool
+}
+
+// handleSocket runs one tcp.* operation. The first return value is the JSON
+// reply, the second a plugin-catchable error message and the third an
+// uncatchable limit error.
+func (d *callDispatcher) handleSocket(op string, payload []byte) ([]byte, string, error) {
+	if !d.allowed["tcp"] {
+		return nil, ErrPermissionDenied.Error(), nil
+	}
+	d.mu.Lock()
+	d.socketOps++
+	over := d.socketOps > maxSocketOps
+	d.mu.Unlock()
+	if over {
+		return nil, "", ErrHelperLimit
+	}
+	res, err := d.socketOp(op, payload)
+	if errors.Is(err, ErrOutputLimit) || errors.Is(err, ErrTimeout) {
+		return nil, "", err
+	}
+	if err != nil {
+		if d.ctx.Err() != nil {
+			return nil, "", ErrTimeout
+		}
+		return nil, err.Error(), nil
+	}
+	return res, "", nil
+}
+
+// socketOp dispatches the operation after the common checks.
+func (d *callDispatcher) socketOp(op string, payload []byte) ([]byte, error) {
+	var arg struct {
+		Socket string          `json:"socket"`
+		ID     string          `json:"id"`
+		N      int             `json:"n"`
+		Parts  json.RawMessage `json:"parts"`
+	}
+	if err := json.Unmarshal(payload, &arg); err != nil {
+		return nil, ErrInvalidCall
+	}
+	if op == "tcp.open" {
+		return d.socketOpen(arg.Socket)
+	}
+	d.mu.Lock()
+	sc := d.sockets[arg.ID]
+	d.mu.Unlock()
+	if sc == nil {
+		return nil, ErrInvalidCall
+	}
+	if dl, ok := d.ctx.Deadline(); ok {
+		_ = sc.conn.SetDeadline(dl)
+	}
+	switch op {
+	case "tcp.read_line":
+		return d.socketReadLine(sc)
+	case "tcp.read":
+		return d.socketRead(sc, arg.N)
+	case "tcp.write":
+		return d.socketWrite(sc, arg.Parts)
+	case "tcp.start_tls":
+		return d.socketStartTLS(sc)
+	case "tcp.close":
+		d.mu.Lock()
+		delete(d.sockets, arg.ID)
+		d.mu.Unlock()
+		_ = sc.conn.Close()
+		return []byte(`{"ok":true}`), nil
+	}
+	return nil, ErrPermissionDenied
+}
+
+// socketOpen connects to a declared socket by name.
+func (d *callDispatcher) socketOpen(name string) ([]byte, error) {
+	var sock *ApprovedSocket
+	for i := range d.call.Permissions.Sockets {
+		if d.call.Permissions.Sockets[i].Name == name {
+			sock = &d.call.Permissions.Sockets[i]
+		}
+	}
+	if sock == nil || (sock.Security != "tls" && sock.Security != "starttls") {
+		return nil, ErrPermissionDenied
+	}
+	d.mu.Lock()
+	full := len(d.sockets) >= maxOpenSockets
+	d.mu.Unlock()
+	if full {
+		return nil, ErrHelperLimit
+	}
+	dialer := d.dialer
+	if dialer == nil {
+		client, err := httpegress.NewWithOptions(
+			[]httpegress.Destination{{Hostname: sock.Hostname, Port: sock.Port}},
+			httpegress.Options{AllowPrivate: sock.AllowPrivate})
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrPermissionDenied, err)
+		}
+		dialer = client
+	}
+	conn, host, err := dialer.DialTCP(d.ctx, sock.Hostname, sock.Port)
+	if err != nil {
+		return nil, err
+	}
+	sc := &socketConn{conn: conn, host: host, security: sock.Security}
+	if sock.Security == "tls" {
+		if err := sc.upgrade(d.ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	} else {
+		sc.r = bufio.NewReaderSize(conn, 4096)
+	}
+	d.mu.Lock()
+	d.nextSocketID++
+	id := "socket-" + strconv.Itoa(d.nextSocketID)
+	d.sockets[id] = sc
+	d.mu.Unlock()
+	return json.Marshal(map[string]any{"id": id, "secure": sc.secure})
+}
+
+// socketTLSConfig is replaced by tests to trust a test certificate.
+var socketTLSConfig = func(host string) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+}
+
+// upgrade runs the TLS handshake and switches reading to the encrypted stream.
+func (sc *socketConn) upgrade(ctx context.Context) error {
+	tc := tls.Client(sc.conn, socketTLSConfig(sc.host))
+	hctx, cancel := context.WithTimeout(ctx, httpegress.Timeout)
+	defer cancel()
+	if err := tc.HandshakeContext(hctx); err != nil {
+		return fmt.Errorf("tls handshake failed: %w", err)
+	}
+	sc.conn = tc
+	sc.r = bufio.NewReaderSize(tc, 4096)
+	sc.secure = true
+	return nil
+}
+
+// socketStartTLS upgrades a "starttls" socket. Data already buffered from the
+// plain connection must be empty, otherwise a network attacker could inject
+// commands that would be read as if they were encrypted.
+func (d *callDispatcher) socketStartTLS(sc *socketConn) ([]byte, error) {
+	if sc.security != "starttls" || sc.secure {
+		return nil, ErrInvalidCall
+	}
+	if sc.r.Buffered() != 0 {
+		return nil, errors.New("unexpected data before TLS")
+	}
+	if err := sc.upgrade(d.ctx); err != nil {
+		return nil, err
+	}
+	return []byte(`{"secure":true}`), nil
+}
+
+// addRead counts bytes read from sockets against the per-call ceiling.
+func (d *callDispatcher) addRead(n int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.socketBytes += n
+	if d.socketBytes > maxSocketTotalRead {
+		return ErrOutputLimit
+	}
+	return nil
+}
+
+// socketReadLine reads one line, without its line ending, up to maxSocketLine.
+func (d *callDispatcher) socketReadLine(sc *socketConn) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := sc.r.ReadSlice('\n')
+		line = append(line, chunk...)
+		if len(line) > maxSocketLine {
+			return nil, ErrOutputLimit
+		}
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, fmt.Errorf("read: %w", err)
+		}
+	}
+	if err := d.addRead(len(line)); err != nil {
+		return nil, err
+	}
+	text := strings.TrimRight(string(line), "\r\n")
+	return json.Marshal(map[string]string{"line": strings.ToValidUTF8(text, "\uFFFD")})
+}
+
+// socketRead reads exactly n bytes (for example an IMAP literal).
+func (d *callDispatcher) socketRead(sc *socketConn, n int) ([]byte, error) {
+	if n < 0 || n > maxSocketRead {
+		return nil, ErrOutputLimit
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(sc.r, buf); err != nil {
+		return nil, fmt.Errorf("read: %w", err)
+	}
+	if err := d.addRead(n); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]string{"data": strings.ToValidUTF8(string(buf), "\uFFFD")})
+}
+
+// socketWrite sends text and secret parts. Secrets are refused until the
+// connection is encrypted.
+func (d *callDispatcher) socketWrite(sc *socketConn, raw json.RawMessage) ([]byte, error) {
+	var parts []json.RawMessage
+	if err := json.Unmarshal(raw, &parts); err != nil || len(parts) == 0 || len(parts) > 32 {
+		return nil, ErrInvalidCall
+	}
+	var out []byte
+	for _, p := range parts {
+		var text string
+		if json.Unmarshal(p, &text) == nil {
+			if !utf8.ValidString(text) {
+				return nil, ErrInvalidCall
+			}
+			out = append(out, text...)
+		} else {
+			b, err := d.secretPart(sc, p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, b...)
+		}
+		if len(out) > maxSocketWrite {
+			return nil, ErrOutputLimit
+		}
+	}
+	if _, err := sc.conn.Write(out); err != nil {
+		return nil, fmt.Errorf("write: %w", err)
+	}
+	return json.Marshal(map[string]int{"written": len(out)})
+}
+
+// secretPart encodes one secret reference. Encodings: "raw" (as is), "quoted"
+// (escaped for a quoted string), "b64" (base64) and "plain_b64" (base64 of
+// NUL user NUL secret, for SASL PLAIN).
+func (d *callDispatcher) secretPart(sc *socketConn, raw json.RawMessage) ([]byte, error) {
+	var ref struct {
+		Secret string `json:"secret"`
+		Encode string `json:"encode"`
+		User   string `json:"user"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ref); err != nil || ref.Secret == "" {
+		return nil, ErrInvalidCall
+	}
+	if !sc.secure {
+		return nil, fmt.Errorf("%w: secrets are only sent over TLS", ErrPermissionDenied)
+	}
+	if !slices.Contains(d.call.Permissions.SocketSecrets, ref.Secret) {
+		return nil, ErrPermissionDenied
+	}
+	value, ok := d.call.Secrets[ref.Secret]
+	if !ok || value == "" || strings.ContainsAny(value, "\r\n\x00") || strings.ContainsAny(ref.User, "\r\n\x00") {
+		return nil, ErrPermissionDenied
+	}
+	switch ref.Encode {
+	case "raw":
+		return []byte(value), nil
+	case "quoted":
+		return []byte(strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value)), nil
+	case "b64":
+		return []byte(base64.StdEncoding.EncodeToString([]byte(value))), nil
+	case "plain_b64":
+		return []byte(base64.StdEncoding.EncodeToString([]byte("\x00" + ref.User + "\x00" + value))), nil
+	}
+	return nil, ErrInvalidCall
+}
+
+// Compile-time check that the egress client can dial for the helper.
+var _ SocketDialer = (*httpegress.Client)(nil)

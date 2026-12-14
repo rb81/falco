@@ -250,32 +250,9 @@ func (c *Client) open(ctx context.Context, r Request) (*http.Response, *http.Tra
 		return nil, nil, ErrDenied
 	}
 
-	var addresses []netip.Addr
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if !c.opts.AllowPrivate || !allowedAddress(ip, true) {
-			return nil, nil, ErrDenied
-		}
-		addresses = []netip.Addr{ip.Unmap()}
-	} else {
-		lookupHost := host
-		if strings.Contains(host, ".") {
-			// The trailing dot disables resolver search-domain expansion.
-			lookupHost = host + "."
-		}
-		resolveCtx, resolveCancel := context.WithTimeout(ctx, Timeout)
-		addresses, err = c.resolve(resolveCtx, "ip", lookupHost)
-		resolveCancel()
-		if err != nil {
-			return nil, nil, fmt.Errorf("httpegress: DNS resolution failed: %w", err)
-		}
-		if len(addresses) == 0 || len(addresses) > 64 {
-			return nil, nil, ErrDenied
-		}
-		for _, address := range addresses {
-			if !allowedAddress(address, c.opts.AllowPrivate) {
-				return nil, nil, ErrDenied
-			}
-		}
+	addresses, err := c.vet(ctx, host)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var tlsCfg *tls.Config
@@ -328,6 +305,74 @@ func (c *Client) open(ctx context.Context, r Request) (*http.Response, *http.Tra
 		return nil, nil, ErrRedirect
 	}
 	return response, transport, nil
+}
+
+// vet resolves an already normalized, approved host and returns its addresses,
+// or ErrDenied when any address breaks the policy.
+func (c *Client) vet(ctx context.Context, host string) ([]netip.Addr, error) {
+	var addresses []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !c.opts.AllowPrivate || !allowedAddress(ip, true) {
+			return nil, ErrDenied
+		}
+		return []netip.Addr{ip.Unmap()}, nil
+	}
+	lookupHost := host
+	if strings.Contains(host, ".") {
+		// The trailing dot disables resolver search-domain expansion.
+		lookupHost = host + "."
+	}
+	resolveCtx, resolveCancel := context.WithTimeout(ctx, Timeout)
+	addresses, err := c.resolve(resolveCtx, "ip", lookupHost)
+	resolveCancel()
+	if err != nil {
+		return nil, fmt.Errorf("httpegress: DNS resolution failed: %w", err)
+	}
+	if len(addresses) == 0 || len(addresses) > 64 {
+		return nil, ErrDenied
+	}
+	for _, address := range addresses {
+		if !allowedAddress(address, c.opts.AllowPrivate) {
+			return nil, ErrDenied
+		}
+	}
+	return addresses, nil
+}
+
+// DialTCP opens a plain TCP connection to an approved host and port using the
+// same rules as HTTP requests: exact approval, public addresses only unless
+// private networks are allowed, and dialling only the vetted addresses. It
+// returns the connection and the canonical host name for TLS verification. The
+// caller must add TLS; nothing is encrypted here.
+func (c *Client) DialTCP(ctx context.Context, hostname string, port uint16) (net.Conn, string, error) {
+	if c == nil || ctx == nil {
+		return nil, "", ErrDenied
+	}
+	host, ok := normalizeHost(hostname, c.opts.AllowPrivate)
+	if !ok {
+		return nil, "", ErrDenied
+	}
+	if _, ok := c.approved[Destination{Hostname: host, Port: port}]; !ok {
+		return nil, "", ErrDenied
+	}
+	addresses, err := c.vet(ctx, host)
+	if err != nil {
+		return nil, "", err
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	var last error
+	for _, address := range addresses {
+		conn, err := c.dial(dialCtx, "tcp", net.JoinHostPort(address.Unmap().String(), strconv.FormatUint(uint64(port), 10)))
+		if err == nil {
+			return conn, host, nil
+		}
+		last = err
+		if dialCtx.Err() != nil {
+			break
+		}
+	}
+	return nil, "", fmt.Errorf("httpegress: connect failed: %w", last)
 }
 
 // normalizeHost validates and canonicalizes a DNS name or, when allowPrivate is true, an IP literal or single-label host.
