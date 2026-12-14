@@ -22,7 +22,7 @@ var (
 
 // Adapters lists the adapters built into the core. A plugin names exactly one
 // of them; adding an adapter is a core change.
-var Adapters = []string{"inference", "mcp", "calendar"}
+var Adapters = []string{"inference", "mcp", "calendar", "channel"}
 
 // IsAdapter reports whether name is a built-in adapter.
 func IsAdapter(name string) bool { return slices.Contains(Adapters, name) }
@@ -53,7 +53,7 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if m.Adapter != "inference" && (hasField(root, "supports") || hasField(root, "capabilities") || hasField(root, "options")) {
 		return fmt.Errorf("supports, capabilities and options are only defined for inference")
 	}
-	if err := uniqueAllowed("helpers", m.Permissions.Helpers, map[string]bool{"http": true, "log": true, "crypto": true, "time": true}); err != nil {
+	if err := uniqueAllowed("helpers", m.Permissions.Helpers, map[string]bool{"http": true, "log": true, "crypto": true, "time": true, "tcp": true}); err != nil {
 		return err
 	}
 	if err := uniqueAllowed("capabilities", m.Capabilities, map[string]bool{"tools": true, "streaming": true, "vision": true}); err != nil {
@@ -74,6 +74,9 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	}
 	if hasField(root, "options") && !contains(m.Supports, "options") {
 		return fmt.Errorf("options schema requires options in supports")
+	}
+	if err := validateChannel(m, settings); err != nil {
+		return err
 	}
 	if len(m.Permissions.Destinations) > 0 && !contains(m.Permissions.Helpers, "http") {
 		return fmt.Errorf("destinations require the http helper")
@@ -121,8 +124,8 @@ func (m *Metadata) validate(root *yaml.Node) error {
 		bound[binding.Setting] = true
 	}
 	for name, typ := range settings {
-		if typ == "secret" && !secrets[name] && !bound[name] {
-			return fmt.Errorf("secret setting %q requires a binding or raw_secrets declaration", name)
+		if typ == "secret" && !secrets[name] && !bound[name] && !contains(m.Permissions.SocketSecrets, name) {
+			return fmt.Errorf("secret setting %q requires a binding, raw_secrets or socket_secrets declaration", name)
 		}
 	}
 	return nil

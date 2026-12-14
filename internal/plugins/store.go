@@ -888,6 +888,15 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 		})
 	}
 
+	sockets := make([]pluginrt.ApprovedSocket, 0, len(plugin.Meta.Permissions.Sockets))
+	for _, sk := range plugin.Meta.Permissions.Sockets {
+		as, err := resolveSocket(sk, inst.Settings, inst.ApprovedPrivateNet)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		sockets = append(sockets, as)
+	}
+
 	snap, err := s.RefreshRedactor(ctx)
 	if err != nil {
 		return pluginrt.Call{}, nil, err
@@ -902,11 +911,35 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 			Destinations:   dests,
 			SecretBindings: bindings,
 			RawSecrets:     append([]string(nil), plugin.Meta.Permissions.RawSecrets...),
+			Sockets:        sockets,
+			SocketSecrets:  append([]string(nil), plugin.Meta.Permissions.SocketSecrets...),
 		},
 		Secrets:  secretMap,
 		Redactor: snap,
 	}
 	return call, jsSettings, nil
+}
+
+// resolveSocket turns a socket declaration and the instance's settings into an
+// approved endpoint. The host and port are the user's settings; the security
+// mode must be one the core allows, so a bad value fails here and never dials.
+func resolveSocket(sk pluginmeta.Socket, settings map[string]any, allowPrivate bool) (pluginrt.ApprovedSocket, error) {
+	host, _ := settings[sk.HostSetting].(string)
+	security, _ := settings[sk.SecuritySetting].(string)
+	var port int
+	switch v := settings[sk.PortSetting].(type) {
+	case int:
+		port = v
+	case int64:
+		port = int(v)
+	case float64:
+		port = int(v)
+	}
+	if host == "" || port < 1 || port > 65535 || (security != "tls" && security != "starttls") {
+		return pluginrt.ApprovedSocket{}, fmt.Errorf("%w: socket %q needs a host, a port and tls or starttls", ErrInvalid, sk.Name)
+	}
+	return pluginrt.ApprovedSocket{Name: sk.Name, Hostname: strings.ToLower(strings.TrimSpace(host)),
+		Port: uint16(port), Security: security, AllowPrivate: allowPrivate}, nil
 }
 
 // resolveDestination converts a manifest destination declaration into an approved target.

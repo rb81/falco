@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 18
+const CurrentSchemaVersion = 19
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -228,6 +228,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := migrateV18(ctx, tx, version); err != nil {
 		return err
 	}
+	if err := migrateV19(ctx, tx, version); err != nil {
+		return err
+	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
 	for _, ddl := range []string{
 		`CREATE TRIGGER IF NOT EXISTS plugins_no_update BEFORE UPDATE ON plugins
@@ -292,7 +295,7 @@ var applicationTables = []auxiliaryTable{
 	{"plugins", `CREATE TABLE plugins (
  id TEXT NOT NULL,
  version TEXT NOT NULL,
- adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar')),
+ adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel')),
  digest BLOB NOT NULL CHECK(typeof(digest) = 'blob' AND length(digest) = 32),
  source TEXT NOT NULL,
  metadata_json TEXT NOT NULL,
@@ -559,9 +562,13 @@ func migrateV14(ctx context.Context, tx *sql.Tx, version int) error {
 	return nil
 }
 
-// legacyAdapterCheck is the adapter list that plugins tables created before
-// schema version 14 were built with.
-const legacyAdapterCheck = "CHECK(adapter IN ('inference', 'mcp'))"
+// Earlier adapter lists of the plugins table: before version 14 and before
+// version 19.
+const (
+	legacyAdapterCheck   = "CHECK(adapter IN ('inference', 'mcp'))"
+	calendarAdapterCheck = "CHECK(adapter IN ('inference', 'mcp', 'calendar'))"
+	currentAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel'))"
+)
 
 // upgradePluginsAdapters rebuilds an older plugins table so it accepts the
 // calendar adapter. SQLite cannot change a CHECK constraint in place, so the
@@ -571,7 +578,7 @@ const legacyAdapterCheck = "CHECK(adapter IN ('inference', 'mcp'))"
 // are recreated afterwards by Migrate. Tables that are absent or do not match
 // the previous definition are left alone for the normal schema check to judge.
 func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error {
-	if version < 10 || version >= 14 {
+	if version < 10 || version >= 19 {
 		return nil
 	}
 	var current, want string
@@ -588,8 +595,14 @@ func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error 
 	if err != nil {
 		return fmt.Errorf("inspect plugins table: %w", err)
 	}
-	current = strings.Replace(want, "CHECK(adapter IN ('inference', 'mcp', 'calendar'))", legacyAdapterCheck, 1)
-	if !def.Valid || normalizeSchema(def.String) != normalizeSchema(current) {
+	matches := false
+	for _, old := range []string{legacyAdapterCheck, calendarAdapterCheck} {
+		current = strings.Replace(want, currentAdapterCheck, old, 1)
+		if def.Valid && normalizeSchema(def.String) == normalizeSchema(current) {
+			matches = true
+		}
+	}
+	if !matches {
 		return nil
 	}
 	for _, stmt := range []string{
@@ -683,6 +696,75 @@ func migrateV18(ctx context.Context, tx *sql.Tx, version int) error {
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate to version 18: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV19 adds the communication channel tables.
+//
+// Contacts and the message log are deliberately not tied to the plugin
+// instance by foreign keys: they are the user's records of who they talked to,
+// and they stay, linked by plugin and instance id as plain text, when a plugin
+// is disabled or uninstalled. Timers are tied to their instance and go with
+// it. (The plugins table itself was rebuilt earlier in Migrate to accept the
+// channel adapter.)
+func migrateV19(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 19 {
+		return nil
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS contacts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ plugin_id TEXT NOT NULL CHECK(length(plugin_id) BETWEEN 1 AND 128),
+ instance_id TEXT NOT NULL CHECK(length(instance_id) <= 256),
+ identifier_type TEXT NOT NULL CHECK(identifier_type IN ('email', 'phone', 'handle', 'id')),
+ identifier TEXT NOT NULL CHECK(length(identifier) BETWEEN 1 AND 320),
+ name TEXT NOT NULL CHECK(length(name) <= 200),
+ status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'blocked')),
+ is_approver INTEGER NOT NULL DEFAULT 0 CHECK(is_approver IN (0, 1)),
+ source TEXT NOT NULL CHECK(source IN ('user', 'outbound', 'inbound')),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ UNIQUE(plugin_id, identifier_type, identifier)
+)`,
+		`CREATE TABLE IF NOT EXISTS channel_messages (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ plugin_id TEXT NOT NULL,
+ instance_id TEXT NOT NULL,
+ direction TEXT NOT NULL CHECK(direction IN ('out', 'in')),
+ status TEXT NOT NULL CHECK(status IN ('held', 'sending', 'sent', 'failed', 'uncertain', 'discarded')),
+ recipients_json TEXT NOT NULL CHECK(length(recipients_json) <= 65536),
+ subject TEXT NOT NULL CHECK(length(subject) <= 998),
+ body TEXT NOT NULL CHECK(length(body) <= 200000),
+ attachments_json TEXT NOT NULL CHECK(length(attachments_json) <= 65536),
+ thread_id TEXT NOT NULL CHECK(length(thread_id) <= 998),
+ provider_ref TEXT NOT NULL CHECK(length(provider_ref) <= 998),
+ idempotency_key TEXT NOT NULL UNIQUE,
+ detail TEXT NOT NULL CHECK(length(detail) <= 500),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+)`,
+		`CREATE TABLE IF NOT EXISTS timers (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ instance_id TEXT REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ operation TEXT NOT NULL CHECK(length(operation) BETWEEN 1 AND 64),
+ args_json TEXT NOT NULL CHECK(length(args_json) <= 65536),
+ title TEXT NOT NULL CHECK(length(title) <= 200),
+ run_at TEXT NOT NULL,
+ every_seconds INTEGER NOT NULL DEFAULT 0 CHECK(every_seconds >= 0),
+ status TEXT NOT NULL CHECK(status IN ('pending', 'running', 'done', 'failed', 'uncertain', 'missed', 'cancelled')),
+ attempts INTEGER NOT NULL DEFAULT 0,
+ detail TEXT NOT NULL CHECK(length(detail) <= 500),
+ created_by TEXT NOT NULL CHECK(created_by IN ('agent', 'user')),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+)`,
+		`CREATE INDEX IF NOT EXISTS timers_due ON timers(status, run_at)`,
+		"PRAGMA user_version = 19",
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 19: %w", err)
 		}
 	}
 	return nil

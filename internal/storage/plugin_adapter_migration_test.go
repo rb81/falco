@@ -39,7 +39,7 @@ func TestPluginsTableUpgradeKeepsRows(t *testing.T) {
 			current = tbl.sql
 		}
 	}
-	legacy := strings.Replace(current, "CHECK(adapter IN ('inference', 'mcp', 'calendar'))", legacyAdapterCheck, 1)
+	legacy := strings.Replace(current, currentAdapterCheck, legacyAdapterCheck, 1)
 	if legacy == current {
 		t.Fatal("test could not build the legacy definition")
 	}
@@ -87,5 +87,64 @@ func TestPluginsTableUpgradeKeepsRows(t *testing.T) {
 	defer rows.Close()
 	if rows.Next() {
 		t.Fatal("foreign key violations after upgrade")
+	}
+}
+
+// TestPluginsTableUpgradeAddsChannelAdapter downgrades a version 18 database
+// (calendar adapter, no channel tables) and checks the upgrade keeps its rows
+// and accepts the channel adapter.
+func TestPluginsTableUpgradeAddsChannelAdapter(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v18.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("d", 32)
+	if _, err := db.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('cal', '1.0.0', 'calendar', CAST(? AS BLOB), 'src', '{}', 0, 'now')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugin_instances(id, plugin_id, plugin_version, name, enabled, deletable, settings_json,
+		approved_digest, created_at, updated_at) VALUES ('c1', 'cal', '1.0.0', 'C', 1, 1, '{}', CAST(? AS BLOB), 'now', 'now')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	var current string
+	for _, tbl := range applicationTables {
+		if tbl.name == "plugins" {
+			current = tbl.sql
+		}
+	}
+	old := strings.Replace(current, currentAdapterCheck, calendarAdapterCheck, 1)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TEMP TABLE b AS SELECT * FROM plugins`, `DROP TABLE plugins`, old,
+		`INSERT INTO plugins SELECT * FROM b`, `DROP TABLE b`,
+		`DROP TABLE contacts`, `DROP TABLE channel_messages`, `DROP TABLE timers`, `PRAGMA user_version = 18`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	_ = raw.Close()
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_instances`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("instance rows after upgrade: %d, %v", n, err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('m', '1.0.0', 'channel', CAST(? AS BLOB), 's', '{}', 0, 'now')`, digest); err != nil {
+		t.Fatalf("channel adapter rejected after upgrade: %v", err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM contacts`).Scan(&n); err != nil {
+		t.Fatalf("contacts table missing: %v", err)
 	}
 }

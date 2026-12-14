@@ -34,6 +34,9 @@ type Metadata struct {
 	Supports     []string    `yaml:"supports"`
 	Options      []Setting   `yaml:"options"`
 	Presets      []Preset    `yaml:"presets"`
+	// Identifiers and Actions are only defined for the channel adapter.
+	Identifiers []string `yaml:"identifiers"`
+	Actions     []Action `yaml:"actions"`
 }
 
 // Preset is a ready-made starting point for a new instance, such as a known
@@ -53,6 +56,9 @@ type Permissions struct {
 	Destinations   []Destination   `yaml:"destinations"`
 	RawSecrets     []string        `yaml:"raw_secrets"`
 	SecretBindings []SecretBinding `yaml:"secret_bindings"`
+	// Sockets and SocketSecrets grant the tcp helper; see channel.go.
+	Sockets       []Socket `yaml:"sockets"`
+	SocketSecrets []string `yaml:"socket_secrets"`
 }
 
 // Destination selects either a fixed URL or a URL supplied by a setting.

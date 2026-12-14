@@ -18,6 +18,8 @@ const (
 	ClassRead = "read"
 	// ClassWrite operations create or change data.
 	ClassWrite = "write"
+	// ClassSend operations deliver something to another person or system.
+	ClassSend = "send"
 	// ClassDelete operations remove data and cannot easily be undone.
 	ClassDelete = "delete"
 )
@@ -27,6 +29,8 @@ const (
 	AccessRead      = "read"
 	AccessReadWrite = "read_write"
 	AccessFull      = "full"
+	// AccessSend is the most a channel instance can have.
+	AccessSend = "send"
 )
 
 // AccessLevel is one choice of access for an instance.
@@ -43,6 +47,14 @@ type AccessLevel struct {
 // adapterAccess maps an adapter to its levels, ordered from least to most
 // access. The first level is the default for new instances.
 var adapterAccess = map[string][]AccessLevel{
+	"channel": {
+		{Name: AccessRead, Label: "Read only", Description: "The agent can look at contacts and sent messages but cannot send anything.",
+			Allows: []string{ClassRead}},
+		{Name: AccessReadWrite, Label: "Read and write", Description: "The agent can also use this channel's non-sending features, but still cannot send messages.",
+			Allows: []string{ClassRead, ClassWrite}},
+		{Name: AccessSend, Label: "Read, write and send", Description: "The agent can also send messages to contacts you have approved. Messages to anyone else wait for your approval.",
+			Allows: []string{ClassRead, ClassWrite, ClassSend}},
+	},
 	"calendar": {
 		{Name: AccessRead, Label: "Read only", Description: "The agent can look at calendars and events but not change anything.",
 			Allows: []string{ClassRead}},
