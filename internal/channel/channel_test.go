@@ -374,3 +374,33 @@ func TestRecordsSurviveUninstall(t *testing.T) {
 		t.Fatalf("records lost: %d contacts, %d messages", len(cs), len(ms))
 	}
 }
+
+// TestUserTestMessage checks the connection test sends to the typed address at
+// the lowest access level, creates no contact, is logged, and records a failure.
+func TestUserTestMessage(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessRead)
+	ctx := context.Background()
+	if _, err := f.client.Test(ctx, "mail", "not an address"); err == nil {
+		t.Fatal("invalid address accepted")
+	}
+	if f.eng.count() != 0 {
+		t.Fatal("an invalid test reached the plugin")
+	}
+	if _, err := f.client.Test(ctx, "mail", "Me@Example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if f.eng.count() != 1 {
+		t.Fatalf("plugin calls: %d", f.eng.count())
+	}
+	if cs, _ := f.client.store.ListContacts(ctx, "", "", 10); len(cs) != 0 {
+		t.Fatalf("a test must not create contacts: %+v", cs)
+	}
+	ms, _ := f.client.store.ListMessages(ctx, "", MsgSent, 10)
+	if len(ms) != 1 || ms[0].Recipients[0].Identifier != "me@example.com" {
+		t.Fatalf("log: %+v", ms)
+	}
+	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) { return nil, errors.New("chan_auth: no") }
+	if _, err := f.client.Test(ctx, "mail", "me@example.com"); !errors.Is(err, ErrAuth) {
+		t.Fatalf("auth failure: %v", err)
+	}
+}

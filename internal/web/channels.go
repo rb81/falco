@@ -25,6 +25,7 @@ func (s *Server) channelRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/channels", s.createChannel)
 	m.HandleFunc("PUT /api/channels/{id}", s.updateChannel)
 	m.HandleFunc("DELETE /api/channels/{id}", s.deleteChannel)
+	m.HandleFunc("POST /api/channels/{id}/test", s.testChannel)
 	m.HandleFunc("GET /api/contacts", s.getContacts)
 	m.HandleFunc("POST /api/contacts", s.createContact)
 	m.HandleFunc("PUT /api/contacts/{id}", s.updateContact)
@@ -446,4 +447,59 @@ func (s *Server) cancelTimer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// testIn is the body of a connection test: the address that receives it.
+type testIn struct {
+	Recipient string `json:"recipient"`
+}
+
+// testChannel sends one test message to an address the user typed and
+// remembers the result for the status light. The failure text is plain and
+// never includes secrets.
+func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
+	var in testIn
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	cur, ok := s.channelInstance(w, r)
+	if !ok {
+		return
+	}
+	if !cur.Enabled {
+		s.fail(w, http.StatusConflict, "the account is switched off")
+		return
+	}
+	p, err := s.d.Plugins.GetPlugin(r.Context(), cur.PluginID, cur.PluginVersion)
+	if err != nil || len(p.Meta.Identifiers) == 0 {
+		s.fail(w, http.StatusBadRequest, "this account cannot send messages")
+		return
+	}
+	to, err := channel.NormalizeIdentifier(p.Meta.Identifiers[0], in.Recipient)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "enter a valid "+p.Meta.Identifiers[0]+" to receive the test")
+		return
+	}
+	if _, err := s.d.Channel.Test(r.Context(), cur.ID, to); err != nil {
+		msg, code := "the server could not be reached or gave an invalid reply", http.StatusBadGateway
+		switch {
+		case errors.Is(err, channel.ErrAuth):
+			msg = "the server rejected the login details"
+		case errors.Is(err, channel.ErrRejected):
+			msg = "the server refused the message or the address"
+		case errors.Is(err, channel.ErrUnsupported):
+			msg = "the server does not support the required security or login method"
+		case errors.Is(err, channel.ErrRateLimited):
+			msg = "the server is rate limiting requests; try again later"
+		case errors.Is(err, channel.ErrUncertain), errors.Is(err, channel.ErrTimeout):
+			msg = "no clear answer came back; check the inbox before trying again"
+		case errors.Is(err, channel.ErrInvalidArguments):
+			code, msg = http.StatusBadRequest, "the address is not valid"
+		}
+		s.setHealth(cur.ID, "error", msg)
+		s.fail(w, code, msg)
+		return
+	}
+	s.setHealth(cur.ID, "ok", "")
+	s.json(w, http.StatusOK, map[string]any{"sent_to": to})
 }

@@ -37,6 +37,17 @@ func TestChannelFlow(t *testing.T) {
 		t.Fatalf("list leaks the password: %s", list)
 	}
 
+	// The connection test needs a valid address and reports a failure plainly,
+	// without the password, and remembers it for the status light.
+	c.must(http.StatusBadRequest, "POST", "/api/channels/mail/test", map[string]any{"recipient": "nope"})
+	code, text := c.do("POST", "/api/channels/mail/test", map[string]any{"recipient": "me@example.com"})
+	if code != http.StatusBadGateway || strings.Contains(text, secret) {
+		t.Fatalf("test of unreachable server: %d %s", code, text)
+	}
+	if list := c.must(http.StatusOK, "GET", "/api/channels", nil); !strings.Contains(list, `"state":"error"`) {
+		t.Fatalf("the failure must be remembered: %s", list)
+	}
+
 	// An unknown recipient is held and becomes a pending contact.
 	out, err := s.app.channel.Perform(ctx, "mail", "send",
 		[]byte(`{"recipients":[{"identifier":"Bob@Example.org","role":"to"}],"subject":"Hi","body":"Hello"}`), "k1")
@@ -51,13 +62,13 @@ func TestChannelFlow(t *testing.T) {
 		t.Fatalf("pending contacts: %s", got)
 	}
 	// Without approval the message cannot be released.
-	c.must(http.StatusConflict, "POST", "/api/channel-messages/1/release", map[string]any{})
+	c.must(http.StatusConflict, "POST", "/api/channel-messages/2/release", map[string]any{})
 	// Approving the recipient releases it; the unreachable server fails it.
-	c.must(http.StatusBadGateway, "POST", "/api/channel-messages/1/release", map[string]any{"approve_recipients": true})
+	c.must(http.StatusBadGateway, "POST", "/api/channel-messages/2/release", map[string]any{"approve_recipients": true})
 	if log := c.must(http.StatusOK, "GET", "/api/channel-messages?status=failed", nil); !strings.Contains(log, "bob@example.org") {
 		t.Fatalf("message log: %s", log)
 	}
-	c.must(http.StatusConflict, "POST", "/api/channel-messages/1/discard", nil)
+	c.must(http.StatusConflict, "POST", "/api/channel-messages/2/discard", nil)
 
 	// The user adds and blocks contacts; bad input is refused.
 	c.must(http.StatusBadRequest, "POST", "/api/contacts", map[string]any{"instance_id": "mail", "identifier": "not-an-email"})

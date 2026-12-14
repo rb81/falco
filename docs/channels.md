@@ -23,6 +23,14 @@ plugin. The adapter owns the rules; the plugin only talks to one provider.
 Access levels: `read` (default: `list_contacts` and read actions), `read_write`
 and `send`. Choosing the level is the approval.
 
+## Connection test
+
+In Settings → Channels, "Send a test" asks for an address and sends one short
+message to it (`POST channels/{id}/test`). The user typing the address is the
+approval, so no contact is created and the message is only logged. It works at
+every access level, remembers the result for the status light, and reports
+failures in plain words without secrets. Only the user can reach it.
+
 ## Contacts
 
 Every recipient becomes a contact linked to the plugin. A new contact is

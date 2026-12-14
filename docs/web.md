@@ -81,7 +81,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   (`plugin_id`, `settings` map, `access`, `approve`),
   `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);
   changing `access` resyncs tools at once. See [calendar](calendar.md).
-- Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `POST/PUT/DELETE channels/{id}`),
+- Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `PUT/DELETE channels/{id}` and `POST channels/{id}/test` which sends a test message to `{recipient}`),
   `contacts` (`GET`, `POST`, `PUT/DELETE contacts/{id}` with `status` and `is_approver`),
   `channel-messages` (`GET ?status=held`, `POST …/{id}/release` with `approve_recipients`, `POST …/{id}/discard`)
   and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). See [channels](channels.md) and [timers](timers.md).

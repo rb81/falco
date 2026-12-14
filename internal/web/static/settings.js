@@ -502,7 +502,7 @@ async function accountsTab(box, cfg) {
     const when = hl.checked_at ? " · Last checked " + relTime(hl.checked_at) : "";
     if (hl.state === "ok") return statusLight("ok", "Connected" + when);
     if (hl.state === "error") return statusLight("bad", (hl.detail || "Cannot connect") + when);
-    return statusLight("warn", "Never checked. Choose “Check now”.");
+    return statusLight("warn", "Never checked. Run a check.");
   };
   const render = () => {
     const cards = data[cfg.list].map(accountCard);
@@ -521,6 +521,23 @@ async function accountsTab(box, cfg) {
     if (gone) return;
     await refresh();
     if (!r.ok) toast(c.name + ": " + errMsg(r), "bad");
+  }
+
+  // testByMessage asks for an address, sends one test message to it and updates the light.
+  async function testByMessage(c, slot) {
+    const to = await openDialog("Send a test from " + c.name, (close) => {
+      const addr = input("text", "", { autocomplete: "off" });
+      const f = h("form", { class: "dialog-body stack" }, field("Send the test to", addr, "Use an address you can read. One short message is sent."),
+        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Send test")));
+      f.addEventListener("submit", (e) => { e.preventDefault(); if (addr.value.trim()) close(addr.value.trim()); });
+      return f;
+    });
+    if (!to) return;
+    slot.replaceChildren(statusLight("busy", "Sending…"));
+    const r = await api("POST", cfg.url + "/" + encodeURIComponent(c.id) + "/test", { recipient: to });
+    if (gone) return;
+    await refresh();
+    toast(r.ok ? "Test sent to " + to + "." : c.name + ": " + errMsg(r), r.ok ? undefined : "bad");
   }
 
   // settingField builds one input for a declared plugin setting.
@@ -555,7 +572,7 @@ async function accountsTab(box, cfg) {
     const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
     const detail = [p ? p.name : ""].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).filter(Boolean).join(" · ");
     const secrets = p ? p.settings.filter((st) => st.type === "secret") : [];
-    const actions = h("div", { class: "row" }, c.enabled ? button("Check now", () => test(c, slot), "small") : null,
+    const actions = h("div", { class: "row" }, c.enabled ? button(cfg.testPrompt ? "Send a test" : "Check now", () => (cfg.testPrompt ? testByMessage(c, slot) : test(c, slot)), "small") : null,
       button("Rename", () => renameAccount(c), "small ghost"),
       secrets.length ? button("Change " + secrets.map((st) => st.label.toLowerCase()).join(" / "), () => setSecrets(c, secrets), "small ghost") : null,
       button("Remove", () => removeAccount(c), "small ghost danger"));
@@ -666,7 +683,7 @@ function calendarsTab(box) {
 function channelsTab(box) {
   return accountsTab(box, { url: "/api/channels", list: "channels", noun: "channel", article: "a",
     empty: "No messaging accounts yet. Add an account so the agent can send messages for you.",
-    removeNote: "Your contacts and the message log stay.", extras: channelExtras });
+    removeNote: "Your contacts and the message log stay.", testPrompt: true, extras: channelExtras });
 }
 
 // channelExtras draws the sections that belong to every messaging account:

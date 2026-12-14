@@ -384,6 +384,38 @@ func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plug
 	return c.deliver(ctx, inst, m)
 }
 
+// Test sends a short test message to one address the user typed, to check an
+// account's settings. Only the user can reach it (through the web interface).
+// The user choosing the address is the approval, so no contact is created or
+// changed; the message is logged like any other. It works at every access level.
+func (c *Client) Test(ctx context.Context, instanceID, identifier string) (any, error) {
+	inst, p, err := c.instance(ctx, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if !inst.Enabled {
+		return nil, ErrDisabled
+	}
+	args, err := json.Marshal(map[string]any{
+		"recipients": []map[string]string{{"identifier": identifier, "role": "to"}},
+		"subject":    "Falco connection test",
+		"body":       "This message was sent from Falco to check your account settings. You can ignore it.",
+	})
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseSend(inst, p, args)
+	if err != nil {
+		return nil, err
+	}
+	m.IdempotencyKey = NewKey()
+	m.Status = MsgSending
+	if m.ID, err = c.store.CreateMessage(ctx, m); err != nil {
+		return nil, err
+	}
+	return c.deliver(ctx, inst, m)
+}
+
 // deliver hands a message that is already marked "sending" to the plugin and
 // records the outcome. A timeout or an explicit uncertain reply is recorded as
 // uncertain and never retried automatically.
