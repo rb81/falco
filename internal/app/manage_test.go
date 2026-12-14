@@ -145,7 +145,7 @@ func TestAgentProfile(t *testing.T) {
 func TestStaticFiles(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
-	for _, p := range []string{"/", "/app.js", "/app.css", "/ui.js", "/chat.js", "/settings.js", "/tasks.js", "/notes.js"} {
+	for _, p := range []string{"/", "/app.js", "/app.css", "/ui.js", "/chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js"} {
 		if code, _ := s.c.do("GET", p, nil); code != http.StatusOK {
 			t.Errorf("%s: %d", p, code)
 		}
