@@ -816,3 +816,23 @@ func TestOneShotWorkerHasNoTools(t *testing.T) {
 		t.Fatal("a tool call was accepted from a one-shot worker")
 	}
 }
+
+// TestStructuredWorkerRequests checks the finish tool is strict and one-shot
+// requests ask for a JSON-schema reply.
+func TestStructuredWorkerRequests(t *testing.T) {
+	req := runner.Request{Definition: workers.Definition{Goal: "work", Model: "local", MaxToolCalls: 1, MaxSeconds: 1}}
+	agent, err := EncodeWorker(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(agent), `"strict":true`) || strings.Contains(string(agent), "response_format") {
+		t.Fatalf("agent worker request: %s", agent)
+	}
+	one, err := EncodeWorkerOneShot(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(one), `"response_format":{"type":"json_schema"`) {
+		t.Fatalf("one-shot request lacks response_format: %s", one)
+	}
+}

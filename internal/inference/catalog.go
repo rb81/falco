@@ -168,7 +168,7 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 // keptParams and keptInputs are the only features stored from the list, so a
 // large or odd answer cannot bloat the cache.
 var (
-	keptParams = []string{"tools", "tool_choice", "response_format", "structured_outputs", "reasoning"}
+	keptParams = []string{"tools", "tool_choice", "response_format", "structured_outputs", "strict_tool_schemas", "reasoning"}
 	keptInputs = []string{"text", "image", "file", "audio", "video"}
 )
 

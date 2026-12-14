@@ -94,7 +94,7 @@ func (e *env) compat(t *testing.T, id, baseURL string, withKey bool) *Client {
 		settings["api_key"] = testAPIKey
 	}
 	if _, err := e.store.CreateInstance(ctx, plugins.CreateInstanceInput{
-		ID: id, PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: id, Enabled: true, Deletable: true,
+		ID: id, PluginID: "openai-compatible", PluginVersion: "1.1.0", Name: id, Enabled: true, Deletable: true,
 		Settings: settings, ApprovePermissions: true, ApproveHTTPInsecure: true, ApprovePrivateNet: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -503,7 +503,7 @@ func TestUnapprovedInstanceRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.store.CreateInstance(ctx, plugins.CreateInstanceInput{
-		ID: "plain", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "plain", Enabled: true, Deletable: true,
+		ID: "plain", PluginID: "openai-compatible", PluginVersion: "1.1.0", Name: "plain", Enabled: true, Deletable: true,
 		Settings: map[string]any{"base_url": "http://127.0.0.1:9/v1"}, ApprovePermissions: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -514,5 +514,68 @@ func TestUnapprovedInstanceRefused(t *testing.T) {
 	}
 	if _, err := c.Test(ctx, "m", TestOptions{}); !errors.Is(err, plugins.ErrUnapproved) {
 		t.Fatalf("Test: want ErrUnapproved, got %v", err)
+	}
+}
+
+// TestStructuredOutputPolicy checks that strict tools and a response format
+// reach the provider only for models known to accept them, and that a provider
+// refusal is retried once without them and remembered.
+func TestStructuredOutputPolicy(t *testing.T) {
+	var bodies []map[string]any
+	reject := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b map[string]any
+		_ = json.Unmarshal(raw, &b)
+		bodies = append(bodies, b)
+		_, structured := b["response_format"]
+		if reject && structured {
+			w.WriteHeader(400)
+			_, _ = io.WriteString(w, `{"error":{"message":"response_format unsupported"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{}"}}]}`)
+	}))
+	defer srv.Close()
+	c := newEnv(t).compat(t, "p1", srv.URL+"/v1", false)
+
+	req := userRequest(false)
+	req.Tools = []Tool{{Name: "echo", Description: "e", InputSchema: json.RawMessage(`{"type":"object"}`), Strict: true}}
+	req.ResponseFormat = &ResponseFormat{Name: "r", Schema: json.RawMessage(`{"type":"object"}`), Strict: true}
+
+	// Unknown model: nothing structured is sent.
+	if _, err := c.chatAdapted(context.Background(), ModelConfig{Model: "m1"}, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bodies[0]["response_format"]; ok {
+		t.Fatal("response_format sent to an unknown model")
+	}
+	if fn := bodies[0]["tools"].([]any)[0].(map[string]any)["function"].(map[string]any); fn["strict"] != nil {
+		t.Fatal("strict sent to an unknown model")
+	}
+
+	// Known model: both are sent.
+	known := ModelConfig{Model: "m2", Features: Features{StrictTools: true, ResponseFormat: true}}
+	if _, err := c.chatAdapted(context.Background(), known, req); err != nil {
+		t.Fatal(err)
+	}
+	last := bodies[len(bodies)-1]
+	if last["response_format"] == nil || last["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["strict"] != true {
+		t.Fatalf("structured output missing: %v", last)
+	}
+
+	// Refused: one retry without it, then remembered.
+	reject = true
+	refusing := ModelConfig{Model: "m3", Features: known.Features}
+	before := len(bodies)
+	if _, err := c.chatAdapted(context.Background(), refusing, req); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != before+2 || bodies[len(bodies)-1]["response_format"] != nil {
+		t.Fatalf("expected one retry without response_format, got %d calls", len(bodies)-before)
+	}
+	before = len(bodies)
+	if _, err := c.chatAdapted(context.Background(), refusing, req); err != nil || len(bodies) != before+1 {
+		t.Fatalf("refusal not remembered: err %v, calls %d", err, len(bodies)-before)
 	}
 }

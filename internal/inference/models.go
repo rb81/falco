@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"falco/internal/chatcompletions"
 	"falco/internal/orchestrator"
@@ -37,6 +38,9 @@ type ModelConfig struct {
 	// OneShot makes a worker model send one request with no tools and use the
 	// whole reply as its result (for models that cannot call tools).
 	OneShot bool
+	// Features says which structured-output options this model is known to
+	// accept. Unknown models get none, so nothing optional is sent to them.
+	Features Features
 	// OnUsage, if set, is called after each successful call with the call's
 	// context (which can identify the conversation).
 	OnUsage func(context.Context, UsageRecord)
@@ -65,10 +69,19 @@ type wireRequest struct {
 			Name        string          `json:"name"`
 			Description string          `json:"description"`
 			Parameters  json.RawMessage `json:"parameters"`
+			Strict      bool            `json:"strict"`
 		} `json:"function"`
 	} `json:"tools"`
 	ToolChoice        string `json:"tool_choice"`
 	ParallelToolCalls *bool  `json:"parallel_tool_calls"`
+	ResponseFormat    *struct {
+		Type       string `json:"type"`
+		JSONSchema struct {
+			Name   string          `json:"name"`
+			Strict bool            `json:"strict"`
+			Schema json.RawMessage `json:"schema"`
+		} `json:"json_schema"`
+	} `json:"response_format"`
 }
 
 // toNeutral converts codec request JSON into a neutral Request. Settings the
@@ -107,7 +120,13 @@ func toNeutral(data []byte, cfg ModelConfig) (Request, error) {
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object","properties":{}}`)
 		}
-		req.Tools = append(req.Tools, Tool{Name: t.Function.Name, Description: t.Function.Description, InputSchema: schema})
+		req.Tools = append(req.Tools, Tool{Name: t.Function.Name, Description: t.Function.Description, InputSchema: schema, Strict: t.Function.Strict})
+	}
+	if rf := w.ResponseFormat; rf != nil {
+		if rf.Type != "json_schema" {
+			return Request{}, invalidRequest("response_format type %q is not supported", rf.Type)
+		}
+		req.ResponseFormat = &ResponseFormat{Name: rf.JSONSchema.Name, Schema: rf.JSONSchema.Schema, Strict: rf.JSONSchema.Strict}
 	}
 	return req, nil
 }
@@ -151,7 +170,7 @@ func exchange(ctx context.Context, c *Client, cfg ModelConfig, request []byte) (
 	if err != nil {
 		return nil, nil, err
 	}
-	resp, err := c.Chat(ctx, req)
+	resp, err := c.chatAdapted(ctx, cfg, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -240,4 +259,65 @@ func (m *conversationModel) Next(ctx context.Context, request orchestrator.Conve
 		return orchestrator.ConversationTurn{}, err
 	}
 	return chatcompletions.DecodeConversationResponse(reply, request)
+}
+
+// refusedStructure remembers instance+model pairs whose provider turned down
+// structured output, so later calls skip it. It lives for the process only.
+var refusedStructure sync.Map
+
+// chatAdapted applies the structured-output policy around Client.Chat. The
+// strict flag and response format are sent only when the plugin declares
+// support, the model is known to accept them and the provider has not refused
+// them before. If the provider rejects a request that used them, the call is
+// repeated once without them and the refusal is remembered. Callers always
+// keep the lenient reply parser, so a missing format costs nothing.
+func (c *Client) chatAdapted(ctx context.Context, cfg ModelConfig, req Request) (*Response, error) {
+	key := c.instanceID + "\x00" + cfg.Model
+	if _, refused := refusedStructure.Load(key); refused {
+		return c.Chat(ctx, stripStructure(req, true, true))
+	}
+	keepStrict, keepFormat := cfg.Features.StrictTools, cfg.Features.ResponseFormat
+	if p, err := c.prepare(ctx); err == nil {
+		keepStrict = keepStrict && hasDeclared(p.meta.Supports, "strict_tools")
+		keepFormat = keepFormat && hasDeclared(p.meta.Supports, "response_format")
+	} else {
+		keepStrict, keepFormat = false, false
+	}
+	adapted := stripStructure(req, !keepStrict, !keepFormat)
+	resp, err := c.Chat(ctx, adapted)
+	var perr *Error
+	if err != nil && errors.As(err, &perr) && perr.Code == "invalid_request" && usesStructure(adapted) {
+		refusedStructure.Store(key, true)
+		return c.Chat(ctx, stripStructure(adapted, true, true))
+	}
+	return resp, err
+}
+
+// usesStructure reports whether a request asks for strict tools or a response format.
+func usesStructure(req Request) bool {
+	if req.ResponseFormat != nil {
+		return true
+	}
+	for _, t := range req.Tools {
+		if t.Strict {
+			return true
+		}
+	}
+	return false
+}
+
+// stripStructure returns a copy of the request without the chosen structured-output asks.
+func stripStructure(req Request, strict, format bool) Request {
+	if format {
+		req.ResponseFormat = nil
+	}
+	if strict && len(req.Tools) > 0 {
+		tools := make([]Tool, len(req.Tools))
+		copy(tools, req.Tools)
+		for i := range tools {
+			tools[i].Strict = false
+		}
+		req.Tools = tools
+	}
+	return req
 }

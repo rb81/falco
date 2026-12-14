@@ -83,6 +83,19 @@ type chatRequest struct {
 	Tools             []chatTool    `json:"tools,omitempty"`
 	ToolChoice        string        `json:"tool_choice,omitempty"`
 	ParallelToolCalls *bool         `json:"parallel_tool_calls,omitempty"`
+	ResponseFormat    *chatFormat   `json:"response_format,omitempty"`
+}
+
+// chatFormat asks for a reply shaped like a JSON schema.
+type chatFormat struct {
+	Type       string         `json:"type"`
+	JSONSchema chatFormatBody `json:"json_schema"`
+}
+
+type chatFormatBody struct {
+	Name   string          `json:"name"`
+	Strict bool            `json:"strict"`
+	Schema json.RawMessage `json:"schema"`
 }
 
 type chatMessage struct {
@@ -102,6 +115,7 @@ type chatFunction struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Strict      bool            `json:"strict,omitempty"`
 }
 
 type chatToolCall struct {
@@ -336,7 +350,7 @@ func EncodeWorkerOneShot(request runner.Request) ([]byte, error) {
 }
 
 // oneShotNote replaces the tool-based hand-in instruction for one-shot workers.
-const oneShotNote = "You have no tools and one reply. Do the task from your own knowledge and abilities, answer in plain text or Markdown, and say plainly what you could not confirm. Your whole reply is handed back as the result."
+const oneShotNote = "You have no tools and one reply. Do the task from your own knowledge and abilities, answer in plain text or Markdown, and say plainly what you could not confirm. If a JSON format is required, fill in its fields. Your whole reply is handed back as the result."
 
 // encodeWorker builds the worker request. With oneShot set it offers no tools.
 func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
@@ -360,6 +374,8 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 		definition.MaxToolCalls, definition.MaxSeconds) + " " + workerBudgetNote(request)
 	if oneShot {
 		handIn = oneShotNote
+		body.ResponseFormat = &chatFormat{Type: "json_schema", JSONSchema: chatFormatBody{
+			Name: "worker_result", Strict: true, Schema: json.RawMessage(finishSchema)}}
 	}
 	body.Messages = append(body.Messages,
 		textMessage("developer", "", policy),
@@ -553,7 +569,7 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 	// answer arrives as schema-checked arguments.
 	body.Tools = append(body.Tools, chatTool{Type: "function", Function: chatFunction{
 		Name: finishTool, Description: "Hand in your final answer. Call this when the task is done or you cannot do more.",
-		Parameters: json.RawMessage(finishSchema),
+		Parameters: json.RawMessage(finishSchema), Strict: true,
 	}})
 	body.ToolChoice = "auto"
 	parallel := false

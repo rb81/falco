@@ -19,9 +19,10 @@ provider. The adapter checks everything that goes in and comes out.
 The plugin exports `chat` (and optionally `list_models`).
 
 `chat` input: `model`, `messages` (`role`, `content`, optional `name`,
-`tool_calls`, `tool_call_id`), `tools` (`name`, `description`, `input_schema`),
+`tool_calls`, `tool_call_id`), `tools` (`name`, `description`, `input_schema`, optional `strict`),
 `max_output_tokens`, `stream`, and optional `temperature`, `top_p`, `stop`,
-`reasoning` (`{effort: low|medium|high}`), `options`. The adapter also adds
+`reasoning` (`{effort: low|medium|high}`), `options`, `response_format`
+(`{name, schema, strict?}`: ask for a JSON reply shaped like the schema). The adapter also adds
 `settings` (non-secret values) and `configured_secrets` (secret **names**
 only). Secret values never reach the plugin; the host adds the
 `Authorization: Bearer …` header from the `api_key` binding.
@@ -40,6 +41,8 @@ Pass a callback with `inference.WithStream(ctx, fn)` to receive them.
 - Optional fields (`temperature`, `top_p`, `stop`, `reasoning`, `options`) need a
   matching `supports` entry in the plugin. Otherwise the call fails with
   `ErrUnsupported`. Nothing is silently dropped.
+- `response_format` needs `response_format` in `supports`; a tool with
+  `strict: true` needs `strict_tools`.
 - `tools` and `stream` need the `tools` and `streaming` capabilities.
 - `options` must match the plugin's declared `options` schema.
 - `finish_reason` is one of `stop`, `length`, `tool_calls`, `content_filter`,
@@ -91,3 +94,16 @@ beat `:free` or `:batch` variants on a tie. A match is a guess; screens say so.
 - Request and non-stream response bodies are limited to 1 MiB, so
   `list_models` fails on very large lists. Streams are capped at 16 MiB.
 - `developer` messages are passed to the provider as-is.
+
+## Structured output policy
+
+Strict tools and `response_format` are best-effort. The plugin only maps them
+to the vendor's fields. The adapter decides whether to send them: only when the
+plugin declares support **and** the model is known to accept them (from
+OpenRouter's `strict_tool_schemas`, `structured_outputs` and `response_format`
+flags; an unknown model gets neither). If a provider answers `invalid_request`
+to a request that used them, the adapter retries once without them and
+remembers the refusal for that provider and model until the app restarts.
+Replies are always validated, and the lenient final-answer parser stays as the
+last resort. Existing built-in provider instances move to a newer bundled
+plugin version at start-up when its permissions and settings are unchanged.

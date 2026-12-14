@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -483,6 +484,57 @@ func (s *Store) ApproveInstance(ctx context.Context, instanceID string, httpInse
 		WHERE id = ?`, plugin.Digest[:], httpInsecure, privateNet, nowStr, instanceID)
 	if err != nil {
 		return fmt.Errorf("approve plugin instance: %w", err)
+	}
+	return nil
+}
+
+// UpgradeInstances moves instances of a built-in plugin from older versions to
+// the given version. An instance moves only if the new version asks for exactly
+// the same permissions and settings as its current one, so the user's earlier
+// approval still covers it; the approval is then re-pinned to the new digest.
+// Instances that would need fresh approval stay on their old version.
+func (s *Store) UpgradeInstances(ctx context.Context, pluginID, version string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	target, err := s.GetPlugin(ctx, pluginID, version)
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM plugin_instances WHERE plugin_id = ? AND plugin_version <> ?`, pluginID, version)
+	if err != nil {
+		return fmt.Errorf("list instances to upgrade: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("read instance: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		inst, err := s.getInstanceLocked(ctx, id)
+		if err != nil {
+			return err
+		}
+		old, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+		if err != nil || !old.BuiltIn || !reflect.DeepEqual(old.Meta.Permissions, target.Meta.Permissions) ||
+			!reflect.DeepEqual(old.Meta.Settings, target.Meta.Settings) {
+			continue
+		}
+		approved := inst.ApprovedDigest == inst.PluginDigest
+		digest := inst.ApprovedDigest[:]
+		if approved {
+			digest = target.Digest[:]
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE plugin_instances SET plugin_version = ?, approved_digest = ?, updated_at = ? WHERE id = ?`,
+			version, digest, time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
+			return fmt.Errorf("upgrade instance: %w", err)
+		}
 	}
 	return nil
 }

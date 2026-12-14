@@ -257,7 +257,7 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 // bundledVersion is the version of the bundled first-party plugins.
-const bundledVersion = "1.0.0"
+const bundledVersion = "1.1.0"
 
 // updateProvider changes a provider's name, address, key or enabled state.
 // The key is write-only: an empty value keeps the stored key.

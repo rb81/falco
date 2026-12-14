@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.0.0
+version: 1.1.0
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
@@ -25,7 +25,7 @@ settings:
     help: Optional. Sent only to the Base URL as a Bearer token. Leave empty for servers without authentication.
     type: secret
 capabilities: [tools, streaming]
-supports: [temperature, top_p, stop, reasoning, options]
+supports: [temperature, top_p, stop, reasoning, options, strict_tools, response_format]
 options:
   - name: max_tokens_field
     label: Output limit field
@@ -75,7 +75,7 @@ const MAX_BODY_CHARS = 1000000; // the core refuses larger HTTP bodies
 const MAX_ACCUMULATED_CHARS = 1000000; // streamed text + reasoning + tool arguments
 const MAX_RAW_CHARS = 1000000; // plain JSON body returned to a streaming request
 const REQUEST_FIELDS = ["settings", "configured_secrets", "model", "messages", "tools", "max_output_tokens",
-  "stream", "temperature", "top_p", "stop", "reasoning", "options"];
+  "stream", "temperature", "top_p", "stop", "reasoning", "options", "response_format"];
 const OPTION_FIELDS = ["max_tokens_field", "seed", "top_k", "frequency_penalty", "presence_penalty", "stream_usage"];
 const FINISH_REASONS = { stop: "stop", length: "length", tool_calls: "tool_calls", function_call: "tool_calls", content_filter: "content_filter" };
 
@@ -155,6 +155,12 @@ function checkRequest(input) {
       return fail("invalid_field", "reasoning must be {effort: low|medium|high}", false);
     }
   }
+  if (input.response_format !== undefined) {
+    const f = input.response_format;
+    if (!f || typeof f !== "object" || typeof f.name !== "string" || !f.schema || typeof f.schema !== "object") {
+      return fail("invalid_field", "response_format must be {name, schema, strict?}", false);
+    }
+  }
   if (input.options !== undefined) {
     const o = input.options;
     if (!o || typeof o !== "object" || Array.isArray(o)) return fail("invalid_field", "options must be an object", false);
@@ -183,7 +189,9 @@ function buildBody(input) {
   }
   if (input.tools && input.tools.length > 0) {
     body.tools = input.tools.map(function (t) {
-      return { type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } };
+      const fn = { name: t.name, description: t.description, parameters: t.input_schema };
+      if (t.strict === true) fn.strict = true;
+      return { type: "function", function: fn };
     });
     body.tool_choice = "auto";
     body.parallel_tool_calls = false;
@@ -192,6 +200,10 @@ function buildBody(input) {
   if (input.temperature !== undefined) body.temperature = input.temperature;
   if (input.top_p !== undefined) body.top_p = input.top_p;
   if (input.stop !== undefined) body.stop = input.stop;
+  if (input.response_format !== undefined) {
+    body.response_format = { type: "json_schema",
+      json_schema: { name: input.response_format.name, strict: input.response_format.strict === true, schema: input.response_format.schema } };
+  }
   if (input.reasoning !== undefined) body.reasoning_effort = input.reasoning.effort;
   for (const key of ["seed", "top_k", "frequency_penalty", "presence_penalty"]) {
     if (options[key] !== undefined) body[key] = options[key];

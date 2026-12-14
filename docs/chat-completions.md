@@ -60,6 +60,9 @@ requires an authorized skill index.
 workers: no tools are offered (not even `finish`), a tool in the definition is
 refused, and any plain-text reply becomes the output through the same lenient
 parser.
+The `finish` tool is marked `strict`, and one-shot requests carry a
+`response_format` (the same `output`/`summary` schema). Both are only asks: the
+inference adapter drops them for plugins or models that do not support them.
 Worker final output uses a JSON object with exactly `output` and `summary`
 string fields. A worker tool call may include partial assistant text; an
 orchestrator tool call may not, because its turn type has no such field.

@@ -228,3 +228,33 @@ func TestRejectedSecretLeavesStateUnchanged(t *testing.T) {
 		t.Fatalf("old secret no longer redacted: %q %v", out, err)
 	}
 }
+
+// TestUpgradeInstances checks an instance moves to a newer built-in version
+// when permissions and settings are unchanged, keeping its approval.
+func TestUpgradeInstances(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "up", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "Up", Enabled: true, Deletable: true,
+		ApprovePermissions: true, Settings: map[string]any{"base_url": "https://api.example.com/v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	newer := strings.Replace(testInferencePlugin, "version: 1.0.0", "version: 1.1.0", 1)
+	if _, err := store.InstallBuiltIn(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpgradeInstances(ctx, "openai-compatible", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.GetInstance(ctx, "up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.PluginVersion != "1.1.0" || inst.ApprovedDigest != inst.PluginDigest {
+		t.Fatalf("not upgraded and approved: %+v", inst)
+	}
+}

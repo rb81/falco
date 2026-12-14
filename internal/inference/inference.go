@@ -88,6 +88,27 @@ type Request struct {
 	// Options holds provider-specific settings as a flat JSON object. It is
 	// checked against the options schema in the plugin's front matter.
 	Options json.RawMessage `json:"options,omitempty"`
+	// ResponseFormat asks the model to reply with JSON that matches a schema.
+	// Like Tool.Strict it is a best-effort request: the adapter withholds it
+	// when the plugin or the model is not known to support it, and callers must
+	// still cope with an unstructured reply. Plugins declare it in `supports`.
+	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+}
+
+// ResponseFormat names a JSON schema the reply should follow. Strict asks the
+// provider to enforce it exactly.
+type ResponseFormat struct {
+	Name   string          `json:"name"`
+	Schema json.RawMessage `json:"schema"`
+	Strict bool            `json:"strict,omitempty"`
+}
+
+// Features are the structured-output abilities known for one model. The
+// resolver fills them from OpenRouter's list; an unknown model has none, so
+// nothing optional is sent to it.
+type Features struct {
+	StrictTools    bool
+	ResponseFormat bool
 }
 
 // Message is one conversation message. Name labels the source of a user or
@@ -113,6 +134,9 @@ type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
+	// Strict asks the provider to enforce InputSchema exactly. It is
+	// best-effort in the same way as Request.ResponseFormat.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // Reasoning asks the model to think harder or less (low, medium or high).

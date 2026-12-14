@@ -129,6 +129,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if _, err := pluginStore.InstallBuiltIn(ctx, bundled.OpenAICompatible); err != nil {
 		return nil, fmt.Errorf("install provider plugin: %w", err)
 	}
+	if err := pluginStore.UpgradeInstances(ctx, "openai-compatible", "1.1.0"); err != nil {
+		return nil, fmt.Errorf("upgrade provider instances: %w", err)
+	}
 	if err := mcpclient.SeedExa(ctx, pluginStore); err != nil {
 		return nil, fmt.Errorf("seed Exa: %w", err)
 	}

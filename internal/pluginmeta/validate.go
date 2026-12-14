@@ -51,7 +51,7 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if err := uniqueAllowed("capabilities", m.Capabilities, map[string]bool{"tools": true, "streaming": true, "vision": true}); err != nil {
 		return err
 	}
-	if err := uniqueAllowed("supports", m.Supports, map[string]bool{"temperature": true, "top_p": true, "stop": true, "reasoning": true, "options": true}); err != nil {
+	if err := uniqueAllowed("supports", m.Supports, map[string]bool{"temperature": true, "top_p": true, "stop": true, "reasoning": true, "options": true, "strict_tools": true, "response_format": true}); err != nil {
 		return err
 	}
 	settings, err := validateSchema(m.Settings)

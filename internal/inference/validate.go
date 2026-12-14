@@ -186,6 +186,20 @@ func validateOptional(req *Request, meta *pluginmeta.Metadata) error {
 			return invalidRequest("reasoning effort must be low, medium or high")
 		}
 	}
+	if req.ResponseFormat != nil {
+		if !hasDeclared(meta.Supports, "response_format") {
+			return unsupported("response_format in supports")
+		}
+		rf := req.ResponseFormat
+		if !functionNamePattern.MatchString(rf.Name) || len(rf.Schema) > MaxSchemaBytes || !isJSONObject(rf.Schema) {
+			return invalidRequest("response_format needs a name and a JSON-object schema")
+		}
+	}
+	for _, t := range req.Tools {
+		if t.Strict && !hasDeclared(meta.Supports, "strict_tools") {
+			return unsupported("strict_tools in supports")
+		}
+	}
 	if len(req.Options) > 0 {
 		if !hasDeclared(meta.Supports, "options") {
 			return unsupported("options in supports")

@@ -53,7 +53,22 @@ func (r *Resolver) build(instanceID, model string, stream bool, options json.Raw
 	if len(options) > 0 && string(options) != "{}" && string(options) != "null" {
 		cfg.Options = options
 	}
+	cfg.Features = r.features(model)
 	return client, cfg, nil
+}
+
+// features looks the model up in the cached OpenRouter list and reports the
+// structured-output abilities it states. No cached list, or no match that
+// uses every word of the name, means no features (nothing optional is sent).
+func (r *Resolver) features(model string) Features {
+	match, ok := BestMatch(CachedModels(context.Background(), r.config), model)
+	if !ok || !match.Exact {
+		return Features{}
+	}
+	return Features{
+		StrictTools:    match.Model.Has("strict_tool_schemas"),
+		ResponseFormat: match.Model.Has("structured_outputs") || match.Model.Has("response_format"),
+	}
 }
 
 // ConversationModel returns the orchestrator's model. The role is read again on each turn.
