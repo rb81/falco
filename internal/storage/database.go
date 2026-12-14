@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 16
+const CurrentSchemaVersion = 17
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -222,11 +222,15 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := migrateV16(ctx, tx, version); err != nil {
 		return err
 	}
+	if err := migrateV17(ctx, tx, version); err != nil {
+		return err
+	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
 	for _, ddl := range []string{
 		`CREATE TRIGGER IF NOT EXISTS plugins_no_update BEFORE UPDATE ON plugins
 		 BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END`,
 		`CREATE TRIGGER IF NOT EXISTS plugins_no_delete BEFORE DELETE ON plugins
+		 WHEN (SELECT count(*) FROM plugin_removal) = 0
 		 BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END`,
 	} {
 		if _, err := tx.ExecContext(ctx, ddl); err != nil {
@@ -636,6 +640,26 @@ func migrateV16(ctx context.Context, tx *sql.Tx, version int) error {
 	}
 	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 16"); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV17 lets a plugin be uninstalled. Plugin rows stay immutable except
+// while the plugin_removal table holds a row, which only the uninstall
+// transaction inserts (and removes again before it commits). The delete
+// trigger is recreated at the end of Migrate with this condition.
+func migrateV17(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 17 {
+		return nil
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS plugin_removal (plugin_id TEXT PRIMARY KEY)`,
+		`DROP TRIGGER IF EXISTS plugins_no_delete`,
+		"PRAGMA user_version = 17",
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 17: %w", err)
+		}
 	}
 	return nil
 }

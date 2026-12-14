@@ -1,0 +1,173 @@
+// This file is the catalog of plugins that ship with Falco. It is the one
+// place that knows which plugins are bundled, which of them are part of the
+// default setup (installed on first start and not removable) and which default
+// instances they bring. Everything else in the core treats these plugins like
+// any other: it finds them through their adapter, never by name.
+package bundled
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"falco/internal/pluginmeta"
+	"falco/internal/plugins"
+)
+
+// Seed is a default instance created when its plugin is installed. It is only
+// created when missing, so the user's later changes are kept.
+type Seed struct {
+	InstanceID string
+	Name       string
+	Settings   map[string]any
+	// RecommendedTools names the tools of this instance that a UI may offer
+	// for one-click approval. Other tools stay denied until reviewed.
+	RecommendedTools []string
+}
+
+// Entry is one bundled plugin.
+type Entry struct {
+	Source string
+	// Protected plugins are installed on first start and cannot be uninstalled.
+	// All others are offered in the catalog and installed on request.
+	Protected bool
+	Seeds     []Seed
+}
+
+// entries lists every bundled plugin.
+func entries() []Entry {
+	return []Entry{
+		{Source: OpenAICompatible, Protected: true},
+		{Source: MCP, Protected: true, Seeds: []Seed{{
+			InstanceID: "exa", Name: "Exa",
+			Settings: map[string]any{"server_url": "https://mcp.exa.ai/mcp"},
+			// The search and fetch tools are read-only. Exa's agent tools are
+			// billable and are never suggested.
+			RecommendedTools: []string{"web_search_exa", "web_fetch_exa"},
+		}}},
+		{Source: CalDAV},
+	}
+}
+
+// Offer describes a bundled plugin for the catalog page.
+type Offer struct {
+	ID        string
+	Name      string
+	Version   string
+	Adapter   string
+	Purpose   string
+	Protected bool
+	Installed bool
+}
+
+// Catalog installs, upgrades and offers the bundled plugins in a store.
+type Catalog struct {
+	store   *plugins.Store
+	entries []Entry
+	metas   []*pluginmeta.Metadata
+}
+
+// NewCatalog reads the metadata of every bundled plugin.
+func NewCatalog(store *plugins.Store) (*Catalog, error) {
+	c := &Catalog{store: store, entries: entries()}
+	for _, e := range c.entries {
+		m, err := pluginmeta.Parse(strings.NewReader(e.Source))
+		if err != nil {
+			return nil, fmt.Errorf("bundled plugin: %w", err)
+		}
+		c.metas = append(c.metas, m)
+		if e.Protected {
+			store.Protect(m.ID)
+		}
+	}
+	return c, nil
+}
+
+// Sync runs at every start. It installs the default plugins, brings every
+// installed bundled plugin to its bundled version and creates missing default
+// instances. Plugins the user has not installed, or has uninstalled, are left
+// alone.
+func (c *Catalog) Sync(ctx context.Context) error {
+	for i, e := range c.entries {
+		m := c.metas[i]
+		if !e.Protected {
+			if _, err := c.store.Latest(ctx, m.ID); errors.Is(err, plugins.ErrNotFound) {
+				continue
+			} else if err != nil {
+				return err
+			}
+		}
+		if err := c.install(ctx, i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// install stores the bundled version of entry i, moves instances to it where
+// their approval still applies and creates the default instances.
+func (c *Catalog) install(ctx context.Context, i int) error {
+	e, m := c.entries[i], c.metas[i]
+	p, err := c.store.InstallBuiltIn(ctx, e.Source)
+	if err != nil {
+		return fmt.Errorf("install plugin %s: %w", m.ID, err)
+	}
+	if err := c.store.UpgradeInstances(ctx, p.ID, p.Version); err != nil {
+		return fmt.Errorf("upgrade instances of %s: %w", p.ID, err)
+	}
+	for _, s := range e.Seeds {
+		if _, err := c.store.GetInstance(ctx, s.InstanceID); err == nil {
+			continue
+		} else if !errors.Is(err, plugins.ErrNotFound) {
+			return err
+		}
+		_, err := c.store.CreateInstance(ctx, plugins.CreateInstanceInput{
+			ID: s.InstanceID, PluginID: p.ID, PluginVersion: p.Version, Name: s.Name,
+			Enabled: true, Deletable: false, Settings: s.Settings, ApprovePermissions: true,
+		})
+		if err != nil && !errors.Is(err, plugins.ErrConflict) {
+			return fmt.Errorf("create default instance %s: %w", s.InstanceID, err)
+		}
+	}
+	return nil
+}
+
+// Offers lists the bundled plugins and whether each is installed.
+func (c *Catalog) Offers(ctx context.Context) ([]Offer, error) {
+	out := make([]Offer, 0, len(c.entries))
+	for i, e := range c.entries {
+		m := c.metas[i]
+		_, err := c.store.Latest(ctx, m.ID)
+		if err != nil && !errors.Is(err, plugins.ErrNotFound) {
+			return nil, err
+		}
+		out = append(out, Offer{ID: m.ID, Name: m.Name, Version: m.Version, Adapter: m.Adapter,
+			Purpose: m.Purpose, Protected: e.Protected, Installed: err == nil})
+	}
+	return out, nil
+}
+
+// Install installs a bundled plugin by id. Installing one that is already
+// installed brings it up to date.
+func (c *Catalog) Install(ctx context.Context, id string) error {
+	for i, m := range c.metas {
+		if m.ID == id {
+			return c.install(ctx, i)
+		}
+	}
+	return plugins.ErrNotFound
+}
+
+// RecommendedTools returns the tools a default instance suggests for
+// one-click approval, or nil for any other instance.
+func (c *Catalog) RecommendedTools(instanceID string) []string {
+	for _, e := range c.entries {
+		for _, s := range e.Seeds {
+			if s.InstanceID == instanceID {
+				return s.RecommendedTools
+			}
+		}
+	}
+	return nil
+}

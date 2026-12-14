@@ -37,7 +37,29 @@ known-secret redaction across the core.
   The adapter enforces it; see [calendar](calendar.md).
 - `SetHealth` and `GetHealth` store and read the result of an instance's latest
   connection check (`instance_health`); it goes away with the instance.
-- Plugin rows are immutable: database triggers reject updates and deletes.
+- Plugin rows are immutable: database triggers reject updates, and reject
+  deletes except inside `Uninstall` (which holds a `plugin_removal` marker row).
+
+## Life cycle: install and uninstall
+
+Plugins are installable and removable. `internal/bundled/catalog.go` is the only
+place that lists the shipped plugins, whether each is protected, and any seed
+instance. At startup `Sync` installs protected plugins, and upgrades optional
+ones only if the user already installed them; everything else is offered in
+`GET /api/plugins` and installed on request.
+
+- `Protect(id)` marks a default plugin that cannot be uninstalled (`ErrProtected`,
+  an `ErrConflict`). Otherwise it behaves like any plugin.
+- `Uninstall(ctx, id)` deletes, in one transaction, all instances, all versions,
+  and the instances' secrets, then the plugin's skill. It fails with `ErrConflict`
+  while a model role still uses one of its instances. Callers revoke tool
+  approvals first (the web handler does). Per-tool skill copies are pruned on the
+  next tool sync.
+- Past conversations, results and logs may still mention the plugin; no code or
+  plugin-owned data remains.
+- Adapters find plugins by the `adapter` field, never by id. Inference and MCP
+  define fixed required settings (`base_url`, `api_key` and `server_url`,
+  `api_key`); the calendar adapter has none and uses the plugin's declared ones.
 - `RuntimeConfig` verifies that the instance is enabled and its
   `approved_digest` matches the installed plugin's digest (`ErrUnapproved`
   otherwise), checks explicit opt-in flags for plain HTTP

@@ -552,37 +552,6 @@ func TestLegacySessionExpiry(t *testing.T) {
 	}
 }
 
-// TestSeedExa checks the built-in Exa instance is idempotent, fixed and toggleable.
-func TestSeedExa(t *testing.T) {
-	f := newFixture(t, &fakeServer{}, Options{})
-	ctx := context.Background()
-	if err := SeedExa(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.SetEnabled(ctx, ExaInstanceID, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := SeedExa(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	inst, err := f.store.GetInstance(ctx, ExaInstanceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if inst.Enabled || inst.Deletable || inst.Name != "Exa" || inst.Settings["server_url"] != ExaURL {
-		t.Fatalf("unexpected instance: %+v", inst)
-	}
-	if err := f.store.DeleteInstance(ctx, ExaInstanceID); !errors.Is(err, plugins.ErrConflict) {
-		t.Fatalf("exa must not be deletable: %v", err)
-	}
-	if err := f.store.SetEnabled(ctx, ExaInstanceID, true); err != nil {
-		t.Fatal(err)
-	}
-	if list, err := f.policy.LoadApproved(ctx); err != nil || len(list) != 0 {
-		t.Fatalf("seeding must approve nothing: %v %v", list, err)
-	}
-}
-
 // TestLiveExa is a manual smoke test against the real Exa server.
 func TestLiveExa(t *testing.T) {
 	if os.Getenv("FALCO_LIVE_EXA") == "" {
@@ -590,17 +559,21 @@ func TestLiveExa(t *testing.T) {
 	}
 	f := newFixture(t, &fakeServer{}, Options{})
 	ctx := context.Background()
-	if err := SeedExa(ctx, f.store); err != nil {
+	cat, err := bundled.NewCatalog(f.store)
+	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.client.Discover(ctx, ExaInstanceID)
+	if err := cat.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.client.Discover(ctx, "exa")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range res.Tools {
 		t.Logf("tool %s approved=%v", s.Tool.Name, s.Approved)
 	}
-	r, err := f.client.CallTool(ctx, ExaInstanceID, "web_search_exa",
+	r, err := f.client.CallTool(ctx, "exa", "web_search_exa",
 		[]byte(`{"query":"Model Context Protocol specification","objective":"find the MCP spec","numResults":2}`))
 	if err != nil {
 		t.Fatal(err)

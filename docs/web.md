@@ -75,8 +75,11 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   (approve with the version you saw; 409 if it changed). New tools are denied
   until approved. The Exa instance can be toggled and given a key, but cannot be
   deleted or re-addressed.
-- Calendars: `calendars` (accounts, `access_levels`, `default_access`), `POST calendars`,
-  `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). The password is write-only;
+- Plugins: `GET plugins` (catalog with installed and protected flags), `POST plugins/{id}/install`,
+  `DELETE plugins/{id}` (uninstall; protected plugins return 409).
+- Calendars: `calendars` (accounts, installed calendar `plugins` with their settings schema, `access_levels`, `default_access`), `POST calendars`
+  (`plugin_id`, `settings` map, `access`, `approve`),
+  `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);
   changing `access` resyncs tools at once. See [calendar](calendar.md).
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,

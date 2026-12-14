@@ -1,8 +1,8 @@
 // This file serves the MCP consent API. External tools are denied by default:
 // a tool can be used by workers only after the user approves that exact
-// version here. The built-in Exa server can be switched on or off and given an
-// API key (write-only), but its address cannot be edited and it cannot be
-// deleted.
+// version here. A default server (one that is not deletable) can be switched
+// on or off and given an API key (write-only), but its address cannot be
+// edited and it cannot be deleted.
 package web
 
 import (
@@ -10,17 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"falco/internal/mcpclient"
 	"falco/internal/plugins"
 	"falco/internal/toolpolicy"
-)
-
-// mcpPluginID and mcpPluginVersion identify the bundled MCP plugin.
-const (
-	mcpPluginID      = "mcp"
-	mcpPluginVersion = "1.0.0"
 )
 
 // mcpRoutes registers the MCP endpoints.
@@ -94,13 +89,11 @@ func (s *Server) viewTools(serverID string, list []toolpolicy.StoredTool) []tool
 		}
 		_ = json.Unmarshal(st.Tool.Definition, &def)
 		tv := toolView{Name: st.Tool.Name, Description: s.redact(def.Description), Version: st.Tool.Version, Approved: st.Approved}
-		if serverID == mcpclient.ExaInstanceID {
-			for _, r := range mcpclient.RecommendedExaTools {
-				if r == st.Tool.Name {
-					tv.Recommended = true
-				}
+		if s.d.Bundled != nil {
+			if rec := s.d.Bundled.RecommendedTools(serverID); rec != nil {
+				tv.Recommended = slices.Contains(rec, st.Tool.Name)
+				tv.Billable = !tv.Recommended
 			}
-			tv.Billable = !tv.Recommended
 		}
 		out = append(out, tv)
 	}
@@ -113,21 +106,18 @@ func (s *Server) loadServer(r *http.Request, in plugins.Instance) (serverView, e
 	if err != nil {
 		return serverView{}, err
 	}
-	return serverView{instanceView: viewInstance(in), Builtin: in.ID == mcpclient.ExaInstanceID, Health: s.healthOf(in), Tools: s.viewTools(in.ID, list)}, nil
+	return serverView{instanceView: viewInstance(in), Builtin: !in.Deletable, Health: s.healthOf(in), Tools: s.viewTools(in.ID, list)}, nil
 }
 
 // getMCP lists MCP servers and their tools.
 func (s *Server) getMCP(w http.ResponseWriter, r *http.Request) {
-	all, err := s.d.Plugins.ListInstances(r.Context())
+	all, err := s.instancesOfAdapter(r.Context(), mcpclient.Adapter)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not load servers")
 		return
 	}
 	out := []serverView{}
 	for _, in := range all {
-		if in.PluginID != mcpPluginID {
-			continue
-		}
 		v, err := s.loadServer(r, in)
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not load tools")
@@ -145,6 +135,7 @@ func (s *Server) getMCP(w http.ResponseWriter, r *http.Request) {
 type mcpIn struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
+	PluginID      string `json:"plugin_id"`
 	ServerURL     string `json:"server_url"`
 	APIKey        string `json:"api_key"`
 	ClearAPIKey   bool   `json:"clear_api_key"`
@@ -162,7 +153,7 @@ func (s *Server) createMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, ok := cleanText(in.Name, 100)
-	if !slug(in.ID) || in.ID == mcpclient.ExaInstanceID || !ok || !in.Approve {
+	if !slug(in.ID) || !ok || !in.Approve {
 		s.fail(w, http.StatusBadRequest, "an id (lowercase letters, digits, hyphens), a name and your approval of the destination are required")
 		return
 	}
@@ -175,8 +166,13 @@ func (s *Server) createMCP(w http.ResponseWriter, r *http.Request) {
 	if in.APIKey != "" {
 		settings["api_key"] = in.APIKey
 	}
+	p, err := s.pluginFor(r.Context(), mcpclient.Adapter, in.PluginID)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
 	inst, err := s.d.Plugins.CreateInstance(r.Context(), plugins.CreateInstanceInput{
-		ID: in.ID, PluginID: mcpPluginID, PluginVersion: mcpPluginVersion, Name: name, Enabled: true, Deletable: true,
+		ID: in.ID, PluginID: p.ID, PluginVersion: p.Version, Name: name, Enabled: true, Deletable: true,
 		Settings: settings, ApprovePermissions: true, ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
 	})
 	if err != nil {
@@ -189,8 +185,8 @@ func (s *Server) createMCP(w http.ResponseWriter, r *http.Request) {
 
 // mcpInstance loads an MCP instance by path id or writes a 404.
 func (s *Server) mcpInstance(w http.ResponseWriter, r *http.Request) (plugins.Instance, bool) {
-	inst, err := s.d.Plugins.GetInstance(r.Context(), r.PathValue("id"))
-	if err != nil || inst.PluginID != mcpPluginID {
+	inst, err := s.instanceOf(r.Context(), r.PathValue("id"), mcpclient.Adapter)
+	if err != nil {
 		s.fail(w, http.StatusNotFound, "not found")
 		return plugins.Instance{}, false
 	}
@@ -209,7 +205,7 @@ func (s *Server) updateMCP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	builtin := cur.ID == mcpclient.ExaInstanceID
+	builtin := !cur.Deletable
 	if builtin && (in.ServerURL != "" || in.AllowInsecure != nil || in.AllowPrivate != nil) {
 		s.fail(w, http.StatusForbidden, "the address of the built-in server cannot be changed")
 		return
@@ -279,7 +275,7 @@ func (s *Server) deleteMCP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if cur.ID == mcpclient.ExaInstanceID || !cur.Deletable {
+	if !cur.Deletable {
 		s.fail(w, http.StatusForbidden, "the built-in server cannot be deleted; switch it off instead")
 		return
 	}

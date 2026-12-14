@@ -23,8 +23,8 @@ import (
 
 // Limits and defaults for requests to MCP servers.
 const (
-	// PluginID is the id of the bundled plugin this adapter drives.
-	PluginID = "mcp"
+	// Adapter is the adapter name used in plugin metadata.
+	Adapter = "mcp"
 	// DefaultCallTimeout bounds one tool call.
 	DefaultCallTimeout = 60 * time.Second
 	// DefaultListTimeout bounds one discovery run.
@@ -54,7 +54,7 @@ var (
 	ErrServer = errors.New("mcpclient: server error")
 	// ErrServerDisabled means the instance is disabled or not approved.
 	ErrServerDisabled = errors.New("mcpclient: server instance is disabled or unapproved")
-	// ErrNotMCP means the instance does not run the mcp plugin.
+	// ErrNotMCP means the instance does not belong to the mcp adapter.
 	ErrNotMCP = errors.New("mcpclient: instance is not an MCP server")
 	// ErrToolDenied means the tool is unknown or not approved.
 	ErrToolDenied = errors.New("mcpclient: tool is not approved")
@@ -122,7 +122,11 @@ func (c *Client) invoke(ctx context.Context, instanceID, op string, req map[stri
 	if err != nil {
 		return nil, err
 	}
-	if inst.PluginID != PluginID {
+	p, err := c.plugins.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return nil, err
+	}
+	if p.Adapter != Adapter {
 		return nil, ErrNotMCP
 	}
 	call, settings, err := c.plugins.RuntimeConfig(ctx, instanceID)

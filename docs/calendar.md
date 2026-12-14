@@ -1,14 +1,17 @@
 # Calendar adapter
 
 `internal/calendar` lets workers read and change events in a calendar account.
-Today one plugin implements it: the bundled `caldav` plugin
-(`internal/bundled/caldav.js`), which speaks CalDAV with a user name and password.
+Plugins that declare `adapter: calendar` implement it. The adapter never names
+a plugin: it finds them by adapter, and passes the account's non-secret settings
+to the plugin as declared in the plugin's own settings list. The bundled `caldav`
+plugin (`internal/bundled/caldav.js`) is optional; install it in Settings, Plugins.
+Uninstalling it removes its accounts, secrets, tool approvals and skill.
 
 ## How it is put together
 
 | Layer | Owns |
 | --- | --- |
-| Plugin (`caldav`) | Talking to one kind of server. Runs in the [plugin runtime](plugin-runtime.md). |
+| Plugin (such as `caldav`) | Talking to one kind of server. Runs in the [plugin runtime](plugin-runtime.md). |
 | Adapter (`calendar`) | The fixed tool list, input checks, access rules, error mapping and result framing. |
 | Instance | One account: name, URL, user name, password, access level, on/off. The name can be changed later (Rename); the id and tool names stay fixed. |
 

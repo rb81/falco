@@ -129,20 +129,12 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	skillStore := skills.New(db)
 	pluginStore := plugins.NewStore(db, sec, skillStore)
-	if _, err := pluginStore.InstallBuiltIn(ctx, bundled.OpenAICompatible); err != nil {
-		return nil, fmt.Errorf("install provider plugin: %w", err)
+	bundledPlugins, err := bundled.NewCatalog(pluginStore)
+	if err != nil {
+		return nil, err
 	}
-	if err := pluginStore.UpgradeInstances(ctx, "openai-compatible", "1.1.0"); err != nil {
-		return nil, fmt.Errorf("upgrade provider instances: %w", err)
-	}
-	if _, err := pluginStore.InstallBuiltIn(ctx, bundled.CalDAV); err != nil {
-		return nil, fmt.Errorf("install calendar plugin: %w", err)
-	}
-	if err := pluginStore.UpgradeInstances(ctx, calendar.PluginID, calendar.PluginVersion); err != nil {
-		return nil, fmt.Errorf("upgrade calendar instances: %w", err)
-	}
-	if err := mcpclient.SeedExa(ctx, pluginStore); err != nil {
-		return nil, fmt.Errorf("seed Exa: %w", err)
+	if err := bundledPlugins.Sync(ctx); err != nil {
+		return nil, fmt.Errorf("install bundled plugins: %w", err)
 	}
 	if _, err := pluginStore.RefreshRedactor(ctx); err != nil {
 		return nil, fmt.Errorf("load redactor: %w", err)
@@ -297,7 +289,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
-		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Gateway: gateway,
+		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Bundled: bundledPlugins, Gateway: gateway,
 		Usage: usageStore, Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})

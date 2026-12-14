@@ -1,0 +1,171 @@
+// This file adds the plugin life cycle to the store: finding the newest
+// version of a plugin, listing the plugins of one adapter, and uninstalling a
+// plugin so that nothing it owns is left behind.
+package plugins
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"falco/internal/secrets"
+)
+
+// ErrProtected means the plugin is a default one and cannot be uninstalled.
+// It wraps ErrConflict.
+var ErrProtected = fmt.Errorf("%w: this plugin is part of the default setup and cannot be uninstalled", ErrConflict)
+
+// Protect marks plugins as not uninstallable. It is meant to be called at
+// startup for the default plugins; the flag is not stored.
+func (s *Store) Protect(ids ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.protected == nil {
+		s.protected = map[string]bool{}
+	}
+	for _, id := range ids {
+		s.protected[id] = true
+	}
+}
+
+// IsProtected reports whether a plugin cannot be uninstalled.
+func (s *Store) IsProtected(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.protected[id]
+}
+
+// Latest returns the newest installed version of a plugin, or ErrNotFound.
+func (s *Store) Latest(ctx context.Context, id string) (Plugin, error) {
+	var version string
+	err := s.db.QueryRowContext(ctx, `SELECT version FROM plugins WHERE id = ?
+		ORDER BY created_at DESC, version DESC LIMIT 1`, id).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Plugin{}, ErrNotFound
+	}
+	if err != nil {
+		return Plugin{}, fmt.Errorf("find plugin: %w", err)
+	}
+	return s.GetPlugin(ctx, id, version)
+}
+
+// ListPlugins returns the newest version of every installed plugin, ordered by
+// id. A non-empty adapter limits the list to the plugins of that adapter.
+func (s *Store) ListPlugins(ctx context.Context, adapter string) ([]Plugin, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT id FROM plugins WHERE (? = '' OR adapter = ?) ORDER BY id`, adapter, adapter)
+	if err != nil {
+		return nil, fmt.Errorf("list plugins: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read plugin id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]Plugin, 0, len(ids))
+	for _, id := range ids {
+		p, err := s.Latest(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// InstancesOf returns the instances created from any version of a plugin.
+func (s *Store) InstancesOf(ctx context.Context, pluginID string) ([]Instance, error) {
+	all, err := s.ListInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Instance
+	for _, in := range all {
+		if in.PluginID == pluginID {
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}
+
+// Uninstall removes a plugin: every version of its code, every instance with
+// its settings, secrets, access level and health record, and its skill. It is
+// refused for protected plugins and while a model role still uses one of the
+// plugin's instances; nothing changes in either case. The plugin rows are
+// otherwise immutable, so the delete runs inside a transaction that raises the
+// plugin_removal flag for its duration only. Callers remove state held outside
+// the plugin tables (such as tool approvals) before calling this.
+func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.protected[pluginID] {
+		return ErrProtected
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM plugins WHERE id = ?`, pluginID).Scan(&count); err != nil {
+		return fmt.Errorf("find plugin: %w", err)
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM plugin_instances WHERE plugin_id = ?`, pluginID)
+	if err != nil {
+		return fmt.Errorf("list instances: %w", err)
+	}
+	var instanceIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("read instance id: %w", err)
+		}
+		instanceIDs = append(instanceIDs, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	var refs []secrets.Ref
+	if s.secrets != nil {
+		for _, id := range instanceIDs {
+			r, err := s.secrets.ListRefs(ctx, secretScope(id))
+			if err != nil {
+				return err
+			}
+			refs = append(refs, r...)
+		}
+	}
+	err = s.commitWithRedactor(ctx, func(tx *sql.Tx, sec *secrets.Store) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_instances WHERE plugin_id = ?`, pluginID); err != nil {
+			return fmt.Errorf("%w: an instance is still in use: %v", ErrConflict, err)
+		}
+		for _, stmt := range []string{
+			`INSERT INTO plugin_removal(plugin_id) VALUES (?)`,
+			`DELETE FROM plugins WHERE id = ?`,
+			`DELETE FROM plugin_removal WHERE plugin_id = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, stmt, pluginID); err != nil {
+				return fmt.Errorf("remove plugin: %w", err)
+			}
+		}
+		for _, ref := range refs {
+			if err := sec.Delete(ctx, ref.Scope, ref.Name); err != nil && !errors.Is(err, secrets.ErrNotFound) {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if s.skills != nil {
+		return s.skills.Remove(ctx, pluginID)
+	}
+	return nil
+}

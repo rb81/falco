@@ -1,9 +1,10 @@
-// This file serves the calendar API. A calendar instance is one account
-// (server URL, user name, password) plus an access level chosen by the user.
-// The level decides which tools workers get, and choosing it is the approval:
-// the tools are defined by the calendar adapter, not by the server, so there
-// is no per-tool review. The password is write-only: it can be set and
-// cleared but is never returned.
+// This file serves the calendar API. A calendar instance is one account of
+// any calendar plugin: its settings follow the plugin's declared schema, so
+// this file knows no provider. The instance also has an access level chosen
+// by the user. The level decides which tools workers get, and choosing it is
+// the approval: the tools are defined by the calendar adapter, not by the
+// server, so there is no per-tool review. Secret settings are write-only:
+// they can be set and cleared but are never returned.
 package web
 
 import (
@@ -66,26 +67,29 @@ func (s *Server) loadCalendar(r *http.Request, in plugins.Instance) (calendarVie
 
 // calendarInstance loads a calendar instance by path id or writes a 404.
 func (s *Server) calendarInstance(w http.ResponseWriter, r *http.Request) (plugins.Instance, bool) {
-	inst, err := s.d.Plugins.GetInstance(r.Context(), r.PathValue("id"))
-	if err != nil || inst.PluginID != calendar.PluginID {
+	inst, err := s.instanceOf(r.Context(), r.PathValue("id"), calendar.Adapter)
+	if err != nil {
 		s.fail(w, http.StatusNotFound, "not found")
 		return plugins.Instance{}, false
 	}
 	return inst, true
 }
 
-// getCalendars lists calendar accounts and the access levels on offer.
+// getCalendars lists calendar accounts, the installed calendar plugins with
+// their settings schema, and the access levels on offer.
 func (s *Server) getCalendars(w http.ResponseWriter, r *http.Request) {
-	all, err := s.d.Plugins.ListInstances(r.Context())
+	all, err := s.instancesOfAdapter(r.Context(), calendar.Adapter)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load calendars")
+		return
+	}
+	kinds, err := s.pluginViews(r.Context(), calendar.Adapter)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not load calendars")
 		return
 	}
 	out := []calendarView{}
 	for _, in := range all {
-		if in.PluginID != calendar.PluginID {
-			continue
-		}
 		v, err := s.loadCalendar(r, in)
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not load calendars")
@@ -94,23 +98,24 @@ func (s *Server) getCalendars(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	s.json(w, http.StatusOK, map[string]any{
-		"calendars": out, "access_levels": accessLevels(), "default_access": pluginmeta.DefaultAccess(calendar.Adapter),
+		"calendars": out, "plugins": kinds, "access_levels": accessLevels(), "default_access": pluginmeta.DefaultAccess(calendar.Adapter),
 	})
 }
 
-// calendarIn is the body of calendar create and update requests.
+// calendarIn is the body of calendar create and update requests. Settings are
+// keyed by the plugin's declared setting names. On update only the keys sent
+// change; an empty secret value keeps the stored secret.
 type calendarIn struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	URL           string `json:"url"`
-	Username      string `json:"username"`
-	Password      string `json:"password"`
-	ClearPassword bool   `json:"clear_password"`
-	Access        string `json:"access"`
-	Approve       bool   `json:"approve"`
-	AllowInsecure *bool  `json:"allow_insecure_http"`
-	AllowPrivate  *bool  `json:"allow_private_network"`
-	Enabled       *bool  `json:"enabled"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	PluginID      string         `json:"plugin_id"`
+	Settings      map[string]any `json:"settings"`
+	ClearSecrets  []string       `json:"clear_secrets"`
+	Access        string         `json:"access"`
+	Approve       bool           `json:"approve"`
+	AllowInsecure *bool          `json:"allow_insecure_http"`
+	AllowPrivate  *bool          `json:"allow_private_network"`
+	Enabled       *bool          `json:"enabled"`
 }
 
 // createCalendar adds a calendar account. An empty access level means the
@@ -121,23 +126,27 @@ func (s *Server) createCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, ok := cleanText(in.Name, 100)
-	user, userOK := cleanText(in.Username, 200)
-	if !slug(in.ID) || !ok || !userOK || in.Password == "" || !in.Approve {
-		s.fail(w, http.StatusBadRequest, "an id (lowercase letters, digits, hyphens), a name, a user name, a password and your approval of the destination are required")
+	if !slug(in.ID) || !ok || !in.Approve {
+		s.fail(w, http.StatusBadRequest, "an id (lowercase letters, digits, hyphens), a name and your approval of the destination are required")
 		return
 	}
 	if in.Access != "" && !pluginmeta.ValidAccess(calendar.Adapter, in.Access) {
 		s.fail(w, http.StatusBadRequest, "unknown access level")
 		return
 	}
+	p, err := s.pluginFor(r.Context(), calendar.Adapter, in.PluginID)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
 	insecure, private := in.AllowInsecure != nil && *in.AllowInsecure, in.AllowPrivate != nil && *in.AllowPrivate
-	if msg, ok := checkApprovals(in.URL, insecure, private); !ok {
+	if msg, ok := checkDestinations(p.Meta, in.Settings, insecure, private); !ok {
 		s.fail(w, http.StatusBadRequest, msg)
 		return
 	}
 	inst, err := s.d.Plugins.CreateInstance(r.Context(), plugins.CreateInstanceInput{
-		ID: in.ID, PluginID: calendar.PluginID, PluginVersion: calendar.PluginVersion, Name: name, Enabled: true, Deletable: true,
-		Settings: map[string]any{"url": in.URL, "username": user, "password": in.Password}, Access: in.Access,
+		ID: in.ID, PluginID: p.ID, PluginVersion: p.Version, Name: name, Enabled: true, Deletable: true,
+		Settings: in.Settings, Access: in.Access,
 		ApprovePermissions: true, ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
 	})
 	if err != nil {
@@ -157,9 +166,9 @@ func (s *Server) createCalendar(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusCreated, v)
 }
 
-// updateCalendar changes an account's name, connection details, access level or
-// toggle. A new access level takes effect at once: tools the level no longer
-// allows are removed and refused immediately.
+// updateCalendar changes an account's name, settings, access level or toggle.
+// A new access level takes effect at once: tools the level no longer allows
+// are removed and refused immediately.
 func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 	var in calendarIn
 	if !s.readJSON(w, r, &in) {
@@ -178,6 +187,11 @@ func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "the name is not valid text (100 bytes at most)")
 		return
 	}
+	p, err := s.d.Plugins.GetPlugin(r.Context(), cur.PluginID, cur.PluginVersion)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
 	insecure, private := cur.ApprovedHTTPInsecure, cur.ApprovedPrivateNet
 	if in.AllowInsecure != nil {
 		insecure = *in.AllowInsecure
@@ -185,34 +199,27 @@ func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 	if in.AllowPrivate != nil {
 		private = *in.AllowPrivate
 	}
+	secretNames := map[string]bool{}
+	for _, st := range p.Meta.Settings {
+		if st.Type == "secret" {
+			secretNames[st.Name] = true
+		}
+	}
 	settings := map[string]any{}
 	for k, v := range cur.Settings {
 		settings[k] = v
 	}
-	if in.URL != "" {
-		settings["url"] = in.URL
-	}
-	if in.Username != "" {
-		user, ok := cleanText(in.Username, 200)
-		if !ok {
-			s.fail(w, http.StatusBadRequest, "the user name is not valid")
-			return
+	for k, v := range in.Settings {
+		if secretNames[k] && v == "" {
+			continue
 		}
-		settings["username"] = user
+		settings[k] = v
 	}
-	if in.Password != "" {
-		settings["password"] = in.Password
-	}
-	target, _ := settings["url"].(string)
-	if msg, ok := checkApprovals(target, insecure, private); !ok {
+	if msg, ok := checkDestinations(p.Meta, settings, insecure, private); !ok {
 		s.fail(w, http.StatusBadRequest, msg)
 		return
 	}
-	var clear []string
-	if in.ClearPassword {
-		clear = []string{"password"}
-	}
-	if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, clear, &insecure, &private); err != nil {
+	if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, in.ClearSecrets, &insecure, &private); err != nil {
 		s.pluginErr(w, err)
 		return
 	}
@@ -284,9 +291,9 @@ func (s *Server) testCalendar(w http.ResponseWriter, r *http.Request) {
 		msg := "the server could not be reached or gave an invalid reply"
 		switch {
 		case errors.Is(err, calendar.ErrAuth):
-			msg = "the server rejected the user name or password"
+			msg = "the server rejected the login details"
 		case errors.Is(err, calendar.ErrUnsupported):
-			msg = "no calendars were found at this address; check the CalDAV URL"
+			msg = "no calendars were found with these settings; check the address"
 		case errors.Is(err, calendar.ErrRateLimited):
 			msg = "the server is rate limiting requests; try again later"
 		}

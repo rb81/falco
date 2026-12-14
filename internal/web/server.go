@@ -20,6 +20,7 @@ import (
 
 	"falco/internal/appconfig"
 	"falco/internal/auth"
+	"falco/internal/bundled"
 	"falco/internal/calendar"
 	"falco/internal/inference"
 	"falco/internal/instructions"
@@ -74,9 +75,11 @@ type Deps struct {
 	Policy       *toolpolicy.Store
 	MCP          *mcpclient.Client
 	Calendar     *calendar.Client
-	Gateway      *orchestrator.Gateway
-	Loop         ChatLoop
-	Results      *results.Store
+	// Bundled is optional; without it no bundled plugins are offered.
+	Bundled *bundled.Catalog
+	Gateway *orchestrator.Gateway
+	Loop    ChatLoop
+	Results *results.Store
 	// Usage is optional; without it the usage endpoint reports nothing.
 	Usage   *usage.Store
 	Workers *workers.Store
@@ -174,6 +177,7 @@ func (s *Server) routes() http.Handler {
 	s.settingsRoutes(api)
 	s.mcpRoutes(api)
 	s.calendarRoutes(api)
+	s.pluginRoutes(api)
 	s.chatRoutes(api)
 	s.taskRoutes(api)
 	s.usageRoutes(api)

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"falco/internal/runner"
@@ -162,7 +163,7 @@ func (t *toolRuntime) sync(ctx context.Context) error {
 
 // syncSkills copies the skill of each tool's plugin (core text and the user's
 // preferences) to that tool's own skill, writing only when something differs.
-// MCP tools get the mcp skill, calendar tools the caldav skill, and so on.
+// Each tool gets the skill of its own plugin.
 func (t *toolRuntime) syncSkills(ctx context.Context) error {
 	type source struct {
 		skill skills.Skill
@@ -217,5 +218,30 @@ func (t *toolRuntime) syncSkills(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return t.pruneDerivedSkills(ctx)
+}
+
+// pruneDerivedSkills removes per-tool skill copies whose instance no longer
+// exists, for example after a server, account or plugin was removed.
+func (t *toolRuntime) pruneDerivedSkills(ctx context.Context) error {
+	live := map[string]bool{}
+	for _, b := range t.bound {
+		if _, err := t.pluginOf(ctx, b.Tool.ServerID); err == nil {
+			live[derivedSkillID(b.Name)] = true
+		}
+	}
+	all, err := t.skills.List(ctx)
+	if err != nil {
+		return err
+	}
+	var gone []string
+	for _, sk := range all {
+		if strings.HasPrefix(sk.Core.ID, web.DerivedSkillPrefix) && !live[sk.Core.ID] {
+			gone = append(gone, sk.Core.ID)
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	return t.skills.Remove(ctx, gone...)
 }

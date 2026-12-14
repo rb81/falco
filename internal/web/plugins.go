@@ -1,0 +1,221 @@
+// This file serves the plugin catalog API and the helpers every adapter page
+// uses to find plugins. The web layer never names a plugin: it finds plugins
+// by the adapter in their metadata and learns their settings from their
+// declared schema. Installing and uninstalling is generic too.
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"falco/internal/pluginmeta"
+	"falco/internal/plugins"
+)
+
+// pluginRoutes registers the plugin catalog endpoints.
+func (s *Server) pluginRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/plugins", s.getPlugins)
+	m.HandleFunc("POST /api/plugins/{id}/install", s.installPlugin)
+	m.HandleFunc("DELETE /api/plugins/{id}", s.uninstallPlugin)
+}
+
+// errChoosePlugin means several plugins fit and the request named none.
+var errChoosePlugin = fmt.Errorf("%w: more than one plugin is installed for this; choose one", plugins.ErrInvalid)
+
+// pluginFor returns the plugin to create an instance from. An id picks that
+// plugin, which must belong to the adapter. Without an id the adapter's only
+// installed plugin is used.
+func (s *Server) pluginFor(ctx context.Context, adapter, id string) (plugins.Plugin, error) {
+	if id != "" {
+		p, err := s.d.Plugins.Latest(ctx, id)
+		if err != nil {
+			return plugins.Plugin{}, err
+		}
+		if p.Adapter != adapter {
+			return plugins.Plugin{}, plugins.ErrNotFound
+		}
+		return p, nil
+	}
+	list, err := s.d.Plugins.ListPlugins(ctx, adapter)
+	if err != nil {
+		return plugins.Plugin{}, err
+	}
+	switch len(list) {
+	case 0:
+		return plugins.Plugin{}, plugins.ErrNotFound
+	case 1:
+		return list[0], nil
+	}
+	return plugins.Plugin{}, errChoosePlugin
+}
+
+// instanceOf loads an instance and checks its plugin belongs to the adapter.
+func (s *Server) instanceOf(ctx context.Context, id, adapter string) (plugins.Instance, error) {
+	inst, err := s.d.Plugins.GetInstance(ctx, id)
+	if err != nil {
+		return plugins.Instance{}, err
+	}
+	p, err := s.d.Plugins.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return plugins.Instance{}, err
+	}
+	if p.Adapter != adapter {
+		return plugins.Instance{}, plugins.ErrNotFound
+	}
+	return inst, nil
+}
+
+// instancesOfAdapter lists the instances whose plugin belongs to the adapter.
+func (s *Server) instancesOfAdapter(ctx context.Context, adapter string) ([]plugins.Instance, error) {
+	list, err := s.d.Plugins.ListPlugins(ctx, adapter)
+	if err != nil {
+		return nil, err
+	}
+	ids := map[string]bool{}
+	for _, p := range list {
+		ids[p.ID] = true
+	}
+	all, err := s.d.Plugins.ListInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []plugins.Instance{}
+	for _, in := range all {
+		if ids[in.PluginID] {
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}
+
+// checkDestinations applies the explicit-approval rule (plain http, local or
+// private addresses) to every URL setting the plugin declares.
+func checkDestinations(meta pluginmeta.Metadata, settings map[string]any, insecure, private bool) (string, bool) {
+	for _, st := range meta.Settings {
+		if st.Type != "url" {
+			continue
+		}
+		if v, _ := settings[st.Name].(string); v != "" {
+			if msg, ok := checkApprovals(v, insecure, private); !ok {
+				return msg, false
+			}
+		}
+	}
+	return "", true
+}
+
+// settingViews converts a plugin's declared settings for the browser.
+func settingViews(meta pluginmeta.Metadata) []settingView {
+	out := make([]settingView, 0, len(meta.Settings))
+	for _, st := range meta.Settings {
+		out = append(out, settingView{Name: st.Name, Label: st.Label, Help: st.Help, Type: st.Type, Required: st.Required, Options: st.Options})
+	}
+	return out
+}
+
+// pluginView is one plugin for the catalog and for adapter pages.
+type pluginView struct {
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	Version   string        `json:"version"`
+	Adapter   string        `json:"adapter"`
+	Purpose   string        `json:"purpose"`
+	Installed bool          `json:"installed"`
+	Protected bool          `json:"protected"`
+	Instances int           `json:"instances"`
+	Settings  []settingView `json:"settings"`
+}
+
+// pluginViews lists installed plugins (optionally of one adapter) with their
+// settings schema.
+func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView, error) {
+	list, err := s.d.Plugins.ListPlugins(ctx, adapter)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]pluginView, 0, len(list))
+	for _, p := range list {
+		ins, err := s.d.Plugins.InstancesOf(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose,
+			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta)})
+	}
+	return out, nil
+}
+
+// getPlugins lists installed plugins and the bundled ones that can be installed.
+func (s *Server) getPlugins(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	out, err := s.pluginViews(ctx, "")
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load plugins")
+		return
+	}
+	if s.d.Bundled != nil {
+		offers, err := s.d.Bundled.Offers(ctx)
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not load plugins")
+			return
+		}
+		for _, o := range offers {
+			if !o.Installed {
+				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Settings: []settingView{}})
+			}
+		}
+	}
+	s.json(w, http.StatusOK, map[string]any{"plugins": out})
+}
+
+// installPlugin installs a bundled plugin that is not installed yet.
+func (s *Server) installPlugin(w http.ResponseWriter, r *http.Request) {
+	if s.d.Bundled == nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Bundled.Install(r.Context(), r.PathValue("id")); err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	if s.d.Reload != nil {
+		s.d.Reload(r.Context())
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// uninstallPlugin removes a plugin with all its instances, tool approvals,
+// settings, secrets and skills.
+func (s *Server) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if s.d.Plugins.IsProtected(id) {
+		s.pluginErr(w, plugins.ErrProtected)
+		return
+	}
+	ins, err := s.d.Plugins.InstancesOf(ctx, id)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	for _, in := range ins {
+		if _, err := s.d.Policy.RevokeServer(ctx, in.ID); err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not revoke tool approvals")
+			return
+		}
+	}
+	if err := s.d.Plugins.Uninstall(ctx, id); err != nil {
+		if !errors.Is(err, plugins.ErrNotFound) {
+			s.pluginErr(w, err)
+			return
+		}
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if s.d.Reload != nil {
+		s.d.Reload(ctx)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

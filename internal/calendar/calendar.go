@@ -1,5 +1,5 @@
-// Package calendar is Falco's calendar adapter. It runs a calendar plugin (the
-// bundled caldav plugin today) for each calendar instance and turns what the
+// Package calendar is Falco's calendar adapter. It runs a calendar plugin
+// (any plugin whose metadata names this adapter) for each calendar instance and turns what the
 // plugin returns into a small, fixed set of agent tools.
 //
 // The adapter, not the plugin and not the remote server, owns the tool list:
@@ -28,11 +28,6 @@ import (
 
 // Limits and defaults for calendar requests.
 const (
-	// PluginID is the id of the bundled CalDAV plugin.
-	PluginID = "caldav"
-	// PluginVersion is the current version of the bundled CalDAV plugin. Bump
-	// it with every change to caldav.js; older instances are upgraded to it.
-	PluginVersion = "1.0.1"
 	// Adapter is the adapter name used in plugin metadata and access levels.
 	Adapter = "calendar"
 	// DefaultCallTimeout bounds one calendar operation.
@@ -125,8 +120,9 @@ func (c *Client) instance(ctx context.Context, instanceID string) (plugins.Insta
 }
 
 // invoke runs one plugin operation for an instance and returns the raw JSON
-// output. Only non-secret settings (server URL and user name) go to the plugin;
-// the password is injected by the core into the Authorization header.
+// output. The plugin gets the instance's non-secret settings; secret settings
+// stay in the core and reach the plugin only through its declared secret
+// bindings (for example an authorization header).
 func (c *Client) invoke(ctx context.Context, inst plugins.Instance, op string, req map[string]any) ([]byte, error) {
 	call, settings, err := c.plugins.RuntimeConfig(ctx, inst.ID)
 	if err != nil {
@@ -135,7 +131,7 @@ func (c *Client) invoke(ctx context.Context, inst plugins.Instance, op string, r
 		}
 		return nil, err
 	}
-	req["settings"] = map[string]any{"url": settings["url"], "username": settings["username"]}
+	req["settings"] = settings
 	call.Operation = op
 	call.Request = req
 	call.Limits = pluginrt.Limits{Timeout: c.opts.CallTimeout}

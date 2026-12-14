@@ -200,3 +200,29 @@ func (s *Store) SetPreferences(ctx context.Context, id, text string) error {
 
 const selectSkills = `SELECT c.id, c.version, c.text, COALESCE(p.text, '')
 	FROM skills_core c LEFT JOIN skills_preferences p ON p.skill_id = c.id`
+
+// Remove deletes skills and their preferences. Unknown ids are ignored, so it
+// is safe to call for skills that may already be gone (for example when a
+// plugin is uninstalled).
+func (s *Store) Remove(ctx context.Context, ids ...string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin skill removal: %w", err)
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if !validID(id) {
+			return fmt.Errorf("%w: identifier", ErrInvalid)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM skills_preferences WHERE skill_id = ?`, id); err != nil {
+			return fmt.Errorf("remove skill preferences: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM skills_core WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("remove skill: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit skill removal: %w", err)
+	}
+	return nil
+}

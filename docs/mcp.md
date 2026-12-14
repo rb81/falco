@@ -60,10 +60,11 @@ results fail with `ErrUnsupportedProtocol`.
 - `Client.CallTool(ctx, instanceID, name, args)` raw call, no policy check.
 - `NewIndex(policy, maxBytes)`: `List` gives approved tools (name, one-line
   description) within a byte budget; `Schema` returns one input schema on demand.
-- `SeedExa(ctx, plugins.Store)` installs the plugin and creates the `exa`
-  instance (not deletable, enabled, fixed URL) once. It approves nothing.
-- `RecommendedExaTools` (`web_search_exa`, `web_fetch_exa`) is a suggestion list
-  for one-click consent in the UI. Billable agent tools stay denied.
+- The `exa` instance (not deletable, enabled, fixed URL) is a seed in the
+  `internal/bundled` catalog, created once at startup. It approves nothing. The
+  adapter knows no server by name; the catalog's `RecommendedTools` gives a
+  suggestion list (`web_search_exa`, `web_fetch_exa`) for one-click consent in the
+  UI. Billable agent tools stay denied.
 
 Errors: `ErrAuth`, `ErrRateLimited`, `ErrTimeout`, `ErrUnsupportedProtocol`,
 `ErrMalformed`, `ErrServer`, `ErrServerDisabled`, `ErrToolDenied`,

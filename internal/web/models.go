@@ -20,8 +20,6 @@ import (
 )
 
 const (
-	// providerPlugin is the bundled inference plugin providers are instances of.
-	providerPlugin = "openai-compatible"
 	// testTimeout bounds one capability test (text plus tool call).
 	testTimeout = 2 * time.Minute
 	// maxModelBytes bounds a model identifier.
@@ -78,10 +76,12 @@ func viewInstance(in plugins.Instance) instanceView {
 
 // settingView describes one field of the provider form.
 type settingView struct {
-	Name     string `json:"name"`
-	Label    string `json:"label"`
-	Type     string `json:"type"`
-	Required bool   `json:"required"`
+	Name     string   `json:"name"`
+	Label    string   `json:"label"`
+	Help     string   `json:"help,omitempty"`
+	Type     string   `json:"type"`
+	Required bool     `json:"required"`
+	Options  []string `json:"options,omitempty"`
 }
 
 // roleView is the saved model of a role or worker model preset.
@@ -100,16 +100,14 @@ type roleView struct {
 // getModels returns providers, roles and worker models in one reply.
 func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	list, err := s.d.Plugins.ListInstances(ctx)
+	list, err := s.instancesOfAdapter(ctx, "inference")
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not load providers")
 		return
 	}
 	providers := []instanceView{}
 	for _, in := range list {
-		if in.PluginID == providerPlugin {
-			providers = append(providers, viewInstance(in))
-		}
+		providers = append(providers, viewInstance(in))
 	}
 	roles := map[string]*roleView{}
 	for _, role := range []string{appconfig.RoleOrchestrator, appconfig.RoleWorker} {
@@ -165,6 +163,7 @@ func (s *Server) getCatalog(w http.ResponseWriter, r *http.Request) {
 type providerIn struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
+	PluginID      string `json:"plugin_id"`
 	BaseURL       string `json:"base_url"`
 	APIKey        string `json:"api_key"`
 	ClearAPIKey   bool   `json:"clear_api_key"`
@@ -221,7 +220,8 @@ func (s *Server) pluginErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// createProvider adds an OpenAI-compatible provider instance.
+// createProvider adds an inference provider instance. The inference adapter
+// defines the settings base_url and api_key; the plugin is chosen by adapter.
 func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	var in providerIn
 	if !s.readJSON(w, r, &in) {
@@ -241,7 +241,7 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	if in.APIKey != "" {
 		settings["api_key"] = in.APIKey
 	}
-	p, err := s.d.Plugins.GetPlugin(r.Context(), providerPlugin, bundledVersion)
+	p, err := s.pluginFor(r.Context(), "inference", in.PluginID)
 	if err != nil {
 		s.pluginErr(w, err)
 		return
@@ -257,9 +257,6 @@ func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusCreated, viewInstance(inst))
 }
 
-// bundledVersion is the version of the bundled first-party plugins.
-const bundledVersion = "1.1.0"
-
 // updateProvider changes a provider's name, address, key or enabled state.
 // The key is write-only: an empty value keeps the stored key.
 func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
@@ -268,8 +265,8 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &in) {
 		return
 	}
-	cur, err := s.d.Plugins.GetInstance(r.Context(), id)
-	if err != nil || cur.PluginID != providerPlugin {
+	cur, err := s.instanceOf(r.Context(), id, "inference")
+	if err != nil {
 		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -338,7 +335,7 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if cur, err := s.d.Plugins.GetInstance(ctx, id); err != nil || cur.PluginID != providerPlugin {
+	if _, err := s.instanceOf(ctx, id, "inference"); err != nil {
 		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -352,7 +349,7 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 // listProviderModels asks a provider for its own model list (optional help).
 func (s *Server) listProviderModels(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if cur, err := s.d.Plugins.GetInstance(r.Context(), id); err != nil || cur.PluginID != providerPlugin {
+	if _, err := s.instanceOf(r.Context(), id, "inference"); err != nil {
 		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -396,8 +393,7 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request, in *modelIn) (str
 		return false, false
 	}
 	in.Model = model
-	inst, err := s.d.Plugins.GetInstance(r.Context(), in.InstanceID)
-	if err != nil || inst.PluginID != providerPlugin {
+	if _, err := s.instanceOf(r.Context(), in.InstanceID, "inference"); err != nil {
 		s.fail(w, http.StatusBadRequest, "unknown provider")
 		return false, false
 	}

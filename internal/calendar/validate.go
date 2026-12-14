@@ -367,8 +367,8 @@ func cleanCalendar(c Calendar) (Calendar, error) {
 	return c, nil
 }
 
-// utcCompact converts a validated time to the compact UTC form CalDAV time
-// ranges use (YYYYMMDDTHHMMSSZ). Dates and local times are read as UTC; the
+// utcCompact converts a validated time to the compact UTC form the plugin
+// interface uses for time ranges (YYYYMMDDTHHMMSSZ). Dates and local times are read as UTC; the
 // range is only a filter, so a few hours of slack is harmless.
 func utcCompact(s string) (string, error) {
 	p, err := parseTime(s)

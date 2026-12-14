@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -18,6 +19,13 @@ var (
 	versionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 	headerPattern  = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 )
+
+// Adapters lists the adapters built into the core. A plugin names exactly one
+// of them; adding an adapter is a core change.
+var Adapters = []string{"inference", "mcp", "calendar"}
+
+// IsAdapter reports whether name is a built-in adapter.
+func IsAdapter(name string) bool { return slices.Contains(Adapters, name) }
 
 // validate checks cross-field rules that YAML types alone cannot express.
 func (m *Metadata) validate(root *yaml.Node) error {
@@ -36,7 +44,7 @@ func (m *Metadata) validate(root *yaml.Node) error {
 			return fmt.Errorf("version has a numeric prerelease with a leading zero")
 		}
 	}
-	if m.Adapter != "inference" && m.Adapter != "mcp" && m.Adapter != "calendar" {
+	if !IsAdapter(m.Adapter) {
 		return fmt.Errorf("unknown adapter %q", m.Adapter)
 	}
 	if !hasField(root, "permissions") {

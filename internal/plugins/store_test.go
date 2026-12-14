@@ -358,3 +358,77 @@ func TestAccessLevels(t *testing.T) {
 		t.Fatalf("access rows left after delete: %d", n)
 	}
 }
+
+// TestUninstallLeavesNothingBehind checks that uninstalling removes every
+// version, instance, secret and the skill, that protected plugins are refused,
+// and that plugin rows stay immutable outside the uninstall path.
+func TestUninstallLeavesNothingBehind(t *testing.T) {
+	st, sk := newPluginFixture(t)
+	ctx := context.Background()
+	p, err := st.InstallBuiltIn(ctx, testInferencePlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateInstance(ctx, CreateInstanceInput{
+		ID: "one", PluginID: p.ID, PluginVersion: p.Version, Name: "One", Enabled: true, Deletable: true,
+		Settings: map[string]any{"base_url": "https://example.com/v1", "api_key": "sekret-value-123"}, ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM plugins`); err == nil {
+		t.Fatal("plugin rows must be immutable outside uninstall")
+	}
+
+	st.Protect(p.ID)
+	if err := st.Uninstall(ctx, p.ID); !errors.Is(err, ErrProtected) || !errors.Is(err, ErrConflict) {
+		t.Fatalf("protected plugin uninstall = %v", err)
+	}
+	st.mu.Lock()
+	delete(st.protected, p.ID)
+	st.mu.Unlock()
+
+	if err := st.Uninstall(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Latest(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("plugin still present: %v", err)
+	}
+	if _, err := st.GetInstance(ctx, "one"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("instance still present: %v", err)
+	}
+	if has, err := sk.Has(ctx, p.ID); err != nil || has {
+		t.Fatalf("skill still present: %v %v", has, err)
+	}
+	for _, table := range []string{"plugins", "plugin_instances", "instance_access", "instance_health", "plugin_removal"} {
+		var n int
+		if err := st.db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("%s still has %d rows (%v)", table, n, err)
+		}
+	}
+	var secretsLeft int
+	if err := st.db.QueryRowContext(ctx, `SELECT count(*) FROM secrets`).Scan(&secretsLeft); err == nil && secretsLeft != 0 {
+		t.Fatalf("%d secrets left", secretsLeft)
+	}
+	if err := st.Uninstall(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second uninstall = %v", err)
+	}
+}
+
+// TestListPluginsByAdapter checks the newest version per plugin is returned.
+func TestListPluginsByAdapter(t *testing.T) {
+	st, _ := newPluginFixture(t)
+	ctx := context.Background()
+	if _, err := st.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InstallBuiltIn(ctx, strings.Replace(testInferencePlugin, "version: 1.0.0", "version: 1.1.0", 1)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.ListPlugins(ctx, "inference")
+	if err != nil || len(got) != 1 || got[0].Version != "1.1.0" {
+		t.Fatalf("inference plugins = %+v, %v", got, err)
+	}
+	if got, err := st.ListPlugins(ctx, "calendar"); err != nil || len(got) != 0 {
+		t.Fatalf("calendar plugins = %+v, %v", got, err)
+	}
+}

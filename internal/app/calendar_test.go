@@ -23,8 +23,12 @@ func TestCalendarAccounts(t *testing.T) {
 	c := s.c
 	c.login(true)
 
-	body := map[string]any{"id": "work", "name": "Work", "url": srv.URL + "/dav/", "username": "me@example.com",
-		"password": secret, "approve": true}
+	// Calendar plugins are optional: none is installed until the user picks one.
+	c.must(http.StatusNotFound, "POST", "/api/calendars", map[string]any{"id": "x", "name": "X", "approve": true})
+	c.must(http.StatusNoContent, "POST", "/api/plugins/caldav/install", nil)
+
+	body := map[string]any{"id": "work", "name": "Work", "plugin_id": "caldav", "approve": true,
+		"settings": map[string]any{"url": srv.URL + "/dav/", "username": "me@example.com", "password": secret}}
 	c.must(http.StatusBadRequest, "POST", "/api/calendars", body) // plain http and loopback need acceptance
 	body["allow_insecure_http"], body["allow_private_network"] = true, true
 	body["access"] = "nonsense"
@@ -66,4 +70,12 @@ func TestCalendarAccounts(t *testing.T) {
 	}
 	c.must(http.StatusNoContent, "DELETE", "/api/calendars/work", nil)
 	c.must(http.StatusNotFound, "PUT", "/api/calendars/work", map[string]any{"access": "read"})
+
+	// Uninstalling removes the plugin everywhere; protected plugins refuse.
+	c.must(http.StatusNoContent, "DELETE", "/api/plugins/caldav", nil)
+	c.must(http.StatusNotFound, "POST", "/api/calendars", map[string]any{"id": "y", "name": "Y", "approve": true})
+	c.must(http.StatusConflict, "DELETE", "/api/plugins/openai-compatible", nil)
+	if list := c.must(http.StatusOK, "GET", "/api/plugins", nil); strings.Contains(list, `"installed":true,"id":"caldav"`) {
+		t.Fatalf("caldav still installed: %s", list)
+	}
 }

@@ -113,6 +113,8 @@ type Store struct {
 	skills   *skills.Store
 	redactor *LiveRedactor
 	mu       sync.Mutex
+	// protected holds the ids of plugins that cannot be uninstalled.
+	protected map[string]bool
 }
 
 // NewStore creates a plugin store over an initialized v10 database.
