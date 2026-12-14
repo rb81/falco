@@ -182,6 +182,12 @@ func (sc *socketConn) upgrade(ctx context.Context) error {
 	hctx, cancel := context.WithTimeout(ctx, httpegress.Timeout)
 	defer cancel()
 	if err := tc.HandshakeContext(hctx); err != nil {
+		// A server that answers in plain text is on a port that expects the
+		// connection to start unencrypted, so say what to change.
+		var rh tls.RecordHeaderError
+		if errors.As(err, &rh) {
+			return fmt.Errorf("tls handshake failed: the server did not answer with TLS on this port; try the other connection security setting or port (%w)", err)
+		}
 		return fmt.Errorf("tls handshake failed: %w", err)
 	}
 	sc.conn = tc
