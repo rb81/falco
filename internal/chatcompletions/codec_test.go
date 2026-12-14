@@ -33,8 +33,8 @@ func TestHistoricalSkillLoadsRemainData(t *testing.T) {
 	if err := json.Unmarshal(encoded, &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Tools) != 0 || body.ToolChoice != "" {
-		t.Fatal("historical replay advertised tools")
+	if len(body.Tools) != 1 || body.Tools[0].Function.Name != finishTool {
+		t.Fatal("historical replay advertised tools other than finish")
 	}
 	request.CoreSkillLoading = false
 	if _, err := EncodeWorker(request); !errors.Is(err, ErrInvalidRequest) {
@@ -537,7 +537,7 @@ func TestEncodeWorkerPreservesHistoryAndToolMetadata(t *testing.T) {
 		result.Text != "untrusted output" || result.ResultID != "r" || result.Bytes != 16 || result.ChunkCount != 1 {
 		t.Fatalf("tool text or metadata was lost: %#v, %v", result, err)
 	}
-	if len(body.Tools) != 1 || body.Tools[0].Function.Name != "read" ||
+	if len(body.Tools) != 2 || body.Tools[1].Function.Name != finishTool || body.Tools[0].Function.Name != "read" ||
 		!strings.Contains(body.Tools[0].Function.Description, "dispatcher must validate") ||
 		!json.Valid(body.Tools[0].Function.Parameters) || body.ParallelToolCalls {
 		t.Fatalf("worker tools were not bounded: %#v", body)
@@ -721,6 +721,21 @@ func TestDecodeWorkerResponseRejectsMalformedOutput(t *testing.T) {
 	}
 }
 
+// TestFinishToolCompletesWorker checks that a finish call becomes the result
+// and that a worker cannot define a tool with the reserved name.
+func TestFinishToolCompletesWorker(t *testing.T) {
+	body := `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"finish","arguments":"{\"output\":\"result\",\"summary\":\"done\"}"}}]}}]}`
+	turn, err := DecodeWorkerResponse([]byte(body), []string{"read"})
+	if err != nil || turn.Complete == nil || turn.Complete.Output != "result" || turn.Complete.Summary != "done" {
+		t.Fatalf("finish call not completed: %#v, %v", turn, err)
+	}
+	empty := strings.Replace(body, `\"output\":\"result\"`, `\"output\":\" \"`, 1)
+	empty = strings.Replace(empty, `\"summary\":\"done\"`, `\"summary\":\"\"`, 1)
+	if _, err := DecodeWorkerResponse([]byte(empty), []string{"read"}); !errors.Is(err, ErrMalformedResponse) {
+		t.Fatalf("empty finish accepted: %v", err)
+	}
+}
+
 // TestParseCompletionIsForgiving accepts the ways models commonly bend the
 // final-answer format instead of failing the worker.
 func TestParseCompletionIsForgiving(t *testing.T) {
@@ -730,6 +745,9 @@ func TestParseCompletionIsForgiving(t *testing.T) {
 		{"missing summary", `{"output":"result"}`, "result", "result"},
 		{"extra field", `{"output":"result","summary":"done","extra":true}`, "result", "done"},
 		{"plain text", "Just the answer.", "Just the answer.", "Just the answer."},
+		{"opening remarks", "Here is my result:\n{\"output\":\"result\",\"summary\":\"done\"}\nHope that helps.", "result", "done"},
+		{"remarks and ticks", "Sure! ```json\n{\"output\":\"a {b} c\",\"summary\":\"s\"}\n```", "a {b} c", "s"},
+		{"other braces first", "Notes {not json} then {\"output\":\"x\",\"summary\":\"y\"}", "x", "y"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

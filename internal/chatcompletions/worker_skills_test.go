@@ -86,7 +86,7 @@ func TestDefaultWorkerCodecPreservesExternalLoadSkillAlias(t *testing.T) {
 			return runner.Turn{}, err
 		}
 		if request.CoreSkillLoading || len(request.SkillIndex) != 0 || len(request.Skills) != 0 || len(request.SkillPlaceholders) != 0 ||
-			(len(body.Tools) != 1 && !request.WrapUp) || (len(body.Tools) == 1 && string(body.Tools[0].Function.Parameters) != `{"type":"object","additionalProperties":true}`) {
+			(len(body.Tools) != 2 && !request.WrapUp) || (len(body.Tools) == 2 && string(body.Tools[0].Function.Parameters) != `{"type":"object","additionalProperties":true}`) {
 			return runner.Turn{}, errors.New("default external alias acquired core skill metadata or schema")
 		}
 		if turns == 1 {

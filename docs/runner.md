@@ -15,9 +15,14 @@ exclusive application ownership. `SetLoopThreshold` and `SetAssociations`
 change the loop threshold and the tool associations of a running runner; they
 apply to the next step.
 
-Each model turn requests one tool or returns a final output and summary. The codec is forgiving about the final
-message: a code block, extra fields or a missing summary are accepted, and
-plain text becomes the output (the summary is then taken from its start). The
+Each model turn requests one tool or returns a final output and summary.
+Workers are given a built-in `finish` tool (strict `output` and `summary`
+string arguments, also in the wrap-up turn), so the answer is schema-checked
+wherever tool calling is. It is never run; the call becomes the result, and the
+name is reserved. If a model replies in text instead, the codec finds the
+`{output, summary}` object anywhere in it (after opening remarks, inside a code
+block, with extra fields or a missing summary); plain text becomes the output
+and the summary is taken from its start. The
 runner checks the worker's tool list before dispatch and passes the worker ID
 to the dispatcher. It does not yet enforce global enable/disable settings,
 tool-specific schemas or destination policy. Those controls must be implemented

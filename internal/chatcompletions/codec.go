@@ -314,6 +314,15 @@ func DecodeConversationResponse(data []byte, request orchestrator.ConversationRe
 	}
 }
 
+// finishTool is the name of the built-in tool a worker calls to hand in its
+// answer. Providers check tool arguments against the schema, which gives a
+// structured answer on any model that supports tools (the text fallback in
+// parseCompletion covers the rest). It is never run; it becomes the result.
+const finishTool = "finish"
+
+// finishSchema is the strict argument schema of the finish tool.
+const finishSchema = `{"type":"object","properties":{"output":{"type":"string","description":"The full answer or findings, in plain text or Markdown."},"summary":{"type":"string","description":"One or two sentences saying what was found."}},"required":["output","summary"],"additionalProperties":false}`
+
 // EncodeWorker builds a bounded JSON request from the worker runner contract.
 func EncodeWorker(request runner.Request) ([]byte, error) {
 	definition := request.Definition
@@ -335,7 +344,7 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 	body.Messages = append(body.Messages,
 		textMessage("developer", "", policy),
 		textMessage("developer", "",
-			fmt.Sprintf("When completing without a tool call, return one JSON object with exactly two string fields: output and summary. Do not use a code block. The caller enforces a limit of %d tool calls and %d seconds; these are not model guarantees.",
+			fmt.Sprintf("When you are done, call the finish tool with your output and a short summary. If you cannot call it, reply with one JSON object holding the string fields output and summary. The caller enforces a limit of %d tool calls and %d seconds; these are not model guarantees.",
 				definition.MaxToolCalls, definition.MaxSeconds)+" "+workerBudgetNote(request)))
 	body.Messages = append(body.Messages,
 		textMessage("user", "worker_goal", definition.Goal),
@@ -375,6 +384,9 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 			return nil, requestError(ErrUnsupportedRequest, "worker tool name cannot be represented")
 		}
 		allowed[name] = true
+	}
+	if allowed[finishTool] {
+		return nil, requestError(ErrUnsupportedRequest, "worker tool name is reserved")
 	}
 	if len(definition.Tools) > maxWorkerTools && !(request.CoreSkillLoading && allowed[runner.LoadSkillTool]) {
 		return nil, requestError(ErrInvalidRequest, "too many worker tools")
@@ -499,7 +511,7 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 	if len(body.Messages) > maxWorkerMessages*2+6+skills.MaxBundleSkills*2 {
 		return nil, requestError(ErrInvalidRequest, "worker protocol message count exceeds byte bound")
 	}
-	if len(definition.Tools) > 0 && !request.WrapUp {
+	if !request.WrapUp {
 		for _, name := range definition.Tools {
 			parameters := json.RawMessage(`{"type":"object","additionalProperties":true}`)
 			description := "Call this configured worker tool. The runner checks the allowlist and JSON-object shape; its dispatcher must validate tool-specific arguments."
@@ -515,10 +527,16 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 				},
 			})
 		}
-		body.ToolChoice = "auto"
-		parallel := false
-		body.ParallelToolCalls = &parallel
 	}
+	// The finish tool is always offered, even in the wrap-up turn, so the
+	// answer arrives as schema-checked arguments.
+	body.Tools = append(body.Tools, chatTool{Type: "function", Function: chatFunction{
+		Name: finishTool, Description: "Hand in your final answer. Call this when the task is done or you cannot do more.",
+		Parameters: json.RawMessage(finishSchema),
+	}})
+	body.ToolChoice = "auto"
+	parallel := false
+	body.ParallelToolCalls = &parallel
 	return marshalRequest(body)
 }
 
@@ -526,8 +544,8 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 // models tend to keep researching until the budget runs out and return nothing.
 func workerBudgetNote(request runner.Request) string {
 	if request.WrapUp {
-		return "No tool calls or time remain. Do not call tools. Using only what you have already gathered, return the " +
-			"completion JSON now with your best answer, and say plainly what you could not confirm."
+		return "No tool calls or time remain. Do not call any tool except finish. Using only what you have already gathered, call " +
+			"finish now with your best answer, and say plainly what you could not confirm."
 	}
 	note := "Work efficiently: search results already include page text, so fetch a page only when the text is " +
 		"missing or too thin. Most questions need 3 to 8 tool calls: run a few different searches, then answer. Stop researching as soon as you can answer, and do not repeat a query that worked. If a tool reports an error such as a rate limit, try another tool or answer with what you have."
@@ -578,9 +596,17 @@ func DecodeWorkerResponse(data []byte, allowedTools []string) (runner.Turn, erro
 		if len(choice.Message.ToolCalls) != 1 {
 			return runner.Turn{}, responseError(ErrUnsupportedResponse, "exactly one tool call is supported")
 		}
-		call, err := decodeToolCall(choice.Message.ToolCalls[0], stringSet(allowedTools), maxWorkerArguments)
+		allowedNames := stringSet(append(append([]string{}, allowedTools...), finishTool))
+		call, err := decodeToolCall(choice.Message.ToolCalls[0], allowedNames, maxWorkerArguments)
 		if err != nil {
 			return runner.Turn{}, err
+		}
+		if call.Name == finishTool {
+			output, summary, ok := parseCompletion(call.Arguments)
+			if !ok {
+				return runner.Turn{}, responseError(ErrMalformedResponse, "finish needs a non-empty answer")
+			}
+			return runner.Turn{Complete: &runner.Completion{Output: output, Summary: summary}}, nil
 		}
 		partial := ""
 		if choice.Message.Content != nil {
@@ -672,9 +698,11 @@ func decodeToolCall(call chatToolCall, allowed map[string]bool, maxArguments int
 	return call.Function, nil
 }
 
-// parseCompletion reads a worker's final message. Models often ignore the
-// exact format, so it accepts the {output, summary} object (also inside a code
-// block, with extra fields, or missing one of the two) and, failing that,
+// parseCompletion reads a worker's final answer, from the finish tool's
+// arguments or from plain message text. Models often ignore the exact format,
+// so it finds the {output, summary} object anywhere in the text (after
+// opening remarks, inside a code block, with extra fields, or missing one of
+// the two) and, failing that,
 // treats the whole text as the answer. A missing summary is taken from the
 // start of the answer. It reports false only for empty or oversized text.
 func parseCompletion(content string) (output, summary string, ok bool) {
@@ -682,16 +710,11 @@ func parseCompletion(content string) (output, summary string, ok bool) {
 	if text == "" || !validText(text, maxWorkerOutput) {
 		return "", "", false
 	}
-	candidate := text
-	if strings.HasPrefix(candidate, "```") {
-		candidate = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(candidate, "```"), "```"))
-		candidate = strings.TrimSpace(strings.TrimPrefix(candidate, "json"))
-	}
 	var fields struct {
 		Output  *string `json:"output"`
 		Summary *string `json:"summary"`
 	}
-	if json.Unmarshal([]byte(candidate), &fields) == nil && (fields.Output != nil || fields.Summary != nil) {
+	if completionObject(text, &fields) {
 		if fields.Output != nil {
 			output = strings.TrimSpace(*fields.Output)
 		}
@@ -717,6 +740,30 @@ func parseCompletion(content string) (output, summary string, ok bool) {
 		return "", "", false
 	}
 	return output, summary, true
+}
+
+// completionObject looks for a JSON object with an "output" or "summary"
+// field anywhere in the text, so opening remarks, code-block ticks and trailing
+// notes around the object are ignored. It tries each "{" in turn.
+func completionObject(text string, target any) bool {
+	for start := strings.Index(text, "{"); start >= 0 && start < len(text); {
+		decoder := json.NewDecoder(strings.NewReader(text[start:]))
+		var raw map[string]json.RawMessage
+		if decoder.Decode(&raw) == nil {
+			_, hasOutput := raw["output"]
+			_, hasSummary := raw["summary"]
+			if hasOutput || hasSummary {
+				encoded, _ := json.Marshal(raw)
+				return json.Unmarshal(encoded, target) == nil
+			}
+		}
+		next := strings.Index(text[start+1:], "{")
+		if next < 0 {
+			break
+		}
+		start += 1 + next
+	}
+	return false
 }
 
 // decodeStrictJSON rejects trailing data and fields outside a typed completion envelope.
