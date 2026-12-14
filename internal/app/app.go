@@ -136,6 +136,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if _, err := pluginStore.InstallBuiltIn(ctx, bundled.CalDAV); err != nil {
 		return nil, fmt.Errorf("install calendar plugin: %w", err)
 	}
+	if err := pluginStore.UpgradeInstances(ctx, calendar.PluginID, calendar.PluginVersion); err != nil {
+		return nil, fmt.Errorf("upgrade calendar instances: %w", err)
+	}
 	if err := mcpclient.SeedExa(ctx, pluginStore); err != nil {
 		return nil, fmt.Errorf("seed Exa: %w", err)
 	}

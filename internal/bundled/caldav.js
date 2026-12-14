@@ -2,7 +2,7 @@
 ---
 id: caldav
 name: CalDAV calendar
-version: 1.0.0
+version: 1.0.1
 adapter: calendar
 purpose: Read and manage events in any CalDAV calendar account using a user name and password.
 permissions:
@@ -259,11 +259,25 @@ function decodeURIComponentSafe(s) {
   try { return decodeURIComponent(s); } catch (e) { return s; }
 }
 
+// startPoint reads the configured URL. A bare server address with nothing
+// there (404) is retried at the standard principal path used by Fastmail and
+// several other servers, because redirects from /.well-known/caldav are not
+// followed.
+async function startPoint(conn) {
+  try {
+    return await propfind(conn, conn.path, '0');
+  } catch (e) {
+    if (conn.path !== '/' || !String(e && e.message || e).startsWith('cal_not_found')) throw e;
+    const who = encodeURIComponent(conn.user).replace(/%40/g, '@');
+    return propfind(conn, '/dav/principals/user/' + who + '/', '0');
+  }
+}
+
 // list_calendars finds the account's calendars. It accepts a server root, a
 // principal, a calendar home or a single calendar as the configured URL.
 async function list_calendars(req) {
   const conn = connection(req);
-  const first = (await propfind(conn, conn.path, '0'))[0];
+  const first = (await startPoint(conn))[0];
   if (!first) fail('malformed', 'empty reply');
   if (isCalendar(first.props)) return { calendars: [calendarInfo(first)] };
   let home = hrefProp(conn, first.props, 'calendar-home-set');
@@ -508,18 +522,48 @@ async function list_events(req) {
     '<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="' + xmlEscape(req.range_start) +
     '" end="' + xmlEscape(req.range_end) + '"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
   const res = await dav(conn, 'REPORT', req.calendar_id, { 'content-type': 'application/xml; charset=utf-8', 'depth': '1' }, body);
-  const events = [];
-  let truncated = false;
+  // Some servers (Zoho) answer the query with only hrefs and etags and leave
+  // the event data out. Those events are fetched with calendar-multiget below.
+  const found = [];
+  const missing = [];
   for (const r of multistatus(conn, res.body)) {
+    if (r.href === req.calendar_id) continue;
     const data = child(r.props, 'calendar-data');
-    if (!data) continue;
-    const comp = masterEvent(parseIcs(data.text));
-    const ev = comp ? toEvent(conn, r.href, childText(r.props, 'getetag'), comp) : null;
+    if (data) found.push({ href: r.href, etag: childText(r.props, 'getetag'), text: data.text });
+    else if (childText(r.props, 'getetag')) missing.push(r.href);
+  }
+  // Fetch only as many as can still be shown (one extra detects truncation).
+  const wanted = missing.slice(0, Math.max(0, limit + 1 - found.length));
+  for (let i = 0; i < wanted.length; i += MULTIGET_BATCH) {
+    found.push(...await multiget(conn, req.calendar_id, wanted.slice(i, i + MULTIGET_BATCH)));
+  }
+  const events = [];
+  let truncated = missing.length > wanted.length;
+  for (const f of found) {
+    const comp = masterEvent(parseIcs(f.text));
+    const ev = comp ? toEvent(conn, f.href, f.etag, comp) : null;
     if (!ev) continue;
     if (events.length >= limit) { truncated = true; break; }
     events.push(ev);
   }
   return { events, truncated };
+}
+
+// MULTIGET_BATCH is how many events one calendar-multiget request asks for.
+const MULTIGET_BATCH = 50;
+
+// multiget fetches the data of the given event hrefs in one request and returns
+// [{href, etag, text}]. Hrefs that come back without data are left out.
+async function multiget(conn, calendarHref, hrefs) {
+  const body = '<?xml version="1.0" encoding="utf-8"?><c:calendar-multiget ' + NS_DAV + '><d:prop><d:getetag/><c:calendar-data/></d:prop>' +
+    hrefs.map((h) => '<d:href>' + xmlEscape(h) + '</d:href>').join('') + '</c:calendar-multiget>';
+  const res = await dav(conn, 'REPORT', calendarHref, { 'content-type': 'application/xml; charset=utf-8', 'depth': '1' }, body);
+  const out = [];
+  for (const r of multistatus(conn, res.body)) {
+    const data = child(r.props, 'calendar-data');
+    if (data) out.push({ href: r.href, etag: childText(r.props, 'getetag'), text: data.text });
+  }
+  return out;
 }
 
 // get_event returns one event.

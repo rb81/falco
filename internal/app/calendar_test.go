@@ -56,6 +56,9 @@ func TestCalendarAccounts(t *testing.T) {
 	if code != http.StatusBadGateway || strings.Contains(text, secret) || !strings.Contains(text, "rejected") {
 		t.Fatalf("test of refused login: %d %s", code, text)
 	}
+	if after := c.must(http.StatusOK, "GET", "/api/calendars", nil); !strings.Contains(after, `"state":"error"`) || !strings.Contains(after, `"checked_at"`) {
+		t.Fatalf("the check result must be remembered with its time: %s", after)
+	}
 	c.must(http.StatusNoContent, "DELETE", "/api/calendars/work", nil)
 	c.must(http.StatusNotFound, "PUT", "/api/calendars/work", map[string]any{"access": "read"})
 }

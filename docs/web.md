@@ -71,12 +71,12 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   description), `skills`, `skills/{id}`
   (preferences only; core text is not editable).
 - Tools (MCP): `mcp` (each server carries a `health` state: `ok`, `error`,
-  `unchecked` or `off`, set by the last `discover`), `mcp/servers`, `…/{id}/discover`, `…/{id}/tools/{name}`
+  `unchecked` or `off`, set by the last `discover` and stored in the database), `mcp/servers`, `…/{id}/discover`, `…/{id}/tools/{name}`
   (approve with the version you saw; 409 if it changed). New tools are denied
   until approved. The Exa instance can be toggled and given a key, but cannot be
   deleted or re-addressed.
 - Calendars: `calendars` (accounts, `access_levels`, `default_access`), `POST calendars`,
-  `PUT/DELETE calendars/{id}`, `calendars/{id}/test`. The password is write-only;
+  `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). The password is write-only;
   changing `access` resyncs tools at once. See [calendar](calendar.md).
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,

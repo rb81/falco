@@ -273,6 +273,40 @@ permissions:
 export default {};
 `
 
+// TestHealth checks that a check result is stored, replaced, bounded and
+// removed together with its instance.
+func TestHealth(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testCalendarPlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{ID: "cal", PluginID: "test-calendar", PluginVersion: "1.0.0", Name: "Cal", Enabled: true, Deletable: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.GetHealth(ctx, "cal"); ok || err != nil {
+		t.Fatalf("never-checked instance: ok=%v err=%v", ok, err)
+	}
+	if err := store.SetHealth(ctx, "cal", "error", strings.Repeat("x", 900)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetHealth(ctx, "cal", "ok", ""); err != nil {
+		t.Fatal(err)
+	}
+	if h, ok, _ := store.GetHealth(ctx, "cal"); !ok || h.State != "ok" || h.CheckedAt == "" {
+		t.Fatalf("latest result must replace the earlier one: %+v", h)
+	}
+	if err := store.SetHealth(ctx, "cal", "maybe", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown state must be rejected, got %v", err)
+	}
+	if err := store.DeleteInstance(ctx, "cal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := store.GetHealth(ctx, "cal"); ok {
+		t.Fatal("health must go with the instance")
+	}
+}
+
 // TestAccessLevels checks that calendar instances default to the least access,
 // that levels can be changed, and that other adapters cannot have a level.
 func TestAccessLevels(t *testing.T) {

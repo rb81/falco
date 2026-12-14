@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 14
+const CurrentSchemaVersion = 15
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -214,6 +214,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV14(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV15(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -590,6 +593,27 @@ func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error 
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("rebuild plugins table: %w", err)
 		}
+	}
+	return nil
+}
+
+// migrateV15 adds the stored result of the latest connection check for each
+// plugin instance, so the settings page can say when it last looked and what
+// it found, even after a restart.
+func migrateV15(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 15 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS instance_health (
+ instance_id TEXT PRIMARY KEY REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ state TEXT NOT NULL CHECK(state IN ('ok', 'error')),
+ detail TEXT NOT NULL CHECK(length(detail) <= 500),
+ checked_at TEXT NOT NULL
+)`); err != nil {
+		return fmt.Errorf("create instance health: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 15"); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
 	}
 	return nil
 }

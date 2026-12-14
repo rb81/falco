@@ -55,6 +55,12 @@ type fakeCalDAV struct {
 	override func(href string) (string, bool)
 	// badHref makes REPORT answer with a path-traversal href.
 	badHref bool
+	// lazyData makes calendar-query answer with hrefs and etags only (as Zoho
+	// does); the data comes only from calendar-multiget.
+	lazyData bool
+	// noRoot makes the server root answer 404 while the principal path under
+	// /dav/principals/user/ still works (as Fastmail does).
+	noRoot bool
 }
 
 // object is one stored calendar object.
@@ -83,7 +89,7 @@ func (f *fakeCalDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.propfind(w, path, r.Header.Get("Depth"))
 	case "REPORT":
 		f.reports = append(f.reports, string(body))
-		f.report(w, path)
+		f.report(w, path, string(body))
 	case "GET":
 		if f.override != nil {
 			if text, ok := f.override(path); ok {
@@ -151,8 +157,12 @@ func (f *fakeCalDAV) propfind(w http.ResponseWriter, path, depth string) {
 	}
 	switch path {
 	case "/", "":
+		if f.noRoot {
+			w.WriteHeader(404)
+			return
+		}
 		multistatus(w, resp("/", `<D:current-user-principal><D:href>/principals/me/</D:href></D:current-user-principal>`))
-	case "/principals/me/":
+	case "/principals/me/", "/dav/principals/user/" + testUser + "/":
 		multistatus(w, resp("/principals/me/", `<C:calendar-home-set><D:href>/cal/</D:href></C:calendar-home-set>`))
 	case "/cal/":
 		multistatus(w,
@@ -168,7 +178,7 @@ func (f *fakeCalDAV) propfind(w http.ResponseWriter, path, depth string) {
 }
 
 // report answers a calendar-query with every object under the calendar.
-func (f *fakeCalDAV) report(w http.ResponseWriter, path string) {
+func (f *fakeCalDAV) report(w http.ResponseWriter, path, body string) {
 	if path != "/cal/work/" && path != "/cal/home/" {
 		w.WriteHeader(404)
 		return
@@ -187,7 +197,18 @@ func (f *fakeCalDAV) report(w http.ResponseWriter, path string) {
 		if f.badHref {
 			href = "/cal/../etc/passwd"
 		}
+		if f.lazyData && !strings.Contains(body, "calendar-multiget") {
+			out = append(out, resp(href, fmt.Sprintf(`<D:getetag>"%d"</D:getetag>`, o.etag)))
+			continue
+		}
+		if strings.Contains(body, "calendar-multiget") && !strings.Contains(body, "<d:href>"+href+"</d:href>") {
+			continue
+		}
 		out = append(out, resp(href, fmt.Sprintf(`<D:getetag>"%d"</D:getetag><C:calendar-data><![CDATA[%s]]></C:calendar-data>`, o.etag, o.text)))
+	}
+	if f.lazyData {
+		// Like Zoho, list the collection itself with no properties.
+		out = append([]string{resp(path, "")}, out...)
 	}
 	multistatus(w, out...)
 }
@@ -675,6 +696,33 @@ func TestSingleCalendarURL(t *testing.T) {
 	}
 	cals := payload(t, mustExec(t, f, OpListCalendars, `{}`))["calendars"].([]any)
 	if len(cals) != 1 || cals[0].(map[string]any)["id"] != "/cal/work/" {
+		t.Fatalf("calendars: %v", cals)
+	}
+}
+
+// TestListEventsWithoutInlineData covers servers that answer a calendar-query
+// with hrefs and etags only: the events must still be fetched and listed.
+func TestListEventsWithoutInlineData(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessRead)
+	f.srv.seed("/cal/work/a.ics", seedEvent)
+	f.srv.lazyData = true
+	out := payload(t, mustExec(t, f, OpListEvents, `{"calendar_id":"/cal/work/","start":"2026-12-01","end":"2026-12-31"}`))
+	events, _ := out["events"].([]any)
+	if len(events) != 1 || events[0].(map[string]any)["title"] != "Planning, weekly" {
+		t.Fatalf("events: %v", out)
+	}
+	if len(f.srv.reports) != 2 || !strings.Contains(f.srv.reports[1], "calendar-multiget") {
+		t.Fatalf("expected a multiget follow-up, got %d reports", len(f.srv.reports))
+	}
+}
+
+// TestBareServerAddressFallback checks a server that has nothing at its root
+// is still found through the standard principal path.
+func TestBareServerAddressFallback(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessRead)
+	f.srv.noRoot = true
+	cals := payload(t, mustExec(t, f, OpListCalendars, `{}`))["calendars"].([]any)
+	if len(cals) != 2 {
 		t.Fatalf("calendars: %v", cals)
 	}
 }

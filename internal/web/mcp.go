@@ -6,6 +6,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -60,27 +61,28 @@ type serverView struct {
 	Tools   []toolView `json:"tools"`
 }
 
-// setHealth records a check result for a server.
+// setHealth records a check result for an instance. It is stored in the
+// database so it survives a restart; a failure to store it only means the
+// result is forgotten sooner.
 func (s *Server) setHealth(id, state, detail string) {
-	s.healthMu.Lock()
-	defer s.healthMu.Unlock()
-	if s.health == nil {
-		s.health = map[string]mcpHealth{}
-	}
-	s.health[id] = mcpHealth{State: state, Detail: detail, CheckedAt: time.Now().UTC().Format(time.RFC3339)}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.d.Plugins.SetHealth(ctx, id, state, detail)
 }
 
-// healthOf returns what is known about a server's health.
+// healthOf returns what is known about an instance's health: the stored result
+// of its latest check, "unchecked" if it never had one, or "off" if disabled.
 func (s *Server) healthOf(in plugins.Instance) mcpHealth {
 	if !in.Enabled {
 		return mcpHealth{State: "off"}
 	}
-	s.healthMu.Lock()
-	defer s.healthMu.Unlock()
-	if h, ok := s.health[in.ID]; ok {
-		return h
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	h, ok, err := s.d.Plugins.GetHealth(ctx, in.ID)
+	if err != nil || !ok {
+		return mcpHealth{State: "unchecked"}
 	}
-	return mcpHealth{State: "unchecked"}
+	return mcpHealth{State: h.State, Detail: h.Detail, CheckedAt: h.CheckedAt}
 }
 
 // viewTools converts stored tools for the browser, redacting their text.

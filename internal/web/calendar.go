@@ -15,9 +15,6 @@ import (
 	"falco/internal/plugins"
 )
 
-// caldavPluginVersion is the version of the bundled CalDAV plugin.
-const caldavPluginVersion = "1.0.0"
-
 // calendarRoutes registers the calendar endpoints.
 func (s *Server) calendarRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/calendars", s.getCalendars)
@@ -139,7 +136,7 @@ func (s *Server) createCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inst, err := s.d.Plugins.CreateInstance(r.Context(), plugins.CreateInstanceInput{
-		ID: in.ID, PluginID: calendar.PluginID, PluginVersion: caldavPluginVersion, Name: name, Enabled: true, Deletable: true,
+		ID: in.ID, PluginID: calendar.PluginID, PluginVersion: calendar.PluginVersion, Name: name, Enabled: true, Deletable: true,
 		Settings: map[string]any{"url": in.URL, "username": user, "password": in.Password}, Access: in.Access,
 		ApprovePermissions: true, ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
 	})

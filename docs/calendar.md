@@ -71,6 +71,12 @@ calendars (principal, home set, then calendars) or uses the URL directly when it
 points at one calendar. Writes keep unknown properties and alarms and use
 `If-Match` / `If-None-Match`.
 
+Servers differ, and the plugin copes with two common cases. Zoho answers an
+event query with only addresses and etags, so the plugin fetches the event data
+with `calendar-multiget` (50 at a time). Fastmail has nothing at its bare
+address, so when the configured URL is just a server address that returns 404,
+the plugin retries at `/dav/principals/user/<user name>/`.
+
 Known limits:
 
 - Redirects are not followed ([HTTP egress](http-egress.md)); use the real
@@ -81,7 +87,9 @@ Known limits:
 - Range bounds treat date-only and local times as UTC.
 - It was tested against a fake server only, not real providers.
 
-Provider notes (checked December 2026): Zoho Calendar offers CalDAV at
+Provider notes (checked December 2026): Fastmail works with
+`https://caldav.fastmail.com/` and an app password (the user name is your full
+Fastmail address). Zoho Calendar offers CalDAV at
 `https://calendar.zoho.com/` (the domain depends on your data centre; the user
 name is your Zoho email; use an app password with two-factor sign-in). Google
 Calendar's CalDAV needs OAuth, which Falco does not have yet. Outlook.com CalDAV
@@ -91,6 +99,8 @@ support is unconfirmed. OAuth-based native plugins are planned.
 
 `GET/POST /api/calendars`, `PUT/DELETE /api/calendars/{id}`,
 `POST /api/calendars/{id}/test`. See [web](web.md). The password is write-only.
+The result of the latest connection test (with its time) is stored in
+`instance_health` (schema v15) and shown as "Last checked …" after a restart.
 
 ## Embeddings later
 

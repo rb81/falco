@@ -529,6 +529,50 @@ func (s *Store) SetAccess(ctx context.Context, instanceID, level string) error {
 	return nil
 }
 
+// Health is the stored result of an instance's latest connection check.
+type Health struct {
+	// State is "ok" or "error".
+	State string
+	// Detail is a short, already redacted reason shown next to an error.
+	Detail string
+	// CheckedAt is when the check ran (RFC 3339, UTC).
+	CheckedAt string
+}
+
+// SetHealth stores the result of a connection check, replacing the previous
+// one. It lets the settings page show when the instance was last checked even
+// after a restart. Detail is cut to 500 bytes to fit the table.
+func (s *Store) SetHealth(ctx context.Context, instanceID, state, detail string) error {
+	if state != "ok" && state != "error" {
+		return fmt.Errorf("%w: unknown health state", ErrInvalid)
+	}
+	if len(detail) > 500 {
+		detail = strings.ToValidUTF8(detail[:500], "")
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO instance_health(instance_id, state, detail, checked_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET state = excluded.state, detail = excluded.detail, checked_at = excluded.checked_at`,
+		instanceID, state, detail, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return fmt.Errorf("store health: %w", err)
+	}
+	return nil
+}
+
+// GetHealth returns the stored result of the latest check, and false when the
+// instance has never been checked.
+func (s *Store) GetHealth(ctx context.Context, instanceID string) (Health, bool, error) {
+	var h Health
+	err := s.db.QueryRowContext(ctx, `SELECT state, detail, checked_at FROM instance_health WHERE instance_id = ?`, instanceID).
+		Scan(&h.State, &h.Detail, &h.CheckedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Health{}, false, nil
+	}
+	if err != nil {
+		return Health{}, false, fmt.Errorf("read health: %w", err)
+	}
+	return h, true, nil
+}
+
 // ApproveInstance marks the instance's current plugin digest and network flags as user-approved.
 func (s *Store) ApproveInstance(ctx context.Context, instanceID string, httpInsecure, privateNet bool) error {
 	s.mu.Lock()

@@ -30,6 +30,9 @@ import (
 const (
 	// PluginID is the id of the bundled CalDAV plugin.
 	PluginID = "caldav"
+	// PluginVersion is the current version of the bundled CalDAV plugin. Bump
+	// it with every change to caldav.js; older instances are upgraded to it.
+	PluginVersion = "1.0.1"
 	// Adapter is the adapter name used in plugin metadata and access levels.
 	Adapter = "calendar"
 	// DefaultCallTimeout bounds one calendar operation.

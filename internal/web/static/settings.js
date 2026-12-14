@@ -491,9 +491,10 @@ async function calendarsTab(box) {
   const lightFor = (c) => {
     if (!c.enabled) return statusLight("off", "Off");
     const hl = c.health || {};
-    if (hl.state === "ok") return statusLight("ok", "Connected");
-    if (hl.state === "error") return statusLight("bad", hl.detail || "Cannot connect");
-    return statusLight("warn", "Not checked yet");
+    const when = hl.checked_at ? " · Last checked " + relTime(hl.checked_at) : "";
+    if (hl.state === "ok") return statusLight("ok", "Connected" + when);
+    if (hl.state === "error") return statusLight("bad", (hl.detail || "Cannot connect") + when);
+    return statusLight("warn", "Never checked. Choose “Check now”.");
   };
   const render = () => {
     const cards = data.calendars.map(accountCard);

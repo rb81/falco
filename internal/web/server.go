@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"falco/internal/appconfig"
@@ -120,9 +119,6 @@ type Server struct {
 	handler     http.Handler
 	streams     chan struct{}
 	tests       chan struct{}
-	// health remembers the latest reachability check of each MCP server.
-	healthMu sync.Mutex
-	health   map[string]mcpHealth
 }
 
 // New validates the configuration and builds the server.
