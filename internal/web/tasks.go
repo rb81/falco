@@ -176,7 +176,7 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, err := s.d.Gateway.Logs(r.Context(), id, int64(intParam(r, "after", 0, 0, 1<<30)), intParam(r, "limit", 50, 1, 100))
+	page, err := s.d.Gateway.Logs(r.Context(), id, int64(intParam(r, "after", 0, 0, 1<<30)), intParam(r, "limit", 50, 1, 50))
 	if err != nil {
 		s.workerErr(w, err)
 		return

@@ -170,7 +170,7 @@ function activityTab(box, id, active) {
 
   // load fetches the next page of log entries and adds the friendly ones.
   async function load() {
-    const l = await api("GET", "/api/workers/" + id + "/logs?after=" + after + "&limit=100");
+    const l = await api("GET", "/api/workers/" + id + "/logs?after=" + after + "&limit=50");
     if (!l.ok) { toast(errMsg(l), "bad"); return; }
     for (const e of l.data.entries) {
       const line = activityLine(e);

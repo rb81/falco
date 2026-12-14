@@ -790,3 +790,29 @@ func TestLoopReportsModelMistakesBackToModel(t *testing.T) {
 		t.Fatalf("run: %q, %v", answer, err)
 	}
 }
+
+// TestArgumentMistakesAreReturnedToTheModel checks that a call with a missing,
+// unknown or null argument is reported back instead of ending the run.
+func TestArgumentMistakesAreReturnedToTheModel(t *testing.T) {
+	for _, msg := range []string{
+		"missing required operation argument: query",
+		"unknown operation argument: foo",
+		"null operation argument",
+		"operation arguments must be an object",
+	} {
+		if _, ok := recoverableOperationError(errors.New(msg)); !ok {
+			t.Errorf("%q should be recoverable", msg)
+		}
+	}
+}
+
+// TestSearchConversationNeedsNoConversationID checks that the id is optional.
+func TestSearchConversationNeedsNoConversationID(t *testing.T) {
+	var a struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := decodeArgs("search_conversation", []byte(`{"query":"x","limit":3}`), &a); err != nil {
+		t.Fatal(err)
+	}
+}

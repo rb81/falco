@@ -353,7 +353,11 @@ func recoverableOperationError(err error) (string, bool) {
 		msg = "no worker with that worker_id exists; call list to see valid ids"
 	case errors.Is(err, results.ErrNotFound):
 		msg = "no stored result with that result_id exists"
-	case strings.HasPrefix(err.Error(), "invalid "), strings.HasPrefix(err.Error(), "unauthorized internal operation"):
+	case strings.HasPrefix(err.Error(), "invalid "), strings.HasPrefix(err.Error(), "unauthorized internal operation"),
+		strings.HasPrefix(err.Error(), "missing required operation argument"),
+		strings.HasPrefix(err.Error(), "unknown operation argument"),
+		strings.HasPrefix(err.Error(), "operation arguments"),
+		strings.HasPrefix(err.Error(), "null operation argument"):
 		msg = err.Error()
 	default:
 		return "", false
