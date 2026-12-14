@@ -9,6 +9,7 @@ import (
 
 	"falco/internal/appconfig"
 	"falco/internal/instructions"
+	"falco/internal/nowctx"
 	"falco/internal/skills"
 )
 
@@ -89,6 +90,8 @@ type instructionsJSON struct {
 	General     string `json:"general_instructions"`
 	Name        string `json:"agent_name"`
 	Description string `json:"agent_description"`
+	Timezone    string `json:"timezone"`
+	Location    string `json:"location"`
 }
 
 // getInstructions returns the saved instruction texts.
@@ -103,7 +106,12 @@ func (s *Server) getInstructions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not load instructions")
 		return
 	}
-	s.json(w, http.StatusOK, instructionsJSON{st.Personality, st.GeneralInstructions, pr.Name, pr.Description})
+	uc, err := s.d.Instructions.GetContext(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load instructions")
+		return
+	}
+	s.json(w, http.StatusOK, instructionsJSON{st.Personality, st.GeneralInstructions, pr.Name, pr.Description, uc.Timezone, uc.Location})
 }
 
 // putInstructions saves both instruction texts.
@@ -120,6 +128,15 @@ func (s *Server) putInstructions(w http.ResponseWriter, r *http.Request) {
 	desc, okDesc := cleanText(in.Description, instructions.MaxDescriptionBytes)
 	if (in.Name != "" && !okName) || (in.Description != "" && !okDesc) {
 		s.fail(w, http.StatusBadRequest, "the name (80 bytes) or description (500 bytes) is not valid text")
+		return
+	}
+	loc, okLoc := nowctx.CleanLocation(in.Location)
+	if !okLoc || !nowctx.ValidTimezone(in.Timezone) {
+		s.fail(w, http.StatusBadRequest, "the timezone must be a valid IANA name and the location short plain text (200 bytes)")
+		return
+	}
+	if err := s.d.Instructions.SetContext(r.Context(), nowctx.Settings{Timezone: in.Timezone, Location: loc}); err != nil {
+		s.fail(w, http.StatusBadRequest, "the timezone or location is not valid")
 		return
 	}
 	if err := s.d.Instructions.SetProfile(r.Context(), instructions.Profile{Name: name, Description: desc}); err != nil {

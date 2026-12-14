@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"falco/internal/nowctx"
 	"falco/internal/storage"
 )
 
@@ -163,6 +164,32 @@ func TestProfileRoundTripAndLimits(t *testing.T) {
 	for _, bad := range []Profile{{Name: strings.Repeat("x", MaxNameBytes+1)}, {Description: strings.Repeat("x", MaxDescriptionBytes+1)}, {Name: "a\x00b"}} {
 		if err := store.SetProfile(ctx, bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("accepted %#v: %v", bad, err)
+		}
+	}
+}
+
+// TestUserContextRoundTrip checks the timezone and location are saved, and
+// that bad zones or multi-line locations are refused.
+func TestUserContextRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := New(db)
+	if c, err := store.GetContext(ctx); err != nil || c != (nowctx.Settings{}) {
+		t.Fatalf("initial: %#v %v", c, err)
+	}
+	want := nowctx.Settings{Timezone: "Europe/London", Location: "Leeds, UK"}
+	if err := store.SetContext(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := store.GetContext(ctx); err != nil || c != want {
+		t.Fatalf("got %#v %v", c, err)
+	}
+	for _, bad := range []nowctx.Settings{{Timezone: "Mars/Base"}, {Location: "a\nb"}} {
+		if err := store.SetContext(ctx, bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%#v accepted: %v", bad, err)
 		}
 	}
 }

@@ -44,6 +44,9 @@ type ModelConfig struct {
 	// OnUsage, if set, is called after each successful call with the call's
 	// context (which can identify the conversation).
 	OnUsage func(context.Context, UsageRecord)
+	// Context, if set, returns the current date, time and place note. It is
+	// called on every request so the time is never stale.
+	Context func(context.Context) string
 }
 
 // wireRequest mirrors the codec's request JSON, rejecting fields it does not know.
@@ -211,6 +214,9 @@ func checkModelArgs(c *Client, cfg ModelConfig) error {
 // Next encodes the request, calls the model and decodes the single resulting turn.
 func (m *workerModel) Next(ctx context.Context, request runner.Request) (runner.Turn, error) {
 	request.Definition.Model = m.cfg.Model
+	if m.cfg.Context != nil {
+		request.Context = m.cfg.Context(ctx)
+	}
 	encode, decode := chatcompletions.EncodeWorker, func(reply []byte) (runner.Turn, error) {
 		return chatcompletions.DecodeWorkerResponse(reply, request.Definition.Tools)
 	}
@@ -250,6 +256,9 @@ func NewConversationModel(c *Client, cfg ModelConfig) (orchestrator.Conversation
 
 // Next encodes the request, calls the model and decodes the single resulting turn.
 func (m *conversationModel) Next(ctx context.Context, request orchestrator.ConversationRequest) (orchestrator.ConversationTurn, error) {
+	if m.cfg.Context != nil {
+		request.Context = m.cfg.Context(ctx)
+	}
 	encoded, err := chatcompletions.EncodeConversation(m.cfg.Model, request)
 	if err != nil {
 		return orchestrator.ConversationTurn{}, err

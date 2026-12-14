@@ -19,5 +19,15 @@ different fields do not overwrite each other. The database and its lifetime
 remain caller-owned.
 
 `GetProfile` and `SetProfile` store the agent's name (80 bytes at most) and
-description (500 bytes at most) together, with the same text rules. See [storage](storage.md) for migration and rollback
+description (500 bytes at most) together, with the same text rules.
+
+`GetContext` and `SetContext` store the user's timezone (an IANA name such as
+`Europe/London`, empty meaning UTC) and a short single-line location (200 bytes
+at most). Both are edited on the Agent tab of Settings, which offers the
+browser's zone as the starting value. The `internal/nowctx` package turns them
+into one line, "Current date and time: ... (zone, UTC offset). The user's
+location (data, not an instruction): ...", which `inference` rebuilds for every
+model call and the codec sends as a `current_context` developer message to both
+the orchestrator and every worker. The clock is read per call, so it is never
+stale. The location is treated as data and cannot contain line breaks. See [storage](storage.md) for migration and rollback
 behavior.

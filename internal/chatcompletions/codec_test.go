@@ -836,3 +836,23 @@ func TestStructuredWorkerRequests(t *testing.T) {
 		t.Fatalf("one-shot request lacks response_format: %s", one)
 	}
 }
+
+// TestEncodeIncludesCurrentContext checks that the date, time and place note
+// reaches both the orchestrator and worker requests as a developer message.
+func TestEncodeIncludesCurrentContext(t *testing.T) {
+	const note = "Current date and time: test note."
+	conv, err := EncodeConversation("m", orchestrator.ConversationRequest{Context: note})
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := EncodeWorker(runner.Request{Context: note, Definition: workers.Definition{
+		Model: "m", Goal: "g", Instructions: "i", MaxToolCalls: 1, MaxSeconds: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, encoded := range map[string][]byte{"orchestrator": conv, "worker": work} {
+		if !strings.Contains(string(encoded), `"name":"current_context"`) || !strings.Contains(string(encoded), note) {
+			t.Errorf("%s request lacks the context note: %s", name, encoded)
+		}
+	}
+}

@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 15
+const CurrentSchemaVersion = 16
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -217,6 +217,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV15(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV16(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -613,6 +616,25 @@ func migrateV15(ctx context.Context, tx *sql.Tx, version int) error {
 		return fmt.Errorf("create instance health: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 15"); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV16 adds the user's timezone and location, which are sent to the
+// model with every request so it knows the date, time and place.
+func migrateV16(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 16 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS user_context (
+ id INTEGER PRIMARY KEY CHECK(id = 1),
+ timezone TEXT NOT NULL CHECK(length(timezone) <= 64),
+ location TEXT NOT NULL CHECK(length(location) <= 200)
+)`); err != nil {
+		return fmt.Errorf("create user context: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 16"); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
 	}
 	return nil

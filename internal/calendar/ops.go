@@ -37,7 +37,8 @@ type operation struct {
 // Shared schema fragments, so every tool describes the same fields the same way.
 var (
 	timeDesc = "Local time as YYYY-MM-DDTHH:MM:SS, UTC as YYYY-MM-DDTHH:MM:SSZ, " +
-		"or an all-day date as YYYY-MM-DD."
+		"or an all-day date as YYYY-MM-DD. Times without an offset or Z are read as UTC in " +
+		"search ranges, so add the user's UTC offset (for example +01:00) when it matters."
 	idProp   = map[string]any{"type": "string", "description": "Event id from list_events or get_event."}
 	calProp  = map[string]any{"type": "string", "description": "Calendar id from list_calendars."}
 	etagProp = map[string]any{"type": "string",

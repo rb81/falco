@@ -42,8 +42,10 @@ type ConversationModel interface {
 type ConversationRequest struct {
 	// UserInstructions holds editable settings apart from conversation data.
 	UserInstructions instructions.Settings
-	Messages         []ConversationMessage
-	Tools            []ToolDescriptor
+	// Context is the current date, time and place note, built per request.
+	Context  string
+	Messages []ConversationMessage
+	Tools    []ToolDescriptor
 }
 
 // ConversationCall names an internal operation and its JSON object arguments.

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"falco/internal/nowctx"
 )
 
 const (
@@ -113,6 +115,33 @@ func (s *Store) SetProfile(ctx context.Context, p Profile) error {
 		ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description`, p.Name, p.Description)
 	if err != nil {
 		return fmt.Errorf("write profile: %w", err)
+	}
+	return nil
+}
+
+// GetContext returns the saved timezone and location, or empty values when unset.
+func (s *Store) GetContext(ctx context.Context) (nowctx.Settings, error) {
+	var c nowctx.Settings
+	err := s.db.QueryRowContext(ctx, `SELECT timezone, location FROM user_context WHERE id = 1`).Scan(&c.Timezone, &c.Location)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nowctx.Settings{}, nil
+	}
+	if err != nil {
+		return nowctx.Settings{}, fmt.Errorf("read user context: %w", err)
+	}
+	return c, nil
+}
+
+// SetContext validates and saves the timezone and location together.
+func (s *Store) SetContext(ctx context.Context, c nowctx.Settings) error {
+	loc, ok := nowctx.CleanLocation(c.Location)
+	if !ok || loc != c.Location || !nowctx.ValidTimezone(c.Timezone) {
+		return fmt.Errorf("%w: timezone or location", ErrInvalid)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO user_context (id, timezone, location) VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, location = excluded.location`, c.Timezone, c.Location)
+	if err != nil {
+		return fmt.Errorf("write user context: %w", err)
 	}
 	return nil
 }

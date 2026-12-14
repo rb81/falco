@@ -59,6 +59,8 @@ type Request struct {
 	ToolCallsLeft int
 	// WrapUp asks for a final answer now: no tools are offered.
 	WrapUp bool
+	// Context is the current date, time and place note, built per request.
+	Context string
 	// WorkerID identifies the worker making the call, for usage accounting.
 	WorkerID string
 }

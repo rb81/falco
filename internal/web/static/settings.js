@@ -90,15 +90,22 @@ async function agentTab(box) {
   const desc = textarea(d.agent_description, 3, { maxlength: 500, placeholder: "What this agent is for, in a sentence or two" });
   const pers = textarea(d.personality, 6, { maxlength: 16384, placeholder: "How the agent should sound and behave" });
   const gen = textarea(d.general_instructions, 8, { maxlength: 12288, placeholder: "Standing rules it should always follow" });
+  const browserZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { return ""; } })();
+  const zones = (typeof Intl.supportedValuesOf === "function") ? Intl.supportedValuesOf("timeZone") : [];
+  const tz = input("text", d.timezone || browserZone, { maxlength: 64, placeholder: "Europe/London", list: "tz-list" });
+  const tzList = h("datalist", { id: "tz-list" }, zones.map((z) => h("option", { value: z })));
+  const loc = input("text", d.location, { maxlength: 200, placeholder: "City, country" });
   const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
   const form = h("form", { class: "stack" },
+    card("Time and place", "Sent to the agent and its workers with every request, so “today” and “near me” mean the right thing.", field("Timezone", tz, "A name such as Europe/London. Starts as your browser’s zone."), tzList, field("Location", loc, "Optional. A city and country help with searches and local questions.")),
     card("Identity", "How the agent is named and described.", field("Name", name, "Shown in the chat. The agent also uses it to introduce itself."), field("Description", desc, "What this agent is for. It is shown to you and passed to the agent as background.")),
     card("Behaviour", "Instructions the agent reads at the start of every chat.", field("Personality", pers, "How it should sound, for example brief and direct, or warm and detailed."), field("Standing rules", gen, "Things it should always or never do, for example “Ask before deleting anything”.")),
     h("div", { class: "row end" }, save));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const r = await busy(save, "Saving…", () => api("PUT", "/api/instructions", {
-      personality: pers.value, general_instructions: gen.value, agent_name: name.value.trim(), agent_description: desc.value.trim() }));
+      personality: pers.value, general_instructions: gen.value, agent_name: name.value.trim(), agent_description: desc.value.trim(),
+      timezone: tz.value.trim(), location: loc.value.trim() }));
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
     agentName = name.value.trim() || "Falco";
     toast("Saved. New chats and replies use it now.");

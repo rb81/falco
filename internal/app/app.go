@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"falco/internal/appconfig"
 	"falco/internal/auth"
@@ -22,6 +23,7 @@ import (
 	"falco/internal/inference"
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
+	"falco/internal/nowctx"
 	"falco/internal/orchestrator"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
@@ -184,6 +186,12 @@ func New(ctx context.Context, o Options) (*App, error) {
 	resolver, err := inference.NewResolver(cfg, pluginStore, engine, o.ProviderOptions...)
 	if err != nil {
 		return nil, err
+	}
+	instr := instructions.New(db)
+	// Every model call gets a fresh date, time and place note.
+	resolver.Context = func(c context.Context) string {
+		settings, _ := instr.GetContext(c)
+		return nowctx.Render(time.Now(), settings)
 	}
 	usageStore, err := usage.New(ctx, db)
 	if err != nil {

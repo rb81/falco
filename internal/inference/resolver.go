@@ -29,6 +29,8 @@ type Resolver struct {
 	options  []Option
 	// OnUsage, if set, receives usage after every successful call.
 	OnUsage func(context.Context, UsageRecord)
+	// Context, if set, supplies the date, time and place note for every call.
+	Context func(context.Context) string
 	// MaxOutputTokens overrides DefaultMaxOutputTokens when positive.
 	MaxOutputTokens int
 }
@@ -49,7 +51,7 @@ func (r *Resolver) build(instanceID, model string, stream bool, options json.Raw
 	if err != nil {
 		return nil, ModelConfig{}, err
 	}
-	cfg := ModelConfig{Model: model, Stream: stream, MaxOutputTokens: r.MaxOutputTokens, OnUsage: r.OnUsage}
+	cfg := ModelConfig{Model: model, Stream: stream, MaxOutputTokens: r.MaxOutputTokens, OnUsage: r.OnUsage, Context: r.Context}
 	if len(options) > 0 && string(options) != "{}" && string(options) != "null" {
 		cfg.Options = options
 	}

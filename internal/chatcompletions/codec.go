@@ -162,6 +162,9 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	}
 	body := chatRequest{Model: model}
 	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy))
+	if request.Context != "" {
+		body.Messages = append(body.Messages, textMessage("developer", "current_context", request.Context))
+	}
 	if request.UserInstructions.Personality != "" {
 		body.Messages = append(body.Messages, textMessage("user", "personality", request.UserInstructions.Personality))
 	}
@@ -380,6 +383,9 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 	body.Messages = append(body.Messages,
 		textMessage("developer", "", policy),
 		textMessage("developer", "", handIn))
+	if request.Context != "" {
+		body.Messages = append(body.Messages, textMessage("developer", "current_context", request.Context))
+	}
 	body.Messages = append(body.Messages,
 		textMessage("user", "worker_goal", definition.Goal),
 		textMessage("user", "worker_instructions", definition.Instructions))

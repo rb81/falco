@@ -132,6 +132,13 @@ func TestAgentProfile(t *testing.T) {
 		t.Fatalf("profile not saved: %s", got)
 	}
 	c.must(http.StatusBadRequest, "PUT", "/api/instructions", map[string]string{"personality": "", "general_instructions": "", "agent_name": strings.Repeat("x", 81), "agent_description": ""})
+	// Timezone and location are saved, and bad values are refused.
+	c.must(http.StatusOK, "PUT", "/api/instructions", map[string]string{"timezone": "Europe/London", "location": "Leeds, UK"})
+	if got := c.must(http.StatusOK, "GET", "/api/instructions", nil); !strings.Contains(got, `"timezone":"Europe/London"`) || !strings.Contains(got, "Leeds, UK") {
+		t.Fatalf("context not saved: %s", got)
+	}
+	c.must(http.StatusBadRequest, "PUT", "/api/instructions", map[string]string{"timezone": "Mars/Base"})
+	c.must(http.StatusBadRequest, "PUT", "/api/instructions", map[string]string{"location": "a\nb"})
 }
 
 // TestStaticFiles checks that every script and the stylesheet are served.
