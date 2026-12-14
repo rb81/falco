@@ -10,7 +10,7 @@ with no knowledge of any provider.
   more than the agent could do at that moment.
 
 The agent uses `timer_create`, `timer_list` and `timer_cancel`. The user lists
-and cancels timers in Settings → Channels.
+and cancels timers in Settings → Timers.
 
 ## Rules
 

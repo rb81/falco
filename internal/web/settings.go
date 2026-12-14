@@ -157,7 +157,9 @@ func (s *Server) putInstructions(w http.ResponseWriter, r *http.Request) {
 // skillJSON shows a skill: the application's text is read-only, only the
 // user's preferences can change.
 type skillJSON struct {
-	ID          string `json:"id"`
+	ID string `json:"id"`
+	// Name is the plugin's own name for a plugin skill, so the same name shows everywhere.
+	Name        string `json:"name"`
 	Version     string `json:"version"`
 	CoreText    string `json:"core_text"`
 	Preferences string `json:"preferences"`
@@ -183,7 +185,11 @@ func (s *Server) getSkills(w http.ResponseWriter, r *http.Request) {
 		if internalSkill(sk.Core.ID) {
 			continue
 		}
-		out = append(out, skillJSON{sk.Core.ID, sk.Core.Version, sk.Core.Text, sk.Preferences})
+		name := sk.Core.ID
+		if pl, err := s.d.Plugins.Latest(r.Context(), sk.Core.ID); err == nil && pl.Meta.Name != "" {
+			name = pl.Meta.Name
+		}
+		out = append(out, skillJSON{sk.Core.ID, name, sk.Core.Version, sk.Core.Text, sk.Preferences})
 	}
 	s.json(w, http.StatusOK, map[string]any{"skills": out})
 }

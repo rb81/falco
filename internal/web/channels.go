@@ -471,8 +471,9 @@ type testIn struct {
 // remembers the result for the status light. The failure text is plain and
 // never includes secrets.
 func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
+	// A receive-only account is checked with no body at all.
 	var in testIn
-	if !s.readJSON(w, r, &in) {
+	if r.ContentLength != 0 && !s.readJSON(w, r, &in) {
 		return
 	}
 	cur, ok := s.channelInstance(w, r)
@@ -516,10 +517,28 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, channel.ErrInvalidArguments):
 			code, msg = http.StatusBadRequest, "the address is not valid"
 		}
+		// The plugin's own short reason (for example "TLS handshake failed")
+		// helps the user fix a wrong port or security setting. It is one
+		// bounded line and never holds a secret, which plugins cannot see.
+		if d := channelDetail(err); d != "" && code != http.StatusBadRequest {
+			msg += ": " + d
+		}
 		s.setHealth(cur.ID, "error", msg)
 		s.fail(w, code, msg)
 		return
 	}
 	s.setHealth(cur.ID, "ok", "")
 	s.json(w, http.StatusOK, map[string]any{"sent_to": to, "checked": to == ""})
+}
+
+// channelDetail returns the short reason behind a channel error, without the
+// package's own wording, or "" when there is none.
+func channelDetail(err error) string {
+	text := err.Error()
+	for _, base := range []error{channel.ErrServer, channel.ErrMalformed, channel.ErrRejected, channel.ErrUnsupported, channel.ErrAuth, channel.ErrUncertain} {
+		if rest, ok := strings.CutPrefix(text, base.Error()); ok {
+			return strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+		}
+	}
+	return ""
 }

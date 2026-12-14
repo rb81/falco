@@ -10,7 +10,10 @@ const SETTINGS_TABS = [
   { id: "models", label: "Models", icon: "sliders", sub: "Providers and model choices", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
   { id: "tools", label: "Tools", icon: "tool", sub: "What the agent can do", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
   { id: "calendars", label: "Calendars", icon: "tasks", sub: "Your calendar accounts", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
-  { id: "channels", label: "Channels", icon: "chat", sub: "Email and messaging", lede: "Connect an account so the agent can send messages for you. Anyone new is held for your approval first, and you choose what each account may do.", build: channelsTab, raw: "/api/channels" },
+  { id: "channels", label: "Channels", icon: "chat", sub: "Email and messaging accounts", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Email needs two: an SMTP Service to send and an IMAP Service to receive.", build: channelsTab, raw: "/api/channels" },
+  { id: "quarantine", label: "Review", icon: "tasks", sub: "Held and quarantined messages", lede: "Messages that wait for your decision. Outgoing messages to new people are held until you approve them. Incoming messages the guardian flagged are hidden from the agent until you release them.", build: reviewTab },
+  { id: "contacts", label: "Contacts", icon: "chat", sub: "People the agent may message", lede: "The agent can only message approved contacts. Contacts work across every channel and stay here even if a plugin is removed.", build: contactsTab, raw: "/api/contacts" },
+  { id: "timers", label: "Timers", icon: "tasks", sub: "Reminders and scheduled actions", lede: "Reminders and actions the agent has scheduled, such as sending a message later. Plugins can add their own scheduled actions.", build: timersTab, raw: "/api/timers" },
   { id: "plugins", label: "Plugins", icon: "tool", sub: "Install and remove", lede: "Plugins add support for providers and services. Install one when you need it; removing it deletes its accounts, secrets and skill from Falco. Built-in plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
   { id: "skills", label: "Skills", icon: "tasks", sub: "Built-in know-how", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
   { id: "advanced", label: "Advanced", icon: "sliders", sub: "Limits and long chats", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
@@ -506,12 +509,29 @@ async function accountsTab(box, cfg) {
     return statusLight("warn", "Never checked. Run a check.");
   };
   const render = () => {
+    if (cfg.group) { renderGroups(); return; }
     const cards = data[cfg.list].map(accountCard);
     const empty = data.plugins.length
       ? cfg.empty
       : "No " + cfg.noun + " plugin is installed. Install one in the Plugins tab first.";
     fill(box, cards.length ? cards : h("p", { class: "hint" }, empty),
       data.plugins.length ? h("div", { class: "row" }, button("Add " + cfg.article + " " + cfg.noun, () => addAccount(), "primary")) : null);
+  };
+  // renderGroups shows one section per installed plugin: its own accounts and
+  // its own "Add" button, so each service is set up on its own.
+  const renderGroups = () => {
+    if (!data.plugins.length) {
+      fill(box, h("p", { class: "hint" }, "No " + cfg.noun + " plugin is installed. Install one in the Plugins tab first."));
+      return;
+    }
+    fill(box, ...data.plugins.map((p) => {
+      const mine = data[cfg.list].filter((c) => c.plugin_id === p.id);
+      return h("div", { class: "stack" },
+        h("h3", {}, p.name),
+        p.purpose ? h("p", { class: "hint" }, p.purpose) : null,
+        mine.length ? mine.map(accountCard) : h("p", { class: "hint" }, "No account yet."),
+        h("div", { class: "row" }, button("Add " + p.name + " account", () => addAccount({ plugin_id: p.id, name: p.name }), "primary")));
+    }));
   };
   const put = (c, body) => api("PUT", cfg.url + "/" + encodeURIComponent(c.id), body);
 
@@ -619,12 +639,20 @@ async function accountsTab(box, cfg) {
     const r = await api("DELETE", cfg.url + "/" + encodeURIComponent(c.id));
     if (!r.ok) toast(errMsg(r), "bad"); else refresh();
   }
+  // uniqueID keeps an account id free of clashes with existing accounts.
+  const uniqueID = (base) => {
+    const taken = new Set(data[cfg.list].map((c) => c.id));
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = base + "-" + n;
+    return id;
+  };
   // addAccount opens the add dialog. pre (optional) fills in a plugin, a name
   // and settings, used when setting up the paired half of an account.
   async function addAccount(pre) {
     pre = pre && pre.plugin_id ? pre : {};
     let added = null;
-    const done = await openDialog("Add " + cfg.article + " " + cfg.noun, (close) => {
+    const fixed = pre.plugin_id ? pluginOf(pre.plugin_id) : null;
+    const done = await openDialog(fixed ? "Add " + fixed.name + " account" : "Add " + cfg.article + " " + cfg.noun, (close) => {
       const nm = input("text", pre.name || "", { maxlength: 60 });
       const plug = select(data.plugins.map((p) => ({ value: p.id, label: p.name })), pre.plugin_id || data.plugins[0].id, () => buildFields(), "Plugin");
       const sel = select(levelOptions(), data.default_access, () => upd(), "Access level");
@@ -651,7 +679,7 @@ async function accountsTab(box, cfg) {
       const out = h("div", { "aria-live": "polite" });
       const save = h("button", { type: "submit", class: "btn primary" }, "Add " + cfg.noun);
       const f = h("form", { class: "dialog-body stack" }, field("Name", nm),
-        data.plugins.length > 1 ? field("Type", plug.el) : null, fieldBox,
+        !fixed && data.plugins.length > 1 ? field("Type", plug.el) : null, fieldBox,
         field("What the agent may do", sel.el), levelNote, ok.el, out,
         h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
       f.addEventListener("submit", async (e) => {
@@ -663,7 +691,7 @@ async function accountsTab(box, cfg) {
         const host = hostOf(addr);
         const priv = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
         const r = await busy(save, "Adding…", () => api("POST", cfg.url, {
-          id: slugify(nm.value) || "calendar", name: nm.value.trim(), plugin_id: plug.value, settings,
+          id: uniqueID(slugify(nm.value) || cfg.noun), name: nm.value.trim(), plugin_id: plug.value, settings,
           access: sel.value, approve: true, allow_insecure_http: addr.startsWith("http://"), allow_private_network: priv }));
         if (r.ok) { added = { plugin_id: plug.value, name: nm.value.trim(), settings }; close(true); } else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
       });
@@ -681,13 +709,13 @@ async function accountsTab(box, cfg) {
     if (!mine || !mine.pair_group) return;
     const other = data.plugins.find((p) => p.id !== mine.id && p.pair_group === mine.pair_group && !data[cfg.list].some((c) => c.plugin_id === p.id));
     if (!other) return;
-    if (!await confirmDialog("Set up " + other.name + " too?", "You just added " + mine.name + ". Set up " + other.name + " as well? Your login is filled in; you add the server details.", "Continue")) return;
+    if (!await confirmDialog("Set up " + other.name + " too?", "You added " + mine.name + ". Email needs both services. Your login is filled in; you add the server details for " + other.name + ".", "Continue")) return;
     const shared = {};
     other.settings.forEach((st) => {
       const mineSt = mine.settings.find((x) => x.name === st.name && x.type === st.type);
       if (st.shared && mineSt && mineSt.shared && a.settings[st.name] != null) shared[st.name] = a.settings[st.name];
     });
-    await addAccount({ plugin_id: other.id, name: a.name + " (" + other.name + ")", settings: shared });
+    await addAccount({ plugin_id: other.id, name: other.name, settings: shared });
   }
 
   render();
@@ -706,15 +734,21 @@ function calendarsTab(box) {
 function channelsTab(box) {
   return accountsTab(box, { url: "/api/channels", list: "channels", noun: "channel", article: "a",
     empty: "No messaging accounts yet. Add an account so the agent can send messages for you.",
-    removeNote: "Your contacts and the message log stay.", testPrompt: true, extras: channelExtras });
+    removeNote: "Your contacts and the message log stay.", testPrompt: true, group: true });
 }
 
-// channelExtras draws the sections that belong to every messaging account:
-// messages waiting for you, contacts, and timers. It returns a cleanup function.
-function channelExtras(box, isGone) {
+// reviewTab, contactsTab and timersTab are core pages that work across all
+// plugins. They share one builder and differ in the sections they show.
+function reviewTab(box) { return coreSections(box, ["held", "quarantine"]); }
+function contactsTab(box) { return coreSections(box, ["contacts"]); }
+function timersTab(box) { return coreSections(box, ["timers"]); }
+
+// coreSections draws the named sections into box and returns a cleanup function.
+function coreSections(box, which) {
   const wrap = h("div", { class: "stack" });
   box.append(wrap);
   let gone = false;
+  const isGone = () => false;
   const load = (path) => api("GET", path).then((r) => (r.ok ? r.data : null));
   const who = (m) => m.recipients.map((r) => (r.name ? r.name + " <" + r.identifier + ">" : r.identifier)).join(", ");
 
@@ -723,7 +757,13 @@ function channelExtras(box, isGone) {
       load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), load("/api/contacts"), load("/api/timers"), load("/api/models")]);
     if (gone || isGone() || !held || !quar || !contacts || !tm) return;
     const noGuardian = !!(guard && guard.roles && !guard.roles.guardian);
-    wrap.replaceChildren(heldSection(held.messages), quarantineSection(quar.messages, contacts.contacts, noGuardian), contactSection(contacts.contacts), timerSection(tm.timers));
+    const parts = {
+      held: () => heldSection(held.messages),
+      quarantine: () => quarantineSection(quar.messages, contacts.contacts, noGuardian),
+      contacts: () => contactSection(contacts.contacts),
+      timers: () => timerSection(tm.timers),
+    };
+    wrap.replaceChildren(...which.map((k) => parts[k]()));
   }
   const act = async (p) => { const r = await p; if (!r.ok) toast(errMsg(r), "bad"); draw(); };
 
@@ -771,8 +811,7 @@ function channelExtras(box, isGone) {
         c.status === "approved" ? button(c.is_approver ? "Not an approver" : "Make approver", () => act(api("PUT", "/api/contacts/" + c.id, { status: "approved", is_approver: !c.is_approver })), "small ghost") : null,
         c.status !== "blocked" ? button("Block", () => act(api("PUT", "/api/contacts/" + c.id, { status: "blocked" })), "small ghost") : null,
         button("Delete", () => act(api("DELETE", "/api/contacts/" + c.id)), "small ghost danger"))));
-    return h("div", { class: "stack" }, h("h3", {}, "Contacts"),
-      h("p", { class: "hint" }, "The agent can only message approved contacts. Contacts stay here even if the plugin is removed."),
+    return h("div", { class: "stack" },
       rows.length ? rows : h("p", { class: "hint" }, "No contacts yet."),
       h("div", { class: "row" }, button("Add a contact", addContact, "small")));
   }
@@ -801,8 +840,8 @@ function channelExtras(box, isGone) {
     const rows = list.map((t) => h("div", { class: "row between" },
       h("span", {}, t.title + " · " + t.status + " · " + t.run_at + (t.every_seconds ? " · repeats" : "")),
       t.status === "pending" ? button("Cancel", () => act(api("DELETE", "/api/timers/" + t.id)), "small ghost danger") : null));
-    return h("div", { class: "stack" }, h("h3", {}, "Timers"),
-      rows.length ? rows : h("p", { class: "hint" }, "No timers. The agent can set reminders and schedule messages."));
+    return h("div", { class: "stack" },
+      rows.length ? rows : h("p", { class: "hint" }, "No timers. The agent can set reminders and schedule actions."));
   }
 
   draw();
@@ -862,7 +901,7 @@ async function skillsTab(box) {
       const r = await busy(save, "Saving…", () => api("PUT", "/api/skills/" + encodeURIComponent(s.id), { preferences: pref.value }));
       if (!r.ok) toast(errMsg(r), "bad"); else toast("Saved. The skill uses it from the next reply.");
     });
-    return card(s.id, "Version " + s.version, f);
+    return card(s.name || s.id, "Version " + s.version, f);
   }));
 }
 

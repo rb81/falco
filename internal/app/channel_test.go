@@ -131,7 +131,7 @@ func TestReceiveOnlyAccount(t *testing.T) {
 	if !strings.Contains(list, `"receive_only":true`) || strings.Contains(list, secret) || strings.Contains(list, `"tools":["get_message","list_contacts","list_messages","send"`) {
 		t.Fatalf("channel list: %s", list)
 	}
-	code, text := c.do("POST", "/api/channels/inbox/test", map[string]any{})
+	code, text := c.do("POST", "/api/channels/inbox/test", nil) // no body, as the UI sends
 	if code != http.StatusBadGateway || strings.Contains(text, secret) {
 		t.Fatalf("test of unreachable server: %d %s", code, text)
 	}
