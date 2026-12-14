@@ -233,6 +233,7 @@ async function modelsTab(box) {
   function presetsCard() {
     const rows = models.worker_models.map((w) => h("li", { class: "item" },
       h("div", { class: "item-main" }, h("strong", {}, w.name), h("span", { class: "hint" }, w.model + (w.mode === "one-shot" ? " · one-shot (a single reply, no tools)" : ""))),
+      button("Edit", () => presetDialog(w), "small ghost"),
       button("Remove", async () => {
         if (!await confirmDialog("Remove " + w.name + "?", "Tasks can no longer be given this model.", "Remove", true)) return;
         const r = await api("DELETE", "/api/worker-models/" + encodeURIComponent(w.name));
@@ -240,36 +241,43 @@ async function modelsTab(box) {
       }, "small ghost danger")));
     return card("Task model presets", "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems.",
       h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "None yet.")),
-      h("div", { class: "row" }, button("Add a preset", addPreset, "primary")));
+      h("div", { class: "row" }, button("Add a preset", () => presetDialog(null), "primary")));
   }
-  async function addPreset() {
+  // presetDialog adds a preset, or edits one when cur is given (the name stays).
+  async function presetDialog(cur) {
     if (!models.providers.some((p) => p.enabled)) { toast("Add a provider first.", "bad"); return; }
-    const done = await openDialog("Add a worker model preset", (close) => {
-      const nm = input("text", "", { maxlength: 64, placeholder: "fast" });
+    const done = await openDialog(cur ? "Edit " + cur.name : "Add a worker model preset", (close) => {
+      const nm = input("text", cur ? cur.name : "", { maxlength: 64, placeholder: "fast" });
+      if (cur) nm.disabled = true;
       // The mode follows OpenRouter's tool support until the user picks one.
       let touched = false;
-      const mode = select([{ value: "agent", label: "Uses tools (searches, reads pages)" }, { value: "one-shot", label: "One-shot (a single reply, no tools)" }], "agent", () => { touched = true; }, "How it works");
-      const pk = modelPicker(models, null, (info) => {
+      const mode = select([{ value: "agent", label: "Uses tools (searches, reads pages)" }, { value: "one-shot", label: "One-shot (a single reply, no tools)" }], cur ? (cur.mode || "agent") : "agent", () => { touched = true; }, "How it works");
+      if (cur) touched = true;
+      const structured = select([{ value: "auto", label: "Automatic (use what the model list says)" }, { value: "on", label: "Always ask for structured replies" }, { value: "off", label: "Never ask for structured replies" }],
+        cur ? (cur.structured || "auto") : "auto", null, "Structured replies");
+      const pk = modelPicker(models, cur, (info) => {
         if (touched || !info.features) return;
         mode.value = info.features.tools ? "agent" : "one-shot";
       });
-      const notes = textarea("", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
+      const notes = textarea(cur ? (cur.notes || "") : "", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
       const out = h("div", { "aria-live": "polite" });
-      const save = h("button", { type: "submit", class: "btn primary" }, "Test and save");
-      const f = h("form", { class: "dialog-body stack" }, field("Name", nm, "Letters, digits, dot, underscore and hyphen."), pk.el,
+      const save = h("button", { type: "submit", class: "btn primary" }, cur ? "Test and save changes" : "Test and save");
+      const f = h("form", { class: "dialog-body stack" }, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el,
         field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
+        field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
         field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."), out,
         h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
       f.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value });
+        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value });
+        if (cur) v.sort_order = cur.sort_order || 0;
         if (!nm.value.trim() || !v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter a name and a model.")); return; }
         const r = await busy(save, "Testing…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
         if (r.ok) close(true); else fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test));
       });
       return f;
     }, true);
-    if (done) { toast("Preset saved."); render(); }
+    if (done) { toast(cur ? "Preset updated." : "Preset saved."); render(); }
   }
   async function changeKey(p) {
     const done = await openDialog("Key for " + p.name, (close) => {

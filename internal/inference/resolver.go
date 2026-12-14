@@ -109,6 +109,7 @@ func (r *Resolver) WorkerModel() runner.Model {
 			}
 			client, cfg, err = r.build(wm.InstanceID, wm.Model, wm.Stream, wm.Options)
 			cfg.OneShot = wm.Mode == appconfig.ModeOneShot
+			cfg.Features = overrideFeatures(cfg.Features, wm.Structured)
 		case errors.Is(err, appconfig.ErrNotFound) && name == "":
 			var role appconfig.RoleModel
 			role, err = r.config.GetRole(ctx, appconfig.RoleWorker)
@@ -151,4 +152,17 @@ type workerFunc func(context.Context, runner.Request) (runner.Turn, error)
 // Next calls the function.
 func (f workerFunc) Next(ctx context.Context, r runner.Request) (runner.Turn, error) {
 	return f(ctx, r)
+}
+
+// overrideFeatures applies a preset's structured-output setting to what the
+// model list reported: "on" forces both, "off" removes both, anything else
+// keeps the listed features.
+func overrideFeatures(listed Features, setting string) Features {
+	switch setting {
+	case appconfig.StructuredOn:
+		return Features{StrictTools: true, ResponseFormat: true}
+	case appconfig.StructuredOff:
+		return Features{}
+	}
+	return listed
 }

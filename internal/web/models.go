@@ -94,6 +94,7 @@ type roleView struct {
 	SortOrder    int      `json:"sort_order,omitempty"`
 	Mode         string   `json:"mode,omitempty"`
 	Notes        string   `json:"notes,omitempty"`
+	Structured   string   `json:"structured,omitempty"`
 }
 
 // getModels returns providers, roles and worker models in one reply.
@@ -131,7 +132,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 	models := make([]roleView, 0, len(wms))
 	for _, wm := range wms {
 		models = append(models, roleView{Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
-			Stream: wm.Stream, Capabilities: wm.Capabilities, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes})
+			Stream: wm.Stream, Capabilities: wm.Capabilities, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured})
 	}
 	form := []settingView{{Name: "base_url", Label: "Base URL", Type: "url", Required: true},
 		{Name: "api_key", Label: "API key", Type: "secret"}}
@@ -379,6 +380,7 @@ type modelIn struct {
 	SortOrder    int      `json:"sort_order"`
 	Mode         string   `json:"mode"`
 	Notes        string   `json:"notes"`
+	Structured   string   `json:"structured"`
 }
 
 // check validates the fields every model request needs.
@@ -508,6 +510,10 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "the mode must be agent or one-shot")
 		return
 	}
+	if in.Structured != "" && in.Structured != appconfig.StructuredAuto && in.Structured != appconfig.StructuredOn && in.Structured != appconfig.StructuredOff {
+		s.fail(w, http.StatusBadRequest, "structured must be auto, on or off")
+		return
+	}
 	caps := in.Capabilities
 	if len(caps) == 0 {
 		caps = []string{"text"}
@@ -527,7 +533,7 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream,
-		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes)}
+		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes), Structured: in.Structured}
 	if err := s.d.Config.PutWorkerModel(r.Context(), wm); err != nil {
 		s.fail(w, http.StatusBadRequest, "could not save the worker model")
 		return

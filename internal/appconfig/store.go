@@ -52,7 +52,17 @@ type WorkerModel struct {
 	// use this worker.
 	Mode  string
 	Notes string
+	// Structured overrides the automatic structured-output choice for this
+	// preset: StructuredAuto (follow the model list), StructuredOn or StructuredOff.
+	Structured string
 }
+
+// Structured-output settings. An empty value means StructuredAuto.
+const (
+	StructuredAuto = "auto"
+	StructuredOn   = "on"
+	StructuredOff  = "off"
+)
 
 // Worker modes. An empty mode means ModeAgent.
 const (
@@ -187,7 +197,11 @@ func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 	if wm.Mode == "" {
 		wm.Mode = ModeAgent
 	}
-	if (wm.Mode != ModeAgent && wm.Mode != ModeOneShot) || len(wm.Notes) > maxNotes || !validNotes(wm.Notes) {
+	if wm.Structured == "" {
+		wm.Structured = StructuredAuto
+	}
+	if (wm.Structured != StructuredAuto && wm.Structured != StructuredOn && wm.Structured != StructuredOff) ||
+		(wm.Mode != ModeAgent && wm.Mode != ModeOneShot) || len(wm.Notes) > maxNotes || !validNotes(wm.Notes) {
 		return ErrInvalid
 	}
 	if err := s.requireInferenceInstance(ctx, wm.InstanceID); err != nil {
@@ -213,8 +227,9 @@ func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 		wm.Name, wm.SortOrder, wm.InstanceID, wm.Model, string(capsJSON), wm.Stream, string(opts), now); err != nil {
 		return fmt.Errorf("save worker model: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_model_extras (name, mode, notes) VALUES (?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET mode = excluded.mode, notes = excluded.notes`, wm.Name, wm.Mode, wm.Notes); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_model_extras (name, mode, notes, structured) VALUES (?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET mode = excluded.mode, notes = excluded.notes, structured = excluded.structured`,
+		wm.Name, wm.Mode, wm.Notes, wm.Structured); err != nil {
 		return fmt.Errorf("save worker model mode: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -236,7 +251,7 @@ func validNotes(text string) bool {
 // ListWorkerModels returns configured worker model presets in display/default order.
 func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT m.name, m.sort_order, m.instance_id, m.model, m.capabilities_json, m.stream, m.options_json, m.updated_at,
-		COALESCE(x.mode, 'agent'), COALESCE(x.notes, '')
+		COALESCE(x.mode, 'agent'), COALESCE(x.notes, ''), COALESCE(x.structured, 'auto')
 		FROM worker_models m LEFT JOIN worker_model_extras x ON x.name = m.name ORDER BY m.sort_order, m.name`)
 	if err != nil {
 		return nil, fmt.Errorf("list worker models: %w", err)
@@ -246,7 +261,7 @@ func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
 	for rows.Next() {
 		var wm WorkerModel
 		var capsJSON, opts, updated string
-		if err := rows.Scan(&wm.Name, &wm.SortOrder, &wm.InstanceID, &wm.Model, &capsJSON, &wm.Stream, &opts, &updated, &wm.Mode, &wm.Notes); err != nil {
+		if err := rows.Scan(&wm.Name, &wm.SortOrder, &wm.InstanceID, &wm.Model, &capsJSON, &wm.Stream, &opts, &updated, &wm.Mode, &wm.Notes, &wm.Structured); err != nil {
 			return nil, fmt.Errorf("scan worker model: %w", err)
 		}
 		if err := json.Unmarshal([]byte(capsJSON), &wm.Capabilities); err != nil {

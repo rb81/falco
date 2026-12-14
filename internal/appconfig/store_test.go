@@ -135,7 +135,22 @@ func TestWorkerModelModeAndNotes(t *testing.T) {
 	if got, _ := store.ResolveWorkerModel(ctx, "search"); got.Mode != ModeOneShot || got.Notes != "Answers in one go." {
 		t.Fatalf("one-shot preset: %+v", got)
 	}
+	one.Name, one.Structured = "forced", StructuredOff
+	if err := store.PutWorkerModel(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.ResolveWorkerModel(ctx, "forced"); got.Structured != StructuredOff {
+		t.Fatalf("structured setting: %+v", got)
+	}
+	if got, _ := store.ResolveWorkerModel(ctx, "plain"); got.Structured != StructuredAuto {
+		t.Fatalf("default structured setting: %+v", got)
+	}
 	bad := one
+	bad.Structured = "sometimes"
+	if err := store.PutWorkerModel(ctx, bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown structured setting should be invalid: %v", err)
+	}
+	bad = one
 	bad.Mode = "bogus"
 	if err := store.PutWorkerModel(ctx, bad); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown mode should be invalid: %v", err)

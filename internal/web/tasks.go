@@ -161,6 +161,9 @@ func (s *Server) getWorker(w http.ResponseWriter, r *http.Request) {
 		"created_at": ts(v.Worker.CreatedAt), "updated_at": ts(v.Worker.UpdatedAt),
 		"events": events, "events_more": v.EventsMore,
 	}
+	if wm, err := s.d.Config.ResolveWorkerModel(r.Context(), v.Worker.Definition.Model); err == nil && wm.Mode == appconfig.ModeOneShot {
+		out["one_shot"] = true
+	}
 	if v.Result != nil {
 		res := map[string]any{"info": toResult(v.Result.Info), "hint": v.Result.RetrievalHint}
 		if v.Result.Inline != nil {

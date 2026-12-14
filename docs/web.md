@@ -62,7 +62,10 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   failure carries a plain-words `hint`. A worker model may set `mode` to
   `one-shot` (no tools, a single reply; only the text test runs) and add `notes`
   for the agent. The preset form suggests `one-shot` when OpenRouter lists the
-  model without tool support.
+  model without tool support. `structured` (`auto`, `on`, `off`) overrides the
+  automatic structured-output choice. Saving an existing name edits the preset
+  (the settings page has an Edit button). The task view reports `one_shot`, so
+  the page hides the tool-call limit and words the retry button for time.
   Plain HTTP and private addresses need explicit approval flags.
 - Settings: `settings/runtime`, `instructions` (personality, general instructions, agent name and
   description), `skills`, `skills/{id}`

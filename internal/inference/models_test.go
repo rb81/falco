@@ -251,3 +251,21 @@ func TestCatalogFallsBackToOlderCache(t *testing.T) {
 		t.Fatalf("CachedModels: %+v", got)
 	}
 }
+
+// TestStructuredOverride checks a preset's setting beats the model list.
+func TestStructuredOverride(t *testing.T) {
+	listed := Features{StrictTools: true, ResponseFormat: true}
+	for _, tc := range []struct {
+		setting string
+		want    Features
+	}{
+		{"", listed}, {appconfig.StructuredAuto, listed}, {appconfig.StructuredOff, Features{}}, {appconfig.StructuredOn, listed},
+	} {
+		if got := overrideFeatures(listed, tc.setting); got != tc.want {
+			t.Fatalf("%q: got %+v", tc.setting, got)
+		}
+	}
+	if got := overrideFeatures(Features{}, appconfig.StructuredOn); !got.StrictTools || !got.ResponseFormat {
+		t.Fatalf("on should force both: %+v", got)
+	}
+}

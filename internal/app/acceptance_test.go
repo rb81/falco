@@ -26,6 +26,7 @@ type script struct {
 	release chan struct{}
 	mu      sync.Mutex
 	orch    []string // every orchestrator request body, in order
+	offered []int    // how many tools each worker request offered
 	workers atomic.Int64
 	calls   atomic.Int64
 	once    sync.Once
@@ -100,6 +101,12 @@ func (s *script) serve(w http.ResponseWriter, r *http.Request) {
 			} else {
 				call("spawn", `{"goal":"wait for release","model":"w1"}`)
 			}
+		case strings.Contains(body, "SCENARIO:oneshot"):
+			if strings.Contains(body, `\"Status\"`) {
+				reply("stop", map[string]any{"content": "Worker started."})
+			} else {
+				call("spawn", `{"goal":"look it up","model":"os"}`)
+			}
 		case strings.Contains(body, "SCENARIO:skill"):
 			if strings.Contains(body, "PREF-MARKER-42") {
 				reply("stop", map[string]any{"content": "skill ok"})
@@ -113,6 +120,11 @@ func (s *script) serve(w http.ResponseWriter, r *http.Request) {
 		reply("stop", map[string]any{"content": "OK"})
 	default:
 		s.workers.Add(1)
+		if strings.Contains(body, "look it up") {
+			s.mu.Lock()
+			s.offered = append(s.offered, len(req.Tools))
+			s.mu.Unlock()
+		}
 		select {
 		case <-s.release:
 		case <-r.Context().Done():
@@ -461,4 +473,34 @@ func TestAcceptanceManual(t *testing.T) {
 		t.Log("manual: " + why)
 	}
 	t.Skip("manual scenarios are listed above")
+}
+
+// TestAcceptanceOneShotWorker runs a worker from a one-shot preset end to end:
+// it offers the model no tools, its plain reply becomes the result, and the
+// task page marks it as one-shot.
+func TestAcceptanceOneShotWorker(t *testing.T) {
+	sc, provider := newScript(t)
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	configure(t, c, provider.URL)
+	c.must(http.StatusOK, "PUT", "/api/worker-models/os", map[string]any{"instance_id": "p1", "model": "good", "stream": false, "mode": "one-shot"})
+	sc.free()
+
+	chat(t, c, "SCENARIO:oneshot find something")
+	eventually(t, "worker done", func() bool {
+		ws := workerList(t, c)
+		return len(ws) == 1 && ws[0].Status == "completed"
+	})
+	sc.mu.Lock()
+	offered := append([]int(nil), sc.offered...)
+	sc.mu.Unlock()
+	if len(offered) != 1 || offered[0] != 0 {
+		t.Fatalf("a one-shot worker must be offered no tools, got %v", offered)
+	}
+	id := workerList(t, c)[0].ID
+	if got := c.must(http.StatusOK, "GET", "/api/workers/"+id, nil); !strings.Contains(got, `"one_shot":true`) {
+		t.Fatalf("task view lacks one_shot: %s", got)
+	}
 }

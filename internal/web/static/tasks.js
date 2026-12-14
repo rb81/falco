@@ -127,8 +127,9 @@ function overviewTab(box, w, id, active, refresh) {
     }, "danger small")), contextForm(id)));
 
   if (w.status === "limit_reached" || (w.status === "failed" && w.reason === "interrupted")) box.append(card("Give it more room",
-    "The worker stopped before it finished, but its notes are kept. Continuing starts it again with a summary of what it already did and a higher limit. Your agent is told when it finishes.",
-    h("div", { class: "row" }, button("Continue with more room", async (e) => {
+    w.one_shot ? "This worker makes a single request, with no tools, and it did not finish in time. Trying again sends the same request with a longer time limit. Your agent is told when it finishes."
+      : "The worker stopped before it finished, but its notes are kept. Continuing starts it again with a summary of what it already did and a higher limit. Your agent is told when it finishes.",
+    h("div", { class: "row" }, button(w.one_shot ? "Try again with more time" : "Continue with more room", async (e) => {
       const s = await busy(e.currentTarget, "Continuing…", () => api("POST", "/api/workers/" + id + "/resume", {}));
       if (s.ok) { toast("Back to work."); refresh(); } else toast(errMsg(s), "bad");
     }, "primary small"))));
@@ -210,8 +211,10 @@ function activityLine(e) {
 // technicalTab holds the data power users look for: identifiers, limits,
 // lifecycle events, the raw call log and stored results.
 function technicalTab(box, w, id) {
-  const facts = [["Task ID", id], ["Status", w.status + (w.reason ? " (" + w.reason + ")" : "")], ["Model", w.model || "default"],
-    ["Tool-call limit", String(w.max_tool_calls)], ["Time limit", w.max_seconds + " s"]];
+  const facts = [["Task ID", id], ["Status", w.status + (w.reason ? " (" + w.reason + ")" : "")], ["Model", w.model || "default"]];
+  if (w.one_shot) facts.push(["Kind", "One-shot (a single reply, no tools)"]);
+  else facts.push(["Tool-call limit", String(w.max_tool_calls)]);
+  facts.push(["Time limit", w.max_seconds + " s"]);
   if (w.result) facts.push(["Result ID", w.result.info.id], ["Result size", w.result.info.bytes + " bytes in " + w.result.info.chunk_count + " part(s)"]);
   box.append(card("Details", null, h("dl", { class: "facts" }, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))));
   box.append(card("Lifecycle events", null, h("ul", { class: "steps" }, w.events.map((e) => h("li", {}, new Date(e.at).toLocaleTimeString() + " · " + e.status + (e.detail ? " · " + e.detail : ""))))));

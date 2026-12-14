@@ -13,7 +13,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 12
+const CurrentSchemaVersion = 13
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -204,6 +204,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV12(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV13(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -488,6 +491,28 @@ func migrateV12(ctx context.Context, tx *sql.Tx, version int) error {
 		return fmt.Errorf("create worker model extras: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 12"); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV13 adds the per-preset structured-output setting (auto, on or off)
+// to the worker model extras table.
+func migrateV13(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 13 {
+		return nil
+	}
+	var have int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('worker_model_extras') WHERE name = 'structured'`).Scan(&have); err != nil {
+		return fmt.Errorf("check structured output setting: %w", err)
+	}
+	if have == 0 {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE worker_model_extras
+ ADD COLUMN structured TEXT NOT NULL DEFAULT 'auto' CHECK(structured IN ('auto', 'on', 'off'))`); err != nil {
+			return fmt.Errorf("add structured output setting: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 13"); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
 	}
 	return nil
