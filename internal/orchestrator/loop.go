@@ -18,6 +18,7 @@ import (
 	"falco/internal/results"
 	"falco/internal/skills"
 	"falco/internal/storage"
+	"falco/internal/timers"
 	"falco/internal/toolcallid"
 	"falco/internal/workers"
 )
@@ -90,6 +91,7 @@ type Loop struct {
 	skillTools   map[string]string
 	summarizer   ctxprune.Summarizer
 	summaries    ctxprune.SummaryStore
+	timers       *timers.Service
 }
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.

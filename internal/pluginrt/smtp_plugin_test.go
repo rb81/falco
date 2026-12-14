@@ -1,0 +1,165 @@
+// These tests run the bundled SMTP plugin against a fake SMTP server over TLS.
+// They live here because they need the test hook that trusts a test certificate.
+package pluginrt
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeSMTP serves one session. rcptCode is the reply to RCPT TO and endReply
+// the reply after the end-of-message dot (empty means close without answering).
+// It returns the lines it received.
+func fakeSMTP(conn net.Conn, cfg *tls.Config, rcptCode, endReply string, got *[]string) {
+	tc := tls.Server(conn, cfg)
+	defer tc.Close()
+	if tc.Handshake() != nil {
+		return
+	}
+	r := bufio.NewReader(tc)
+	w := func(s string) { _, _ = tc.Write([]byte(s + "\r\n")) }
+	w("220 fake ready")
+	data := false
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		*got = append(*got, line)
+		switch {
+		case data:
+			if line == "." {
+				data = false
+				if endReply == "" {
+					return
+				}
+				w(endReply)
+			}
+		case strings.HasPrefix(line, "EHLO"):
+			w("250-fake")
+			w("250 AUTH PLAIN LOGIN")
+		case strings.HasPrefix(line, "AUTH PLAIN"):
+			if strings.HasSuffix(line, base64.StdEncoding.EncodeToString([]byte("\x00me\x00wrong"))) {
+				w("535 bad credentials")
+			} else {
+				w("235 ok")
+			}
+		case strings.HasPrefix(line, "MAIL FROM"):
+			w("250 ok")
+		case strings.HasPrefix(line, "RCPT TO"):
+			w(rcptCode)
+		case line == "DATA":
+			data = true
+			w("354 go")
+		case line == "QUIT":
+			w("221 bye")
+			return
+		}
+	}
+}
+
+// runSMTPPlugin sends one message through the bundled plugin.
+func runSMTPPlugin(t *testing.T, subject, password, rcptCode, endReply string) ([]string, string, error) {
+	t.Helper()
+	code, err := os.ReadFile("../bundled/smtp.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, pool := testCert(t, "mail.example.com")
+	old := socketTLSConfig
+	socketTLSConfig = func(host string) *tls.Config {
+		return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host, RootCAs: pool}
+	}
+	t.Cleanup(func() { socketTLSConfig = old })
+	a, b := net.Pipe()
+	var got []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fakeSMTP(b, &tls.Config{Certificates: []tls.Certificate{cert}}, rcptCode, endReply, &got)
+	}()
+	d := &pipeDialer{conns: make(chan net.Conn, 1)}
+	d.conns <- a
+	resp, err := newTestEngine(t).Call(context.Background(), Call{
+		PluginID: "smtp", InstanceID: "i", Code: string(code), Operation: "send",
+		Request: map[string]any{
+			"recipients": []map[string]any{
+				{"identifier": "bob@example.org", "name": "Bob \"B\" Müller", "role": "to"},
+				{"identifier": "hidden@example.org", "role": "bcc"},
+			},
+			"subject":         subject,
+			"body":            "Line one\n.\nlast",
+			"idempotency_key": "abc-123",
+			"settings":        map[string]any{"from_address": "me@example.com", "username": "me"},
+		},
+		Permissions: Permissions{
+			Helpers:       []string{"tcp", "log", "crypto", "time"},
+			Sockets:       []ApprovedSocket{{Name: "smtp", Hostname: "mail.example.com", Port: 465, Security: "tls"}},
+			SocketSecrets: []string{"password"},
+		},
+		Secrets: map[string]string{"password": password},
+		Dialer:  d,
+		Limits:  Limits{Timeout: 10 * time.Second},
+	})
+	_ = a.Close()
+	<-done
+	return got, string(resp.Output), err
+}
+
+// TestSMTPPluginSends checks the envelope, the headers and that nothing in the
+// subject can inject a header.
+func TestSMTPPluginSends(t *testing.T) {
+	got, out, err := runSMTPPlugin(t, "Héllo", "secret", "250 ok", "250 queued as X1")
+	if err == nil && strings.Contains(out, "queued as X1") {
+		all := strings.Join(got, "\n")
+		for _, want := range []string{"MAIL FROM:<me@example.com>", "RCPT TO:<bob@example.org>", "RCPT TO:<hidden@example.org>", "Message-ID: <abc-123@example.com>"} {
+			if !strings.Contains(all, want) {
+				t.Errorf("missing %q in\n%s", want, all)
+			}
+		}
+		if strings.Contains(all, "\nBcc:") {
+			t.Errorf("bcc leaked into the headers:\n%s", all)
+		}
+		if !strings.Contains(all, "Subject: =?UTF-8?B?") {
+			t.Errorf("subject not encoded:\n%s", all)
+		}
+		return
+	}
+	t.Fatalf("out=%s err=%v", out, err)
+}
+
+// TestSMTPPluginRefusesHeaderInjection checks a line break in the subject is
+// refused before any connection is made.
+func TestSMTPPluginRefusesHeaderInjection(t *testing.T) {
+	_, _, err := runSMTPPlugin(t, "Hi\r\nBcc: evil@example.org", "secret", "250 ok", "250 ok")
+	if err == nil || !strings.Contains(err.Error(), "chan_invalid:") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// TestSMTPPluginErrors checks each failure maps to the right adapter prefix.
+func TestSMTPPluginErrors(t *testing.T) {
+	cases := []struct{ name, password, rcpt, end, want string }{
+		{"auth", "wrong", "250 ok", "250 ok", "chan_auth:"},
+		{"rejected", "secret", "550 no such user", "250 ok", "chan_rejected:"},
+		{"temporary", "secret", "451 try later", "250 ok", "chan_rate_limited:"},
+		{"uncertain", "secret", "250 ok", "", "chan_uncertain:"},
+		{"refused after data", "secret", "250 ok", "554 spam", "chan_rejected:"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, err := runSMTPPlugin(t, "Hi", c.password, c.rcpt, c.end)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want %s, got %v", c.want, err)
+			}
+		})
+	}
+}

@@ -192,6 +192,8 @@ func TestToolDescriptorsMatchDispatch(t *testing.T) {
 					fields[name] = 1
 				case "array":
 					fields[name] = []string{"x"}
+				case "object":
+					fields[name] = map[string]any{}
 				default:
 					t.Fatalf("unknown type %q for %s", property.Type, name)
 				}
@@ -265,7 +267,7 @@ func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
-		if len(req.Tools) != len(internalTools)-1 || req.Tools[0].Name != "spawn" ||
+		if len(req.Tools) != len(internalTools)-4 || req.Tools[0].Name != "spawn" ||
 			!json.Valid(req.Tools[0].InputSchema) || req.Tools[0].Description == "" {
 			t.Fatalf("model tools: %#v", req.Tools)
 		}

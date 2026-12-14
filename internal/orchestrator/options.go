@@ -4,6 +4,7 @@ package orchestrator
 import (
 	"context"
 	"falco/internal/ctxprune"
+	"falco/internal/timers"
 
 	"falco/internal/appconfig"
 	"falco/internal/redact"
@@ -82,6 +83,11 @@ var (
 	_ WorkerModelCatalog = (*appconfig.Store)(nil)
 	_ SettingsReader     = (*appconfig.Store)(nil)
 )
+
+// WithTimers enables the timer_create, timer_list and timer_cancel tools.
+func WithTimers(service *timers.Service) LoopOption {
+	return func(l *Loop) { l.timers = service }
+}
 
 // WithContextSummaries enables the last-resort pruning step: when nothing else
 // fits, the oldest messages are replaced by a stored summary. The originals stay

@@ -17,3 +17,8 @@ var MCP string
 //
 //go:embed caldav.js
 var CalDAV string
+
+// SMTP is the bundled outbound email plugin for the channel adapter.
+//
+//go:embed smtp.js
+var SMTP string
