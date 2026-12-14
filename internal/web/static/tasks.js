@@ -230,6 +230,11 @@ function technicalTab(box, w, id) {
     for (const e of l.data.entries) logs.append(h("li", { class: "log-row" }, h("div", { class: "who" }, e.kind + (e.name ? " · " + e.name : "")), h("pre", {}, pretty(e.detail) + (e.truncated ? " […]" : ""))));
     after = l.data.next_after || after;
     more.hidden = !l.data.more;
+    if (!logs.children.length) {
+      logs.append(h("li", { class: "hint" }, w.one_shot
+        ? "Nothing to show. A one-shot worker makes no tool calls, so there are no steps to log. Its answer is in the stored result and the task summary."
+        : "Nothing recorded yet. Steps appear here as the worker makes tool calls."));
+    }
   }
   const fold = h("details", { class: "fold" }, h("summary", {}, "Raw call log"), logs, more);
   fold.addEventListener("toggle", () => { if (fold.open && !after) loadLogs(); });
