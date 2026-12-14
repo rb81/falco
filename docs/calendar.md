@@ -10,7 +10,7 @@ Today one plugin implements it: the bundled `caldav` plugin
 | --- | --- |
 | Plugin (`caldav`) | Talking to one kind of server. Runs in the [plugin runtime](plugin-runtime.md). |
 | Adapter (`calendar`) | The fixed tool list, input checks, access rules, error mapping and result framing. |
-| Instance | One account: URL, user name, password, access level, on/off. |
+| Instance | One account: name, URL, user name, password, access level, on/off. The name can be changed later (Rename); the id and tool names stay fixed. |
 
 The plugin is the functionality; the instance is the settings and access for
 one account. A user can add several accounts that share one plugin.

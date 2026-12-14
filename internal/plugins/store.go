@@ -483,6 +483,27 @@ func (s *Store) SetEnabled(ctx context.Context, instanceID string, enabled bool)
 	return nil
 }
 
+// SetName changes an instance's display name. The id, which tool names and
+// stored secrets are keyed by, never changes.
+func (s *Store) SetName(ctx context.Context, instanceID, name string) error {
+	if strings.TrimSpace(name) == "" || len(name) > 100 {
+		return fmt.Errorf("%w: name", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.ExecContext(ctx, `UPDATE plugin_instances SET name = ?, updated_at = ? WHERE id = ?`,
+		name, time.Now().UTC().Format(time.RFC3339Nano), instanceID)
+	if err != nil {
+		return fmt.Errorf("set instance name: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // resolveAccess checks a requested access level against the adapter. An empty
 // request selects the adapter's least access; adapters without levels accept
 // only an empty request.

@@ -52,16 +52,16 @@ async function settingsView(root, tabId) {
       // Pages with technical data get a second tab for it, so the first stays simple.
       body.replaceChildren(subTabs([
         { id: "main", label: tab.label, build: async (b) => { cleanup = await tab.build(b); } },
-        { id: "technical", label: "Technical", build: (b) => technicalTab(b, tab) },
+        { id: "technical", label: "Technical", build: (b) => rawDataTab(b, tab) },
       ], tab.label + " sections"));
     }
   } catch (e) { body.replaceChildren(h("p", { class: "notice bad" }, "Could not load this page. " + (e && e.message || ""))); }
   return () => { if (typeof cleanup === "function") cleanup(); };
 }
 
-// technicalTab shows a settings page's stored data as JSON for power users.
+// rawDataTab shows a settings page's stored data as JSON for power users.
 // Secrets such as API keys are never part of it; only whether one is saved.
-async function technicalTab(box, tab) {
+async function rawDataTab(box, tab) {
   const d = await loadOr(box, tab.raw);
   if (!d) return;
   box.replaceChildren(card("Raw data", "The data behind this page, exactly as Falco stores it. This is read-only and meant for troubleshooting or scripting. API keys are never included.",
@@ -532,6 +532,7 @@ async function calendarsTab(box) {
     }, "Access level for " + c.name);
     const host = c.settings && c.settings.url ? hostOf(c.settings.url) : "";
     const actions = h("div", { class: "row" }, c.enabled ? button("Check now", () => test(c, slot), "small") : null,
+      button("Rename", () => renameAccount(c), "small ghost"),
       button("Change password", () => setPassword(c), "small ghost"),
       button("Remove", () => removeAccount(c), "small ghost danger"));
     return h("section", { class: "card server" },
@@ -552,6 +553,18 @@ async function calendarsTab(box) {
     if (!done) return;
     const r = await api("PUT", "/api/calendars/" + encodeURIComponent(c.id), { password: done });
     if (!r.ok) toast(errMsg(r), "bad"); else { toast("Password updated."); refresh(); }
+  }
+  async function renameAccount(c) {
+    const done = await openDialog("Rename " + c.name, (close) => {
+      const nm = input("text", c.name, { maxlength: 100 });
+      const f = h("form", { class: "dialog-body stack" }, field("Name", nm, "Only the label changes. The agent’s tool names stay the same."),
+        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save")));
+      f.addEventListener("submit", (e) => { e.preventDefault(); if (nm.value.trim()) close(nm.value.trim()); });
+      return f;
+    });
+    if (!done || done === c.name) return;
+    const r = await api("PUT", "/api/calendars/" + encodeURIComponent(c.id), { name: done });
+    if (!r.ok) toast(errMsg(r), "bad"); else { toast("Renamed."); refresh(); }
   }
   async function removeAccount(c) {
     if (!await confirmDialog("Remove " + c.name + "?", "The account, its password and its tools are deleted from Falco. Your calendar itself is not touched.", "Remove", true)) return;

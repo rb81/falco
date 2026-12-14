@@ -37,6 +37,11 @@ func TestCalendarAccounts(t *testing.T) {
 		!strings.Contains(created, "list_events") || strings.Contains(created, "create_event") {
 		t.Fatalf("unexpected read-only account: %s", created)
 	}
+	// The display name can be changed; blank is refused.
+	if got := c.must(http.StatusOK, "PUT", "/api/calendars/work", map[string]any{"name": "Office"}); !strings.Contains(got, `"name":"Office"`) {
+		t.Fatalf("rename not applied: %s", got)
+	}
+	c.must(http.StatusBadRequest, "PUT", "/api/calendars/work", map[string]any{"name": "a\x00b"})
 	// Full access adds the write and delete tools at once.
 	updated := c.must(http.StatusOK, "PUT", "/api/calendars/work", map[string]any{"access": "full"})
 	if !strings.Contains(updated, "delete_event") || !strings.Contains(updated, "create_event") {

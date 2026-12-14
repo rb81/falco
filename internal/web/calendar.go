@@ -157,7 +157,7 @@ func (s *Server) createCalendar(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusCreated, v)
 }
 
-// updateCalendar changes an account's connection details, access level or
+// updateCalendar changes an account's name, connection details, access level or
 // toggle. A new access level takes effect at once: tools the level no longer
 // allows are removed and refused immediately.
 func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +171,11 @@ func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Access != "" && !pluginmeta.ValidAccess(calendar.Adapter, in.Access) {
 		s.fail(w, http.StatusBadRequest, "unknown access level")
+		return
+	}
+	name, nameOK := cleanText(in.Name, 100)
+	if in.Name != "" && !nameOK {
+		s.fail(w, http.StatusBadRequest, "the name is not valid text (100 bytes at most)")
 		return
 	}
 	insecure, private := cur.ApprovedHTTPInsecure, cur.ApprovedPrivateNet
@@ -210,6 +215,12 @@ func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, clear, &insecure, &private); err != nil {
 		s.pluginErr(w, err)
 		return
+	}
+	if in.Name != "" && name != cur.Name {
+		if err := s.d.Plugins.SetName(r.Context(), cur.ID, name); err != nil {
+			s.pluginErr(w, err)
+			return
+		}
 	}
 	if in.Access != "" && in.Access != cur.Access {
 		if err := s.d.Plugins.SetAccess(r.Context(), cur.ID, in.Access); err != nil {
