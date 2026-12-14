@@ -52,8 +52,8 @@ ones only if the user already installed them; everything else is offered in
   an `ErrConflict`). Otherwise it behaves like any plugin.
 - `Uninstall(ctx, id)` deletes, in one transaction, all instances, all versions,
   and the instances' secrets, then the plugin's skill. It fails with `ErrConflict`
-  while a model role still uses one of its instances. Callers revoke tool
-  approvals first (the web handler does). Per-tool skill copies are pruned on the
+  while a model role still uses one of its instances. After a successful
+  uninstall the web handler revokes the instances' tool approvals. Per-tool skill copies are pruned on the
   next tool sync.
 - Past conversations, results and logs may still mention the plugin; no code or
   plugin-owned data remains.

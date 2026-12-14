@@ -219,12 +219,8 @@ func (s *Server) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
 		s.pluginErr(w, err)
 		return
 	}
-	for _, in := range ins {
-		if _, err := s.d.Policy.RevokeServer(ctx, in.ID); err != nil {
-			s.fail(w, http.StatusInternalServerError, "could not revoke tool approvals")
-			return
-		}
-	}
+	// Uninstall goes first: it refuses (and changes nothing) while a model role
+	// still uses an instance, and approvals must survive such a refusal.
 	if err := s.d.Plugins.Uninstall(ctx, id); err != nil {
 		if !errors.Is(err, plugins.ErrNotFound) {
 			s.pluginErr(w, err)
@@ -233,8 +229,18 @@ func (s *Server) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
+	var revokeErr error
+	for _, in := range ins {
+		if _, err := s.d.Policy.RevokeServer(ctx, in.ID); err != nil {
+			revokeErr = err
+		}
+	}
 	if s.d.Reload != nil {
 		s.d.Reload(ctx)
+	}
+	if revokeErr != nil {
+		s.fail(w, http.StatusInternalServerError, "the plugin was removed but some tool approvals could not be cleared")
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

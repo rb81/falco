@@ -432,3 +432,31 @@ func TestListPluginsByAdapter(t *testing.T) {
 		t.Fatalf("calendar plugins = %+v, %v", got, err)
 	}
 }
+
+// TestUninstallRefusedWhileInUse checks a refused uninstall changes nothing.
+func TestUninstallRefusedWhileInUse(t *testing.T) {
+	st, _ := newPluginFixture(t)
+	ctx := context.Background()
+	p, err := st.InstallBuiltIn(ctx, testInferencePlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateInstance(ctx, CreateInstanceInput{
+		ID: "one", PluginID: p.ID, PluginVersion: p.Version, Name: "One", Enabled: true, Deletable: true,
+		Settings: map[string]any{"base_url": "https://example.com/v1"}, ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO model_roles(role, instance_id, model, updated_at) VALUES ('worker','one','m','now')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Uninstall(ctx, p.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("uninstall while in use = %v", err)
+	}
+	if _, err := st.GetInstance(ctx, "one"); err != nil {
+		t.Fatalf("instance lost after refused uninstall: %v", err)
+	}
+	if _, err := st.Latest(ctx, p.ID); err != nil {
+		t.Fatalf("plugin lost after refused uninstall: %v", err)
+	}
+}
