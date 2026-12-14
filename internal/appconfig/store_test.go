@@ -102,3 +102,49 @@ func TestAppConfigLifecycle(t *testing.T) {
 		t.Fatalf("unexpected saved runtime settings: %+v (%v)", saved, err)
 	}
 }
+
+// TestWorkerModelModeAndNotes checks that presets default to agent mode, that
+// one-shot mode and notes round-trip, that bad values are refused and that
+// deleting a preset removes its extras.
+func TestWorkerModelModeAndNotes(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "mode.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	digest := sha256.Sum256([]byte("js"))
+	if _, err := db.Exec(`INSERT INTO plugins VALUES('openai', '1.0.0', 'inference', ?, '//', '{}', 1, '2026-01-01T00:00:00Z');
+		INSERT INTO plugin_instances VALUES('prov-1', 'openai', '1.0.0', 'Provider 1', 1, 1, '{}', ?, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');`,
+		digest[:], digest[:]); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(db)
+	base := WorkerModel{Name: "plain", InstanceID: "prov-1", Model: "m", Capabilities: []string{"text"}, Stream: true}
+	if err := store.PutWorkerModel(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	one := base
+	one.Name, one.Mode, one.Notes, one.SortOrder = "search", ModeOneShot, "Answers in one go.", 1
+	if err := store.PutWorkerModel(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.ResolveWorkerModel(ctx, "plain"); got.Mode != ModeAgent || got.Notes != "" {
+		t.Fatalf("default mode: %+v", got)
+	}
+	if got, _ := store.ResolveWorkerModel(ctx, "search"); got.Mode != ModeOneShot || got.Notes != "Answers in one go." {
+		t.Fatalf("one-shot preset: %+v", got)
+	}
+	bad := one
+	bad.Mode = "bogus"
+	if err := store.PutWorkerModel(ctx, bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown mode should be invalid: %v", err)
+	}
+	if err := store.DeleteWorkerModel(ctx, "search"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM worker_model_extras WHERE name = 'search'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("extras left behind: %d %v", n, err)
+	}
+}

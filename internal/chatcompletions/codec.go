@@ -325,6 +325,21 @@ const finishSchema = `{"type":"object","properties":{"output":{"type":"string","
 
 // EncodeWorker builds a bounded JSON request from the worker runner contract.
 func EncodeWorker(request runner.Request) ([]byte, error) {
+	return encodeWorker(request, false)
+}
+
+// EncodeWorkerOneShot builds the single request for a one-shot worker: the
+// same goal and instructions, but no tools at all (not even finish), because
+// the model may not support them. The whole reply becomes the result.
+func EncodeWorkerOneShot(request runner.Request) ([]byte, error) {
+	return encodeWorker(request, true)
+}
+
+// oneShotNote replaces the tool-based hand-in instruction for one-shot workers.
+const oneShotNote = "You have no tools and one reply. Do the task from your own knowledge and abilities, answer in plain text or Markdown, and say plainly what you could not confirm. Your whole reply is handed back as the result."
+
+// encodeWorker builds the worker request. With oneShot set it offers no tools.
+func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 	definition := request.Definition
 	if !validText(definition.Model, maxWorkerModel) || !validText(definition.Goal, maxWorkerGoal) ||
 		strings.TrimSpace(definition.Model) == "" || strings.TrimSpace(definition.Goal) == "" ||
@@ -333,7 +348,7 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 		strings.ContainsRune(definition.Instructions, '\x00') ||
 		definition.MaxToolCalls < 1 || definition.MaxToolCalls > workers.MaxToolCalls ||
 		definition.MaxSeconds < 1 || definition.MaxSeconds > workers.MaxRunSeconds ||
-		len(definition.Tools) > maxWorkerTools+1 {
+		len(definition.Tools) > maxWorkerTools+1 || (oneShot && len(definition.Tools) > 0) {
 		return nil, requestError(ErrInvalidRequest, "worker definition")
 	}
 	body := chatRequest{Model: definition.Model}
@@ -341,11 +356,14 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 	if request.CoreSkillLoading {
 		policy += skillPolicy
 	}
+	handIn := fmt.Sprintf("When you are done, call the finish tool with your output and a short summary. If you cannot call it, reply with one JSON object holding the string fields output and summary. The caller enforces a limit of %d tool calls and %d seconds; these are not model guarantees.",
+		definition.MaxToolCalls, definition.MaxSeconds) + " " + workerBudgetNote(request)
+	if oneShot {
+		handIn = oneShotNote
+	}
 	body.Messages = append(body.Messages,
 		textMessage("developer", "", policy),
-		textMessage("developer", "",
-			fmt.Sprintf("When you are done, call the finish tool with your output and a short summary. If you cannot call it, reply with one JSON object holding the string fields output and summary. The caller enforces a limit of %d tool calls and %d seconds; these are not model guarantees.",
-				definition.MaxToolCalls, definition.MaxSeconds)+" "+workerBudgetNote(request)))
+		textMessage("developer", "", handIn))
 	body.Messages = append(body.Messages,
 		textMessage("user", "worker_goal", definition.Goal),
 		textMessage("user", "worker_instructions", definition.Instructions))
@@ -511,6 +529,9 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 	if len(body.Messages) > maxWorkerMessages*2+6+skills.MaxBundleSkills*2 {
 		return nil, requestError(ErrInvalidRequest, "worker protocol message count exceeds byte bound")
 	}
+	if oneShot {
+		return marshalRequest(body)
+	}
 	if !request.WrapUp {
 		for _, name := range definition.Tools {
 			parameters := json.RawMessage(`{"type":"object","additionalProperties":true}`)
@@ -565,6 +586,31 @@ func validHistoricalSkillLoad(arguments string) bool {
 	return json.Unmarshal([]byte(arguments), &fields) == nil && len(fields) == 1 &&
 		json.Unmarshal(fields["skill_id"], &id) == nil && id != "" &&
 		id == strings.TrimSpace(id) && validText(id, skills.MaxIDBytes) && !strings.ContainsRune(id, 0)
+}
+
+// DecodeWorkerOneShotResponse turns the reply of a one-shot worker into its
+// completion. Any plain text is accepted as the answer; a JSON object with
+// output and summary is unpacked the same way as for tool-using workers. A tool
+// call is an error because none were offered.
+func DecodeWorkerOneShotResponse(data []byte) (runner.Turn, error) {
+	_, choice, err := parseResponse(data, maxWorkerResponseBytes)
+	if err != nil {
+		return runner.Turn{}, err
+	}
+	if choice.Message.Refusal != nil {
+		return runner.Turn{}, responseError(ErrUnsupportedResponse, "refusal cannot be represented")
+	}
+	if choice.FinishReason != "stop" && choice.FinishReason != "length" {
+		return runner.Turn{}, unsupportedFinish(choice.FinishReason)
+	}
+	if len(choice.Message.ToolCalls) != 0 || choice.Message.Content == nil {
+		return runner.Turn{}, responseError(ErrMalformedResponse, "a one-shot reply must be text")
+	}
+	output, summary, ok := parseCompletion(*choice.Message.Content)
+	if !ok {
+		return runner.Turn{}, responseError(ErrMalformedResponse, "the reply was empty or too long")
+	}
+	return runner.Turn{Complete: &runner.Completion{Output: output, Summary: summary}}, nil
 }
 
 // DecodeWorkerResponse maps one completion or one configured worker-tool call.

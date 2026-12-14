@@ -12,6 +12,9 @@ cached model catalog suggestions, and configurable runtime limits in SQLite.
   `DeleteWorkerModel` manage ordered worker model presets with declared
   capabilities (for example `["text"]`). `ResolveWorkerModel` selects a named
   preset or falls back to the first ordered entry when `name` is empty.
+  A preset also has a `Mode` (`agent`, the default, or `one-shot`) and optional
+  `Notes` for the agent. They are kept in the `worker_model_extras` table and
+  removed with the preset.
 - `SaveCatalog` and `GetCatalog` store cached model suggestion payloads (such
   as OpenRouter's public catalog) up to 4 MiB.
 

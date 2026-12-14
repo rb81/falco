@@ -38,7 +38,7 @@ func TestVersionElevenMigration(t *testing.T) {
 		t.Fatalf("agent_profile missing: %v", err)
 	}
 	var version int
-	if err := up.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 11 {
-		t.Fatalf("got version %d, want 11 (%v)", version, err)
+	if err := up.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != CurrentSchemaVersion {
+		t.Fatalf("got version %d, want %d (%v)", version, CurrentSchemaVersion, err)
 	}
 }

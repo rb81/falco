@@ -34,6 +34,9 @@ type ModelConfig struct {
 	Options         json.RawMessage
 	MaxOutputTokens int
 	Reasoning       *Reasoning
+	// OneShot makes a worker model send one request with no tools and use the
+	// whole reply as its result (for models that cannot call tools).
+	OneShot bool
 	// OnUsage, if set, is called after each successful call with the call's
 	// context (which can identify the conversation).
 	OnUsage func(context.Context, UsageRecord)
@@ -189,7 +192,13 @@ func checkModelArgs(c *Client, cfg ModelConfig) error {
 // Next encodes the request, calls the model and decodes the single resulting turn.
 func (m *workerModel) Next(ctx context.Context, request runner.Request) (runner.Turn, error) {
 	request.Definition.Model = m.cfg.Model
-	encoded, err := chatcompletions.EncodeWorker(request)
+	encode, decode := chatcompletions.EncodeWorker, func(reply []byte) (runner.Turn, error) {
+		return chatcompletions.DecodeWorkerResponse(reply, request.Definition.Tools)
+	}
+	if m.cfg.OneShot {
+		encode, decode = chatcompletions.EncodeWorkerOneShot, chatcompletions.DecodeWorkerOneShotResponse
+	}
+	encoded, err := encode(request)
 	if err != nil {
 		return runner.Turn{}, err
 	}
@@ -197,7 +206,7 @@ func (m *workerModel) Next(ctx context.Context, request runner.Request) (runner.
 	if err != nil {
 		return runner.Turn{}, err
 	}
-	turn, err := chatcompletions.DecodeWorkerResponse(reply, request.Definition.Tools)
+	turn, err := decode(reply)
 	if err != nil {
 		return runner.Turn{}, err
 	}

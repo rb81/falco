@@ -111,8 +111,10 @@ async function agentTab(box) {
 function hostOf(u) { try { return new URL(u).hostname; } catch (e) { return ""; } }
 
 // modelPicker builds a provider drop-down plus a model box that fills itself in
-// from the chosen provider. It returns {el, get(), setBusy()}.
-function modelPicker(models, current) {
+// from the chosen provider. onInfo, if given, is called with each /model-info
+// answer so the caller can react (for example to suggest a worker mode).
+// It returns {el, get(), setBusy()}.
+function modelPicker(models, current, onInfo) {
   const providers = models.providers.filter((p) => p.enabled);
   const provOpts = providers.map((p) => ({ value: p.id, label: p.name, detail: hostOf(p.settings && p.settings.base_url) }));
   const start = current && providers.some((p) => p.id === current.instance_id) ? current.instance_id : (providers[0] ? providers[0].id : "");
@@ -134,6 +136,7 @@ function modelPicker(models, current) {
       facts.textContent = "Looking up size and price…";
       const r = await api("GET", "/api/model-info?model=" + encodeURIComponent(name));
       if (n !== factsSeq) return;
+      if (r.ok && onInfo) onInfo(r.data);
       const noTools = r.ok && r.data.features && !r.data.features.tools;
       facts.textContent = r.ok ? modelFacts(r.data) + (r.data.matched ? ". Figures are approximate and come from OpenRouter." : ".") +
         (noTools ? " Falco needs a model that can use tools, so this one may be refused when you save." : "") : "";
@@ -229,7 +232,7 @@ async function modelsTab(box) {
   // presetsCard manages named worker model presets.
   function presetsCard() {
     const rows = models.worker_models.map((w) => h("li", { class: "item" },
-      h("div", { class: "item-main" }, h("strong", {}, w.name), h("span", { class: "hint" }, w.model)),
+      h("div", { class: "item-main" }, h("strong", {}, w.name), h("span", { class: "hint" }, w.model + (w.mode === "one-shot" ? " · one-shot (a single reply, no tools)" : ""))),
       button("Remove", async () => {
         if (!await confirmDialog("Remove " + w.name + "?", "Tasks can no longer be given this model.", "Remove", true)) return;
         const r = await api("DELETE", "/api/worker-models/" + encodeURIComponent(w.name));
@@ -243,14 +246,23 @@ async function modelsTab(box) {
     if (!models.providers.some((p) => p.enabled)) { toast("Add a provider first.", "bad"); return; }
     const done = await openDialog("Add a worker model preset", (close) => {
       const nm = input("text", "", { maxlength: 64, placeholder: "fast" });
-      const pk = modelPicker(models, null);
+      // The mode follows OpenRouter's tool support until the user picks one.
+      let touched = false;
+      const mode = select([{ value: "agent", label: "Uses tools (searches, reads pages)" }, { value: "one-shot", label: "One-shot (a single reply, no tools)" }], "agent", () => { touched = true; }, "How it works");
+      const pk = modelPicker(models, null, (info) => {
+        if (touched || !info.features) return;
+        mode.value = info.features.tools ? "agent" : "one-shot";
+      });
+      const notes = textarea("", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
       const out = h("div", { "aria-live": "polite" });
       const save = h("button", { type: "submit", class: "btn primary" }, "Test and save");
-      const f = h("form", { class: "dialog-body stack" }, field("Name", nm, "Letters, digits, dot, underscore and hyphen."), pk.el, out,
+      const f = h("form", { class: "dialog-body stack" }, field("Name", nm, "Letters, digits, dot, underscore and hyphen."), pk.el,
+        field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
+        field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."), out,
         h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
       f.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const v = pk.get();
+        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value });
         if (!nm.value.trim() || !v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter a name and a model.")); return; }
         const r = await busy(save, "Testing…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
         if (r.ok) close(true); else fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test));

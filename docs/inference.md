@@ -11,6 +11,7 @@ provider. The adapter checks everything that goes in and comes out.
 | `Client` | One plugin instance: `Chat`, `ListModels`, `Test`. |
 | `NewWorkerModel`, `NewConversationModel` | Wrap a `Client` as `runner.Model` and `orchestrator.ConversationModel`. They reuse `internal/chatcompletions`. |
 | `Resolver` | Picks the model for the orchestrator role, a worker preset or the worker role. Reads config on every call, so settings changes apply to the next turn. |
+| One-shot presets | A preset in `one-shot` mode sends a single request with no tools; the whole reply is the result. For models that cannot call tools. The pre-save test then checks text only. |
 | `Catalog` | Optional model-name suggestions from OpenRouter's public list. |
 
 ## Plugin contract

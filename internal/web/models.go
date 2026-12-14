@@ -92,6 +92,8 @@ type roleView struct {
 	Stream       bool     `json:"stream"`
 	Capabilities []string `json:"capabilities,omitempty"`
 	SortOrder    int      `json:"sort_order,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	Notes        string   `json:"notes,omitempty"`
 }
 
 // getModels returns providers, roles and worker models in one reply.
@@ -129,7 +131,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 	models := make([]roleView, 0, len(wms))
 	for _, wm := range wms {
 		models = append(models, roleView{Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
-			Stream: wm.Stream, Capabilities: wm.Capabilities, SortOrder: wm.SortOrder})
+			Stream: wm.Stream, Capabilities: wm.Capabilities, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes})
 	}
 	form := []settingView{{Name: "base_url", Label: "Base URL", Type: "url", Required: true},
 		{Name: "api_key", Label: "API key", Type: "secret"}}
@@ -375,6 +377,8 @@ type modelIn struct {
 	Stream       *bool    `json:"stream"`
 	Capabilities []string `json:"capabilities"`
 	SortOrder    int      `json:"sort_order"`
+	Mode         string   `json:"mode"`
+	Notes        string   `json:"notes"`
 }
 
 // check validates the fields every model request needs.
@@ -394,7 +398,7 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request, in *modelIn) (str
 }
 
 // runTest runs the text and tool-call check, limited to a few at once.
-func (s *Server) runTest(ctx context.Context, instanceID, model string, stream bool) (inference.TestResult, error) {
+func (s *Server) runTest(ctx context.Context, instanceID, model string, stream, textOnly bool) (inference.TestResult, error) {
 	select {
 	case s.tests <- struct{}{}:
 		defer func() { <-s.tests }()
@@ -407,7 +411,7 @@ func (s *Server) runTest(ctx context.Context, instanceID, model string, stream b
 	}
 	ctx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
-	return client.Test(ctx, model, inference.TestOptions{Stream: stream})
+	return client.Test(ctx, model, inference.TestOptions{Stream: stream, TextOnly: textOnly})
 }
 
 // testReply writes a test outcome; ok is false when the choice must not be saved.
@@ -432,7 +436,7 @@ func (s *Server) testHint(ctx context.Context, model string, res inference.TestR
 	var hints []string
 	list, _ := s.catalogList(ctx)
 	if f := describe(list, model).Features; f != nil && !f.Tools && !res.ToolCall.Passed {
-		hints = append(hints, "OpenRouter lists this model without tool support. Falco's agent and workers need tools, so choose a different model. Search models that run their own web search are not suitable.")
+		hints = append(hints, "OpenRouter lists this model without tool support. Falco's agent and workers need tools, so it cannot be the agent. It can still be added under Worker models as a one-shot worker, which makes a single request with no tools.")
 	}
 	text := strings.ToLower(res.Text.Detail)
 	if strings.Contains(text, "spend limit") || strings.Contains(text, "credit") || strings.Contains(text, "insufficient") {
@@ -451,7 +455,7 @@ func (s *Server) testModelEndpoint(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream)
+	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
 	if err != nil {
 		s.testReply(w, r, in.Model, res, err)
 		return
@@ -477,7 +481,7 @@ func (s *Server) putRole(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream)
+	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, false)
 	if !s.testReply(w, r, in.Model, res, err) {
 		return
 	}
@@ -500,6 +504,10 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &in) {
 		return
 	}
+	if in.Mode != "" && in.Mode != appconfig.ModeAgent && in.Mode != appconfig.ModeOneShot {
+		s.fail(w, http.StatusBadRequest, "the mode must be agent or one-shot")
+		return
+	}
 	caps := in.Capabilities
 	if len(caps) == 0 {
 		caps = []string{"text"}
@@ -514,11 +522,12 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream)
+	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
 	if !s.testReply(w, r, in.Model, res, err) {
 		return
 	}
-	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream}
+	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream,
+		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes)}
 	if err := s.d.Config.PutWorkerModel(r.Context(), wm); err != nil {
 		s.fail(w, http.StatusBadRequest, "could not save the worker model")
 		return

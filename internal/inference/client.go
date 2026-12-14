@@ -310,6 +310,8 @@ type TestOptions struct {
 	Options         json.RawMessage
 	Reasoning       *Reasoning
 	MaxOutputTokens int
+	// TextOnly skips the tool-call check, for one-shot workers that never use tools.
+	TextOnly bool
 }
 
 // CheckResult is the outcome of one capability check.
@@ -349,6 +351,11 @@ func (c *Client) Test(ctx context.Context, model string, opts TestOptions) (Test
 		return ""
 	})
 
+	if opts.TextOnly {
+		res.ToolCall = CheckResult{Passed: true, Detail: "not needed for a one-shot worker"}
+		res.OK = res.Text.Passed
+		return res, ctx.Err()
+	}
 	toolReq := base
 	toolReq.Messages = []Message{{Role: RoleUser, Content: `Call the function "echo" with the argument text set to "ping". Do not answer in text.`}}
 	toolReq.Tools = []Tool{{

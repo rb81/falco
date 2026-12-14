@@ -164,6 +164,15 @@ func TestResolverReadsConfigEachCall(t *testing.T) {
 	if models[len(models)-1] != "fast-model" {
 		t.Fatalf("preset not used: %v", models)
 	}
+
+	// A one-shot preset sends no tools and turns the plain reply into the result.
+	if err := e.config.PutWorkerModel(ctx, appconfig.WorkerModel{Name: "search", InstanceID: "p1", Model: "search-model", Capabilities: []string{"text"}, Mode: appconfig.ModeOneShot}); err != nil {
+		t.Fatal(err)
+	}
+	oneShot := runner.Request{Definition: workers.Definition{Goal: "g", Model: "search", MaxToolCalls: 1, MaxSeconds: 5}}
+	if turn, err := work.Next(ctx, oneShot); err != nil || turn.Complete == nil || turn.Complete.Output != "ok" {
+		t.Fatalf("one-shot worker: %+v %v", turn, err)
+	}
 }
 
 // catalogServer serves an OpenRouter-style list and counts requests.

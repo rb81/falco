@@ -13,7 +13,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 11
+const CurrentSchemaVersion = 12
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -201,6 +201,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("validate application schema: %w", err)
 	}
 	if err := migrateV11(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV12(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -464,6 +467,27 @@ func migrateV11(ctx context.Context, tx *sql.Tx, version int) error {
 		return fmt.Errorf("create agent profile: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 11"); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV12 adds the per-preset worker mode ("agent" or "one-shot") and the
+// optional note that tells the agent how to use the worker. They live in their
+// own table so the existing worker_models table stays untouched; a preset with
+// no row here is an ordinary tool-using ("agent") worker with no note.
+func migrateV12(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 12 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS worker_model_extras (
+ name TEXT PRIMARY KEY,
+ mode TEXT NOT NULL DEFAULT 'agent' CHECK(mode IN ('agent', 'one-shot')),
+ notes TEXT NOT NULL DEFAULT ''
+)`); err != nil {
+		return fmt.Errorf("create worker model extras: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 12"); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
 	}
 	return nil

@@ -77,10 +77,17 @@ func (l *Loop) tools(ctx context.Context) ([]ToolDescriptor, error) {
 			if len(models) > 0 {
 				var parts []string
 				for _, m := range models {
-					parts = append(parts, fmt.Sprintf("%s (%s)", m.Name, strings.Join(m.Capabilities, ", ")))
+					part := fmt.Sprintf("%s (%s)", m.Name, strings.Join(m.Capabilities, ", "))
+					if m.OneShot {
+						part = fmt.Sprintf("%s (one-shot: no tools, a single reply; leave tools empty and put everything it needs in the instructions)", m.Name)
+					}
+					if m.Notes != "" {
+						part += " " + m.Notes
+					}
+					parts = append(parts, part)
 				}
 				tool.Description += " Worker models, first is the default when model is omitted: " +
-					strings.Join(parts, "; ") + ". Only text models are usable now."
+					strings.Join(parts, "; ") + "."
 			}
 		}
 		tools = append(tools, tool)

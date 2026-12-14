@@ -320,3 +320,21 @@ func TestWorkerOrigin(t *testing.T) {
 		t.Fatalf("plain: %q %v", got, err)
 	}
 }
+
+// TestSpawnOneShotModel checks that a one-shot worker model refuses tools,
+// accepts a tool-free task, and is described to the agent with its note.
+func TestSpawnOneShotModel(t *testing.T) {
+	ctx := context.Background()
+	catalog := fakeCatalog{{Name: "search", Model: "m", Capabilities: []string{"text"}, Mode: appconfig.ModeOneShot, Notes: "Searches the web itself."}}
+	gateway, _, _ := optionFixture(t, Limits{MaxToolCalls: 20, MaxSeconds: 600}, WithWorkerModels(catalog))
+	if _, err := gateway.Spawn(ctx, workers.Definition{Goal: "g", Tools: []string{"fetch"}}); !errors.Is(err, errRejected) {
+		t.Fatalf("tools accepted for a one-shot model: %v", err)
+	}
+	if _, err := gateway.Spawn(ctx, workers.Definition{Goal: "g"}); err != nil {
+		t.Fatalf("tool-free task refused: %v", err)
+	}
+	infos, err := gateway.WorkerModels(ctx)
+	if err != nil || len(infos) != 1 || !infos[0].OneShot || infos[0].Notes != "Searches the web itself." {
+		t.Fatalf("models: %+v %v", infos, err)
+	}
+}

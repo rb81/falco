@@ -96,6 +96,10 @@ type WorkerModelInfo struct {
 	Name         string
 	Capabilities []string
 	Default      bool
+	// OneShot workers make a single request with no tools. Notes is the
+	// owner's advice to the agent on how to use the worker.
+	OneShot bool
+	Notes   string
 }
 
 // WorkerSummary keeps list responses small while identifying each worker.
@@ -209,11 +213,14 @@ func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conv
 		return workers.Worker{}, fmt.Errorf("%w: worker limits exceed configured policy", errRejected)
 	}
 	if g.models != nil {
-		name, err := g.resolveModel(ctx, definition.Model)
+		model, err := g.resolveModel(ctx, definition.Model)
 		if err != nil {
 			return workers.Worker{}, err
 		}
-		definition.Model = name
+		if model.Mode == appconfig.ModeOneShot && len(definition.Tools) > 0 {
+			return workers.Worker{}, fmt.Errorf("%w: worker model %q is one-shot and cannot use tools; leave tools empty and put everything it needs in the instructions", errRejected, model.Name)
+		}
+		definition.Model = model.Name
 	} else if definition.Model == "" {
 		return workers.Worker{}, fmt.Errorf("%w: worker model is required", errRejected)
 	}
@@ -271,21 +278,21 @@ func firstPositive(value, fallback int) int {
 
 // resolveModel maps a requested name (empty means the first entry) to a
 // configured text-capable worker model and returns its canonical name.
-func (g *Gateway) resolveModel(ctx context.Context, name string) (string, error) {
+func (g *Gateway) resolveModel(ctx context.Context, name string) (appconfig.WorkerModel, error) {
 	model, err := g.models.ResolveWorkerModel(ctx, name)
 	if errors.Is(err, appconfig.ErrNotFound) {
 		if name == "" {
-			return "", fmt.Errorf("%w: no worker models are configured", errRejected)
+			return appconfig.WorkerModel{}, fmt.Errorf("%w: no worker models are configured", errRejected)
 		}
-		return "", fmt.Errorf("%w: unknown worker model %q; choose a configured model name", errRejected, excerptName(name))
+		return appconfig.WorkerModel{}, fmt.Errorf("%w: unknown worker model %q; choose a configured model name", errRejected, excerptName(name))
 	}
 	if err != nil {
-		return "", fmt.Errorf("resolve worker model: %w", err)
+		return appconfig.WorkerModel{}, fmt.Errorf("resolve worker model: %w", err)
 	}
 	if !slices.Contains(model.Capabilities, "text") {
-		return "", fmt.Errorf("%w: worker model %q does not support text tasks", errRejected, model.Name)
+		return appconfig.WorkerModel{}, fmt.Errorf("%w: worker model %q does not support text tasks", errRejected, model.Name)
 	}
-	return model.Name, nil
+	return model, nil
 }
 
 // excerptName keeps model-supplied names short inside error messages.
@@ -309,7 +316,8 @@ func (g *Gateway) WorkerModels(ctx context.Context) ([]WorkerModelInfo, error) {
 		if i >= maxWorkerModels {
 			break
 		}
-		info := WorkerModelInfo{Name: excerptName(model.Name), Default: i == 0}
+		notes, _ := excerpt(model.Notes, 1000)
+		info := WorkerModelInfo{Name: excerptName(model.Name), Default: i == 0, OneShot: model.Mode == appconfig.ModeOneShot, Notes: notes}
 		for j, capability := range model.Capabilities {
 			if j >= 16 {
 				break

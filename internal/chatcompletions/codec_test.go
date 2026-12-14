@@ -785,3 +785,34 @@ func TestDecodeConversationResponseKeepsTextBesideToolCall(t *testing.T) {
 		t.Fatalf("call beside text was not decoded: %#v, %v", turn, err)
 	}
 }
+
+// TestOneShotWorkerHasNoTools checks that a one-shot request offers no tools
+// (not even finish), that tools in the definition are refused, and that a
+// plain-text reply becomes the result.
+func TestOneShotWorkerHasNoTools(t *testing.T) {
+	request := runner.Request{Definition: workers.Definition{Goal: "work", Model: "local", MaxToolCalls: 1, MaxSeconds: 1}}
+	encoded, err := EncodeWorkerOneShot(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body chatRequest
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Tools) != 0 || body.ToolChoice != "" || body.ParallelToolCalls != nil {
+		t.Fatalf("one-shot request offered tool settings: %s", encoded)
+	}
+	request.Definition.Tools = []string{"search"}
+	if _, err := EncodeWorkerOneShot(request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("tools accepted for a one-shot worker: %v", err)
+	}
+	reply := `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"## News\nAll quiet."}}]}`
+	turn, err := DecodeWorkerOneShotResponse([]byte(reply))
+	if err != nil || turn.Complete == nil || turn.Complete.Output != "## News\nAll quiet." {
+		t.Fatalf("plain reply not completed: %#v %v", turn, err)
+	}
+	call := `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"x","arguments":"{}"}}]}}]}`
+	if _, err := DecodeWorkerOneShotResponse([]byte(call)); err == nil {
+		t.Fatal("a tool call was accepted from a one-shot worker")
+	}
+}

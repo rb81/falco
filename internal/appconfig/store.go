@@ -47,7 +47,19 @@ type WorkerModel struct {
 	Stream       bool
 	Options      json.RawMessage
 	UpdatedAt    time.Time
+	// Mode is ModeAgent (tools allowed, the default) or ModeOneShot (a single
+	// request with no tools). Notes is optional text telling the agent how to
+	// use this worker.
+	Mode  string
+	Notes string
 }
+
+// Worker modes. An empty mode means ModeAgent.
+const (
+	ModeAgent   = "agent"
+	ModeOneShot = "one-shot"
+	maxNotes    = 1000
+)
 
 // CatalogCache stores a cached model suggestion list (for example OpenRouter's public list).
 type CatalogCache struct {
@@ -172,11 +184,22 @@ func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 	if err != nil {
 		return err
 	}
+	if wm.Mode == "" {
+		wm.Mode = ModeAgent
+	}
+	if (wm.Mode != ModeAgent && wm.Mode != ModeOneShot) || len(wm.Notes) > maxNotes || !validNotes(wm.Notes) {
+		return ErrInvalid
+	}
 	if err := s.requireInferenceInstance(ctx, wm.InstanceID); err != nil {
 		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO worker_models
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("save worker model: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_models
 		(name, sort_order, instance_id, model, capabilities_json, stream, options_json, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET
@@ -190,13 +213,31 @@ func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 		wm.Name, wm.SortOrder, wm.InstanceID, wm.Model, string(capsJSON), wm.Stream, string(opts), now); err != nil {
 		return fmt.Errorf("save worker model: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_model_extras (name, mode, notes) VALUES (?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET mode = excluded.mode, notes = excluded.notes`, wm.Name, wm.Mode, wm.Notes); err != nil {
+		return fmt.Errorf("save worker model mode: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save worker model: %w", err)
+	}
 	return nil
+}
+
+// validNotes accepts printable text, newlines and tabs, without NUL.
+func validNotes(text string) bool {
+	for _, r := range text {
+		if r == 0 || (r < 32 && r != '\n' && r != '\t') {
+			return false
+		}
+	}
+	return true
 }
 
 // ListWorkerModels returns configured worker model presets in display/default order.
 func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, sort_order, instance_id, model, capabilities_json, stream, options_json, updated_at
-		FROM worker_models ORDER BY sort_order, name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT m.name, m.sort_order, m.instance_id, m.model, m.capabilities_json, m.stream, m.options_json, m.updated_at,
+		COALESCE(x.mode, 'agent'), COALESCE(x.notes, '')
+		FROM worker_models m LEFT JOIN worker_model_extras x ON x.name = m.name ORDER BY m.sort_order, m.name`)
 	if err != nil {
 		return nil, fmt.Errorf("list worker models: %w", err)
 	}
@@ -205,7 +246,7 @@ func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
 	for rows.Next() {
 		var wm WorkerModel
 		var capsJSON, opts, updated string
-		if err := rows.Scan(&wm.Name, &wm.SortOrder, &wm.InstanceID, &wm.Model, &capsJSON, &wm.Stream, &opts, &updated); err != nil {
+		if err := rows.Scan(&wm.Name, &wm.SortOrder, &wm.InstanceID, &wm.Model, &capsJSON, &wm.Stream, &opts, &updated, &wm.Mode, &wm.Notes); err != nil {
 			return nil, fmt.Errorf("scan worker model: %w", err)
 		}
 		if err := json.Unmarshal([]byte(capsJSON), &wm.Capabilities); err != nil {
@@ -244,6 +285,9 @@ func (s *Store) ResolveWorkerModel(ctx context.Context, name string) (WorkerMode
 func (s *Store) DeleteWorkerModel(ctx context.Context, name string) error {
 	if !validText(name, 128) {
 		return ErrInvalid
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM worker_model_extras WHERE name = ?`, name); err != nil {
+		return fmt.Errorf("delete worker model mode: %w", err)
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM worker_models WHERE name = ?`, name)
 	if err != nil {

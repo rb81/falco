@@ -93,6 +93,7 @@ func (r *Resolver) WorkerModel() runner.Model {
 				return runner.Turn{}, fmt.Errorf("inference: worker model %q lacks the text capability", wm.Name)
 			}
 			client, cfg, err = r.build(wm.InstanceID, wm.Model, wm.Stream, wm.Options)
+			cfg.OneShot = wm.Mode == appconfig.ModeOneShot
 		case errors.Is(err, appconfig.ErrNotFound) && name == "":
 			var role appconfig.RoleModel
 			role, err = r.config.GetRole(ctx, appconfig.RoleWorker)
