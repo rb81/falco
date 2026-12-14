@@ -81,6 +81,27 @@ var (
 	reservedActions = []string{"send", "fetch", "watch", "get_message", "list_contacts", "list_messages"}
 )
 
+var pairGroupPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// validatePairing checks pair_group and the shared settings. Pairing is only
+// for channel plugins, and a setting can only be shared inside a group.
+func validatePairing(m *Metadata) error {
+	if m.PairGroup != "" {
+		if m.Adapter != "channel" {
+			return fmt.Errorf("pair_group is only defined for channel plugins")
+		}
+		if !pairGroupPattern.MatchString(m.PairGroup) {
+			return fmt.Errorf("pair_group must be lowercase letters, digits, - or _ (up to 32)")
+		}
+	}
+	for _, st := range m.Settings {
+		if st.Shared && m.PairGroup == "" {
+			return fmt.Errorf("setting %q is shared but the plugin has no pair_group", st.Name)
+		}
+	}
+	return nil
+}
+
 // validateChannel checks channel-only fields and the socket declarations,
 // which any adapter could in principle use. settings maps setting names to types.
 func validateChannel(m *Metadata, settings map[string]string) error {
@@ -88,6 +109,9 @@ func validateChannel(m *Metadata, settings map[string]string) error {
 		return fmt.Errorf("identifiers, actions and inbound are only defined for channel plugins")
 	}
 	if err := validateSockets(m, settings); err != nil {
+		return err
+	}
+	if err := validatePairing(m); err != nil {
 		return err
 	}
 	if m.Adapter != "channel" {

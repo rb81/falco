@@ -110,7 +110,7 @@ func checkDestinations(meta pluginmeta.Metadata, settings map[string]any, insecu
 func settingViews(meta pluginmeta.Metadata) []settingView {
 	out := make([]settingView, 0, len(meta.Settings))
 	for _, st := range meta.Settings {
-		v := settingView{Name: st.Name, Label: st.Label, Help: st.Help, Type: st.Type, Required: st.Required, Options: st.Options}
+		v := settingView{Name: st.Name, Label: st.Label, Help: st.Help, Type: st.Type, Required: st.Required, Options: st.Options, Shared: st.Shared}
 		if st.Default.Kind != 0 {
 			_ = st.Default.Decode(&v.Default)
 		}
@@ -133,6 +133,8 @@ type pluginView struct {
 	Presets   []presetView  `json:"presets"`
 	// ReceiveOnly marks a channel plugin that can only receive messages.
 	ReceiveOnly bool `json:"receive_only,omitempty"`
+	// PairGroup links plugins that belong together, such as sending and receiving email.
+	PairGroup string `json:"pair_group,omitempty"`
 }
 
 // presetView is a plugin's ready-made starting point for a new instance.
@@ -168,7 +170,7 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose,
 			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
-			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly})
+			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup})
 	}
 	return out, nil
 }

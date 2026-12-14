@@ -82,8 +82,11 @@ func (d *callDispatcher) socketOp(op string, payload []byte) ([]byte, error) {
 		ID     string `json:"id"`
 		N      int    `json:"n"`
 		// TimeoutMS, for read_line, gives up waiting after that long.
-		TimeoutMS int             `json:"timeout_ms"`
-		Parts     json.RawMessage `json:"parts"`
+		TimeoutMS int `json:"timeout_ms"`
+		// Binary, for read, returns one character per byte (0-255) so bytes
+		// that are not valid UTF-8 survive.
+		Binary bool            `json:"binary"`
+		Parts  json.RawMessage `json:"parts"`
 	}
 	if err := json.Unmarshal(payload, &arg); err != nil {
 		return nil, ErrInvalidCall
@@ -105,7 +108,7 @@ func (d *callDispatcher) socketOp(op string, payload []byte) ([]byte, error) {
 	case "tcp.read_line":
 		return d.socketReadLine(sc, arg.TimeoutMS)
 	case "tcp.read":
-		return d.socketRead(sc, arg.N)
+		return d.socketRead(sc, arg.N, arg.Binary)
 	case "tcp.write":
 		return d.socketWrite(sc, arg.Parts)
 	case "tcp.start_tls":
@@ -252,7 +255,7 @@ func (d *callDispatcher) socketReadLine(sc *socketConn, timeoutMS int) ([]byte, 
 }
 
 // socketRead reads exactly n bytes (for example an IMAP literal).
-func (d *callDispatcher) socketRead(sc *socketConn, n int) ([]byte, error) {
+func (d *callDispatcher) socketRead(sc *socketConn, n int, binary bool) ([]byte, error) {
 	if n < 0 || n > maxSocketRead {
 		return nil, ErrOutputLimit
 	}
@@ -262,6 +265,13 @@ func (d *callDispatcher) socketRead(sc *socketConn, n int) ([]byte, error) {
 	}
 	if err := d.addRead(n); err != nil {
 		return nil, err
+	}
+	if binary {
+		runes := make([]rune, len(buf))
+		for i, b := range buf {
+			runes[i] = rune(b)
+		}
+		return json.Marshal(map[string]string{"data": string(runes)})
 	}
 	return json.Marshal(map[string]string{"data": strings.ToValidUTF8(string(buf), "\uFFFD")})
 }

@@ -6,6 +6,7 @@ version: 1.0.0
 adapter: channel
 purpose: Receive email from any IMAP server with a user name and password, using a TLS connection only. Receive only; it never sends, marks as read or deletes mail.
 identifiers: [email]
+pair_group: email
 permissions:
   helpers: [tcp, time]
   sockets:
@@ -39,10 +40,12 @@ settings:
     label: User name
     type: string
     required: true
+    shared: true
   - name: password
     label: Password or app password
     type: secret
     required: true
+    shared: true
   - name: mailbox
     label: Mailbox
     help: The folder to watch. Usually INBOX.
@@ -197,6 +200,16 @@ function utf8Length(s) {
   return n;
 }
 
+// Message text is read as a "binary string": one character per byte (0-255),
+// so nothing is lost before the charset is known. binBytes gives the bytes
+// back and fromBinary reads them as UTF-8 (used for headers).
+function binBytes(s) {
+  const out = new Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 255;
+  return out;
+}
+function fromBinary(s) { return decodeBytes(binBytes(s), 'utf-8'); }
+
 // decodeBytes turns bytes into text using a charset name. UTF-8, ASCII,
 // ISO-8859-1 and Windows-1252 are handled; anything else is read as UTF-8
 // with replacement characters for what does not fit.
@@ -244,7 +257,7 @@ function decodeBody(text, encoding, charset) {
   const enc = String(encoding || '').toLowerCase();
   if (enc === 'base64') return decodeBytes(base64Bytes(text), charset);
   if (enc === 'quoted-printable') return decodeBytes(qpBytes(text, false), charset);
-  return text;
+  return decodeBytes(binBytes(text), charset);
 }
 
 // ---------------------------------------------------------------- headers and MIME
@@ -325,11 +338,11 @@ function walkEntity(head, body, acc, depth) {
     for (const line of chunks) {
       if (line === marker + '--') break;
       if (line === marker) {
-        if (cur !== null) { const e = splitEntity(cur.join('\n')); walkEntity(parseHeaders(e.head), e.body, acc, depth + 1); }
+        if (cur !== null) { const e = splitEntity(cur.join('\n')); walkEntity(parseHeaders(fromBinary(e.head)), e.body, acc, depth + 1); }
         cur = [];
       } else if (cur !== null) cur.push(line);
     }
-    if (cur !== null) { const e = splitEntity(cur.join('\n')); walkEntity(parseHeaders(e.head), e.body, acc, depth + 1); }
+    if (cur !== null) { const e = splitEntity(cur.join('\n')); walkEntity(parseHeaders(fromBinary(e.head)), e.body, acc, depth + 1); }
     return;
   }
   const isText = type === 'text/plain' || type === 'text/html';
@@ -432,7 +445,7 @@ class Session {
       for (let m = /\{(\d+)\}$/.exec(cur); m; m = /\{(\d+)\}$/.exec(cur)) {
         const size = Number(m[1]);
         if (size > MAX_LITERAL) fail('malformed', 'the server sent an oversized block');
-        item.lits.push({ label: cur, data: await this.c.read(size) });
+        item.lits.push({ label: cur, data: await this.c.read(size, true) });
         cur = await this.c.readLine();
         item.text += ' ' + cur;
       }
@@ -521,8 +534,8 @@ async function fetchOne(sess, uid, validity) {
     }
   }
   if (head === null && text === null) return null;
-  const truncated = text !== null && utf8Length(text) >= TEXT_PART_BYTES;
-  return shapeMessage(validity + ':' + uid, head || '', text || '', truncated);
+  const truncated = text !== null && text.length >= TEXT_PART_BYTES;
+  return shapeMessage(validity + ':' + uid, fromBinary(head || ''), text || '', truncated);
 }
 
 // fetch returns the next batch of new messages, or sets the starting point.

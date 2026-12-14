@@ -511,7 +511,7 @@ async function accountsTab(box, cfg) {
       ? cfg.empty
       : "No " + cfg.noun + " plugin is installed. Install one in the Plugins tab first.";
     fill(box, cards.length ? cards : h("p", { class: "hint" }, empty),
-      data.plugins.length ? h("div", { class: "row" }, button("Add " + cfg.article + " " + cfg.noun, addAccount, "primary")) : null);
+      data.plugins.length ? h("div", { class: "row" }, button("Add " + cfg.article + " " + cfg.noun, () => addAccount(), "primary")) : null);
   };
   const put = (c, body) => api("PUT", cfg.url + "/" + encodeURIComponent(c.id), body);
 
@@ -553,7 +553,7 @@ async function accountsTab(box, cfg) {
     }
     const secret = st.type === "secret";
     const type = secret ? "password" : st.type === "url" ? "url" : "text";
-    const inp = input(type, secret ? "" : (current == null ? (st.default == null ? "" : String(st.default)) : String(current)), { autocomplete: secret ? "new-password" : "off" });
+    const inp = input(type, secret ? String(current || "") : (current == null ? (st.default == null ? "" : String(st.default)) : String(current)), { autocomplete: secret ? "new-password" : "off" });
     return { el: field(st.label + (st.required ? "" : " (optional)"), inp, st.help), read: () => inp.value.trim(), secret, name: st.name };
   }
 
@@ -619,10 +619,14 @@ async function accountsTab(box, cfg) {
     const r = await api("DELETE", cfg.url + "/" + encodeURIComponent(c.id));
     if (!r.ok) toast(errMsg(r), "bad"); else refresh();
   }
-  async function addAccount() {
+  // addAccount opens the add dialog. pre (optional) fills in a plugin, a name
+  // and settings, used when setting up the paired half of an account.
+  async function addAccount(pre) {
+    pre = pre && pre.plugin_id ? pre : {};
+    let added = null;
     const done = await openDialog("Add " + cfg.article + " " + cfg.noun, (close) => {
-      const nm = input("text", "", { maxlength: 60 });
-      const plug = select(data.plugins.map((p) => ({ value: p.id, label: p.name })), data.plugins[0].id, () => buildFields(), "Plugin");
+      const nm = input("text", pre.name || "", { maxlength: 60 });
+      const plug = select(data.plugins.map((p) => ({ value: p.id, label: p.name })), pre.plugin_id || data.plugins[0].id, () => buildFields(), "Plugin");
       const sel = select(levelOptions(), data.default_access, () => upd(), "Access level");
       const levelNote = h("p", { class: "hint" });
       const fieldBox = h("div", { class: "stack" });
@@ -637,7 +641,7 @@ async function accountsTab(box, cfg) {
       }
       function buildFields() {
         const p = pluginOf(plug.value);
-        fields = p.settings.map((st) => { const x = settingField(st, ""); x.url = st.type === "url"; x.type = st.type; x.name = st.name; return x; });
+        fields = p.settings.map((st) => { const x = settingField(st, (pre.settings || {})[st.name] || ""); x.url = st.type === "url"; x.type = st.type; x.name = st.name; return x; });
         fieldBox.replaceChildren(...fields.map((x) => x.el));
         fields.filter((x) => x.url).forEach((x) => x.el.querySelector("input").addEventListener("input", upd));
         upd();
@@ -661,11 +665,29 @@ async function accountsTab(box, cfg) {
         const r = await busy(save, "Adding…", () => api("POST", cfg.url, {
           id: slugify(nm.value) || "calendar", name: nm.value.trim(), plugin_id: plug.value, settings,
           access: sel.value, approve: true, allow_insecure_http: addr.startsWith("http://"), allow_private_network: priv }));
-        if (r.ok) close(true); else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+        if (r.ok) { added = { plugin_id: plug.value, name: nm.value.trim(), settings }; close(true); } else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
       });
       return f;
     }, true);
-    if (done) { toast("Added."); await refresh(); }
+    if (done) { toast("Added."); await refresh(); if (added) await offerPair(added); }
+  }
+
+  // offerPair suggests the other half of a pair (for example sending after
+  // receiving email) when the plugin names a pair group, and nothing of the
+  // other plugin is set up yet. Only settings the plugin marks shared (such as
+  // the login) are copied.
+  async function offerPair(a) {
+    const mine = pluginOf(a.plugin_id);
+    if (!mine || !mine.pair_group) return;
+    const other = data.plugins.find((p) => p.id !== mine.id && p.pair_group === mine.pair_group && !data[cfg.list].some((c) => c.plugin_id === p.id));
+    if (!other) return;
+    if (!await confirmDialog("Set up " + other.name + " too?", "You just added " + mine.name + ". Set up " + other.name + " as well? Your login is filled in; you add the server details.", "Continue")) return;
+    const shared = {};
+    other.settings.forEach((st) => {
+      const mineSt = mine.settings.find((x) => x.name === st.name && x.type === st.type);
+      if (st.shared && mineSt && mineSt.shared && a.settings[st.name] != null) shared[st.name] = a.settings[st.name];
+    });
+    await addAccount({ plugin_id: other.id, name: a.name + " (" + other.name + ")", settings: shared });
   }
 
   render();

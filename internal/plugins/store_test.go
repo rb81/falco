@@ -435,6 +435,13 @@ func TestListPluginsByAdapter(t *testing.T) {
 
 // TestUninstallRefusedWhileInUse checks a refused uninstall changes nothing.
 func TestUninstallRefusedWhileInUse(t *testing.T) {
+	for _, role := range []string{"worker", "guardian"} {
+		t.Run(role, func(t *testing.T) { uninstallRefusedFor(t, role) })
+	}
+}
+
+// uninstallRefusedFor runs the check with one model role using the instance.
+func uninstallRefusedFor(t *testing.T, role string) {
 	st, _ := newPluginFixture(t)
 	ctx := context.Background()
 	p, err := st.InstallBuiltIn(ctx, testInferencePlugin)
@@ -447,7 +454,7 @@ func TestUninstallRefusedWhileInUse(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.db.ExecContext(ctx, `INSERT INTO model_roles(role, instance_id, model, updated_at) VALUES ('worker','one','m','now')`); err != nil {
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO model_roles(role, instance_id, model, updated_at) VALUES (?,'one','m','now')`, role); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Uninstall(ctx, p.ID); !errors.Is(err, ErrConflict) {

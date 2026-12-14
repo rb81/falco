@@ -42,7 +42,7 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
   metadata declares by name (see [plugin metadata](plugin-metadata.md)). The
   core fixes host, port and mode (`tls` from the first byte, or `starttls`)
   and dials through the same egress rules as HTTP. The handle has
-  `readLine(timeoutMs?)` (up to 16 KiB; with a timeout it returns `null` if nothing arrives in time, up to 5 minutes, and keeps any half-read line), `read(n)` (up to 1 MiB), `write(...parts)`,
+  `readLine(timeoutMs?)` (up to 16 KiB; with a timeout it returns `null` if nothing arrives in time, up to 5 minutes, and keeps any half-read line), `read(n, binary?)` (up to 1 MiB; binary returns one character per byte so non-UTF-8 text survives), `write(...parts)`,
   `startTLS()`, `close()` and `secure`. A write part is a string or
   `{secret, encode, user}`; `encode` is `raw`, `quoted`, `b64` or `plain_b64`
   (SASL PLAIN, with `user`). Secrets must be listed in `socket_secrets`, are

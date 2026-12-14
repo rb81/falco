@@ -114,4 +114,10 @@ A plugin with `adapter: channel` also declares:
   says the plugin has a `watch` operation. `receive_only` means the plugin never
   sends: it gets no `send` tool.
 
+- `pair_group` (optional): a short name (`email`) shared by plugins that belong
+  together, such as the sending and the receiving half of email. After a user adds
+  an account, Settings offers the other half. A setting marked `shared: true`
+  (for example the login) is copied into that new account; nothing else is. The
+  core never treats a group specially: it only drives this offer.
+
 See [channels](channels.md).

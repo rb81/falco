@@ -39,6 +39,9 @@ type Metadata struct {
 	Actions     []Action `yaml:"actions"`
 	// Inbound declares that a channel can receive messages; see channel.go.
 	Inbound *Inbound `yaml:"inbound"`
+	// PairGroup names a group of channel plugins that belong together (for
+	// example the sending and the receiving half of email); see channel.go.
+	PairGroup string `yaml:"pair_group"`
 }
 
 // Preset is a ready-made starting point for a new instance, such as a known
@@ -90,6 +93,9 @@ type Setting struct {
 	Max       *float64  `yaml:"max"`
 	Options   []string  `yaml:"options"`
 	Default   yaml.Node `yaml:"default"`
+	// Shared marks a setting (such as a login) that the UI may copy to a
+	// paired plugin's new account. It needs pair_group.
+	Shared bool `yaml:"shared"`
 }
 
 // Parse reads one bounded plugin file and validates its leading YAML comment.

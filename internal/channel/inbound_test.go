@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -226,6 +227,33 @@ func TestInboundBlockedAndInvalid(t *testing.T) {
 	}
 	if len(f.judge.policies) != 0 || len(f.notes) != 0 {
 		t.Fatal("dropped mail reached the guardian or the agent")
+	}
+}
+
+// TestInboundPendingLimit checks new senders are dropped once too many are
+// waiting for approval, while known senders still get through.
+func TestInboundPendingLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t,
+		`{"cursor":"c","more":false,"messages":[`+msg("1", "new@example.com", "hi")+`,`+msg("2", "known@example.com", "hi")+`]}`)
+	for i := 0; i < MaxPendingInbound; i++ {
+		if _, _, err := f.client.store.Touch(ctx, "testmail", "mail", "email", fmt.Sprintf("p%d@example.com", i), "", "inbound"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := f.client.store.Touch(ctx, "testmail", "mail", "email", "known@example.com", "", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	m1, _ := f.client.store.GetMessage(ctx, 1)
+	m2, _ := f.client.store.GetMessage(ctx, 2)
+	if m1.Status != MsgDiscarded || !strings.Contains(m1.Detail, "too many") || m2.Status == MsgDiscarded {
+		t.Fatalf("new sender %s %q, known sender %s", m1.Status, m1.Detail, m2.Status)
+	}
+	if _, err := f.client.store.FindContact(ctx, "testmail", "email", "new@example.com"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a contact was created: %v", err)
 	}
 }
 

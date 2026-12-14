@@ -83,6 +83,8 @@ type settingView struct {
 	Required bool     `json:"required"`
 	Options  []string `json:"options,omitempty"`
 	Default  any      `json:"default,omitempty"`
+	// Shared settings are copied to a paired plugin's new account.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // roleView is the saved model of a role or worker model preset.

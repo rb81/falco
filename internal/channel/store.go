@@ -143,6 +143,20 @@ func (s *Store) Touch(ctx context.Context, pluginID, instanceID, typ, identifier
 	return c, created == 1, err
 }
 
+// FindContact loads a contact by its address, or returns ErrNotFound.
+func (s *Store) FindContact(ctx context.Context, pluginID, typ, identifier string) (Contact, error) {
+	return scanContact(s.db.QueryRowContext(ctx, `SELECT `+contactCols+` FROM contacts WHERE plugin_id = ? AND identifier_type = ? AND identifier = ?`,
+		pluginID, typ, identifier))
+}
+
+// CountPendingInbound counts the unapproved contacts an account made by
+// receiving mail.
+func (s *Store) CountPendingInbound(ctx context.Context, instanceID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM contacts WHERE instance_id = ? AND status = 'pending' AND source = 'inbound'`, instanceID).Scan(&n)
+	return n, err
+}
+
 // GetContact loads one contact.
 func (s *Store) GetContact(ctx context.Context, id int64) (Contact, error) {
 	return scanContact(s.db.QueryRowContext(ctx, `SELECT `+contactCols+` FROM contacts WHERE id = ?`, id))

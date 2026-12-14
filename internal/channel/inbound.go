@@ -38,9 +38,12 @@ const (
 	MaxWatch = 240 * time.Second
 	// MaxQuarantined stops fetching when the user has this many messages to review.
 	MaxQuarantined = 500
-	maxFetchRounds = 10
-	maxCursor      = 512
-	maxMessageID   = 256
+	// MaxPendingInbound is how many unapproved senders one account may add by
+	// receiving mail. Past it, mail from new senders is dropped.
+	MaxPendingInbound = 200
+	maxFetchRounds    = 10
+	maxCursor         = 512
+	maxMessageID      = 256
 )
 
 // ErrQuarantineFull means too many messages wait for the user's review.
@@ -230,6 +233,20 @@ func (c *Client) receive(ctx context.Context, inst plugins.Instance, p plugins.P
 		return c.finish(ctx, m)
 	}
 	m.Recipients = []Recipient{{Name: cleanName(in.From.Name), Identifier: id, IdentifierType: typ, Role: "from"}}
+	// A flood of new senders must not fill the contact list: past the limit,
+	// mail from a sender we have never seen is dropped (and logged).
+	if _, err := c.store.FindContact(ctx, inst.PluginID, typ, id); errors.Is(err, ErrNotFound) {
+		n, err := c.store.CountPendingInbound(ctx, inst.ID)
+		if err != nil {
+			return false, err
+		}
+		if n >= MaxPendingInbound {
+			m.Detail = "dropped: too many senders are waiting for your approval"
+			return c.finish(ctx, m)
+		}
+	} else if err != nil {
+		return false, err
+	}
 	ct, _, err := c.store.Touch(ctx, inst.PluginID, inst.ID, typ, id, in.From.Name, "inbound")
 	if err != nil {
 		return false, err

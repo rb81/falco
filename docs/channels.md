@@ -90,6 +90,7 @@ Rules the adapter enforces, whatever the plugin says:
   is dropped. If no guardian model is set, or the guardian fails, mail is
   quarantined.
 - At most 500 messages wait in quarantine; fetching pauses until the user acts.
+- An account adds at most 200 unapproved senders by receiving mail; mail from further new senders is dropped and logged as discarded.
 
 Extra states: `quarantined` and `received`.
 
@@ -112,4 +113,7 @@ mailbox ends and only fetches newer mail; a change of the server's UIDVALIDITY
 starts over from there. It decodes common encodings, names attachments without
 including their content, and reads at most 256 KiB of each message. The password
 is written into the LOGIN command by the core. The setting *How strict to be*
-lets the user choose what is quarantined (see [guardian](guardian.md)).
+lets the user choose what is quarantined (see [guardian](guardian.md)). Message
+text is read byte for byte, so raw 8-bit bodies decode correctly for UTF-8, ASCII,
+ISO-8859-1/15 and Windows-1252; other charsets are read as UTF-8 and may show
+replacement characters. It pairs with `smtp` (`pair_group: email`).

@@ -92,3 +92,22 @@ func TestInboundMetadata(t *testing.T) {
 		t.Fatal("a threshold option of the least severe verdict must be rejected")
 	}
 }
+
+// TestPairing checks pair_group and shared settings are validated.
+func TestPairing(t *testing.T) {
+	head := strings.Replace(channelHead, "identifiers: [email]\n", "identifiers: [email]\npair_group: email\n", 1)
+	m, err := Parse(strings.NewReader(plugin(head + channelBody)))
+	if err != nil || m.PairGroup != "email" {
+		t.Fatalf("good pair group rejected: %v", err)
+	}
+	if _, err := Parse(strings.NewReader(plugin(strings.Replace(head, "pair_group: email", "pair_group: Bad Group", 1) + channelBody))); err == nil {
+		t.Fatal("a malformed pair_group must be rejected")
+	}
+	marked := strings.Replace(channelBody, "{ name: password, label: Password,", "{ name: password, shared: true, label: Password,", 1)
+	if _, err := Parse(strings.NewReader(plugin(head + marked))); err != nil {
+		t.Fatalf("a shared setting in a pair group was rejected: %v", err)
+	}
+	if _, err := Parse(strings.NewReader(plugin(channelHead + marked))); err == nil {
+		t.Fatal("a shared setting without pair_group must be rejected")
+	}
+}

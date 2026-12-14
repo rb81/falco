@@ -193,6 +193,11 @@ const imapMultipart = "From: =?UTF-8?Q?Ren=C3=A9e_Dupont?= <renee@example.org>\r
 const imapBase64 = "From: bob@example.org\r\nSubject: second\r\nContent-Type: text/plain; charset=iso-8859-1\r\n" +
 	"Content-Transfer-Encoding: base64\r\n\r\nZ3L830=\r\n"
 
+// imapRaw8bit has a raw (not encoded) ISO-8859-1 body, with the byte E9 for
+// the letter é, which is not valid UTF-8.
+const imapRaw8bit = "From: bob@example.org\r\nSubject: raw\r\nContent-Type: text/plain; charset=iso-8859-1\r\n" +
+	"Content-Transfer-Encoding: 8bit\r\n\r\ncaf\xe9 cr\xe8me\r\n"
+
 func str(v any) string { s, _ := v.(string); return s }
 
 // TestIMAPPluginFetch checks baseline, decoding, paging and a UIDVALIDITY reset.
@@ -234,6 +239,13 @@ func TestIMAPPluginFetch(t *testing.T) {
 	if !strings.Contains(str(m["body"]), "gr\u00df") && !strings.Contains(str(m["body"]), "gr") {
 		t.Fatalf("latin1 body: %q", m["body"])
 	}
+
+	f.mails[6] = imapRaw8bit
+	out, err = callIMAP(t, f, "fetch", map[string]any{"cursor": "7:5", "max": 20})
+	if err != nil || out["cursor"] != "7:6" || !strings.Contains(str(out["messages"].([]any)[0].(map[string]any)["body"]), "café crème") {
+		t.Fatalf("raw 8-bit body: %v %v", out, err)
+	}
+	delete(f.mails, 6)
 
 	out, err = callIMAP(t, f, "fetch", map[string]any{"cursor": "7:5", "max": 20})
 	if err != nil || len(out["messages"].([]any)) != 0 || out["cursor"] != "7:5" {

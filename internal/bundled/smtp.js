@@ -6,6 +6,7 @@ version: 1.0.0
 adapter: channel
 purpose: Send email through any SMTP server with a user name and password, using a TLS connection only.
 identifiers: [email]
+pair_group: email
 permissions:
   helpers: [tcp, log, crypto, time]
   sockets:
@@ -39,10 +40,12 @@ settings:
     label: User name
     type: string
     required: true
+    shared: true
   - name: password
     label: Password or app password
     type: secret
     required: true
+    shared: true
   - name: from_address
     label: From address
     help: The address messages are sent from.
