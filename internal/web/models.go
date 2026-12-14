@@ -411,7 +411,7 @@ func (s *Server) runTest(ctx context.Context, instanceID, model string, stream b
 }
 
 // testReply writes a test outcome; ok is false when the choice must not be saved.
-func (s *Server) testReply(w http.ResponseWriter, res inference.TestResult, err error) bool {
+func (s *Server) testReply(w http.ResponseWriter, r *http.Request, model string, res inference.TestResult, err error) bool {
 	if err != nil {
 		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the test could not run: " + s.errText(err), "saved": false})
 		return false
@@ -419,10 +419,26 @@ func (s *Server) testReply(w http.ResponseWriter, res inference.TestResult, err 
 	res.Text.Detail = s.redact(res.Text.Detail)
 	res.ToolCall.Detail = s.redact(res.ToolCall.Detail)
 	if !res.OK {
-		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the model failed the capability test, so it was not saved", "test": res, "saved": false})
+		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the model failed the capability test, so it was not saved", "test": res, "hint": s.testHint(r.Context(), model, res), "saved": false})
 		return false
 	}
 	return true
+}
+
+// testHint explains a failed capability test in plain words, using what
+// OpenRouter's list says about the model and the provider's own wording. It
+// returns an empty string when it has nothing useful to add.
+func (s *Server) testHint(ctx context.Context, model string, res inference.TestResult) string {
+	var hints []string
+	list, _ := s.catalogList(ctx)
+	if f := describe(list, model).Features; f != nil && !f.Tools && !res.ToolCall.Passed {
+		hints = append(hints, "OpenRouter lists this model without tool support. Falco's agent and workers need tools, so choose a different model. Search models that run their own web search are not suitable.")
+	}
+	text := strings.ToLower(res.Text.Detail)
+	if strings.Contains(text, "spend limit") || strings.Contains(text, "credit") || strings.Contains(text, "insufficient") {
+		hints = append(hints, "The provider refused the request because of the API key's spend limit or credit. Raise the limit, add credit or use another key.")
+	}
+	return strings.Join(hints, " ")
 }
 
 // testModelEndpoint runs the capability test without saving anything.
@@ -437,7 +453,7 @@ func (s *Server) testModelEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream)
 	if err != nil {
-		s.testReply(w, res, err)
+		s.testReply(w, r, in.Model, res, err)
 		return
 	}
 	res.Text.Detail = s.redact(res.Text.Detail)
@@ -462,7 +478,7 @@ func (s *Server) putRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream)
-	if !s.testReply(w, res, err) {
+	if !s.testReply(w, r, in.Model, res, err) {
 		return
 	}
 	if err := s.d.Config.SetRole(r.Context(), appconfig.RoleModel{Role: role, InstanceID: in.InstanceID, Model: in.Model, Stream: stream}); err != nil {
@@ -499,7 +515,7 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream)
-	if !s.testReply(w, res, err) {
+	if !s.testReply(w, r, in.Model, res, err) {
 		return
 	}
 	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream}

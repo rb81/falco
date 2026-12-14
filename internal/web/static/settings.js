@@ -135,7 +135,7 @@ function modelPicker(models, current) {
       const r = await api("GET", "/api/model-info?model=" + encodeURIComponent(name));
       if (n !== factsSeq) return;
       const noTools = r.ok && r.data.features && !r.data.features.tools;
-      facts.textContent = r.ok ? modelFacts(r.data) + ". Figures are approximate and come from OpenRouter." +
+      facts.textContent = r.ok ? modelFacts(r.data) + (r.data.matched ? ". Figures are approximate and come from OpenRouter." : ".") +
         (noTools ? " Falco needs a model that can use tools, so this one may be refused when you save." : "") : "";
     }, 500);
   }
@@ -223,7 +223,7 @@ async function modelsTab(box) {
     out.replaceChildren(statusLight("busy", "Testing the model…"));
     const r = await busy(btn, "Testing…", () => api("PUT", "/api/roles/" + role, v));
     if (r.ok) { toast("Saved. The model passed its checks and is in use now."); render(); return; }
-    fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), testReport(r.data && r.data.test));
+    fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test));
   }
 
   // presetsCard manages named worker model presets.
@@ -253,7 +253,7 @@ async function modelsTab(box) {
         const v = pk.get();
         if (!nm.value.trim() || !v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter a name and a model.")); return; }
         const r = await busy(save, "Testing…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
-        if (r.ok) close(true); else fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), testReport(r.data && r.data.test));
+        if (r.ok) close(true); else fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test));
       });
       return f;
     }, true);

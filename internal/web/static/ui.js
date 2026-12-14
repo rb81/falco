@@ -470,7 +470,8 @@ function usageSummary(u) {
 // modelFacts describes a model's size and price in one plain sentence from a
 // /model-info reply, saying so when nothing matched.
 function modelFacts(i) {
-  if (!i || !i.matched) return "No size or price found for this name. It may not be on OpenRouter.";
+  if (i && i.unavailable) return "Could not load OpenRouter's model list just now, so size and price are unknown";
+  if (!i || !i.matched) return "No size or price found for this name. It may not be on OpenRouter";
   const bits = [];
   if (i.context_length) bits.push(fmtTokens(i.context_length) + " token context");
   if (i.input_per_million || i.output_per_million) bits.push("$" + (i.input_per_million || 0).toFixed(2) + " in / $" + (i.output_per_million || 0).toFixed(2) + " out per million tokens");

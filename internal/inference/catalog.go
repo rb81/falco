@@ -27,7 +27,26 @@ const (
 	// DefaultCatalogTTL is how long a cached list counts as fresh.
 	DefaultCatalogTTL = 24 * time.Hour
 	maxCatalogBytes   = 8 << 20
+	// legacyCatalogSource is the previous cache key. Its lists lack feature
+	// data but still give sizes and prices, so they are used when a fresh
+	// download is not possible.
+	legacyCatalogSource = "openrouter2"
 )
+
+// CachedModels returns the stored list without using the network, preferring
+// the current cache and falling back to the older one. It returns nil when
+// nothing is stored. Staleness is ignored on purpose: an old size or price is
+// better than none.
+func CachedModels(ctx context.Context, config *appconfig.Store) []Model {
+	for _, source := range []string{CatalogSource, legacyCatalogSource} {
+		if cached, err := config.GetCatalog(ctx, source); err == nil {
+			if models := decodeCatalog(cached.Models); len(models) > 0 {
+				return models
+			}
+		}
+	}
+	return nil
+}
 
 // Catalog serves cached model suggestions and refreshes them when stale.
 type Catalog struct {
@@ -71,7 +90,7 @@ func (c *Catalog) Suggestions(ctx context.Context) ([]Model, error) {
 		if err == nil {
 			return decodeCatalog(cached.Models), ferr
 		}
-		return nil, ferr
+		return CachedModels(ctx, c.config), ferr
 	}
 	return models, nil
 }

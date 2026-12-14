@@ -6,6 +6,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -14,8 +15,9 @@ import (
 	"falco/internal/usage"
 )
 
-// listTimeout bounds waiting for the OpenRouter list on these screens.
-const listTimeout = 8 * time.Second
+// catalogTimeout bounds waiting for the OpenRouter list on these screens. It is
+// generous because the first download of the list is about a megabyte.
+const catalogTimeout = 20 * time.Second
 
 // usageRoutes registers the model information endpoints.
 func (s *Server) usageRoutes(m *http.ServeMux) {
@@ -36,6 +38,9 @@ type info struct {
 	OutputPerM    float64 `json:"output_per_million,omitempty"`
 	// Features is set only when the list says what the model supports.
 	Features *features `json:"features,omitempty"`
+	// Unavailable is true when the list could not be loaded at all, so "no
+	// match" would be a wrong thing to tell the user.
+	Unavailable bool `json:"unavailable,omitempty"`
 }
 
 // features are the abilities OpenRouter lists for a model. They guide the
@@ -49,14 +54,15 @@ type features struct {
 
 // catalogList returns the OpenRouter list, from cache when it is fresh. A
 // failed refresh falls back to whatever is cached; nil means nothing is known.
-func (s *Server) catalogList(ctx context.Context) []inference.Model {
+// The error says why a refresh failed, so callers can tell "no list" from
+// "model not in the list".
+func (s *Server) catalogList(ctx context.Context) ([]inference.Model, error) {
 	if s.d.Catalog == nil {
-		return nil
+		return nil, errors.New("model list is not configured")
 	}
-	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	ctx, cancel := context.WithTimeout(ctx, catalogTimeout)
 	defer cancel()
-	list, _ := s.d.Catalog.Suggestions(ctx)
-	return list
+	return s.d.Catalog.Suggestions(ctx)
 }
 
 // describe matches one model name against the list.
@@ -87,7 +93,10 @@ func (s *Server) modelInfo(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "give a model name")
 		return
 	}
-	s.json(w, http.StatusOK, describe(s.catalogList(r.Context()), name))
+	list, err := s.catalogList(r.Context())
+	out := describe(list, name)
+	out.Unavailable = len(list) == 0 && err != nil
+	s.json(w, http.StatusOK, out)
 }
 
 // usageModel is one model's share of a conversation, with an estimated cost
@@ -131,7 +140,7 @@ func (s *Server) usageReply(w http.ResponseWriter, r *http.Request, read func(co
 		s.fail(w, http.StatusInternalServerError, "could not read usage")
 		return
 	}
-	list := s.catalogList(r.Context())
+	list, _ := s.catalogList(r.Context())
 	models := make([]usageModel, 0, len(sum.Models))
 	var total float64
 	priced := false

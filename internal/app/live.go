@@ -157,15 +157,7 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 // catalogLength returns the context length the cached model catalog reports
 // for a model, or zero when it is unknown. It never uses the network.
 func (a *App) catalogLength(ctx context.Context, model string) int64 {
-	cached, err := a.Config.GetCatalog(ctx, inference.CatalogSource)
-	if err != nil {
-		return 0
-	}
-	var list []inference.Model
-	if json.Unmarshal(cached.Models, &list) != nil {
-		return 0
-	}
-	for _, m := range list {
+	for _, m := range inference.CachedModels(ctx, a.Config) {
 		if m.ID == model {
 			return m.ContextLength
 		}

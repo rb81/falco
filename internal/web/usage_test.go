@@ -3,6 +3,8 @@
 package web
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"falco/internal/inference"
@@ -25,5 +27,18 @@ func TestDescribeReportsFeatures(t *testing.T) {
 	}
 	if silent := describe(list, "vendor/silent"); !silent.Matched || silent.Features != nil {
 		t.Fatalf("a model with no feature data must not claim anything: %+v", silent)
+	}
+}
+
+// TestTestHintExplainsSpendLimit checks the plain-words hint for a provider
+// refusal caused by the API key's limit, and that a clean result has none.
+func TestTestHintExplainsSpendLimit(t *testing.T) {
+	s := &Server{}
+	res := inference.TestResult{Text: inference.CheckResult{Detail: "HTTP 400: This API key's spend limit does not cover another call"}}
+	if h := s.testHint(context.Background(), "vendor/model", res); !strings.Contains(h, "spend limit") {
+		t.Fatalf("hint: %q", h)
+	}
+	if h := s.testHint(context.Background(), "vendor/model", inference.TestResult{}); h != "" {
+		t.Fatalf("unexpected hint: %q", h)
 	}
 }

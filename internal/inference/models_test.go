@@ -220,3 +220,25 @@ func TestCatalogCacheAndFailure(t *testing.T) {
 		t.Fatalf("failure without cache: %+v %v", models, err)
 	}
 }
+
+// TestCatalogFallsBackToOlderCache checks that a failed download still serves
+// the previous cache key's list, and that CachedModels never uses the network.
+func TestCatalogFallsBackToOlderCache(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	old, _ := json.Marshal([]Model{{ID: "a/old", ContextLength: 1000}})
+	if err := e.config.SaveCatalog(ctx, legacyCatalogSource, old); err != nil {
+		t.Fatal(err)
+	}
+	var status, hits atomic.Int32
+	status.Store(500)
+	srv, client := catalogServer(t, &status, &hits)
+	cat := newCatalog(e.config, client, srv.URL, time.Hour)
+	models, err := cat.Suggestions(ctx)
+	if err == nil || len(models) != 1 || models[0].ID != "a/old" {
+		t.Fatalf("expected the older list with an error: %+v %v", models, err)
+	}
+	if got := CachedModels(ctx, e.config); len(got) != 1 {
+		t.Fatalf("CachedModels: %+v", got)
+	}
+}
