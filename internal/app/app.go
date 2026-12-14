@@ -17,6 +17,7 @@ import (
 	"falco/internal/appconfig"
 	"falco/internal/auth"
 	"falco/internal/bundled"
+	"falco/internal/calendar"
 	"falco/internal/ctxprune"
 	"falco/internal/inference"
 	"falco/internal/instructions"
@@ -132,6 +133,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err := pluginStore.UpgradeInstances(ctx, "openai-compatible", "1.1.0"); err != nil {
 		return nil, fmt.Errorf("upgrade provider instances: %w", err)
 	}
+	if _, err := pluginStore.InstallBuiltIn(ctx, bundled.CalDAV); err != nil {
+		return nil, fmt.Errorf("install calendar plugin: %w", err)
+	}
 	if err := mcpclient.SeedExa(ctx, pluginStore); err != nil {
 		return nil, fmt.Errorf("seed Exa: %w", err)
 	}
@@ -168,6 +172,12 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	policy := toolpolicy.NewStore(db)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})
+	cal := calendar.New(engine, pluginStore, policy, calendar.Options{HTTPClient: o.HTTPClient})
+	// Calendar tools follow each instance's stored access level; do this
+	// before tools are bound so the first run already sees them.
+	if err := cal.SyncAll(ctx); err != nil {
+		return nil, fmt.Errorf("sync calendar tools: %w", err)
+	}
 	resolver, err := inference.NewResolver(cfg, pluginStore, engine, o.ProviderOptions...)
 	if err != nil {
 		return nil, err
@@ -190,7 +200,11 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err := skillStore.SeedBundle(ctx, []skills.CoreSkill{{ID: orchestratorSkillID, Version: "1", Text: orchestratorSkill}}); err != nil {
 		return nil, fmt.Errorf("seed orchestrator skill: %w", err)
 	}
-	rt, err := newToolRuntime(ctx, ws, mcp, policy, skillStore, tools)
+	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal}, policy, skillStore, tools,
+		func(c context.Context, instanceID string) (string, error) {
+			inst, err := pluginStore.GetInstance(c, instanceID)
+			return inst.PluginID, err
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +286,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
-		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Gateway: gateway,
+		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Gateway: gateway,
 		Usage: usageStore, Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})

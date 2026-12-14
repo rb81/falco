@@ -80,6 +80,13 @@ The separate [worker tool dispatcher](tool-dispatch.md) owns a policy and
 coordinates its revocations with injected executor calls. It does not connect
 external services.
 
+## Adapter-defined tools
+
+MCP servers advertise their own tools, so each one needs per-tool approval.
+Other adapters (calendar) define the tools themselves; there the instance's
+access level is the approval, and the adapter records and approves exactly the
+tools that level allows. See [calendar](calendar.md).
+
 ## Persistent approvals
 
 `toolpolicy.Store` (`NewStore(db)`) persists discovered tools and explicit user

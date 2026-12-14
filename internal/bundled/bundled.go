@@ -12,3 +12,8 @@ var OpenAICompatible string
 //
 //go:embed mcp.js
 var MCP string
+
+// CalDAV is the bundled calendar plugin for CalDAV servers (basic authentication).
+//
+//go:embed caldav.js
+var CalDAV string

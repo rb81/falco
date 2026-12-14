@@ -36,7 +36,7 @@ func (m *Metadata) validate(root *yaml.Node) error {
 			return fmt.Errorf("version has a numeric prerelease with a leading zero")
 		}
 	}
-	if m.Adapter != "inference" && m.Adapter != "mcp" {
+	if m.Adapter != "inference" && m.Adapter != "mcp" && m.Adapter != "calendar" {
 		return fmt.Errorf("unknown adapter %q", m.Adapter)
 	}
 	if !hasField(root, "permissions") {

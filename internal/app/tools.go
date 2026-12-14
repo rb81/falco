@@ -22,9 +22,6 @@ import (
 	"falco/internal/workertools"
 )
 
-// pluginSkillID is the bundled skill that explains tools from MCP servers.
-const pluginSkillID = "mcp"
-
 // toolKey identifies one exact tool version.
 type toolKey struct{ server, name, version string }
 
@@ -57,6 +54,9 @@ type toolRuntime struct {
 	tools  *workertools.Tools
 	policy *toolpolicy.Store
 	skills *skills.Store
+	// pluginOf returns the plugin id of a tool's instance. The plugin's skill
+	// text explains how to use its tools.
+	pluginOf func(ctx context.Context, instanceID string) (string, error)
 
 	disp   *tooldispatch.Dispatcher
 	runner *runner.Runner // set once the runner exists; receives skill associations
@@ -68,7 +68,8 @@ type toolRuntime struct {
 
 // newToolRuntime builds the dispatcher from the tools approved now.
 func newToolRuntime(ctx context.Context, ws *workers.Store, exec tooldispatch.Executor,
-	policy *toolpolicy.Store, sk *skills.Store, tools *workertools.Tools) (*toolRuntime, error) {
+	policy *toolpolicy.Store, sk *skills.Store, tools *workertools.Tools,
+	pluginOf func(ctx context.Context, instanceID string) (string, error)) (*toolRuntime, error) {
 	bound, err := tools.Bindings(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load approved tools: %w", err)
@@ -77,7 +78,7 @@ func newToolRuntime(ctx context.Context, ws *workers.Store, exec tooldispatch.Ex
 	if err != nil {
 		return nil, fmt.Errorf("build tool dispatcher: %w", err)
 	}
-	t := &toolRuntime{tools: tools, policy: policy, skills: sk, disp: disp, bound: bound, approved: map[toolKey]bool{}}
+	t := &toolRuntime{tools: tools, policy: policy, skills: sk, pluginOf: pluginOf, disp: disp, bound: bound, approved: map[toolKey]bool{}}
 	for _, b := range bound {
 		if err := disp.Approve(b.Tool); err != nil {
 			return nil, fmt.Errorf("approve tool: %w", err)
@@ -159,19 +160,46 @@ func (t *toolRuntime) sync(ctx context.Context) error {
 	return errors.Join(err, t.syncSkills(ctx))
 }
 
-// syncSkills copies the plugin skill (core text and the user's preferences)
-// to each tool's skill, writing only when something differs.
+// syncSkills copies the skill of each tool's plugin (core text and the user's
+// preferences) to that tool's own skill, writing only when something differs.
+// MCP tools get the mcp skill, calendar tools the caldav skill, and so on.
 func (t *toolRuntime) syncSkills(ctx context.Context) error {
-	src, err := t.skills.Get(ctx, pluginSkillID)
-	if errors.Is(err, skills.ErrNotFound) {
-		return nil
+	type source struct {
+		skill skills.Skill
+		ok    bool
 	}
-	if err != nil {
-		return err
+	sources := map[string]source{}
+	srcFor := func(b tooldispatch.Binding) (skills.Skill, bool, error) {
+		pluginID, err := t.pluginOf(ctx, b.Tool.ServerID)
+		if err != nil {
+			return skills.Skill{}, false, nil // instance vanished; nothing to copy
+		}
+		if cached, ok := sources[pluginID]; ok {
+			return cached.skill, cached.ok, nil
+		}
+		sk, err := t.skills.Get(ctx, pluginID)
+		if errors.Is(err, skills.ErrNotFound) {
+			sources[pluginID] = source{}
+			return skills.Skill{}, false, nil
+		}
+		if err != nil {
+			return skills.Skill{}, false, err
+		}
+		sources[pluginID] = source{sk, true}
+		return sk, true, nil
 	}
 	var stale []skills.CoreSkill
+	prefs := map[string]string{}
 	for _, b := range t.bound {
+		src, ok, err := srcFor(b)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
 		id := derivedSkillID(b.Name)
+		prefs[id] = src.Preferences
 		cur, err := t.skills.Get(ctx, id)
 		if err != nil || cur.Core.Text != src.Core.Text || cur.Core.Version != src.Core.Version {
 			stale = append(stale, skills.CoreSkill{ID: id, Version: src.Core.Version, Text: src.Core.Text})
@@ -182,10 +210,9 @@ func (t *toolRuntime) syncSkills(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, b := range t.bound {
-		id := derivedSkillID(b.Name)
-		if cur, err := t.skills.Get(ctx, id); err == nil && cur.Preferences != src.Preferences {
-			if err := t.skills.SetPreferences(ctx, id, src.Preferences); err != nil {
+	for id, want := range prefs {
+		if cur, err := t.skills.Get(ctx, id); err == nil && cur.Preferences != want {
+			if err := t.skills.SetPreferences(ctx, id, want); err != nil {
 				return err
 			}
 		}

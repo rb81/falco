@@ -1,0 +1,293 @@
+// This file serves the calendar API. A calendar instance is one account
+// (server URL, user name, password) plus an access level chosen by the user.
+// The level decides which tools workers get, and choosing it is the approval:
+// the tools are defined by the calendar adapter, not by the server, so there
+// is no per-tool review. The password is write-only: it can be set and
+// cleared but is never returned.
+package web
+
+import (
+	"errors"
+	"net/http"
+
+	"falco/internal/calendar"
+	"falco/internal/pluginmeta"
+	"falco/internal/plugins"
+)
+
+// caldavPluginVersion is the version of the bundled CalDAV plugin.
+const caldavPluginVersion = "1.0.0"
+
+// calendarRoutes registers the calendar endpoints.
+func (s *Server) calendarRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/calendars", s.getCalendars)
+	m.HandleFunc("POST /api/calendars", s.createCalendar)
+	m.HandleFunc("PUT /api/calendars/{id}", s.updateCalendar)
+	m.HandleFunc("DELETE /api/calendars/{id}", s.deleteCalendar)
+	m.HandleFunc("POST /api/calendars/{id}/test", s.testCalendar)
+}
+
+// accessView describes one access level for the browser.
+type accessView struct {
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+// calendarView is one calendar account with its level, health and tools.
+type calendarView struct {
+	instanceView
+	Access string    `json:"access"`
+	Health mcpHealth `json:"health"`
+	// Tools are the names of the tools workers currently get from this account.
+	Tools []string `json:"tools"`
+}
+
+// accessLevels lists the calendar access levels, least access first.
+func accessLevels() []accessView {
+	out := []accessView{}
+	for _, l := range pluginmeta.AccessLevels(calendar.Adapter) {
+		out = append(out, accessView{Name: l.Name, Label: l.Label, Description: l.Description})
+	}
+	return out
+}
+
+// loadCalendar builds the view of one calendar instance.
+func (s *Server) loadCalendar(r *http.Request, in plugins.Instance) (calendarView, error) {
+	list, err := s.d.Policy.List(r.Context(), in.ID)
+	if err != nil {
+		return calendarView{}, err
+	}
+	tools := []string{}
+	for _, st := range list {
+		if st.Approved {
+			tools = append(tools, st.Tool.Name)
+		}
+	}
+	return calendarView{instanceView: viewInstance(in), Access: in.Access, Health: s.healthOf(in), Tools: tools}, nil
+}
+
+// calendarInstance loads a calendar instance by path id or writes a 404.
+func (s *Server) calendarInstance(w http.ResponseWriter, r *http.Request) (plugins.Instance, bool) {
+	inst, err := s.d.Plugins.GetInstance(r.Context(), r.PathValue("id"))
+	if err != nil || inst.PluginID != calendar.PluginID {
+		s.fail(w, http.StatusNotFound, "not found")
+		return plugins.Instance{}, false
+	}
+	return inst, true
+}
+
+// getCalendars lists calendar accounts and the access levels on offer.
+func (s *Server) getCalendars(w http.ResponseWriter, r *http.Request) {
+	all, err := s.d.Plugins.ListInstances(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load calendars")
+		return
+	}
+	out := []calendarView{}
+	for _, in := range all {
+		if in.PluginID != calendar.PluginID {
+			continue
+		}
+		v, err := s.loadCalendar(r, in)
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not load calendars")
+			return
+		}
+		out = append(out, v)
+	}
+	s.json(w, http.StatusOK, map[string]any{
+		"calendars": out, "access_levels": accessLevels(), "default_access": pluginmeta.DefaultAccess(calendar.Adapter),
+	})
+}
+
+// calendarIn is the body of calendar create and update requests.
+type calendarIn struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Username      string `json:"username"`
+	Password      string `json:"password"`
+	ClearPassword bool   `json:"clear_password"`
+	Access        string `json:"access"`
+	Approve       bool   `json:"approve"`
+	AllowInsecure *bool  `json:"allow_insecure_http"`
+	AllowPrivate  *bool  `json:"allow_private_network"`
+	Enabled       *bool  `json:"enabled"`
+}
+
+// createCalendar adds a calendar account. An empty access level means the
+// least access (read only). Tools appear as soon as the account is saved.
+func (s *Server) createCalendar(w http.ResponseWriter, r *http.Request) {
+	var in calendarIn
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	name, ok := cleanText(in.Name, 100)
+	user, userOK := cleanText(in.Username, 200)
+	if !slug(in.ID) || !ok || !userOK || in.Password == "" || !in.Approve {
+		s.fail(w, http.StatusBadRequest, "an id (lowercase letters, digits, hyphens), a name, a user name, a password and your approval of the destination are required")
+		return
+	}
+	if in.Access != "" && !pluginmeta.ValidAccess(calendar.Adapter, in.Access) {
+		s.fail(w, http.StatusBadRequest, "unknown access level")
+		return
+	}
+	insecure, private := in.AllowInsecure != nil && *in.AllowInsecure, in.AllowPrivate != nil && *in.AllowPrivate
+	if msg, ok := checkApprovals(in.URL, insecure, private); !ok {
+		s.fail(w, http.StatusBadRequest, msg)
+		return
+	}
+	inst, err := s.d.Plugins.CreateInstance(r.Context(), plugins.CreateInstanceInput{
+		ID: in.ID, PluginID: calendar.PluginID, PluginVersion: caldavPluginVersion, Name: name, Enabled: true, Deletable: true,
+		Settings: map[string]any{"url": in.URL, "username": user, "password": in.Password}, Access: in.Access,
+		ApprovePermissions: true, ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
+	})
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	if err := s.d.Calendar.Sync(r.Context(), inst.ID); err != nil {
+		s.fail(w, http.StatusInternalServerError, "account saved but its tools could not be set up")
+		return
+	}
+	got, err := s.d.Plugins.GetInstance(r.Context(), inst.ID)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	v, _ := s.loadCalendar(r, got)
+	s.json(w, http.StatusCreated, v)
+}
+
+// updateCalendar changes an account's connection details, access level or
+// toggle. A new access level takes effect at once: tools the level no longer
+// allows are removed and refused immediately.
+func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
+	var in calendarIn
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	cur, ok := s.calendarInstance(w, r)
+	if !ok {
+		return
+	}
+	if in.Access != "" && !pluginmeta.ValidAccess(calendar.Adapter, in.Access) {
+		s.fail(w, http.StatusBadRequest, "unknown access level")
+		return
+	}
+	insecure, private := cur.ApprovedHTTPInsecure, cur.ApprovedPrivateNet
+	if in.AllowInsecure != nil {
+		insecure = *in.AllowInsecure
+	}
+	if in.AllowPrivate != nil {
+		private = *in.AllowPrivate
+	}
+	settings := map[string]any{}
+	for k, v := range cur.Settings {
+		settings[k] = v
+	}
+	if in.URL != "" {
+		settings["url"] = in.URL
+	}
+	if in.Username != "" {
+		user, ok := cleanText(in.Username, 200)
+		if !ok {
+			s.fail(w, http.StatusBadRequest, "the user name is not valid")
+			return
+		}
+		settings["username"] = user
+	}
+	if in.Password != "" {
+		settings["password"] = in.Password
+	}
+	target, _ := settings["url"].(string)
+	if msg, ok := checkApprovals(target, insecure, private); !ok {
+		s.fail(w, http.StatusBadRequest, msg)
+		return
+	}
+	var clear []string
+	if in.ClearPassword {
+		clear = []string{"password"}
+	}
+	if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, clear, &insecure, &private); err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	if in.Access != "" && in.Access != cur.Access {
+		if err := s.d.Plugins.SetAccess(r.Context(), cur.ID, in.Access); err != nil {
+			s.pluginErr(w, err)
+			return
+		}
+		if err := s.d.Calendar.Sync(r.Context(), cur.ID); err != nil {
+			s.fail(w, http.StatusInternalServerError, "access saved but tools could not be updated")
+			return
+		}
+	}
+	if in.Enabled != nil {
+		if err := s.d.Plugins.SetEnabled(r.Context(), cur.ID, *in.Enabled); err != nil {
+			s.pluginErr(w, err)
+			return
+		}
+	}
+	got, err := s.d.Plugins.GetInstance(r.Context(), cur.ID)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	v, err := s.loadCalendar(r, got)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load calendar")
+		return
+	}
+	s.json(w, http.StatusOK, v)
+}
+
+// deleteCalendar removes an account, its tools and its stored password.
+func (s *Server) deleteCalendar(w http.ResponseWriter, r *http.Request) {
+	cur, ok := s.calendarInstance(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.d.Policy.RevokeServer(r.Context(), cur.ID); err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not revoke tools")
+		return
+	}
+	if err := s.d.Plugins.DeleteInstance(r.Context(), cur.ID); err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// testCalendar checks the connection by listing the account's calendars. It
+// works at every access level and remembers the result for the status light.
+func (s *Server) testCalendar(w http.ResponseWriter, r *http.Request) {
+	cur, ok := s.calendarInstance(w, r)
+	if !ok {
+		return
+	}
+	if !cur.Enabled {
+		s.fail(w, http.StatusConflict, "the calendar is switched off")
+		return
+	}
+	out, err := s.d.Calendar.Run(r.Context(), cur, calendar.OpListCalendars, []byte(`{}`))
+	if err != nil {
+		msg := "the server could not be reached or gave an invalid reply"
+		switch {
+		case errors.Is(err, calendar.ErrAuth):
+			msg = "the server rejected the user name or password"
+		case errors.Is(err, calendar.ErrUnsupported):
+			msg = "no calendars were found at this address; check the CalDAV URL"
+		case errors.Is(err, calendar.ErrRateLimited):
+			msg = "the server is rate limiting requests; try again later"
+		}
+		s.setHealth(cur.ID, "error", msg)
+		s.fail(w, http.StatusBadGateway, msg)
+		return
+	}
+	s.setHealth(cur.ID, "ok", "")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(s.redact(out)))
+}

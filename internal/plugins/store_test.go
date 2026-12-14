@@ -258,3 +258,69 @@ func TestUpgradeInstances(t *testing.T) {
 		t.Fatalf("not upgraded and approved: %+v", inst)
 	}
 }
+
+const testCalendarPlugin = `/*
+---
+id: test-calendar
+name: Test calendar
+version: 1.0.0
+adapter: calendar
+purpose: Exercise access levels.
+permissions:
+  helpers: [log]
+---
+*/
+export default {};
+`
+
+// TestAccessLevels checks that calendar instances default to the least access,
+// that levels can be changed, and that other adapters cannot have a level.
+func TestAccessLevels(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testCalendarPlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	cal, err := store.CreateInstance(ctx, CreateInstanceInput{ID: "cal", PluginID: "test-calendar", PluginVersion: "1.0.0", Name: "Cal", Enabled: true, Deletable: true})
+	if err != nil || cal.Access != "read" {
+		t.Fatalf("new calendar instance must start read-only: %+v, %v", cal, err)
+	}
+	if err := store.SetAccess(ctx, "cal", "full"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetInstance(ctx, "cal"); got.Access != "full" {
+		t.Fatalf("access = %q, want full", got.Access)
+	}
+	if err := store.SetAccess(ctx, "cal", "admin"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown level must be rejected, got %v", err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{ID: "bad", PluginID: "test-calendar", PluginVersion: "1.0.0", Name: "Bad", Access: "root"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown level at creation must be rejected, got %v", err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{ID: "m", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "M",
+		Settings: map[string]any{"base_url": "https://example.com/v1"}, Access: "read"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an adapter without levels must reject a level, got %v", err)
+	}
+	if err := store.SetAccess(ctx, "cal", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty level must be rejected, got %v", err)
+	}
+	// A stored value that is not a known level must read as the least access.
+	if _, err := store.db.ExecContext(ctx, `UPDATE instance_access SET level = 'garbage' WHERE instance_id = 'cal'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetInstance(ctx, "cal"); got.Access != "read" {
+		t.Fatalf("corrupt level must read as least access, got %q", got.Access)
+	}
+	// Deleting the instance removes its access row.
+	if err := store.DeleteInstance(ctx, "cal"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	_ = store.db.QueryRowContext(ctx, `SELECT count(*) FROM instance_access`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("access rows left after delete: %d", n)
+	}
+}

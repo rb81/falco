@@ -46,7 +46,8 @@ YAML depth and node count. A comment terminator cannot occur in the YAML.
 
 IDs use lowercase letters, digits and internal hyphens; versions use semantic
 versioning. `name`, `purpose`, `adapter` and `permissions` are required.
-Adapters currently recognized are `inference` and `mcp`. Only inference accepts
+Adapters currently recognized are `inference`, `mcp` and `calendar`. An adapter
+may define access levels for its instances (see [calendar](calendar.md)). Only inference accepts
 `supports`, `capabilities`, and `options`. The current supported declarations
 are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
 `tools`, `streaming`, `vision`. An `options` schema requires `options` in

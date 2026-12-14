@@ -1,5 +1,5 @@
 // Falco web UI: the settings screen. Settings are grouped into vertical tabs:
-// Agent, Models, Tools, Skills and Advanced. Everyday choices live in the first
+// Agent, Models, Tools, Calendars, Skills and Advanced. Everyday choices live in the first
 // tabs; limits that rarely need changing are kept in Advanced. Pages that hold
 // technical data (Models, Tools, Skills) have a second "Technical" tab with the
 // raw JSON, so the first tab stays simple.
@@ -9,6 +9,7 @@ const SETTINGS_TABS = [
   { id: "agent", label: "Agent", icon: "chat", sub: "Name, tone and standing rules", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
   { id: "models", label: "Models", icon: "sliders", sub: "Providers and model choices", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
   { id: "tools", label: "Tools", icon: "tool", sub: "What the agent can do", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
+  { id: "calendars", label: "Calendars", icon: "tasks", sub: "Your calendar accounts", lede: "Connect a CalDAV calendar so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
   { id: "skills", label: "Skills", icon: "tasks", sub: "Built-in know-how", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
   { id: "advanced", label: "Advanced", icon: "sliders", sub: "Limits and long chats", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
 ];
@@ -471,6 +472,123 @@ async function toolsTab(box) {
     const slot = lights[s.id];
     if (slot) await check(s, slot);
   }
+  return () => { gone = true; };
+}
+
+// ---- Calendars tab -----------------------------------------------------------
+
+// calendarsTab lists CalDAV calendar accounts. Each account has an access level
+// (set by you) that decides what the agent may do with it; choosing the level is
+// the approval, so there is no per-tool review here.
+async function calendarsTab(box) {
+  let data = await loadOr(box, "/api/calendars");
+  if (!data) return;
+  let gone = false;
+
+  const refresh = async () => { const d = await loadOr(box, "/api/calendars"); if (d && !gone) { data = d; render(); } };
+  const levelOptions = () => data.access_levels.map((l) => ({ value: l.name, label: l.label }));
+  const levelText = (name) => (data.access_levels.find((l) => l.name === name) || {}).description || "";
+  const lightFor = (c) => {
+    if (!c.enabled) return statusLight("off", "Off");
+    const hl = c.health || {};
+    if (hl.state === "ok") return statusLight("ok", "Connected");
+    if (hl.state === "error") return statusLight("bad", hl.detail || "Cannot connect");
+    return statusLight("warn", "Not checked yet");
+  };
+  const render = () => {
+    const cards = data.calendars.map(accountCard);
+    fill(box, cards.length ? cards : h("p", { class: "hint" }, "No calendars yet. Add a CalDAV account to let the agent read, and optionally change, your events."),
+      h("div", { class: "row" }, button("Add a calendar", addAccount, "primary")));
+  };
+
+  // test checks the login and updates the account's light.
+  async function test(c, slot) {
+    slot.replaceChildren(statusLight("busy", "Checking…"));
+    const r = await api("POST", "/api/calendars/" + encodeURIComponent(c.id) + "/test");
+    if (gone) return;
+    await refresh();
+    if (!r.ok) toast(c.name + ": " + errMsg(r), "bad");
+  }
+
+  function accountCard(c) {
+    const slot = h("div", { class: "light-slot", "aria-live": "polite" }, lightFor(c));
+    const en = switchEl("Enabled", c.enabled, async (v) => {
+      const r = await api("PUT", "/api/calendars/" + encodeURIComponent(c.id), { enabled: v });
+      if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+      refresh();
+    }, ["Off", "On"]);
+    const sel = select(levelOptions(), c.access, async (v) => {
+      const r = await api("PUT", "/api/calendars/" + encodeURIComponent(c.id), { access: v });
+      if (!r.ok) toast(errMsg(r), "bad");
+      refresh();
+    }, "Access level for " + c.name);
+    const host = c.settings && c.settings.url ? hostOf(c.settings.url) : "";
+    const actions = h("div", { class: "row" }, c.enabled ? button("Check now", () => test(c, slot), "small") : null,
+      button("Change password", () => setPassword(c), "small ghost"),
+      button("Remove", () => removeAccount(c), "small ghost danger"));
+    return h("section", { class: "card server" },
+      h("header", { class: "card-head row between" }, h("div", {}, h("h3", {}, c.name), h("p", { class: "hint" }, host + " · " + (c.settings.username || ""))), en.el),
+      slot,
+      field("What the agent may do", sel.el, levelText(c.access)),
+      h("p", { class: "hint" }, "Tools: " + (c.tools.length ? c.tools.join(", ") : "none")),
+      actions);
+  }
+  async function setPassword(c) {
+    const done = await openDialog("Password for " + c.name, (close) => {
+      const pw = input("password", "", { autocomplete: "new-password", placeholder: "New password" });
+      const f = h("form", { class: "dialog-body stack" }, field("Password", pw, "Stored on this computer. It is never shown again."),
+        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save")));
+      f.addEventListener("submit", (e) => { e.preventDefault(); if (pw.value) close(pw.value); });
+      return f;
+    });
+    if (!done) return;
+    const r = await api("PUT", "/api/calendars/" + encodeURIComponent(c.id), { password: done });
+    if (!r.ok) toast(errMsg(r), "bad"); else { toast("Password updated."); refresh(); }
+  }
+  async function removeAccount(c) {
+    if (!await confirmDialog("Remove " + c.name + "?", "The account, its password and its tools are deleted from Falco. Your calendar itself is not touched.", "Remove", true)) return;
+    const r = await api("DELETE", "/api/calendars/" + encodeURIComponent(c.id));
+    if (!r.ok) toast(errMsg(r), "bad"); else refresh();
+  }
+  async function addAccount() {
+    const done = await openDialog("Add a calendar", (close) => {
+      const nm = input("text", "", { maxlength: 60 });
+      const url = input("url", "", { placeholder: "https://caldav.example.com/" });
+      const user = input("text", "", { autocomplete: "off" });
+      const pw = input("password", "", { autocomplete: "new-password" });
+      const sel = select(levelOptions(), data.default_access, () => upd(), "Access level");
+      const levelNote = h("p", { class: "hint" });
+      const ok = checkbox("", false);
+      const hostNote = h("span", {});
+      function upd() {
+        hostNote.textContent = "I trust " + (hostOf(url.value) || "this address") + " with my calendar login and data.";
+        levelNote.textContent = levelText(sel.value);
+      }
+      upd(); url.addEventListener("input", upd);
+      ok.el.querySelector("span").replaceWith(hostNote);
+      const out = h("div", { "aria-live": "polite" });
+      const save = h("button", { type: "submit", class: "btn primary" }, "Add calendar");
+      const f = h("form", { class: "dialog-body stack" }, field("Name", nm),
+        field("CalDAV address", url, "The server's CalDAV address (not a web page). Redirects are not followed, so use the final address."),
+        field("User name", user), field("Password", pw, "Use an app password if your provider offers one."),
+        field("What the agent may do", sel.el), levelNote, ok.el, out,
+        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
+      f.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!ok.box.checked) { out.replaceChildren(h("p", { class: "notice bad" }, "Please confirm you trust this address.")); return; }
+        const host = hostOf(url.value);
+        const priv = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
+        const r = await busy(save, "Adding…", () => api("POST", "/api/calendars", {
+          id: slugify(nm.value) || "calendar", name: nm.value.trim(), url: url.value.trim(), username: user.value.trim(), password: pw.value,
+          access: sel.value, approve: true, allow_insecure_http: url.value.trim().startsWith("http://"), allow_private_network: priv }));
+        if (r.ok) close(true); else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+      });
+      return f;
+    }, true);
+    if (done) { toast("Calendar added."); await refresh(); }
+  }
+
+  render();
   return () => { gone = true; };
 }
 

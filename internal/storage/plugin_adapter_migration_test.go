@@ -1,0 +1,91 @@
+// This file tests the upgrade of databases made before the calendar adapter
+// existed: their plugins table must be rebuilt without losing rows.
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestPluginsTableUpgradeKeepsRows downgrades a fresh database to the old
+// plugins definition, reopens it and checks the data survived and the new
+// adapter is accepted.
+func TestPluginsTableUpgradeKeepsRows(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("d", 32)
+	if _, err := db.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('mcp', '1.0.0', 'mcp', CAST(? AS BLOB), 'src', '{}', 1, 'now')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugin_instances(id, plugin_id, plugin_version, name, enabled, deletable, settings_json,
+		approved_digest, created_at, updated_at) VALUES ('exa', 'mcp', '1.0.0', 'Exa', 1, 0, '{}', CAST(? AS BLOB), 'now', 'now')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var current string
+	for _, tbl := range applicationTables {
+		if tbl.name == "plugins" {
+			current = tbl.sql
+		}
+	}
+	legacy := strings.Replace(current, "CHECK(adapter IN ('inference', 'mcp', 'calendar'))", legacyAdapterCheck, 1)
+	if legacy == current {
+		t.Fatal("test could not build the legacy definition")
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TEMP TABLE b AS SELECT * FROM plugins`, `DROP TABLE plugins`, legacy,
+		`INSERT INTO plugins SELECT * FROM b`, `DROP TABLE b`, `DROP TABLE instance_access`, `PRAGMA user_version = 13`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if _, err := raw.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('c', '1.0.0', 'calendar', CAST('` + digest + `' AS BLOB), 's', '{}', 1, 'now')`); err == nil {
+		t.Fatal("legacy table should reject the calendar adapter")
+	}
+	_ = raw.Close()
+
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM plugins`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("plugin rows after upgrade: %d, %v", n, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_instances`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("instance rows after upgrade: %d, %v", n, err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('c', '1.0.0', 'calendar', CAST(? AS BLOB), 's', '{}', 1, 'now')`, digest); err != nil {
+		t.Fatalf("calendar adapter rejected after upgrade: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE plugins SET source = 'x'`); err == nil {
+		t.Fatal("immutability trigger missing after upgrade")
+	}
+	rows, err := db.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("foreign key violations after upgrade")
+	}
+}

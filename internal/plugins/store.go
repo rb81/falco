@@ -68,8 +68,12 @@ type Instance struct {
 	PluginDigest         [sha256.Size]byte
 	ApprovedHTTPInsecure bool
 	ApprovedPrivateNet   bool
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+	// Access is the instance's access level (see pluginmeta.AccessLevels). It
+	// is empty for adapters without levels and never empty for adapters with
+	// them: a missing value reads as the adapter's least access.
+	Access    string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // CreateInstanceInput configures a new plugin instance.
@@ -84,6 +88,9 @@ type CreateInstanceInput struct {
 	ApprovePermissions  bool
 	ApproveHTTPInsecure bool
 	ApprovePrivateNet   bool
+	// Access selects the access level. Leave it empty to get the adapter's
+	// least access; it must be empty for adapters without levels.
+	Access string
 }
 
 // LiveRedactor maintains the latest validated known-secret redaction snapshot.
@@ -317,6 +324,10 @@ func (s *Store) CreateInstance(ctx context.Context, in CreateInstanceInput) (Ins
 	if err := plugin.Meta.ValidateSettings(in.Settings); err != nil {
 		return Instance{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	access, err := resolveAccess(plugin.Adapter, in.Access)
+	if err != nil {
+		return Instance{}, err
+	}
 
 	nonSecret, secretUpdates := splitSettings(plugin.Meta, in.Settings)
 	if err := s.validateCandidateSecrets(ctx, instanceID, secretUpdates, nil); err != nil {
@@ -340,6 +351,12 @@ func (s *Store) CreateInstance(ctx context.Context, in CreateInstanceInput) (Ins
 			instanceID, plugin.ID, plugin.Version, in.Name, in.Enabled, in.Deletable,
 			string(settingsJSON), approvedDigest, in.ApproveHTTPInsecure, in.ApprovePrivateNet, nowStr, nowStr); err != nil {
 			return fmt.Errorf("create plugin instance: %w", err)
+		}
+		if access != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO instance_access(instance_id, level, updated_at) VALUES (?, ?, ?)`,
+				instanceID, access, nowStr); err != nil {
+				return fmt.Errorf("store access level: %w", err)
+			}
 		}
 		for name, val := range secretUpdates {
 			if err := sec.Set(ctx, secretScope(instanceID), name, []byte(val)); err != nil {
@@ -462,6 +479,52 @@ func (s *Store) SetEnabled(ctx context.Context, instanceID string, enabled bool)
 	}
 	if n != 1 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// resolveAccess checks a requested access level against the adapter. An empty
+// request selects the adapter's least access; adapters without levels accept
+// only an empty request.
+func resolveAccess(adapter, level string) (string, error) {
+	if len(pluginmeta.AccessLevels(adapter)) == 0 {
+		if level != "" {
+			return "", fmt.Errorf("%w: %s plugins have no access levels", ErrInvalid, adapter)
+		}
+		return "", nil
+	}
+	if level == "" {
+		return pluginmeta.DefaultAccess(adapter), nil
+	}
+	if !pluginmeta.ValidAccess(adapter, level) {
+		return "", fmt.Errorf("%w: unknown access level", ErrInvalid)
+	}
+	return level, nil
+}
+
+// SetAccess changes an instance's access level. The caller must then bring the
+// instance's exposed tools in line with the new level (see the adapter's
+// Sync); lowering access takes effect for calls only once that has happened,
+// although adapters also re-check the level on every call.
+func (s *Store) SetAccess(ctx context.Context, instanceID, level string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	plugin, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return err
+	}
+	if len(pluginmeta.AccessLevels(plugin.Adapter)) == 0 || !pluginmeta.ValidAccess(plugin.Adapter, level) {
+		return fmt.Errorf("%w: unknown access level", ErrInvalid)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO instance_access(instance_id, level, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at`,
+		instanceID, level, nowStr); err != nil {
+		return fmt.Errorf("set access level: %w", err)
 	}
 	return nil
 }
@@ -624,6 +687,30 @@ func (s *Store) getInstanceLocked(ctx context.Context, instanceID string) (Insta
 		for _, ref := range refs {
 			inst.ConfiguredSecrets = append(inst.ConfiguredSecrets, ref.Name)
 		}
+	}
+	return s.loadAccess(ctx, inst)
+}
+
+// loadAccess fills in the instance's access level. Only the adapter's levels
+// are accepted; a missing or unrecognised stored value reads as the least
+// access, so corrupt data can never widen what an instance may do.
+func (s *Store) loadAccess(ctx context.Context, inst Instance) (Instance, error) {
+	var adapter string
+	if err := s.db.QueryRowContext(ctx, `SELECT adapter FROM plugins WHERE id = ? AND version = ?`,
+		inst.PluginID, inst.PluginVersion).Scan(&adapter); err != nil {
+		return Instance{}, fmt.Errorf("read plugin adapter: %w", err)
+	}
+	if len(pluginmeta.AccessLevels(adapter)) == 0 {
+		return inst, nil
+	}
+	inst.Access = pluginmeta.DefaultAccess(adapter)
+	var level string
+	err := s.db.QueryRowContext(ctx, `SELECT level FROM instance_access WHERE instance_id = ?`, inst.ID).Scan(&level)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Instance{}, fmt.Errorf("read access level: %w", err)
+	}
+	if err == nil && pluginmeta.ValidAccess(adapter, level) {
+		inst.Access = level
 	}
 	return inst, nil
 }

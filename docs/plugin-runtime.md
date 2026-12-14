@@ -33,7 +33,11 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
   `HTTPTransport` (defaulting to `httpegress.Client` built from approved
   destinations). Header values of the form `{"secret":"name","prefix":"..."}`
   are resolved in Go only when `Permissions.SecretBindings` binds that secret
-  setting, destination, and HTTP header name. Redirects are rejected.
+  setting, destination, and HTTP header name. For HTTP Basic, use
+  `{"secret":"password","basic_user":"name"}`: Go builds
+  `Basic base64(name:secret)` itself, so the plugin never sees the password.
+  `basic_user` cannot contain `:` or control characters and cannot be combined
+  with `prefix` or `suffix`. Redirects are rejected.
 - `log.info/warn/error(msg, fields)`: Scrubbed through `redact.Redactor`
   before reaching `Logger`; failed redaction fails closed without forwarding
   original text.

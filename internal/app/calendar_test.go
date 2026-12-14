@@ -1,0 +1,61 @@
+// This file tests the calendar account API through the running app: access
+// levels decide the tools, the password stays write-only, and a rejected
+// login is reported without leaking the password.
+package app
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// TestCalendarAccounts creates a calendar account, changes its access level,
+// tests the connection against a server that refuses the login, and deletes it.
+func TestCalendarAccounts(t *testing.T) {
+	const secret = "s3cret-calendar-pw"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+
+	body := map[string]any{"id": "work", "name": "Work", "url": srv.URL + "/dav/", "username": "me@example.com",
+		"password": secret, "approve": true}
+	c.must(http.StatusBadRequest, "POST", "/api/calendars", body) // plain http and loopback need acceptance
+	body["allow_insecure_http"], body["allow_private_network"] = true, true
+	body["access"] = "nonsense"
+	c.must(http.StatusBadRequest, "POST", "/api/calendars", body)
+	delete(body, "access")
+
+	// The default level is read only: list tools, no write or delete tools.
+	created := c.must(http.StatusCreated, "POST", "/api/calendars", body)
+	if strings.Contains(created, secret) || !strings.Contains(created, `"access":"read"`) ||
+		!strings.Contains(created, "list_events") || strings.Contains(created, "create_event") {
+		t.Fatalf("unexpected read-only account: %s", created)
+	}
+	// Full access adds the write and delete tools at once.
+	updated := c.must(http.StatusOK, "PUT", "/api/calendars/work", map[string]any{"access": "full"})
+	if !strings.Contains(updated, "delete_event") || !strings.Contains(updated, "create_event") {
+		t.Fatalf("full access lacks tools: %s", updated)
+	}
+	// Lowering the level removes them again.
+	lowered := c.must(http.StatusOK, "PUT", "/api/calendars/work", map[string]any{"access": "read_write"})
+	if strings.Contains(lowered, "delete_event") || !strings.Contains(lowered, "update_event") {
+		t.Fatalf("read_write has wrong tools: %s", lowered)
+	}
+	list := c.must(http.StatusOK, "GET", "/api/calendars", nil)
+	if strings.Contains(list, secret) || !strings.Contains(list, `"access_levels"`) {
+		t.Fatalf("list leaks the password or lacks levels: %s", list)
+	}
+	// A refused login is reported plainly, without the password.
+	code, text := c.do("POST", "/api/calendars/work/test", nil)
+	if code != http.StatusBadGateway || strings.Contains(text, secret) || !strings.Contains(text, "rejected") {
+		t.Fatalf("test of refused login: %d %s", code, text)
+	}
+	c.must(http.StatusNoContent, "DELETE", "/api/calendars/work", nil)
+	c.must(http.StatusNotFound, "PUT", "/api/calendars/work", map[string]any{"access": "read"})
+}

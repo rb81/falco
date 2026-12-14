@@ -372,6 +372,11 @@ type secretHeaderRef struct {
 	Secret string `json:"secret"`
 	Prefix string `json:"prefix"`
 	Suffix string `json:"suffix"`
+	// BasicUser, when set, makes the header an HTTP Basic credential:
+	// "Basic " + base64(BasicUser + ":" + secret). It cannot be combined with
+	// Prefix or Suffix. The secret stays inside the core; the plugin only
+	// supplies the (non-secret) user name.
+	BasicUser string `json:"basic_user"`
 }
 
 func (d *callDispatcher) parseHTTPRequest(payload []byte) (httpegress.Request, error) {
@@ -456,6 +461,10 @@ func (d *callDispatcher) matchApprovedDestination(u *url.URL) (ApprovedDestinati
 	return ApprovedDestination{}, false
 }
 
+// resolveSecretHeader builds the value of a header that carries a secret. It
+// checks the plugin declared a binding for this setting, host, port and header,
+// rejects values that could inject extra headers, and returns either
+// prefix+secret+suffix or an HTTP Basic credential when BasicUser is set.
 func (d *callDispatcher) resolveSecretHeader(dest ApprovedDestination, headerName string, ref secretHeaderRef) (string, error) {
 	if strings.ContainsAny(ref.Prefix, "\r\n\x00") || strings.ContainsAny(ref.Suffix, "\r\n\x00") {
 		return "", ErrInvalidCall
@@ -480,6 +489,12 @@ func (d *callDispatcher) resolveSecretHeader(dest ApprovedDestination, headerNam
 	secretVal, ok := d.call.Secrets[ref.Secret]
 	if !ok || secretVal == "" || strings.ContainsAny(secretVal, "\r\n\x00") {
 		return "", ErrPermissionDenied
+	}
+	if ref.BasicUser != "" {
+		if ref.Prefix != "" || ref.Suffix != "" || strings.ContainsAny(ref.BasicUser, ":\r\n\x00") {
+			return "", ErrInvalidCall
+		}
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(ref.BasicUser+":"+secretVal)), nil
 	}
 	return ref.Prefix + secretVal + ref.Suffix, nil
 }

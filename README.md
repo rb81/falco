@@ -49,6 +49,8 @@ There is no email recovery, so keep it safe.
   - **Tools**: tool servers (MCP). A green light means connected. Each tool must
     be approved before the agent may use it. Web search through Exa is built
     in; add its key if you have one.
+  - **Calendars**: CalDAV accounts. For each, you choose whether the agent may
+    only read, also add and edit events, or also delete them.
   - **Skills**: built-in abilities and your preferences for them.
   - **Advanced**: limits and how long chats are shortened. The defaults suit
     most people.

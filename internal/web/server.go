@@ -21,6 +21,7 @@ import (
 
 	"falco/internal/appconfig"
 	"falco/internal/auth"
+	"falco/internal/calendar"
 	"falco/internal/inference"
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
@@ -73,6 +74,7 @@ type Deps struct {
 	Skills       *skills.Store
 	Policy       *toolpolicy.Store
 	MCP          *mcpclient.Client
+	Calendar     *calendar.Client
 	Gateway      *orchestrator.Gateway
 	Loop         ChatLoop
 	Results      *results.Store
@@ -126,7 +128,7 @@ type Server struct {
 // New validates the configuration and builds the server.
 func New(cfg Config, d Deps) (*Server, error) {
 	if d.DB == nil || d.Auth == nil || d.Config == nil || d.Plugins == nil || d.Resolver == nil ||
-		d.Instructions == nil || d.Skills == nil || d.Policy == nil || d.MCP == nil || d.Gateway == nil ||
+		d.Instructions == nil || d.Skills == nil || d.Policy == nil || d.MCP == nil || d.Calendar == nil || d.Gateway == nil ||
 		d.Loop == nil || d.Results == nil || d.Workers == nil || d.Hub == nil || d.Redactor == nil {
 		return nil, errors.New("web: missing dependency")
 	}
@@ -175,6 +177,7 @@ func (s *Server) routes() http.Handler {
 	s.modelRoutes(api)
 	s.settingsRoutes(api)
 	s.mcpRoutes(api)
+	s.calendarRoutes(api)
 	s.chatRoutes(api)
 	s.taskRoutes(api)
 	s.usageRoutes(api)
@@ -302,7 +305,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 
 // configPath reports whether a path changes settings that running components use.
 func configPath(p string) bool {
-	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp"} {
+	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp", "/api/calendars"} {
 		if strings.HasPrefix(p, prefix) {
 			return true
 		}

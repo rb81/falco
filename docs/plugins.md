@@ -31,6 +31,10 @@ known-secret redaction across the core.
 - Creating, updating and deleting an instance changes settings and secrets in
   one transaction. A redactor for the new secret set is built before commit,
   so a change that cannot be redacted is rolled back and the old snapshot stays.
+- Adapters with access levels (calendar) store each instance's level in
+  `instance_access`. `CreateInstanceInput.Access` sets it (empty means the
+  adapter default), `SetAccess` changes it and `Instance.Access` returns it.
+  The adapter enforces it; see [calendar](calendar.md).
 - Plugin rows are immutable: database triggers reject updates and deletes.
 - `RuntimeConfig` verifies that the instance is enabled and its
   `approved_digest` matches the installed plugin's digest (`ErrUnapproved`

@@ -75,6 +75,9 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   (approve with the version you saw; 409 if it changed). New tools are denied
   until approved. The Exa instance can be toggled and given a key, but cannot be
   deleted or re-addressed.
+- Calendars: `calendars` (accounts, `access_levels`, `default_access`), `POST calendars`,
+  `PUT/DELETE calendars/{id}`, `calendars/{id}/test`. The password is write-only;
+  changing `access` resyncs tools at once. See [calendar](calendar.md).
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,
   `…/stop`, `…/rewind` (`{from, content?}`: drop that user message and all
@@ -102,7 +105,7 @@ Storage, secrets, plugin store (bundled OpenAI-compatible plugin, Exa seed),
 live redactor (via `runner.WithRedactorSource`), inference resolver, worker
 runner, gateway, orchestrator loop, scheduler and waker, then the web server.
 Skills: the orchestrator loads the bundled `worker-delegation` skill with
-`load_skill`; workers get the `mcp` plugin skill attached to each approved tool.
+`load_skill`; workers get the owning plugin's skill (`mcp`, `caldav`) attached to each approved tool.
 Preferences edited in the UI reach the next model call. Context pruning reads
 the percentages from runtime settings and the window from the model options or
 cached catalog (default 8,192 tokens; workers use the smallest window of their
@@ -127,7 +130,7 @@ The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow
 ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
 retry from any message, edit and resend, rename, delete), Tasks, and Settings
-with vertical tabs (Agent, Models, Tools, Skills, Advanced).
+with vertical tabs (Agent, Models, Tools, Calendars, Skills, Advanced).
 
 Everyday content comes first and technical data sits one click away.
 `subTabs` in `ui.js` builds the tab strip. Models, Tools and Skills have a

@@ -4,6 +4,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -13,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 13
+const CurrentSchemaVersion = 14
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -187,6 +188,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("version 9 schema is missing conversation tool-call IDs")
 		}
 	}
+	if err := upgradePluginsAdapters(ctx, tx, version); err != nil {
+		return err
+	}
 	if version < 10 {
 		if err := installTableGroup(ctx, tx, applicationTables, false); err != nil {
 			return fmt.Errorf("create application schema: %w", err)
@@ -207,6 +211,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV13(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV14(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -272,7 +279,7 @@ var applicationTables = []auxiliaryTable{
 	{"plugins", `CREATE TABLE plugins (
  id TEXT NOT NULL,
  version TEXT NOT NULL,
- adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp')),
+ adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar')),
  digest BLOB NOT NULL CHECK(typeof(digest) = 'blob' AND length(digest) = 32),
  source TEXT NOT NULL,
  metadata_json TEXT NOT NULL,
@@ -514,6 +521,75 @@ func migrateV13(ctx context.Context, tx *sql.Tx, version int) error {
 	}
 	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 13"); err != nil {
 		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// migrateV14 adds the per-instance access level (see pluginmeta.AccessLevels).
+// It lives in its own table so plugin_instances stays untouched. An instance of
+// an adapter that has levels but no row here is treated as the adapter's least
+// access level, so a missing row can never widen access.
+func migrateV14(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 14 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS instance_access (
+ instance_id TEXT PRIMARY KEY REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ level TEXT NOT NULL CHECK(length(level) BETWEEN 1 AND 64),
+ updated_at TEXT NOT NULL
+)`); err != nil {
+		return fmt.Errorf("create instance access: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 14"); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
+}
+
+// legacyAdapterCheck is the adapter list that plugins tables created before
+// schema version 14 were built with.
+const legacyAdapterCheck = "CHECK(adapter IN ('inference', 'mcp'))"
+
+// upgradePluginsAdapters rebuilds an older plugins table so it accepts the
+// calendar adapter. SQLite cannot change a CHECK constraint in place, so the
+// table is emptied into a temporary copy, recreated with its current
+// definition and refilled. Foreign-key checks are deferred to the end of the
+// migration transaction, when the rows are back. The immutability triggers
+// are recreated afterwards by Migrate. Tables that are absent or do not match
+// the previous definition are left alone for the normal schema check to judge.
+func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error {
+	if version < 10 || version >= 14 {
+		return nil
+	}
+	var current, want string
+	for _, t := range applicationTables {
+		if t.name == "plugins" {
+			want = t.sql
+		}
+	}
+	var def sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'plugins'`).Scan(&def)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect plugins table: %w", err)
+	}
+	current = strings.Replace(want, "CHECK(adapter IN ('inference', 'mcp', 'calendar'))", legacyAdapterCheck, 1)
+	if !def.Valid || normalizeSchema(def.String) != normalizeSchema(current) {
+		return nil
+	}
+	for _, stmt := range []string{
+		`PRAGMA defer_foreign_keys = ON`,
+		`CREATE TEMP TABLE plugins_backup AS SELECT * FROM plugins`,
+		`DROP TABLE plugins`,
+		want,
+		`INSERT INTO plugins SELECT * FROM plugins_backup`,
+		`DROP TABLE plugins_backup`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("rebuild plugins table: %w", err)
+		}
 	}
 	return nil
 }

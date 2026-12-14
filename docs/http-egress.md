@@ -36,7 +36,7 @@ the original hostname with the system trust store. It does not use HTTP
 proxies or proxy environment variables, reuse connections, or follow redirects;
 all 3xx responses return `ErrRedirect`.
 
-Methods are limited to GET, HEAD, POST, PUT, PATCH and DELETE. URLs are limited
+Methods are limited to GET, HEAD, POST, PUT, PATCH, DELETE, PROPFIND and REPORT (the last two are read-only CalDAV queries). URLs are limited
 to 8 KiB; request and buffered response bodies to 1 MiB each (`DoStream`
 defaults to 16 MiB); caller-provided request headers and wire response headers
 to 32 KiB each. Transport-added request headers are extra. Each caller-provided
