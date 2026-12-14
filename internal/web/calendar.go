@@ -213,6 +213,11 @@ func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 		if secretNames[k] && v == "" {
 			continue
 		}
+		// An emptied optional field removes the stored value.
+		if s, isText := v.(string); isText && s == "" && !secretNames[k] {
+			delete(settings, k)
+			continue
+		}
 		settings[k] = v
 	}
 	if msg, ok := checkDestinations(p.Meta, settings, insecure, private); !ok {

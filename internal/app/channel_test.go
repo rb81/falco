@@ -37,6 +37,15 @@ func TestChannelFlow(t *testing.T) {
 		t.Fatalf("list leaks the password: %s", list)
 	}
 
+	// Saved settings can be edited. The password stays when it is not sent, and
+	// an emptied optional field is removed.
+	c.must(http.StatusOK, "PUT", "/api/channels/mail", map[string]any{"settings": map[string]any{"port": 587, "security": "starttls", "from_name": "Me"}})
+	c.must(http.StatusOK, "PUT", "/api/channels/mail", map[string]any{"settings": map[string]any{"from_name": ""}})
+	if list := c.must(http.StatusOK, "GET", "/api/channels", nil); !strings.Contains(list, `"port":587`) || !strings.Contains(list, `"starttls"`) || strings.Contains(list, `"from_address":"me@example.com","host"`) == false || strings.Contains(list, `"from_name":"Me"`) || strings.Contains(list, secret) {
+		t.Fatalf("edited settings: %s", list)
+	}
+	c.must(http.StatusOK, "PUT", "/api/channels/mail", map[string]any{"settings": map[string]any{"port": 465, "security": "tls"}})
+
 	// The connection test needs a valid address and reports a failure plainly,
 	// without the password, and remembers it for the status light.
 	c.must(http.StatusBadRequest, "POST", "/api/channels/mail/test", map[string]any{"recipient": "nope"})

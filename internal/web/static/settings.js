@@ -589,10 +589,9 @@ async function accountsTab(box, cfg) {
     const p = pluginOf(c.plugin_id);
     const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
     const detail = [p ? p.name : ""].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).concat(c.receive_error ? ["Receiving failed: " + c.receive_error] : []).filter(Boolean).join(" · ");
-    const secrets = p ? p.settings.filter((st) => st.type === "secret") : [];
     const actions = h("div", { class: "row" }, c.enabled ? button(cfg.testPrompt && !c.receive_only ? "Send a test" : "Check now", () => (cfg.testPrompt && !c.receive_only ? testByMessage(c, slot) : test(c, slot)), "small") : null,
       button("Rename", () => renameAccount(c), "small ghost"),
-      secrets.length ? button("Change " + secrets.map((st) => st.label.toLowerCase()).join(" / "), () => setSecrets(c, secrets), "small ghost") : null,
+      p && p.settings.length ? button("Edit settings", () => editSettings(c, p), "small ghost") : null,
       button("Remove", () => removeAccount(c), "small ghost danger"));
     return h("section", { class: "card server" },
       h("header", { class: "card-head row between" }, h("div", {}, h("h3", {}, c.name), h("p", { class: "hint" }, detail)), en.el),
@@ -601,23 +600,45 @@ async function accountsTab(box, cfg) {
       h("p", { class: "hint" }, "Tools: " + (c.tools.length ? c.tools.join(", ") : "none")),
       actions);
   }
-  async function setSecrets(c, secrets) {
-    const fields = secrets.map((st) => settingField(st, ""));
-    const done = await openDialog("Update " + c.name, (close) => {
+  // editSettings changes any saved setting of an account, such as the server,
+  // port or connection security. Secret fields start empty and keep their
+  // stored value unless something is typed. Changing a setting needs the same
+  // trust confirmation as adding the account, because the login is sent to
+  // whatever server is saved.
+  async function editSettings(c, p) {
+    const fields = p.settings.map((st) => { const x = settingField(st, st.type === "secret" ? "" : c.settings[st.name]); x.type = st.type; x.url = st.type === "url"; return x; });
+    const first = fields.map((x) => (x.type === "secret" ? "" : String(x.read())));
+    const done = await openDialog("Edit " + c.name, (close) => {
+      const ok = checkbox("", false);
+      ok.el.querySelector("span").replaceWith(h("span", {}, "I trust this server with my " + cfg.noun + " login and data."));
+      const out = h("div", { "aria-live": "polite" });
       const f = h("form", { class: "dialog-body stack" }, ...fields.map((x) => x.el),
-        h("p", { class: "hint" }, "Stored on this computer. Never shown again. Leave a field empty to keep its current value."),
+        h("p", { class: "hint" }, "Secrets are stored on this computer and never shown. Leave a secret empty to keep it."), ok.el, out,
         h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save")));
-      f.addEventListener("submit", (e) => {
+      f.addEventListener("submit", async (e) => {
         e.preventDefault();
         const settings = {};
-        fields.forEach((x) => { const v = x.el.querySelector("input").value; if (v) settings[x.name] = v; });
-        if (Object.keys(settings).length) close(settings);
+        let changed = false;
+        fields.forEach((x, i) => {
+          const v = x.read();
+          if (x.type === "secret") { if (v !== "") { settings[x.name] = v; changed = true; } return; }
+          if (String(v) !== first[i]) changed = true;
+          settings[x.name] = v;
+        });
+        if (!changed) { close(null); return; }
+        if (!ok.box.checked) { out.replaceChildren(h("p", { class: "notice bad" }, "Please confirm you trust this server.")); return; }
+        const urlField = fields.find((x) => x.url);
+        const addr = urlField ? String(urlField.read()) : "";
+        const host = hostOf(addr);
+        const priv = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
+        const body = { settings };
+        if (urlField) { body.allow_insecure_http = addr.startsWith("http://"); body.allow_private_network = priv; }
+        const r = await put(c, body);
+        if (r.ok) close(true); else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
       });
       return f;
-    });
-    if (!done) return;
-    const r = await put(c, { settings: done });
-    if (!r.ok) toast(errMsg(r), "bad"); else { toast("Updated."); refresh(); }
+    }, true);
+    if (done) { toast("Saved. Run a check to confirm it works."); refresh(); }
   }
   async function renameAccount(c) {
     const done = await openDialog("Rename " + c.name, (close) => {

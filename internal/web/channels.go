@@ -180,6 +180,11 @@ func (s *Server) updateChannel(w http.ResponseWriter, r *http.Request) {
 		if secretNames[k] && v == "" {
 			continue
 		}
+		// An emptied optional field removes the stored value.
+		if s, isText := v.(string); isText && s == "" && !secretNames[k] {
+			delete(settings, k)
+			continue
+		}
 		settings[k] = v
 	}
 	if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, in.ClearSecrets, nil, nil); err != nil {
