@@ -521,14 +521,15 @@ async function accountsTab(box, cfg) {
       fill(box, h("p", { class: "hint" }, "No " + cfg.noun + " plugin is installed. Install one in the Plugins tab first."));
       return;
     }
-    fill(box, ...data.plugins.map((p) => {
+    fill(box, h("div", { class: "stack-lg" }, ...data.plugins.map((p) => {
       const mine = data[cfg.list].filter((c) => c.plugin_id === p.id);
-      return h("div", { class: "stack" },
-        h("h3", {}, p.name),
-        p.purpose ? h("p", { class: "hint" }, p.purpose) : null,
-        mine.length ? mine.map(accountCard) : h("p", { class: "hint" }, "No account yet."),
-        h("div", { class: "row" }, button("Add " + p.name + " account", () => addAccount({ plugin_id: p.id, name: p.name }), "primary")));
-    }));
+      return h("section", { class: "stack", "aria-label": p.name },
+        h("div", { class: "section-head" },
+          h("h3", {}, p.name),
+          button("Add " + p.name + " account", () => addAccount({ plugin_id: p.id, name: p.name }), "primary small"),
+          p.purpose ? h("p", { class: "hint" }, p.purpose) : null),
+        mine.length ? mine.map(accountCard) : emptyState("mail", "No " + p.name + " account yet", "Add one to let the agent use this service."));
+    })));
   };
   const put = (c, body) => api("PUT", cfg.url + "/" + encodeURIComponent(c.id), body);
 
@@ -589,16 +590,18 @@ async function accountsTab(box, cfg) {
     const p = pluginOf(c.plugin_id);
     const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
     const detail = [p ? p.name : ""].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).concat(c.receive_error ? ["Receiving failed: " + c.receive_error] : []).filter(Boolean).join(" · ");
-    const actions = h("div", { class: "row" }, c.enabled ? button(cfg.testPrompt && !c.receive_only ? "Send a test" : "Check now", () => (cfg.testPrompt && !c.receive_only ? testByMessage(c, slot) : test(c, slot)), "small") : null,
+    const actions = [c.enabled ? button(cfg.testPrompt && !c.receive_only ? "Send a test" : "Check now", () => (cfg.testPrompt && !c.receive_only ? testByMessage(c, slot) : test(c, slot)), "small") : null,
       button("Rename", () => renameAccount(c), "small ghost"),
       p && p.settings.length ? button("Edit settings", () => editSettings(c, p), "small ghost") : null,
-      button("Remove", () => removeAccount(c), "small ghost danger"));
-    return h("section", { class: "card server" },
-      h("header", { class: "card-head row between" }, h("div", {}, h("h3", {}, c.name), h("p", { class: "hint" }, detail)), en.el),
-      slot,
-      field("What the agent may do", sel.el, levelText(c.access)),
-      h("p", { class: "hint" }, "Tools: " + (c.tools.length ? c.tools.join(", ") : "none")),
-      actions);
+      h("span", { class: "spacer" }),
+      button("Remove", () => removeAccount(c), "small ghost danger")];
+    return h("section", { class: "card flush server" },
+      h("div", { class: "card-top" }, h("div", {}, h("h3", {}, c.name), h("p", { class: "hint" }, detail)), en.el),
+      h("div", { class: "card-body" },
+        slot,
+        field("What the agent may do", sel.el, levelText(c.access)),
+        h("p", { class: "hint" }, "Tools: " + (c.tools.length ? c.tools.join(", ") : "none"))),
+      h("div", { class: "card-foot" }, actions));
   }
   // editSettings changes any saved setting of an account, such as the server,
   // port or connection security. Secret fields start empty and keep their

@@ -7,9 +7,9 @@ let leaveView = null; // cleanup for the screen currently shown
 
 const NAV = [
   { id: "tasks", label: "Tasks", icon: "tasks" },
-  { id: "review", label: "Review", icon: "tasks" },
-  { id: "contacts", label: "Contacts", icon: "chat" },
-  { id: "timers", label: "Timers", icon: "tasks" },
+  { id: "review", label: "Review", icon: "review" },
+  { id: "contacts", label: "Contacts", icon: "contacts" },
+  { id: "timers", label: "Timers", icon: "timers" },
   { id: "settings", label: "Settings", icon: "sliders" },
 ];
 

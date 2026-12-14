@@ -128,9 +128,9 @@ are woken.
 
 Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
 component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
-`chat.js`, `settings.js`, `tasks.js`, `pages.js` (the Review, Contacts and Timers pages), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
+`chat.js`, `settings.js`, `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
-are in `app.css`. Everything is built with `textContent`; Markdown is rendered
+are in `app.css`; the rules they follow are in [design-language](design-language.md). A message waiting for approval (a send to someone not yet approved) is shown above the chat composer as well as on the Review page, with **Approve and send** and **Discard**; the chat checks `GET channel-messages?status=held` every few seconds. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
 your messages and the agent's. Tool requests, results, worker logs and task
 results that are valid JSON are shown indented. Markdown supports tables.

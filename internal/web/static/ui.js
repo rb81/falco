@@ -55,6 +55,10 @@ const ICONS = {
   checks: "M2 12l5 5L17 7M12 16l1 1L22 7",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
   tasks: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
+  review: "M12 3l8 3v6c0 4.5-3.2 8.2-8 9-4.8-.8-8-4.5-8-9V6l8-3zM9 12l2 2 4-4",
+  contacts: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8",
+  timers: "M12 22a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 8v4l3 2M9 2h6",
+  mail: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM22 7l-10 7L2 7",
   out: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
   tool: "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
@@ -220,6 +224,20 @@ function statusLight(state, text) {
 
 // badge is a small neutral or coloured label.
 function badge(text, kind) { return h("span", { class: "badge " + (kind || "") }, text); }
+
+// pill is a short status word with a coloured dot (kind: ok, warn, bad, info
+// or empty for neutral). The word always carries the meaning, not the colour.
+function pill(text, kind) { return h("span", { class: "pill " + (kind || "") }, text); }
+
+// metaLine joins small facts (who, when, where) into one quiet line.
+function metaLine(...facts) {
+  return h("div", { class: "meta" }, facts.flat().filter(Boolean).map((f) => h("span", {}, f)));
+}
+
+// emptyState explains an empty list and says what will appear there.
+function emptyState(iconName, title, text) {
+  return h("div", { class: "empty-state" }, icon(iconName), h("strong", {}, title), text ? h("p", {}, text) : null);
+}
 
 // subTabs builds a horizontal tab strip with one panel per tab. Everyday
 // content goes in the first tab; technical detail goes in a later one so it is

@@ -327,6 +327,8 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .dock { flex: none; padding: 0 16px 14px; }
 .dock-inner { max-width: var(--col); margin: 0 auto; }
 .notice-slot { margin-bottom: 10px; }
+.approvals { display: flex; flex-direction: column; gap: var(--s2); max-height: 45vh; overflow-y: auto; }
+.approvals:not(:empty) { margin-bottom: 10px; }
 .composer-box { display: flex; align-items: flex-end; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 24px; padding: 8px 8px 8px 18px; box-shadow: var(--shadow); }
 .composer-box:focus-within { border-color: var(--accent); box-shadow: var(--shadow), 0 0 0 3px color-mix(in srgb, var(--focus) 28%, transparent); }
 .composer-box .composer-input:focus, .composer-box .composer-input:focus-visible { outline: none; box-shadow: none; }
@@ -415,3 +417,57 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .pop-body { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop-controls { display: inline-flex; align-items: center; gap: 0; flex: none; }
 .pop-count { font-size: .6875rem; color: var(--muted); min-width: 24px; text-align: center; }
+
+/* ---- design language components (see docs/design-language.md) ----
+   Spacing uses one scale: 4, 8, 12, 16, 24, 32. Cards never carry their own
+   outer margin; the container's gap does the spacing, so it is always equal. */
+:root { --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; }
+.stack > .card { margin-bottom: 0; }
+.stack-lg { display: flex; flex-direction: column; gap: var(--s5); }
+.page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--s3) var(--s4); margin: 0 0 var(--s4); }
+.page-head .lede { margin: var(--s1) 0 0; }
+.section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s2) var(--s4); margin: 0 0 var(--s3); }
+.section-head h3 { font-size: 1.05rem; }
+.section-head .hint { margin: var(--s1) 0 0; flex-basis: 100%; }
+.count { display: inline-block; min-width: 20px; margin-left: var(--s2); padding: 0 6px; border-radius: 999px; background: var(--raised); color: var(--muted); font-size: .75rem; font-weight: 600; text-align: center; }
+.subtab.current .count { background: var(--accent-soft); color: var(--accent); }
+.count.alert { background: var(--warn-soft); color: var(--warn); }
+
+/* Pill: a short status word. Colour is never the only cue; the word is always shown. */
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: .75rem; font-weight: 600; background: var(--raised); color: var(--muted); white-space: nowrap; }
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.info { background: var(--accent-soft); color: var(--accent); }
+
+/* Rows: one record per row with a main block, optional facts and actions. */
+.rows { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.rows > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s2) var(--s4); padding: var(--s3) var(--s4); border-top: 1px solid var(--line); }
+.rows > li:first-child { border-top: 0; }
+.row-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.row-title { font-weight: 600; overflow-wrap: anywhere; }
+.row-sub { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.row-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s1); }
+.rows-head { display: none; }
+@media (max-width: 679px) { .rows > li { grid-template-columns: minmax(0, 1fr); } .row-actions { justify-content: flex-start; } }
+
+/* Cards that hold a message or an account: header, body, footer. */
+.card.flush { padding: 0; overflow: hidden; }
+.card-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s2) var(--s4); padding: var(--s4) var(--s4) 0; }
+.card-top h3 { font-size: 1rem; overflow-wrap: anywhere; }
+.card-top .hint { margin: 2px 0 0; }
+.card-body { padding: var(--s3) var(--s4) var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
+.card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border-top: 1px solid var(--line); background: var(--side); }
+.card-foot .spacer { flex: 1; }
+.msg-text { margin: 0; padding: var(--s3); background: var(--raised); border-radius: 10px; max-height: 240px; overflow: auto; font-family: var(--sans); font-size: .9rem; }
+.empty-state { display: flex; flex-direction: column; align-items: center; gap: var(--s2); padding: var(--s6) var(--s4); text-align: center; border: 1px dashed var(--line); border-radius: var(--r); color: var(--muted); }
+.empty-state .icon { width: 28px; height: 28px; }
+.empty-state strong { color: var(--text); }
+.empty-state p { margin: 0; max-width: 46ch; }
+.light-slot { margin: 0; }
+.meta { display: flex; flex-wrap: wrap; gap: 2px var(--s3); color: var(--muted); font-size: .8125rem; }
+.meta > span + span::before { content: "·"; margin-right: var(--s3); }
+.card-body .hint, .card-body .field .hint { margin: 0; }
+.approval { border: 1px solid var(--warn); background: var(--surface); border-radius: var(--r); overflow: hidden; }

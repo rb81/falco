@@ -131,10 +131,13 @@ async function chatView(root, convId) {
   const tailEl = h("div", { class: "tail" }, pendEl, liveEl, thinkEl, waitEl);
   const jump = h("button", { type: "button", class: "jump", hidden: true, onclick: () => scrollDown(true) }, icon("down"), "Latest");
   const notice = h("div", { class: "notice-slot" });
+  // approvals shows outgoing messages that wait for the user's approval, right
+  // above the composer, so the decision is one click away from the chat.
+  const approvals = h("div", { class: "approvals", "aria-live": "polite" });
   const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName, "aria-label": "Message" });
   const sendBtn = h("button", { type: "submit", class: "send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
   const stopBtn = h("button", { type: "button", class: "stop", hidden: true, onclick: () => stop() }, icon("stop"), h("span", {}, "Stop"));
-  const form = h("form", { class: "dock-inner" }, notice,
+  const form = h("form", { class: "dock-inner" }, approvals, notice,
     h("div", { class: "composer-box" }, box, stopBtn, sendBtn),
     h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong."));
   root.replaceChildren(h("div", { class: "chat" }, thread, jump, h("div", { class: "dock" }, form)));
@@ -474,10 +477,26 @@ async function chatView(root, convId) {
   Activity.listeners.add(drawWait);
   Activity.listeners.add(drawTop);
 
+  // loadApprovals fetches the messages waiting for approval and shows one card
+  // for each. A card is a form-free block, so its buttons do not submit the composer.
+  let approvalKey = "";
+  async function loadApprovals() {
+    const r = await api("GET", "/api/channel-messages?status=held");
+    if (S.closed || !r.ok) return;
+    const list = r.data.messages || [];
+    const key = list.map((m) => m.id).join(",");
+    if (key === approvalKey) return;
+    approvalKey = key;
+    approvals.replaceChildren(...list.map((m) => heldCard(m, () => { approvalKey = ""; loadApprovals(); })));
+  }
+  const approvalTimer = setInterval(() => { if (!document.hidden) loadApprovals(); }, 4000);
+  loadApprovals();
+
   // drawState updates the top bar, the stop button and the notice above the composer.
   function drawState(running) {
     stopBtn.hidden = !running;
     drawTop();
+    loadApprovals();
     notice.replaceChildren();
     const o = S.run.outcome;
     if (S.run.state === "uncertain") notice.append(reviewForm());
@@ -646,5 +665,5 @@ async function chatView(root, convId) {
   redraw();
   if (S.id) connect();
   else box.focus();
-  return () => { Activity.listeners.delete(drawWait); Activity.listeners.delete(drawTop); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
+  return () => { clearInterval(approvalTimer); Activity.listeners.delete(drawWait); Activity.listeners.delete(drawTop); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
 }
