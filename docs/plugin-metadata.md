@@ -46,7 +46,7 @@ YAML depth and node count. A comment terminator cannot occur in the YAML.
 
 IDs use lowercase letters, digits and internal hyphens; versions use semantic
 versioning. `name`, `purpose`, `adapter` and `permissions` are required.
-Adapters currently recognized are `inference`, `mcp` and `calendar`. An adapter
+Adapters currently recognized are `inference`, `mcp`, `calendar` and `channel`. An adapter
 may define access levels for its instances (see [calendar](calendar.md)). Only inference accepts
 `supports`, `capabilities`, and `options`. The current supported declarations
 are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
@@ -86,3 +86,23 @@ header. Bindings describe the intended injection scope; no injection or
 permission enforcement exists here. Actual secret handling, destination
 matching, redirects, DNS and network restrictions must be enforced by future
 code before a plugin is run.
+
+## Channel plugins
+
+A plugin with `adapter: channel` also declares:
+
+- `identifiers`: the address types it handles (`email`, `phone`, `handle`, `id`).
+  The first is the default for new contacts.
+- `actions` (optional): extra operations that only some providers have. Each has
+  `name`, `description`, `class` (`read`, `write` or `send`), `schedulable` and
+  `fields` (`name`, `type` of `string`, `integer`, `boolean` or `enum`,
+  `description`, `required`, `options`, `max_length`). The adapter turns each one
+  into a tool and checks input against the fields; it never interprets them.
+- `permissions.sockets`: text connections the plugin may open, each with a
+  `name` and the settings that hold its host (`string`), port (`integer`) and
+  security (`enum` of `tls` or `starttls`). Plain connections are not possible.
+  Sockets need the `tcp` helper.
+- `permissions.socket_secrets`: secret settings the core may write into a
+  socket on the plugin's behalf, after TLS. The plugin never sees them.
+
+See [channels](channels.md).

@@ -22,6 +22,7 @@ import (
 	"falco/internal/auth"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
+	"falco/internal/channel"
 	"falco/internal/inference"
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
@@ -31,6 +32,7 @@ import (
 	"falco/internal/results"
 	"falco/internal/scheduler"
 	"falco/internal/skills"
+	"falco/internal/timers"
 	"falco/internal/toolpolicy"
 	"falco/internal/usage"
 	"falco/internal/workers"
@@ -75,6 +77,8 @@ type Deps struct {
 	Policy       *toolpolicy.Store
 	MCP          *mcpclient.Client
 	Calendar     *calendar.Client
+	Channel      *channel.Client
+	Timers       *timers.Service
 	// Bundled is optional; without it no bundled plugins are offered.
 	Bundled *bundled.Catalog
 	Gateway *orchestrator.Gateway
@@ -127,7 +131,7 @@ type Server struct {
 // New validates the configuration and builds the server.
 func New(cfg Config, d Deps) (*Server, error) {
 	if d.DB == nil || d.Auth == nil || d.Config == nil || d.Plugins == nil || d.Resolver == nil ||
-		d.Instructions == nil || d.Skills == nil || d.Policy == nil || d.MCP == nil || d.Calendar == nil || d.Gateway == nil ||
+		d.Instructions == nil || d.Skills == nil || d.Policy == nil || d.MCP == nil || d.Calendar == nil || d.Channel == nil || d.Timers == nil || d.Gateway == nil ||
 		d.Loop == nil || d.Results == nil || d.Workers == nil || d.Hub == nil || d.Redactor == nil {
 		return nil, errors.New("web: missing dependency")
 	}
@@ -177,6 +181,7 @@ func (s *Server) routes() http.Handler {
 	s.settingsRoutes(api)
 	s.mcpRoutes(api)
 	s.calendarRoutes(api)
+	s.channelRoutes(api)
 	s.pluginRoutes(api)
 	s.chatRoutes(api)
 	s.taskRoutes(api)
@@ -305,7 +310,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 
 // configPath reports whether a path changes settings that running components use.
 func configPath(p string) bool {
-	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp", "/api/calendars"} {
+	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp", "/api/calendars", "/api/channels"} {
 		if strings.HasPrefix(p, prefix) {
 			return true
 		}

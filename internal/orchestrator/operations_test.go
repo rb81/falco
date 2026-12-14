@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"falco/internal/inbox"
 	"falco/internal/results"
 	"falco/internal/storage"
+	"falco/internal/timers"
 )
 
 // TestModelSearchesAnotherConversation checks explicit scope and ordered paging.
@@ -343,5 +345,57 @@ func TestReadResultWorstCaseEncoding(t *testing.T) {
 	resultID = saved.ID
 	if answer, err := loop.Run(ctx, id); err != nil || answer != "read complete" {
 		t.Fatalf("read result: %q, %v", answer, err)
+	}
+}
+
+// TestModelManagesTimers checks the model can create, list and cancel a
+// reminder.
+func TestModelManagesTimers(t *testing.T) {
+	ctx := context.Background()
+	calls := 0
+	var timerID int64
+	runAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		last := ""
+		if n := len(req.Messages); n > 0 {
+			last = req.Messages[n-1].Content
+		}
+		switch calls {
+		case 1:
+			// Mixing a reminder with a plugin action is refused back to the model.
+			return ConversationTurn{Call: &ConversationCall{Name: "timer_create",
+				Arguments: []byte(`{"title":"Stretch","run_at":"` + runAt + `","text":"stand up","instance_id":"x"}`)}}, nil
+		case 2:
+			if !strings.Contains(last, "either text") {
+				t.Fatalf("mixed timer was not refused: %s", last)
+			}
+			return ConversationTurn{Call: &ConversationCall{Name: "timer_create",
+				Arguments: []byte(`{"title":"Stretch","run_at":"` + runAt + `","text":"stand up"}`)}}, nil
+		case 3:
+			var tm struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(last), &tm); err != nil || tm.ID == 0 {
+				t.Fatalf("create result: %s", last)
+			}
+			timerID = tm.ID
+			return ConversationTurn{Call: &ConversationCall{Name: "timer_cancel", Arguments: []byte(fmt.Sprintf(`{"id":%d}`, timerID))}}, nil
+		case 4:
+			return ConversationTurn{Call: &ConversationCall{Name: "timer_list", Arguments: []byte(`{"limit":10}`)}}, nil
+		default:
+			if !strings.Contains(last, `"status":"cancelled"`) {
+				t.Fatalf("timer list: %s", last)
+			}
+			return ConversationTurn{Answer: "Done."}, nil
+		}
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	loop.timers = timers.New(db, nil, timers.Options{})
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "remind me"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "Done." {
+		t.Fatalf("run: %q, %v", answer, err)
 	}
 }

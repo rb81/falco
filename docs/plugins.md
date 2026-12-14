@@ -34,7 +34,7 @@ known-secret redaction across the core.
 - Adapters with access levels (calendar) store each instance's level in
   `instance_access`. `CreateInstanceInput.Access` sets it (empty means the
   adapter default), `SetAccess` changes it and `Instance.Access` returns it.
-  The adapter enforces it; see [calendar](calendar.md).
+  The adapter enforces it; see [calendar](calendar.md) and [channels](channels.md).
 - `SetHealth` and `GetHealth` store and read the result of an instance's latest
   connection check (`instance_health`); it goes away with the instance.
 - Plugin rows are immutable: database triggers reject updates, and reject

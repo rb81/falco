@@ -334,10 +334,10 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 		}
 		runAt, perr := time.Parse(time.RFC3339, a.RunAt)
 		if perr != nil {
-			return "", false, errors.New("run_at must be RFC3339 with a UTC offset")
+			return "", false, errors.New("invalid run_at: it must be RFC3339 with a UTC offset")
 		}
 		if (a.Text == "") == (a.InstanceID == "") {
-			return "", false, errors.New("give either text (a reminder) or instance_id with operation and args")
+			return "", false, errors.New("invalid timer: give either text (a reminder) or instance_id with operation and args")
 		}
 		args, _ := json.Marshal(a.Args)
 		if a.Args == nil {

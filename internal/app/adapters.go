@@ -13,12 +13,13 @@ import (
 	"falco/internal/toolpolicy"
 )
 
-// routedExecutor sends each tool call to the MCP or calendar adapter, chosen
+// routedExecutor sends each tool call to the MCP, calendar or channel adapter, chosen
 // by the adapter of the plugin the tool's instance runs.
 type routedExecutor struct {
 	plugins  *plugins.Store
 	mcp      tooldispatch.Executor
 	calendar tooldispatch.Executor
+	channel  tooldispatch.Executor
 }
 
 // Execute looks up the instance behind the tool and forwards the call to its
@@ -37,6 +38,8 @@ func (r *routedExecutor) Execute(ctx context.Context, workerID string, tool tool
 		return r.mcp.Execute(ctx, workerID, tool, args)
 	case "calendar":
 		return r.calendar.Execute(ctx, workerID, tool, args)
+	case "channel":
+		return r.channel.Execute(ctx, workerID, tool, args)
 	}
 	return "", errors.Join(tooldispatch.ErrDenied, fmt.Errorf("no executor for adapter %q", p.Adapter))
 }

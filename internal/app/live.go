@@ -151,6 +151,7 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		PruneTriggerPercent: ls.trigger, PruneTargetPercent: ls.target, ContextWindowTokens: ls.window,
 	},
 		orchestrator.WithSkills(a.skills, map[string]string{orchestratorSkillID: "spawn"}),
+		orchestrator.WithTimers(a.timers),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries))
 }
 

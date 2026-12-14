@@ -19,7 +19,9 @@ import (
 	"falco/internal/auth"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
+	"falco/internal/channel"
 	"falco/internal/ctxprune"
+	"falco/internal/inbox"
 	"falco/internal/inference"
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
@@ -34,6 +36,7 @@ import (
 	"falco/internal/secrets"
 	"falco/internal/skills"
 	"falco/internal/storage"
+	"falco/internal/timers"
 	"falco/internal/toolpolicy"
 	"falco/internal/usage"
 	"falco/internal/web"
@@ -66,6 +69,8 @@ type App struct {
 	Config    *appconfig.Store
 	Hub       *web.Hub
 
+	timers     *timers.Service
+	channel    *channel.Client
 	gateway    *orchestrator.Gateway
 	chat       *chatModel
 	runner     *runner.Runner
@@ -170,11 +175,40 @@ func New(ctx context.Context, o Options) (*App, error) {
 	policy := toolpolicy.NewStore(db)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})
 	cal := calendar.New(engine, pluginStore, policy, calendar.Options{HTTPClient: o.HTTPClient})
+	chanRecords := channel.NewStore(db)
+	chn := channel.New(engine, pluginStore, policy, chanRecords, channel.Options{})
 	// Calendar tools follow each instance's stored access level; do this
 	// before tools are bound so the first run already sees them.
 	if err := cal.SyncAll(ctx); err != nil {
 		return nil, fmt.Errorf("sync calendar tools: %w", err)
 	}
+	if err := chn.SyncAll(ctx); err != nil {
+		return nil, fmt.Errorf("sync channel tools: %w", err)
+	}
+	// A send that was in flight at the last stop may or may not have gone
+	// out; it is marked uncertain and never retried automatically.
+	if _, err := chanRecords.RecoverSending(ctx); err != nil {
+		return nil, fmt.Errorf("recover channel messages: %w", err)
+	}
+	// Timers tell conversations through the inbox. The waker is created later
+	// in this function, so the closure reads it when a timer fires.
+	timerSvc := timers.New(db, chn, timers.Options{
+		Notify: func(c context.Context, conversationID, text string) error {
+			if _, err := inbox.Send(c, db, inbox.Conversation(conversationID), text); err != nil {
+				return err
+			}
+			if a.Waker != nil {
+				a.Waker.Wake(conversationID)
+			}
+			return nil
+		},
+		IsUncertain: func(err error) bool { return errors.Is(err, channel.ErrUncertain) },
+	})
+	if err := timerSvc.Recover(ctx); err != nil {
+		return nil, fmt.Errorf("recover timers: %w", err)
+	}
+	a.timers = timerSvc
+	a.channel = chn
 	resolver, err := inference.NewResolver(cfg, pluginStore, engine, o.ProviderOptions...)
 	if err != nil {
 		return nil, err
@@ -203,7 +237,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err := skillStore.SeedBundle(ctx, []skills.CoreSkill{{ID: orchestratorSkillID, Version: "1", Text: orchestratorSkill}}); err != nil {
 		return nil, fmt.Errorf("seed orchestrator skill: %w", err)
 	}
-	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal}, policy, skillStore, tools,
+	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn}, policy, skillStore, tools,
 		func(c context.Context, instanceID string) (string, error) {
 			inst, err := pluginStore.GetInstance(c, instanceID)
 			return inst.PluginID, err
@@ -289,7 +323,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
-		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Bundled: bundledPlugins, Gateway: gateway,
+		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
 		Usage: usageStore, Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
@@ -305,7 +339,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
+	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()
 	go func() { defer wg.Done(); a.Waker.Run(ctx) }()
 	a.recoverConversations(ctx)

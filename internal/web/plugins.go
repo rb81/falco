@@ -110,7 +110,11 @@ func checkDestinations(meta pluginmeta.Metadata, settings map[string]any, insecu
 func settingViews(meta pluginmeta.Metadata) []settingView {
 	out := make([]settingView, 0, len(meta.Settings))
 	for _, st := range meta.Settings {
-		out = append(out, settingView{Name: st.Name, Label: st.Label, Help: st.Help, Type: st.Type, Required: st.Required, Options: st.Options})
+		v := settingView{Name: st.Name, Label: st.Label, Help: st.Help, Type: st.Type, Required: st.Required, Options: st.Options}
+		if st.Default.Kind != 0 {
+			_ = st.Default.Decode(&v.Default)
+		}
+		out = append(out, v)
 	}
 	return out
 }

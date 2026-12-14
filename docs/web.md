@@ -81,6 +81,10 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   (`plugin_id`, `settings` map, `access`, `approve`),
   `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);
   changing `access` resyncs tools at once. See [calendar](calendar.md).
+- Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `POST/PUT/DELETE channels/{id}`),
+  `contacts` (`GET`, `POST`, `PUT/DELETE contacts/{id}` with `status` and `is_approver`),
+  `channel-messages` (`GET ?status=held`, `POST …/{id}/release` with `approve_recipients`, `POST …/{id}/discard`)
+  and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). See [channels](channels.md) and [timers](timers.md).
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,
   `…/stop`, `…/rewind` (`{from, content?}`: drop that user message and all
@@ -133,7 +137,7 @@ The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow
 ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
 retry from any message, edit and resend, rename, delete), Tasks, and Settings
-with vertical tabs (Agent, Models, Tools, Calendars, Skills, Advanced).
+with vertical tabs (Agent, Models, Tools, Calendars, Channels, Plugins, Skills, Advanced).
 
 Everyday content comes first and technical data sits one click away.
 `subTabs` in `ui.js` builds the tab strip. Models, Tools and Skills have a

@@ -82,6 +82,7 @@ type settingView struct {
 	Type     string   `json:"type"`
 	Required bool     `json:"required"`
 	Options  []string `json:"options,omitempty"`
+	Default  any      `json:"default,omitempty"`
 }
 
 // roleView is the saved model of a role or worker model preset.

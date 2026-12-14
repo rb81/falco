@@ -51,6 +51,9 @@ before its final answer.
 | `read_result` | `result_id`, `start`, `count` |
 | `search_results` | `query`, `offset`, `limit` |
 | `search_conversation` | `conversation_id` (optional, defaults to this chat), `query`, `after_id`, `limit` |
+| `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
+| `timer_list` | `limit` |
+| `timer_cancel` | `id` |
 
 Unknown names and fields are rejected. A bad call, or a rejected spawn or
 resume, is reported back to the model as an error so it can correct itself. The core binds each model-created
