@@ -474,40 +474,10 @@ async function chatView(root, convId) {
   Activity.listeners.add(drawWait);
   Activity.listeners.add(drawTop);
 
-  // loadApprovals opens a dialog when the agent in this chat has written to
-  // someone the user has not approved. Each request is offered once: closing the
-  // dialog with "Decide later" leaves it on the Review page, where the sidebar
-  // badge also points. The same card is used there.
-  const offered = new Set();
-  let asking = false;
-  async function loadApprovals() {
-    if (asking || !S.id) return;
-    const r = await api("GET", "/api/channel-messages?status=held&conversation_id=" + encodeURIComponent(S.id));
-    if (S.closed || asking || !r.ok) return;
-    const fresh = (r.data.messages || []).filter((m) => !offered.has(m.id));
-    if (!fresh.length) return;
-    fresh.forEach((m) => offered.add(m.id));
-    asking = true;
-    await openDialog("Approval needed", (close) => {
-      const list = h("div", { class: "stack" });
-      fresh.forEach((m) => {
-        const card = heldCard(m, (ok) => { if (!ok) return; card.remove(); if (!list.children.length) close(true); });
-        list.append(card);
-      });
-      return h("div", { class: "dialog-body stack" },
-        h("p", { class: "hint" }, "Your agent wants to message someone you have not approved yet. Nothing is sent until you approve."), list,
-        h("div", { class: "row end" }, button("Decide later", () => close(null), "ghost")));
-    }, true);
-    asking = false;
-  }
-  const approvalTimer = setInterval(() => { if (!document.hidden) loadApprovals(); }, 4000);
-  loadApprovals();
-
   // drawState updates the top bar, the stop button and the notice above the composer.
   function drawState(running) {
     stopBtn.hidden = !running;
     drawTop();
-    loadApprovals();
     notice.replaceChildren();
     const o = S.run.outcome;
     if (S.run.state === "uncertain") notice.append(reviewForm());
@@ -676,5 +646,5 @@ async function chatView(root, convId) {
   redraw();
   if (S.id) connect();
   else box.focus();
-  return () => { clearInterval(approvalTimer); Activity.listeners.delete(drawWait); Activity.listeners.delete(drawTop); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
+  return () => { Activity.listeners.delete(drawWait); Activity.listeners.delete(drawTop); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
 }

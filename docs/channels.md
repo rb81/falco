@@ -32,7 +32,7 @@ every access level, remembers the result for the status light, and reports
 failures in plain words without secrets. Only the user can reach it.
 
 A message written by a worker remembers the chat the worker was started from
-(`conversation_id`), so its approval request can open in that chat. Timer
+(`conversation_id`), so the chat and Review page can relate it to that conversation. Timer
 sends have none. `GET channel-messages` accepts `conversation_id` to filter.
 
 ## Contacts

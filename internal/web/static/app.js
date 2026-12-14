@@ -145,6 +145,38 @@ function buildShell() {
 // Activity watches for tasks that are running and shows a small pulsing badge
 // in the top bar and on the Tasks link, on every screen. Chat reads the
 // per-chat counts to show that the agent is waiting on a worker.
+// Held messages already shown in the approval dialog, so "Decide later" is
+// respected until a new request arrives.
+const offeredApprovals = new Set();
+let askingApproval = false;
+
+// offerApprovals opens a dialog over whatever page is showing when a message is
+// waiting for approval (a send to someone not yet approved). It does not stack
+// on another open dialog. Undecided requests stay on the Review page and in the
+// sidebar count.
+async function offerApprovals() {
+  if (askingApproval || document.hidden || document.querySelector("dialog[open]")) return;
+  askingApproval = true;
+  try {
+    const r = await api("GET", "/api/channel-messages?status=held");
+    const fresh = r.ok ? (r.data.messages || []).filter((m) => !offeredApprovals.has(m.id)) : [];
+    if (!fresh.length || document.querySelector("dialog[open]")) return;
+    fresh.forEach((m) => offeredApprovals.add(m.id));
+    await openDialog("Approval needed", (close) => {
+      const list = h("div", { class: "stack" });
+      fresh.forEach((m) => {
+        const card = heldCard(m, (ok) => { if (!ok) return; card.remove(); if (!list.children.length) close(true); });
+        list.append(card);
+      });
+      return h("div", { class: "dialog-body stack" },
+        h("p", { class: "hint" }, "Your agent wants to message someone you have not approved yet. Nothing is sent until you approve."), list,
+        h("div", { class: "row end" }, button("Decide later", () => close(null), "ghost")));
+    }, true);
+  } finally {
+    askingApproval = false;
+  }
+}
+
 const Activity = {
   total: 0, byChat: {}, timer: null, listeners: new Set(),
 
@@ -170,6 +202,7 @@ const Activity = {
       rl.querySelector(".nav-count")?.remove();
       if (waiting) rl.append(h("span", { class: "nav-count steady", "aria-label": waiting + " waiting for review" }, String(waiting)));
     }
+    if (rv.held) offerApprovals();
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed
     this.listeners.forEach((f) => f());
   },
