@@ -128,7 +128,7 @@ are woken.
 
 Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
 component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
-`chat.js`, `settings.js`, `tasks.js`, `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
+`chat.js`, `settings.js`, `tasks.js`, `pages.js` (the Review, Contacts and Timers pages), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
 are in `app.css`. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
@@ -139,7 +139,7 @@ The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow
 ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
 retry from any message, edit and resend, rename, delete), Tasks, and Settings
-with vertical tabs (Agent, Models, Tools, Calendars, Channels, Review, Contacts, Timers, Plugins, Skills, Advanced). Channels shows one section per channel plugin, each with its own add button; Review, Contacts and Timers are core pages that work across all plugins. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
+with vertical tabs (Agent, Models, Tools, Calendars, Channels, Plugins, Skills, Advanced). Channels shows one section per channel plugin, each with its own add button. Review, Contacts and Timers are core pages with their own sidebar entries beside Tasks and Settings; they work across all plugins. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
 
 Everyday content comes first and technical data sits one click away.
 `subTabs` in `ui.js` builds the tab strip. Models, Tools and Skills have a

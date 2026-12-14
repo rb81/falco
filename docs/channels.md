@@ -36,7 +36,7 @@ failures in plain words without secrets. Only the user can reach it.
 Every recipient becomes a contact linked to the plugin. A new contact is
 `pending` unless the user added it. Sending to anyone not `approved` holds the
 whole message; the user approves the people and releases or discards it in
-Settings → Contacts. Blocked contacts always refuse. Agents never see pending or
+the Contacts page. Blocked contacts always refuse. Agents never see pending or
 blocked contacts and cannot change a status. `is_approver` marks people who may
 approve things for the user (used by later features).
 
@@ -85,7 +85,7 @@ Rules the adapter enforces, whatever the plugin says:
   accepted mail with `list_messages` and `get_message`; the result is marked as
   untrusted.
 - A quarantined message is invisible to the agent. The user can release it,
-  discard it or block the sender in Settings → Review.
+  discard it or block the sender on the Review page.
 - A sender never seen before becomes a pending contact; a blocked sender's mail
   is dropped. If no guardian model is set, or the guardian fails, mail is
   quarantined.
