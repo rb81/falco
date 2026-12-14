@@ -165,7 +165,7 @@ async function offerApprovals() {
     await openDialog("Approval needed", (close) => {
       const list = h("div", { class: "stack" });
       fresh.forEach((m) => {
-        const card = heldCard(m, (ok) => { if (!ok) return; card.remove(); if (!list.children.length) close(true); });
+        const card = heldCard(m, (ok) => { if (!ok) return; document.dispatchEvent(new Event("review-changed")); card.remove(); if (!list.children.length) close(true); });
         list.append(card);
       });
       return h("div", { class: "dialog-body stack" },

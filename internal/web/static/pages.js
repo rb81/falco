@@ -201,5 +201,7 @@ function coreSections(box, which, actions) {
   }
 
   draw();
-  return () => { gone = true; wrap.remove(); };
+  // The approval dialog can decide a request while this page is showing.
+  document.addEventListener("review-changed", draw);
+  return () => { gone = true; document.removeEventListener("review-changed", draw); wrap.remove(); };
 }
