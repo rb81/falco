@@ -138,7 +138,7 @@ function modelPicker(models, current, onInfo) {
       if (n !== factsSeq) return;
       if (r.ok && onInfo) onInfo(r.data);
       const noTools = r.ok && r.data.features && !r.data.features.tools;
-      facts.textContent = r.ok ? modelFacts(r.data) + (r.data.matched ? ". Figures are approximate and come from OpenRouter." : ".") +
+      facts.textContent = r.ok ? modelFacts(r.data) + (r.data.matched ? ". Figures are approximate." : ".") +
         (noTools ? " Falco needs a model that can use tools, so this one may be refused when you save." : "") : "";
     }, 500);
   }
@@ -267,14 +267,18 @@ async function modelsTab(box) {
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
         field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."), out,
         h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
-      f.addEventListener("submit", async (e) => {
-        e.preventDefault();
+      // submit tests and saves; force skips a test the provider refused for billing reasons.
+      async function submit(force) {
         const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value });
         if (cur) v.sort_order = cur.sort_order || 0;
         if (!nm.value.trim() || !v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Enter a name and a model.")); return; }
+        if (force) v.force = true;
         const r = await busy(save, "Testing…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
-        if (r.ok) close(true); else fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test));
-      });
+        if (r.ok) { close(true); return; }
+        fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test),
+          r.data && r.data.can_save_anyway ? h("div", { class: "row" }, button("Save without this check", () => submit(true), "small")) : null);
+      }
+      f.addEventListener("submit", (e) => { e.preventDefault(); submit(false); });
       return f;
     }, true);
     if (done) { toast(cur ? "Preset updated." : "Preset saved."); render(); }

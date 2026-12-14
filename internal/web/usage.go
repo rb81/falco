@@ -93,9 +93,9 @@ func (s *Server) modelInfo(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "give a model name")
 		return
 	}
-	list, err := s.catalogList(r.Context())
+	list, _ := s.catalogList(r.Context())
 	out := describe(list, name)
-	out.Unavailable = len(list) == 0 && err != nil
+	out.Unavailable = len(list) == 0
 	s.json(w, http.StatusOK, out)
 }
 

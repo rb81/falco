@@ -188,3 +188,7 @@ addresses and the fixed Exa URL, and SSE streams (session needed, secrets
 absent, at most 8 open). Not automated: accessibility in a browser, real-model
 quality and the live Exa service. Package tests cover plugin hardening, install
 parsing, result chunking, limits and crash handling.
+
+## Billing refusals during the capability test
+
+If the provider refuses the test for spending or credit reasons (for example a key limit too low for a model that charges per search), the model is not judged. The reply sets `can_save_anyway` when the tool check passed, and the worker preset dialog offers "Save without this check" (`force: true`). Other failures can never be forced.

@@ -35,10 +35,20 @@ func TestDescribeReportsFeatures(t *testing.T) {
 func TestTestHintExplainsSpendLimit(t *testing.T) {
 	s := &Server{}
 	res := inference.TestResult{Text: inference.CheckResult{Detail: "HTTP 400: This API key's spend limit does not cover another call"}}
-	if h := s.testHint(context.Background(), "vendor/model", res); !strings.Contains(h, "spend limit") {
+	if h := s.testHint(context.Background(), "vendor/model", res); !strings.Contains(h, "spending limit") {
 		t.Fatalf("hint: %q", h)
 	}
 	if h := s.testHint(context.Background(), "vendor/model", inference.TestResult{}); h != "" {
 		t.Fatalf("unexpected hint: %q", h)
+	}
+}
+
+// A billing refusal is recognised so the preset can be saved without the check.
+func TestBillingFailure(t *testing.T) {
+	if !billingFailure("HTTP 400: This API key's spend limit does not cover another call") {
+		t.Fatal("spend limit not recognised")
+	}
+	if billingFailure("HTTP 500: upstream exploded") {
+		t.Fatal("ordinary failure treated as billing")
 	}
 }

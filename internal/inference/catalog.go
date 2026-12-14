@@ -80,7 +80,11 @@ func newCatalog(config *appconfig.Store, client *httpegress.Client, url string, 
 func (c *Catalog) Suggestions(ctx context.Context) ([]Model, error) {
 	cached, err := c.config.GetCatalog(ctx, CatalogSource)
 	if err == nil && c.now().Sub(cached.FetchedAt) < c.ttl {
-		return decodeCatalog(cached.Models), nil
+		// An empty or damaged stored list is never trusted: fetch again.
+		if models := decodeCatalog(cached.Models); len(models) > 0 {
+			return models, nil
+		}
+		err = appconfig.ErrNotFound
 	}
 	if err != nil && !errors.Is(err, appconfig.ErrNotFound) {
 		return nil, err
@@ -154,6 +158,9 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 		}
 		seen[m.ID] = true
 		models = append(models, m)
+	}
+	if len(models) == 0 {
+		return nil, errors.New("inference: model catalog listed no usable models")
 	}
 	encoded, err := json.Marshal(models)
 	if err != nil {

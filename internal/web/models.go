@@ -381,6 +381,8 @@ type modelIn struct {
 	Mode         string   `json:"mode"`
 	Notes        string   `json:"notes"`
 	Structured   string   `json:"structured"`
+	// Force saves a worker preset although the test was refused for billing reasons.
+	Force bool `json:"force"`
 }
 
 // check validates the fields every model request needs.
@@ -417,7 +419,7 @@ func (s *Server) runTest(ctx context.Context, instanceID, model string, stream, 
 }
 
 // testReply writes a test outcome; ok is false when the choice must not be saved.
-func (s *Server) testReply(w http.ResponseWriter, r *http.Request, model string, res inference.TestResult, err error) bool {
+func (s *Server) testReply(w http.ResponseWriter, r *http.Request, model string, res inference.TestResult, err error, force bool) bool {
 	if err != nil {
 		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the test could not run: " + s.errText(err), "saved": false})
 		return false
@@ -425,10 +427,29 @@ func (s *Server) testReply(w http.ResponseWriter, r *http.Request, model string,
 	res.Text.Detail = s.redact(res.Text.Detail)
 	res.ToolCall.Detail = s.redact(res.ToolCall.Detail)
 	if !res.OK {
-		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the model failed the capability test, so it was not saved", "test": res, "hint": s.testHint(r.Context(), model, res), "saved": false})
+		// A billing refusal says nothing about the model, so a worker preset may
+		// be saved anyway (force) as long as the tool check did not fail.
+		billing := billingFailure(res.Text.Detail) && res.ToolCall.Passed
+		if force && billing {
+			return true
+		}
+		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the model failed the capability test, so it was not saved", "test": res,
+			"hint": s.testHint(r.Context(), model, res), "can_save_anyway": billing, "saved": false})
 		return false
 	}
 	return true
+}
+
+// billingFailure reports whether a test failure was the provider refusing on
+// spending or credit grounds rather than the model misbehaving.
+func billingFailure(detail string) bool {
+	d := strings.ToLower(detail)
+	for _, word := range []string{"spend limit", "credit", "insufficient", "quota", "payment", "billing"} {
+		if strings.Contains(d, word) {
+			return true
+		}
+	}
+	return false
 }
 
 // testHint explains a failed capability test in plain words, using what
@@ -441,8 +462,11 @@ func (s *Server) testHint(ctx context.Context, model string, res inference.TestR
 		hints = append(hints, "OpenRouter lists this model without tool support. Falco's agent and workers need tools, so it cannot be the agent. It can still be added under Worker models as a one-shot worker, which makes a single request with no tools.")
 	}
 	text := strings.ToLower(res.Text.Detail)
-	if strings.Contains(text, "spend limit") || strings.Contains(text, "credit") || strings.Contains(text, "insufficient") {
-		hints = append(hints, "The provider refused the request because of the API key's spend limit or credit. Raise the limit, add credit or use another key.")
+	switch {
+	case strings.Contains(text, "spend limit"):
+		hints = append(hints, "The provider says the key's own spending limit is too low for this model, which may charge for each search it makes. That limit is set on the key itself, separate from your account credit, so check the key's limit with your provider. You can also save the preset without this check.")
+	case billingFailure(text):
+		hints = append(hints, "The provider refused the request over credit or billing. Add credit or use another key. You can also save the preset without this check.")
 	}
 	return strings.Join(hints, " ")
 }
@@ -459,7 +483,7 @@ func (s *Server) testModelEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
 	if err != nil {
-		s.testReply(w, r, in.Model, res, err)
+		s.testReply(w, r, in.Model, res, err, false)
 		return
 	}
 	res.Text.Detail = s.redact(res.Text.Detail)
@@ -484,7 +508,7 @@ func (s *Server) putRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, false)
-	if !s.testReply(w, r, in.Model, res, err) {
+	if !s.testReply(w, r, in.Model, res, err, false) {
 		return
 	}
 	if err := s.d.Config.SetRole(r.Context(), appconfig.RoleModel{Role: role, InstanceID: in.InstanceID, Model: in.Model, Stream: stream}); err != nil {
@@ -529,7 +553,7 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
-	if !s.testReply(w, r, in.Model, res, err) {
+	if !s.testReply(w, r, in.Model, res, err, in.Force) {
 		return
 	}
 	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream,
