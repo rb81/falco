@@ -39,6 +39,8 @@ stored as results. The worker model sees the output text itself, up to 40 KiB
 per result; a longer one is cut with a note. The whole result stays stored for
 the orchestrator. (A worker has no tool to page stored results, so showing only
 an ID and size would make it believe the output was empty.)
+When context pruning removes an old tool output, the placeholder tells the
+worker to repeat the call with a narrower request, since it cannot page results.
 Tool outputs are untrusted data; future model adapters must not treat them as
 instructions or policy.
 The pure [Chat Completions codec](chat-completions.md) preserves these outputs

@@ -43,18 +43,33 @@ func TestNotificationsAndAttention(t *testing.T) {
 		}
 		return l
 	}
-	// The reply notification is written when the run finishes, which can be a
-	// moment after the text appears.
+	// The reply and worker notifications are written as the run finishes, in
+	// no fixed order, so wait for both and look the reply up by kind.
 	var l list
 	for i := 0; i < 100; i++ {
-		if l = read(); l.Unread > 0 {
+		l = read()
+		found := false
+		for _, n := range l.Notifications {
+			found = found || n.Kind == "reply"
+		}
+		if found {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if l.Unread == 0 || l.Notifications[0].Kind != "reply" {
+	replyAt := func(l list) int {
+		for i, n := range l.Notifications {
+			if n.Kind == "reply" {
+				return i
+			}
+		}
+		t.Fatalf("no reply notification: %+v", l)
+		return -1
+	}
+	if l.Unread == 0 || l.Notifications[replyAt(l)].Read {
 		t.Fatalf("want an unread reply notification, got %+v", l)
 	}
+	replyID := l.Notifications[replyAt(l)].ID
 
 	if got := c.must(http.StatusOK, "GET", "/api/conversations", nil); !strings.Contains(got, `"display":"attention"`) {
 		t.Fatalf("chat should need attention: %s", got)
@@ -63,7 +78,7 @@ func TestNotificationsAndAttention(t *testing.T) {
 	if got := c.must(http.StatusOK, "GET", "/api/conversations", nil); !strings.Contains(got, `"display":"idle"`) {
 		t.Fatalf("seen chat should be idle: %s", got)
 	}
-	if l = read(); l.Notifications[0].Kind != "reply" || !l.Notifications[0].Read {
+	if l = read(); !l.Notifications[replyAt(l)].Read {
 		t.Fatalf("viewing the chat should read its reply notification: %+v", l)
 	}
 
@@ -74,9 +89,16 @@ func TestNotificationsAndAttention(t *testing.T) {
 	}
 
 	c.must(http.StatusOK, "POST", "/api/notifications/read-all", nil)
-	c.must(http.StatusOK, "DELETE", "/api/notifications/"+strconv.FormatInt(l.Notifications[0].ID, 10), nil)
-	if l = read(); len(l.Notifications) != 1 || l.Notifications[0].Kind == "reply" {
+	before := len(read().Notifications)
+	c.must(http.StatusOK, "DELETE", "/api/notifications/"+strconv.FormatInt(replyID, 10), nil)
+	l = read()
+	if len(l.Notifications) != before-1 {
 		t.Fatalf("notification should be deleted: %+v", l)
+	}
+	for _, n := range l.Notifications {
+		if n.ID == replyID {
+			t.Fatalf("deleted notification is still listed: %+v", l)
+		}
 	}
 	c.must(http.StatusOK, "DELETE", "/api/notifications", nil)
 	if l = read(); len(l.Notifications) != 0 {
