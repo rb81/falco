@@ -748,6 +748,7 @@ func migrateV19(ctx context.Context, tx *sql.Tx, version int) error {
 		`CREATE TABLE IF NOT EXISTS timers (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  instance_id TEXT REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ conversation_id TEXT NOT NULL DEFAULT '',
  operation TEXT NOT NULL CHECK(length(operation) BETWEEN 1 AND 64),
  args_json TEXT NOT NULL CHECK(length(args_json) <= 65536),
  title TEXT NOT NULL CHECK(length(title) <= 200),

@@ -1,0 +1,391 @@
+// Package timers is Falco's scheduling service. It stores things to do later
+// and does them on time: a free-text reminder that wakes the conversation, or
+// an operation of a plugin instance (for example sending a message).
+//
+// Plugins never write to the timer table. A plugin only marks an action as
+// "schedulable" in its metadata; the adapter answers whether an operation may
+// be scheduled and performs it when the time comes. At that moment the adapter
+// re-checks everything (instance enabled, access level, contacts), so a timer
+// can never do more than the plugin could do right then.
+//
+// Safety rules:
+//   - A timer runs at most once per occurrence. It is claimed atomically before
+//     it runs, so two loops cannot both run it.
+//   - If the outcome is unknown (a crash, or the adapter says "uncertain"), the
+//     timer stops and the user is told. It is never retried automatically.
+//   - A timer that is late by more than the grace period is marked missed
+//     instead of running at a surprising time.
+//   - The number of pending timers and the shortest repeat interval are capped.
+package timers
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+// Limits.
+const (
+	MaxPending   = 100
+	MinEvery     = 5 * time.Minute
+	MaxHorizon   = 366 * 24 * time.Hour
+	MaxArgsBytes = 64 << 10
+	MaxTitle     = 200
+	MaxText      = 2000
+	// DefaultGrace is how late a timer may run before it counts as missed.
+	DefaultGrace = 10 * time.Minute
+	sweepEvery   = 30 * time.Second
+	dueBatch     = 20
+)
+
+// Statuses.
+const (
+	StatusPending   = "pending"
+	StatusRunning   = "running"
+	StatusDone      = "done"
+	StatusFailed    = "failed"
+	StatusUncertain = "uncertain"
+	StatusMissed    = "missed"
+	StatusCancelled = "cancelled"
+)
+
+// Errors.
+var (
+	ErrInvalid  = errors.New("timers: invalid timer")
+	ErrTooMany  = errors.New("timers: too many pending timers")
+	ErrNotFound = errors.New("timers: not found")
+)
+
+// Performer runs a plugin operation for a timer. The adapter implements it and
+// repeats its own safety checks. An error that satisfies IsUncertain marks the
+// timer uncertain instead of failed.
+type Performer interface {
+	Perform(ctx context.Context, instanceID, op string, args []byte, key string) (string, error)
+	Schedulable(ctx context.Context, instanceID, op string) bool
+}
+
+// Options configure a Service.
+type Options struct {
+	// Notify tells a conversation something (a reminder, or a timer problem).
+	// It may be nil, in which case reminders only appear in the timer list.
+	Notify func(ctx context.Context, conversationID, text string) error
+	// IsUncertain reports whether an error means "outcome unknown".
+	IsUncertain func(err error) bool
+	// Now and Grace exist for tests.
+	Now   func() time.Time
+	Grace time.Duration
+}
+
+// Timer is one stored timer.
+type Timer struct {
+	ID             int64           `json:"id"`
+	InstanceID     string          `json:"instance_id,omitempty"`
+	ConversationID string          `json:"-"`
+	Operation      string          `json:"operation"`
+	Args           json.RawMessage `json:"args,omitempty"`
+	Title          string          `json:"title"`
+	RunAt          string          `json:"run_at"`
+	EverySeconds   int             `json:"every_seconds,omitempty"`
+	Status         string          `json:"status"`
+	Attempts       int             `json:"attempts"`
+	Detail         string          `json:"detail,omitempty"`
+	CreatedBy      string          `json:"created_by"`
+}
+
+// Service stores and runs timers.
+type Service struct {
+	db   *sql.DB
+	perf Performer
+	opts Options
+	kick chan struct{}
+	mu   sync.Mutex // serialises claim-and-run of due timers
+}
+
+// New creates a Service. perf may be nil when no adapter can be scheduled;
+// only reminders work then.
+func New(db *sql.DB, perf Performer, opts Options) *Service {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Grace <= 0 {
+		opts.Grace = DefaultGrace
+	}
+	return &Service{db: db, perf: perf, opts: opts, kick: make(chan struct{}, 1)}
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// Kick makes the loop look at the table again, for example after a new timer.
+func (s *Service) Kick() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+// CreateInput describes a new timer. InstanceID empty means a reminder whose
+// text is in Text; otherwise Operation and Args describe what to run.
+type CreateInput struct {
+	ConversationID string
+	InstanceID     string
+	Operation      string
+	Args           json.RawMessage
+	Text           string
+	Title          string
+	RunAt          time.Time
+	EverySeconds   int
+	CreatedBy      string // "agent" or "user"
+}
+
+// Create validates and stores a timer.
+func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
+	now := s.opts.Now()
+	if in.CreatedBy != "agent" && in.CreatedBy != "user" {
+		return Timer{}, fmt.Errorf("%w: created_by", ErrInvalid)
+	}
+	title := strings.Join(strings.Fields(in.Title), " ")
+	if title == "" || len(title) > MaxTitle || !utf8.ValidString(title) {
+		return Timer{}, fmt.Errorf("%w: title is required and limited to %d bytes", ErrInvalid, MaxTitle)
+	}
+	if in.RunAt.Before(now.Add(-time.Minute)) || in.RunAt.After(now.Add(MaxHorizon)) {
+		return Timer{}, fmt.Errorf("%w: the time must be in the future and within a year", ErrInvalid)
+	}
+	if in.EverySeconds != 0 && time.Duration(in.EverySeconds)*time.Second < MinEvery {
+		return Timer{}, fmt.Errorf("%w: repeat interval must be at least %d minutes", ErrInvalid, int(MinEvery/time.Minute))
+	}
+	op, args := in.Operation, string(in.Args)
+	if in.InstanceID == "" {
+		if in.ConversationID == "" || strings.TrimSpace(in.Text) == "" || len(in.Text) > MaxText || !utf8.ValidString(in.Text) {
+			return Timer{}, fmt.Errorf("%w: a reminder needs a conversation and text up to %d bytes", ErrInvalid, MaxText)
+		}
+		op = "reminder"
+		b, _ := json.Marshal(map[string]string{"text": in.Text})
+		args = string(b)
+	} else {
+		var obj map[string]any
+		if len(in.Args) > MaxArgsBytes || json.Unmarshal(in.Args, &obj) != nil || obj == nil {
+			return Timer{}, fmt.Errorf("%w: args must be a JSON object up to %d bytes", ErrInvalid, MaxArgsBytes)
+		}
+		if s.perf == nil || !s.perf.Schedulable(ctx, in.InstanceID, op) {
+			return Timer{}, fmt.Errorf("%w: %q cannot be scheduled on this instance", ErrInvalid, op)
+		}
+	}
+	var pending int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM timers WHERE status = 'pending'`).Scan(&pending); err != nil {
+		return Timer{}, err
+	}
+	if pending >= MaxPending {
+		return Timer{}, ErrTooMany
+	}
+	var inst any
+	if in.InstanceID != "" {
+		inst = in.InstanceID
+	}
+	ts := stamp(now)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, '', ?, ?, ?)`,
+		inst, in.ConversationID, op, args, title, stamp(in.RunAt), in.EverySeconds, in.CreatedBy, ts, ts)
+	if err != nil {
+		return Timer{}, err
+	}
+	id, _ := res.LastInsertId()
+	s.Kick()
+	return s.Get(ctx, id)
+}
+
+const cols = `id, COALESCE(instance_id, ''), conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by`
+
+func scan(sc interface{ Scan(...any) error }) (Timer, error) {
+	var t Timer
+	var args string
+	err := sc.Scan(&t.ID, &t.InstanceID, &t.ConversationID, &t.Operation, &args, &t.Title, &t.RunAt, &t.EverySeconds, &t.Status, &t.Attempts, &t.Detail, &t.CreatedBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	t.Args = json.RawMessage(args)
+	return t, err
+}
+
+// Get loads one timer.
+func (s *Service) Get(ctx context.Context, id int64) (Timer, error) {
+	return scan(s.db.QueryRowContext(ctx, `SELECT `+cols+` FROM timers WHERE id = ?`, id))
+}
+
+// List returns timers, soonest pending first and then recent history. When
+// pendingOnly is set only pending timers are returned.
+func (s *Service) List(ctx context.Context, pendingOnly bool, limit int) ([]Timer, error) {
+	if limit < 1 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT ` + cols + ` FROM timers`
+	if pendingOnly {
+		q += ` WHERE status = 'pending'`
+	}
+	q += ` ORDER BY (status = 'pending') DESC, CASE WHEN status = 'pending' THEN run_at END ASC, id DESC LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Timer{}
+	for rows.Next() {
+		t, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// Cancel stops a pending timer.
+func (s *Service) Cancel(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'`, stamp(s.opts.Now()), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: only pending timers can be cancelled", ErrNotFound)
+	}
+	return nil
+}
+
+// Recover marks timers left "running" by a stopped process as uncertain. They
+// are not retried, because the action may have happened.
+func (s *Service) Recover(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'uncertain', detail = 'Falco stopped while this ran; check whether it happened.', updated_at = ? WHERE status = 'running'`, stamp(s.opts.Now()))
+	return err
+}
+
+// Run is the timer loop. It returns when ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	_ = s.Recover(ctx)
+	for {
+		s.fireDue(ctx)
+		wait := sweepEvery
+		var next sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT MIN(run_at) FROM timers WHERE status = 'pending'`).Scan(&next); err == nil && next.Valid {
+			if t, err := time.Parse(time.RFC3339, next.String); err == nil {
+				if d := t.Sub(s.opts.Now()); d < wait {
+					wait = max(d, 0)
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.kick:
+		case <-time.After(wait + 10*time.Millisecond):
+		}
+	}
+}
+
+// fireDue claims and runs every timer that is due.
+func (s *Service) fireDue(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ctx.Err() == nil {
+		rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM timers WHERE status = 'pending' AND run_at <= ? ORDER BY run_at, id LIMIT ?`, stamp(s.opts.Now()), dueBatch)
+		if err != nil {
+			return
+		}
+		var due []Timer
+		for rows.Next() {
+			if t, err := scan(rows); err == nil {
+				due = append(due, t)
+			}
+		}
+		rows.Close()
+		if len(due) == 0 {
+			return
+		}
+		for _, t := range due {
+			s.fire(ctx, t)
+		}
+	}
+}
+
+// fire runs one due timer: claims it, checks lateness, runs it and records the
+// outcome, then schedules the next occurrence of a repeating timer.
+func (s *Service) fire(ctx context.Context, t Timer) {
+	now := s.opts.Now()
+	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
+	if now.Sub(runAt) > s.opts.Grace {
+		s.finish(ctx, t, StatusMissed, "Falco was not running at the scheduled time.")
+		return
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending'`, stamp(now), t.ID)
+	if err != nil {
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return
+	}
+	// The outcome is recorded even if shutdown cancels ctx meanwhile.
+	rec := context.WithoutCancel(ctx)
+	var runErr error
+	if t.InstanceID == "" {
+		runErr = s.remind(ctx, t)
+	} else if s.perf == nil {
+		runErr = errors.New("no adapter can run scheduled operations")
+	} else {
+		_, runErr = s.perf.Perform(ctx, t.InstanceID, t.Operation, t.Args, fmt.Sprintf("timer-%d-%s", t.ID, t.RunAt))
+	}
+	switch {
+	case runErr == nil:
+		s.finish(rec, t, StatusDone, "")
+	case s.opts.IsUncertain != nil && s.opts.IsUncertain(runErr) || ctx.Err() != nil:
+		s.finish(rec, t, StatusUncertain, runErr.Error())
+		s.tell(rec, t, fmt.Sprintf("Timer %q may or may not have run (%v). Please check before doing it again.", t.Title, runErr))
+	default:
+		s.finish(rec, t, StatusFailed, runErr.Error())
+		s.tell(rec, t, fmt.Sprintf("Timer %q failed: %v", t.Title, runErr))
+	}
+}
+
+// remind delivers a reminder to its conversation.
+func (s *Service) remind(ctx context.Context, t Timer) error {
+	var a struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(t.Args, &a); err != nil {
+		return err
+	}
+	if s.opts.Notify == nil {
+		return errors.New("reminders are not connected to a conversation")
+	}
+	return s.opts.Notify(ctx, t.ConversationID, fmt.Sprintf("[Reminder] %s: %s", t.Title, a.Text))
+}
+
+// tell reports a timer problem to its conversation, if it has one.
+func (s *Service) tell(ctx context.Context, t Timer, text string) {
+	if s.opts.Notify != nil && t.ConversationID != "" {
+		_ = s.opts.Notify(ctx, t.ConversationID, "[Timer] "+text)
+	}
+}
+
+// finish records an outcome. A repeating timer that did not end uncertain goes
+// back to pending at its next future occurrence; missed occurrences are
+// skipped, never run late.
+func (s *Service) finish(ctx context.Context, t Timer, status, detail string) {
+	if len(detail) > 500 {
+		detail = strings.ToValidUTF8(detail[:500], "")
+	}
+	now := s.opts.Now()
+	if t.EverySeconds > 0 && status != StatusUncertain {
+		every := time.Duration(t.EverySeconds) * time.Second
+		next, _ := time.Parse(time.RFC3339, t.RunAt)
+		for !next.After(now) {
+			next = next.Add(every)
+		}
+		_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'pending', run_at = ?, detail = ?, updated_at = ? WHERE id = ?`, stamp(next), detail, stamp(now), t.ID)
+		return
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = ?, detail = ?, updated_at = ? WHERE id = ?`, status, detail, stamp(now), t.ID)
+}

@@ -295,11 +295,15 @@ func TestIdempotencyAndOutcomes(t *testing.T) {
 	if f.eng.count() != 1 {
 		t.Fatalf("same key sent %d times", f.eng.count())
 	}
-	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) { return nil, errors.New("chan_uncertain: no reply after DATA") }
+	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) {
+		return nil, errors.New("chan_uncertain: no reply after DATA")
+	}
 	if _, err := f.exec(t, "send", sendArgs); !errors.Is(err, ErrUncertain) {
 		t.Fatalf("uncertain: %v", err)
 	}
-	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) { return nil, errors.New("chan_rejected: 550 no such user") }
+	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) {
+		return nil, errors.New("chan_rejected: 550 no such user")
+	}
 	if _, err := f.exec(t, "send", sendArgs); !errors.Is(err, ErrRejected) {
 		t.Fatalf("rejected: %v", err)
 	}
