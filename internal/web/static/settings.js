@@ -134,7 +134,9 @@ function modelPicker(models, current) {
       facts.textContent = "Looking up size and price…";
       const r = await api("GET", "/api/model-info?model=" + encodeURIComponent(name));
       if (n !== factsSeq) return;
-      facts.textContent = r.ok ? modelFacts(r.data) + ". Figures are approximate and come from OpenRouter." : "";
+      const noTools = r.ok && r.data.features && !r.data.features.tools;
+      facts.textContent = r.ok ? modelFacts(r.data) + ". Figures are approximate and come from OpenRouter." +
+        (noTools ? " Falco needs a model that can use tools, so this one may be refused when you save." : "") : "";
     }, 500);
   }
   model.el.addEventListener("input", showFacts);

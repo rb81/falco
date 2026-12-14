@@ -21,7 +21,7 @@ import (
 // Catalog constants.
 const (
 	// CatalogSource is the cache key for OpenRouter suggestions.
-	CatalogSource = "openrouter2"
+	CatalogSource = "openrouter3"
 	// CatalogURL is the public, unauthenticated model list.
 	CatalogURL = "https://openrouter.ai/api/v1/models"
 	// DefaultCatalogTTL is how long a cached list counts as fresh.
@@ -85,7 +85,8 @@ func decodeCatalog(raw json.RawMessage) []Model {
 	return models
 }
 
-// fetch downloads the list, keeps id, name and context length, and caches it.
+// fetch downloads the list, keeps id, name, context length, price and the
+// supported features, and caches it.
 func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -106,7 +107,11 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 			ID            string  `json:"id"`
 			Name          string  `json:"name"`
 			ContextLength float64 `json:"context_length"`
-			Pricing       struct {
+			Architecture  struct {
+				Inputs []string `json:"input_modalities"`
+			} `json:"architecture"`
+			Parameters []string `json:"supported_parameters"`
+			Pricing    struct {
 				Prompt     string `json:"prompt"`
 				Completion string `json:"completion"`
 			} `json:"pricing"`
@@ -122,7 +127,8 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 			break
 		}
 		m := Model{ID: d.ID, Name: d.Name, ContextLength: int64(d.ContextLength),
-			PromptPrice: price(d.Pricing.Prompt), CompletionPrice: price(d.Pricing.Completion)}
+			PromptPrice: price(d.Pricing.Prompt), CompletionPrice: price(d.Pricing.Completion),
+			Params: keep(d.Parameters, keptParams), Inputs: keep(d.Architecture.Inputs, keptInputs)}
 		if m.ID == "" || seen[m.ID] || !cleanText(m.ID, MaxModelBytes) || !cleanText(m.Name, MaxModelBytes) ||
 			m.ContextLength < 0 || m.ContextLength > MaxTokenCount {
 			continue
@@ -138,6 +144,28 @@ func (c *Catalog) fetch(ctx context.Context) ([]Model, error) {
 		return nil, err
 	}
 	return models, nil
+}
+
+// keptParams and keptInputs are the only features stored from the list, so a
+// large or odd answer cannot bloat the cache.
+var (
+	keptParams = []string{"tools", "tool_choice", "response_format", "structured_outputs", "reasoning"}
+	keptInputs = []string{"text", "image", "file", "audio", "video"}
+)
+
+// keep returns the entries of have that are in the allowed list, in the
+// allowed list's order and without repeats.
+func keep(have, allowed []string) []string {
+	var out []string
+	for _, a := range allowed {
+		for _, h := range have {
+			if h == a {
+				out = append(out, a)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // price parses OpenRouter's per-token price string. Anything invalid or

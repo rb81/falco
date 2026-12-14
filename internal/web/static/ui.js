@@ -475,6 +475,11 @@ function modelFacts(i) {
   if (i.context_length) bits.push(fmtTokens(i.context_length) + " token context");
   if (i.input_per_million || i.output_per_million) bits.push("$" + (i.input_per_million || 0).toFixed(2) + " in / $" + (i.output_per_million || 0).toFixed(2) + " out per million tokens");
   else bits.push("price not listed or free");
+  if (i.features) {
+    const f = i.features;
+    bits.push(f.tools ? "can use tools" : "no tool support listed");
+    if (f.tools && f.structured_output) bits.push("structured answers");
+  }
   return bits.join(" · ") + (i.exact ? "" : " (closest match: " + i.matched_id + ")");
 }
 

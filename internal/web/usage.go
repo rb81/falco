@@ -34,6 +34,17 @@ type info struct {
 	ContextLength int64   `json:"context_length,omitempty"`
 	InputPerM     float64 `json:"input_per_million,omitempty"`
 	OutputPerM    float64 `json:"output_per_million,omitempty"`
+	// Features is set only when the list says what the model supports.
+	Features *features `json:"features,omitempty"`
+}
+
+// features are the abilities OpenRouter lists for a model. They guide the
+// model picker; the pre-save test remains the real check.
+type features struct {
+	Tools      bool `json:"tools"`
+	Structured bool `json:"structured_output"`
+	Reasoning  bool `json:"reasoning"`
+	Images     bool `json:"images"`
 }
 
 // catalogList returns the OpenRouter list, from cache when it is fresh. A
@@ -59,6 +70,13 @@ func describe(list []inference.Model, name string) info {
 	out.ContextLength = m.Model.ContextLength
 	out.InputPerM = m.Model.PromptPrice * 1e6
 	out.OutputPerM = m.Model.CompletionPrice * 1e6
+	if m.Model.Known() {
+		f := &features{Tools: m.Model.Has("tools"), Structured: m.Model.Has("structured_outputs") || m.Model.Has("response_format"), Reasoning: m.Model.Has("reasoning")}
+		for _, in := range m.Model.Inputs {
+			f.Images = f.Images || in == "image"
+		}
+		out.Features = f
+	}
 	return out
 }
 

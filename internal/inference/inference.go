@@ -164,6 +164,25 @@ type Model struct {
 	// OpenRouter list gives them. Zero means unknown or free.
 	PromptPrice     float64 `json:"prompt_price,omitempty"`
 	CompletionPrice float64 `json:"completion_price,omitempty"`
+	// Params are the request features OpenRouter says the model accepts
+	// (only the ones Falco cares about, see keptParams), and Inputs are the
+	// kinds of input it reads (text, image, ...). Both are empty when the list
+	// gave no information, which is not the same as "unsupported".
+	Params []string `json:"params,omitempty"`
+	Inputs []string `json:"inputs,omitempty"`
+}
+
+// Known reports whether the list said anything about this model's features.
+func (m Model) Known() bool { return len(m.Params) > 0 }
+
+// Has reports whether the model lists the given request parameter.
+func (m Model) Has(param string) bool {
+	for _, p := range m.Params {
+		if p == param {
+			return true
+		}
+	}
+	return false
 }
 
 // Error is a failure reported by the plugin (the provider said no, the network

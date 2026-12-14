@@ -46,7 +46,9 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
 - Model info: `GET model-info?model=` (context size and price per million
-  tokens, matched by name from OpenRouter's list) and
+  tokens, matched by name from OpenRouter's list, plus `features` — tools,
+  structured output, reasoning, images — when the list states them; absent
+  means unknown, not unsupported, and the pre-save test stays the real check) and
   `GET conversations/{id}/usage` (tokens, context fill and estimated cost of the
   chat model). Prices are estimates. Tokens are the provider's own counts,
   recorded per call in the `model_usage` table (created by the `usage` package,

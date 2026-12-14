@@ -175,7 +175,7 @@ func catalogServer(t *testing.T, status *atomic.Int32, hits *atomic.Int32) (*htt
 			w.WriteHeader(s)
 			return
 		}
-		_, _ = io.WriteString(w, `{"data":[{"id":"a/b","name":"AB","context_length":8000,"pricing":{"x":1}},{"id":"a/b"},{"id":""}]}`)
+		_, _ = io.WriteString(w, `{"data":[{"id":"a/b","name":"AB","context_length":8000,"pricing":{"x":1},"supported_parameters":["temperature","tools","structured_outputs","junk"],"architecture":{"input_modalities":["text","image"]}},{"id":"a/b"},{"id":""}]}`)
 	}))
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
@@ -200,6 +200,9 @@ func TestCatalogCacheAndFailure(t *testing.T) {
 	models, err := cat.Suggestions(ctx)
 	if err != nil || len(models) != 1 || models[0].ID != "a/b" || models[0].ContextLength != 8000 {
 		t.Fatalf("first fetch: %+v %v", models, err)
+	}
+	if m := models[0]; !m.Known() || !m.Has("tools") || !m.Has("structured_outputs") || m.Has("junk") || m.Has("temperature") || len(m.Inputs) != 2 {
+		t.Fatalf("features not kept as expected: %+v", m)
 	}
 	if _, err := cat.Suggestions(ctx); err != nil || hits.Load() != 1 {
 		t.Fatalf("second call should use the cache: hits=%d err=%v", hits.Load(), err)
