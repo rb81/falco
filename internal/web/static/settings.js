@@ -225,7 +225,15 @@ async function modelsTab(box) {
     saveBtn.addEventListener("click", () => saveRole(role, pk, out, saveBtn));
     const active = cur ? statusLight("ok", "Active: " + cur.model) : statusLight("off", "Not set");
     const children = [h("div", { class: "row between" }, active), pk.hasProviders ? pk.el : h("p", { class: "hint" }, "Add a provider first."), out];
-    if (pk.hasProviders) children.push(h("div", { class: "row end" }, saveBtn));
+    if (pk.hasProviders) {
+      const chat = models.roles.orchestrator;
+      const same = role !== "orchestrator" && chat && !(cur && cur.model === chat.model && cur.instance_id === chat.instance_id);
+      const useChat = same ? button("Use the chat model", async () => {
+        const r = await busy(useChat, "Testing…", () => api("PUT", "/api/roles/" + role, { instance_id: chat.instance_id, model: chat.model, stream: chat.stream }));
+        if (r.ok) { toast("Saved. The model passed its checks and is in use now."); render(); } else toast(errMsg(r), "bad");
+      }) : null;
+      children.push(h("div", { class: "row end" }, useChat, saveBtn));
+    }
     return card(title, desc, ...children);
   }
   async function saveRole(role, pk, out, btn) {
@@ -493,7 +501,7 @@ async function accountsTab(box, cfg) {
   if (!data) return;
   let gone = false;
 
-  const refresh = async () => { const d = await loadOr(box, cfg.url); if (d && !gone) { data = d; render(); } };
+  const refresh = async () => { const d = await loadOr(box, cfg.url); if (d && !gone) { data = d; render(); if (cfg.onChange) cfg.onChange(); } };
   const levelOptions = () => data.access_levels.map((l) => ({ value: l.name, label: l.label }));
   const levelText = (name) => (data.access_levels.find((l) => l.name === name) || {}).description || "";
   const pluginOf = (id) => data.plugins.find((p) => p.id === id);
@@ -667,13 +675,19 @@ async function accountsTab(box, cfg) {
     for (let n = 2; taken.has(id); n++) id = base + "-" + n;
     return id;
   };
+  // pairOther returns the other half of a pair (for example IMAP for SMTP)
+  // when the plugin names a pair group and nothing of the other plugin exists yet.
+  const pairOther = (p) => (p && p.pair_group ? data.plugins.find((o) => o.id !== p.id && o.pair_group === p.pair_group && !data[cfg.list].some((c) => c.plugin_id === o.id)) : null);
+
   // addAccount opens the add dialog. pre (optional) fills in a plugin, a name
-  // and settings, used when setting up the paired half of an account.
+  // and settings; pre.step marks the second step of a pair set-up.
   async function addAccount(pre) {
     pre = pre && pre.plugin_id ? pre : {};
     let added = null;
     const fixed = pre.plugin_id ? pluginOf(pre.plugin_id) : null;
-    const done = await openDialog(fixed ? "Add " + fixed.name + " account" : "Add " + cfg.article + " " + cfg.noun, (close) => {
+    const twoStep = !pre.step && pairOther(fixed);
+    const base = fixed ? "Add " + fixed.name + " account" : "Add " + cfg.article + " " + cfg.noun;
+    const done = await openDialog((pre.step ? "Step 2 of 2: " : twoStep ? "Step 1 of 2: " : "") + base, (close) => {
       const nm = input("text", pre.name || "", { maxlength: 60 });
       const plug = select(data.plugins.map((p) => ({ value: p.id, label: p.name })), pre.plugin_id || data.plugins[0].id, () => buildFields(), "Plugin");
       const sel = select(levelOptions(), data.default_access, () => upd(), "Access level");
@@ -698,11 +712,13 @@ async function accountsTab(box, cfg) {
       buildFields();
       ok.el.querySelector("span").replaceWith(hostNote);
       const out = h("div", { "aria-live": "polite" });
-      const save = h("button", { type: "submit", class: "btn primary" }, "Add " + cfg.noun);
-      const f = h("form", { class: "dialog-body stack" }, field("Name", nm),
+      const save = h("button", { type: "submit", class: "btn primary" }, pre.step ? "Add and finish" : twoStep ? "Add and continue" : "Add " + cfg.noun);
+      const f = h("form", { class: "dialog-body stack" },
+        pre.step ? h("p", { class: "hint" }, "Your login is filled in. Add the server details to finish.") : null,
+        field("Name", nm),
         !fixed && data.plugins.length > 1 ? field("Type", plug.el) : null, fieldBox,
         field("What the agent may do", sel.el), levelNote, ok.el, out,
-        h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), save));
+        h("div", { class: "row end" }, button(pre.step ? "Skip for now" : "Cancel", () => close(null), "ghost"), save));
       f.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (!ok.box.checked) { out.replaceChildren(h("p", { class: "notice bad" }, "Please confirm you trust this address.")); return; }
@@ -711,32 +727,46 @@ async function accountsTab(box, cfg) {
         const addr = urlValue();
         const host = hostOf(addr);
         const priv = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
+        const newId = uniqueID(slugify(nm.value) || cfg.noun);
         const r = await busy(save, "Adding…", () => api("POST", cfg.url, {
-          id: uniqueID(slugify(nm.value) || cfg.noun), name: nm.value.trim(), plugin_id: plug.value, settings,
+          id: newId, name: nm.value.trim(), plugin_id: plug.value, settings,
           access: sel.value, approve: true, allow_insecure_http: addr.startsWith("http://"), allow_private_network: priv }));
-        if (r.ok) { added = { plugin_id: plug.value, name: nm.value.trim(), settings }; close(true); } else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+        if (r.ok) { added = { id: newId, plugin_id: plug.value, name: nm.value.trim(), settings }; close(true); } else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
       });
       return f;
     }, true);
-    if (done) { toast("Added."); await refresh(); if (added) await offerPair(added); }
+    if (!done) return;
+    await refresh();
+    await checkNew(added);
+    if (!pre.step) await offerPair(added);
   }
 
-  // offerPair suggests the other half of a pair (for example sending after
-  // receiving email) when the plugin names a pair group, and nothing of the
-  // other plugin is set up yet. Only settings the plugin marks shared (such as
-  // the login) are copied.
+  // checkNew checks a new account's login right away when that needs no input
+  // (a receive-only account), so a typo shows up now, not at first use.
+  async function checkNew(a) {
+    const c = data[cfg.list].find((x) => x.id === a.id);
+    if (!c || !c.enabled || !c.receive_only) { toast("Added."); return; }
+    toast("Added. Checking the connection…");
+    const r = await api("POST", cfg.url + "/" + encodeURIComponent(c.id) + "/test");
+    if (gone) return;
+    await refresh();
+    toast(r.ok ? c.name + " is connected." : c.name + ": " + errMsg(r), r.ok ? undefined : "bad");
+  }
+
+  // offerPair continues straight into the other half of a pair (for example
+  // receiving after sending email) when the plugin names a pair group and
+  // nothing of the other plugin is set up yet. Only settings the plugin marks
+  // shared (such as the login) are copied. "Skip for now" ends the set-up.
   async function offerPair(a) {
     const mine = pluginOf(a.plugin_id);
-    if (!mine || !mine.pair_group) return;
-    const other = data.plugins.find((p) => p.id !== mine.id && p.pair_group === mine.pair_group && !data[cfg.list].some((c) => c.plugin_id === p.id));
+    const other = pairOther(mine);
     if (!other) return;
-    if (!await confirmDialog("Set up " + other.name + " too?", "You added " + mine.name + ". Email needs both services. Your login is filled in; you add the server details for " + other.name + ".", "Continue")) return;
     const shared = {};
     other.settings.forEach((st) => {
       const mineSt = mine.settings.find((x) => x.name === st.name && x.type === st.type);
       if (st.shared && mineSt && mineSt.shared && a.settings[st.name] != null) shared[st.name] = a.settings[st.name];
     });
-    await addAccount({ plugin_id: other.id, name: other.name, settings: shared });
+    await addAccount({ plugin_id: other.id, name: other.name, settings: shared, step: 2 });
   }
 
   render();
@@ -752,10 +782,64 @@ function calendarsTab(box) {
 }
 
 // channelsTab shows messaging accounts, then the people and messages around them.
+// Above them it asks for a guardian model when mail can arrive without one.
 function channelsTab(box) {
-  return accountsTab(box, { url: "/api/channels", list: "channels", noun: "channel", article: "a",
+  const top = h("div", {});
+  const body = h("div", {});
+  box.replaceChildren(top, body);
+  const prompt = guardianPrompt(top);
+  return accountsTab(body, { url: "/api/channels", list: "channels", noun: "channel", article: "a", onChange: prompt,
     empty: "No messaging accounts yet. Add an account so the agent can send messages for you.",
     removeNote: "Your contacts and the message log stay.", testPrompt: true, group: true });
+}
+
+// guardianPrompt shows a notice in box while an account can receive messages
+// but no guardian model is set, with a one-click choice in place. It returns a
+// function that checks again, for use after accounts change.
+function guardianPrompt(box) {
+  const check = async () => {
+    const [m, c] = await Promise.all([api("GET", "/api/models"), api("GET", "/api/channels")]);
+    if (!m.ok || !c.ok) return;
+    const needs = c.data.channels.some((x) => x.enabled && x.receive_only) && !(m.data.roles && m.data.roles.guardian);
+    if (!needs) { box.replaceChildren(); return; }
+    const chat = m.data.roles && m.data.roles.orchestrator;
+    const done = () => { toast("Guardian model set."); check(); };
+    const useChat = async (btn) => {
+      const r = await busy(btn, "Testing…", () => api("PUT", "/api/roles/guardian", { instance_id: chat.instance_id, model: chat.model, stream: chat.stream }));
+      if (r.ok) done(); else toast(errMsg(r), "bad");
+    };
+    const use = h("button", { type: "button", class: "btn small primary" }, "Use the chat model (" + (chat ? chat.model : "") + ")");
+    use.addEventListener("click", () => useChat(use));
+    box.replaceChildren(h("div", { class: "notice warn", role: "status" },
+      h("div", {}, h("strong", {}, "Choose a guardian model"), h("p", {}, "It checks incoming mail before the agent sees it. Until one is set, every incoming message is held for you.")),
+      h("div", { class: "row" }, chat ? use : null, button(chat ? "Choose another" : "Choose a model", () => guardianDialog(m.data, done), "small"))));
+  };
+  check();
+  return check;
+}
+
+// guardianDialog picks the guardian model in a dialog, without leaving the
+// page. The model is tested and saved the same way as in Settings, Models.
+async function guardianDialog(models, onSaved) {
+  const done = await openDialog("Guardian model", (close) => {
+    const pk = modelPicker(models, models.roles && models.roles.guardian);
+    const out = h("div", { "aria-live": "polite" });
+    const save = h("button", { type: "submit", class: "btn primary" }, "Test and save");
+    const f = h("form", { class: "dialog-body stack" },
+      h("p", { class: "hint" }, "It only reads and answers, so any model that replies with text will do. A careful one is best."),
+      pk.hasProviders ? pk.el : h("p", { class: "hint" }, "Add a provider in Settings, Models first."), out,
+      h("div", { class: "row end" }, button("Cancel", () => close(null), "ghost"), pk.hasProviders ? save : null));
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const v = pk.get();
+      if (!v.model) { out.replaceChildren(h("p", { class: "notice bad" }, "Choose a model first.")); return; }
+      const r = await busy(save, "Testing…", () => api("PUT", "/api/roles/guardian", v));
+      if (r.ok) close(true);
+      else fill(out, h("p", { class: "notice bad", role: "alert" }, errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test));
+    });
+    return f;
+  }, true);
+  if (done && onSaved) onSaved();
 }
 
 // ---- Plugins tab -------------------------------------------------------------
