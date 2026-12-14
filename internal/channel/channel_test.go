@@ -1,0 +1,372 @@
+// These tests check the channel adapter with a fake engine in place of a real
+// plugin: contact approval, holding, blocking, access levels, idempotency,
+// uncertain outcomes, action validation and that records survive uninstall.
+package channel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"falco/internal/pluginmeta"
+	"falco/internal/pluginrt"
+	"falco/internal/plugins"
+	"falco/internal/secrets"
+	"falco/internal/skills"
+	"falco/internal/storage"
+	"falco/internal/toolpolicy"
+)
+
+const testPlugin = `/*
+---
+id: testmail
+name: Test mail
+version: 1.0.0
+adapter: channel
+purpose: Test channel.
+identifiers: [email]
+permissions:
+  helpers: [log]
+actions:
+  - name: out_of_office
+    description: Set a reply.
+    class: write
+    fields:
+      - { name: text, type: string, required: true, max_length: 20 }
+      - { name: mode, type: enum, options: [on, off] }
+  - name: poll
+    description: Make a poll.
+    class: send
+    schedulable: true
+---
+*/
+throw new Error('not executed');`
+
+// fakeEngine records plugin calls and answers from a function.
+type fakeEngine struct {
+	mu    sync.Mutex
+	calls []pluginrt.Call
+	reply func(call pluginrt.Call) (json.RawMessage, error)
+}
+
+func (f *fakeEngine) Call(_ context.Context, c pluginrt.Call) (pluginrt.Response, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, c)
+	f.mu.Unlock()
+	if f.reply != nil {
+		out, err := f.reply(c)
+		return pluginrt.Response{Output: out}, err
+	}
+	return pluginrt.Response{Output: json.RawMessage(`{"provider_ref":"ref-1"}`)}, nil
+}
+func (f *fakeEngine) Close(context.Context) error { return nil }
+func (f *fakeEngine) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+type fixture struct {
+	eng    *fakeEngine
+	store  *plugins.Store
+	policy *toolpolicy.Store
+	client *Client
+}
+
+func newFixture(t *testing.T, level string) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dir, "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := os.Mkdir(filepath.Join(dir, "keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sec, err := secrets.Initialize(ctx, db, filepath.Join(dir, "keys", "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := plugins.NewStore(db, sec, skills.New(db))
+	p, err := store.InstallBuiltIn(ctx, testPlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "mail", PluginID: p.ID, PluginVersion: p.Version, Name: "Mail", Enabled: true, Deletable: true,
+		Access: level, ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	policy := toolpolicy.NewStore(db)
+	eng := &fakeEngine{}
+	c := New(eng, store, policy, NewStore(db), Options{})
+	if err := c.Sync(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	return &fixture{eng, store, policy, c}
+}
+
+// exec runs a tool as a worker would, using the tool the adapter defines.
+func (f *fixture) exec(t *testing.T, name, args string) (string, error) {
+	t.Helper()
+	ctx := context.Background()
+	inst, p, err := f.client.instance(ctx, "mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, _ := Tools(inst.ID, inst.Name, inst.Access, p.Meta)
+	for _, tl := range tools {
+		if tl.Name == name {
+			return f.client.Execute(ctx, "w", tl, []byte(args))
+		}
+	}
+	return "", ErrToolDenied
+}
+
+const sendArgs = `{"recipients":[{"identifier":"Ann@Example.com","name":"Ann"}],"subject":"Hi","body":"Hello"}`
+
+func (f *fixture) approve(t *testing.T, ident string) {
+	t.Helper()
+	ctx := context.Background()
+	ct, _, err := f.client.store.Touch(ctx, "testmail", "mail", "email", ident, "", "outbound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.store.SetContact(ctx, ct.ID, StatusApproved, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestToolsFollowAccessLevel checks which tools each level exposes.
+func TestToolsFollowAccessLevel(t *testing.T) {
+	names := func(level string) string {
+		f := newFixture(t, level)
+		inst, p, _ := f.client.instance(context.Background(), "mail")
+		tools, _ := Tools(inst.ID, inst.Name, inst.Access, p.Meta)
+		var n []string
+		for _, tl := range tools {
+			n = append(n, tl.Name)
+		}
+		return strings.Join(n, ",")
+	}
+	if got := names(pluginmeta.AccessRead); got != "list_contacts" {
+		t.Fatalf("read: %s", got)
+	}
+	if got := names(pluginmeta.AccessReadWrite); got != "list_contacts,out_of_office" {
+		t.Fatalf("read_write: %s", got)
+	}
+	if got := names(pluginmeta.AccessSend); got != "list_contacts,send,out_of_office,poll" {
+		t.Fatalf("send: %s", got)
+	}
+}
+
+// TestSendHoldsUnknownThenReleases checks the approval flow end to end.
+func TestSendHoldsUnknownThenReleases(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	ctx := context.Background()
+	out, err := f.exec(t, "send", sendArgs)
+	if err != nil || !strings.Contains(out, `"held"`) {
+		t.Fatalf("expected held: %v %s", err, out)
+	}
+	if f.eng.count() != 0 {
+		t.Fatal("held message reached the plugin")
+	}
+	// The contact exists, lower-cased, and is pending.
+	cs, _ := f.client.store.ListContacts(ctx, "", StatusPending, 10)
+	if len(cs) != 1 || cs[0].Identifier != "ann@example.com" || cs[0].Name != "Ann" {
+		t.Fatalf("contacts: %+v", cs)
+	}
+	// Release fails while the contact is unapproved.
+	if err := f.client.Release(ctx, 1); !errors.Is(err, ErrNotReleasable) {
+		t.Fatalf("release before approval: %v", err)
+	}
+	if err := f.client.store.SetContact(ctx, cs[0].ID, StatusApproved, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Release(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if f.eng.count() != 1 {
+		t.Fatalf("plugin calls: %d", f.eng.count())
+	}
+	m, _ := f.client.store.GetMessage(ctx, 1)
+	if m.Status != MsgSent || m.ProviderRef != "ref-1" {
+		t.Fatalf("message: %+v", m)
+	}
+	// A second release cannot send again.
+	if err := f.client.Release(ctx, 1); !errors.Is(err, ErrNotReleasable) || f.eng.count() != 1 {
+		t.Fatalf("double release: %v", err)
+	}
+	// Approved contacts now send directly.
+	if out, err = f.exec(t, "send", sendArgs); err != nil || !strings.Contains(out, `"sent"`) {
+		t.Fatalf("direct send: %v %s", err, out)
+	}
+}
+
+// TestDiscardAndBlock checks discarding and that blocked contacts are never messaged.
+func TestDiscardAndBlock(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	ctx := context.Background()
+	if _, err := f.exec(t, "send", sendArgs); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Discard(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Release(ctx, 1); !errors.Is(err, ErrNotReleasable) {
+		t.Fatalf("release discarded: %v", err)
+	}
+	cs, _ := f.client.store.ListContacts(ctx, "", "", 10)
+	_ = f.client.store.SetContact(ctx, cs[0].ID, StatusBlocked, true)
+	if _, err := f.exec(t, "send", sendArgs); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("blocked send: %v", err)
+	}
+	if f.eng.count() != 0 {
+		t.Fatal("blocked contact reached the plugin")
+	}
+	if c, _ := f.client.store.GetContact(ctx, cs[0].ID); c.IsApprover {
+		t.Fatal("blocked contact kept approver flag")
+	}
+}
+
+// TestSendValidation checks bad input is refused before anything is stored.
+func TestSendValidation(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	f.approve(t, "ann@example.com")
+	bad := map[string]string{
+		"bad address":   `{"recipients":[{"identifier":"not an address"}],"body":"x"}`,
+		"header inject": `{"recipients":[{"identifier":"ann@example.com"}],"subject":"a\r\nBcc: x@y.com","body":"x"}`,
+		"only cc":       `{"recipients":[{"identifier":"ann@example.com","role":"cc"}],"body":"x"}`,
+		"bad type":      `{"recipients":[{"identifier":"+441234567890","identifier_type":"phone"}],"body":"x"}`,
+		"extra field":   `{"recipients":[{"identifier":"ann@example.com"}],"body":"x","from":"me"}`,
+		"none":          `{"recipients":[],"body":"x"}`,
+	}
+	for name, a := range bad {
+		if _, err := f.exec(t, "send", a); !errors.Is(err, ErrInvalidArguments) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if f.eng.count() != 0 {
+		t.Fatal("invalid message reached the plugin")
+	}
+}
+
+// TestSendNeedsSendLevel checks lowering access stops sending at once.
+func TestSendNeedsSendLevel(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	f.approve(t, "ann@example.com")
+	inst, p, _ := f.client.instance(context.Background(), "mail")
+	tools, _ := Tools(inst.ID, inst.Name, inst.Access, p.Meta)
+	var send toolpolicy.Tool
+	for _, tl := range tools {
+		if tl.Name == "send" {
+			send = tl
+		}
+	}
+	if err := f.store.SetAccess(context.Background(), "mail", pluginmeta.AccessRead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Execute(context.Background(), "w", send, []byte(sendArgs)); !errors.Is(err, ErrToolDenied) {
+		t.Fatalf("send at read level: %v", err)
+	}
+	if _, err := f.client.Perform(context.Background(), "mail", "send", []byte(sendArgs), "k"); !errors.Is(err, ErrToolDenied) {
+		t.Fatalf("perform at read level: %v", err)
+	}
+}
+
+// TestIdempotencyAndOutcomes checks repeat keys, failed and uncertain sends.
+func TestIdempotencyAndOutcomes(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	ctx := context.Background()
+	f.approve(t, "ann@example.com")
+	for i := 0; i < 2; i++ {
+		if _, err := f.client.Perform(ctx, "mail", "send", []byte(sendArgs), "same-key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.eng.count() != 1 {
+		t.Fatalf("same key sent %d times", f.eng.count())
+	}
+	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) { return nil, errors.New("chan_uncertain: no reply after DATA") }
+	if _, err := f.exec(t, "send", sendArgs); !errors.Is(err, ErrUncertain) {
+		t.Fatalf("uncertain: %v", err)
+	}
+	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) { return nil, errors.New("chan_rejected: 550 no such user") }
+	if _, err := f.exec(t, "send", sendArgs); !errors.Is(err, ErrRejected) {
+		t.Fatalf("rejected: %v", err)
+	}
+	ms, _ := f.client.store.ListMessages(ctx, "", "", 10)
+	if len(ms) != 3 || ms[0].Status != MsgFailed || ms[1].Status != MsgUncertain || ms[2].Status != MsgSent {
+		t.Fatalf("statuses: %+v", ms)
+	}
+}
+
+// TestRecoverSending checks a crash mid-send becomes uncertain, not resent.
+func TestRecoverSending(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	ctx := context.Background()
+	id, _ := f.client.store.CreateMessage(ctx, Message{PluginID: "testmail", InstanceID: "mail", Direction: "out",
+		Status: MsgSending, IdempotencyKey: "k", Recipients: []Recipient{}})
+	if n, err := f.client.store.RecoverSending(ctx); err != nil || n != 1 {
+		t.Fatalf("recover: %d %v", n, err)
+	}
+	if m, _ := f.client.store.GetMessage(ctx, id); m.Status != MsgUncertain {
+		t.Fatalf("status %s", m.Status)
+	}
+}
+
+// TestActions checks declared actions are validated and passed through.
+func TestActions(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	f.eng.reply = func(c pluginrt.Call) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true,"saw":"` + c.Operation + `"}`), nil
+	}
+	out, err := f.exec(t, "out_of_office", `{"text":"away","mode":"on"}`)
+	if err != nil || !strings.Contains(out, `"saw":"out_of_office"`) || !strings.Contains(out, "untrusted") {
+		t.Fatalf("action: %v %s", err, out)
+	}
+	req := f.eng.calls[0].Request.(map[string]any)
+	if _, ok := req["args"]; !ok {
+		t.Fatalf("request: %v", req)
+	}
+	for name, a := range map[string]string{
+		"missing required": `{"mode":"on"}`,
+		"too long":         `{"text":"` + strings.Repeat("a", 21) + `"}`,
+		"bad enum":         `{"text":"a","mode":"maybe"}`,
+		"unknown":          `{"text":"a","x":1}`,
+		"wrong type":       `{"text":5}`,
+	} {
+		if _, err := f.exec(t, "out_of_office", a); !errors.Is(err, ErrInvalidArguments) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if !f.client.Schedulable(context.Background(), "mail", "poll") || f.client.Schedulable(context.Background(), "mail", "out_of_office") {
+		t.Fatal("schedulable flags wrong")
+	}
+}
+
+// TestRecordsSurviveUninstall checks contacts and messages outlive the plugin.
+func TestRecordsSurviveUninstall(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessSend)
+	ctx := context.Background()
+	f.approve(t, "ann@example.com")
+	if _, err := f.exec(t, "send", sendArgs); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Uninstall(ctx, "testmail"); err != nil {
+		t.Fatal(err)
+	}
+	cs, _ := f.client.store.ListContacts(ctx, "testmail", "", 10)
+	ms, _ := f.client.store.ListMessages(ctx, "testmail", "", 10)
+	if len(cs) != 1 || len(ms) != 1 {
+		t.Fatalf("records lost: %d contacts, %d messages", len(cs), len(ms))
+	}
+}
