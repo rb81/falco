@@ -175,7 +175,7 @@ async function chatView(root, convId) {
       h("p", {}, "Agent context: " + fmtTokens(u.context_used) + (u.context_limit ? " of " + fmtTokens(u.context_limit) + " tokens used by the agent's last request." : " tokens used by the agent's last request. The model's size is unknown.")),
       h("p", {}, "Cost covers the agent and every worker in this chat."),
       h("ul", { class: "list" }, ...rows),
-      h("p", { class: "hint" }, "Token counts come from your model provider. Sizes and prices come from OpenRouter's public list, matched by name, so treat costs as estimates. Each worker's own context and cost are on its task page."),
+      h("p", { class: "hint" }, "Token counts come from your model provider. Sizes and prices come from a public model list, matched by name, so treat costs as estimates. Each worker's own context and cost are on its task page."),
       h("div", { class: "row end" }, button("Close", () => done(null), "primary"))));
   }
 

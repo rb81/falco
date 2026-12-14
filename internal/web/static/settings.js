@@ -160,18 +160,12 @@ function modelPicker(models, current, onInfo) {
     if (!id) return;
     const n = ++seq;
     model.setOptions([], "Loading models…");
-    const p = providers.find((x) => x.id === id);
     const r = await api("POST", "/api/providers/" + encodeURIComponent(id) + "/list-models");
     if (n !== seq) return;
     let list = r.ok && r.data.models ? r.data.models : [];
     let note = "";
     if (!r.ok) note = errMsg(r) + " You can still type a model name.";
     else if (r.data.error) note = r.data.error + " You can still type a model name.";
-    if (!list.length && hostOf(p && p.settings && p.settings.base_url).includes("openrouter")) {
-      const c = await api("GET", "/api/catalog");
-      if (n !== seq) return;
-      if (c.ok && c.data.models) list = c.data.models;
-    }
     model.setOptions(list.map((m) => ({ value: m.id, label: m.name && m.name !== m.id ? m.name : m.id, detail: m.name && m.name !== m.id ? m.id : (m.context_length ? m.context_length.toLocaleString() + " tokens" : "") })), list.length ? "" : (note || "No models were listed. Type a model name."));
   }
   if (provOpts.length) load();
@@ -213,7 +207,7 @@ async function modelsTab(box) {
         p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger") : null);
       return h("li", { class: "item" }, h("div", { class: "item-main" }, h("strong", {}, p.name), h("span", { class: "hint" }, host + " · " + keyState)), en.el, actions);
     });
-    return card("Providers", "Companies or programs that run models, such as OpenRouter, OpenAI or Ollama on your own computer. Your API key is stored on this computer.", h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "No providers yet.")),
+    return card("Providers", "Services or programs that run models, including ones on your own computer. Your API key is stored on this computer.", h("ul", { class: "items" }, rows.length ? rows : h("li", { class: "hint" }, "No providers yet.")),
       h("div", { class: "row" }, button("Add a provider", addProvider, "primary")));
   }
 
@@ -316,21 +310,21 @@ async function modelsTab(box) {
     if (!r.ok) toast(errMsg(r), "bad"); else render();
   }
 
-  // addProvider walks through connecting a new provider with a few presets.
+  // addProvider walks through connecting a new provider. The presets come from
+  // the provider plugin itself; "Other" is always offered for a custom address.
   async function addProvider() {
-    const presets = [
-      { value: "openrouter", label: "OpenRouter", detail: "Many models, one key", url: "https://openrouter.ai/api/v1" },
-      { value: "openai", label: "OpenAI", detail: "api.openai.com", url: "https://api.openai.com/v1" },
-      { value: "ollama", label: "Ollama (this computer)", detail: "localhost, no key", url: "http://localhost:11434/v1" },
-      { value: "custom", label: "Other (OpenAI-compatible)", detail: "Your own address", url: "" },
-    ];
+    const plugin = (models.plugins || [])[0];
+    if (!plugin) { toast("No provider plugin is installed. Install one in the Plugins tab.", "bad"); return; }
+    const presets = (plugin.presets || []).map((p) => ({ value: p.id, label: p.label, detail: p.detail, name: p.name || p.label, url: (p.settings || {}).base_url || "" }));
+    presets.push({ value: "custom", label: "Other", detail: "Your own address", name: "", url: "" });
+    const first = presets[0];
     const done = await openDialog("Add a provider", (close) => {
-      const nm = input("text", "OpenRouter", { maxlength: 60 });
-      const url = input("url", presets[0].url, { placeholder: "https://…/v1" });
+      const nm = input("text", first.name, { maxlength: 60 });
+      const url = input("url", first.url, { placeholder: "https://…/v1" });
       const key = input("password", "", { autocomplete: "new-password", placeholder: "Leave empty for local servers" });
-      const pre = select(presets, "openrouter", (v) => {
+      const pre = select(presets, first.value, (v) => {
         const p = presets.find((x) => x.value === v);
-        nm.value = p.value === "custom" ? "" : p.label.replace(" (this computer)", "");
+        nm.value = p.name;
         url.value = p.url;
       }, "Preset");
       const ok = checkbox("", false);
@@ -349,7 +343,7 @@ async function modelsTab(box) {
         const id = slugify(nm.value) || "provider";
         const priv = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
         const r = await busy(save, "Adding…", () => api("POST", "/api/providers", {
-          id, name: nm.value.trim(), base_url: url.value.trim(), api_key: key.value, approve: true,
+          id, name: nm.value.trim(), plugin_id: plugin.id, base_url: url.value.trim(), api_key: key.value, approve: true,
           allow_insecure_http: url.value.trim().startsWith("http://"), allow_private_network: priv }));
         if (r.ok) close(true); else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
       });

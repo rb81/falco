@@ -226,3 +226,26 @@ func TestBoundaries(t *testing.T) {
 		t.Fatalf("CRLF should work: %v", err)
 	}
 }
+
+// TestPresets checks that presets may fill declared non-secret settings only.
+func TestPresets(t *testing.T) {
+	good := example + "presets:\n  - id: one\n    label: One\n    settings: { base_url: 'https://example.com/v1' }\n"
+	m, err := Parse(strings.NewReader(plugin(good)))
+	if err != nil || len(m.Presets) != 1 || m.Presets[0].Settings["base_url"] != "https://example.com/v1" {
+		t.Fatalf("good preset rejected: %v %#v", err, m.Presets)
+	}
+	bad := map[string]string{
+		"secret setting":  "presets:\n  - id: one\n    label: One\n    settings: { api_key: x }\n",
+		"unknown setting": "presets:\n  - id: one\n    label: One\n    settings: { nope: x }\n",
+		"invalid value":   "presets:\n  - id: one\n    label: One\n    settings: { base_url: 'ftp://x' }\n",
+		"duplicate id":    "presets:\n  - { id: one, label: One }\n  - { id: one, label: Two }\n",
+		"no label":        "presets:\n  - { id: one }\n",
+	}
+	for name, extra := range bad {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(plugin(example + extra))); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}

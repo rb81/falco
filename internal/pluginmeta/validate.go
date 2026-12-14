@@ -69,6 +69,9 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if _, err := validateSchema(m.Options); err != nil {
 		return fmt.Errorf("options: %w", err)
 	}
+	if err := validatePresets(m); err != nil {
+		return fmt.Errorf("presets: %w", err)
+	}
 	if hasField(root, "options") && !contains(m.Supports, "options") {
 		return fmt.Errorf("options schema requires options in supports")
 	}
@@ -320,4 +323,30 @@ func validURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
 		u.Hostname() != "" && u.User == nil && u.Fragment == "" && !strings.Contains(raw, "#")
+}
+
+// validatePresets checks that preset ids are unique and that each preset only
+// fills declared, non-secret settings with valid values.
+func validatePresets(m *Metadata) error {
+	schema := make(map[string]Setting, len(m.Settings))
+	for _, s := range m.Settings {
+		schema[s.Name] = s
+	}
+	seen := map[string]bool{}
+	for _, p := range m.Presets {
+		if !idPattern.MatchString(p.ID) || seen[p.ID] || strings.TrimSpace(p.Label) == "" {
+			return fmt.Errorf("each preset needs a unique id and a label")
+		}
+		seen[p.ID] = true
+		for name, value := range p.Settings {
+			s, ok := schema[name]
+			if !ok || !slices.Contains([]string{"string", "url", "enum"}, s.Type) {
+				return fmt.Errorf("preset %q sets %q, which is not a declared text setting", p.ID, name)
+			}
+			if err := validateValue(s, value); err != nil {
+				return fmt.Errorf("preset %q setting %q: %w", p.ID, name, err)
+			}
+		}
+	}
+	return nil
 }

@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.1.0
+version: 1.2.0
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
@@ -25,6 +25,22 @@ settings:
     help: Optional. Sent only to the Base URL as a Bearer token. Leave empty for servers without authentication.
     type: secret
 capabilities: [tools, streaming]
+presets:
+  - id: openrouter
+    label: OpenRouter
+    detail: Many models, one key
+    name: OpenRouter
+    settings: { base_url: "https://openrouter.ai/api/v1" }
+  - id: openai
+    label: OpenAI
+    detail: api.openai.com
+    name: OpenAI
+    settings: { base_url: "https://api.openai.com/v1" }
+  - id: ollama
+    label: Ollama (this computer)
+    detail: localhost, no key
+    name: Ollama
+    settings: { base_url: "http://localhost:11434/v1" }
 supports: [temperature, top_p, stop, reasoning, options, strict_tools, response_format]
 options:
   - name: max_tokens_field

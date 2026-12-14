@@ -132,10 +132,13 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 		models = append(models, roleView{Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
 			Stream: wm.Stream, Capabilities: wm.Capabilities, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured})
 	}
-	form := []settingView{{Name: "base_url", Label: "Base URL", Type: "url", Required: true},
-		{Name: "api_key", Label: "API key", Type: "secret"}}
+	kinds, err := s.pluginViews(ctx, "inference")
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load providers")
+		return
+	}
 	s.json(w, http.StatusOK, map[string]any{
-		"providers": providers, "provider_form": form, "roles": roles, "worker_models": models,
+		"providers": providers, "plugins": kinds, "roles": roles, "worker_models": models,
 	})
 }
 
@@ -154,7 +157,7 @@ func (s *Server) getCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"models": models}
 	if err != nil {
-		out["error"] = "could not refresh the OpenRouter list; showing cached names, you can still type a model name"
+		out["error"] = "could not refresh the public model list; showing cached names, you can still type a model name"
 	}
 	s.json(w, http.StatusOK, out)
 }
@@ -458,7 +461,7 @@ func (s *Server) testHint(ctx context.Context, model string, res inference.TestR
 	var hints []string
 	list, _ := s.catalogList(ctx)
 	if f := describe(list, model).Features; f != nil && !f.Tools && !res.ToolCall.Passed {
-		hints = append(hints, "OpenRouter lists this model without tool support. Falco's agent and workers need tools, so it cannot be the agent. It can still be added under Worker models as a one-shot worker, which makes a single request with no tools.")
+		hints = append(hints, "The public model list shows this model without tool support. Falco's agent and workers need tools, so it cannot be the agent. It can still be added under Worker models as a one-shot worker, which makes a single request with no tools.")
 	}
 	text := strings.ToLower(res.Text.Detail)
 	switch {

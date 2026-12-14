@@ -86,7 +86,8 @@ func newEnv(t *testing.T) *env {
 func (e *env) compat(t *testing.T, id, baseURL string, withKey bool) *Client {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := e.store.InstallBuiltIn(ctx, bundled.OpenAICompatible); err != nil && !errors.Is(err, plugins.ErrConflict) {
+	p, err := e.store.InstallBuiltIn(ctx, bundled.OpenAICompatible)
+	if err != nil {
 		t.Fatal(err)
 	}
 	settings := map[string]any{"base_url": baseURL}
@@ -94,7 +95,7 @@ func (e *env) compat(t *testing.T, id, baseURL string, withKey bool) *Client {
 		settings["api_key"] = testAPIKey
 	}
 	if _, err := e.store.CreateInstance(ctx, plugins.CreateInstanceInput{
-		ID: id, PluginID: "openai-compatible", PluginVersion: "1.1.0", Name: id, Enabled: true, Deletable: true,
+		ID: id, PluginID: p.ID, PluginVersion: p.Version, Name: id, Enabled: true, Deletable: true,
 		Settings: settings, ApprovePermissions: true, ApproveHTTPInsecure: true, ApprovePrivateNet: true,
 	}); err != nil {
 		t.Fatal(err)
@@ -499,11 +500,12 @@ func TestCapabilityTest(t *testing.T) {
 func TestUnapprovedInstanceRefused(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	if _, err := e.store.InstallBuiltIn(ctx, bundled.OpenAICompatible); err != nil {
+	p, err := e.store.InstallBuiltIn(ctx, bundled.OpenAICompatible)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.store.CreateInstance(ctx, plugins.CreateInstanceInput{
-		ID: "plain", PluginID: "openai-compatible", PluginVersion: "1.1.0", Name: "plain", Enabled: true, Deletable: true,
+		ID: "plain", PluginID: p.ID, PluginVersion: p.Version, Name: "plain", Enabled: true, Deletable: true,
 		Settings: map[string]any{"base_url": "http://127.0.0.1:9/v1"}, ApprovePermissions: true,
 	}); err != nil {
 		t.Fatal(err)

@@ -33,6 +33,18 @@ type Metadata struct {
 	Capabilities []string    `yaml:"capabilities"`
 	Supports     []string    `yaml:"supports"`
 	Options      []Setting   `yaml:"options"`
+	Presets      []Preset    `yaml:"presets"`
+}
+
+// Preset is a ready-made starting point for a new instance, such as a known
+// service address. The plugin owns it, so the core and the web page never name
+// a provider. Presets only fill non-secret text settings (string, url, enum); the user can still edit them.
+type Preset struct {
+	ID       string            `yaml:"id"`
+	Label    string            `yaml:"label"`
+	Detail   string            `yaml:"detail"`
+	Name     string            `yaml:"name"`
+	Settings map[string]string `yaml:"settings"`
 }
 
 // Permissions lists capabilities requested by the plugin, not grants.
@@ -187,6 +199,22 @@ func checkNode(n *yaml.Node, typ reflect.Type, depth int, count *int) error {
 			}
 			if err := checkNode(value, field.Type, depth+1, count); err != nil {
 				return fmt.Errorf("%s: %w", key.Value, err)
+			}
+		}
+	case reflect.Map:
+		// Only maps with plain, unique string keys are allowed.
+		if typ.Key().Kind() != reflect.String || n.Kind != yaml.MappingNode || n.Tag != "!!map" {
+			return fmt.Errorf("line %d: expected mapping", n.Line)
+		}
+		seen := map[string]bool{}
+		for i := 0; i < len(n.Content); i += 2 {
+			key := n.Content[i]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || key.Value == "<<" || key.Anchor != "" || seen[key.Value] {
+				return fmt.Errorf("line %d: expected a unique plain string key", key.Line)
+			}
+			seen[key.Value] = true
+			if err := checkNode(n.Content[i+1], typ.Elem(), depth+1, count); err != nil {
+				return err
 			}
 		}
 	case reflect.Slice:

@@ -126,6 +126,25 @@ type pluginView struct {
 	Protected bool          `json:"protected"`
 	Instances int           `json:"instances"`
 	Settings  []settingView `json:"settings"`
+	Presets   []presetView  `json:"presets"`
+}
+
+// presetView is a plugin's ready-made starting point for a new instance.
+type presetView struct {
+	ID       string            `json:"id"`
+	Label    string            `json:"label"`
+	Detail   string            `json:"detail,omitempty"`
+	Name     string            `json:"name,omitempty"`
+	Settings map[string]string `json:"settings"`
+}
+
+// presetViews converts a plugin's declared presets for the browser.
+func presetViews(meta pluginmeta.Metadata) []presetView {
+	out := make([]presetView, 0, len(meta.Presets))
+	for _, p := range meta.Presets {
+		out = append(out, presetView{ID: p.ID, Label: p.Label, Detail: p.Detail, Name: p.Name, Settings: p.Settings})
+	}
+	return out
 }
 
 // pluginViews lists installed plugins (optionally of one adapter) with their
@@ -142,7 +161,7 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 			return nil, err
 		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose,
-			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta)})
+			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta)})
 	}
 	return out, nil
 }
@@ -163,7 +182,7 @@ func (s *Server) getPlugins(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, o := range offers {
 			if !o.Installed {
-				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Settings: []settingView{}})
+				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Settings: []settingView{}, Presets: []presetView{}})
 			}
 		}
 	}

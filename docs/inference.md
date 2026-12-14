@@ -107,3 +107,11 @@ remembers the refusal for that provider and model until the app restarts.
 Replies are always validated, and the lenient final-answer parser stays as the
 last resort. Existing built-in provider instances move to a newer bundled
 plugin version at start-up when its permissions and settings are unchanged.
+
+## The public model list is core data, not a plugin
+
+`Catalog` fetches one public model list (see `catalog.go`) to estimate prices,
+context sizes and supported features for any provider, matching names across
+spellings. It is a core reference source, independent of every inference
+plugin, and it is only a hint: a provider's own answers always win. Provider
+presets and addresses live in the plugin's `presets`, never here.

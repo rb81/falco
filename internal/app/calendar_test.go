@@ -79,3 +79,15 @@ func TestCalendarAccounts(t *testing.T) {
 		t.Fatalf("caldav still installed: %s", list)
 	}
 }
+
+// TestProviderPresetsComeFromPlugin checks the web page learns provider
+// presets from the plugin's own metadata, not from built-in lists.
+func TestProviderPresetsComeFromPlugin(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	got := s.c.must(http.StatusOK, "GET", "/api/models", nil)
+	if !strings.Contains(got, `"presets":[{"id":"openrouter"`) || strings.Contains(got, "provider_form") {
+		t.Fatalf("presets missing from plugin view: %s", got)
+	}
+}

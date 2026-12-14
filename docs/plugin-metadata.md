@@ -54,6 +54,12 @@ are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
 `supports`; it uses the same list format as settings. These lists are initial
 metadata conventions, not implemented adapter contracts.
 
+Any plugin may list `presets`: ready-made starting points for a new instance,
+each with an `id`, a `label`, and optional `detail`, `name` and `settings`
+(a map of declared text settings: `string`, `url` or `enum`, never a secret).
+The web page offers them when adding an instance, so no provider is named in
+core code or in the page.
+
 Each setting has a unique lowercase underscore-separated `name`, a `label`,
 and a `type`: `string`, `url`, `secret`, `integer`, `number`, `boolean` or
 `enum`. Optional fields are `help`, `required`, `min_length`, `max_length`,
