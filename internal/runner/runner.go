@@ -247,6 +247,9 @@ func (r *Runner) finish(ctx context.Context, id string, result outcome) error {
 			result.summary = "Stopped after reaching a limit."
 		case workers.Failed:
 			result.summary = "Execution did not complete."
+			if result.reason == workers.Interrupted {
+				result.summary = workers.InterruptedSummary
+			}
 		}
 	}
 	var err error

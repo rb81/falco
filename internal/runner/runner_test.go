@@ -397,6 +397,45 @@ func TestSpentBudgetGetsToollessWrapUp(t *testing.T) {
 	}
 }
 
+// TestTimeRunningOut checks when a worker is asked to wrap up for lack of time.
+func TestTimeRunningOut(t *testing.T) {
+	if timeRunningOut(context.Background(), 600) {
+		t.Fatal("no deadline should never run out")
+	}
+	soon, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !timeRunningOut(soon, 600) {
+		t.Fatal("five seconds left of a long budget should wrap up")
+	}
+	later, cancel2 := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel2()
+	if timeRunningOut(later, 600) {
+		t.Fatal("five minutes left should not wrap up")
+	}
+}
+
+// TestCancelledModelCallIsAnInterruption checks that a shutdown during a model
+// call is reported as an interruption with a clear summary, not a model failure.
+func TestCancelledModelCallIsAnInterruption(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 64, MaxBytes: 256})
+	worker := createWorker(t, ws, 3, 10)
+	model := modelFunc(func(context.Context, Request) (Turn, error) {
+		cancel()
+		return Turn{}, errors.New("call cancelled")
+	})
+	r, err := New(ctx, ws, rs, model, toolFunc(func(context.Context, string, string, []byte) (string, error) { return "", nil }), 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.RunNext(ctx)
+	got, _ := ws.Get(context.Background(), worker.ID)
+	if errors.Is(err, ErrExecution) || got.Status != workers.Failed || got.Reason != workers.Interrupted || got.Summary != workers.InterruptedSummary {
+		t.Fatalf("worker %#v err=%v", got, err)
+	}
+}
+
 // TestToolFailureKeepsPartialOutput preserves tool data without persisting errors.
 func TestToolFailureKeepsPartialOutput(t *testing.T) {
 	ctx := context.Background()

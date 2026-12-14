@@ -96,6 +96,14 @@ finish soon when few remain. When the budget is spent the runner makes one last
 call with no tools and asks for the completion JSON. A valid answer completes
 the worker normally; otherwise the worker ends as `limit_reached` with its
 progress text, so a worker that used all its calls still returns what it found.
+The same wrap-up happens when less than 45 seconds of the time budget remain
+(a third of the budget if it is under two minutes), and the outcome is then
+`time_limit`.
+
+A call cut short by a stop, the time limit or a shutdown is not logged as a
+model error. After a shutdown or restart the worker is `failed` with reason
+`interrupted` and a summary telling the agent that the work was cut off and a
+new worker can be started.
 
 ## Known-secret output protection
 

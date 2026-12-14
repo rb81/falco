@@ -165,7 +165,7 @@ func TestProtectedPartialSeams(t *testing.T) {
 			})
 			tools := toolFunc(func(context.Context, string, string, []byte) (string, error) { return "", nil })
 			r, err := New(ctx, ws, rs, model, tools, 1, 3,
-				WithRedactor(knownRedactor(t, "synthetic-credential", "Execution did not complete.")))
+				WithRedactor(knownRedactor(t, "synthetic-credential", "Execution did not complete.", workers.InterruptedSummary)))
 			if err != nil {
 				t.Fatal(err)
 			}

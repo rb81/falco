@@ -45,6 +45,9 @@ func recordHandoff(ctx context.Context, tx *sql.Tx, id, now string) error {
 			h.Summary = "Worker stopped before completion."
 		case Failed:
 			h.Summary = "Worker failed before completion."
+			if h.Reason == Interrupted {
+				h.Summary = InterruptedSummary
+			}
 		case LimitReached:
 			h.Summary = "Worker stopped after reaching a limit."
 		}

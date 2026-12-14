@@ -400,6 +400,10 @@ func (s *Store) Finish(ctx context.Context, id string, status Status, reason Rea
 	return nil
 }
 
+// InterruptedSummary is what a worker reports when Falco stopped or restarted
+// before it finished. It tells the agent that starting a new worker is safe.
+const InterruptedSummary = "Interrupted because Falco was stopped or restarted before the worker finished. Start a new worker if the work is still needed."
+
 // Recover marks previously running workers interrupted after exclusive startup.
 func (s *Store) Recover(ctx context.Context) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -408,8 +412,8 @@ func (s *Store) Recover(ctx context.Context) (int, error) {
 	}
 	defer tx.Rollback()
 	now := nowText()
-	rows, err := tx.QueryContext(ctx, `UPDATE workers SET status = ?, error = ?, updated_at = ?
-		WHERE status = ? RETURNING id`, Failed, Interrupted, now, Running)
+	rows, err := tx.QueryContext(ctx, `UPDATE workers SET status = ?, error = ?, summary = ?, updated_at = ?
+		WHERE status = ? RETURNING id`, Failed, Interrupted, InterruptedSummary, now, Running)
 	if err != nil {
 		return 0, fmt.Errorf("recover workers: %w", err)
 	}

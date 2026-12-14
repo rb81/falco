@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"falco/internal/results"
@@ -74,7 +75,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			SkillIndex:        append([]SkillIndexEntry(nil), skillIndex...),
 			SkillPlaceholders: append([]SkillPlaceholder(nil), skillState.evicted...),
 			ToolCallsLeft:     worker.Definition.MaxToolCalls - calls,
-			WrapUp:            calls >= worker.Definition.MaxToolCalls,
+			WrapUp:            calls >= worker.Definition.MaxToolCalls || timeRunningOut(ctx, worker.Definition.MaxSeconds),
 		}
 		var turn Turn
 		infer := func() error {
@@ -103,6 +104,11 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), truncated: true, cause: ErrLimited}
 		}
 		progress.WriteString(turn.Partial)
+		// A call cut short by a stop, the time limit or a shutdown is not a model
+		// failure; RunNext turns the cancellation into the right outcome.
+		if err != nil && ctx.Err() != nil {
+			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: ctx.Err()}
+		}
 		if err != nil {
 			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogModelError, "", err.Error()); errors.Is(logErr, ErrRedaction) {
 				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
@@ -124,7 +130,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid turn")}
 		}
 		if request.WrapUp {
-			return r.wrapUp(ctx, worker.ID, turn, guidanceIDs, progress.String())
+			return r.wrapUp(ctx, worker.ID, turn, guidanceIDs, progress.String(), calls >= worker.Definition.MaxToolCalls)
 		}
 		if turn.Complete != nil {
 			final := turn.Complete
@@ -264,8 +270,12 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 // wrapUp handles the last model turn after the tool budget is spent. The model
 // was asked for a final answer from what it already gathered. If it gives a
 // valid one, the worker completes with it so work is not lost; otherwise the worker ends at its tool limit as before.
-func (r *Runner) wrapUp(ctx context.Context, id string, turn Turn, guidanceIDs []int64, progress string) outcome {
-	limited := outcome{status: workers.LimitReached, reason: workers.ToolLimit, output: progress, cause: ErrLimited}
+func (r *Runner) wrapUp(ctx context.Context, id string, turn Turn, guidanceIDs []int64, progress string, toolsSpent bool) outcome {
+	reason := workers.TimeLimit
+	if toolsSpent {
+		reason = workers.ToolLimit
+	}
+	limited := outcome{status: workers.LimitReached, reason: reason, output: progress, cause: ErrLimited}
 	final := turn.Complete
 	if final == nil || !utf8.ValidString(final.Output) || !utf8.ValidString(final.Summary) ||
 		strings.TrimSpace(final.Output) == "" || strings.TrimSpace(final.Summary) == "" ||
@@ -276,6 +286,21 @@ func (r *Runner) wrapUp(ctx context.Context, id string, turn Turn, guidanceIDs [
 		return limited
 	}
 	return outcome{status: workers.Completed, output: final.Output, summary: final.Summary}
+}
+
+// timeRunningOut reports whether so little of the time budget is left that the
+// worker should stop using tools and write up what it has. The reserve is 45
+// seconds, or a third of a very short budget, so the last model call can finish.
+func timeRunningOut(ctx context.Context, maxSeconds int) bool {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return false
+	}
+	reserve := 45 * time.Second
+	if short := time.Duration(maxSeconds) * time.Second / 3; short < reserve {
+		reserve = short
+	}
+	return time.Until(deadline) < reserve
 }
 
 // usedHistoryCallIDs validates prior pairs and reserves IDs before another dispatch.

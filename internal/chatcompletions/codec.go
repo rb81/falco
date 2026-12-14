@@ -526,7 +526,7 @@ func EncodeWorker(request runner.Request) ([]byte, error) {
 // models tend to keep researching until the budget runs out and return nothing.
 func workerBudgetNote(request runner.Request) string {
 	if request.WrapUp {
-		return "No tool calls remain. Do not call tools. Using only what you have already gathered, return the " +
+		return "No tool calls or time remain. Do not call tools. Using only what you have already gathered, return the " +
 			"completion JSON now with your best answer, and say plainly what you could not confirm."
 	}
 	note := "Work efficiently: search results already include page text, so fetch a page only when the text is " +
