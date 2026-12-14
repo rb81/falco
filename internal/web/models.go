@@ -464,7 +464,7 @@ func (s *Server) testHint(ctx context.Context, model string, res inference.TestR
 	text := strings.ToLower(res.Text.Detail)
 	switch {
 	case strings.Contains(text, "spend limit"):
-		hints = append(hints, "The provider says the key's own spending limit is too low for this model, which may charge for each search it makes. That limit is set on the key itself, separate from your account credit, so check the key's limit with your provider. You can also save the preset without this check.")
+		hints = append(hints, "The provider reports a spending limit, which this test request cannot cause by itself (it is a short plain-text prompt). Models that charge for each search may reserve their maximum cost up front, so check every limit your provider applies (key, workspace and any guardrail budgets), not only account credit. You can also save the preset without this check.")
 	case billingFailure(text):
 		hints = append(hints, "The provider refused the request over credit or billing. Add credit or use another key. You can also save the preset without this check.")
 	}
