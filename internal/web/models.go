@@ -368,6 +368,8 @@ func (s *Server) listProviderModels(w http.ResponseWriter, r *http.Request) {
 		s.json(w, http.StatusOK, map[string]any{"models": []inference.Model{}, "error": "this provider did not return a model list: " + s.errText(err)})
 		return
 	}
+	// Remember what the provider itself says about its models; it outranks the public list.
+	_ = inference.SaveProviderModels(ctx, s.d.Config, id, models) // a failed save only loses a hint
 	s.json(w, http.StatusOK, map[string]any{"models": models})
 }
 
@@ -421,7 +423,7 @@ func (s *Server) runTest(ctx context.Context, instanceID, model string, stream, 
 }
 
 // testReply writes a test outcome; ok is false when the choice must not be saved.
-func (s *Server) testReply(w http.ResponseWriter, r *http.Request, model string, res inference.TestResult, err error, force bool) bool {
+func (s *Server) testReply(w http.ResponseWriter, r *http.Request, instanceID, model string, res inference.TestResult, err error, force bool) bool {
 	if err != nil {
 		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the test could not run: " + s.errText(err), "saved": false})
 		return false
@@ -436,7 +438,7 @@ func (s *Server) testReply(w http.ResponseWriter, r *http.Request, model string,
 			return true
 		}
 		s.json(w, http.StatusUnprocessableEntity, map[string]any{"error": "the model failed the capability test, so it was not saved", "test": res,
-			"hint": s.testHint(r.Context(), model, res), "can_save_anyway": billing, "saved": false})
+			"hint": s.testHint(r.Context(), instanceID, model, res), "can_save_anyway": billing, "saved": false})
 		return false
 	}
 	return true
@@ -457,11 +459,11 @@ func billingFailure(detail string) bool {
 // testHint explains a failed capability test in plain words, using what
 // OpenRouter's list says about the model and the provider's own wording. It
 // returns an empty string when it has nothing useful to add.
-func (s *Server) testHint(ctx context.Context, model string, res inference.TestResult) string {
+func (s *Server) testHint(ctx context.Context, instanceID, model string, res inference.TestResult) string {
 	var hints []string
 	list, _ := s.catalogList(ctx)
-	if f := describe(list, model).Features; f != nil && !f.Tools && !res.ToolCall.Passed {
-		hints = append(hints, "The public model list shows this model without tool support. Falco's agent and workers need tools, so it cannot be the agent. It can still be added under Worker models as a one-shot worker, which makes a single request with no tools.")
+	if f := describe(inference.ProviderModels(ctx, s.d.Config, instanceID), list, model).Features; f != nil && !f.Tools && !res.ToolCall.Passed {
+		hints = append(hints, "This model is listed without tool support. Falco's agent and workers need tools, so it cannot be the agent. It can still be added under Worker models as a one-shot worker, which makes a single request with no tools.")
 	}
 	text := strings.ToLower(res.Text.Detail)
 	switch {
@@ -485,7 +487,7 @@ func (s *Server) testModelEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
 	if err != nil {
-		s.testReply(w, r, in.Model, res, err, false)
+		s.testReply(w, r, in.InstanceID, in.Model, res, err, false)
 		return
 	}
 	res.Text.Detail = s.redact(res.Text.Detail)
@@ -510,7 +512,7 @@ func (s *Server) putRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, false)
-	if !s.testReply(w, r, in.Model, res, err, false) {
+	if !s.testReply(w, r, in.InstanceID, in.Model, res, err, false) {
 		return
 	}
 	if err := s.d.Config.SetRole(r.Context(), appconfig.RoleModel{Role: role, InstanceID: in.InstanceID, Model: in.Model, Stream: stream}); err != nil {
@@ -558,7 +560,7 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 	if !in.SkipTest {
 		var err error
 		res, err = s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
-		if !s.testReply(w, r, in.Model, res, err, in.Force) {
+		if !s.testReply(w, r, in.InstanceID, in.Model, res, err, in.Force) {
 			return
 		}
 	}

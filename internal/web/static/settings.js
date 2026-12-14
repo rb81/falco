@@ -132,8 +132,9 @@ function modelPicker(models, current, onInfo) {
   const stream = switchEl("Stream replies", current ? current.stream : true, null, ["Off", "On"]);
   let seq = 0;
 
-  // facts shows the chosen model's context size and price (from OpenRouter's
-  // public list, matched by name) a moment after the name stops changing.
+  // facts shows the chosen model's context size and price a moment after the
+  // name stops changing. The provider's own figures win; a public list, matched
+  // by name, fills the gaps.
   const facts = h("p", { class: "hint", "aria-live": "polite" });
   let factsTimer = 0, factsSeq = 0;
   function showFacts() {
@@ -143,11 +144,11 @@ function modelPicker(models, current, onInfo) {
     factsTimer = setTimeout(async () => {
       const n = ++factsSeq;
       facts.textContent = "Looking up size and price…";
-      const r = await api("GET", "/api/model-info?model=" + encodeURIComponent(name));
+      const r = await api("GET", "/api/model-info?model=" + encodeURIComponent(name) + "&provider=" + encodeURIComponent(prov.value || ""));
       if (n !== factsSeq) return;
       if (r.ok && onInfo) onInfo(r.data);
       const noTools = r.ok && r.data.features && !r.data.features.tools;
-      facts.textContent = r.ok ? modelFacts(r.data) + (r.data.matched ? ". Figures are approximate." : ".") +
+      facts.textContent = r.ok ? modelFacts(r.data) + (r.data.matched && !r.data.from_provider ? ". Figures are approximate (from a public list)." : ".") +
         (noTools ? " Falco needs a model that can use tools, so this one may be refused when you save." : "") : "";
     }, 500);
   }
@@ -160,12 +161,14 @@ function modelPicker(models, current, onInfo) {
     if (!id) return;
     const n = ++seq;
     model.setOptions([], "Loading models…");
+    showFacts();
     const r = await api("POST", "/api/providers/" + encodeURIComponent(id) + "/list-models");
     if (n !== seq) return;
     let list = r.ok && r.data.models ? r.data.models : [];
     let note = "";
     if (!r.ok) note = errMsg(r) + " You can still type a model name.";
     else if (r.data.error) note = r.data.error + " You can still type a model name.";
+    showFacts(); // the provider's list may now supply figures
     model.setOptions(list.map((m) => ({ value: m.id, label: m.name && m.name !== m.id ? m.name : m.id, detail: m.name && m.name !== m.id ? m.id : (m.context_length ? m.context_length.toLocaleString() + " tokens" : "") })), list.length ? "" : (note || "No models were listed. Type a model name."));
   }
   if (provOpts.length) load();

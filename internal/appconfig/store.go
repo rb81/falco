@@ -461,3 +461,36 @@ func normalizeJSONObject(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	return raw, nil
 }
+
+// SaveInstanceModels stores the model facts a provider instance reported. The
+// row is removed with the instance. An empty list clears it.
+func (s *Store) SaveInstanceModels(ctx context.Context, instanceID string, models json.RawMessage) error {
+	if !validText(instanceID, 128) || len(models) > 4<<20 || !utf8.Valid(models) || (len(models) > 0 && !json.Valid(models)) {
+		return ErrInvalid
+	}
+	if len(models) == 0 {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM instance_model_facts WHERE instance_id = ?`, instanceID)
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO instance_model_facts(instance_id, models_json, fetched_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET models_json = excluded.models_json, fetched_at = excluded.fetched_at`,
+		instanceID, string(models), now); err != nil {
+		return fmt.Errorf("save instance model facts: %w", err)
+	}
+	return nil
+}
+
+// GetInstanceModels returns the stored model facts of one instance, or nil.
+func (s *Store) GetInstanceModels(ctx context.Context, instanceID string) (json.RawMessage, error) {
+	var models string
+	err := s.db.QueryRowContext(ctx, `SELECT models_json FROM instance_model_facts WHERE instance_id = ?`, instanceID).Scan(&models)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read instance model facts: %w", err)
+	}
+	return json.RawMessage(models), nil
+}

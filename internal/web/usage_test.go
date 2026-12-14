@@ -18,14 +18,14 @@ func TestDescribeReportsFeatures(t *testing.T) {
 		{ID: "vendor/plain", Params: []string{"reasoning"}},
 		{ID: "vendor/silent"},
 	}
-	capable := describe(list, "vendor/capable")
+	capable := describe(nil, list, "vendor/capable")
 	if capable.Features == nil || !capable.Features.Tools || !capable.Features.Structured || !capable.Features.Images {
 		t.Fatalf("capable model: %+v", capable.Features)
 	}
-	if plain := describe(list, "vendor/plain"); plain.Features == nil || plain.Features.Tools {
+	if plain := describe(nil, list, "vendor/plain"); plain.Features == nil || plain.Features.Tools {
 		t.Fatalf("plain model should be listed without tools: %+v", plain.Features)
 	}
-	if silent := describe(list, "vendor/silent"); !silent.Matched || silent.Features != nil {
+	if silent := describe(nil, list, "vendor/silent"); !silent.Matched || silent.Features != nil {
 		t.Fatalf("a model with no feature data must not claim anything: %+v", silent)
 	}
 }
@@ -35,10 +35,10 @@ func TestDescribeReportsFeatures(t *testing.T) {
 func TestTestHintExplainsSpendLimit(t *testing.T) {
 	s := &Server{}
 	res := inference.TestResult{Text: inference.CheckResult{Detail: "HTTP 400: This API key's spend limit does not cover another call"}}
-	if h := s.testHint(context.Background(), "vendor/model", res); !strings.Contains(h, "spending limit") {
+	if h := s.testHint(context.Background(), "p", "vendor/model", res); !strings.Contains(h, "spending limit") {
 		t.Fatalf("hint: %q", h)
 	}
-	if h := s.testHint(context.Background(), "vendor/model", inference.TestResult{}); h != "" {
+	if h := s.testHint(context.Background(), "p", "vendor/model", inference.TestResult{}); h != "" {
 		t.Fatalf("unexpected hint: %q", h)
 	}
 }

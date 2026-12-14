@@ -19,6 +19,8 @@ type Match struct {
 	Score float64 `json:"score"`
 	// Exact is true when every word matched, so the guess is very likely right.
 	Exact bool `json:"exact"`
+	// FromProvider is true when the provider's own list supplied the entry.
+	FromProvider bool `json:"from_provider,omitempty"`
 }
 
 // tokens lowercases a model name, drops a leading "~", any vendor prefix and

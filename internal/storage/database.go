@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 17
+const CurrentSchemaVersion = 18
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -223,6 +223,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV17(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV18(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -659,6 +662,27 @@ func migrateV17(ctx context.Context, tx *sql.Tx, version int) error {
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate to version 17: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV18 adds the facts (size, prices, features) a provider itself reports
+// for its models. They belong to one instance and go away with it.
+func migrateV18(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 18 {
+		return nil
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS instance_model_facts (
+ instance_id TEXT PRIMARY KEY REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ models_json TEXT NOT NULL CHECK(length(models_json) <= 4194304),
+ fetched_at TEXT NOT NULL
+)`,
+		"PRAGMA user_version = 18",
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 18: %w", err)
 		}
 	}
 	return nil

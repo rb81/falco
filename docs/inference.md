@@ -108,10 +108,21 @@ Replies are always validated, and the lenient final-answer parser stays as the
 last resort. Existing built-in provider instances move to a newer bundled
 plugin version at start-up when its permissions and settings are unchanged.
 
-## The public model list is core data, not a plugin
+## Where model facts come from
 
-`Catalog` fetches one public model list (see `catalog.go`) to estimate prices,
-context sizes and supported features for any provider, matching names across
-spellings. It is a core reference source, independent of every inference
-plugin, and it is only a hint: a provider's own answers always win. Provider
-presets and addresses live in the plugin's `presets`, never here.
+Context size, prices and features come from two sources, in this order:
+
+1. **The provider itself.** `list_models` passes on what the provider states
+   (context size, prices, supported features, input kinds). The core validates
+   it and remembers entries that say more than a name in
+   `instance_model_facts` (set when the list is fetched). The row is deleted
+   with the instance, so uninstalling a plugin leaves nothing behind. An entry
+   whose id equals the model name wins field by field.
+2. **The public reference list** (`Catalog`, see `catalog.go`). It is the
+   default and fills what the provider did not say, but only on a full-word
+   match. Without a provider entry it is matched by name as a guess.
+
+`Lookup` does the merge. Usage screens record only the model name, so they use
+the first provider whose list names the model exactly. The reference list is
+core data, independent of every inference plugin; provider presets and
+addresses live in plugin `presets`, never here.

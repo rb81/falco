@@ -29,10 +29,12 @@ func (s *Server) usageRoutes(m *http.ServeMux) {
 // info is what is known about one model name. Prices are US dollars per
 // million tokens. Matched is false when the list has no close entry.
 type info struct {
-	Model         string  `json:"model"`
-	Matched       bool    `json:"matched"`
-	MatchedID     string  `json:"matched_id,omitempty"`
-	Exact         bool    `json:"exact,omitempty"`
+	Model     string `json:"model"`
+	Matched   bool   `json:"matched"`
+	MatchedID string `json:"matched_id,omitempty"`
+	Exact     bool   `json:"exact,omitempty"`
+	// FromProvider is true when the provider's own list supplied the figures.
+	FromProvider  bool    `json:"from_provider,omitempty"`
 	ContextLength int64   `json:"context_length,omitempty"`
 	InputPerM     float64 `json:"input_per_million,omitempty"`
 	OutputPerM    float64 `json:"output_per_million,omitempty"`
@@ -65,14 +67,15 @@ func (s *Server) catalogList(ctx context.Context) ([]inference.Model, error) {
 	return s.d.Catalog.Suggestions(ctx)
 }
 
-// describe matches one model name against the list.
-func describe(list []inference.Model, name string) info {
+// describe finds one model name's facts: the provider's own list first, then
+// the public reference list for whatever the provider did not say.
+func describe(provider, reference []inference.Model, name string) info {
 	out := info{Model: name}
-	m, ok := inference.BestMatch(list, name)
+	m, ok := inference.Lookup(provider, reference, name)
 	if !ok {
 		return out
 	}
-	out.Matched, out.MatchedID, out.Exact = true, m.Model.ID, m.Exact
+	out.Matched, out.MatchedID, out.Exact, out.FromProvider = true, m.Model.ID, m.Exact, m.FromProvider
 	out.ContextLength = m.Model.ContextLength
 	out.InputPerM = m.Model.PromptPrice * 1e6
 	out.OutputPerM = m.Model.CompletionPrice * 1e6
@@ -94,7 +97,11 @@ func (s *Server) modelInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list, _ := s.catalogList(r.Context())
-	out := describe(list, name)
+	var own []inference.Model
+	if id := r.URL.Query().Get("provider"); id != "" {
+		own = inference.ProviderModels(r.Context(), s.d.Config, id)
+	}
+	out := describe(own, list, name)
 	out.Unavailable = len(list) == 0
 	s.json(w, http.StatusOK, out)
 }
@@ -141,11 +148,12 @@ func (s *Server) usageReply(w http.ResponseWriter, r *http.Request, read func(co
 		return
 	}
 	list, _ := s.catalogList(r.Context())
+	own := s.allProviderModels(r.Context())
 	models := make([]usageModel, 0, len(sum.Models))
 	var total float64
 	priced := false
 	for _, u := range sum.Models {
-		m := usageModel{info: describe(list, u.Model), Calls: u.Calls, Input: u.Input, Output: u.Output}
+		m := usageModel{info: describe(own, list, u.Model), Calls: u.Calls, Input: u.Input, Output: u.Output}
 		if m.Matched && (m.InputPerM > 0 || m.OutputPerM > 0) {
 			c := (float64(u.Input)*m.InputPerM + float64(u.Output)*m.OutputPerM) / 1e6
 			m.Cost = &c
@@ -160,7 +168,21 @@ func (s *Server) usageReply(w http.ResponseWriter, r *http.Request, read func(co
 	}
 	out["context_used"] = sum.LastInput
 	if sum.LastModel != "" {
-		out["context_limit"] = describe(list, sum.LastModel).ContextLength
+		out["context_limit"] = describe(own, list, sum.LastModel).ContextLength
 	}
 	s.json(w, http.StatusOK, out)
+}
+
+// allProviderModels gathers what every provider reported. Usage is recorded by
+// model name only, so the first provider listing a name exactly speaks for it.
+func (s *Server) allProviderModels(ctx context.Context) []inference.Model {
+	list, err := s.instancesOfAdapter(ctx, "inference")
+	if err != nil {
+		return nil
+	}
+	var out []inference.Model
+	for _, in := range list {
+		out = append(out, inference.ProviderModels(ctx, s.d.Config, in.ID)...)
+	}
+	return out
 }

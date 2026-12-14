@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.2.0
+version: 1.3.0
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
@@ -389,6 +389,10 @@ async function chatStream(input, ctx, url, body) {
   return { message: out, finish_reason: finish, usage: usage || { input_tokens: 0, output_tokens: 0 } };
 }
 
+// Feature names a provider list may state; anything else is ignored.
+const PARAMS = ["tools", "tool_choice", "response_format", "structured_outputs", "strict_tool_schemas", "reasoning"];
+const INPUTS = ["text", "image", "file", "audio", "video"];
+
 export default {
   // Sends one chat turn and returns the neutral response or an error object.
   async chat(input, ctx) {
@@ -420,7 +424,21 @@ export default {
       if (m && typeof m.id === "string" && m.id !== "") {
         const entry = { id: m.id };
         if (typeof m.name === "string" && m.name !== "") entry.name = m.name;
-        if (typeof m.context_length === "number" && m.context_length > 0) entry.context_length = Math.floor(m.context_length);
+        // Facts are passed on only when the provider states them. Field names
+        // vary between providers, so the common spellings are read.
+        for (const key of ["context_length", "context_window", "max_input_tokens"]) {
+          if (typeof m[key] === "number" && m[key] > 0) { entry.context_length = Math.floor(m[key]); break; }
+        }
+        const price = (v) => { const n = typeof v === "string" ? Number(v) : v; return typeof n === "number" && isFinite(n) && n > 0 ? n : 0; };
+        if (m.pricing && typeof m.pricing === "object") {
+          if (price(m.pricing.prompt) > 0) entry.prompt_price = price(m.pricing.prompt);
+          if (price(m.pricing.completion) > 0) entry.completion_price = price(m.pricing.completion);
+        }
+        const strings = (v, allowed) => Array.isArray(v) ? allowed.filter((a) => v.includes(a)) : [];
+        const params = strings(m.supported_parameters, PARAMS);
+        if (params.length) entry.params = params;
+        const inputs = strings((m.architecture && m.architecture.input_modalities) || m.input_modalities, INPUTS);
+        if (inputs.length) entry.inputs = inputs;
         models.push(entry);
       }
     }

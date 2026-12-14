@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -368,7 +369,7 @@ func parseModels(output []byte) ([]Model, error) {
 	seen := make(map[string]bool, len(wire.Models))
 	for _, m := range wire.Models {
 		if m.ID == "" || !cleanText(m.ID, MaxModelBytes) || !cleanText(m.Name, MaxModelBytes) ||
-			m.ContextLength < 0 || m.ContextLength > MaxTokenCount || seen[m.ID] {
+			m.ContextLength < 0 || m.ContextLength > MaxTokenCount || seen[m.ID] || !validFacts(m) {
 			return nil, invalidResponse("malformed or repeated model entry")
 		}
 		seen[m.ID] = true
@@ -389,4 +390,24 @@ func parseEvent(raw []byte) (Event, error) {
 		return Event{}, invalidResponse("stream delta must be non-empty clean text within %d bytes", MaxEventDeltaBytes)
 	}
 	return ev, nil
+}
+
+// validFacts checks the optional facts of a listed model: prices must be
+// finite and not negative, and features must come from the known sets.
+func validFacts(m Model) bool {
+	bad := func(p float64) bool { return p < 0 || p != p || p > 1 }
+	if bad(m.PromptPrice) || bad(m.CompletionPrice) || len(m.Params) > len(keptParams) || len(m.Inputs) > len(keptInputs) {
+		return false
+	}
+	for _, p := range m.Params {
+		if !slices.Contains(keptParams, p) {
+			return false
+		}
+	}
+	for _, in := range m.Inputs {
+		if !slices.Contains(keptInputs, in) {
+			return false
+		}
+	}
+	return true
 }
