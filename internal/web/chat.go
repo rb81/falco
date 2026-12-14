@@ -100,15 +100,29 @@ func (s *Server) toPending(in []inbox.Message) []pendingJSON {
 	return out
 }
 
-// listConversations lists the newest conversations.
+// listConversations lists conversations, most recently active first. Each has
+// a display state for the sidebar icon:
+//
+//	working    the agent is answering now
+//	background workers are busy for this chat
+//	needs_you  an interrupted action needs the user's decision
+//	attention  there is something new the user has not seen (outcome "failed"
+//	           means the last run ended in an error)
+//	idle       nothing to do
 func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
+	// Looked up first: the database has one connection, so no other query may run while rows are open.
+	_, byChat := s.activeTasks(r.Context())
 	// The title is the one the user chose, or else the start of the first message.
 	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT c.id, c.created_at, c.title,
 		COALESCE((SELECT substr(t.content, 1, 80) FROM conversation_turns t WHERE t.conversation_id = c.id
 			AND t.kind = 'user' AND t.name <> 'worker_completion' ORDER BY t.id LIMIT 1), ''),
-		COALESCE(r.state, 'idle')
+		COALESCE(r.state, 'idle'), COALESCE(r.outcome, ''),
+		COALESCE((SELECT max(t.created_at) FROM conversation_turns t WHERE t.conversation_id = c.id), c.created_at),
+		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant'), 0),
+		COALESCE(sn.turn_id, 0)
 		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
-		ORDER BY c.created_at DESC, c.id LIMIT ?`, maxConversations)
+		LEFT JOIN conversation_seen sn ON sn.conversation_id = c.id
+		ORDER BY 7 DESC, c.id LIMIT ?`, maxConversations)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list conversations")
 		return
@@ -117,20 +131,38 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	type conv struct {
 		ID      string `json:"id"`
 		Created string `json:"created_at"`
+		Updated string `json:"updated_at"`
 		Title   string `json:"title"`
 		State   string `json:"state"`
+		Display string `json:"display"`
+		Outcome string `json:"outcome"`
+		Tasks   int    `json:"active_tasks"`
 	}
 	out := []conv{}
 	for rows.Next() {
 		var c conv
 		var custom, first string
-		if err := rows.Scan(&c.ID, &c.Created, &custom, &first, &c.State); err != nil {
+		var lastReply, seen int64
+		if err := rows.Scan(&c.ID, &c.Created, &custom, &first, &c.State, &c.Outcome, &c.Updated, &lastReply, &seen); err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not list conversations")
 			return
 		}
 		c.Title = s.redact(custom)
 		if c.Title == "" {
 			c.Title = s.redact(first)
+		}
+		c.Tasks = byChat[c.ID]
+		switch {
+		case c.State == "running":
+			c.Display = "working"
+		case c.State == "uncertain":
+			c.Display = "needs_you"
+		case c.Tasks > 0:
+			c.Display = "background"
+		case lastReply > seen:
+			c.Display = "attention"
+		default:
+			c.Display = "idle"
 		}
 		out = append(out, c)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"falco/internal/inference"
+	"falco/internal/usage"
 )
 
 // listTimeout bounds waiting for the OpenRouter list on these screens.
@@ -20,6 +21,7 @@ const listTimeout = 8 * time.Second
 func (s *Server) usageRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/model-info", s.modelInfo)
 	m.HandleFunc("GET /api/conversations/{id}/usage", s.conversationUsage)
+	m.HandleFunc("GET /api/workers/{id}/usage", s.workerUsage)
 }
 
 // info is what is known about one model name. Prices are US dollars per
@@ -80,20 +82,33 @@ type usageModel struct {
 	Cost   *float64 `json:"cost_usd"`
 }
 
-// conversationUsage reports tokens, context fill and estimated cost for the
-// chat model of one conversation. Worker model calls are not attributed to a
-// conversation and are not included.
+// conversationUsage reports tokens and estimated cost for the agent and all
+// of its workers together. The context figures are the agent's own.
 func (s *Server) conversationUsage(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.convID(w, r)
 	if !ok {
 		return
 	}
+	s.usageReply(w, r, func(ctx context.Context) (usage.Summary, error) { return s.d.Usage.Conversation(ctx, id) })
+}
+
+// workerUsage reports one worker's own tokens, cost and context fill.
+func (s *Server) workerUsage(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.workerID(w, r)
+	if !ok {
+		return
+	}
+	s.usageReply(w, r, func(ctx context.Context) (usage.Summary, error) { return s.d.Usage.Worker(ctx, id) })
+}
+
+// usageReply prices a usage summary with the model list and writes it.
+func (s *Server) usageReply(w http.ResponseWriter, r *http.Request, read func(context.Context) (usage.Summary, error)) {
 	out := map[string]any{"models": []usageModel{}, "total_cost_usd": nil, "context_used": 0, "context_limit": 0}
 	if s.d.Usage == nil {
 		s.json(w, http.StatusOK, out)
 		return
 	}
-	sum, err := s.d.Usage.Conversation(r.Context(), id)
+	sum, err := read(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not read usage")
 		return

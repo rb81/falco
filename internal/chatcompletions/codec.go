@@ -530,7 +530,7 @@ func workerBudgetNote(request runner.Request) string {
 			"completion JSON now with your best answer, and say plainly what you could not confirm."
 	}
 	note := "Work efficiently: search results already include page text, so fetch a page only when the text is " +
-		"missing or too thin. Stop researching as soon as you can answer, and do not repeat a query that worked."
+		"missing or too thin. Most questions need 3 to 8 tool calls: run a few different searches, then answer. Stop researching as soon as you can answer, and do not repeat a query that worked. If a tool reports an error such as a rate limit, try another tool or answer with what you have."
 	if request.ToolCallsLeft > 0 {
 		note += fmt.Sprintf(" You have %d tool calls left.", request.ToolCallsLeft)
 	}

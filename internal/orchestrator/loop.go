@@ -349,6 +349,10 @@ func recoverableOperationError(err error) (string, bool) {
 		return "", false
 	case errors.Is(err, inbox.ErrNotFound):
 		msg = "no conversation with that conversation_id exists; use the id of the current conversation or omit the search"
+	case errors.Is(err, errRejected):
+		msg = err.Error()
+	case errors.Is(err, workers.ErrConflict):
+		msg = "that worker is not in a state that allows this; use inspect to see its status"
 	case errors.Is(err, workers.ErrNotFound):
 		msg = "no worker with that worker_id exists; call list to see valid ids"
 	case errors.Is(err, results.ErrNotFound):

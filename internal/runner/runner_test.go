@@ -441,8 +441,10 @@ func TestToolFailureKeepsPartialOutput(t *testing.T) {
 	ctx := context.Background()
 	ws, rs := stores(t, results.Limits{ChunkBytes: 32, MaxBytes: 128})
 	worker := createWorker(t, ws, 3, 10)
+	n := 0
 	model := modelFunc(func(context.Context, Request) (Turn, error) {
-		return Turn{Partial: "Some progress", Call: &ToolCall{Name: "search", Arguments: []byte(`{}`)}}, nil
+		n++
+		return Turn{Partial: "Some progress", Call: &ToolCall{Name: "search", Arguments: []byte(fmt.Sprintf(`{"n":%d}`, n))}}, nil
 	})
 	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
 		return "partial evidence", errors.New("test failure")
@@ -459,12 +461,48 @@ func TestToolFailureKeepsPartialOutput(t *testing.T) {
 		t.Fatalf("failed worker: %#v, %v", failed, err)
 	}
 	found, err := rs.Search(ctx, "evidence", 0, 10)
-	if err != nil || len(found) != 1 {
+	if err != nil || len(found) < 1 {
 		t.Fatalf("partial tool output: %#v, %v", found, err)
 	}
 	info, err := rs.Info(ctx, found[0].ResultID)
 	if err != nil || !info.Incomplete {
 		t.Fatalf("tool output state: %#v, %v", info, err)
+	}
+}
+
+// TestToolFailureIsReportedToTheModel checks that one failing tool call does
+// not end the worker: the model is told and can finish with another answer.
+func TestToolFailureIsReportedToTheModel(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 32, MaxBytes: 1024})
+	worker := createWorker(t, ws, 5, 10)
+	var seen string
+	n := 0
+	model := modelFunc(func(_ context.Context, req Request) (Turn, error) {
+		n++
+		if n == 1 {
+			return Turn{Call: &ToolCall{Name: "search", Arguments: []byte(`{}`)}}, nil
+		}
+		for _, m := range req.Messages {
+			if m.Kind == "tool" {
+				seen = m.Text
+			}
+		}
+		return Turn{Complete: &Completion{Output: "done", Summary: "done"}}, nil
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
+		return "", errors.New("rate limited")
+	})
+	r, err := New(ctx, ws, rs, model, tools, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := ws.Get(ctx, worker.ID)
+	if got.Status != workers.Completed || !strings.Contains(seen, "rate limited") {
+		t.Fatalf("status %s, model saw %q", got.Status, seen)
 	}
 }
 

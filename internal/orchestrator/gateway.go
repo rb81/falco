@@ -229,6 +229,38 @@ func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conv
 	return worker, err
 }
 
+// Resume puts a worker that hit a limit (or was cut short by a restart) back in
+// the queue with more room. It adds the extra amounts to what the worker had,
+// or the configured defaults when none are given, never beyond the maximums.
+func (g *Gateway) Resume(ctx context.Context, workerID string, extraCalls, extraSeconds int) (workers.Worker, error) {
+	limits, err := g.currentLimits(ctx)
+	if err != nil {
+		return workers.Worker{}, err
+	}
+	if extraCalls < 0 || extraSeconds < 0 {
+		return workers.Worker{}, fmt.Errorf("%w: extra limits cannot be negative", errRejected)
+	}
+	worker, err := g.workers.Get(ctx, workerID)
+	if err != nil {
+		return workers.Worker{}, err
+	}
+	extraCalls = firstPositive(extraCalls, firstPositive(limits.DefaultToolCalls, limits.MaxToolCalls))
+	extraSeconds = firstPositive(extraSeconds, firstPositive(limits.DefaultSeconds, limits.MaxSeconds))
+	calls := max(min(worker.Definition.MaxToolCalls+extraCalls, limits.MaxToolCalls), worker.Definition.MaxToolCalls)
+	seconds := max(min(worker.Definition.MaxSeconds+extraSeconds, limits.MaxSeconds), worker.Definition.MaxSeconds)
+	if calls == worker.Definition.MaxToolCalls && seconds == worker.Definition.MaxSeconds {
+		return workers.Worker{}, fmt.Errorf("%w: worker is already at the configured maximum limits", errRejected)
+	}
+	resumed, err := g.workers.Resume(ctx, workerID, calls, seconds)
+	if errors.Is(err, workers.ErrConflict) {
+		return workers.Worker{}, fmt.Errorf("%w: only a worker that hit a limit or was interrupted can be resumed", errRejected)
+	}
+	if err == nil && g.notify != nil {
+		g.notify()
+	}
+	return resumed, err
+}
+
 // firstPositive returns value when set, otherwise the fallback.
 func firstPositive(value, fallback int) int {
 	if value > 0 {

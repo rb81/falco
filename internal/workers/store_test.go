@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -153,7 +154,7 @@ func TestCompletionRequiresOwnResult(t *testing.T) {
 	}
 }
 
-// TestRecoverPreservesQueueAndGuidance marks only running workers interrupted.
+// TestRecoverPreservesQueueAndGuidance requeues running workers with a progress note and leaves queued ones alone.
 func TestRecoverPreservesQueueAndGuidance(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "workers.db")
@@ -190,9 +191,17 @@ func TestRecoverPreservesQueueAndGuidance(t *testing.T) {
 	if count, err := store.Recover(ctx); err != nil || count != 0 {
 		t.Fatalf("repeated recovery: %d, %v", count, err)
 	}
-	interrupted, err := store.Get(ctx, running.ID)
-	if err != nil || interrupted.Status != Failed || interrupted.Reason != Interrupted {
-		t.Fatalf("interrupted worker: %#v, %v", interrupted, err)
+	resumed, err := store.Get(ctx, running.ID)
+	if err != nil || resumed.Status != Queued || resumed.Summary != ResumedSummary {
+		t.Fatalf("interrupted worker: %#v, %v", resumed, err)
+	}
+	note, err := store.PendingGuidance(ctx, running.ID, 10)
+	if err != nil || len(note) != 1 || !strings.Contains(note[0].Content, "restarted") {
+		t.Fatalf("progress note: %#v, %v", note, err)
+	}
+	first, err := store.ClaimNext(ctx)
+	if err != nil || first.ID != running.ID {
+		t.Fatalf("resumed worker should go first: %#v, %v", first, err)
 	}
 	claimed, err := store.ClaimNext(ctx)
 	if err != nil || claimed.ID != queued.ID {
@@ -334,5 +343,43 @@ func TestLimitedWorkerLinksPartialResult(t *testing.T) {
 	next, err := store.Events(ctx, worker.ID, events[1].ID, 2)
 	if err != nil || len(next) != 1 || next[0].Detail != string(ToolLimit) {
 		t.Fatalf("second event page: %#v, %v", next, err)
+	}
+}
+
+// TestResumeOnlyLimitedOrInterrupted checks that a limit-hit worker can be
+// queued again with new limits and a progress note, and nothing else can.
+func TestResumeOnlyLimitedOrInterrupted(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "workers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	w, err := store.Create(ctx, definition("Search"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Resume(ctx, w.ID, 40, 300); !errors.Is(err, ErrConflict) {
+		t.Fatalf("queued worker resumed: %v", err)
+	}
+	if _, err := store.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendCallLog(ctx, w.ID, LogToolCall, "search", `{"q":"news"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Finish(ctx, w.ID, LimitReached, ToolLimit, "ran out", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Resume(ctx, w.ID, 40, 300)
+	if err != nil || got.Status != Queued || got.Definition.MaxToolCalls != 40 || got.Definition.MaxSeconds != 300 {
+		t.Fatalf("resume: %#v, %v", got, err)
+	}
+	note, _ := store.PendingGuidance(ctx, w.ID, 10)
+	if len(note) != 1 || !strings.Contains(note[0].Content, `{"q":"news"}`) {
+		t.Fatalf("progress note: %#v", note)
+	}
+	if _, err := store.Resume(ctx, "missing", 40, 300); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing worker: %v", err)
 	}
 }

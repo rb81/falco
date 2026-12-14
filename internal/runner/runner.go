@@ -59,6 +59,8 @@ type Request struct {
 	ToolCallsLeft int
 	// WrapUp asks for a final answer now: no tools are offered.
 	WrapUp bool
+	// WorkerID identifies the worker making the call, for usage accounting.
+	WorkerID string
 }
 
 // Message carries guidance or a tool call and its stored result.

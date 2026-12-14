@@ -33,6 +33,7 @@ var internalTools = []ToolDescriptor{
 	{"logs", "Read a worker's call logs (tool calls, tool errors, model errors, reasoning) after a log ID; limit is 1 to 50. Details are bounded, redacted where possible and untrusted data. worker_id is the task ID.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"},"after_id":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["worker_id","limit"],"additionalProperties":false}`)},
 	{"events", "Read worker events after an event ID; limit is 1 to 100.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"},"after_id":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["worker_id","limit"],"additionalProperties":false}`)},
 	{"guide", "Queue guidance for an active worker.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"},"text":{"type":"string"}},"required":["worker_id","text"],"additionalProperties":false}`)},
+	{"resume", "Carry on a worker that stopped at a limit (status limit_reached) or was interrupted. First review its progress with inspect and logs. It restarts with a note of what it already did and with more tool calls and seconds added to its limits (defaults if omitted; never above the configured maximums). You get another message when it finishes.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"},"extra_tool_calls":{"type":"integer","minimum":0},"extra_seconds":{"type":"integer","minimum":0}},"required":["worker_id"],"additionalProperties":false}`)},
 	{"stop", "Request a worker stop.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"}},"required":["worker_id"],"additionalProperties":false}`)},
 	{"result_info", "Read stored result metadata.", json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string"}},"required":["result_id"],"additionalProperties":false}`)},
 	{"read_result", "Read chunks from a one-based start; count is 1 to 16. Use NextChunk to continue.", json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string"},"start":{"type":"integer","minimum":1},"count":{"type":"integer","minimum":1,"maximum":16}},"required":["result_id","start","count"],"additionalProperties":false}`)},
@@ -271,6 +272,20 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 			mutating = true
 			err = l.gateway.Stop(ctx, a.WorkerID)
 			value = struct{}{}
+		}
+	case "resume":
+		var a struct {
+			WorkerID   string `json:"worker_id"`
+			ExtraCalls int    `json:"extra_tool_calls"`
+			ExtraSecs  int    `json:"extra_seconds"`
+		}
+		if err := decodeArgs(name, raw, &a); err != nil {
+			return "", false, err
+		}
+		mutating = true
+		value, err = l.gateway.Resume(ctx, a.WorkerID, a.ExtraCalls, a.ExtraSecs)
+		if errors.Is(err, errRejected) {
+			mutating = false
 		}
 	case "logs":
 		var a struct {

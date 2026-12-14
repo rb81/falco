@@ -29,6 +29,7 @@ func (s *Server) taskRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/workers/{id}/logs", s.getLogs)
 	m.HandleFunc("POST /api/workers/{id}/stop", s.stopWorker)
 	m.HandleFunc("POST /api/workers/{id}/guidance", s.guideWorker)
+	m.HandleFunc("POST /api/workers/{id}/resume", s.resumeWorker)
 	m.HandleFunc("GET /api/results/search", s.searchResults)
 	m.HandleFunc("GET /api/results/{id}", s.getResult)
 	m.HandleFunc("GET /api/results/{id}/chunks", s.getChunks)
@@ -240,6 +241,31 @@ func (s *Server) guideWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.json(w, http.StatusAccepted, map[string]bool{"queued": true})
+}
+
+// resumeWorker lets a task that hit a limit, or was interrupted, carry on with
+// more room. The extra amounts are optional; the defaults are used when absent.
+func (s *Server) resumeWorker(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.workerID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		ExtraToolCalls int `json:"extra_tool_calls"`
+		ExtraSeconds   int `json:"extra_seconds"`
+	}
+	if r.ContentLength != 0 && !s.readJSON(w, r, &in) {
+		return
+	}
+	worker, err := s.d.Gateway.Resume(r.Context(), id, in.ExtraToolCalls, in.ExtraSeconds)
+	switch {
+	case err == nil:
+		s.json(w, http.StatusAccepted, map[string]any{"status": worker.Status, "max_tool_calls": worker.Definition.MaxToolCalls, "max_seconds": worker.Definition.MaxSeconds})
+	case errors.Is(err, workers.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "not found")
+	default:
+		s.fail(w, http.StatusConflict, "this task cannot carry on: it must have hit a limit and be below the maximum limits")
+	}
 }
 
 // resultErr maps result store errors to replies.

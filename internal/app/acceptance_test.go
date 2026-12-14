@@ -259,8 +259,9 @@ func TestAcceptanceWorkerControl(t *testing.T) {
 	}
 }
 
-// TestAcceptanceRestartInterrupts: shutting down while a worker runs leaves
-// it marked as not running (interrupted) after the next start.
+// TestAcceptanceRestartInterrupts: shutting down while a worker runs does not
+// lose it. After the next start it is back in the queue (or already running
+// again) rather than failed.
 func TestAcceptanceRestartInterrupts(t *testing.T) {
 	sc, provider := newScript(t)
 	dir := t.TempDir()
@@ -275,11 +276,8 @@ func TestAcceptanceRestartInterrupts(t *testing.T) {
 	defer s2.stop(t)
 	s2.c.login(false)
 	ws := workerList(t, s2.c)
-	if len(ws) != 1 || ws[0].Status == "running" {
+	if len(ws) != 1 || (ws[0].Status != "queued" && ws[0].Status != "running") {
 		t.Fatalf("after restart: %+v", ws)
-	}
-	if got := s2.c.must(http.StatusOK, "GET", "/api/workers/"+ws[0].ID, nil); !strings.Contains(got, "interrupted") {
-		t.Logf("worker after restart: %s", got)
 	}
 }
 

@@ -1,6 +1,6 @@
 // Falco web UI: the entry script. It handles first-time setup and login, the
 // shell (sidebar, top bar), hash-based routing between Chat, Tasks and
-// Settings, and the background-activity badge. The Tasks screen is in tasks.js.
+// Settings, the background-activity badge and the notification bell (notes.js). The Tasks screen is in tasks.js.
 "use strict";
 
 let leaveView = null; // cleanup for the screen currently shown
@@ -40,6 +40,7 @@ async function showAuth() {
   if (leaveView) { leaveView(); leaveView = null; }
   Convs.stop();
   Activity.stop();
+  Notes.stop();
   csrf = "";
   $("app").hidden = true;
   const box = $("auth");
@@ -85,6 +86,7 @@ async function start() {
   await Convs.load();
   Convs.start();
   Activity.start();
+  Notes.start();
   route();
 }
 
@@ -131,6 +133,7 @@ function buildShell() {
   $("scrim").addEventListener("click", () => setSide(false));
   $("side").addEventListener("keydown", (e) => { if (e.key === "Escape" && narrow()) { setSide(false); $("side-toggle").focus(); } });
   Convs.mount($("side-convs"));
+  Notes.mount();
 }
 
 // ---- background activity ------------------------------------------------------
@@ -145,6 +148,7 @@ const Activity = {
   async refresh() {
     const r = await api("GET", "/api/status");
     if (!r.ok) return;
+    const before = JSON.stringify(this.byChat);
     this.total = r.data.active_tasks || 0;
     this.byChat = r.data.active_by_chat || {};
     const pill = $("bg-pill");
@@ -155,6 +159,7 @@ const Activity = {
       link.querySelector(".nav-count")?.remove();
       if (this.total) link.append(h("span", { class: "nav-count", "aria-label": this.total + " running" }, String(this.total)));
     }
+    if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed
     this.listeners.forEach((f) => f());
   },
 

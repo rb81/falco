@@ -24,10 +24,10 @@ func TestLedger(t *testing.T) {
 	if _, err := New(ctx, db); err != nil {
 		t.Fatalf("second New must be harmless: %v", err)
 	}
-	_ = s.Record(ctx, "c1", "m-a", 100, 10)
-	_ = s.Record(ctx, "c1", "m-a", 300, 20)
-	_ = s.Record(ctx, "c1", "m-b", 50, 5)
-	_ = s.Record(ctx, "c2", "m-a", 999, 99)
+	_ = s.Record(ctx, "c1", "", "m-a", 100, 10)
+	_ = s.Record(ctx, "c1", "", "m-a", 300, 20)
+	_ = s.Record(ctx, "c1", "", "m-b", 50, 5)
+	_ = s.Record(ctx, "c2", "", "m-a", 999, 99)
 	sum, err := s.Conversation(ctx, "c1")
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +37,15 @@ func TestLedger(t *testing.T) {
 	}
 	if sum.LastModel != "m-b" || sum.LastInput != 50 {
 		t.Fatalf("last = %q %d", sum.LastModel, sum.LastInput)
+	}
+	// Worker calls count toward the conversation total but not its context.
+	_ = s.Record(ctx, "c1", "w1", "m-w", 7000, 70)
+	agg, _ := s.Conversation(ctx, "c1")
+	if len(agg.Models) != 3 || agg.LastModel != "m-b" || agg.LastInput != 50 {
+		t.Fatalf("with worker = %+v", agg)
+	}
+	if w, _ := s.Worker(ctx, "w1"); len(w.Models) != 1 || w.LastInput != 7000 {
+		t.Fatalf("worker = %+v", w)
 	}
 	if err := s.Delete(ctx, "c1"); err != nil {
 		t.Fatal(err)

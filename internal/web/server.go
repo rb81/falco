@@ -143,6 +143,9 @@ func New(cfg Config, d Deps) (*Server, error) {
 		hosts: map[string]bool{}, authHandler: ah,
 		streams: make(chan struct{}, maxStreams), tests: make(chan struct{}, maxConcurrentTests),
 	}
+	if err := initUIState(context.Background(), d.DB); err != nil {
+		return nil, fmt.Errorf("web: prepare notifications: %w", err)
+	}
 	s.cookie = auth.CookieName(s.secure)
 	s.hosts[strings.ToLower(u.Host)] = true
 	if u.Port() == "" {
@@ -175,6 +178,7 @@ func (s *Server) routes() http.Handler {
 	s.chatRoutes(api)
 	s.taskRoutes(api)
 	s.usageRoutes(api)
+	s.notifyRoutes(api)
 	api.HandleFunc("GET /api/status", s.status)
 	root.Handle("/api/", s.requireSession(api))
 	return s.secureHeaders(s.checkAuthority(root))
@@ -189,7 +193,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/chat.js", "/settings.js", "/tasks.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/chat.js", "/settings.js", "/tasks.js", "/notes.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

@@ -96,6 +96,14 @@ async function taskDetail(root, id) {
       { id: "technical", label: "Technical", build: (b) => technicalTab(b, w, id) },
     ], "Task sections"));
     if (first) $("task-title").focus();
+    loadMeter(head);
+  }
+
+  // loadMeter adds this worker's own context and cost to the header.
+  async function loadMeter(head) {
+    const u = await api("GET", "/api/workers/" + id + "/usage");
+    const m = u.ok ? usageSummary(u.data) : null;
+    if (m && head.isConnected) head.append(h("p", { class: "hint task-usage" }, "This worker: " + m.label));
   }
 
   // backLink goes back to the list of tasks.
@@ -117,6 +125,13 @@ function overviewTab(box, w, id, active, refresh) {
       const s = await busy(e.currentTarget, "Stopping…", () => api("POST", "/api/workers/" + id + "/stop"));
       if (s.ok) { toast("Stop requested."); refresh(); } else toast(errMsg(s), "bad");
     }, "danger small")), contextForm(id)));
+
+  if (w.status === "limit_reached" || (w.status === "failed" && w.reason === "interrupted")) box.append(card("Give it more room",
+    "The worker stopped before it finished, but its notes are kept. Continuing starts it again with a summary of what it already did and a higher limit. Your agent is told when it finishes.",
+    h("div", { class: "row" }, button("Continue with more room", async (e) => {
+      const s = await busy(e.currentTarget, "Continuing…", () => api("POST", "/api/workers/" + id + "/resume", {}));
+      if (s.ok) { toast("Back to work."); refresh(); } else toast(errMsg(s), "bad");
+    }, "primary small"))));
 
   const body = [];
   if (w.summary) body.push(h("p", {}, w.summary));

@@ -32,8 +32,12 @@ order after a valid response. A crash between delivery and acknowledgement
 can cause a message to be delivered again; exactly-once delivery is not
 guaranteed.
 
-At startup, `Recover` marks previously running workers as failed with reason
-`interrupted`. Queued workers and unacknowledged guidance remain stored.
+At startup, `Recover` requeues workers that were running, plus workers that
+failed as `interrupted` in the last 24 hours (a graceful shutdown ends the
+running worker that way). Each gets a progress note built from its last tool
+calls and results, so the next run knows what was already done, and a handoff
+so the conversation's agent is told. Queued workers and unacknowledged
+guidance remain stored.
 Call it only after establishing exclusive ownership of the application:
 calling it while another executor is active would incorrectly fail its work.
 There is no ownership lock. The [scheduler](scheduler.md) calls it once at
@@ -41,7 +45,13 @@ startup before it runs any worker.
 
 Workers spawned by a conversation are bound to it when created. A terminal
 transition also records a durable handoff in the same transaction. This
-includes queued stops and interrupted recovery; it does not restart work.
+includes queued stops. A requeued (recovered) worker also records a handoff,
+which is replaced when it finishes again.
+
+`Resume` requeues a `limit_reached` worker, or one that failed as
+`interrupted`, with the same progress note. The orchestrator's `resume` tool
+(and `POST /api/workers/{id}/resume`) raises the limits first, never above the
+configured maximums.
 Older workers and workers created directly without a conversation have no
 destination and do not produce handoffs.
 

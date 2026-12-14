@@ -80,8 +80,11 @@ Tool errors can also leave a separate incomplete tool result. Saving the result
 and changing worker state are separate transactions; a crash between them can
 leave an unlinked result and an interrupted worker.
 The terminal state and its conversation handoff are committed together.
-Recovery reports interruption rather than replaying a worker whose result may
-have been saved before a crash.
+Recovery requeues the worker with a progress note rather than replaying its
+model history, which is not stored.
+
+A tool that fails does not end the worker: the (redacted) error is returned to
+the model so it can try another way. Three failures in a row end it.
 
 `Stop` records the request and cancels an active call. Time limits and stop
 requests rely on the model and tool dispatcher honoring their contexts. If
@@ -101,9 +104,9 @@ The same wrap-up happens when less than 45 seconds of the time budget remain
 `time_limit`.
 
 A call cut short by a stop, the time limit or a shutdown is not logged as a
-model error. After a shutdown or restart the worker is `failed` with reason
-`interrupted` and a summary telling the agent that the work was cut off and a
-new worker can be started.
+model error. After a shutdown the worker is `failed` with reason
+`interrupted`; at the next start it is requeued and carries on. Token usage is
+recorded against the worker.
 
 ## Known-secret output protection
 

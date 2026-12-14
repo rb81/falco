@@ -97,7 +97,7 @@ func TestWorkerHandoffBindsAndDelivers(t *testing.T) {
 	}
 }
 
-// TestHandoffTerminalStates covers stop, failure, limits, recovery and reference output.
+// TestHandoffTerminalStates covers stop, failure, limits, restart requeue and reference output.
 func TestHandoffTerminalStates(t *testing.T) {
 	ctx := context.Background()
 	loop, db, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
@@ -111,7 +111,7 @@ func TestHandoffTerminalStates(t *testing.T) {
 		{"stop", workers.Stopped, ""},
 		{"failure", workers.Failed, workers.ExecutionError},
 		{"limit", workers.LimitReached, workers.ToolLimit},
-		{"recovery", workers.Failed, workers.Interrupted},
+		{"recovery", workers.Queued, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, err := loop.gateway.workers.CreateForConversation(ctx, definition(), id)
@@ -340,5 +340,31 @@ func TestRunnerFailureNotifies(t *testing.T) {
 	if err := json.Unmarshal([]byte(pending[0].Content), &data); err != nil ||
 		data.WorkerID != w.ID || data.Status != "failed" || data.Reason != "execution_error" || !data.Incomplete {
 		t.Fatalf("failure payload: %#v %v", data, err)
+	}
+}
+
+// TestResumeLimitedWorker checks that the agent can queue a limit-hit worker
+// again with more room, and cannot resume one that is still running.
+func TestResumeLimitedWorker(t *testing.T) {
+	ctx := context.Background()
+	loop, _, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{Answer: "ok"}, nil
+	}), loopConfig())
+	w, err := loop.gateway.workers.CreateForConversation(ctx, definition(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.gateway.workers.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.gateway.Resume(ctx, w.ID, 0, 0); !errors.Is(err, errRejected) {
+		t.Fatalf("running worker resumed: %v", err)
+	}
+	if err := loop.gateway.workers.Finish(ctx, w.ID, workers.LimitReached, workers.ToolLimit, "partial", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loop.gateway.Resume(ctx, w.ID, 1, 1)
+	if err != nil || got.Status != workers.Queued || got.Definition.MaxToolCalls <= w.Definition.MaxToolCalls {
+		t.Fatalf("resume: %#v %v", got, err)
 	}
 }

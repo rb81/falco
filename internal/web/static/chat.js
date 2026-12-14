@@ -16,7 +16,37 @@ let agentName = "Falco"; // display name of the assistant; updated from settings
 // later runs a function on the next frame (or soon after, where there are no frames).
 const later = (fn) => (window.requestAnimationFrame ? window.requestAnimationFrame(fn) : setTimeout(fn, 16));
 
+// markSeen tells the server the user has read this chat, which clears its
+// "new reply" icon and its reply notifications. It is safe to call often.
+async function markSeen(id) {
+  if (!id) return;
+  await api("POST", "/api/conversations/" + id + "/seen");
+  Convs.load();
+  Notes.refresh();
+}
+
 // ---- chat list (sidebar) ---------------------------------------------------
+
+// CONV_STATES maps a chat's display state (from the server) to its icon class
+// and a plain label. The icon sits left of the title: a pulsing blue dot while
+// the agent answers, a spinning ring while workers are busy, an amber dot when
+// the chat needs a decision, a green dot for a new reply and a red one for a
+// problem. Idle chats show a quiet outline.
+const CONV_STATES = {
+  working: ["working", "The agent is working"],
+  background: ["background", "Workers are busy on this chat"],
+  needs_you: ["needs", "Needs your review"],
+  attention: ["attention", "New reply to read"],
+  idle: ["idle", "Nothing new"],
+};
+
+// convIcon builds the status icon for one chat in the list.
+function convIcon(c) {
+  let key = c.display || "idle";
+  if (key === "attention" && c.outcome === "failed") key = "problem";
+  const [cls, label] = key === "problem" ? ["problem", "Something went wrong"] : (CONV_STATES[key] || CONV_STATES.idle);
+  return h("span", { class: "conv-icon conv-" + cls, role: "img", "aria-label": label, title: label });
+}
 
 const Convs = {
   list: [], current: "", box: null, timer: null,
@@ -48,8 +78,8 @@ const Convs = {
     if (!this.list.length) { fill(this.box, h("p", { class: "conv-empty" }, "Your chats will appear here.")); return; }
     fill(this.box, h("div", { class: "side-label" }, "Recent"), h("ul", { class: "conv-list" }, this.list.map((c) => h("li", {},
       h("a", { class: "conv" + (c.id === this.current ? " current" : ""), href: "#/chat/" + c.id, "aria-current": c.id === this.current ? "page" : null },
-        h("span", { class: "conv-title" }, c.title || "New chat"),
-        c.state === "running" ? statusLight("busy", "Working") : null)))));
+        convIcon(c),
+        h("span", { class: "conv-title" }, c.title || "New chat"))))));
   },
 
   // start begins refreshing the list every few seconds while the page is visible.
@@ -115,13 +145,14 @@ async function chatView(root, convId) {
   function drawTop() {
     const title = S.id ? Convs.titleOf(S.id) : "New chat";
     const meter = usageSummary(S.use);
-    const sig = title + "|" + S.run.state + "|" + (meter ? meter.label : "");
+    const bg = Activity.byChat[S.id] || 0;
+    const sig = title + "|" + S.run.state + "|" + bg + "|" + (meter ? meter.label : "");
     if (sig === topSig) return; // keep the buttons (and focus) when nothing changed
     topSig = sig;
     const actions = S.id ? [iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)] : [];
     setTop(title, actions,
       h("div", { class: "top-state-row" },
-        S.run.state === "running" ? statusLight("busy", "Working") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
+        S.run.state === "running" ? statusLight("busy", "Working") : bg ? statusLight("busy", bg === 1 ? "Worker busy" : bg + " workers busy") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
         meter ? usageMeter(meter) : null));
   }
 
@@ -141,9 +172,10 @@ async function chatView(root, convId) {
       h("div", { class: "item-main" }, h("strong", {}, x.model), h("span", { class: "hint" }, modelFacts(x))),
       h("div", { class: "hint" }, fmtTokens(x.input_tokens) + " in, " + fmtTokens(x.output_tokens) + " out · " + x.calls + (x.calls === 1 ? " call" : " calls") + (x.cost_usd !== null && x.cost_usd !== undefined ? " · about " + fmtMoney(x.cost_usd) : " · no price"))));
     openDialog("Usage in this chat", (done) => h("div", { class: "dialog-body" },
-      h("p", {}, "Context: " + fmtTokens(u.context_used) + (u.context_limit ? " of " + fmtTokens(u.context_limit) + " tokens used by the last request." : " tokens used by the last request. The model's size is unknown.")),
+      h("p", {}, "Agent context: " + fmtTokens(u.context_used) + (u.context_limit ? " of " + fmtTokens(u.context_limit) + " tokens used by the agent's last request." : " tokens used by the agent's last request. The model's size is unknown.")),
+      h("p", {}, "Cost covers the agent and every worker in this chat."),
       h("ul", { class: "list" }, ...rows),
-      h("p", { class: "hint" }, "Token counts come from your model provider. Sizes and prices come from OpenRouter's public list, matched by name, so treat costs as estimates. Background task models are not included here."),
+      h("p", { class: "hint" }, "Token counts come from your model provider. Sizes and prices come from OpenRouter's public list, matched by name, so treat costs as estimates. Each worker's own context and cost are on its task page."),
       h("div", { class: "row end" }, button("Close", () => done(null), "primary"))));
   }
 
@@ -440,6 +472,7 @@ async function chatView(root, convId) {
     if (n) waitEl.lastChild.textContent = (n === 1 ? "A worker is still on the job" : n + " workers are still on the job") + ". Your agent will pick the conversation back up when they report in.";
   }
   Activity.listeners.add(drawWait);
+  Activity.listeners.add(drawTop);
 
   // drawState updates the top bar, the stop button and the notice above the composer.
   function drawState(running) {
@@ -513,7 +546,7 @@ async function chatView(root, convId) {
       S.pending = data;
     } else if (name === "status") {
       S.run = { state: data.state, outcome: data.outcome, error: data.error || "" };
-      if (data.state !== "running") { S.live = ""; Convs.load(); loadUsage(); }
+      if (data.state !== "running") { S.live = ""; Convs.load(); loadUsage(); markSeen(S.id); }
     } else if (name === "snapshot") {
       const lastA = [...S.messages].reverse().find((m) => m.kind === "assistant");
       if (!(lastA && lastA.content === data.text && S.run.state !== "running")) S.live = data.text;
@@ -604,7 +637,7 @@ async function chatView(root, convId) {
 
   // ---- start ---------------------------------------------------------------
   Convs.setCurrent(S.id);
-  if (S.id) localStorage.setItem("falco.conv", S.id);
+  if (S.id) { localStorage.setItem("falco.conv", S.id); markSeen(S.id); }
   drawTop();
   draw();
   const models = await api("GET", "/api/models");
@@ -613,5 +646,5 @@ async function chatView(root, convId) {
   redraw();
   if (S.id) connect();
   else box.focus();
-  return () => { Activity.listeners.delete(drawWait); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
+  return () => { Activity.listeners.delete(drawWait); Activity.listeners.delete(drawTop); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
 }

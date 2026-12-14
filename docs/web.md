@@ -73,7 +73,15 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   edit), `…/stream` (SSE: `messages`, `pending`, `status`, `snapshot`, `turn_end`,
   `error`). The stream is read with `fetch` so the headers can be sent.
   Sending while the agent is busy queues the message (interruption).
-- Tasks: `workers` (newest first; each row has `number`, `chat_id`,
+- Notifications: `GET notifications` (newest 200 and `unread`), `POST
+  notifications/{id}/read`, `POST notifications/read-all`, `DELETE
+  notifications/{id}`, `DELETE notifications`, `POST conversations/{id}/seen`.
+  Triggers in the database write one when a task finishes, fails or hits a
+  limit, and when the agent finishes a reply. The chat list has a `display`
+  state (`working`, `background`, `needs_you`, `attention`, `idle`), is ordered
+  by latest activity, and `conversations/{id}/usage` is the whole chat's cost
+  with the agent's own context. `workers/{id}/usage` is one worker's.
+- Tasks: `workers/{id}/resume` (continue a limit-hit or interrupted task), `workers` (newest first; each row has `number`, `chat_id`,
   `chat_title`, `status` and `created_at`, never the brief), `workers/{id}`
   (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,
   `…/guidance`, `results/search`, `results/{id}`, `…/chunks`, `status`
@@ -99,7 +107,7 @@ are woken.
 
 Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
 component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
-`chat.js`, `settings.js`, `tasks.js` and `app.js` (login, shell, routing, the
+`chat.js`, `settings.js`, `tasks.js`, `notes.js` (the bell and pop-ups) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
 are in `app.css`. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both

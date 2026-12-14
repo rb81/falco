@@ -404,7 +404,17 @@ func (s *Store) Finish(ctx context.Context, id string, status Status, reason Rea
 // before it finished. It tells the agent that starting a new worker is safe.
 const InterruptedSummary = "Interrupted because Falco was stopped or restarted before the worker finished. Start a new worker if the work is still needed."
 
-// Recover marks previously running workers interrupted after exclusive startup.
+// ResumedSummary is what the agent is told when a restart interrupted a worker
+// and Falco put it back in the queue to carry on by itself.
+const ResumedSummary = "Falco was restarted while this worker was running. It has been put back in the queue and will carry on from its earlier progress; you will get another message when it finishes."
+
+// resumeWindow is how recently a worker must have been cut short by a shutdown
+// for startup to carry it on; older ones are left for the agent to decide.
+const resumeWindow = 24 * time.Hour
+
+// Recover requeues workers that were running when Falco stopped. Each gets a
+// note of its earlier progress and the origin conversation is told, so the
+// agent knows the worker did not die.
 func (s *Store) Recover(ctx context.Context) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -412,8 +422,10 @@ func (s *Store) Recover(ctx context.Context) (int, error) {
 	}
 	defer tx.Rollback()
 	now := nowText()
-	rows, err := tx.QueryContext(ctx, `UPDATE workers SET status = ?, error = ?, summary = ?, updated_at = ?
-		WHERE status = ? RETURNING id`, Failed, Interrupted, InterruptedSummary, now, Running)
+	rows, err := tx.QueryContext(ctx, `UPDATE workers SET status = ?, error = '', summary = ?, result_id = NULL, updated_at = ?
+		WHERE status = ? OR (status = ? AND error = ? AND updated_at > ?) RETURNING id`,
+		Queued, ResumedSummary, now, Running, Failed, Interrupted,
+		time.Now().UTC().Add(-resumeWindow).Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, fmt.Errorf("recover workers: %w", err)
 	}
@@ -434,7 +446,10 @@ func (s *Store) Recover(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("close recovered workers: %w", err)
 	}
 	for _, id := range ids {
-		if err := addEvent(ctx, tx, id, Failed, string(Interrupted), now); err != nil {
+		if err := addEvent(ctx, tx, id, Queued, "requeued after restart", now); err != nil {
+			return 0, err
+		}
+		if err := addProgressNote(ctx, tx, id, "Falco was restarted while you were working."); err != nil {
 			return 0, err
 		}
 		if err := recordHandoff(ctx, tx, id, now); err != nil {

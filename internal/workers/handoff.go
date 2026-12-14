@@ -52,6 +52,9 @@ func recordHandoff(ctx context.Context, tx *sql.Tx, id, now string) error {
 			h.Summary = "Worker stopped after reaching a limit."
 		}
 	}
+	if h.Status == Queued && h.Summary == "" {
+		h.Summary = ResumedSummary
+	}
 	h.Incomplete = h.Status != Completed
 	if len(h.Summary) > 1024 {
 		end := 1024
@@ -90,7 +93,8 @@ func recordHandoff(ctx context.Context, tx *sql.Tx, id, now string) error {
 	if len(content) > 8192 {
 		return errors.New("worker handoff exceeds inbox limit")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_handoffs(worker_id, content, created_at) VALUES (?, ?, ?)`, id, string(content), now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_handoffs(worker_id, content, created_at) VALUES (?, ?, ?)
+		ON CONFLICT(worker_id) DO UPDATE SET content = excluded.content, created_at = excluded.created_at, inbox_id = NULL`, id, string(content), now); err != nil {
 		return fmt.Errorf("record worker handoff: %w", err)
 	}
 	return FlushHandoffs(ctx, tx, origin)

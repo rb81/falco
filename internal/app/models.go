@@ -16,6 +16,7 @@ import (
 	"falco/internal/redact"
 	"falco/internal/runner"
 	"falco/internal/web"
+	"falco/internal/workers"
 	"falco/internal/workertools"
 )
 
@@ -116,6 +117,8 @@ func (s *snapshotter) finish() {
 type workerModel struct {
 	inner runner.Model
 	tools *workertools.Tools
+	// workers finds the chat a worker belongs to, for usage accounting.
+	workers *workers.Store
 }
 
 // Next appends the tool reference to the worker's instructions and calls the model.
@@ -123,6 +126,14 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 	if len(req.Definition.Tools) > 0 {
 		if room := maxWorkerInstructionBytes - len(req.Definition.Instructions); room > 0 {
 			req.Definition.Instructions += m.tools.Describe(ctx, req.Definition.Tools, room)
+		}
+	}
+	if req.WorkerID != "" {
+		ctx = context.WithValue(ctx, workerKey{}, req.WorkerID)
+		if m.workers != nil {
+			if origin, err := m.workers.Origin(ctx, req.WorkerID); err == nil && origin != "" {
+				ctx = context.WithValue(ctx, convKey{}, origin)
+			}
 		}
 	}
 	return m.inner.Next(ctx, req)

@@ -358,3 +358,32 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* ---- chat list status icons ---- */
+.conv-icon { flex: none; width: 12px; height: 12px; border-radius: 50%; box-sizing: border-box; }
+.conv-idle { border: 2px solid var(--muted); opacity: .55; }
+.conv-working { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.conv-background { border: 2px solid var(--line); border-top-color: var(--accent); animation: spin 1s linear infinite; }
+.conv-needs { background: #d99a1c; box-shadow: 0 0 0 3px var(--warn-soft); }
+.conv-attention { background: #22a559; box-shadow: 0 0 0 3px var(--ok-soft); }
+.conv-problem { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .conv-working, .conv-background { animation: none; } }
+
+/* ---- notification bell ---- */
+.note-wrap { position: relative; flex: none; }
+.bell { position: relative; }
+.bell-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--bad); color: #fff; font-size: .6875rem; line-height: 16px; text-align: center; }
+.note-panel { position: absolute; right: 0; top: calc(100% + 6px); width: min(420px, calc(100vw - 24px)); max-height: 70vh; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); z-index: 50; padding: 10px; }
+.note-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 2px 4px 8px; }
+.note-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.note-item { display: grid; grid-template-columns: 10px 1fr auto; gap: 4px 10px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
+.note-item.unread { background: var(--accent-soft); }
+.note-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; }
+.note-item.unread .note-dot { background: var(--accent); }
+.note-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.note-item > .btn { grid-column: 2 / -1; justify-self: start; }
+.note-empty { padding: 8px 4px; }
+.note-toast { display: flex; flex-direction: column; gap: 2px; }
+.note-toast a { color: inherit; text-decoration: underline; }
+.note-task_failed, .note-reply_problem { background: var(--bad); color: #fff; }

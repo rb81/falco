@@ -4,6 +4,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -257,8 +258,10 @@ func TestProtectedToolFailureAndStop(t *testing.T) {
 			ctx := context.Background()
 			ws, rs := stores(t, results.Limits{ChunkBytes: 32, MaxBytes: 1024})
 			worker := originWorker(t, ws)
+			calls := 0
 			model := modelFunc(func(context.Context, Request) (Turn, error) {
-				return Turn{Partial: "synthetic-credential", Call: &ToolCall{Name: "search", Arguments: []byte(`{}`)}}, nil
+				calls++
+				return Turn{Partial: "synthetic-credential", Call: &ToolCall{Name: "search", Arguments: []byte(fmt.Sprintf(`{"n":%d}`, calls))}}, nil
 			})
 			var r *Runner
 			tools := toolFunc(func(context.Context, string, string, []byte) (string, error) {
@@ -284,7 +287,9 @@ func TestProtectedToolFailureAndStop(t *testing.T) {
 			}
 			got, _ := ws.Get(ctx, worker.ID)
 			text, count := persistedText(t, rs)
-			if got.Status != wantStatus || count != 2 || text != redact.Marker+" tool"+redact.Marker {
+			// Failures before the last are shown to the model, so they leave more rows.
+			exact := stop && count == 2 && text == redact.Marker+" tool"+redact.Marker
+			if got.Status != wantStatus || (stop && !exact) || (!stop && (count < 2 || strings.Contains(text, "synthetic-credential"))) {
 				t.Fatalf("unsafe tool failure persistence: %#v count=%d", got, count)
 			}
 		})

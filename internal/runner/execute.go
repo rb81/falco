@@ -25,6 +25,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	historyBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
 	var calls, repeats int
 	var previous string
+	toolFailures := 0
 	for {
 		guidanceIDs, stopped, err := r.loadGuidance(ctx, worker.ID, &messages, &historyBytes)
 		if err != nil {
@@ -74,6 +75,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			Skills:            append([]skills.Skill(nil), skillState.active...),
 			SkillIndex:        append([]SkillIndexEntry(nil), skillIndex...),
 			SkillPlaceholders: append([]SkillPlaceholder(nil), skillState.evicted...),
+			WorkerID:          worker.ID,
 			ToolCallsLeft:     worker.Definition.MaxToolCalls - calls,
 			WrapUp:            calls >= worker.Definition.MaxToolCalls || timeRunningOut(ctx, worker.Definition.MaxSeconds),
 		}
@@ -244,7 +246,23 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			if errors.Is(callErr, ErrLimited) {
 				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: callErr}
 			}
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("tool call failed: %w", callErr)}
+			if err := ctx.Err(); err != nil {
+				return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
+			}
+			// A failing tool (a rate limit, a bad page) is told to the model so
+			// it can try something else. Only repeated failures end the worker.
+			toolFailures++
+			if toolFailures >= maxToolFailures {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: fmt.Errorf("tool call failed: %w", callErr)}
+			}
+			text = toolFailureText(callErr)
+			if r.redactor != nil {
+				if text, err = r.redactOutput(text); err != nil {
+					return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: err}
+				}
+			}
+		} else {
+			toolFailures = 0
 		}
 		message := Message{Kind: "tool", Tool: call.Name, ToolCallID: callID, Arguments: string(args),
 			ResultID: saved.ID, Bytes: saved.Bytes, ChunkCount: saved.ChunkCount,
@@ -265,6 +283,19 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			}
 		}
 	}
+}
+
+// maxToolFailures is how many tool calls in a row may fail before the worker
+// gives up. Each earlier failure is reported to the model to work around.
+const maxToolFailures = 3
+
+// toolFailureText is the message the model sees when a tool call fails.
+func toolFailureText(err error) string {
+	msg := err.Error()
+	if len(msg) > 500 {
+		msg = prefix(msg, 500)
+	}
+	return "The tool call failed: " + msg + "\nTry a different tool or approach, or finish with what you already have."
 }
 
 // wrapUp handles the last model turn after the tool budget is spent. The model

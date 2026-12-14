@@ -46,12 +46,14 @@ before its final answer.
 | `logs` | `worker_id`, `after_id`, `limit` (1 to 50) |
 | `load_skill` | `skill_id` (only when skills are configured) |
 | `guide` | `worker_id`, `text` |
+| `resume` | `worker_id`; `extra_tool_calls`, `extra_seconds` (continue a worker that hit a limit, after reviewing it) |
 | `result_info` | `result_id` |
 | `read_result` | `result_id`, `start`, `count` |
 | `search_results` | `query`, `offset`, `limit` |
-| `search_conversation` | `conversation_id`, `query`, `after_id`, `limit` |
+| `search_conversation` | `conversation_id` (optional, defaults to this chat), `query`, `after_id`, `limit` |
 
-Unknown names and fields are rejected. The core binds each model-created
+Unknown names and fields are rejected. A bad call, or a rejected spawn or
+resume, is reported back to the model as an error so it can correct itself. The core binds each model-created
 worker to the current conversation; the model cannot choose its destination.
 The model sees ordered user, assistant, call, tool, review and
 `worker_completion` messages. The latter contains untrusted worker output and

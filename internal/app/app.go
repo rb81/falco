@@ -175,7 +175,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	resolver.OnUsage = func(c context.Context, u inference.UsageRecord) {
 		conv, _ := c.Value(convKey{}).(string)
-		_ = usageStore.Record(context.WithoutCancel(c), conv, u.Model, u.Usage.InputTokens, u.Usage.OutputTokens)
+		worker, _ := c.Value(workerKey{}).(string)
+		_ = usageStore.Record(context.WithoutCancel(c), conv, worker, u.Model, u.Usage.InputTokens, u.Usage.OutputTokens)
 	}
 	catalog, err := inference.NewCatalog(cfg)
 	if err != nil {
@@ -194,7 +195,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, fmt.Errorf("prepare tool skills: %w", err)
 	}
 	a.tools, a.skills = rt, skillStore
-	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools},
+	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools, workers: ws},
 		rt.disp, skillStore, rt.associations(), 64, settings.LoopThreshold, runner.WithRedactorSource(redactor))
 	if err != nil {
 		return nil, fmt.Errorf("build runner: %w", err)

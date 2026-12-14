@@ -21,6 +21,10 @@ import (
 // the right browser.
 type convKey struct{}
 
+// workerKey carries the worker ID in a context so a worker's model calls are
+// recorded against that worker.
+type workerKey struct{}
+
 // LiveLoop is the orchestrator the rest of the application talks to. It
 // forwards every call to the current loop, which Reload may replace. A loop that
 // is replaced finishes the run it already started; conversation state lives in
