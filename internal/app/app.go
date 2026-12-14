@@ -21,6 +21,7 @@ import (
 	"falco/internal/calendar"
 	"falco/internal/channel"
 	"falco/internal/ctxprune"
+	"falco/internal/guardian"
 	"falco/internal/inbox"
 	"falco/internal/inference"
 	"falco/internal/instructions"
@@ -71,6 +72,9 @@ type App struct {
 
 	timers     *timers.Service
 	channel    *channel.Client
+	receiver   *channel.Receiver
+	db         *sql.DB
+	guardSrc   *guardianSource
 	gateway    *orchestrator.Gateway
 	chat       *chatModel
 	runner     *runner.Runner
@@ -176,7 +180,14 @@ func New(ctx context.Context, o Options) (*App, error) {
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})
 	cal := calendar.New(engine, pluginStore, policy, calendar.Options{HTTPClient: o.HTTPClient})
 	chanRecords := channel.NewStore(db)
-	chn := channel.New(engine, pluginStore, policy, chanRecords, channel.Options{})
+	guardSrc := &guardianSource{config: cfg}
+	a.guardSrc = guardSrc
+	a.db = db
+	chn := channel.New(engine, pluginStore, policy, chanRecords, channel.Options{
+		Judge:  guardian.New(guardSrc),
+		Notify: a.notifyInbound,
+	})
+	a.receiver = channel.NewReceiver(chn, channel.ReceiverOptions{})
 	// Calendar tools follow each instance's stored access level; do this
 	// before tools are bound so the first run already sees them.
 	if err := cal.SyncAll(ctx); err != nil {
@@ -213,6 +224,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	guardSrc.resolver = resolver
 	instr := instructions.New(db)
 	// Every model call gets a fresh date, time and place note.
 	resolver.Context = func(c context.Context) string {
@@ -323,7 +335,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
-		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
+		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
 		Usage: usageStore, Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
@@ -339,8 +351,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
+	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()
 	go func() { defer wg.Done(); a.Waker.Run(ctx) }()
 	a.recoverConversations(ctx)

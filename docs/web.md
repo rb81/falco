@@ -56,7 +56,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   attributed to a conversation and are not included.
 - Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
   `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
-  `POST models/test`, `PUT roles/{orchestrator|worker}`,
+  `POST models/test`, `PUT roles/{orchestrator|worker|guardian}`,
   `PUT|DELETE worker-models/{name}`. Saving a role or worker model first runs a
   text test and a tool-call test; a failing choice is **not** saved (422). A
   failure carries a plain-words `hint`. A worker model may set `mode` to
@@ -83,7 +83,9 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   changing `access` resyncs tools at once. See [calendar](calendar.md).
 - Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `PUT/DELETE channels/{id}` and `POST channels/{id}/test` which sends a test message to `{recipient}`),
   `contacts` (`GET`, `POST`, `PUT/DELETE contacts/{id}` with `status` and `is_approver`),
-  `channel-messages` (`GET ?status=held`, `POST …/{id}/release` with `approve_recipients`, `POST …/{id}/discard`)
+  `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`).
+  A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.
+  Block a sender with `PUT contacts/{id}` and `status: blocked`
   and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). See [channels](channels.md) and [timers](timers.md).
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,

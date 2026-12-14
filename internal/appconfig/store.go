@@ -25,6 +25,8 @@ var (
 const (
 	RoleOrchestrator = "orchestrator"
 	RoleWorker       = "worker"
+	// RoleGuardian is the model that judges inbound material against a policy.
+	RoleGuardian = "guardian"
 )
 
 // RoleModel binds an agent role to an inference plugin instance, model and streaming preference.
@@ -123,7 +125,7 @@ func NewStore(db *sql.DB) *Store {
 
 // SetRole configures the inference instance, model and streaming default for an agent role.
 func (s *Store) SetRole(ctx context.Context, cfg RoleModel) error {
-	if (cfg.Role != RoleOrchestrator && cfg.Role != RoleWorker) ||
+	if (cfg.Role != RoleOrchestrator && cfg.Role != RoleWorker && cfg.Role != RoleGuardian) ||
 		!validText(cfg.InstanceID, 128) || !validText(cfg.Model, 256) {
 		return ErrInvalid
 	}
@@ -151,7 +153,7 @@ func (s *Store) SetRole(ctx context.Context, cfg RoleModel) error {
 
 // GetRole returns the configured model for a role, or ErrNotFound if unconfigured.
 func (s *Store) GetRole(ctx context.Context, role string) (RoleModel, error) {
-	if role != RoleOrchestrator && role != RoleWorker {
+	if role != RoleOrchestrator && role != RoleWorker && role != RoleGuardian {
 		return RoleModel{}, ErrInvalid
 	}
 	var cfg RoleModel

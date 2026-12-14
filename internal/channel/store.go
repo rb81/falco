@@ -31,6 +31,10 @@ const (
 	MsgFailed    = "failed"
 	MsgUncertain = "uncertain"
 	MsgDiscarded = "discarded"
+	// Inbound messages are received (shown to the agent) or quarantined
+	// (hidden from every agent until the user decides).
+	MsgQuarantined = "quarantined"
+	MsgReceived    = "received"
 )
 
 // Errors returned by the store.
@@ -77,6 +81,7 @@ type Message struct {
 	ProviderRef    string      `json:"provider_ref,omitempty"`
 	IdempotencyKey string      `json:"-"`
 	Detail         string      `json:"detail,omitempty"`
+	Verdict        string      `json:"verdict,omitempty"`
 	CreatedAt      string      `json:"created_at"`
 	UpdatedAt      string      `json:"updated_at"`
 }
@@ -200,12 +205,12 @@ func (s *Store) DeleteContact(ctx context.Context, id int64) error {
 	return nil
 }
 
-const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, created_at, updated_at`
+const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, created_at, updated_at`
 
 func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var rec string
-	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.CreatedAt, &m.UpdatedAt)
+	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.CreatedAt, &m.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -226,9 +231,9 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		return 0, err
 	}
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '', ?, ?, ?, ?)`,
-		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.IdempotencyKey, m.Detail, ts, ts)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '', ?, ?, ?, ?, ?)`,
+		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.IdempotencyKey, m.Detail, m.Verdict, ts, ts)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return 0, ErrDuplicate
@@ -312,4 +317,48 @@ func cleanName(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// Cursor returns where an instance's inbox was last read, or "" if never.
+func (s *Store) Cursor(ctx context.Context, instanceID string) (string, error) {
+	var c string
+	err := s.db.QueryRowContext(ctx, `SELECT cursor FROM channel_cursors WHERE instance_id = ?`, instanceID).Scan(&c)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return c, err
+}
+
+// SetCursor remembers where an instance's inbox has been read up to.
+func (s *Store) SetCursor(ctx context.Context, instanceID, cursor string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO channel_cursors(instance_id, cursor, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(instance_id) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`, instanceID, cursor, now())
+	return err
+}
+
+// CountMessages counts messages in one direction and status.
+func (s *Store) CountMessages(ctx context.Context, direction, status string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM channel_messages WHERE direction = ? AND status = ?`, direction, status).Scan(&n)
+	return n, err
+}
+
+// ListReceived returns the received (visible to agents) messages of one
+// instance, newest first. Quarantined messages are never returned.
+func (s *Store) ListReceived(ctx context.Context, instanceID string, limit int) ([]Message, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+` FROM channel_messages
+		WHERE instance_id = ? AND direction = 'in' AND status = 'received' ORDER BY id DESC LIMIT ?`, instanceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }

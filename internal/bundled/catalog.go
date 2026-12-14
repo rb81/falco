@@ -48,6 +48,7 @@ func entries() []Entry {
 		}}},
 		{Source: CalDAV},
 		{Source: SMTP},
+		{Source: IMAP},
 	}
 }
 

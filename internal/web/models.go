@@ -111,7 +111,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 		providers = append(providers, viewInstance(in))
 	}
 	roles := map[string]*roleView{}
-	for _, role := range []string{appconfig.RoleOrchestrator, appconfig.RoleWorker} {
+	for _, role := range []string{appconfig.RoleOrchestrator, appconfig.RoleWorker, appconfig.RoleGuardian} {
 		rm, err := s.d.Config.GetRole(ctx, role)
 		switch {
 		case err == nil:
@@ -322,7 +322,7 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx := r.Context()
-	for _, role := range []string{appconfig.RoleOrchestrator, appconfig.RoleWorker} {
+	for _, role := range []string{appconfig.RoleOrchestrator, appconfig.RoleWorker, appconfig.RoleGuardian} {
 		if rm, err := s.d.Config.GetRole(ctx, role); err == nil && rm.InstanceID == id {
 			s.fail(w, http.StatusConflict, "this provider is used by the "+role+" role; choose another model first")
 			return
@@ -500,7 +500,7 @@ func (s *Server) testModelEndpoint(w http.ResponseWriter, r *http.Request) {
 // failing choice leaves the previous working one in place.
 func (s *Server) putRole(w http.ResponseWriter, r *http.Request) {
 	role := r.PathValue("role")
-	if role != appconfig.RoleOrchestrator && role != appconfig.RoleWorker {
+	if role != appconfig.RoleOrchestrator && role != appconfig.RoleWorker && role != appconfig.RoleGuardian {
 		s.fail(w, http.StatusNotFound, "unknown role")
 		return
 	}
@@ -512,7 +512,8 @@ func (s *Server) putRole(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, false)
+	// The guardian only reads and answers; it never calls tools.
+	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, role == appconfig.RoleGuardian)
 	if !s.testReply(w, r, in.InstanceID, in.Model, res, err, false) {
 		return
 	}

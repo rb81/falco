@@ -38,7 +38,13 @@ func (s *Server) channelRoutes(m *http.ServeMux) {
 }
 
 // channelView is one messaging account with its level, health and tools.
-type channelView = calendarView
+type channelView struct {
+	calendarView
+	// ReceiveOnly accounts only fetch mail; they have no send tool.
+	ReceiveOnly bool `json:"receive_only,omitempty"`
+	// ReceiveError is the latest problem fetching messages, or empty.
+	ReceiveError string `json:"receive_error,omitempty"`
+}
 
 // channelAccessLevels lists the channel access levels, least access first.
 func channelAccessLevels() []accessView {
@@ -79,7 +85,14 @@ func (s *Server) getChannels(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusInternalServerError, "could not load channels")
 			return
 		}
-		out = append(out, v)
+		cv := channelView{calendarView: v}
+		if p, err := s.d.Plugins.GetPlugin(r.Context(), in.PluginID, in.PluginVersion); err == nil && p.Meta.Inbound != nil {
+			cv.ReceiveOnly = p.Meta.Inbound.ReceiveOnly
+			if s.d.Receiver != nil {
+				cv.ReceiveError = s.d.Receiver.LastError(in.ID)
+			}
+		}
+		out = append(out, cv)
 	}
 	s.json(w, http.StatusOK, map[string]any{
 		"channels": out, "plugins": kinds, "access_levels": channelAccessLevels(), "default_access": pluginmeta.DefaultAccess(channel.Adapter),
@@ -414,7 +427,7 @@ func (s *Server) discardMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.d.Channel.Discard(r.Context(), id); err != nil {
-		s.fail(w, http.StatusConflict, "the message is no longer held")
+		s.fail(w, http.StatusConflict, "the message is no longer held or quarantined")
 		return
 	}
 	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
@@ -471,14 +484,21 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := s.d.Plugins.GetPlugin(r.Context(), cur.PluginID, cur.PluginVersion)
-	if err != nil || len(p.Meta.Identifiers) == 0 {
-		s.fail(w, http.StatusBadRequest, "this account cannot send messages")
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "this account cannot be tested")
 		return
 	}
-	to, err := channel.NormalizeIdentifier(p.Meta.Identifiers[0], in.Recipient)
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "enter a valid "+p.Meta.Identifiers[0]+" to receive the test")
-		return
+	// A receive-only account just checks the login; it has nobody to send to.
+	to := ""
+	if p.Meta.Inbound == nil || !p.Meta.Inbound.ReceiveOnly {
+		if len(p.Meta.Identifiers) == 0 {
+			s.fail(w, http.StatusBadRequest, "this account cannot send messages")
+			return
+		}
+		if to, err = channel.NormalizeIdentifier(p.Meta.Identifiers[0], in.Recipient); err != nil {
+			s.fail(w, http.StatusBadRequest, "enter a valid "+p.Meta.Identifiers[0]+" to receive the test")
+			return
+		}
 	}
 	if _, err := s.d.Channel.Test(r.Context(), cur.ID, to); err != nil {
 		msg, code := "the server could not be reached or gave an invalid reply", http.StatusBadGateway
@@ -501,5 +521,5 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setHealth(cur.ID, "ok", "")
-	s.json(w, http.StatusOK, map[string]any{"sent_to": to})
+	s.json(w, http.StatusOK, map[string]any{"sent_to": to, "checked": to == ""})
 }

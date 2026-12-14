@@ -105,4 +105,13 @@ A plugin with `adapter: channel` also declares:
 - `permissions.socket_secrets`: secret settings the core may write into a
   socket on the plugin's behalf, after TLS. The plugin never sees them.
 
+- `inbound` (optional): lets the plugin receive messages. `scale` lists 2–5
+  verdicts, most severe first (`malicious`, `undetermined`, `benign`). `checks`
+  is a list of 1–16 short statements the [guardian](guardian.md) compares each
+  message against. `quarantine_at` is the verdict (or `all`) at which a message
+  is held. `threshold_setting` (optional) names an enum setting so the user can
+  choose a stricter level; its options must be scale verdicts or `all`. `watch`
+  says the plugin has a `watch` operation. `receive_only` means the plugin never
+  sends: it gets no `send` tool.
+
 See [channels](channels.md).

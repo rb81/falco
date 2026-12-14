@@ -47,6 +47,27 @@ type Socket struct {
 	SecuritySetting string `yaml:"security_setting"`
 }
 
+// Inbound is what a channel declares to receive messages. The core fetches
+// them, has the guardian judge each one against Checks, and quarantines any
+// whose verdict is at or beyond the threshold. Scale lists the verdicts the
+// guardian may give, most severe first (for example malicious, undetermined,
+// benign). The threshold is the plugin's own (QuarantineAt) unless it names a
+// setting (ThresholdSetting) so the user can choose; the setting is an enum
+// whose options are scale values or "all".
+type Inbound struct {
+	Scale            []string `yaml:"scale"`
+	Checks           []string `yaml:"checks"`
+	QuarantineAt     string   `yaml:"quarantine_at"`
+	ThresholdSetting string   `yaml:"threshold_setting"`
+	// Watch says the plugin implements the "watch" operation (wait for news).
+	Watch bool `yaml:"watch"`
+	// ReceiveOnly says the plugin cannot send; the adapter offers no send tool.
+	ReceiveOnly bool `yaml:"receive_only"`
+}
+
+// QuarantineAll is the threshold value that quarantines every inbound message.
+const QuarantineAll = "all"
+
 // Limits for channel declarations.
 const (
 	maxActions      = 16
@@ -57,14 +78,14 @@ const (
 var (
 	actionPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 	// reservedActions are operation names the adapter owns.
-	reservedActions = []string{"send", "fetch", "get_message", "list_contacts", "list_messages"}
+	reservedActions = []string{"send", "fetch", "watch", "get_message", "list_contacts", "list_messages"}
 )
 
 // validateChannel checks channel-only fields and the socket declarations,
 // which any adapter could in principle use. settings maps setting names to types.
 func validateChannel(m *Metadata, settings map[string]string) error {
-	if m.Adapter != "channel" && (m.Identifiers != nil || m.Actions != nil) {
-		return fmt.Errorf("identifiers and actions are only defined for channel plugins")
+	if m.Adapter != "channel" && (m.Identifiers != nil || m.Actions != nil || m.Inbound != nil) {
+		return fmt.Errorf("identifiers, actions and inbound are only defined for channel plugins")
 	}
 	if err := validateSockets(m, settings); err != nil {
 		return err
@@ -76,6 +97,9 @@ func validateChannel(m *Metadata, settings map[string]string) error {
 		return fmt.Errorf("a channel plugin must declare identifiers")
 	}
 	if err := uniqueAllowed("identifiers", m.Identifiers, map[string]bool{"email": true, "phone": true, "handle": true, "id": true}); err != nil {
+		return err
+	}
+	if err := validateInbound(m, settings); err != nil {
 		return err
 	}
 	if len(m.Actions) > maxActions {
@@ -170,6 +194,55 @@ func validateSockets(m *Metadata, settings map[string]string) error {
 	}
 	if len(p.SocketSecrets) > 0 && !hasTCP {
 		return fmt.Errorf("socket_secrets require the tcp helper")
+	}
+	return nil
+}
+
+var verdictPattern = regexp.MustCompile(`^[a-z][a-z_]{0,23}$`)
+
+// validateInbound checks the inbound declaration of a channel plugin.
+func validateInbound(m *Metadata, settings map[string]string) error {
+	in := m.Inbound
+	if in == nil {
+		return nil
+	}
+	if len(in.Scale) < 2 || len(in.Scale) > 5 {
+		return fmt.Errorf("inbound: scale needs two to five verdicts")
+	}
+	seen := map[string]bool{}
+	for _, v := range in.Scale {
+		if !verdictPattern.MatchString(v) || v == QuarantineAll || seen[v] {
+			return fmt.Errorf("inbound: invalid or duplicate verdict %q", v)
+		}
+		seen[v] = true
+	}
+	if len(in.Checks) == 0 || len(in.Checks) > 16 {
+		return fmt.Errorf("inbound: one to sixteen checks are required")
+	}
+	for _, c := range in.Checks {
+		if strings.TrimSpace(c) == "" || len(c) > 400 {
+			return fmt.Errorf("inbound: each check is required and limited to 400 bytes")
+		}
+	}
+	// The least severe verdict means "fine"; quarantining at it is "all".
+	if in.QuarantineAt != QuarantineAll && (!seen[in.QuarantineAt] || in.QuarantineAt == in.Scale[len(in.Scale)-1]) {
+		return fmt.Errorf("inbound: quarantine_at must be a verdict other than the least severe, or %q", QuarantineAll)
+	}
+	if in.ThresholdSetting == "" {
+		return nil
+	}
+	if settings[in.ThresholdSetting] != "enum" {
+		return fmt.Errorf("inbound: threshold_setting must name an enum setting")
+	}
+	for _, s := range m.Settings {
+		if s.Name != in.ThresholdSetting {
+			continue
+		}
+		for _, o := range s.Options {
+			if o != QuarantineAll && (!seen[o] || o == in.Scale[len(in.Scale)-1]) {
+				return fmt.Errorf("inbound: threshold option %q is not a quarantinable verdict", o)
+			}
+		}
 	}
 	return nil
 }

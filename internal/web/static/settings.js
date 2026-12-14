@@ -194,7 +194,8 @@ async function modelsTab(box) {
     if (!m) return;
     models = m;
     box.replaceChildren(providersCard(), roleCard("Chat model", "The model that talks with you and decides what to do. It must be able to call tools; saving runs a quick check.", "orchestrator"),
-      roleCard("Background task model", "Used for background tasks. Leave it unset to use the chat model. A cheaper, faster model often works well here.", "worker"), presetsCard());
+      roleCard("Background task model", "Used for background tasks. Leave it unset to use the chat model. A cheaper, faster model often works well here.", "worker"),
+      roleCard("Guardian model", "Checks incoming messages before the agent sees them, and holds suspicious ones for you. It only reads and answers, so any model that replies with text will do; a careful one is best. Without it, incoming messages are held for you.", "guardian"), presetsCard());
   };
 
   // providersCard lists connected providers with add, key and remove actions.
@@ -570,9 +571,9 @@ async function accountsTab(box, cfg) {
     }, "Access level for " + c.name);
     const p = pluginOf(c.plugin_id);
     const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
-    const detail = [p ? p.name : ""].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).filter(Boolean).join(" · ");
+    const detail = [p ? p.name : ""].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).concat(c.receive_error ? ["Receiving failed: " + c.receive_error] : []).filter(Boolean).join(" · ");
     const secrets = p ? p.settings.filter((st) => st.type === "secret") : [];
-    const actions = h("div", { class: "row" }, c.enabled ? button(cfg.testPrompt ? "Send a test" : "Check now", () => (cfg.testPrompt ? testByMessage(c, slot) : test(c, slot)), "small") : null,
+    const actions = h("div", { class: "row" }, c.enabled ? button(cfg.testPrompt && !c.receive_only ? "Send a test" : "Check now", () => (cfg.testPrompt && !c.receive_only ? testByMessage(c, slot) : test(c, slot)), "small") : null,
       button("Rename", () => renameAccount(c), "small ghost"),
       secrets.length ? button("Change " + secrets.map((st) => st.label.toLowerCase()).join(" / "), () => setSecrets(c, secrets), "small ghost") : null,
       button("Remove", () => removeAccount(c), "small ghost danger"));
@@ -696,10 +697,11 @@ function channelExtras(box, isGone) {
   const who = (m) => m.recipients.map((r) => (r.name ? r.name + " <" + r.identifier + ">" : r.identifier)).join(", ");
 
   async function draw() {
-    const [held, contacts, tm] = await Promise.all([
-      load("/api/channel-messages?status=held"), load("/api/contacts"), load("/api/timers")]);
-    if (gone || isGone() || !held || !contacts || !tm) return;
-    wrap.replaceChildren(heldSection(held.messages), contactSection(contacts.contacts), timerSection(tm.timers));
+    const [held, quar, contacts, tm, guard] = await Promise.all([
+      load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), load("/api/contacts"), load("/api/timers"), load("/api/models")]);
+    if (gone || isGone() || !held || !quar || !contacts || !tm) return;
+    const noGuardian = !!(guard && guard.roles && !guard.roles.guardian);
+    wrap.replaceChildren(heldSection(held.messages), quarantineSection(quar.messages, contacts.contacts, noGuardian), contactSection(contacts.contacts), timerSection(tm.timers));
   }
   const act = async (p) => { const r = await p; if (!r.ok) toast(errMsg(r), "bad"); draw(); };
 
@@ -712,6 +714,31 @@ function channelExtras(box, isGone) {
         button("Discard", () => act(api("POST", "/api/channel-messages/" + m.id + "/discard")), "small ghost danger"))));
     return h("div", { class: "stack" }, h("h3", {}, "Waiting for you"),
       cards.length ? cards : h("p", { class: "hint" }, "Nothing is waiting. Messages to people you have not approved yet appear here before anything is sent."));
+  }
+
+  // quarantineSection lists incoming messages the agent cannot see. The text
+  // is shown as plain text only; the user decides to release, block or discard.
+  function quarantineSection(list, contacts, noGuardian) {
+    const cards = list.map((m) => {
+      const from = m.recipients[0] || { identifier: "unknown" };
+      const known = contacts.find((c) => c.identifier === from.identifier && c.plugin_id === m.plugin_id);
+      return h("section", { class: "card" },
+        h("h3", {}, m.subject || "(no subject)"),
+        h("p", { class: "hint" }, "From: " + (from.name ? from.name + " <" + from.identifier + ">" : from.identifier) + " · verdict: " + (m.verdict || "unchecked")),
+        m.detail ? h("p", { class: "hint" }, m.detail) : null,
+        h("pre", { class: "plain" }, m.body),
+        h("div", { class: "row" },
+          button("Release to the agent", () => act(api("POST", "/api/channel-messages/" + m.id + "/release", {})), "primary small"),
+          known && known.status !== "blocked" ? button("Block sender and discard", async () => {
+            await api("PUT", "/api/contacts/" + known.id, { status: "blocked" });
+            act(api("POST", "/api/channel-messages/" + m.id + "/discard"));
+          }, "small ghost") : null,
+          button("Discard", () => act(api("POST", "/api/channel-messages/" + m.id + "/discard")), "small ghost danger")));
+    });
+    return h("div", { class: "stack" }, h("h3", {}, "Quarantined"),
+      noGuardian ? h("p", { class: "notice bad" }, "No guardian model is set, so every incoming message is quarantined. Choose one in Settings, Models.") : null,
+      h("p", { class: "hint" }, "Incoming messages the guardian flagged. The agent cannot see them until you release one."),
+      cards.length ? cards : h("p", { class: "hint" }, "Nothing is quarantined."));
   }
 
   function contactSection(list) {

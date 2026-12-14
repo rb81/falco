@@ -22,3 +22,8 @@ var CalDAV string
 //
 //go:embed smtp.js
 var SMTP string
+
+// IMAP is the bundled receive-only email plugin for the channel adapter.
+//
+//go:embed imap.js
+var IMAP string

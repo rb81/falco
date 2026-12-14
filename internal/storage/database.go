@@ -14,7 +14,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 19
+const CurrentSchemaVersion = 20
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -191,6 +191,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := upgradePluginsAdapters(ctx, tx, version); err != nil {
 		return err
 	}
+	if err := upgradeModelRoles(ctx, tx, version); err != nil {
+		return err
+	}
 	if version < 10 {
 		if err := installTableGroup(ctx, tx, applicationTables, false); err != nil {
 			return fmt.Errorf("create application schema: %w", err)
@@ -229,6 +232,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV19(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV20(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -330,7 +336,7 @@ var applicationTables = []auxiliaryTable{
  PRIMARY KEY(instance_id, name)
 )`},
 	{"model_roles", `CREATE TABLE model_roles (
- role TEXT PRIMARY KEY CHECK(role IN ('orchestrator', 'worker')),
+ role TEXT PRIMARY KEY CHECK(role IN ('orchestrator', 'worker', 'guardian')),
  instance_id TEXT NOT NULL REFERENCES plugin_instances(id),
  model TEXT NOT NULL,
  stream INTEGER NOT NULL DEFAULT 1 CHECK(stream IN (0, 1)),
@@ -766,6 +772,96 @@ func migrateV19(ctx context.Context, tx *sql.Tx, version int) error {
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate to version 19: %w", err)
+		}
+	}
+	return nil
+}
+
+// upgradeModelRoles rebuilds the model role table so it also accepts the
+// guardian role. It runs before the application tables are checked, and only
+// when the stored table is exactly the previous definition.
+func upgradeModelRoles(ctx context.Context, tx *sql.Tx, version int) error {
+	if version < 10 || version >= 20 {
+		return nil
+	}
+	var want string
+	for _, t := range applicationTables {
+		if t.name == "model_roles" {
+			want = t.sql
+		}
+	}
+	old := strings.Replace(want, "'orchestrator', 'worker', 'guardian'", "'orchestrator', 'worker'", 1)
+	var def sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'model_roles'`).Scan(&def)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect model roles table: %w", err)
+	}
+	if !def.Valid || normalizeSchema(def.String) != normalizeSchema(old) {
+		return nil
+	}
+	for _, stmt := range []string{
+		`PRAGMA defer_foreign_keys = ON`,
+		`CREATE TEMP TABLE model_roles_backup AS SELECT * FROM model_roles`,
+		`DROP TABLE model_roles`,
+		want,
+		`INSERT INTO model_roles SELECT * FROM model_roles_backup`,
+		`DROP TABLE model_roles_backup`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("rebuild model roles table: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV20 adds what receiving messages needs: the message log learns the
+// "quarantined" and "received" states and a verdict, and each channel instance
+// gets a cursor remembering how far its inbox has been read. The cursor goes
+// with the instance; the messages stay, like all message records.
+func migrateV20(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 20 {
+		return nil
+	}
+	for _, stmt := range []string{
+		`PRAGMA defer_foreign_keys = ON`,
+		`CREATE TEMP TABLE channel_messages_backup AS SELECT * FROM channel_messages`,
+		`DROP TABLE channel_messages`,
+		`CREATE TABLE channel_messages (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ plugin_id TEXT NOT NULL,
+ instance_id TEXT NOT NULL,
+ direction TEXT NOT NULL CHECK(direction IN ('out', 'in')),
+ status TEXT NOT NULL CHECK(status IN ('held', 'sending', 'sent', 'failed', 'uncertain', 'discarded', 'quarantined', 'received')),
+ recipients_json TEXT NOT NULL CHECK(length(recipients_json) <= 65536),
+ subject TEXT NOT NULL CHECK(length(subject) <= 998),
+ body TEXT NOT NULL CHECK(length(body) <= 200000),
+ attachments_json TEXT NOT NULL CHECK(length(attachments_json) <= 65536),
+ thread_id TEXT NOT NULL CHECK(length(thread_id) <= 998),
+ provider_ref TEXT NOT NULL CHECK(length(provider_ref) <= 998),
+ idempotency_key TEXT NOT NULL UNIQUE,
+ detail TEXT NOT NULL CHECK(length(detail) <= 500),
+ verdict TEXT NOT NULL DEFAULT '' CHECK(length(verdict) <= 32),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+)`,
+		`INSERT INTO channel_messages(id, plugin_id, instance_id, direction, status, recipients_json, subject, body,
+ attachments_json, thread_id, provider_ref, idempotency_key, detail, created_at, updated_at)
+ SELECT id, plugin_id, instance_id, direction, status, recipients_json, subject, body,
+ attachments_json, thread_id, provider_ref, idempotency_key, detail, created_at, updated_at FROM channel_messages_backup`,
+		`DROP TABLE channel_messages_backup`,
+		`CREATE INDEX IF NOT EXISTS channel_messages_status ON channel_messages(direction, status, id)`,
+		`CREATE TABLE IF NOT EXISTS channel_cursors (
+ instance_id TEXT PRIMARY KEY REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ cursor TEXT NOT NULL CHECK(length(cursor) <= 512),
+ updated_at TEXT NOT NULL
+)`,
+		"PRAGMA user_version = 20",
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 20: %w", err)
 		}
 	}
 	return nil

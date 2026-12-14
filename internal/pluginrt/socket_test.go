@@ -199,3 +199,36 @@ func TestSocketLineLimit(t *testing.T) {
 		t.Fatal("oversized line must abort the call")
 	}
 }
+
+// TestSocketReadLineTimeout checks readLine(ms) returns null when the server
+// is quiet, keeps a half-received line, and the socket works afterwards.
+func TestSocketReadLineTimeout(t *testing.T) {
+	out, err := runSocketPlugin(t, "tls", `export default { async talk() {
+		const c = await tcp.open({socket: "mail"});
+		const quiet = await c.readLine(50);
+		await c.write("GO\r\n");
+		const first = await c.readLine(0);
+		const part = await c.readLine(50);
+		const rest = await c.readLine(0);
+		return {quiet, first, part, rest};
+	} };`, func(conn net.Conn, cfg *tls.Config) {
+		tc := tls.Server(conn, cfg)
+		defer tc.Close()
+		if tc.Handshake() != nil {
+			return
+		}
+		r := bufio.NewReader(tc)
+		_, _ = r.ReadString('\n')
+		_, _ = tc.Write([]byte("hello\r\nhal"))
+		time.Sleep(300 * time.Millisecond)
+		_, _ = tc.Write([]byte("f\r\n"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"quiet":null`, `"first":"hello"`, `"part":null`, `"rest":"half"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s in %s", want, out)
+		}
+	}
+}

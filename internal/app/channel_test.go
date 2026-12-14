@@ -111,3 +111,34 @@ func TestChannelFlow(t *testing.T) {
 		t.Fatalf("messages lost after uninstall: %s", got)
 	}
 }
+
+// TestReceiveOnlyAccount installs the IMAP plugin and checks that its account
+// is shown as receive only, that testing it needs no recipient (and fails
+// plainly when the server is unreachable), and that the guardian model role
+// exists but is empty until the user chooses one.
+func TestReceiveOnlyAccount(t *testing.T) {
+	const secret = "s3cret-imap-pw"
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+
+	c.must(http.StatusNoContent, "POST", "/api/plugins/imap/install", nil)
+	c.must(http.StatusCreated, "POST", "/api/channels", map[string]any{"id": "inbox", "name": "Inbox", "plugin_id": "imap", "approve": true, "access": "read",
+		"settings": map[string]any{"host": "mail.invalid", "port": 993, "security": "tls", "username": "me",
+			"password": secret, "mailbox": "INBOX", "quarantine_level": "all"}})
+	list := c.must(http.StatusOK, "GET", "/api/channels", nil)
+	if !strings.Contains(list, `"receive_only":true`) || strings.Contains(list, secret) || strings.Contains(list, `"tools":["get_message","list_contacts","list_messages","send"`) {
+		t.Fatalf("channel list: %s", list)
+	}
+	code, text := c.do("POST", "/api/channels/inbox/test", map[string]any{})
+	if code != http.StatusBadGateway || strings.Contains(text, secret) {
+		t.Fatalf("test of unreachable server: %d %s", code, text)
+	}
+	if models := c.must(http.StatusOK, "GET", "/api/models", nil); !strings.Contains(models, `"guardian":null`) {
+		t.Fatalf("the guardian role must be listed and empty: %s", models)
+	}
+	if q := c.must(http.StatusOK, "GET", "/api/channel-messages?status=quarantined", nil); !strings.Contains(q, `"messages":[]`) {
+		t.Fatalf("quarantine list: %s", q)
+	}
+}

@@ -37,6 +37,8 @@ type Metadata struct {
 	// Identifiers and Actions are only defined for the channel adapter.
 	Identifiers []string `yaml:"identifiers"`
 	Actions     []Action `yaml:"actions"`
+	// Inbound declares that a channel can receive messages; see channel.go.
+	Inbound *Inbound `yaml:"inbound"`
 }
 
 // Preset is a ready-made starting point for a new instance, such as a known

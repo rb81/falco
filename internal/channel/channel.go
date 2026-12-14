@@ -72,6 +72,12 @@ type Options struct {
 	Dialer pluginrt.SocketDialer
 	// HTTPClient overrides the egress transport (tests only).
 	HTTPClient pluginrt.HTTPTransport
+	// Judge checks inbound messages. Without it every inbound message is
+	// quarantined, because nothing could vouch for it.
+	Judge Judge
+	// Notify tells the agent side that a message arrived (it must not carry
+	// the sender's text). It may be nil.
+	Notify func(ctx context.Context, text string) error
 }
 
 // Client runs channel operations for stored plugin instances. It implements
@@ -119,6 +125,11 @@ func (c *Client) instance(ctx context.Context, instanceID string) (plugins.Insta
 
 // invoke runs one plugin operation and returns its raw JSON output.
 func (c *Client) invoke(ctx context.Context, inst plugins.Instance, op string, req map[string]any) ([]byte, error) {
+	return c.invokeFor(ctx, inst, op, req, c.opts.CallTimeout)
+}
+
+// invokeFor is invoke with its own time limit, for calls that wait for news.
+func (c *Client) invokeFor(ctx context.Context, inst plugins.Instance, op string, req map[string]any, timeout time.Duration) ([]byte, error) {
 	call, settings, err := c.plugins.RuntimeConfig(ctx, inst.ID)
 	if err != nil {
 		if errors.Is(err, plugins.ErrUnapproved) {
@@ -129,12 +140,12 @@ func (c *Client) invoke(ctx context.Context, inst plugins.Instance, op string, r
 	req["settings"] = settings
 	call.Operation = op
 	call.Request = req
-	call.Limits = pluginrt.Limits{Timeout: c.opts.CallTimeout}
+	call.Limits = pluginrt.Limits{Timeout: timeout}
 	call.State = pluginrt.NewMemoryStateStore()
 	call.Logger = c.opts.Logger
 	call.HTTPClient = c.opts.HTTPClient
 	call.Dialer = c.opts.Dialer
-	ctx, cancel := context.WithTimeout(ctx, c.opts.CallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := c.engine.Call(ctx, call)
 	if err != nil {

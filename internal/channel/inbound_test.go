@@ -1,0 +1,264 @@
+// These tests check receiving: the fetch loop and cursor, the guardian
+// verdict deciding quarantine, the user-set threshold, blocked and repeated
+// messages, that agents can never read quarantined mail, and release/discard.
+package channel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"falco/internal/guardian"
+	"falco/internal/pluginrt"
+)
+
+const inboundPlugin = `/*
+---
+id: testmail
+name: Test mail
+version: 1.0.0
+adapter: channel
+purpose: Test channel.
+identifiers: [email]
+permissions:
+  helpers: [log]
+settings:
+  - { name: level, label: Level, type: enum, options: [all, undetermined, malicious], default: undetermined }
+inbound:
+  scale: [malicious, undetermined, benign]
+  checks: [Phishing]
+  quarantine_at: undetermined
+  threshold_setting: level
+  watch: true
+---
+*/
+throw new Error('not executed');`
+
+// fakeJudge gives each message the verdict named in its body.
+type fakeJudge struct {
+	mu       sync.Mutex
+	policies []guardian.Policy
+}
+
+// Judge returns a verdict from the first word of the material's body.
+func (j *fakeJudge) Judge(_ context.Context, material string, p guardian.Policy) guardian.Verdict {
+	j.mu.Lock()
+	j.policies = append(j.policies, p)
+	j.mu.Unlock()
+	level := "benign"
+	for _, v := range p.Scale {
+		if strings.Contains(material, "verdict:"+v) {
+			level = v
+		}
+	}
+	v := guardian.Verdict{Level: level, Reasons: []string{"test"}}
+	v.Quarantine = p.Threshold == guardian.All
+	for i, s := range p.Scale {
+		if s == level && p.Threshold != guardian.All {
+			for j, t := range p.Scale {
+				if t == p.Threshold && i <= j {
+					v.Quarantine = true
+				}
+			}
+		}
+	}
+	return v
+}
+
+// inboxFixture builds a fixture whose engine serves the given fetch batches.
+type inboxFixture struct {
+	*fixture
+	judge   *fakeJudge
+	batches []string
+	notes   []string
+	cursors []string
+}
+
+// newInboxFixture sets up an inbound channel; each fetch call pops one batch.
+func newInboxFixture(t *testing.T, batches ...string) *inboxFixture {
+	t.Helper()
+	jf := &inboxFixture{judge: &fakeJudge{}, batches: batches}
+	opts := Options{Judge: jf.judge, Notify: func(_ context.Context, text string) error {
+		jf.notes = append(jf.notes, text)
+		return nil
+	}}
+	jf.fixture = newFixtureWith(t, "read", inboundPlugin, opts)
+	jf.eng.reply = func(c pluginrt.Call) (json.RawMessage, error) {
+		switch c.Operation {
+		case "fetch":
+			jf.cursors = append(jf.cursors, c.Request.(map[string]any)["cursor"].(string))
+			if len(jf.batches) == 0 {
+				return json.RawMessage(`{"cursor":"end","messages":[],"more":false}`), nil
+			}
+			b := jf.batches[0]
+			jf.batches = jf.batches[1:]
+			return json.RawMessage(b), nil
+		case "watch":
+			return json.RawMessage(`{"changed":true}`), nil
+		}
+		return nil, errors.New("unexpected " + c.Operation)
+	}
+	return jf
+}
+
+func msg(id, from, body string) string {
+	return `{"id":"` + id + `","from":{"name":"Eve","identifier":"` + from + `"},"subject":"Sub ` + id + `","body":"` + body + `"}`
+}
+
+// TestInboundFlow covers fetching, verdicts, quarantine, reading and release.
+func TestInboundFlow(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t,
+		`{"cursor":"c1","more":true,"messages":[`+msg("1", "Eve@Example.com", "hello")+`,`+msg("2", "bad@example.com", "verdict:malicious")+`]}`,
+		`{"cursor":"c2","more":false,"messages":[`+msg("3", "x@example.com", "verdict:undetermined")+`,`+msg("1", "eve@example.com", "again")+`]}`)
+	n, err := f.client.Poll(ctx, "mail")
+	if err != nil || n != 3 {
+		t.Fatalf("poll: %d, %v", n, err)
+	}
+	if got := strings.Join(f.cursors, ","); got != ",c1" {
+		t.Fatalf("cursors used: %q", got)
+	}
+	if c, _ := f.client.store.Cursor(ctx, "mail"); c != "c2" {
+		t.Fatalf("cursor %q", c)
+	}
+	if len(f.notes) != 1 || strings.Contains(f.notes[0], "Sub") || !strings.Contains(f.notes[0], "eve@example.com") {
+		t.Fatalf("notes: %q", f.notes)
+	}
+	msgs, _ := f.client.store.ListMessages(ctx, "", "", 10)
+	status := map[string]string{}
+	for _, m := range msgs {
+		status[m.Subject] = m.Status
+	}
+	if status["Sub 1"] != MsgReceived || status["Sub 2"] != MsgQuarantined || status["Sub 3"] != MsgQuarantined {
+		t.Fatalf("statuses: %v", status)
+	}
+	if ct, _ := f.client.store.ListContacts(ctx, "testmail", StatusPending, 10); len(ct) != 3 {
+		t.Fatalf("unknown senders become pending contacts: %d", len(ct))
+	}
+
+	// The agent sees only received mail.
+	out, err := f.exec(t, OpListMessages, `{}`)
+	if err != nil || !strings.Contains(out, "Sub 1") || strings.Contains(out, "Sub 2") || strings.Contains(out, "Sub 3") {
+		t.Fatalf("list: %v %s", err, out)
+	}
+	if out, err = f.exec(t, OpGetMessage, `{"id":1}`); err != nil || !strings.Contains(out, "untrusted") || !strings.Contains(out, "hello") {
+		t.Fatalf("get: %v %s", err, out)
+	}
+	for _, id := range []string{"2", "3", "99"} {
+		if _, err := f.exec(t, OpGetMessage, `{"id":`+id+`}`); !errors.Is(err, ErrInvalidArguments) {
+			t.Fatalf("quarantined or missing message %s readable: %v", id, err)
+		}
+	}
+
+	// The user releases one and discards the other.
+	if err := f.client.Release(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Release(ctx, 3); !errors.Is(err, ErrNotReleasable) {
+		t.Fatalf("second release: %v", err)
+	}
+	if err := f.client.Discard(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(t, OpGetMessage, `{"id":2}`); err == nil {
+		t.Fatal("discarded message readable")
+	}
+	if out, err = f.exec(t, OpGetMessage, `{"id":3}`); err != nil || len(f.notes) != 2 {
+		t.Fatalf("released message: %v %s %d", err, out, len(f.notes))
+	}
+}
+
+// TestInboundThreshold checks the plugin default, the user's setting and that
+// a bad setting value falls back to the plugin default.
+func TestInboundThreshold(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t)
+	for _, c := range []struct{ setting, want string }{
+		{"", "undetermined"}, {"malicious", "malicious"}, {"all", "all"}, {"benign", "undetermined"},
+	} {
+		inst, p, _ := f.client.instance(ctx, "mail")
+		if c.setting != "" {
+			inst.Settings = map[string]any{"level": c.setting}
+		}
+		if got := policyFor(inst, p).Threshold; got != c.want {
+			t.Errorf("setting %q: threshold %q, want %q", c.setting, got, c.want)
+		}
+	}
+}
+
+// TestInboundUnjudgedIsQuarantined checks mail is held when no judge exists.
+func TestInboundUnjudgedIsQuarantined(t *testing.T) {
+	ctx := context.Background()
+	f := newFixtureWith(t, "read", inboundPlugin, Options{})
+	f.eng.reply = func(c pluginrt.Call) (json.RawMessage, error) {
+		return json.RawMessage(`{"cursor":"c","more":false,"messages":[` + msg("1", "a@example.com", "hi") + `]}`), nil
+	}
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := f.client.store.GetMessage(ctx, 1)
+	if m.Status != MsgQuarantined || m.Verdict != guardian.Unchecked {
+		t.Fatalf("got %s %s", m.Status, m.Verdict)
+	}
+}
+
+// TestInboundBlockedAndInvalid checks a blocked sender and a bad address are dropped.
+func TestInboundBlockedAndInvalid(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t,
+		`{"cursor":"c","more":false,"messages":[`+msg("1", "spam@example.com", "hi")+`,`+msg("2", "not-an-address", "hi")+`]}`)
+	ct, _, _ := f.client.store.Touch(ctx, "testmail", "mail", "email", "spam@example.com", "", "inbound")
+	if err := f.client.store.SetContact(ctx, ct.ID, StatusBlocked, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{1, 2} {
+		m, _ := f.client.store.GetMessage(ctx, id)
+		if m.Status != MsgDiscarded || !strings.HasPrefix(m.Detail, "dropped") {
+			t.Fatalf("message %d: %s %q", id, m.Status, m.Detail)
+		}
+	}
+	if len(f.judge.policies) != 0 || len(f.notes) != 0 {
+		t.Fatal("dropped mail reached the guardian or the agent")
+	}
+}
+
+// TestInboundBadReply checks a malformed fetch reply is an error and keeps the cursor.
+func TestInboundBadReply(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t, `{"cursor":"c","messages":[],"more":false,"extra":1}`)
+	if _, err := f.client.Poll(ctx, "mail"); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("got %v", err)
+	}
+	if c, _ := f.client.store.Cursor(ctx, "mail"); c != "" {
+		t.Fatalf("cursor moved to %q", c)
+	}
+}
+
+// TestReceiverLoop checks the background loop fetches, watches and reports errors.
+func TestReceiverLoop(t *testing.T) {
+	f := newInboxFixture(t, `{"cursor":"c","more":false,"messages":[`+msg("1", "a@example.com", "hi")+`]}`)
+	r := NewReceiver(f.client, ReceiverOptions{Rescan: 20 * time.Millisecond, MinCycle: 10 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	deadline := time.After(3 * time.Second)
+	for {
+		if n, _ := f.client.store.CountMessages(context.Background(), "in", MsgReceived); n == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("message never arrived")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+}

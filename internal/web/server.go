@@ -78,7 +78,9 @@ type Deps struct {
 	MCP          *mcpclient.Client
 	Calendar     *calendar.Client
 	Channel      *channel.Client
-	Timers       *timers.Service
+	// Receiver is optional; it supplies each account's latest receive error.
+	Receiver *channel.Receiver
+	Timers   *timers.Service
 	// Bundled is optional; without it no bundled plugins are offered.
 	Bundled *bundled.Catalog
 	Gateway *orchestrator.Gateway

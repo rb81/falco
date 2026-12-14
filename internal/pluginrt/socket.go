@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"falco/internal/httpegress"
@@ -43,6 +44,8 @@ type socketConn struct {
 	host     string
 	security string
 	secure   bool
+	// partial holds the start of a line interrupted by a read timeout.
+	partial []byte
 }
 
 // handleSocket runs one tcp.* operation. The first return value is the JSON
@@ -75,10 +78,12 @@ func (d *callDispatcher) handleSocket(op string, payload []byte) ([]byte, string
 // socketOp dispatches the operation after the common checks.
 func (d *callDispatcher) socketOp(op string, payload []byte) ([]byte, error) {
 	var arg struct {
-		Socket string          `json:"socket"`
-		ID     string          `json:"id"`
-		N      int             `json:"n"`
-		Parts  json.RawMessage `json:"parts"`
+		Socket string `json:"socket"`
+		ID     string `json:"id"`
+		N      int    `json:"n"`
+		// TimeoutMS, for read_line, gives up waiting after that long.
+		TimeoutMS int             `json:"timeout_ms"`
+		Parts     json.RawMessage `json:"parts"`
 	}
 	if err := json.Unmarshal(payload, &arg); err != nil {
 		return nil, ErrInvalidCall
@@ -92,12 +97,13 @@ func (d *callDispatcher) socketOp(op string, payload []byte) ([]byte, error) {
 	if sc == nil {
 		return nil, ErrInvalidCall
 	}
-	if dl, ok := d.ctx.Deadline(); ok {
-		_ = sc.conn.SetDeadline(dl)
-	}
+	// Every call starts from the call's own deadline, clearing any short
+	// wait left by an earlier read_line with a timeout.
+	dl, _ := d.ctx.Deadline()
+	_ = sc.conn.SetDeadline(dl)
 	switch op {
 	case "tcp.read_line":
-		return d.socketReadLine(sc)
+		return d.socketReadLine(sc, arg.TimeoutMS)
 	case "tcp.read":
 		return d.socketRead(sc, arg.N)
 	case "tcp.write":
@@ -209,8 +215,17 @@ func (d *callDispatcher) addRead(n int) error {
 }
 
 // socketReadLine reads one line, without its line ending, up to maxSocketLine.
-func (d *callDispatcher) socketReadLine(sc *socketConn) ([]byte, error) {
-	var line []byte
+func (d *callDispatcher) socketReadLine(sc *socketConn, timeoutMS int) ([]byte, error) {
+	line := sc.partial
+	sc.partial = nil
+	if timeoutMS > 0 {
+		// A short wait lets a plugin watch for news (such as IMAP IDLE) and give
+		// up in time; it can never extend the whole call's own deadline.
+		wait := time.Now().Add(time.Duration(min(timeoutMS, 300_000)) * time.Millisecond)
+		if dl, ok := d.ctx.Deadline(); !ok || wait.Before(dl) {
+			_ = sc.conn.SetReadDeadline(wait)
+		}
+	}
 	for {
 		chunk, err := sc.r.ReadSlice('\n')
 		line = append(line, chunk...)
@@ -219,6 +234,11 @@ func (d *callDispatcher) socketReadLine(sc *socketConn) ([]byte, error) {
 		}
 		if err == nil {
 			break
+		}
+		var ne net.Error
+		if timeoutMS > 0 && errors.As(err, &ne) && ne.Timeout() && d.ctx.Err() == nil {
+			sc.partial = line
+			return []byte(`{"timeout":true}`), nil
 		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			return nil, fmt.Errorf("read: %w", err)

@@ -375,7 +375,7 @@ static const char *falco_bootstrap_js =
 "      const id = h.id;\n"
 "      return Object.freeze({\n"
 "        secure: h.secure,\n"
-"        async readLine() { return (await callAsync('tcp.read_line', { id })).line; },\n"
+"        async readLine(timeoutMs) { const r = await callAsync('tcp.read_line', { id, timeout_ms: timeoutMs | 0 }); return r.timeout ? null : r.line; },\n"
 "        async read(n) { return (await callAsync('tcp.read', { id, n })).data; },\n"
 "        async write(...parts) { await callAsync('tcp.write', { id, parts }); },\n"
 "        async startTLS() { await callAsync('tcp.start_tls', { id }); },\n"

@@ -61,3 +61,34 @@ func TestChannelAccessLevels(t *testing.T) {
 		t.Fatal("channel levels wrong")
 	}
 }
+
+const inboundGood = "inbound:\n  scale: [malicious, undetermined, benign]\n  checks: [Phishing]\n  quarantine_at: undetermined\n  threshold_setting: level\n"
+const inboundSetting = "  - { name: level, label: Level, type: enum, options: [all, undetermined, malicious], default: undetermined }\n"
+
+// TestInboundMetadata checks the inbound declaration and its rejected variants.
+func TestInboundMetadata(t *testing.T) {
+	head := channelHead + channelBody + inboundSetting
+	m, err := Parse(strings.NewReader(plugin(head + inboundGood)))
+	if err != nil || m.Inbound == nil || m.Inbound.QuarantineAt != "undetermined" {
+		t.Fatalf("good inbound rejected: %v", err)
+	}
+	bad := map[string]string{
+		"one verdict":       strings.Replace(inboundGood, "[malicious, undetermined, benign]", "[malicious]", 1),
+		"duplicate verdict": strings.Replace(inboundGood, "undetermined, benign", "malicious, benign", 1),
+		"no checks":         strings.Replace(inboundGood, "[Phishing]", "[]", 1),
+		"quarantine benign": strings.Replace(inboundGood, "quarantine_at: undetermined", "quarantine_at: benign", 1),
+		"unknown threshold": strings.Replace(inboundGood, "quarantine_at: undetermined", "quarantine_at: odd", 1),
+		"setting missing":   strings.Replace(inboundGood, "threshold_setting: level", "threshold_setting: nope", 1),
+	}
+	for name, in := range bad {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(plugin(head + in))); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+	badOption := strings.Replace(inboundSetting, "options: [all,", "options: [benign,", 1)
+	if _, err := Parse(strings.NewReader(plugin(channelHead + channelBody + badOption + inboundGood))); err == nil {
+		t.Fatal("a threshold option of the least severe verdict must be rejected")
+	}
+}

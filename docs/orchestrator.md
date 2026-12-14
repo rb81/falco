@@ -54,6 +54,7 @@ before its final answer.
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `timer_list` | `limit` |
 | `timer_cancel` | `id` |
+| `list_messages`, `get_message` | `limit`, `id` (per receive-capable channel account; accepted mail only, never quarantined; see [channels](channels.md#receiving)) |
 
 Unknown names and fields are rejected. A bad call, or a rejected spawn or
 resume, is reported back to the model as an error so it can correct itself. The core binds each model-created

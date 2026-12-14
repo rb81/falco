@@ -148,3 +148,77 @@ func TestPluginsTableUpgradeAddsChannelAdapter(t *testing.T) {
 		t.Fatalf("contacts table missing: %v", err)
 	}
 }
+
+// TestUpgradeToV20 checks that a version 19 database keeps its roles and
+// messages and gains the guardian role, quarantine states and cursors.
+func TestUpgradeToV20(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "falco.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("d", 32)
+	for _, q := range []string{
+		`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		 VALUES ('inf', '1.0.0', 'inference', CAST('` + digest + `' AS BLOB), 's', '{}', 0, 'now')`,
+		`INSERT INTO plugin_instances(id, plugin_id, plugin_version, name, enabled, deletable, settings_json,
+		 approved_digest, created_at, updated_at) VALUES ('i1', 'inf', '1.0.0', 'I', 1, 1, '{}', CAST('` + digest + `' AS BLOB), 'now', 'now')`,
+		`INSERT INTO model_roles(role, instance_id, model, stream, options_json, updated_at) VALUES ('worker', 'i1', 'm', 1, '{}', 'now')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	_ = db.Close()
+
+	var current string
+	for _, tbl := range applicationTables {
+		if tbl.name == "model_roles" {
+			current = tbl.sql
+		}
+	}
+	old := strings.Replace(current, "'orchestrator', 'worker', 'guardian'", "'orchestrator', 'worker'", 1)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DROP TABLE channel_cursors`,
+		`CREATE TEMP TABLE b AS SELECT * FROM model_roles`, `DROP TABLE model_roles`, old,
+		`INSERT INTO model_roles SELECT * FROM b`, `DROP TABLE b`,
+		`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json,
+		 thread_id, provider_ref, idempotency_key, detail, created_at, updated_at)
+		 VALUES ('p', 'i', 'out', 'sent', '[]', 's', 'b', '[]', '', '', 'k', '', 'now', 'now')`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if _, err := raw.Exec(`PRAGMA user_version = 19`); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM model_roles WHERE role = 'worker'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("role lost in upgrade: %d, %v", n, err)
+	}
+	if _, err := db.Exec(`INSERT INTO model_roles(role, instance_id, model, stream, options_json, updated_at) VALUES ('guardian', 'i1', 'm', 1, '{}', 'now')`); err != nil {
+		t.Fatalf("guardian role rejected: %v", err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM channel_messages WHERE status = 'sent'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("message lost in upgrade: %d, %v", n, err)
+	}
+	if _, err := db.Exec(`UPDATE channel_messages SET status = 'quarantined', verdict = 'malicious'`); err != nil {
+		t.Fatalf("quarantine state rejected: %v", err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM channel_cursors`).Scan(&n); err != nil {
+		t.Fatalf("cursor table missing: %v", err)
+	}
+}

@@ -109,7 +109,7 @@ func (c *Client) Schedulable(ctx context.Context, instanceID, op string) bool {
 		return false
 	}
 	if op == OpSend {
-		return true
+		return !receiveOnly(p)
 	}
 	for _, a := range p.Meta.Actions {
 		if a.Name == op {
@@ -122,7 +122,7 @@ func (c *Client) Schedulable(ctx context.Context, instanceID, op string) bool {
 // classOf returns the risk class of an operation, or false when unknown.
 func classOf(meta pluginmeta.Metadata, op string) (string, bool) {
 	switch op {
-	case OpListContacts:
+	case OpListContacts, OpListMessages, OpGetMessage:
 		return pluginmeta.ClassRead, true
 	case OpSend:
 		return pluginmeta.ClassSend, true
@@ -180,6 +180,10 @@ func (c *Client) run(ctx context.Context, inst plugins.Instance, p plugins.Plugi
 		result, err = c.send(ctx, inst, p, args, key)
 	case OpListContacts:
 		result, err = c.listContacts(ctx, inst, args)
+	case OpListMessages:
+		result, err = c.listReceived(ctx, inst, args)
+	case OpGetMessage:
+		result, err = c.getReceived(ctx, inst, args)
 	default:
 		result, err = c.action(ctx, inst, p, op, args)
 	}
@@ -339,6 +343,9 @@ func checkText(name, s string, max int, multiline bool) error {
 // send runs the send flow. Every recipient becomes a contact; the message goes
 // out only if all of them are approved, otherwise it is held for the user.
 func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plugin, args []byte, key string) (any, error) {
+	if receiveOnly(p) {
+		return nil, ErrUnsupported
+	}
 	m, err := parseSend(inst, p, args)
 	if err != nil {
 		return nil, err
@@ -395,6 +402,9 @@ func (c *Client) Test(ctx context.Context, instanceID, identifier string) (any, 
 	}
 	if !inst.Enabled {
 		return nil, ErrDisabled
+	}
+	if receiveOnly(p) {
+		return c.check(ctx, inst)
 	}
 	args, err := json.Marshal(map[string]any{
 		"recipients": []map[string]string{{"identifier": identifier, "role": "to"}},
@@ -454,6 +464,9 @@ func (c *Client) Release(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	if m.Direction == "in" {
+		return c.admit(ctx, m)
+	}
 	if m.Status != MsgHeld {
 		return fmt.Errorf("%w: it is %s", ErrNotReleasable, m.Status)
 	}
@@ -480,9 +493,10 @@ func (c *Client) Release(ctx context.Context, id int64) error {
 	return err
 }
 
-// Discard drops a held message without sending it.
+// Discard drops a held message without sending it, or a quarantined message
+// without ever showing it to an agent.
 func (c *Client) Discard(ctx context.Context, id int64) error {
-	if err := c.store.SetMessage(ctx, id, []string{MsgHeld}, MsgDiscarded, "", ""); err != nil {
+	if err := c.store.SetMessage(ctx, id, []string{MsgHeld, MsgQuarantined}, MsgDiscarded, "", "discarded by you"); err != nil {
 		return fmt.Errorf("%w: it is no longer held", ErrNotReleasable)
 	}
 	return nil

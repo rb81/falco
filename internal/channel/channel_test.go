@@ -80,6 +80,12 @@ type fixture struct {
 
 func newFixture(t *testing.T, level string) *fixture {
 	t.Helper()
+	return newFixtureWith(t, level, testPlugin, Options{})
+}
+
+// newFixtureWith builds a fixture for any channel plugin source and options.
+func newFixtureWith(t *testing.T, level, source string, opts Options) *fixture {
+	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	db, err := storage.Open(ctx, filepath.Join(dir, "falco.db"))
@@ -95,7 +101,7 @@ func newFixture(t *testing.T, level string) *fixture {
 		t.Fatal(err)
 	}
 	store := plugins.NewStore(db, sec, skills.New(db))
-	p, err := store.InstallBuiltIn(ctx, testPlugin)
+	p, err := store.InstallBuiltIn(ctx, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +113,7 @@ func newFixture(t *testing.T, level string) *fixture {
 	}
 	policy := toolpolicy.NewStore(db)
 	eng := &fakeEngine{}
-	c := New(eng, store, policy, NewStore(db), Options{})
+	c := New(eng, store, policy, NewStore(db), opts)
 	if err := c.Sync(ctx, "mail"); err != nil {
 		t.Fatal(err)
 	}

@@ -131,6 +131,8 @@ type pluginView struct {
 	Instances int           `json:"instances"`
 	Settings  []settingView `json:"settings"`
 	Presets   []presetView  `json:"presets"`
+	// ReceiveOnly marks a channel plugin that can only receive messages.
+	ReceiveOnly bool `json:"receive_only,omitempty"`
 }
 
 // presetView is a plugin's ready-made starting point for a new instance.
@@ -165,7 +167,8 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 			return nil, err
 		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose,
-			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta)})
+			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
+			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly})
 	}
 	return out, nil
 }

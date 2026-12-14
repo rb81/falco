@@ -63,6 +63,36 @@ maps: `chan_auth:`, `chan_rejected:`, `chan_unsupported:`, `chan_malformed:`,
 returns `{provider_ref}`. An action receives `{args, settings}`. An action marked
 `schedulable` may be run by a [timer](timers.md).
 
+## Receiving
+
+A plugin with an `inbound` block can receive messages. A core loop runs for each
+enabled account: it calls the plugin's `fetch`, stores each message, asks the
+[guardian](guardian.md) for a verdict, and either quarantines it or accepts it.
+If the plugin has `watch`, the loop calls it between fetches so it can wait for
+news (for example IMAP IDLE); otherwise it polls every few minutes. Errors back
+off up to five minutes.
+
+- `fetch` receives `{cursor, max, settings}` and returns
+  `{cursor, messages: [{id, from: {name, identifier}, subject, body, thread_id,
+  date}], more}`. The cursor is stored only after the batch is saved.
+- `watch` receives `{cursor, wait_seconds, settings}` and returns `{changed}`.
+  With `wait_seconds` 0 it only checks the login (the connection test).
+
+Rules the adapter enforces, whatever the plugin says:
+
+- Mail is untrusted. The chat that tells the agent about a new message holds only
+  its id and the sender's address, never the subject or body. The agent reads
+  accepted mail with `list_messages` and `get_message`; the result is marked as
+  untrusted.
+- A quarantined message is invisible to the agent. The user can release it,
+  discard it or block the sender in Settings → Channels.
+- A sender never seen before becomes a pending contact; a blocked sender's mail
+  is dropped. If no guardian model is set, or the guardian fails, mail is
+  quarantined.
+- At most 500 messages wait in quarantine; fetching pauses until the user acts.
+
+Extra states: `quarantined` and `received`.
+
 ## The `smtp` plugin
 
 Optional; install it in Settings → Plugins. It sends plain-text email over SMTP
@@ -72,3 +102,14 @@ never visible to plugin code. Subject and names are encoded so they cannot add
 headers, and all bytes of the body are base64 encoded. A refused recipient stops
 the whole message. If the connection fails after the end-of-message marker, the
 result is `uncertain`.
+
+## The `imap` plugin
+
+Optional; install it in Settings → Plugins. It receives email from an IMAP server
+over TLS or STARTTLS and is receive only. It reads with EXAMINE and BODY.PEEK, so
+it never marks mail as read, moves or deletes it. The first run records where the
+mailbox ends and only fetches newer mail; a change of the server's UIDVALIDITY
+starts over from there. It decodes common encodings, names attachments without
+including their content, and reads at most 256 KiB of each message. The password
+is written into the LOGIN command by the core. The setting *How strict to be*
+lets the user choose what is quarantined (see [guardian](guardian.md)).
