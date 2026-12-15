@@ -231,9 +231,15 @@ func New(ctx context.Context, o Options) (*App, error) {
 	resolver.Context = func(c context.Context) string {
 		settings, _ := instr.GetContext(c)
 		text := nowctx.Render(time.Now(), settings)
-		// Tell the model who the user is (the name only, never addresses).
+		// Tell the model who the user is (the name only, never addresses) and
+		// who the assistant is, so a worker never mixes the two up.
+		if profile, err := instr.GetProfile(c); err == nil && profile.Name != "" {
+			text += "\nThe assistant is named " + strconv.Quote(profile.Name) + ". The user is a different person."
+		}
 		if me, err := chanRecords.Contacts.Me(c); err == nil {
 			text += "\nThe user's name is " + strconv.Quote(me.Name) + "."
+		} else {
+			text += "\nThe user's name is not known. Do not guess it or use the assistant's name for the user."
 		}
 		return text
 	}

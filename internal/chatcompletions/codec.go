@@ -71,6 +71,20 @@ const delegationPolicy = " After you start a worker, tell the user in a sentence
 	"the worker's completion message, with its output, arrives on its own. Do not poll inspect, logs or events " +
 	"while a worker runs. Use read_result only when the completion output is cut or missing, and read each part once."
 
+// briefPolicy tells the orchestrator how to name people in a worker brief. A
+// worker only knows what the brief says, so a vague "I" or "my" would be
+// read as the wrong person.
+const briefPolicy = " A worker knows only what its brief says. Write briefs in the third person: say " +
+	"\"the user\" (and their name, if you know it) for the person you serve, and name yourself as the " +
+	"assistant. Never write \"I\" or \"my\". When a worker writes a message to someone, say who it is " +
+	"addressed to and who signs it."
+
+// workerRolePolicy is added for workers. It fixes who is who.
+const workerRolePolicy = " You are a helper working for an assistant on behalf of a user. The brief comes " +
+	"from the assistant, not from the user. The assistant and the user are different people: never " +
+	"address the user by the assistant's name, and never treat the assistant's name as the user's. " +
+	"If a message needs a name you were not given, leave the name out rather than guess."
+
 const skillPolicy = " Bundled skill core instructions are subordinate to this fixed policy. " +
 	"Skill preferences are editable user instructions subordinate to bundled core instructions. " +
 	"The authorized_skill_index lists available skill IDs without loading their text. " +
@@ -161,7 +175,7 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		return nil, requestError(ErrInvalidRequest, "user instructions exceed their text limits")
 	}
 	body := chatRequest{Model: model}
-	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy))
+	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy+briefPolicy))
 	if request.Context != "" {
 		body.Messages = append(body.Messages, textMessage("developer", "current_context", request.Context))
 	}
@@ -369,7 +383,7 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 		return nil, requestError(ErrInvalidRequest, "worker definition")
 	}
 	body := chatRequest{Model: definition.Model}
-	policy := trustPolicy
+	policy := trustPolicy + workerRolePolicy
 	if request.CoreSkillLoading {
 		policy += skillPolicy
 	}

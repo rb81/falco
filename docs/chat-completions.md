@@ -21,6 +21,8 @@ API's developer-versus-user role distinction. The policy cannot prevent a
 model from following conflicting content; this codec provides no prompt
 injection guarantee.
 
+The orchestrator policy also asks for third-person worker briefs ("the user", never "I"). The worker policy says the brief comes from the assistant, and the assistant and the user are different people. The per-call context states the assistant's name and the user's name (or that it is unknown).
+
 Orchestrator operations use their existing JSON schemas. Worker tool names
 come from the worker allowlist; the runner request has no per-tool schemas, so
 the codec describes their arguments as JSON objects. The runner checks the

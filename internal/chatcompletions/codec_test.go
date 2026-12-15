@@ -856,3 +856,21 @@ func TestEncodeIncludesCurrentContext(t *testing.T) {
 		}
 	}
 }
+
+// TestPoliciesKeepAssistantAndUserApart checks that the orchestrator is told
+// how to write briefs and that workers are told the brief comes from the
+// assistant, not the user.
+func TestPoliciesKeepAssistantAndUserApart(t *testing.T) {
+	body, err := EncodeConversation("m", orchestrator.ConversationRequest{
+		Messages: []orchestrator.ConversationMessage{{ID: 1, Kind: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "third person") {
+		t.Fatal("orchestrator policy lacks the brief-writing rule")
+	}
+	if !strings.Contains(workerRolePolicy, "different people") {
+		t.Fatal("worker policy lacks the assistant/user rule")
+	}
+}

@@ -184,7 +184,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		// The agent's name is shown to the model so it can answer to it. The
 		// web layer keeps general instructions short enough to leave room.
 		if profile, perr := l.instructions.GetProfile(runCtx); perr == nil && profile.Name != "" {
-			settings.GeneralInstructions = "Your name is " + profile.Name + ".\n\n" + settings.GeneralInstructions
+			settings.GeneralInstructions = "Your name is " + profile.Name + ". You are the assistant; the person you serve is the user, not you.\n\n" + settings.GeneralInstructions
 		}
 		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions)
 		messageBudget := l.config.MaxContextBytes - instructionBytes
