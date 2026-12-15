@@ -20,7 +20,7 @@ import (
 )
 
 // vendors are service and product names that belong inside plugins only.
-var vendors = []string{"openrouter", "openai", "anthropic", "ollama", "exa", "zoho", "fastmail", "gmail", "google", "outlook", "icloud", "telegram"}
+var vendors = []string{"openrouter", "openai", "anthropic", "ollama", "exa", "zoho", "fastmail", "gmail", "google", "outlook", "icloud", "telegram", "whisper", "kokoro"}
 
 // allowedFiles are the only non-plugin places where a vendor word may appear
 // because it names a wire protocol, not a plugin.
@@ -33,7 +33,7 @@ var allowedFiles = map[string]string{
 func pluginWords(t *testing.T) []string {
 	t.Helper()
 	var words []string
-	for _, src := range []string{bundled.OpenAICompatible, bundled.MCP, bundled.CalDAV, bundled.SMTP, bundled.IMAP} {
+	for _, src := range []string{bundled.OpenAICompatible, bundled.MCP, bundled.CalDAV, bundled.SMTP, bundled.IMAP, bundled.STTWhisper, bundled.TTSKokoro} {
 		m, err := pluginmeta.Parse(strings.NewReader(src))
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +103,7 @@ func TestCoreNamesNoPlugin(t *testing.T) {
 var workerSide = []string{"internal/workers", "internal/runner", "internal/workertools"}
 
 // userInstructionPackages hold the user-configured instruction text.
-var userInstructionPackages = []string{"internal/instructions", "internal/workspaces"}
+var userInstructionPackages = []string{"internal/instructions", "internal/workspaces", "internal/voice"}
 
 // moduleImports returns the in-module packages each package imports, read
 // from the non-test source files.

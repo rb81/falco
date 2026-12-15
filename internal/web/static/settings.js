@@ -1,5 +1,5 @@
 // Falco web UI: the settings screen. Settings are grouped into vertical tabs:
-// Agent, Models, Tools, Calendars, Channels, Plugins, Skills, Usage and Advanced. Everyday choices live in the first
+// Agent, Models, Tools, Calendars, Channels, Plugins, Voice, Skills, Usage and Advanced. Everyday choices live in the first
 // tabs; limits that rarely need changing are kept in Advanced. Pages that hold
 // technical data (Models, Tools, Skills) have a second "Technical" tab with the
 // raw JSON, so the first tab stays simple. Every group of settings is a card
@@ -18,6 +18,7 @@ const SETTINGS_TABS = [
   { id: "calendars", label: "Calendars", icon: "calendar", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
   { id: "channels", label: "Channels", icon: "mail", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Some services need two accounts, one to send and one to receive.", build: channelsTab, raw: "/api/channels" },
   { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it; removing it deletes its accounts, secrets and skill from Falco. Built-in plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
+  { id: "voice", label: "Voice", icon: "wave", lede: "Talk to your agent and hear it answer. Speech recognition and voices are small models that run on this device after a one-time download. Your audio never leaves your browser.", build: voiceTab, raw: "/api/voice" },
   { id: "skills", label: "Skills", icon: "book", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
   { id: "usage", label: "Usage", icon: "chart", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
   { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },

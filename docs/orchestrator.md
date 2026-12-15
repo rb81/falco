@@ -26,6 +26,10 @@ is added to the start of the general instructions.
 
 ## Conversation loop
 
+In voice mode (see [voice](voice.md)) the chat agent gets one more fixed layer
+after all others, added by `WithVoiceMode`; workers never get it and it is
+counted in the instruction byte budget.
+
 Instructions reach the chat agent in a fixed order: fixed policy, core,
 personality, general instructions, then the instructions of the conversation's
 [workspace](workspaces.md), if it has one. They are re-read on every model call,

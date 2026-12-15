@@ -12,7 +12,11 @@ adapters find plugins by the `adapter` field in their metadata (see
 
 - a vendor or service name (such as an AI provider, mail provider or search
   service), or
-- the id of a bundled plugin that is not also an adapter name.
+- the id of a bundled plugin that is not also an adapter name, or
+- the name of a speech model a voice plugin runs (see [voice](voice.md)).
+
+The same test file also fails if a worker-side package can import
+`internal/voice`: the voice layer is for the chat agent only.
 
 The failure shows the file, line and word.
 

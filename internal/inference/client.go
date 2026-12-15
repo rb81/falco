@@ -159,6 +159,16 @@ func (c *Client) prepare(ctx context.Context) (*prepared, error) {
 	return &prepared{call: call, settings: settings, secrets: names, meta: &plugin.Meta}, nil
 }
 
+// LacksMediaOutput reports whether the instance's pinned plugin declares
+// neither image_output nor audio_output (an old version). Errors count as "no".
+func (c *Client) LacksMediaOutput(ctx context.Context) bool {
+	p, err := c.prepare(ctx)
+	if err != nil {
+		return false
+	}
+	return !hasDeclared(p.meta.Capabilities, "image_output") && !hasDeclared(p.meta.Capabilities, "audio_output")
+}
+
 // pluginInput is what the plugin receives: the neutral request plus the
 // non-secret settings and the names (never values) of configured secrets.
 type pluginInput struct {

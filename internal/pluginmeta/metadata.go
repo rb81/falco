@@ -46,6 +46,8 @@ type Metadata struct {
 	// PairGroup names a group of channel plugins that belong together (for
 	// example the sending and the receiving half of email); see channel.go.
 	PairGroup string `yaml:"pair_group"`
+	// Voice is the declaration of a voice plugin; see voice.go.
+	Voice *Voice `yaml:"voice"`
 	// Upgrades says how saved settings move from older versions; see upgrade.go.
 	Upgrades []Upgrade `yaml:"upgrades"`
 }
@@ -253,7 +255,7 @@ func checkNode(n *yaml.Node, typ reflect.Type, depth int, count *int) error {
 			valid = valid && n.Tag == "!!str"
 		case reflect.Bool:
 			valid = valid && n.Tag == "!!bool"
-		case reflect.Int:
+		case reflect.Int, reflect.Int64:
 			valid = valid && n.Tag == "!!int"
 		case reflect.Float64:
 			valid = valid && (n.Tag == "!!int" || n.Tag == "!!float")

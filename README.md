@@ -71,7 +71,12 @@ There is no email recovery, so keep it safe.
   schedule (once or every so often), next run and status (scheduled, running,
   done, failed, outcome unknown, missed or cancelled). Cancel a scheduled one
   with **Cancel**. See [timers](docs/timers.md).
+- **Voice mode**: talk to the agent and hear short spoken replies. Speech
+  recognition and voices are small open models that run in your browser after a
+  one-time, hash-checked download; no audio goes to any third party. See
+  [voice](docs/voice.md) and [voice plugins](docs/voice-plugins.md).
 - **Settings**
+  - **Voice**: pick the speech models, voice and speed; download or delete models.
   - **Agent**: the name, description, personality and standing rules.
   - **Models**: providers, the main model, the default worker model, and named
     worker models. A one-shot preset can make **images or audio**; the files are

@@ -1,0 +1,79 @@
+// This file tests the voice-only metadata: kinds, voices, pinned files and sources.
+package pluginmeta
+
+import (
+	"strings"
+	"testing"
+)
+
+const voiceHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+const voiceGood = `id: test-voice
+name: Test voice
+version: 1.0.0
+adapter: voice
+purpose: Speak.
+permissions:
+  helpers: [log]
+voice:
+  kind: tts
+  runtime: browser
+  version: 1.0.0
+  prepare: true
+  voices:
+    - { id: one, label: One, gender: female, language: en-US }
+  module: { sha256: ` + voiceHash + `, size: 100 }
+  requirements: { webgpu: preferred, wasm_threads: false, min_memory_mb: 512 }
+  sources:
+    - id: main
+      base_url: https://models.example.com/repo/
+      licence: Apache-2.0
+      version: "1"
+      redirect_hosts: ["*.cdn.example.com"]
+      files:
+        - { path: onnx/model.onnx, sha256: ` + voiceHash + `, size: 1000 }
+`
+
+// TestVoiceMetadata checks a valid voice plugin and each rejected variant.
+func TestVoiceMetadata(t *testing.T) {
+	m, err := Parse(strings.NewReader(plugin(voiceGood)))
+	if err != nil || m.Voice == nil || m.Voice.Kind != "tts" || len(m.Voice.Sources[0].Files) != 1 {
+		t.Fatalf("good plugin rejected: %v", err)
+	}
+	swap := func(old, repl string) string { return strings.Replace(voiceGood, old, repl, 1) }
+	bad := map[string]string{
+		"bad kind":          swap("kind: tts", "kind: video"),
+		"bad runtime":       swap("runtime: browser", "runtime: server"),
+		"no runtime":        swap("  runtime: browser\n", ""),
+		"short module hash": swap("module: { sha256: "+voiceHash, "module: { sha256: abc"),
+		"upper hash":        swap("size: 1000", "size: 1000") + "",
+		"file hash":         swap("path: onnx/model.onnx, sha256: "+voiceHash, "path: onnx/model.onnx, sha256: ZZ"),
+		"zero size":         swap("size: 1000", "size: 0"),
+		"duplicate path":    swap("size: 1000 }\n", "size: 1000 }\n    - id: other\n      base_url: https://b.example.com/\n      licence: MIT\n      version: \"1\"\n      files:\n        - { path: onnx/model.onnx, sha256: "+voiceHash+", size: 5 }\n"),
+		"traversal":         swap("onnx/model.onnx", "../model.onnx"),
+		"absolute path":     swap("onnx/model.onnx", "/etc/passwd"),
+		"http url":          swap("https://models", "http://models"),
+		"credentials":       swap("https://models", "https://user:pw@models"),
+		"query":             swap("repo/", "repo/?token=1"),
+		"no licence":        swap("licence: Apache-2.0", "licence: \"\""),
+		"bad redirect":      swap("*.cdn.example.com", "evil/path"),
+		"tts without voice": swap("    - { id: one, label: One, gender: female, language: en-US }\n", ""),
+		"stt with voices":   swap("kind: tts", "kind: stt"),
+		"bad gender":        swap("gender: female", "gender: robot"),
+		"no sources":        swap("  sources:", "  nosources:"),
+		"huge module":       swap("size: 100 }", "size: 99999999999 }"),
+		"bad webgpu":        swap("webgpu: preferred", "webgpu: maybe"),
+		"no voice block":    strings.Split(voiceGood, "voice:")[0],
+		"voice elsewhere":   swap("adapter: voice", "adapter: calendar"),
+	}
+	for name, src := range bad {
+		if name == "upper hash" {
+			src = strings.Replace(voiceGood, "path: onnx/model.onnx, sha256: "+voiceHash, "path: onnx/model.onnx, sha256: "+strings.ToUpper(voiceHash), 1)
+		}
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(plugin(src))); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}

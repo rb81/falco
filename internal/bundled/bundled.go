@@ -27,3 +27,22 @@ var SMTP string
 //
 //go:embed imap.js
 var IMAP string
+
+// STTWhisper is the bundled speech-to-text voice plugin (runs in the browser).
+//
+//go:embed stt-whisper.js
+var STTWhisper string
+
+// TTSKokoro is the bundled text-to-speech voice plugin (runs in the browser).
+//
+//go:embed tts-kokoro.js
+var TTSKokoro string
+
+// The browser modules of the two voice plugins. The host serves them only if
+// they match the hash in the plugin's metadata.
+var (
+	//go:embed whisper-module.js
+	sttWhisperModule []byte
+	//go:embed kokoro-module.js
+	ttsKokoroModule []byte
+)

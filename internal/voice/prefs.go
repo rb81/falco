@@ -1,0 +1,124 @@
+// This file stores the user's voice choices: which speech and recognition
+// plugins to use, the voice, the speaking speed and any download-source
+// override. It is one small row; every value is checked before it is saved.
+package voice
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// Bounds for preferences.
+const (
+	MinSpeed = 0.5
+	MaxSpeed = 2.0
+)
+
+var (
+	idPattern    = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	voiceIDShape = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+)
+
+// Prefs are the saved choices. Overrides maps a source id to a replacement
+// base URL; hashes are still enforced for every file it serves.
+type Prefs struct {
+	TTSPlugin string            `json:"tts_plugin"`
+	TTSVoice  string            `json:"tts_voice"`
+	STTPlugin string            `json:"stt_plugin"`
+	Speed     float64           `json:"speed"`
+	Overrides map[string]string `json:"overrides"`
+}
+
+// PrefsStore reads and writes the preferences row.
+type PrefsStore struct{ db *sql.DB }
+
+// NewPrefsStore creates a store over an open, migrated database.
+func NewPrefsStore(db *sql.DB) *PrefsStore { return &PrefsStore{db: db} }
+
+// Get returns the saved preferences, or the defaults when none were saved.
+func (s *PrefsStore) Get(ctx context.Context) (Prefs, error) {
+	p := Prefs{Speed: 1, Overrides: map[string]string{}}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT tts_plugin, tts_voice, stt_plugin, speed, overrides_json FROM voice_prefs WHERE id = 1`).
+		Scan(&p.TTSPlugin, &p.TTSVoice, &p.STTPlugin, &p.Speed, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, nil
+	}
+	if err != nil {
+		return Prefs{}, fmt.Errorf("read voice preferences: %w", err)
+	}
+	if json.Unmarshal([]byte(raw), &p.Overrides) != nil || p.Overrides == nil {
+		p.Overrides = map[string]string{}
+	}
+	return p, nil
+}
+
+// Validate checks every field's shape. It does not check that a plugin
+// exists; the caller does that against the installed plugins.
+func (p Prefs) Validate() error {
+	for _, id := range []string{p.TTSPlugin, p.STTPlugin} {
+		if id != "" && (len(id) > 128 || !idPattern.MatchString(id)) {
+			return errors.New("voice: invalid plugin id")
+		}
+	}
+	if p.TTSVoice != "" && !voiceIDShape.MatchString(p.TTSVoice) {
+		return errors.New("voice: invalid voice id")
+	}
+	if !(p.Speed >= MinSpeed && p.Speed <= MaxSpeed) {
+		return fmt.Errorf("voice: speed must be between %.1f and %.1f", MinSpeed, MaxSpeed)
+	}
+	if len(p.Overrides) > 8 {
+		return errors.New("voice: too many source overrides")
+	}
+	for id, base := range p.Overrides {
+		if !idPattern.MatchString(id) {
+			return errors.New("voice: invalid source id")
+		}
+		if _, err := ParseBase(base); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ParseBase checks a download base URL: https, a host, no credentials, query
+// or fragment. It returns the URL with a trailing slash.
+func ParseBase(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" ||
+		u.Fragment != "" || strings.Contains(raw, "#") || len(raw) > 512 {
+		return nil, errors.New("voice: a source must be an https URL without credentials, query or fragment")
+	}
+	if !strings.HasSuffix(u.Path, "/") {
+		u.Path += "/"
+	}
+	return u, nil
+}
+
+// Save validates and stores the preferences.
+func (s *PrefsStore) Save(ctx context.Context, p Prefs) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	if p.Overrides == nil {
+		p.Overrides = map[string]string{}
+	}
+	raw, err := json.Marshal(p.Overrides)
+	if err != nil || len(raw) > 4096 {
+		return errors.New("voice: overrides are too large")
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO voice_prefs(id, tts_plugin, tts_voice, stt_plugin, speed, overrides_json)
+		VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET tts_plugin = excluded.tts_plugin,
+		tts_voice = excluded.tts_voice, stt_plugin = excluded.stt_plugin, speed = excluded.speed,
+		overrides_json = excluded.overrides_json`, p.TTSPlugin, p.TTSVoice, p.STTPlugin, p.Speed, string(raw))
+	if err != nil {
+		return fmt.Errorf("save voice preferences: %w", err)
+	}
+	return nil
+}

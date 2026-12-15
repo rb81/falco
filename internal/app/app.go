@@ -42,6 +42,7 @@ import (
 	"falco/internal/timers"
 	"falco/internal/toolpolicy"
 	"falco/internal/usage"
+	"falco/internal/voice"
 	"falco/internal/web"
 	"falco/internal/workers"
 	"falco/internal/workertools"
@@ -91,6 +92,7 @@ type App struct {
 	reloadMu      sync.Mutex
 	applied       loopSettings
 
+	voice   *voice.Service
 	engine  *pluginrt.WazeroEngine
 	closers []func() error
 	once    sync.Once
@@ -314,6 +316,12 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	a.gateway = gateway
 	a.chat = &chatModel{inner: resolver.ConversationModel(), hub: a.Hub, tools: tools, redactor: redactor}
+	files := voice.NewFiles(filepath.Join(o.DataDir, "voice"))
+	downloads := voice.NewDownloader(files, voice.EgressFetcher{})
+	a.closers = append(a.closers, func() error { downloads.Close(); return nil })
+	a.voice = &voice.Service{Client: voice.NewClient(engine, pluginStore), Files: files, Downloads: downloads,
+		Prefs: voice.NewPrefsStore(db), Modules: bundledPlugins, Modes: voice.NewModes()}
+	a.chat.voice = &voiceHooks{client: a.voice.Client, prefs: a.voice.Prefs}
 	a.Loop = &LiveLoop{}
 	if err := a.applyLimits(ctx); err != nil {
 		return nil, fmt.Errorf("build orchestrator: %w", err)
@@ -354,7 +362,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, Results: rs, Artifacts: artifacts.NewStore(db), Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
+		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, Results: rs, Artifacts: artifacts.NewStore(db), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

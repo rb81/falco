@@ -36,6 +36,7 @@ const (
 	maxWorkerGoal                = 4 << 10
 	maxWorkerInstructions        = 32 << 10
 	maxWorkerModel               = 256
+	maxVoiceInstructions         = 2048
 	maxWorkerToolName            = 256
 	maxWorkerTools               = 64
 	maxWorkerResponseBytes       = 6*(maxWorkerOutput+maxWorkerHistoryBytes+maxWorkerSummary+maxWorkerArguments) + (1 << 20)
@@ -50,6 +51,9 @@ var (
 	ErrUnsupportedRequest = errors.New("unsupported chat-completions request")
 	// ErrMalformedResponse reports an invalid or incomplete protocol response.
 	ErrMalformedResponse = errors.New("malformed chat-completions response")
+	// ErrEmptyReply marks a text reply that was empty or too long, which is
+	// what a model that answered with media instead of text looks like.
+	ErrEmptyReply = errors.New("empty or oversize reply")
 	// ErrUnsupportedResponse reports a valid protocol response the internal turn cannot represent.
 	ErrUnsupportedResponse = errors.New("unsupported chat-completions response")
 	// ErrResponseLimit reports a protocol response larger than the codec's hard byte bound.
@@ -179,6 +183,9 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		strings.ContainsRune(request.WorkspaceInstructions, '\x00') {
 		return nil, requestError(ErrInvalidRequest, "workspace instructions exceed their text limits")
 	}
+	if !validText(request.VoiceInstructions, maxVoiceInstructions) || strings.ContainsRune(request.VoiceInstructions, '\x00') {
+		return nil, requestError(ErrInvalidRequest, "voice instructions exceed their text limit")
+	}
 	body := chatRequest{Model: model}
 	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy+briefPolicy))
 	if request.Context != "" {
@@ -194,8 +201,13 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.WorkspaceInstructions != "" {
 		body.Messages = append(body.Messages, textMessage("user", "workspace_instructions", request.WorkspaceInstructions))
 	}
+	// The voice layer is written by the core, so it keeps the developer role
+	// and comes last: it changes the layout of the reply, not what is allowed.
+	if request.VoiceInstructions != "" {
+		body.Messages = append(body.Messages, textMessage("developer", "voice_mode", request.VoiceInstructions))
+	}
 	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
-		len(request.WorkspaceInstructions)
+		len(request.WorkspaceInstructions) + len(request.VoiceInstructions)
 	if len(request.Messages) > maxConversationMessages {
 		return nil, requestError(ErrInvalidRequest, "too many conversation messages")
 	}
@@ -683,7 +695,7 @@ func DecodeWorkerOneShotResponse(data []byte) (runner.Turn, error) {
 	}
 	output, summary, ok := parseCompletion(*choice.Message.Content)
 	if !ok {
-		return runner.Turn{}, responseError(ErrMalformedResponse, "the reply was empty or too long")
+		return runner.Turn{}, fmt.Errorf("%w: the reply was empty or too long: %w", ErrMalformedResponse, ErrEmptyReply)
 	}
 	return runner.Turn{Complete: &runner.Completion{Output: output, Summary: summary}}, nil
 }

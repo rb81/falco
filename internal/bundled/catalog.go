@@ -33,6 +33,9 @@ type Entry struct {
 	// All others are offered in the catalog and installed on request.
 	Protected bool
 	Seeds     []Seed
+	// Module is the browser module of a voice plugin, served by the host after
+	// it is checked against the hash in the plugin's metadata.
+	Module []byte
 }
 
 // entries lists every bundled plugin.
@@ -49,6 +52,8 @@ func entries() []Entry {
 		{Source: CalDAV},
 		{Source: SMTP},
 		{Source: IMAP},
+		{Source: STTWhisper, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
+		{Source: TTSKokoro, Module: ttsKokoroModule, Seeds: []Seed{{InstanceID: "tts-kokoro", Name: "Text to speech"}}},
 	}
 }
 
@@ -172,4 +177,15 @@ func (c *Catalog) RecommendedTools(instanceID string) []string {
 		}
 	}
 	return nil
+}
+
+// VoiceModule returns the browser module of a bundled voice plugin by plugin
+// id. The caller checks it against the plugin's pinned hash.
+func (c *Catalog) VoiceModule(pluginID string) ([]byte, bool) {
+	for i, e := range c.entries {
+		if c.metas[i].ID == pluginID && len(e.Module) > 0 {
+			return e.Module, true
+		}
+	}
+	return nil, false
 }

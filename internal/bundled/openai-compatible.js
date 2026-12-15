@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.6.0
+version: 1.6.1
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
@@ -480,6 +480,7 @@ async function chatStream(input, ctx, url, body) {
 // Feature names a provider list may state; anything else is ignored.
 const PARAMS = ["tools", "tool_choice", "response_format", "structured_outputs", "strict_tool_schemas", "reasoning"];
 const INPUTS = ["text", "image", "file", "audio", "video"];
+const OUTPUTS = ["text", "image", "audio"];
 
 // Public list used by reference_models. Declared as a destination above.
 const REFERENCE_URL = "https://openrouter.ai/api/v1/models";
@@ -522,6 +523,8 @@ async function fetchModels(url, headers) {
     if (params.length) entry.params = params;
     const inputs = strings((m.architecture && m.architecture.input_modalities) || m.input_modalities, INPUTS);
     if (inputs.length) entry.inputs = inputs;
+    const outputs = strings((m.architecture && m.architecture.output_modalities) || m.output_modalities, OUTPUTS);
+    if (outputs.length) entry.outputs = outputs;
     models.push(entry);
   }
   return { models: models };

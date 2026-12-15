@@ -25,6 +25,10 @@ func TestDescribeReportsFeatures(t *testing.T) {
 	if plain := describe(nil, list, "vendor/plain"); plain.Features == nil || plain.Features.Tools {
 		t.Fatalf("plain model should be listed without tools: %+v", plain.Features)
 	}
+	withOut := describe(nil, []inference.Model{{ID: "vendor/art", Outputs: []string{"image", "text"}}}, "vendor/art")
+	if len(withOut.Outputs) != 2 || withOut.Features != nil {
+		t.Fatalf("outputs must be reported even without feature data: %+v", withOut)
+	}
 	if silent := describe(nil, list, "vendor/silent"); !silent.Matched || silent.Features != nil {
 		t.Fatalf("a model with no feature data must not claim anything: %+v", silent)
 	}

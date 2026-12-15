@@ -43,6 +43,17 @@ var (
 	ErrRedirect = errors.New("httpegress: redirect rejected")
 )
 
+// RedirectError is returned for a redirect. It matches ErrRedirect and carries
+// the target so a caller that has its own approval rules can vet and follow it
+// itself; the client never follows a redirect.
+type RedirectError struct{ Location string }
+
+// Error describes the rejected redirect.
+func (e *RedirectError) Error() string { return ErrRedirect.Error() }
+
+// Is makes errors.Is(err, ErrRedirect) true.
+func (e *RedirectError) Is(target error) bool { return target == ErrRedirect }
+
 // Options configures explicit opt-in exceptions to the default public-HTTPS policy.
 type Options struct {
 	// AllowPrivate permits IP literals, single-label names, and private or loopback addresses.
@@ -300,9 +311,10 @@ func (c *Client) open(ctx context.Context, r Request) (*http.Response, *http.Tra
 		return nil, nil, fmt.Errorf("httpegress: request failed: %w", err)
 	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		location := response.Header.Get("Location")
 		response.Body.Close()
 		transport.CloseIdleConnections()
-		return nil, nil, ErrRedirect
+		return nil, nil, &RedirectError{Location: location}
 	}
 	return response, transport, nil
 }

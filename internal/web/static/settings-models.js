@@ -178,6 +178,17 @@ async function modelsTab(box) {
     setSlot(out, failReport(r));
   }
 
+  // missedMedia lists the media types (images, audio) a preset's model is known
+  // to make but the preset does not ask for.
+  function missedMedia(w) {
+    const caps = w.capabilities || [];
+    const out = [];
+    for (const [kind, word] of [["image", "images"], ["audio", "audio"]]) {
+      if ((w.model_outputs || []).includes(kind) && !caps.includes(kind)) out.push(word);
+    }
+    return out;
+  }
+
   // presetsCard manages named worker model presets in a table.
   function presetsCard() {
     const add = () => presetDialog(null);
@@ -185,7 +196,8 @@ async function modelsTab(box) {
       { label: "Name", cls: "main", cell: (w) => w.name },
       { label: "Model", cls: "text", cell: (w) => w.model },
       { label: "How it works", cell: (w) => [pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : ""),
-        (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null] },
+        (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null,
+        missedMedia(w).length ? pill("This model can make " + missedMedia(w).join(" and ") + " but the preset only asks for text", "warn") : null] },
       { label: "Actions", cls: "actions", cell: (w) => [
         button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
         button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] },
@@ -224,9 +236,30 @@ async function modelsTab(box) {
         if (makesMedia()) { mode.value = "one-shot"; touched = true; }
       };
       for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", syncMedia);
+      // The Images and Audio boxes follow the model list until the user touches them.
+      let capsTouched = !!cur;
+      for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", () => { capsTouched = true; });
+      const mediaNote = slotEl();
+      let made = [];
+      // showMediaNote compares what the model makes with the ticked boxes.
+      const showMediaNote = () => {
+        const missing = made.filter((k) => !(k === "image" ? outImage : outAudio).box.checked);
+        const words = made.map((k) => (k === "image" ? "images" : "audio")).join(" and ");
+        if (missing.length) setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model can make " + words + " but the preset only asks for text. Tick " + missing.map((k) => (k === "image" ? "Images" : "Audio")).join(" and ") + " below, or it may fail."));
+        else if (made.length) setSlot(mediaNote, h("p", { class: "notice info", role: "status" }, "This model makes " + words + ", so the matching boxes are ticked."));
+        else setSlot(mediaNote, null);
+      };
+      for (const c of [outImage, outAudio]) c.box.addEventListener("change", showMediaNote);
       const pk = modelPicker(models, cur, (info) => {
+        made = ["image", "audio"].filter((k) => (info.outputs || []).includes(k));
+        if (made.length && !capsTouched) {
+          outImage.box.checked = made.includes("image");
+          outAudio.box.checked = made.includes("audio");
+          syncMedia();
+        }
+        showMediaNote();
         if (touched || !info.features) return;
-        mode.value = info.features.tools ? "agent" : "one-shot";
+        mode.value = made.length ? "one-shot" : (info.features.tools ? "agent" : "one-shot");
       });
       const notes = textarea(cur ? (cur.notes || "") : "", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
       const out = slotEl();
@@ -235,7 +268,7 @@ async function modelsTab(box) {
       const save = h("button", { type: "submit", class: "btn primary" }, label());
       const anyway = button("Save without this check", () => submit(true));
       anyway.hidden = true;
-      const f = h("form", { class: "dialog-body" }, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el,
+      const f = h("form", { class: "dialog-body" }, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el, mediaNote,
         field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
         field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them. Files are saved with the task result and shown in the chat and on the task page. These presets are always one-shot, and the model check is skipped because it would create a file and may cost money."),
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),

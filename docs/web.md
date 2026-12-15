@@ -51,7 +51,9 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
 - Model info: `GET model-info?model=` (context size and price per million
   tokens, matched by name from the reference model list, plus `features` — tools,
-  structured output, reasoning, images — when the list states them; absent
+  structured output, reasoning, images — when the list states them, and
+  `outputs` (text, image, audio) the model makes; `models` presets carry it as
+  `model_outputs`; absent
   means unknown, not unsupported, and the pre-save test stays the real check) and
   `GET conversations/{id}/usage` (tokens, context fill and estimated cost of the
   chat model). Prices are estimates. Tokens are the provider's own counts,
@@ -124,6 +126,12 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,
   `…/guidance`, `results/search`, `results/{id}`, `…/chunks`, `status`
   (includes `active_tasks` and `active_by_chat`: queued or running tasks).
+
+- Voice: `GET /api/voice` (plugins, sources, download state, saved choices),
+  `PUT /api/voice` (choices and source overrides), `POST voice/plugins/{id}/download`
+  (body `approved_hosts`), `DELETE voice/plugins/{id}/files`. Chat messages accept
+  `voice: true`. Public read-only routes `/voice/host|lib|module|model/…` feed the
+  sandboxed voice frame. See [voice](voice.md).
 
 ## Wiring (`internal/app`)
 

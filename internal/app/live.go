@@ -15,6 +15,7 @@ import (
 	"falco/internal/ctxprune"
 	"falco/internal/inference"
 	"falco/internal/orchestrator"
+	"falco/internal/voice"
 )
 
 // convKey carries the conversation ID in a context so streamed text reaches
@@ -152,7 +153,8 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 	},
 		orchestrator.WithSkills(a.skills, map[string]string{orchestratorSkillID: "spawn"}),
 		orchestrator.WithTimers(a.timers),
-		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries))
+		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
+		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction))
 }
 
 // catalogLength returns the context length the cached model catalog reports

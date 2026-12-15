@@ -95,3 +95,10 @@ func WithTimers(service *timers.Service) LoopOption {
 func WithContextSummaries(summarizer ctxprune.Summarizer, store ctxprune.SummaryStore) LoopOption {
 	return func(l *Loop) { l.summarizer, l.summaries = summarizer, store }
 }
+
+// WithVoiceMode lets the chat agent speak: while active(conversationID) is
+// true, text (the core's fixed voice instruction) is added to the request of
+// the chat agent and counted in its context budget. Workers never receive it.
+func WithVoiceMode(active func(conversationID string) bool, text string) LoopOption {
+	return func(l *Loop) { l.voice, l.voiceText = active, text }
+}

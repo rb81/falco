@@ -120,6 +120,9 @@ type roleView struct {
 	Mode         string   `json:"mode,omitempty"`
 	Notes        string   `json:"notes,omitempty"`
 	Structured   string   `json:"structured,omitempty"`
+	// ModelOutputs are the output types the model list says the model makes
+	// (text, image, audio). Only worker presets carry it.
+	ModelOutputs []string `json:"model_outputs,omitempty"`
 }
 
 // getModels returns providers, roles and worker models in one reply.
@@ -153,8 +156,13 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	models := make([]roleView, 0, len(wms))
+	var reference []inference.Model
+	if len(wms) > 0 {
+		reference, _ = s.catalogList(ctx)
+	}
 	for _, wm := range wms {
-		models = append(models, roleView{Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
+		outputs := describe(inference.ProviderModels(ctx, s.d.Config, wm.InstanceID), reference, wm.Model).Outputs
+		models = append(models, roleView{ModelOutputs: outputs, Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
 			Stream: wm.Stream, Capabilities: wm.Capabilities, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured})
 	}
 	kinds, err := s.pluginViews(ctx, "inference")

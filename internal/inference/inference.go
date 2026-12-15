@@ -229,6 +229,9 @@ type Model struct {
 	// gave no information, which is not the same as "unsupported".
 	Params []string `json:"params,omitempty"`
 	Inputs []string `json:"inputs,omitempty"`
+	// Outputs are the kinds of output it makes (text, image, audio). Empty means
+	// the list did not say; older saved lists have no such field.
+	Outputs []string `json:"outputs,omitempty"`
 }
 
 // Known reports whether the list said anything about this model's features.

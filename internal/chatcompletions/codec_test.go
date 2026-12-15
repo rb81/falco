@@ -906,3 +906,35 @@ func TestEncodeConversationLayersWorkspaceInstructions(t *testing.T) {
 		t.Fatalf("oversized workspace instructions: %v", err)
 	}
 }
+
+// TestEncodeConversationAddsVoiceLayerLast puts the voice instruction after
+// the other instruction messages as a developer message and bounds its size.
+func TestEncodeConversationAddsVoiceLayerLast(t *testing.T) {
+	request := orchestrator.ConversationRequest{
+		UserInstructions:  instructions.Settings{Personality: "calm"},
+		VoiceInstructions: "speak first",
+	}
+	encoded, err := EncodeConversation("example-model", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Messages []struct{ Role, Name, Content string } `json:"messages"`
+	}
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	last := body.Messages[len(body.Messages)-1]
+	if last.Role != "developer" || last.Name != "voice_mode" || last.Content != "speak first" {
+		t.Fatalf("voice layer: %+v", last)
+	}
+	request.VoiceInstructions = ""
+	encoded, _ = EncodeConversation("example-model", request)
+	if strings.Contains(string(encoded), "voice_mode") {
+		t.Fatal("no voice layer without the flag")
+	}
+	request.VoiceInstructions = strings.Repeat("v", 2049)
+	if _, err := EncodeConversation("example-model", request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("oversized voice text: %v", err)
+	}
+}

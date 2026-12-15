@@ -43,6 +43,13 @@ the orchestrator and every worker. The clock is read per call, so it is never
 stale. The location is treated as data and cannot contain line breaks. See [storage](storage.md) for migration and rollback
 behavior.
 
+## Voice layer
+
+While a message is sent in voice mode, a fixed core text (`voice.Instruction`,
+at most 1200 bytes) is appended last for the chat agent only. It is not
+user-editable, never reaches workers and cannot override policy. See
+[voice](voice.md).
+
 ## Workspace instructions
 
 A [workspace](workspaces.md) adds a third text for the conversations in it. It

@@ -225,3 +225,50 @@ func TestWorkspaceInstructionsCountAgainstBudget(t *testing.T) {
 		t.Fatalf("personality plus workspace text must use the whole budget: %v", err)
 	}
 }
+
+// TestLoopAddsVoiceInstructionsOnlyWhileActive sends the fixed voice text with
+// the request of a conversation in voice mode and not with any other, counts
+// it against the budget, and keeps it out of the worker request type.
+func TestLoopAddsVoiceInstructionsOnlyWhileActive(t *testing.T) {
+	ctx := context.Background()
+	var seen []string
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		seen = append(seen, req.VoiceInstructions)
+		return ConversationTurn{Answer: "done"}, nil
+	})
+	base, db, voiceID := loopFixture(t, model, loopConfig())
+	loop, err := NewLoop(ctx, db, base.gateway, model, loopConfig(),
+		WithVoiceMode(func(id string) bool { return id == voiceID }, "VOICE TEXT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := inbox.CreateConversation(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{voiceID, other} {
+		if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "hello"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loop.Run(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 2 || seen[0] != "VOICE TEXT" || seen[1] != "" {
+		t.Fatalf("voice instructions per conversation: %q", seen)
+	}
+
+	config := loopConfig()
+	config.MaxContextBytes = 100
+	tight, err := NewLoop(ctx, db, base.gateway, model, config,
+		WithVoiceMode(func(string) bool { return true }, strings.Repeat("v", 150)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(voiceID), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tight.Run(ctx, voiceID); !errors.Is(err, ErrLoopLimit) {
+		t.Fatalf("voice text must count against the budget: %v", err)
+	}
+}

@@ -61,10 +61,19 @@ or unlisted IDs return 404. `<img>`/`<audio>` cannot add the page's marker
 header, so this one read-only path accepts `Sec-Fetch-Site: same-origin` instead.
 The page policy gains `media-src 'self'`.
 
+## Setting up a preset
+
+Pick the model in the preset dialog. When the model list says it makes images or
+audio, the matching boxes are ticked for you (until you tick or untick one) and
+a notice says so. Editing a text-only preset whose model makes media shows a
+warning in the dialog and a warning pill in the presets table. If the provider
+was added with an older plugin, press **Update** next to it under Providers.
+
 ## Failure behaviour
 
 | Case | Result |
 | --- | --- |
+| Text-only preset, model returns media anyway (limit, too large, empty reply) | The error says to tick Images/Audio and, for an old plugin, to press Update on the provider. |
 | Provider returns text only | Worker completes; its result says no image/audio was returned. |
 | Oversize, bad base64, wrong or disallowed type, too many | The model call fails (or the save is rejected); no artifact is stored. |
 | Media rejected at save time | The worker's text is saved with a note that the media was discarded. |

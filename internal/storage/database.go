@@ -15,7 +15,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 24
+const CurrentSchemaVersion = 25
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -250,6 +250,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := migrateV24(ctx, tx, version); err != nil {
 		return err
 	}
+	if err := migrateV25(ctx, tx, version); err != nil {
+		return err
+	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
 	for _, ddl := range []string{
 		`CREATE TRIGGER IF NOT EXISTS plugins_no_update BEFORE UPDATE ON plugins
@@ -314,7 +317,7 @@ var applicationTables = []auxiliaryTable{
 	{"plugins", `CREATE TABLE plugins (
  id TEXT NOT NULL,
  version TEXT NOT NULL,
- adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel')),
+ adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice')),
  digest BLOB NOT NULL CHECK(typeof(digest) = 'blob' AND length(digest) = 32),
  source TEXT NOT NULL,
  metadata_json TEXT NOT NULL,
@@ -581,12 +584,13 @@ func migrateV14(ctx context.Context, tx *sql.Tx, version int) error {
 	return nil
 }
 
-// Earlier adapter lists of the plugins table: before version 14 and before
-// version 19.
+// Earlier adapter lists of the plugins table: before version 14, before
+// version 19 and before version 25.
 const (
 	legacyAdapterCheck   = "CHECK(adapter IN ('inference', 'mcp'))"
 	calendarAdapterCheck = "CHECK(adapter IN ('inference', 'mcp', 'calendar'))"
-	currentAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel'))"
+	channelAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel'))"
+	currentAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice'))"
 )
 
 // upgradePluginsAdapters rebuilds an older plugins table so it accepts the
@@ -597,7 +601,7 @@ const (
 // are recreated afterwards by Migrate. Tables that are absent or do not match
 // the previous definition are left alone for the normal schema check to judge.
 func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error {
-	if version < 10 || version >= 19 {
+	if version < 10 || version >= 25 {
 		return nil
 	}
 	var current, want string
@@ -615,7 +619,7 @@ func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error 
 		return fmt.Errorf("inspect plugins table: %w", err)
 	}
 	matches := false
-	for _, old := range []string{legacyAdapterCheck, calendarAdapterCheck} {
+	for _, old := range []string{legacyAdapterCheck, calendarAdapterCheck, channelAdapterCheck} {
 		current = strings.Replace(want, currentAdapterCheck, old, 1)
 		if def.Valid && normalizeSchema(def.String) == normalizeSchema(current) {
 			matches = true

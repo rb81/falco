@@ -18,7 +18,7 @@ import (
 func SaveProviderModels(ctx context.Context, config *appconfig.Store, instanceID string, models []Model) error {
 	var keep []Model
 	for _, m := range models {
-		if m.ContextLength > 0 || m.PromptPrice > 0 || m.CompletionPrice > 0 || len(m.Params) > 0 || len(m.Inputs) > 0 {
+		if m.ContextLength > 0 || m.PromptPrice > 0 || m.CompletionPrice > 0 || len(m.Params) > 0 || len(m.Inputs) > 0 || len(m.Outputs) > 0 {
 			keep = append(keep, m)
 		}
 	}
@@ -71,6 +71,9 @@ func Lookup(provider, reference []Model, name string) (Match, bool) {
 		}
 		if len(got.Inputs) == 0 {
 			got.Inputs = ref.Model.Inputs
+		}
+		if len(got.Outputs) == 0 {
+			got.Outputs = ref.Model.Outputs
 		}
 	}
 	return Match{Model: got, Score: 1, Exact: true, FromProvider: true}, true

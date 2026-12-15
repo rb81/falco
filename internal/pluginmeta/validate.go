@@ -22,7 +22,7 @@ var (
 
 // Adapters lists the adapters built into the core. A plugin names exactly one
 // of them; adding an adapter is a core change.
-var Adapters = []string{"inference", "mcp", "calendar", "channel"}
+var Adapters = []string{"inference", "mcp", "calendar", "channel", "voice"}
 
 // IsAdapter reports whether name is a built-in adapter.
 func IsAdapter(name string) bool { return slices.Contains(Adapters, name) }
@@ -85,6 +85,9 @@ func (m *Metadata) validate(root *yaml.Node) error {
 		return fmt.Errorf("options schema requires options in supports")
 	}
 	if err := validateChannel(m, settings); err != nil {
+		return err
+	}
+	if err := validateVoice(m); err != nil {
 		return err
 	}
 	if len(m.Permissions.Destinations) > 0 && !contains(m.Permissions.Helpers, "http") {

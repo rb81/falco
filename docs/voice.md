@@ -1,0 +1,102 @@
+<!-- Describes voice mode: design, protocol, security and limits (internal/voice, internal/web, internal/web/static). -->
+# Voice mode
+
+Voice mode lets you talk to the chat agent and hear short spoken replies. It is
+a layer on the normal chat: the same conversation, tools, tasks and history.
+Nothing is sent to a third party. Speech recognition and speech synthesis run
+**in your browser** from small open models that Falco downloads once, checks
+against pinned hashes and keeps on disk. Browser built-in speech recognition
+(which sends audio to the browser vendor) is never used.
+
+## Using it
+
+1. Install the voice plugins (Settings, Plugins), then open Settings, **Voice**.
+2. Pick a speech recognition plugin, a text-to-speech plugin, a voice and a
+   speed. Open a plugin's details, read the hosts, and approve the download.
+3. In a chat, press the microphone button. The text box is replaced by voice
+   controls. Hold **Talk** (or press Space once to start and again to stop),
+   speak, release. The state shows *loading, listening, transcribing, thinking,
+   speaking*. **Stop speaking** cancels audio; **Use keyboard** returns to text.
+
+Voice mode is UI state of the open chat. Each message carries a `voice` flag.
+
+## Two-layer reply
+
+While the flag is set, the chat agent (never a worker) gets one more fixed
+instruction, `voice.Instruction`, appended after all other layers (it is counted
+in the instruction byte budget). It asks the model to start its reply with
+`<spoken>one to three short sentences</spoken>` and then do all its normal work
+and write the full answer. It cannot widen permissions; fixed policy wins.
+
+- **Format**: a tagged prefix is recognisable while text streams, needs no JSON
+  escaping and costs few tokens. `voice.Observe` is a pure function of the text
+  so far; a half-written tag is hidden, never shown.
+- **Hidden from the message**: the markers and the spoken text are removed from
+  the displayed and stored answer. The written answer that follows normally says
+  the same, so a visible spoken line would repeat it. A reply that is only the
+  block shows the spoken text as the answer.
+- **Event**: the first complete block is sent once as a `speech` event
+  `{text, chunks}`. The text is redacted like all output. Chunks come from the
+  voice plugin's `prepare` operation, or the core default (strip markdown, URLs
+  and code; split by sentence; at most 220 characters and 12 chunks).
+- **Missing block**: a final answer without one is spoken from its first two
+  sentences. Narration before a tool call is never spoken.
+- **Bad block**: longer than 1 KiB, empty, repeated or unclosed means ordinary
+  text; only the first block counts.
+
+## Plugins and the adapter
+
+The `voice` adapter owns the fixed operations (`prepare`), input and output
+checks, limits and errors. It finds plugins by `adapter: voice`, never by id.
+Core, web and adapter code name no plugin or model (`internal/arch`). The
+metadata fields are in [plugin metadata](plugin-metadata.md); how to write a
+plugin is in [voice plugins](voice-plugins.md).
+
+`runtime: browser` is the only runtime today. **Planned, not implemented:** a
+server-side local runtime (`runtime: server`) for models that need more than a
+browser offers, also useful later for embeddings. It would use the same
+metadata, download manager and adapter operations.
+
+## Isolation and security
+
+- A plugin's browser module runs **only** in an iframe with
+  `sandbox="allow-scripts"` (no `allow-same-origin`): an opaque origin, no
+  cookies, no API access, no storage.
+- The frame page `/voice/host/{plugin}` has its own CSP:
+  `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'`
+  and `sandbox allow-scripts`; no frames, forms or base. It can fetch only
+  same-origin files, never the internet.
+- The host serves the plugin module only if its SHA-256 and size match the
+  metadata. Model files are served only if pinned and re-verified (size and
+  hash, cached by modification time). Paths are exact matches against the pins,
+  so traversal finds nothing. These routes are public and read-only because an
+  opaque-origin frame sends no cookies; they never serve anything else.
+- The page and frame talk only through `postMessage`
+  (`voice-protocol.js`). Each side checks message source (the parent window,
+  or the frame's own window with origin `"null"`), type, id, field types and
+  sizes, and passes on a clean copy. Audio is transferred as `Float32Array` PCM
+  (bounded). Unknown messages are dropped.
+- The page needs `microphone=(self)`. Audio is recorded in the page, resampled to
+  16 kHz mono, sent to the frame and never leaves the device.
+
+## Downloads
+
+`voice.Downloader` fetches each pinned file from the plugin's sources (or the
+user's override for a source), through the egress client, one job at a time,
+resumable (range requests), with a per-file size cap from the pin, SHA-256 check
+before a file is made visible, and the cache under `<data>/voice/`. A download
+starts only when the approved hosts equal exactly the hosts that will be
+contacted (an override replaces a source's redirect hosts). The cache is on disk
+rather than IndexedDB because an opaque-origin frame has no persistent storage.
+Deleting files is in Settings, Voice. State: `none`, `partial`, `downloading`,
+`ready`, `error`.
+
+Storage: one row in `voice_prefs` (migration 25).
+
+## Not verified here
+
+Real browsers, audio devices and model downloads were not available during
+development. The Whisper and Kokoro runtime configuration (library options, ONNX
+WebAssembly paths, the phonemiser under the CSP) follows the libraries'
+documentation and is covered by tests only with tiny fake modules. Treat the
+first run on real hardware as the test.

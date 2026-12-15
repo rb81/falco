@@ -39,6 +39,8 @@ type chatModel struct {
 	hub      *web.Hub
 	tools    *workertools.Tools
 	redactor func() *redact.Redactor
+	// voice is nil when voice mode is not built in.
+	voice *voiceHooks
 }
 
 // Next adds the approved-tool list to the instructions, streams redacted
@@ -50,12 +52,22 @@ func (m *chatModel) Next(ctx context.Context, req orchestrator.ConversationReque
 			req.UserInstructions.GeneralInstructions = strings.TrimSpace(general + "\n\n" + list)
 		}
 	}
-	if id, _ := ctx.Value(convKey{}).(string); id != "" {
+	var tap *voiceTap
+	id, _ := ctx.Value(convKey{}).(string)
+	if id != "" {
 		s := &snapshotter{hub: m.hub, id: id, redactor: m.redactor}
+		if req.VoiceInstructions != "" && m.voice != nil {
+			tap = &voiceTap{hooks: m.voice, hub: m.hub, id: id, redactor: m.redactor}
+			s.tap = tap
+		}
 		ctx = inference.WithStream(ctx, s.add)
 		defer s.finish()
 	}
-	return m.inner.Next(ctx, req)
+	turn, err := m.inner.Next(ctx, req)
+	if tap != nil && err == nil {
+		turn = tap.finish(turn)
+	}
+	return turn, err
 }
 
 // snapshotter turns streamed deltas into throttled, redacted snapshots.
@@ -63,6 +75,9 @@ type snapshotter struct {
 	hub      *web.Hub
 	id       string
 	redactor func() *redact.Redactor
+
+	// tap hides the spoken-block markers while voice mode is on; nil otherwise.
+	tap *voiceTap
 
 	mu   sync.Mutex
 	text strings.Builder
@@ -94,7 +109,14 @@ func (s *snapshotter) publishLocked() {
 	if r == nil {
 		return
 	}
-	out, err := r.Redact(s.text.String())
+	text := s.text.String()
+	if s.tap != nil {
+		// Nothing is shown until the reply is known not to start with a half tag.
+		if text = s.tap.filter(text, false); text == "" {
+			return
+		}
+	}
+	out, err := r.Redact(text)
 	if err != nil {
 		return
 	}

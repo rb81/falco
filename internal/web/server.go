@@ -36,6 +36,7 @@ import (
 	"falco/internal/timers"
 	"falco/internal/toolpolicy"
 	"falco/internal/usage"
+	"falco/internal/voice"
 	"falco/internal/workers"
 	"falco/internal/workspaces"
 )
@@ -102,6 +103,8 @@ type Deps struct {
 	AutoTitle func(conversationID, firstMessage string)
 	// Redactor returns the current known-secret redactor (nil means unavailable).
 	Redactor func() *redact.Redactor
+	// Voice is optional; without it voice mode and the Voice settings are off.
+	Voice *voice.Service
 	// Reload is optional. It applies saved model, limit, skill and tool settings
 	// to the running components, so no restart is needed.
 	Reload func(ctx context.Context)
@@ -181,6 +184,7 @@ func (s *Server) routes() http.Handler {
 	root := http.NewServeMux()
 	static, _ := fs.Sub(staticFiles, "static")
 	root.Handle("/", s.staticHandler(http.FileServerFS(static)))
+	s.voiceAssetRoutes(root)
 	root.HandleFunc("GET /api/auth/state", s.authState)
 	root.Handle("/api/auth/", http.StripPrefix("/api/auth", s.sameOriginAPI(s.authHandler)))
 
@@ -198,6 +202,7 @@ func (s *Server) routes() http.Handler {
 	s.artifactRoutes(api)
 	s.usageRoutes(api)
 	s.notifyRoutes(api)
+	s.voiceRoutes(api)
 	api.HandleFunc("GET /api/status", s.status)
 	root.Handle("/api/", s.requireSession(api))
 	return s.secureHeaders(s.checkAuthority(root))
@@ -212,7 +217,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-advanced.js", "/settings-voice.js", "/voice-protocol.js", "/voice-client.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
@@ -225,14 +230,14 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 func (s *Server) secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; "+
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-src 'self'; "+
 			"base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
 		h.Set("Cache-Control", "no-store")
 		if s.secure {
 			h.Set("Strict-Transport-Security", "max-age=31536000")

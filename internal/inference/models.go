@@ -15,7 +15,9 @@ import (
 
 	"falco/internal/artifacts"
 	"falco/internal/chatcompletions"
+	"falco/internal/httpegress"
 	"falco/internal/orchestrator"
+	"falco/internal/pluginrt"
 	"falco/internal/runner"
 )
 
@@ -238,14 +240,32 @@ func (m *workerModel) Next(ctx context.Context, request runner.Request) (runner.
 	}
 	reply, resp, err := exchange(ctx, m.client, m.cfg, encoded)
 	if err != nil {
-		return runner.Turn{}, err
+		return runner.Turn{}, m.withMediaHint(ctx, err)
 	}
 	turn, err := decode(reply)
 	if err != nil {
-		return runner.Turn{}, err
+		return runner.Turn{}, m.withMediaHint(ctx, err)
 	}
 	turn.Reasoning = resp.Message.Reasoning
 	return turn, nil
+}
+
+// withMediaHint explains a text-only preset's failure when it looks like the
+// model answered with an image or audio: an output limit, or an empty or
+// oversize text reply. It names the fix (tick Images or Audio in the preset)
+// and, when the provider's pinned plugin is too old to ask for media, the
+// provider's Update button. Other errors pass through unchanged.
+func (m *workerModel) withMediaHint(ctx context.Context, err error) error {
+	var perr *Error
+	tooLarge := errors.As(err, &perr) && strings.Contains(perr.Message, httpegress.ErrTooLarge.Error())
+	if !tooLarge && !errors.Is(err, pluginrt.ErrOutputLimit) && !errors.Is(err, chatcompletions.ErrEmptyReply) {
+		return err
+	}
+	hint := "the model may be returning an image or audio, but this preset only asks for text; tick Images or Audio for the preset under Task model presets"
+	if m.client.LacksMediaOutput(ctx) {
+		hint += ", and press Update next to the provider under Providers (its plugin is too old to request media)"
+	}
+	return fmt.Errorf("%w (%s)", err, hint)
 }
 
 // wantsMedia reports whether a modality list includes image or audio.

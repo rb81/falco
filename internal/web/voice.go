@@ -1,0 +1,103 @@
+// This file holds the voice settings API: the list of voice plugins with their
+// download state, the saved choices, starting a download and deleting cached
+// files. The voice-mode flag of a chat message is handled in chat.go.
+package web
+
+import (
+	"errors"
+	"net/http"
+
+	"falco/internal/voice"
+)
+
+// voiceRoutes registers the voice settings endpoints.
+func (s *Server) voiceRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/voice", s.getVoice)
+	m.HandleFunc("PUT /api/voice", s.putVoice)
+	m.HandleFunc("POST /api/voice/plugins/{id}/download", s.downloadVoice)
+	m.HandleFunc("DELETE /api/voice/plugins/{id}/files", s.deleteVoiceFiles)
+}
+
+// getVoice reports whether voice is available, the saved choices and every
+// voice plugin with its sources and download state.
+func (s *Server) getVoice(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.json(w, http.StatusOK, map[string]any{"available": false, "plugins": []any{}})
+		return
+	}
+	prefs, err := s.d.Voice.Prefs.Get(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read the voice settings")
+		return
+	}
+	list, err := s.d.Voice.Overview(r.Context(), prefs)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not list the voice plugins")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"available": true, "prefs": prefs, "plugins": list})
+}
+
+// putVoice saves the chosen plugins, voice, speed and source overrides.
+func (s *Server) putVoice(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	var in voice.Prefs
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if err := s.d.Voice.SavePrefs(r.Context(), in); err != nil {
+		s.fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.getVoice(w, r)
+}
+
+// downloadVoice starts a download. Sending the hosts is the user's approval of
+// where the files come from; the page showed them first.
+func (s *Server) downloadVoice(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	var in struct {
+		ApprovedHosts []string `json:"approved_hosts"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	err := s.d.Voice.StartDownload(r.Context(), r.PathValue("id"), in.ApprovedHosts)
+	switch {
+	case err == nil:
+		s.json(w, http.StatusAccepted, map[string]bool{"started": true})
+	case errors.Is(err, voice.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
+	case errors.Is(err, voice.ErrNotApproved):
+		s.fail(w, http.StatusConflict, "approve the download hosts shown on the page first")
+	case errors.Is(err, voice.ErrBusy):
+		s.fail(w, http.StatusConflict, "another voice download is already running")
+	default:
+		s.fail(w, http.StatusBadRequest, err.Error())
+	}
+}
+
+// deleteVoiceFiles removes a plugin's cached model files.
+func (s *Server) deleteVoiceFiles(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	err := s.d.Voice.DeleteFiles(r.Context(), r.PathValue("id"))
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, voice.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
+	case errors.Is(err, voice.ErrBusy):
+		s.fail(w, http.StatusConflict, "wait for the download to finish")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not delete the files")
+	}
+}

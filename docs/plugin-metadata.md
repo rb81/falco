@@ -113,6 +113,13 @@ upgrades:
   the setting (`"5"` for an integer). Secrets cannot be renamed, set or dropped.
 - The result must be valid for the new version, or the instance stays where it is.
 
+## Voice plugins
+
+A plugin with `adapter: voice` declares a `voice:` block: `kind` (`tts`/`stt`),
+`runtime` (`browser`), `version`, `voices`, `prepare`, `module` (sha256, size),
+`requirements` and `sources` with pinned `files`. See
+[voice plugins](voice-plugins.md).
+
 ## Channel plugins
 
 A plugin with `adapter: channel` also declares:

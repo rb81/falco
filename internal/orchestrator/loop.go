@@ -49,9 +49,13 @@ type ConversationRequest struct {
 	// UserInstructions and goes to the chat agent only, never to workers.
 	WorkspaceInstructions string
 	// Context is the current date, time and place note, built per request.
-	Context  string
-	Messages []ConversationMessage
-	Tools    []ToolDescriptor
+	Context string
+	// VoiceInstructions is the fixed core text added while voice mode is on
+	// for the conversation, empty otherwise. Like UserInstructions it goes to
+	// the chat agent only, never to workers.
+	VoiceInstructions string
+	Messages          []ConversationMessage
+	Tools             []ToolDescriptor
 }
 
 // ConversationCall names an internal operation and its JSON object arguments.
@@ -98,6 +102,10 @@ type Loop struct {
 	summarizer   ctxprune.Summarizer
 	summaries    ctxprune.SummaryStore
 	timers       *timers.Service
+	// voice reports whether voice mode is on for a conversation; voiceText is
+	// the fixed instruction used then. Both are set by trusted configuration.
+	voice     func(conversationID string) bool
+	voiceText string
 }
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.
@@ -196,7 +204,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if err != nil {
 			return "", fmt.Errorf("load workspace instructions: %w", err)
 		}
-		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) + len(workspaceText)
+		voiceText := ""
+		if l.voice != nil && l.voice(id) {
+			voiceText = l.voiceText
+		}
+		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) + len(workspaceText) + len(voiceText)
 		messageBudget := l.config.MaxContextBytes - instructionBytes
 		if messageBudget < 1 {
 			return "", fmt.Errorf("%w: user instructions exceed conversation context", ErrLoopLimit)
@@ -217,7 +229,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", err
 		}
 		turn, err := l.model.Next(runCtx, ConversationRequest{
-			UserInstructions: settings, WorkspaceInstructions: workspaceText,
+			UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText,
 			Messages: messages, Tools: tools,
 		})
 		if err != nil {

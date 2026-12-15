@@ -42,6 +42,8 @@ type info struct {
 	OutputPerM    float64 `json:"output_per_million,omitempty"`
 	// Features is set only when the list says what the model supports.
 	Features *features `json:"features,omitempty"`
+	// Outputs are the kinds of output the model makes (text, image, audio), when the list says.
+	Outputs []string `json:"outputs,omitempty"`
 	// Unavailable is true when the list could not be loaded at all, so "no
 	// match" would be a wrong thing to tell the user.
 	Unavailable bool `json:"unavailable,omitempty"`
@@ -82,6 +84,7 @@ func describe(provider, reference []inference.Model, name string) info {
 	}
 	out.Matched, out.MatchedID, out.Exact, out.FromProvider = true, m.Model.ID, m.Exact, m.FromProvider
 	out.ContextLength = m.Model.ContextLength
+	out.Outputs = m.Model.Outputs
 	out.InputPerM = m.Model.PromptPrice * 1e6
 	out.OutputPerM = m.Model.CompletionPrice * 1e6
 	if m.Model.Known() {

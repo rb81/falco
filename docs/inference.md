@@ -65,9 +65,20 @@ with tools. The output message may carry `media`: up to 4 items of `{kind, data
 or chunks, format?, sample_rate?, description?}` (base64). The adapter decodes
 strictly, wraps `pcm16` into WAV, sniffs the bytes and returns `Message.Media`;
 see [artifacts](artifacts.md) for the limits and why media calls use a separate,
-larger engine (`WithMediaEngine`). The bundled plugin (1.6.0) sets `modalities`,
+larger engine (`WithMediaEngine`). The bundled plugin (1.6.1) sets `modalities`,
 and for audio `audio: {voice, format: pcm16}` with streaming (option `audio_voice`).
 Remote media links are refused.
+
+`reference_models` also reports each model's `outputs` (`text`, `image`,
+`audio`; from the provider's `output_modalities`). The field is optional, so
+facts cached before 1.6.1 still work. It reaches the preset dialog through
+`model-info`.
+
+A text-only preset whose call fails with the output limit, a too-large body or
+an empty/too-long reply gets a hint: the model may be returning media, so tick
+Images or Audio. If the provider's pinned plugin lacks `image_output` and
+`audio_output`, the hint adds: press Update next to the provider. A media
+request to such a plugin fails with the same Update advice.
 
 ## Streaming
 

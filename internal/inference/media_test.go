@@ -272,3 +272,75 @@ func TestWorkerModelTextOnlyIsHonest(t *testing.T) {
 		t.Fatalf("completion: %+v", done)
 	}
 }
+
+// textOnlyWorker returns a one-shot worker model that asks for text only.
+func textOnlyWorker(t *testing.T, c *Client) runner.Model {
+	t.Helper()
+	m, err := NewWorkerModel(c, ModelConfig{Model: "img", MaxOutputTokens: 100, OneShot: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// TestTextOnlyPresetGetsMediaHint checks a model that answers with an image
+// anyway (small or oversize) fails with a message that names the fix.
+func TestTextOnlyPresetGetsMediaHint(t *testing.T) {
+	for name, body := range map[string]string{
+		"large": imageReply(pngBytes(3 << 20)),
+		"empty": `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":""}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			m := textOnlyWorker(t, mediaClient(t, srv.URL, true))
+			_, err := m.Next(context.Background(), runner.Request{Definition: workers.Definition{Goal: "draw", Model: "p", MaxToolCalls: 1, MaxSeconds: 30}})
+			if err == nil {
+				t.Fatal("text-only preset accepted an image reply")
+			}
+			t.Log(err)
+			if !strings.Contains(err.Error(), "tick Images or Audio") {
+				t.Fatalf("no hint: %v", err)
+			}
+			if strings.Contains(err.Error(), "press Update") {
+				t.Fatalf("current plugin told to update: %v", err)
+			}
+		})
+	}
+}
+
+// TestLacksMediaOutput checks the pinned-plugin check and the update message.
+func TestLacksMediaOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	e := newEnv(t)
+	old := e.bad(t)
+	if !old.LacksMediaOutput(context.Background()) {
+		t.Error("plugin without media capabilities not detected")
+	}
+	if e.compat(t, "cur", srv.URL, false).LacksMediaOutput(context.Background()) {
+		t.Error("current plugin reported as old")
+	}
+	_, err := old.Chat(context.Background(), mediaRequest(false, ModalityImage))
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "press Update") {
+		t.Fatalf("media request on an old plugin: %v", err)
+	}
+}
+
+// TestModelOutputsFacts checks the plugin reports output modalities and an
+// older list without the field still validates.
+func TestModelOutputsFacts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"id":"img-model","context_length":1000,"architecture":{"output_modalities":["image","text","bogus"]}},{"id":"old","context_length":5}]}`)
+	}))
+	defer srv.Close()
+	models, err := newEnv(t).compat(t, "pf", srv.URL+"/v1", false).ReferenceModels(context.Background())
+	if err != nil || len(models) != 2 {
+		t.Fatalf("%v %+v", err, models)
+	}
+	if got := strings.Join(models[0].Outputs, ","); got != "text,image" || len(models[1].Outputs) != 0 {
+		t.Fatalf("outputs: %+v", models)
+	}
+}

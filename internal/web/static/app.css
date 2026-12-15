@@ -523,3 +523,12 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .artifact-audio { width: 100%; }
 .artifact-cap { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
 .check-row { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); }
+.voice-panel { display: flex; flex-direction: column; gap: var(--s2); background: var(--surface); border: 1px solid var(--control); border-radius: var(--r-3); padding: var(--s3) var(--s4); }
+.voice-panel[hidden] { display: none; }
+.voice-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.voice-state { display: flex; align-items: center; gap: var(--s2); min-height: 28px; }
+.voice-light { display: inline-flex; flex: none; }
+.voice-status { font-weight: 500; }
+.voice-hint { margin: 0; }
+.talk { min-width: 160px; min-height: 44px; }
+.voice-choices { display: block; }

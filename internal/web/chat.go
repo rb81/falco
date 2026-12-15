@@ -252,6 +252,8 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Content string `json:"content"`
+		// Voice says the user is in voice mode for this message.
+		Voice bool `json:"voice"`
 	}
 	if !s.readJSON(w, r, &in) {
 		return
@@ -260,6 +262,9 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	if !good {
 		s.fail(w, http.StatusBadRequest, "write a message of up to 8192 bytes")
 		return
+	}
+	if s.d.Voice != nil {
+		s.d.Voice.Modes.Set(id, in.Voice)
 	}
 	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), text)
 	if err != nil {

@@ -36,6 +36,12 @@ func unsupported(feature string) error {
 	return fmt.Errorf("%w: plugin does not declare %s", ErrUnsupported, feature)
 }
 
+// outdatedForMedia is the error for a media request when the provider's pinned
+// plugin version predates media output. The fix is the provider's Update button.
+func outdatedForMedia(capability string) error {
+	return fmt.Errorf("%w: the provider's plugin does not declare the %s capability, so it is out of date; press Update next to the provider under Providers", ErrUnsupported, capability)
+}
+
 // invalidResponse builds an ErrInvalidResponse with a plain-language reason.
 func invalidResponse(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidResponse, fmt.Sprintf(format, args...))
@@ -107,11 +113,11 @@ func validateModalities(req *Request, meta *pluginmeta.Metadata) error {
 		case ModalityText:
 		case ModalityImage:
 			if !hasDeclared(meta.Capabilities, "image_output") {
-				return unsupported("the image_output capability")
+				return outdatedForMedia("image_output")
 			}
 		case ModalityAudio:
 			if !hasDeclared(meta.Capabilities, "audio_output") {
-				return unsupported("the audio_output capability")
+				return outdatedForMedia("audio_output")
 			}
 		default:
 			return invalidRequest("unknown output modality %q", m)
@@ -533,13 +539,15 @@ func parseEvent(raw []byte) (Event, error) {
 var (
 	keptParams = []string{"tools", "tool_choice", "response_format", "structured_outputs", "strict_tool_schemas", "reasoning"}
 	keptInputs = []string{"text", "image", "file", "audio", "video"}
+	// keptOutputs are the output kinds Falco can store (see artifacts).
+	keptOutputs = []string{"text", "image", "audio"}
 )
 
 // validFacts checks the optional facts of a listed model: prices must be
 // finite and not negative, and features must come from the known sets.
 func validFacts(m Model) bool {
 	bad := func(p float64) bool { return p < 0 || p != p || p > 1 }
-	if bad(m.PromptPrice) || bad(m.CompletionPrice) || len(m.Params) > len(keptParams) || len(m.Inputs) > len(keptInputs) {
+	if bad(m.PromptPrice) || bad(m.CompletionPrice) || len(m.Params) > len(keptParams) || len(m.Inputs) > len(keptInputs) || len(m.Outputs) > len(keptOutputs) {
 		return false
 	}
 	for _, p := range m.Params {
@@ -549,6 +557,11 @@ func validFacts(m Model) bool {
 	}
 	for _, in := range m.Inputs {
 		if !slices.Contains(keptInputs, in) {
+			return false
+		}
+	}
+	for _, out := range m.Outputs {
+		if !slices.Contains(keptOutputs, out) {
 			return false
 		}
 	}

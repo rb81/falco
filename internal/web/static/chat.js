@@ -40,9 +40,14 @@ async function chatView(root, convId) {
   const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName, "aria-label": "Message" });
   const sendBtn = h("button", { type: "submit", class: "send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
   const stopBtn = h("button", { type: "button", class: "stop", hidden: true, onclick: () => stop() }, icon("stop"), h("span", {}, "Stop"));
+  // voice adds the speech controls (voice-chat.js); in voice mode the text box and send button are hidden.
+  const voice = voiceUI({
+    send: (text) => sendText(text, true), problem: (t) => problem(t), running: () => S.run.state === "running",
+    setTextHidden: (hide) => { box.hidden = hide; sendBtn.hidden = hide; hint.hidden = hide; },
+  });
+  const hint = h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong.");
   const form = h("form", { class: "dock-inner" }, notice,
-    h("div", { class: "composer-box" }, box, stopBtn, sendBtn),
-    h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong."));
+    h("div", { class: "composer-box" }, box, stopBtn, voice.toggle, sendBtn), voice.panel, hint);
   root.replaceChildren(h("div", { class: "chat" }, heading, thread, jump, h("div", { class: "dock" }, form)));
   inner.append(emptyEl, tailEl);
 
@@ -511,10 +516,14 @@ async function chatView(root, convId) {
       S.pending = data;
     } else if (name === "status") {
       S.run = { state: data.state, outcome: data.outcome, error: data.error || "" };
+      voice.runState(data.state);
       if (data.state !== "running") { S.live = ""; Convs.load(); loadUsage(); markSeen(S.id); }
     } else if (name === "snapshot") {
       const lastA = [...S.messages].reverse().find((m) => m.kind === "assistant");
       if (!(lastA && lastA.content === data.text && S.run.state !== "running")) S.live = data.text;
+    } else if (name === "speech") {
+      voice.speech(data);
+      return;
     } else if (name === "turn_end") {
       // Keep the text on screen until its stored message arrives; drop it only if none does.
       const t = S.live;
@@ -565,9 +574,10 @@ async function chatView(root, convId) {
   }
 
   // ---- sending and stopping ------------------------------------------------
-  // sendText sends a message (creating the chat on the first one). A failure
+  // sendText sends a message (creating the chat on the first one). spoken marks a
+  // message that came from voice mode, which asks the agent for a spoken reply. A failure
   // shows as a notice above the composer and keeps the typed text.
-  async function sendText(text) {
+  async function sendText(text, spoken) {
     if (!text.trim()) return false;
     if (!S.hasModel) { location.hash = "#/settings/models"; return false; }
     let id = S.id;
@@ -579,7 +589,7 @@ async function chatView(root, convId) {
       Workspaces.takeNext();
     }
     sendBtn.disabled = true;
-    const r = await api("POST", "/api/conversations/" + id + "/messages", { content: text });
+    const r = await api("POST", "/api/conversations/" + id + "/messages", { content: text, voice: !!spoken || voice.active() });
     sendBtn.disabled = false;
     if (!r.ok) { problem(errMsg(r)); return false; }
     S.alert = "";
@@ -622,5 +632,6 @@ async function chatView(root, convId) {
   redraw();
   if (S.id) connect();
   else box.focus();
-  return () => { Activity.listeners.delete(drawWait); Activity.listeners.delete(drawTop); S.closed = true; if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
+  voice.restore();
+  return () => { Activity.listeners.delete(drawWait); Activity.listeners.delete(drawTop); S.closed = true; voice.destroy(); if (S.ctl) S.ctl.abort(); clearTimeout(S.liveTimer); clearTimeout(S.useTimer); setTop("", [], null); };
 }

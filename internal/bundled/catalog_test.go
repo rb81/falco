@@ -5,6 +5,8 @@ package bundled
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,5 +90,34 @@ func TestCatalogSyncInstallUninstall(t *testing.T) {
 	}
 	if err := st.Uninstall(ctx, "mcp"); err == nil {
 		t.Fatal("protected plugin must not uninstall")
+	}
+}
+
+// TestVoicePluginsAreValidAndModulesMatchPins checks that each bundled voice
+// plugin parses and that its embedded browser module matches the hash and size
+// pinned in its metadata. If this fails after editing a module, update the
+// module pin in the plugin's metadata (see docs/voice-plugins.md).
+func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
+	cat, _ := newCatalog(t)
+	kinds := map[string]bool{}
+	for i, m := range cat.metas {
+		if m.Voice == nil {
+			continue
+		}
+		kinds[m.Voice.Kind] = true
+		b, ok := cat.VoiceModule(m.ID)
+		sum := sha256.Sum256(b)
+		if !ok || int64(len(b)) != m.Voice.Module.Size || hex.EncodeToString(sum[:]) != m.Voice.Module.SHA256 {
+			t.Errorf("%s: module does not match its pin", m.ID)
+		}
+		if cat.entries[i].Protected {
+			t.Errorf("%s: voice plugins are installed on request", m.ID)
+		}
+	}
+	if !kinds["tts"] || !kinds["stt"] {
+		t.Fatalf("expected a tts and an stt voice plugin, got %v", kinds)
+	}
+	if _, ok := cat.VoiceModule("smtp"); ok {
+		t.Fatal("a plugin without a module must have none")
 	}
 }

@@ -22,6 +22,15 @@ func TestLookupPrefersProvider(t *testing.T) {
 	if m.Model.PromptPrice != 1e-6 || !m.Model.Has("tools") {
 		t.Fatalf("gaps must come from the reference list: %+v", m.Model)
 	}
+	// Output types come from the reference list when the provider gives none,
+	// and a list without them stays valid.
+	art := []Model{{ID: "vendor/art", Outputs: []string{"image", "text"}}}
+	if m, _ = Lookup([]Model{{ID: "art", ContextLength: 9}}, art, "art"); len(m.Model.Outputs) != 2 {
+		t.Fatalf("outputs not carried: %+v", m.Model)
+	}
+	if !validFacts(art[0]) || !validFacts(ref[0]) || validFacts(Model{ID: "x", Outputs: []string{"svg"}}) {
+		t.Fatal("output validation wrong")
+	}
 	// Without a provider entry the reference list is the default.
 	m, ok = Lookup(nil, ref, "alpha")
 	if !ok || m.FromProvider || m.Model.ContextLength != 1000 {

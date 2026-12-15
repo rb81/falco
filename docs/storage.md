@@ -21,7 +21,7 @@ embedding search, access control, backups or a UI. Conversation transcript
 search is described in the [message inbox](inbox.md).
 
 The shared storage package opens the database and applies migrations
-atomically. Version 2 adds worker records; version 3 moves worker guidance to
+atomically. Version 25 adds `voice_prefs` (one row of voice choices); version 2 adds worker records; version 3 moves worker guidance to
 the shared [message inbox](inbox.md); version 4 adds ordered conversation
 turns and run state. Version 5 adds authentication and skills tables and
 advances existing version 4 databases on open. The version 5 migration runs

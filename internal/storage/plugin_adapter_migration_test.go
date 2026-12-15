@@ -272,3 +272,64 @@ func TestUpgradeToV22(t *testing.T) {
 		t.Fatal("old contacts table still exists")
 	}
 }
+
+// TestPluginsTableUpgradeAddsVoiceAdapter downgrades a version 24 database
+// (channel adapter, no voice preferences) and checks the upgrade keeps its
+// rows, accepts the voice adapter and creates the preferences table.
+func TestPluginsTableUpgradeAddsVoiceAdapter(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v24.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("d", 32)
+	if _, err := db.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('m', '1.0.0', 'channel', CAST(? AS BLOB), 'src', '{}', 0, 'now')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugin_instances(id, plugin_id, plugin_version, name, enabled, deletable, settings_json,
+		approved_digest, created_at, updated_at) VALUES ('c1', 'm', '1.0.0', 'C', 1, 1, '{}', CAST(? AS BLOB), 'now', 'now')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	var current string
+	for _, tbl := range applicationTables {
+		if tbl.name == "plugins" {
+			current = tbl.sql
+		}
+	}
+	old := strings.Replace(current, currentAdapterCheck, channelAdapterCheck, 1)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TEMP TABLE b AS SELECT * FROM plugins`, `DROP TABLE plugins`, old,
+		`INSERT INTO plugins SELECT * FROM b`, `DROP TABLE b`, `DROP TABLE voice_prefs`, `PRAGMA user_version = 24`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	_ = raw.Close()
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM plugin_instances`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("instance rows after upgrade: %d, %v", n, err)
+	}
+	if _, err := db.Exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('v', '1.0.0', 'voice', CAST(? AS BLOB), 's', '{}', 0, 'now')`, digest); err != nil {
+		t.Fatalf("voice adapter rejected after upgrade: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO voice_prefs(id) VALUES (1)`); err != nil {
+		t.Fatalf("voice_prefs missing: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO voice_prefs(id, speed) VALUES (2, 1)`); err == nil {
+		t.Fatal("voice_prefs must allow one row only")
+	}
+}
