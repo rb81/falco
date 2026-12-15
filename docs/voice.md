@@ -22,7 +22,7 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
 3. In a chat, press the microphone button. The text box is replaced by voice
    controls. Hold **Talk** (or press Space once to start and again to stop),
    speak, release. The state shows *loading, listening, transcribing, thinking,
-   speaking*. **Stop speaking** cancels audio; **Use keyboard** returns to text.
+   speaking*. **Stop speaking** cancels audio; the keyboard icon beside the buttons returns to text. The controls replace the text box inside the same composer box.
 
 Voice mode is UI state of the open chat. Each message carries a `voice` flag.
 

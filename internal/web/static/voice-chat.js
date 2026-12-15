@@ -1,7 +1,8 @@
 // Falco web UI: voice mode for the chat screen. In voice mode the text box is
-// replaced by speech controls: a talk button (hold it, or press Space or Enter
-// once to start and again to stop), a status line that screen readers announce,
-// a button to silence the reply and a button to go back to the keyboard. The
+// replaced, inside the same box, by speech controls: a status line that screen
+// readers announce, a talk button (hold it, or press Space or Enter once to
+// start and again to stop) and a button to silence the reply. The icon button
+// beside them goes back to the keyboard. The
 // speech model and the voice model run in sandboxed frames (voice-client.js);
 // replies arrive as "speech" events and are spoken sentence by sentence. The
 // page only sends text to the server: audio stays in the browser.
@@ -12,8 +13,9 @@ const VOICE_HOLD_MS = 400; // a press shorter than this toggles instead of holdi
 // voiceUI builds the voice controls for one chat. env gives it what it needs:
 // send(text) sends a message in voice mode and resolves to true on success,
 // problem(text) shows an error, setTextHidden(bool) swaps the composer,
-// running() says whether a reply is in progress. It returns the buttons to
-// place and the hooks the chat calls.
+// setHint(text) sets the line under it (empty restores the default),
+// running() says whether a reply is in progress. It returns the controls to
+// place (the bar fills the composer box) and the hooks the chat calls.
 function voiceUI(env) {
   let on = false;
   let phase = "off"; // off, loading, idle, listening, transcribing, thinking, speaking
@@ -29,10 +31,10 @@ function voiceUI(env) {
   const light = h("span", { class: "voice-light" });
   const talk = h("button", { type: "button", class: "btn primary talk", "aria-pressed": "false" }, icon("mic"), h("span", {}, "Talk"));
   const quiet = h("button", { type: "button", class: "btn", hidden: true, onclick: () => { cancelSpeech(); setPhase("idle"); } }, icon("stop"), h("span", {}, "Stop speaking"));
-  const keys = h("button", { type: "button", class: "btn ghost", onclick: () => leave() }, icon("edit"), h("span", {}, "Use keyboard"));
-  const hint = h("p", { class: "hint voice-hint" }, "Hold the button, or press Space once to start and again to stop.");
-  const panel = h("div", { class: "voice-panel", role: "group", "aria-label": "Voice controls", hidden: true },
-    h("div", { class: "voice-row" }, talk, quiet, keys), h("div", { class: "voice-state" }, light, status), hint);
+  const HINT = "Hold the button, or press Space once to start and again to stop.";
+  // bar fills the composer box while voice mode is on: state on the left, buttons on the right.
+  const bar = h("div", { class: "voice-bar", role: "group", "aria-label": "Voice controls", hidden: true },
+    h("div", { class: "voice-state" }, light, status), quiet, talk);
   const toggle = iconButton("mic", "Talk instead of typing", () => (on ? leave() : enter()), "voice-toggle");
 
   const LABELS = {
@@ -52,6 +54,14 @@ function voiceUI(env) {
     talk.disabled = p === "loading" || p === "transcribing";
   }
 
+  // setToggle shows the keyboard icon while voice is on (it goes back to typing) and the microphone otherwise.
+  function setToggle(voiceOn) {
+    const label = voiceOn ? "Back to typing" : "Talk instead of typing";
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+    toggle.replaceChildren(icon(voiceOn ? "edit" : "mic"));
+  }
+
   // enter turns voice mode on after checking the models are chosen and downloaded.
   async function enter() {
     sessionStorage.removeItem("falco.voice");
@@ -64,9 +74,10 @@ function voiceUI(env) {
     cfg = { prefs: r.data.prefs, stt, tts: tts && tts.status.state === "ready" && tts.module_ok ? tts : null };
     on = true;
     sessionStorage.setItem("falco.voice", "1");
-    toggle.setAttribute("aria-label", "Back to typing");
-    panel.hidden = false;
+    setToggle(true);
+    bar.hidden = false;
     env.setTextHidden(true);
+    env.setHint(HINT);
     talk.focus();
     setPhase("loading");
     try {
@@ -80,7 +91,7 @@ function voiceUI(env) {
     }
     if (!on) return;
     setPhase(env.running() ? "thinking" : "idle");
-    if (!cfg.tts) hint.textContent = "No voice is chosen, so replies are shown but not spoken. Choose one in Settings, Voice.";
+    if (!cfg.tts) env.setHint("No voice is ready, so replies are shown but not spoken. Choose and download one in Settings, Voice.");
     announce("Voice mode on.");
   }
 
@@ -98,9 +109,10 @@ function voiceUI(env) {
     cancelSpeech();
     if (rec) { rec.cancel(); rec = null; }
     setPhase("off");
-    panel.hidden = true;
-    toggle.setAttribute("aria-label", "Talk instead of typing");
+    bar.hidden = true;
+    setToggle(false);
     env.setTextHidden(false);
+    env.setHint("");
     toggle.focus();
   }
 
@@ -188,7 +200,7 @@ function voiceUI(env) {
   }
 
   return {
-    toggle, panel,
+    toggle, bar,
     active: () => on,
     // runState is called when the reply starts or ends.
     runState(state) { if (on && phase === "thinking" && state !== "running") settle(); },

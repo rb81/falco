@@ -27,6 +27,9 @@ for media and reading it), `internal/web/artifacts.go` (serving).
 - **Show:** the chat draws that marker as an `<img>` or `<audio controls>` only
   when the ID is in `GET /api/conversations/{id}/artifacts`. Unknown IDs stay
   plain text. The Tasks page and the chat's task note show a worker's files too.
+  Images carry two icon buttons over their top-right corner: *View larger*
+  opens the image in a modal, and *Download* saves it (same-origin `download`
+  link). Audio has a Download button below the player.
 
 ## Limits
 

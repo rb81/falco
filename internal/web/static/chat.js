@@ -14,6 +14,8 @@
 
 // chatView builds the chat screen for conversation convId ("" is a new, empty
 // chat that is only created on the first message). It returns a cleanup function.
+const TEXT_HINT = "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong.";
+
 async function chatView(root, convId) {
   const S = {
     id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", lastId: 0, alert: "",
@@ -43,11 +45,12 @@ async function chatView(root, convId) {
   // voice adds the speech controls (voice-chat.js); in voice mode the text box and send button are hidden.
   const voice = voiceUI({
     send: (text) => sendText(text, true), problem: (t) => problem(t), running: () => S.run.state === "running",
-    setTextHidden: (hide) => { box.hidden = hide; sendBtn.hidden = hide; hint.hidden = hide; },
+    setTextHidden: (hide) => { box.hidden = hide; sendBtn.hidden = hide; },
+    setHint: (text) => { hint.textContent = text || TEXT_HINT; },
   });
-  const hint = h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong.");
+  const hint = h("p", { class: "hint composer-hint" }, TEXT_HINT);
   const form = h("form", { class: "dock-inner" }, notice,
-    h("div", { class: "composer-box" }, box, stopBtn, voice.toggle, sendBtn), voice.panel, hint);
+    h("div", { class: "composer-box" }, box, voice.bar, stopBtn, voice.toggle, sendBtn), hint);
   root.replaceChildren(h("div", { class: "chat" }, heading, thread, jump, h("div", { class: "dock" }, form)));
   inner.append(emptyEl, tailEl);
 
@@ -522,7 +525,10 @@ async function chatView(root, convId) {
       const lastA = [...S.messages].reverse().find((m) => m.kind === "assistant");
       if (!(lastA && lastA.content === data.text && S.run.state !== "running")) S.live = data.text;
     } else if (name === "speech") {
-      voice.speech(data);
+      // The server wraps the speech JSON in the event's text field.
+      let body = null;
+      try { body = JSON.parse(data.text); } catch (e) { /* an unreadable speech event is skipped */ }
+      voice.speech(body);
       return;
     } else if (name === "turn_end") {
       // Keep the text on screen until its stored message arrives; drop it only if none does.

@@ -15,7 +15,7 @@ func TestVoiceScriptsInNode(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	for _, f := range []string{"jstest/voice.test.js", "jstest/voice-tab.test.js", "jstest/settings-cards.test.js"} {
+	for _, f := range []string{"jstest/voice.test.js", "jstest/voice-tab.test.js", "jstest/settings-cards.test.js", "jstest/artifacts.test.js"} {
 		if out, err := exec.Command(node, f).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", f, err, out)
 		}

@@ -19,13 +19,42 @@ function artifactLabel(a, alt) {
 function artifactEl(a, alt) {
   const label = artifactLabel(a, alt);
   const src = "/api/artifacts/" + a.id;
-  const media = a.kind === "audio"
-    ? h("audio", { class: "artifact-audio", controls: true, preload: "none", src, "aria-label": label })
-    : h("img", { class: "artifact-img", src, alt: label, loading: "lazy" });
+  const caption = h("figcaption", { class: "artifact-cap" }, h("span", { class: "artifact-text" }, label), h("span", { class: "hint artifact-meta" }, artifactMeta(a)));
+  if (a.kind === "audio") {
+    return h("figure", { class: "artifact" }, h("audio", { class: "artifact-audio", controls: true, preload: "none", src, "aria-label": label }),
+      caption, h("div", { class: "artifact-bar static" }, artifactDownload(a, label)));
+  }
+  const img = h("img", { class: "artifact-img", src, alt: label, loading: "lazy" });
+  // The controls sit over the top-right corner of the image.
+  const bar = h("div", { class: "artifact-bar" },
+    iconButton("expand", "View larger", () => artifactViewer(a, label), "artifact-btn"), artifactDownload(a, label));
+  return h("figure", { class: "artifact" }, h("div", { class: "artifact-frame" }, img, bar), caption);
+}
+
+// artifactMeta is the small "type, size" text under a caption.
+function artifactMeta(a) {
   const size = a.size >= 1048576 ? (a.size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(a.size / 1024)) + " KB";
-  return h("figure", { class: "artifact" }, media,
-    h("figcaption", { class: "artifact-cap" }, label, h("span", { class: "hint" }, " (" + a.mime + ", " + size + ") "),
-      h("a", { href: src, target: "_blank", rel: "noopener noreferrer" }, "Open")));
+  return a.mime + ", " + size;
+}
+
+// artifactName is the file name offered when saving: a short ID plus an extension from the type.
+function artifactName(a) {
+  return "falco-" + a.id.slice(0, 8) + "." + ((a.mime.split("/")[1] || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 8) || "bin");
+}
+
+// artifactDownload is a download link styled as an icon button. The file is
+// served from the same origin, so the browser saves it instead of opening it.
+function artifactDownload(a, label) {
+  return h("a", { class: "icon-btn artifact-btn", href: "/api/artifacts/" + a.id, download: artifactName(a), title: "Download", "aria-label": "Download " + label }, icon("download"));
+}
+
+// artifactViewer shows an image large, in a modal over the page.
+function artifactViewer(a, label) {
+  return openDialog("Generated image", (done) => h("div", { class: "dialog-body artifact-view" },
+    h("img", { class: "artifact-large", src: "/api/artifacts/" + a.id, alt: label }),
+    h("p", { class: "artifact-cap" }, label, h("span", { class: "hint artifact-meta" }, artifactMeta(a))),
+    dialogFoot(h("a", { class: "btn", href: "/api/artifacts/" + a.id, download: artifactName(a) }, icon("download"), h("span", {}, "Download")),
+      button("Close", () => done(null), "primary"))), true);
 }
 
 // artifactList draws a worker's artifacts, or nothing when it has none.
