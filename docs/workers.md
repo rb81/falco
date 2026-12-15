@@ -2,13 +2,14 @@
 
 > **Hard requirement: workers never receive user-configured instruction text.**
 > Personality, general instructions, workspace instructions and any other
-> instruction text the user configured are for the chat agent only. The only
-> instruction-like text a worker sees is the brief the chat agent writes for it.
-> This is enforced by structure (the worker-side packages cannot import
+> agent-wide or system-wide instruction text are for the chat agent only. The
+> only agent-level guidance a worker sees is the brief the chat agent writes for
+> it. This is enforced by structure (the worker-side packages cannot import
 > `internal/instructions` or `internal/workspaces`; `internal/arch`) and by a
 > test that runs the worker model with all of that text stored and checks it is
-> absent from the provider request. One older, separate path remains: a worker
-> that loads a skill also receives that skill's own per-skill preferences.
+> absent from the provider request. Skills are different: they are how-to
+> instructions for specific functionality, so a worker that loads a skill
+> receives that skill's own text and per-skill preferences.
 
 The worker store records definitions, state changes and guidance in SQLite.
 It does not itself run workers, enforce permissions or provide an interface.
