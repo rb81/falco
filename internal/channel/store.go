@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"falco/internal/contacts"
 )
 
 // Contact and message states.
@@ -43,21 +45,6 @@ var (
 	// ErrDuplicate means a message with the same idempotency key already exists.
 	ErrDuplicate = errors.New("channel: duplicate message")
 )
-
-// Contact is a person or account the agent may be allowed to message.
-type Contact struct {
-	ID             int64  `json:"id"`
-	PluginID       string `json:"plugin_id"`
-	InstanceID     string `json:"instance_id"`
-	IdentifierType string `json:"identifier_type"`
-	Identifier     string `json:"identifier"`
-	Name           string `json:"name"`
-	Status         string `json:"status"`
-	IsApprover     bool   `json:"is_approver"`
-	Source         string `json:"source"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
-}
 
 // Recipient is one addressee of a message.
 type Recipient struct {
@@ -88,11 +75,15 @@ type Message struct {
 	UpdatedAt      string `json:"updated_at"`
 }
 
-// Store reads and writes contacts and messages.
-type Store struct{ db *sql.DB }
+// Store reads and writes the message log. Contacts live in the contact book,
+// which is shared by every plugin and reachable here as Contacts.
+type Store struct {
+	db       *sql.DB
+	Contacts *contacts.Store
+}
 
 // NewStore wraps a database that has the schema installed.
-func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+func NewStore(db *sql.DB) *Store { return &Store{db: db, Contacts: contacts.New(db)} }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
@@ -101,124 +92,6 @@ func NewKey() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-const contactCols = `id, plugin_id, instance_id, identifier_type, identifier, name, status, is_approver, source, created_at, updated_at`
-
-func scanContact(sc interface{ Scan(...any) error }) (Contact, error) {
-	var c Contact
-	var approver int
-	err := sc.Scan(&c.ID, &c.PluginID, &c.InstanceID, &c.IdentifierType, &c.Identifier, &c.Name, &c.Status, &approver, &c.Source, &c.CreatedAt, &c.UpdatedAt)
-	c.IsApprover = approver == 1
-	if errors.Is(err, sql.ErrNoRows) {
-		return c, ErrNotFound
-	}
-	return c, err
-}
-
-// Touch returns the contact for an identifier, creating it when new. A new
-// contact starts as pending, so nobody can be messaged until the user says so,
-// except contacts the user adds themselves, which start approved. The name is
-// filled in when the contact had none; an existing status is never changed.
-func (s *Store) Touch(ctx context.Context, pluginID, instanceID, typ, identifier, name, source string) (Contact, bool, error) {
-	name = cleanName(name)
-	status := StatusPending
-	if source == "user" {
-		status = StatusApproved
-	}
-	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO contacts(plugin_id, instance_id, identifier_type, identifier, name, status, is_approver, source, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?) ON CONFLICT(plugin_id, identifier_type, identifier) DO NOTHING`,
-		pluginID, instanceID, typ, identifier, name, status, source, ts, ts)
-	if err != nil {
-		return Contact{}, false, err
-	}
-	created, _ := res.RowsAffected()
-	if created == 0 && name != "" {
-		if _, err := s.db.ExecContext(ctx, `UPDATE contacts SET name = ?, updated_at = ? WHERE plugin_id = ? AND identifier_type = ? AND identifier = ? AND name = ''`,
-			name, ts, pluginID, typ, identifier); err != nil {
-			return Contact{}, false, err
-		}
-	}
-	c, err := scanContact(s.db.QueryRowContext(ctx, `SELECT `+contactCols+` FROM contacts WHERE plugin_id = ? AND identifier_type = ? AND identifier = ?`,
-		pluginID, typ, identifier))
-	return c, created == 1, err
-}
-
-// FindContact loads a contact by its address, or returns ErrNotFound.
-func (s *Store) FindContact(ctx context.Context, pluginID, typ, identifier string) (Contact, error) {
-	return scanContact(s.db.QueryRowContext(ctx, `SELECT `+contactCols+` FROM contacts WHERE plugin_id = ? AND identifier_type = ? AND identifier = ?`,
-		pluginID, typ, identifier))
-}
-
-// CountPendingInbound counts the unapproved contacts an account made by
-// receiving mail.
-func (s *Store) CountPendingInbound(ctx context.Context, instanceID string) (int, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM contacts WHERE instance_id = ? AND status = 'pending' AND source = 'inbound'`, instanceID).Scan(&n)
-	return n, err
-}
-
-// GetContact loads one contact.
-func (s *Store) GetContact(ctx context.Context, id int64) (Contact, error) {
-	return scanContact(s.db.QueryRowContext(ctx, `SELECT `+contactCols+` FROM contacts WHERE id = ?`, id))
-}
-
-// ListContacts returns contacts, newest first. An empty pluginID means all; an
-// empty status means every status.
-func (s *Store) ListContacts(ctx context.Context, pluginID, status string, limit int) ([]Contact, error) {
-	q := `SELECT ` + contactCols + ` FROM contacts WHERE (? = '' OR plugin_id = ?) AND (? = '' OR status = ?) ORDER BY id DESC LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, q, pluginID, pluginID, status, status, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Contact{}
-	for rows.Next() {
-		c, err := scanContact(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-// SetContact changes a contact's status and approver flag. Only the user does
-// this (through the web interface); no agent tool reaches it. A blocked contact
-// cannot be an approver.
-func (s *Store) SetContact(ctx context.Context, id int64, status string, approver bool) error {
-	if status != StatusPending && status != StatusApproved && status != StatusBlocked {
-		return fmt.Errorf("channel: invalid status %q", status)
-	}
-	if status != StatusApproved {
-		approver = false
-	}
-	flag := 0
-	if approver {
-		flag = 1
-	}
-	res, err := s.db.ExecContext(ctx, `UPDATE contacts SET status = ?, is_approver = ?, updated_at = ? WHERE id = ?`, status, flag, now(), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// DeleteContact removes a contact. Messages already logged keep their copy of
-// the address.
-func (s *Store) DeleteContact(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM contacts WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, created_at, updated_at`
@@ -319,20 +192,6 @@ func (s *Store) RecoverSending(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
-}
-
-// cleanName trims a display name to a safe single line.
-func cleanName(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 200 {
-		s = strings.ToValidUTF8(s[:200], "")
-	}
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return -1
-		}
-		return r
-	}, s)
 }
 
 // Cursor returns where an instance's inbox was last read, or "" if never.

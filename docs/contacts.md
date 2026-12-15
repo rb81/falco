@@ -1,0 +1,49 @@
+# Contacts
+
+The contact book is shared by every plugin that has been given access. It
+lives in `internal/contacts` and knows nothing about any provider.
+
+## Model
+
+- **Person**: a name, a group (free text, for example "Family"), optional notes
+  and a "This is me" mark. Only one person can be me.
+- **Detail**: one address of a person (`identifier`, `identifier_type`, a
+  `label` such as "work"). An address belongs to exactly one person.
+  - `status`: `pending`, `approved` or `blocked`. Approval is per address.
+  - `is_approver`: may approve things for the user.
+  - `source`: `user`, `outbound`, `inbound` or `agent`.
+  - `plugin_ids`: the plugins that sourced or used the address.
+
+Sending to, or receiving from, an unknown address creates a pending detail
+(see [channels](channels.md)). Old flat contacts were migrated (schema 22), one
+person per distinct address.
+
+## Agent tools
+
+Offered by channel instances (see [channels](channels.md)); an agent sees only
+approved details of the identifier types its plugin declares.
+
+- `list_contacts` (`query`, `group`): people and details, with `is_me`.
+- `add_contact`: a new person or detail. It stays `pending`.
+- `edit_contact`, `delete_contact`: never applied directly. They are queued
+  as a change for the user to approve or reject.
+
+Agents can never change an address, status, approver flag or the "me" mark,
+and cannot delete the person marked me. Limits cap pending agent additions,
+pending changes, details per person and total people.
+
+## Approval
+
+Pending changes appear in the shared approval dialog (any page) and on the
+Contacts page; the count shows in the sidebar. Approve applies the change;
+reject discards it. If the target is gone, approving fails and the change is
+closed.
+
+## User control
+
+The Contacts page lets the user add, edit, group, delete, mark "This is me",
+and approve, block or set approver per address. Settings → Channels shows a
+notice with a link until someone is marked me. The marked person's name (only
+the name) is added to the model context.
+
+API: see [web](web.md).

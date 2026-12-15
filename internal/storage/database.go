@@ -4,6 +4,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -14,7 +15,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 21
+const CurrentSchemaVersion = 22
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -238,6 +239,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV21(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV22(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -884,6 +888,138 @@ func migrateV21(ctx context.Context, tx *sql.Tx, version int) error {
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate to version 21: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV22 turns the flat contact list into a small contact book: people
+// who each have any number of contact details (addresses). Contacts no longer
+// belong to one plugin; each detail records which plugins created or used it.
+// The old contacts are copied, one person per distinct address (a blocked
+// duplicate wins over an approved one, and an approved one over a pending
+// one), and the old table is dropped. Changes the agent asks for wait in
+// contact_changes until the user decides.
+func migrateV22(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 22 {
+		return nil
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS people (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 200),
+ notes TEXT NOT NULL DEFAULT '' CHECK(length(notes) <= 2000),
+ group_name TEXT NOT NULL DEFAULT '' CHECK(length(group_name) <= 100),
+ is_me INTEGER NOT NULL DEFAULT 0 CHECK(is_me IN (0, 1)),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS people_one_me ON people(is_me) WHERE is_me = 1`,
+		`CREATE TABLE IF NOT EXISTS contact_details (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+ identifier_type TEXT NOT NULL CHECK(identifier_type IN ('email', 'phone', 'handle', 'id')),
+ identifier TEXT NOT NULL CHECK(length(identifier) BETWEEN 1 AND 320),
+ label TEXT NOT NULL DEFAULT '' CHECK(length(label) <= 100),
+ status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'blocked')),
+ is_approver INTEGER NOT NULL DEFAULT 0 CHECK(is_approver IN (0, 1)),
+ source TEXT NOT NULL CHECK(source IN ('user', 'outbound', 'inbound', 'agent')),
+ instance_id TEXT NOT NULL DEFAULT '' CHECK(length(instance_id) <= 256),
+ plugin_ids_json TEXT NOT NULL DEFAULT '[]' CHECK(length(plugin_ids_json) <= 4096),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ UNIQUE(identifier_type, identifier)
+)`,
+		`CREATE INDEX IF NOT EXISTS contact_details_person ON contact_details(person_id)`,
+		`CREATE TABLE IF NOT EXISTS contact_changes (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ action TEXT NOT NULL CHECK(action IN ('edit', 'delete')),
+ person_id INTEGER NOT NULL,
+ detail_id INTEGER NOT NULL DEFAULT 0,
+ summary TEXT NOT NULL CHECK(length(summary) <= 2000),
+ changes_json TEXT NOT NULL CHECK(length(changes_json) <= 16384),
+ status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected')),
+ plugin_id TEXT NOT NULL DEFAULT '' CHECK(length(plugin_id) <= 128),
+ conversation_id TEXT NOT NULL DEFAULT '' CHECK(length(conversation_id) <= 128),
+ created_at TEXT NOT NULL,
+ decided_at TEXT NOT NULL DEFAULT ''
+)`,
+		`CREATE INDEX IF NOT EXISTS contact_changes_status ON contact_changes(status)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 22: %w", err)
+		}
+	}
+	var hasOld int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'contacts'`).Scan(&hasOld); err != nil {
+		return fmt.Errorf("migrate to version 22: %w", err)
+	}
+	if hasOld == 0 {
+		_, err := tx.ExecContext(ctx, "PRAGMA user_version = 22")
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT identifier_type, identifier,
+		MAX(name), MAX(CASE status WHEN 'blocked' THEN 3 WHEN 'approved' THEN 2 ELSE 1 END),
+		MAX(is_approver), MIN(source), MIN(instance_id), MIN(created_at), MAX(updated_at)
+		FROM contacts GROUP BY identifier_type, identifier ORDER BY MIN(id)`)
+	if err != nil {
+		return fmt.Errorf("migrate to version 22: read contacts: %w", err)
+	}
+	type old struct {
+		typ, id, name, source, instance, created, updated string
+		rank, approver                                    int
+	}
+	var all []old
+	for rows.Next() {
+		var o old
+		if err := rows.Scan(&o.typ, &o.id, &o.name, &o.rank, &o.approver, &o.source, &o.instance, &o.created, &o.updated); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate to version 22: read contact: %w", err)
+		}
+		all = append(all, o)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, o := range all {
+		name := o.name
+		if name == "" {
+			name = o.id
+		}
+		status := map[int]string{1: "pending", 2: "approved", 3: "blocked"}[o.rank]
+		if status != "approved" {
+			o.approver = 0
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO people(name, created_at, updated_at) VALUES (?, ?, ?)`, name, o.created, o.updated)
+		if err != nil {
+			return fmt.Errorf("migrate to version 22: copy person: %w", err)
+		}
+		pid, _ := res.LastInsertId()
+		var plugins []string
+		prows, err := tx.QueryContext(ctx, `SELECT DISTINCT plugin_id FROM contacts WHERE identifier_type = ? AND identifier = ? ORDER BY plugin_id`, o.typ, o.id)
+		if err != nil {
+			return fmt.Errorf("migrate to version 22: read plugins: %w", err)
+		}
+		for prows.Next() {
+			var pl string
+			if err := prows.Scan(&pl); err != nil {
+				prows.Close()
+				return err
+			}
+			plugins = append(plugins, pl)
+		}
+		if err := prows.Close(); err != nil {
+			return err
+		}
+		pj, _ := json.Marshal(plugins)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO contact_details(person_id, identifier_type, identifier, status, is_approver, source, instance_id, plugin_ids_json, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, pid, o.typ, o.id, status, o.approver, o.source, o.instance, string(pj), o.created, o.updated); err != nil {
+			return fmt.Errorf("migrate to version 22: copy detail: %w", err)
+		}
+	}
+	for _, stmt := range []string{`DROP TABLE IF EXISTS contacts`, "PRAGMA user_version = 22"} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 22: %w", err)
 		}
 	}
 	return nil

@@ -2,7 +2,7 @@
 // Identifier types are generic shapes, not providers: the plugin declares which
 // ones it understands and the adapter validates every address before it is
 // stored or sent anywhere.
-package channel
+package contacts
 
 import (
 	"fmt"

@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/contacts"
 	"falco/internal/guardian"
 	"falco/internal/plugins"
 )
@@ -227,16 +228,16 @@ func (c *Client) receive(ctx context.Context, inst plugins.Instance, p plugins.P
 		return false, nil
 	}
 	typ := p.Meta.Identifiers[0]
-	id, err := NormalizeIdentifier(typ, in.From.Identifier)
+	id, err := contacts.NormalizeIdentifier(typ, in.From.Identifier)
 	if err != nil || in.ID == "" || len(in.ID) > maxMessageID {
 		m.Detail = "dropped: the sender or message id was not valid"
 		return c.finish(ctx, m)
 	}
-	m.Recipients = []Recipient{{Name: cleanName(in.From.Name), Identifier: id, IdentifierType: typ, Role: "from"}}
+	m.Recipients = []Recipient{{Name: contacts.CleanName(in.From.Name), Identifier: id, IdentifierType: typ, Role: "from"}}
 	// A flood of new senders must not fill the contact list: past the limit,
 	// mail from a sender we have never seen is dropped (and logged).
-	if _, err := c.store.FindContact(ctx, inst.PluginID, typ, id); errors.Is(err, ErrNotFound) {
-		n, err := c.store.CountPendingInbound(ctx, inst.ID)
+	if _, err := c.store.Contacts.FindDetail(ctx, typ, id); errors.Is(err, contacts.ErrNotFound) {
+		n, err := c.store.Contacts.CountPendingInbound(ctx, inst.ID)
 		if err != nil {
 			return false, err
 		}
@@ -247,7 +248,7 @@ func (c *Client) receive(ctx context.Context, inst plugins.Instance, p plugins.P
 	} else if err != nil {
 		return false, err
 	}
-	ct, _, err := c.store.Touch(ctx, inst.PluginID, inst.ID, typ, id, in.From.Name, "inbound")
+	ct, _, err := c.store.Contacts.Touch(ctx, inst.PluginID, inst.ID, typ, id, in.From.Name, contacts.SourceInbound)
 	if err != nil {
 		return false, err
 	}

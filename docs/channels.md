@@ -16,7 +16,9 @@ plugin. The adapter owns the rules; the plugin only talks to one provider.
 
 - `send` (class send): `recipients` (each `identifier`, optional `identifier_type`
   and `name`, `role` of `to`, `cc` or `bcc`), `subject`, `body`.
-- `list_contacts` (class read): approved contacts only.
+- `list_contacts` (class read): approved contacts only. `add_contact`,
+  `edit_contact` and `delete_contact` (class write; edits and deletes wait for
+  user approval). See [contacts](contacts.md).
 - One tool per plugin-declared action, with its schema built from the declared
   fields. A provider feature never becomes core code.
 
@@ -37,7 +39,8 @@ sends have none. `GET channel-messages` accepts `conversation_id` to filter.
 
 ## Contacts
 
-Every recipient becomes a contact linked to the plugin. A new contact is
+The contact book is described in [contacts](contacts.md). Every recipient
+becomes a contact detail that records the plugin. A new contact is
 `pending` unless the user added it. Sending to anyone not `approved` holds the
 whole message; the user approves the people and releases or discards it in
 the Contacts page. Blocked contacts always refuse. Agents never see pending or

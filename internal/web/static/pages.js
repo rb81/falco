@@ -1,8 +1,9 @@
 // Falco web UI: the core pages that are not tied to one plugin. Review has two
 // tabs, each a table: outgoing messages waiting for approval, and incoming
 // messages the guardian quarantined. A row opens a dialog with the whole
-// message and the decision buttons. Contacts lists the people the agent may
-// message. Timers lists scheduled reminders and actions. Each page works for
+// message and the decision buttons. Contacts is the user's contact book:
+// people, each with their contact details, a "This is me" mark and the edits
+// the agent asked for. Timers lists scheduled reminders and actions. Each page works for
 // every plugin. Components and spacing follow docs/design-language.md.
 "use strict";
 
@@ -10,12 +11,12 @@
 // plugin, so they sit beside Tasks and Settings in the sidebar.
 const PAGES = {
   review: { title: "Review", lede: "Outgoing messages wait here for your approval, and incoming messages the guardian flagged wait for your release. Nothing is sent, and the agent sees nothing, until you decide.", sections: ["review"] },
-  contacts: { title: "Contacts", lede: "The agent can only message approved contacts. Contacts work across every channel and stay here even if a plugin is removed.", sections: ["contacts"] },
+  contacts: { title: "Contacts", lede: "Your people and how to reach them. The agent can only message approved addresses, and can ask to edit or delete contacts, but only you decide. Contacts are shared by every plugin and stay here even if a plugin is removed.", sections: ["contacts"] },
   timers: { title: "Timers", lede: "Reminders and actions the agent has scheduled, such as sending a message later.", sections: ["timers"] },
 };
 
 // pageView shows one core page (page head, then its sections) and returns a
-// cleanup function. Only the Contacts page has a main action, "Add a contact".
+// cleanup function. Only the Contacts page has a main action, "Add a person".
 function pageView(root, id) {
   const page = PAGES[id];
   const actions = page.sections.includes("contacts") ? h("div", { class: "row" }) : null;
@@ -73,8 +74,31 @@ function heldCard(m, onChange, onLater) {
   return el;
 }
 
+// contactChangeCard is the approval request for one edit or delete of a
+// contact that the agent asked for. It is used in the approval dialog, so the
+// decision looks like the one for held messages. onChange and onLater work as
+// they do for heldCard.
+function contactChangeCard(c, onChange, onLater) {
+  const decide = (call, okText) => async () => onChange(await runDecision(el, call, okText));
+  const el = card({
+    title: c.action === "delete" ? "Delete a contact" : "Change a contact",
+    status: pill("Needs your approval", "warn"),
+    body: [
+      h("p", {}, c.summary),
+      h("p", { class: "hint" }, "Asked " + relTime(c.created_at) + ". Nothing changes until you approve."),
+    ],
+    foot: [
+      button("Discard", decide(() => api("POST", "/api/contact-changes/" + c.id + "/reject"), "Discarded."), "ghost danger"),
+      h("span", { class: "spacer" }),
+      onLater ? button("Decide later", onLater, "ghost") : null,
+      button("Approve", decide(() => api("POST", "/api/contact-changes/" + c.id + "/approve"), "Contact updated."), "primary"),
+    ],
+  });
+  return el;
+}
+
 // coreSections draws the named sections into box and returns a cleanup function.
-// actions is the page header's slot for buttons such as "Add a contact".
+// actions is the page header's slot for buttons such as "Add a person".
 function coreSections(box, which, actions) {
   const wrap = h("div", { class: "stack-lg" });
   box.append(wrap);
@@ -94,16 +118,15 @@ function coreSections(box, which, actions) {
 
   // draw loads everything the page needs and redraws the sections.
   async function draw() {
-    const [held, quar, contacts, tm, guard, chans] = await Promise.all([
-      load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), load("/api/contacts"), load("/api/timers"), load("/api/models"), load("/api/channels")]);
+    const [held, quar, book, changes, tm, guard] = await Promise.all([
+      load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), load("/api/people"), load("/api/contact-changes?status=pending"), load("/api/timers"), load("/api/models")]);
     if (gone) return;
-    if (!held || !quar || !contacts || !tm) { wrap.replaceChildren(notice("This page could not be loaded. Reload it to try again.")); return; }
+    if (!held || !quar || !book || !changes || !tm) { wrap.replaceChildren(notice("This page could not be loaded. Reload it to try again.")); return; }
     const noGuardian = !!(guard && guard.roles && !guard.roles.guardian);
-    const names = {};
-    ((chans && chans.channels) || []).forEach((c) => { names[c.id] = c.name; });
+    const details = book.people.flatMap((p) => p.details);
     const parts = {
-      review: () => reviewSection(held.messages, quar.messages, contacts.contacts, noGuardian),
-      contacts: () => contactSection(contacts.contacts, names),
+      review: () => reviewSection(held.messages, quar.messages, details, noGuardian),
+      contacts: () => contactSection(book, changes.changes),
       timers: () => timerSection(tm.timers),
     };
     wrap.replaceChildren(...(problem ? [notice(problem)] : []), ...which.map((k) => parts[k]()));
@@ -192,7 +215,7 @@ function coreSections(box, which, actions) {
         h("span", { class: "spacer" }),
         button("Decide later", later, "ghost"),
         known && known.status !== "blocked" ? button("Block sender and discard", decide(async () => {
-          const b = await api("PUT", "/api/contacts/" + known.id, { status: "blocked" });
+          const b = await api("PUT", "/api/details/" + known.id, { status: "blocked" });
           return b.ok ? discard() : b;
         }, "Sender blocked and message discarded."), "") : null,
         button("Release to the agent", decide(() => api("POST", "/api/channel-messages/" + m.id + "/release", {}), "Released to the agent."), "primary"),
@@ -205,7 +228,7 @@ function coreSections(box, which, actions) {
   // quarantinePanel lists incoming messages the agent cannot see, one per row.
   function quarantinePanel(list, contacts, noGuardian) {
     const warn = noGuardian ? h("p", { class: "notice bad", role: "alert" }, "No guardian model is set, so every incoming message is quarantined. Choose one in Settings, Models.") : null;
-    const sender = (m) => { const f = m.recipients[0]; return f && contacts.find((c) => c.identifier === f.identifier && c.plugin_id === m.plugin_id); };
+    const sender = (m) => { const f = m.recipients[0]; return f && contacts.find((c) => c.identifier === f.identifier && c.identifier_type === f.identifier_type); };
     const open = (m) => openMessage("Quarantined message", (changed, later) => quarantineCard(m, sender(m), changed, later));
     const table = list.length ? dataTable([
       { label: "Subject", cls: "main", cell: (m) => m.subject || "(no subject)" },
@@ -219,53 +242,158 @@ function coreSections(box, which, actions) {
     return h("div", { class: "stack" }, warn, table);
   }
 
-  // contactSection lists contacts as a table, people who need a decision first.
-  function contactSection(list, names) {
-    if (!list.length) return emptyBox("contacts", "No contacts yet", "People appear here when the agent first writes to them or they write to you. You can also add one yourself.", button("Add a contact", addContact, "primary"));
-    const order = { pending: 0, approved: 1, blocked: 2 };
-    const sorted = list.slice().sort((a, b) => (order[a.status] - order[b.status]) || (a.name || a.identifier).localeCompare(b.name || b.identifier));
-    const kind = { approved: "ok", pending: "warn", blocked: "bad" };
-    const sicon = { approved: "check", pending: "timers", blocked: "hand" };
-    const label = { approved: "Approved", pending: "Waiting for a decision", blocked: "Blocked" };
-    const put = (c, body, okText) => act(api("PUT", "/api/contacts/" + c.id, body), okText);
-    const who = (c) => c.name || c.identifier;
-    return dataTable([
-      { label: "Name", cls: "main", cell: (c) => personLabel(c) },
-      { label: "Status", cell: (c) => stateIcon(sicon[c.status] || "info", label[c.status] || c.status, kind[c.status]) },
-      { label: "Approver", cell: (c) => c.is_approver ? stateIcon("review", "Approver: can approve messages for the agent", "info") : h("span", { class: "sr-only" }, "Not an approver") },
-      { label: "Channel", cls: "muted", cell: (c) => names[c.instance_id] || c.plugin_id },
-      { label: "Added", cls: "muted", cell: (c) => relTime(c.created_at) },
-      { label: "Actions", cls: "actions", cell: (c) => [
-        c.status !== "approved" ? iconButton("check", "Approve " + who(c), () => put(c, { status: "approved", is_approver: c.is_approver }, "Approved " + who(c) + ".")) : null,
-        c.status === "approved" ? iconButton(c.is_approver ? "userminus" : "userplus", (c.is_approver ? "Remove approver: " : "Make approver: ") + who(c), () => put(c, { status: "approved", is_approver: !c.is_approver }, c.is_approver ? "Approver removed." : who(c) + " is now an approver.")) : null,
-        c.status !== "blocked" ? iconButton("hand", "Block " + who(c), () => put(c, { status: "blocked" }, "Blocked " + who(c) + ".")) : null,
-        iconButton("trash", "Delete " + who(c), async () => {
-          if (await confirmDialog("Delete " + who(c) + "?", "The contact is removed. Logged messages keep their copy.", "Delete", true)) act(api("DELETE", "/api/contacts/" + c.id), "Contact deleted.");
-        }, "danger"),
-      ] },
-    ], sorted, { caption: "Contacts" });
+  // The contact search and group filter survive a redraw.
+  let contactQuery = "";
+  let contactGroup = "";
+
+  // personName is a person's name for button labels.
+  const personName = (p) => p.name || "this person";
+
+  // statusText and friends describe a detail's approval state.
+  const dKind = { approved: "ok", pending: "warn", blocked: "bad" };
+  const dIcon = { approved: "check", pending: "timers", blocked: "hand" };
+  const dLabel = { approved: "Approved", pending: "Waiting for a decision", blocked: "Blocked" };
+
+  // changeSection lists the edits and deletes the agent asked for. Nothing
+  // changes until the user approves.
+  function changeSection(changes) {
+    if (!changes.length) return null;
+    const rows = changes.map((c) => h("div", { class: "row" },
+      h("p", { class: "grow" }, c.summary),
+      button("Discard", () => act(api("POST", "/api/contact-changes/" + c.id + "/reject"), "Discarded."), "small ghost danger", { "aria-label": "Discard: " + c.summary }),
+      button("Approve", () => act(api("POST", "/api/contact-changes/" + c.id + "/approve"), "Change applied."), "small primary", { "aria-label": "Approve: " + c.summary })));
+    return card({ title: "The agent asks to change your contacts", hint: "Nothing changes until you approve.", status: pill(changes.length + " waiting", "warn"), body: h("div", { class: "stack" }, rows) });
   }
 
-  // addContact asks for an account, an address and an optional name, then adds
-  // the contact. A failure stays inside the dialog next to the form.
-  async function addContact() {
-    const inst = await load("/api/channels");
-    if (!inst || !inst.channels.length) { toast("Add a messaging account first.", "bad"); return; }
-    const done = await openDialog("Add a contact", (close) => {
-      const acct = select(inst.channels.map((c) => ({ value: c.id, label: c.name })), inst.channels[0].id, null, "Account");
-      const id = input("text", "", { autocomplete: "off" });
-      const nm = input("text", "", { maxlength: 100 });
+  // contactSection is the contact book: a notice if nobody is marked "me", the
+  // agent's pending requests, a search box and group filter, and one card per
+  // person with their details.
+  function contactSection(book, changes) {
+    const people = book.people;
+    const parts = [];
+    if (people.length && !people.some((p) => p.is_me)) {
+      parts.push(h("p", { class: "notice", role: "status" }, "Choose which person is you, so the agent knows who you are. Open yourself below and use Edit, then “This is me”."));
+    }
+    const pendingChanges = changeSection(changes);
+    if (pendingChanges) parts.push(pendingChanges);
+    if (!people.length) {
+      parts.push(emptyBox("contacts", "No contacts yet", "People appear here when the agent first writes to them or they write to you. You can also add one yourself.", button("Add a person", addPerson, "primary")));
+      return h("div", { class: "stack-lg" }, parts);
+    }
+    const list = h("div", { class: "stack" });
+    const show = () => {
+      const q = contactQuery.trim().toLowerCase();
+      const match = (p) => (!contactGroup || p.group === contactGroup) && (!q || [p.name, p.notes, p.group].concat(p.details.flatMap((d) => [d.identifier, d.label])).some((t) => (t || "").toLowerCase().includes(q)));
+      const shown = people.filter(match);
+      list.replaceChildren(...(shown.length ? shown.map(personCard) : [emptyBox("contacts", "No matches", "No contact matches your search.")]));
+    };
+    const search = input("search", contactQuery, { placeholder: "Name, address, label or note", "aria-label": "Search contacts" });
+    search.addEventListener("input", () => { contactQuery = search.value; show(); });
+    const groups = [{ value: "", label: "All groups" }].concat((book.groups || []).map((g) => ({ value: g, label: g })));
+    if (contactGroup && !groups.some((g) => g.value === contactGroup)) contactGroup = "";
+    const groupPick = select(groups, contactGroup, (v) => { contactGroup = v; show(); }, "Group");
+    parts.push(h("div", { class: "toolbar", role: "search" }, h("div", { class: "field grow" }, h("label", {}, "Search", search)), h("div", { class: "field" }, h("span", { class: "label" }, "Group"), groupPick.el)));
+    show();
+    parts.push(list);
+    return h("div", { class: "stack-lg" }, parts);
+
+    // personCard is one person with their details and the actions on them.
+    function personCard(p) {
+      const detailRows = p.details.length ? dataTable([
+        { label: "Address", cls: "main", cell: (d) => d.identifier },
+        { label: "Label", cls: "muted", cell: (d) => d.label || "" },
+        { label: "Status", cell: (d) => stateIcon(dIcon[d.status] || "info", dLabel[d.status] || d.status, dKind[d.status]) },
+        { label: "Approver", cell: (d) => d.is_approver ? stateIcon("review", "Approver: can approve messages for the agent", "info") : h("span", { class: "sr-only" }, "Not an approver") },
+        { label: "Actions", cls: "actions", cell: (d) => [
+          d.status !== "approved" ? iconButton("check", "Approve " + d.identifier, () => act(api("PUT", "/api/details/" + d.id, { status: "approved" }), "Approved " + d.identifier + ".")) : null,
+          d.status === "approved" ? iconButton(d.is_approver ? "userminus" : "userplus", (d.is_approver ? "Remove approver: " : "Make approver: ") + d.identifier, () => act(api("PUT", "/api/details/" + d.id, { is_approver: !d.is_approver }), d.is_approver ? "Approver removed." : "Approver added.")) : null,
+          d.status !== "blocked" ? iconButton("hand", "Block " + d.identifier, () => act(api("PUT", "/api/details/" + d.id, { status: "blocked" }), "Blocked " + d.identifier + ".")) : null,
+          iconButton("edit", "Edit label of " + d.identifier, () => editLabel(d)),
+          iconButton("trash", "Delete " + d.identifier, async () => {
+            if (await confirmDialog("Delete " + d.identifier + "?", "The address is removed from " + personName(p) + ". Logged messages keep their copy.", "Delete", true)) act(api("DELETE", "/api/details/" + d.id), "Address deleted.");
+          }, "danger"),
+        ] },
+      ], p.details, { caption: "Contact details of " + personName(p) }) : h("p", { class: "hint" }, "No contact details yet.");
+      return card({
+        title: p.name, hint: [p.group, p.notes].filter(Boolean).join(" · ") || null,
+        status: p.is_me ? pill("This is me", "info") : null,
+        body: detailRows,
+        foot: [
+          button("Delete", async () => {
+            if (await confirmDialog("Delete " + personName(p) + "?", "The person and all their addresses are removed. Logged messages keep their copy.", "Delete", true)) act(api("DELETE", "/api/people/" + p.id), "Person deleted.");
+          }, "ghost danger", { "aria-label": "Delete " + personName(p) }),
+          h("span", { class: "spacer" }),
+          button("Add an address", () => addDetail(p), "", { "aria-label": "Add an address to " + personName(p) }),
+          button("Edit", () => editPerson(p), "primary", { "aria-label": "Edit " + personName(p) }),
+        ],
+      });
+    }
+  }
+
+  // formDialog opens a small form dialog. build(close) returns the fields; send()
+  // makes the request and returns an api() result. A failure stays in the dialog.
+  async function formDialog(title, fields, submitText, send) {
+    return openDialog(title, (close) => {
       const out = h("div", { "aria-live": "polite" });
-      const f = h("form", { class: "dialog-body" }, field("Account", acct.el), field("Address", id), field("Name (optional)", nm), out,
-        dialogFoot(button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Add")));
+      const f = h("form", { class: "dialog-body" }, fields, out,
+        dialogFoot(button("Cancel", () => close(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, submitText)));
       f.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const r = await api("POST", "/api/contacts", { instance_id: acct.value, identifier: id.value.trim(), name: nm.value.trim() });
+        const r = await send();
         if (r.ok) close(true); else out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
       });
       return f;
     }, true);
-    if (done) { toast("Contact added."); draw(); }
+  }
+
+  // typeOptions lists the address kinds the book accepts.
+  const typeOptions = [{ value: "email", label: "Email address" }, { value: "phone", label: "Phone number" }, { value: "handle", label: "Handle" }, { value: "id", label: "Other id" }];
+
+  // addPerson asks for a person's name, group and notes and a first address.
+  async function addPerson() {
+    const nm = input("text", "", { maxlength: 200 });
+    const grp = input("text", "", { maxlength: 100 });
+    const notes = textarea("", 3, { maxlength: 2000 });
+    const type = select(typeOptions, "email", null, "Kind of address");
+    const addr = input("text", "");
+    const label = input("text", "", { maxlength: 100 });
+    const me = checkbox("This is me", false);
+    const done = await formDialog("Add a person", [field("Name", nm), field("Group (optional)", grp), field("Notes (optional)", notes),
+      field("First address (optional)", addr), h("div", { class: "field" }, h("span", { class: "label" }, "Kind of address"), type.el), field("Label (optional)", label, "For example work or personal."), me.el], "Add", () => {
+      const body = { name: nm.value.trim(), group: grp.value.trim(), notes: notes.value.trim(), is_me: me.box.checked, details: [] };
+      if (addr.value.trim()) body.details.push({ identifier_type: type.value, identifier: addr.value.trim(), label: label.value.trim() });
+      return api("POST", "/api/people", body);
+    });
+    if (done) { toast("Person added."); draw(); }
+  }
+
+  // editPerson changes a person's name, group, notes and the "me" mark.
+  async function editPerson(p) {
+    const nm = input("text", p.name, { maxlength: 200 });
+    const grp = input("text", p.group, { maxlength: 100 });
+    const notes = textarea(p.notes, 3, { maxlength: 2000 });
+    const me = checkbox("This is me", p.is_me);
+    const done = await formDialog("Edit " + personName(p), [field("Name", nm), field("Group (optional)", grp), field("Notes (optional)", notes), me.el], "Save",
+      () => api("PUT", "/api/people/" + p.id, { name: nm.value.trim(), group: grp.value.trim(), notes: notes.value.trim(), is_me: me.box.checked }));
+    if (done) { toast("Saved."); draw(); }
+  }
+
+  // addDetail adds one address to a person. The user adds it, so it is approved.
+  async function addDetail(p) {
+    const type = select(typeOptions, "email", null, "Kind of address");
+    const addr = input("text", "");
+    const label = input("text", "", { maxlength: 100 });
+    const done = await formDialog("Add an address to " + personName(p), [h("div", { class: "field" }, h("span", { class: "label" }, "Kind of address"), type.el), field("Address", addr), field("Label (optional)", label, "For example work or personal.")], "Add",
+      () => api("POST", "/api/people/" + p.id + "/details", { identifier_type: type.value, identifier: addr.value.trim(), label: label.value.trim() }));
+    if (done) { toast("Address added."); draw(); }
+  }
+
+  // editLabel changes the label of one address.
+  async function editLabel(d) {
+    const label = input("text", d.label, { maxlength: 100 });
+    const done = await formDialog("Label for " + d.identifier, [field("Label", label, "For example work or personal.")], "Save",
+      () => api("PUT", "/api/details/" + d.id, { label: label.value.trim() }));
+    if (done) { toast("Saved."); draw(); }
   }
 
   // whenText shows a timer's time in the user's locale.
@@ -297,7 +425,7 @@ function coreSections(box, which, actions) {
     return dataTable(columns, sorted, { caption: "Timers" });
   }
 
-  if (actions && which.includes("contacts")) fill(actions, button("Add a contact", addContact, "primary"));
+  if (actions && which.includes("contacts")) fill(actions, button("Add a person", addPerson, "primary"));
   draw();
   // The approval dialog can decide a request while this page is showing.
   document.addEventListener("review-changed", draw);

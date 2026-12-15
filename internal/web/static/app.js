@@ -198,28 +198,31 @@ function navCount(n, unit, steady) {
 // Held messages already shown in the approval dialog, so "Decide later" is
 // respected until a new request arrives.
 const offeredApprovals = new Set();
+const offeredChanges = new Set();
 let askingApproval = false;
 
 // offerApprovals opens a dialog over whatever page is showing when a message is
-// waiting for approval (a send to someone not yet approved). It does not stack
+// waiting for approval (a send to someone not yet approved, or an edit or delete
+// of a contact that the agent asked for). It does not stack
 // on another open dialog. Undecided requests stay on the Review page and in the
 // sidebar count.
 async function offerApprovals() {
   if (askingApproval || document.hidden || document.querySelector("dialog[open]")) return;
   askingApproval = true;
   try {
-    const r = await api("GET", "/api/channel-messages?status=held");
+    const [r, cr] = await Promise.all([api("GET", "/api/channel-messages?status=held"), api("GET", "/api/contact-changes?status=pending")]);
     const fresh = r.ok ? (r.data.messages || []).filter((m) => !offeredApprovals.has(m.id)) : [];
-    if (!fresh.length || document.querySelector("dialog[open]")) return;
+    const freshChanges = cr.ok ? (cr.data.changes || []).filter((c) => !offeredChanges.has(c.id)) : [];
+    if (!(fresh.length + freshChanges.length) || document.querySelector("dialog[open]")) return;
     fresh.forEach((m) => offeredApprovals.add(m.id));
+    freshChanges.forEach((c) => offeredChanges.add(c.id));
     await openDialog("Approval needed", (close) => {
       const list = h("div", { class: "stack" });
-      fresh.forEach((m) => {
-        const card = heldCard(m, (ok) => { if (!ok) return; document.dispatchEvent(new Event("review-changed")); card.remove(); if (!list.children.length) close(true); });
-        list.append(card);
-      });
+      const decided = (el) => (ok) => { if (!ok) return; document.dispatchEvent(new Event("review-changed")); el.remove(); if (!list.children.length) close(true); };
+      fresh.forEach((m) => { const el = heldCard(m, (ok) => decided(el)(ok)); list.append(el); });
+      freshChanges.forEach((c) => { const el = contactChangeCard(c, (ok) => decided(el)(ok)); list.append(el); });
       return h("div", { class: "dialog-body" },
-        h("p", { class: "hint" }, "Your agent wants to message someone you have not approved yet. Nothing is sent until you approve."), list,
+        h("p", { class: "hint" }, "Your agent is asking for your approval. Nothing is sent or changed until you approve."), list,
         dialogFoot(button("Decide later", () => close(null), "ghost")));
     }, true);
   } finally {
@@ -255,7 +258,12 @@ const Activity = {
       rl.querySelector(".nav-count")?.remove();
       if (waiting) rl.append(navCount(waiting, "waiting for review", true));
     }
-    if (rv.held) offerApprovals();
+    const cl = document.querySelector('#rail-links a[data-id="contacts"]');
+    if (cl) {
+      cl.querySelector(".nav-count")?.remove();
+      if (rv.contact_changes) cl.append(navCount(rv.contact_changes, "contact changes waiting", true));
+    }
+    if (rv.held || rv.contact_changes) offerApprovals();
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed
     this.listeners.forEach((f) => f());
   },

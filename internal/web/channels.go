@@ -14,22 +14,19 @@ import (
 	"strings"
 
 	"falco/internal/channel"
+	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/timers"
 )
 
-// channelRoutes registers the channel, contact, message and timer endpoints.
+// channelRoutes registers the channel, message and timer endpoints.
 func (s *Server) channelRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/channels", s.getChannels)
 	m.HandleFunc("POST /api/channels", s.createChannel)
 	m.HandleFunc("PUT /api/channels/{id}", s.updateChannel)
 	m.HandleFunc("DELETE /api/channels/{id}", s.deleteChannel)
 	m.HandleFunc("POST /api/channels/{id}/test", s.testChannel)
-	m.HandleFunc("GET /api/contacts", s.getContacts)
-	m.HandleFunc("POST /api/contacts", s.createContact)
-	m.HandleFunc("PUT /api/contacts/{id}", s.updateContact)
-	m.HandleFunc("DELETE /api/contacts/{id}", s.deleteContact)
 	m.HandleFunc("GET /api/channel-messages", s.getChannelMessages)
 	m.HandleFunc("POST /api/channel-messages/{id}/release", s.releaseMessage)
 	m.HandleFunc("POST /api/channel-messages/{id}/discard", s.discardMessage)
@@ -253,104 +250,10 @@ func listLimit(r *http.Request) int {
 	return n
 }
 
-// getContacts lists contacts, optionally for one plugin or status. Contacts
-// of a plugin that is no longer installed are still listed.
-func (s *Server) getContacts(w http.ResponseWriter, r *http.Request) {
-	list, err := s.d.Channel.Records().ListContacts(r.Context(), r.URL.Query().Get("plugin_id"), r.URL.Query().Get("status"), listLimit(r))
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "could not load contacts")
-		return
-	}
-	s.json(w, http.StatusOK, map[string]any{"contacts": list})
-}
-
-// contactIn is the body of contact create and update requests.
-type contactIn struct {
-	InstanceID string `json:"instance_id"`
-	Identifier string `json:"identifier"`
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	IsApprover bool   `json:"is_approver"`
-}
-
-// createContact adds an approved contact for a messaging account. The contact
-// is linked to the account's plugin and uses the plugin's first identifier type.
-func (s *Server) createContact(w http.ResponseWriter, r *http.Request) {
-	var in contactIn
-	if !s.readJSON(w, r, &in) {
-		return
-	}
-	inst, err := s.instanceOf(r.Context(), in.InstanceID, channel.Adapter)
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "choose one of your messaging accounts")
-		return
-	}
-	p, err := s.d.Plugins.GetPlugin(r.Context(), inst.PluginID, inst.PluginVersion)
-	if err != nil || len(p.Meta.Identifiers) == 0 {
-		s.fail(w, http.StatusBadRequest, "this account cannot have contacts")
-		return
-	}
-	typ := p.Meta.Identifiers[0]
-	id, err := channel.NormalizeIdentifier(typ, in.Identifier)
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "that is not a valid "+typ)
-		return
-	}
-	c, _, err := s.d.Channel.Records().Touch(r.Context(), p.ID, inst.ID, typ, id, in.Name, "user")
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "could not save the contact")
-		return
-	}
-	// An existing contact keeps its status unless the user asked for one.
-	if c.Status != channel.StatusApproved || in.IsApprover {
-		if err := s.d.Channel.Records().SetContact(r.Context(), c.ID, channel.StatusApproved, in.IsApprover); err != nil {
-			s.fail(w, http.StatusInternalServerError, "could not save the contact")
-			return
-		}
-	}
-	got, _ := s.d.Channel.Records().GetContact(r.Context(), c.ID)
-	s.json(w, http.StatusCreated, got)
-}
-
 // pathID parses the {id} path value.
 func pathID(r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	return id, err == nil && id > 0
-}
-
-// updateContact sets a contact's status (pending, approved, blocked) and
-// whether it may approve things.
-func (s *Server) updateContact(w http.ResponseWriter, r *http.Request) {
-	var in contactIn
-	id, ok := pathID(r)
-	if !ok || !s.readJSON(w, r, &in) {
-		return
-	}
-	err := s.d.Channel.Records().SetContact(r.Context(), id, in.Status, in.IsApprover)
-	switch {
-	case errors.Is(err, channel.ErrNotFound):
-		s.fail(w, http.StatusNotFound, "not found")
-		return
-	case err != nil:
-		s.fail(w, http.StatusBadRequest, "status must be pending, approved or blocked")
-		return
-	}
-	got, _ := s.d.Channel.Records().GetContact(r.Context(), id)
-	s.json(w, http.StatusOK, got)
-}
-
-// deleteContact removes a contact. Logged messages keep their copy.
-func (s *Server) deleteContact(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(r)
-	if !ok {
-		s.fail(w, http.StatusNotFound, "not found")
-		return
-	}
-	if err := s.d.Channel.Records().DeleteContact(r.Context(), id); err != nil {
-		s.fail(w, http.StatusNotFound, "not found")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // getChannelMessages lists the message log, optionally by plugin or status
@@ -386,12 +289,12 @@ type releaseIn struct {
 func (s *Server) approvePending(ctx context.Context, m channel.Message) error {
 	store := s.d.Channel.Records()
 	for _, rc := range m.Recipients {
-		c, _, err := store.Touch(ctx, m.PluginID, m.InstanceID, rc.IdentifierType, rc.Identifier, "", "outbound")
+		c, _, err := store.Contacts.Touch(ctx, m.PluginID, m.InstanceID, rc.IdentifierType, rc.Identifier, "", contacts.SourceOutbound)
 		if err != nil {
 			return err
 		}
 		if c.Status == channel.StatusPending {
-			if err := store.SetContact(ctx, c.ID, channel.StatusApproved, false); err != nil {
+			if err := store.Contacts.SetDetail(ctx, c.ID, channel.StatusApproved, false); err != nil {
 				return err
 			}
 		}
@@ -511,7 +414,7 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusBadRequest, "this account cannot send messages")
 			return
 		}
-		if to, err = channel.NormalizeIdentifier(p.Meta.Identifiers[0], in.Recipient); err != nil {
+		if to, err = contacts.NormalizeIdentifier(p.Meta.Identifiers[0], in.Recipient); err != nil {
 			s.fail(w, http.StatusBadRequest, "enter a valid "+p.Meta.Identifiers[0]+" to receive the test")
 			return
 		}

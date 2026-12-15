@@ -926,14 +926,27 @@ function calendarsTab(box) {
 }
 
 // channelsTab shows messaging accounts. Above them it asks for a guardian
-// model when mail can arrive without one.
+// model when mail can arrive without one, and reminds the user to mark which
+// contact is them while no one is marked.
 function channelsTab(box) {
   const top = slotEl();
+  const meTop = slotEl();
   const body = h("div", {});
-  box.replaceChildren(h("div", { class: "stack-lg" }, top, body));
+  box.replaceChildren(h("div", { class: "stack-lg" }, meTop, top, body));
+  mePrompt(meTop);
   const prompt = guardianPrompt(top);
   return accountsTab(body, { url: "/api/channels", list: "channels", noun: "channel", article: "a", onChange: prompt,
     removeNote: "Your contacts and the message log stay.", testPrompt: true, group: true });
+}
+
+// mePrompt shows a notice in box (a slot) while no contact is marked "This is
+// me", with a link to the Contacts page where the user can do it.
+async function mePrompt(box) {
+  const r = await api("GET", "/api/people");
+  if (!r.ok || r.data.people.some((p) => p.is_me)) return;
+  setSlot(box, h("div", { class: "notice info", role: "status" },
+    h("div", {}, h("strong", {}, "Tell Falco who you are"),
+      h("p", {}, "Mark which contact is you, so the agent knows your name and can tell your own addresses from other people's. ", h("a", { href: "#/contacts" }, "Open Contacts"), ", edit yourself (add yourself first if needed) and choose “This is me”."))));
 }
 
 // guardianPrompt shows a notice in box (a slot) while an account can receive

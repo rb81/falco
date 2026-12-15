@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/toolpolicy"
@@ -131,6 +132,8 @@ func classOf(meta pluginmeta.Metadata, op string) (string, bool) {
 	switch op {
 	case OpListContacts, OpListMessages, OpGetMessage:
 		return pluginmeta.ClassRead, true
+	case OpAddContact, OpEditContact, OpDeleteContact:
+		return pluginmeta.ClassWrite, true
 	case OpSend:
 		return pluginmeta.ClassSend, true
 	}
@@ -186,7 +189,11 @@ func (c *Client) run(ctx context.Context, inst plugins.Instance, p plugins.Plugi
 	case OpSend:
 		result, err = c.send(ctx, inst, p, args, key)
 	case OpListContacts:
-		result, err = c.listContacts(ctx, inst, args)
+		result, err = c.listContacts(ctx, p, args)
+	case OpAddContact:
+		result, err = c.addContact(ctx, inst, p, args)
+	case OpEditContact, OpDeleteContact:
+		result, err = c.proposeChange(ctx, inst, op, args)
 	case OpListMessages:
 		result, err = c.listReceived(ctx, inst, args)
 	case OpGetMessage:
@@ -230,38 +237,6 @@ func decodeStrict(raw []byte, v any) error {
 	return nil
 }
 
-// listContacts returns the approved contacts of the instance's plugin. Pending
-// and blocked contacts are not shown to the agent.
-func (c *Client) listContacts(ctx context.Context, inst plugins.Instance, args []byte) (any, error) {
-	var in struct {
-		Limit int `json:"limit"`
-	}
-	if err := decodeStrict(args, &in); err != nil {
-		return nil, invalid("%v", err)
-	}
-	if in.Limit < 0 || in.Limit > 200 {
-		return nil, invalid("limit must be between 1 and 200")
-	}
-	if in.Limit == 0 {
-		in.Limit = 50
-	}
-	all, err := c.store.ListContacts(ctx, inst.PluginID, StatusApproved, in.Limit)
-	if err != nil {
-		return nil, err
-	}
-	type row struct {
-		Name           string `json:"name"`
-		Identifier     string `json:"identifier"`
-		IdentifierType string `json:"identifier_type"`
-		IsApprover     bool   `json:"is_approver"`
-	}
-	out := make([]row, 0, len(all))
-	for _, ct := range all {
-		out = append(out, row{ct.Name, ct.Identifier, ct.IdentifierType, ct.IsApprover})
-	}
-	return map[string]any{"contacts": out}, nil
-}
-
 // parseSend validates a send request and returns the normalised message.
 func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, error) {
 	var in struct {
@@ -297,7 +272,7 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 		if !contains(p.Meta.Identifiers, typ) {
 			return Message{}, invalid("this channel does not use %q identifiers", typ)
 		}
-		id, err := NormalizeIdentifier(typ, r.Identifier)
+		id, err := contacts.NormalizeIdentifier(typ, r.Identifier)
 		if err != nil {
 			return Message{}, invalid("recipient %q: %v", boundedDetail(r.Identifier), err)
 		}
@@ -313,7 +288,7 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 		}
 		seen[typ+"\x00"+id] = true
 		hasTo = hasTo || role == RoleTo
-		m.Recipients = append(m.Recipients, Recipient{Name: cleanName(r.Name), Identifier: id, IdentifierType: typ, Role: role})
+		m.Recipients = append(m.Recipients, Recipient{Name: contacts.CleanName(r.Name), Identifier: id, IdentifierType: typ, Role: role})
 	}
 	if !hasTo {
 		return Message{}, invalid("at least one recipient must have the role to")
@@ -359,7 +334,7 @@ func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plug
 	}
 	approved := true
 	for _, r := range m.Recipients {
-		ct, _, err := c.store.Touch(ctx, inst.PluginID, inst.ID, r.IdentifierType, r.Identifier, r.Name, "outbound")
+		ct, _, err := c.store.Contacts.Touch(ctx, inst.PluginID, inst.ID, r.IdentifierType, r.Identifier, r.Name, contacts.SourceOutbound)
 		if err != nil {
 			return nil, err
 		}
@@ -486,7 +461,7 @@ func (c *Client) Release(ctx context.Context, id int64) error {
 		return ErrDisabled
 	}
 	for _, r := range m.Recipients {
-		ct, _, err := c.store.Touch(ctx, m.PluginID, m.InstanceID, r.IdentifierType, r.Identifier, "", "outbound")
+		ct, _, err := c.store.Contacts.Touch(ctx, m.PluginID, m.InstanceID, r.IdentifierType, r.Identifier, "", contacts.SourceOutbound)
 		if err != nil {
 			return err
 		}

@@ -184,6 +184,7 @@ func (s *Server) routes() http.Handler {
 	s.mcpRoutes(api)
 	s.calendarRoutes(api)
 	s.channelRoutes(api)
+	s.contactRoutes(api)
 	s.pluginRoutes(api)
 	s.chatRoutes(api)
 	s.taskRoutes(api)

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/contacts"
 	"falco/internal/timers"
 )
 
@@ -67,7 +68,7 @@ func TestChannelFlow(t *testing.T) {
 	if !strings.Contains(held, "bob@example.org") {
 		t.Fatalf("held list: %s", held)
 	}
-	if got := c.must(http.StatusOK, "GET", "/api/contacts?status=pending", nil); !strings.Contains(got, `"plugin_id":"smtp"`) {
+	if got := c.must(http.StatusOK, "GET", "/api/people?status=pending", nil); !strings.Contains(got, `"plugin_ids":["smtp"]`) {
 		t.Fatalf("pending contacts: %s", got)
 	}
 	// Without approval the message cannot be released.
@@ -79,23 +80,51 @@ func TestChannelFlow(t *testing.T) {
 	}
 	c.must(http.StatusConflict, "POST", "/api/channel-messages/2/discard", nil)
 
-	// The user adds and blocks contacts; bad input is refused.
-	c.must(http.StatusBadRequest, "POST", "/api/contacts", map[string]any{"instance_id": "mail", "identifier": "not-an-email"})
-	c.must(http.StatusBadRequest, "POST", "/api/contacts", map[string]any{"instance_id": "nope", "identifier": "a@example.org"})
-	made := c.must(http.StatusCreated, "POST", "/api/contacts", map[string]any{"instance_id": "mail", "identifier": "Ann@Example.org", "name": "Ann", "is_approver": true})
-	if !strings.Contains(made, `"status":"approved"`) || !strings.Contains(made, `"is_approver":true`) {
-		t.Fatalf("new contact: %s", made)
+	// The user builds the contact book: people with several details, a "me"
+	// mark and a group. Bad input is refused.
+	c.must(http.StatusBadRequest, "POST", "/api/people", map[string]any{"name": "X", "details": []map[string]any{{"identifier_type": "email", "identifier": "not-an-email"}}})
+	c.must(http.StatusBadRequest, "POST", "/api/people", map[string]any{"name": ""})
+	made := c.must(http.StatusCreated, "POST", "/api/people", map[string]any{"name": "Ann", "group": "work", "is_me": true,
+		"details": []map[string]any{{"identifier_type": "email", "identifier": "Ann@Example.org", "label": "work"}, {"identifier_type": "email", "identifier": "ann@home.example", "label": "personal"}}})
+	if !strings.Contains(made, `"status":"approved"`) || !strings.Contains(made, `"is_me":true`) || !strings.Contains(made, "ann@example.org") {
+		t.Fatalf("new person: %s", made)
 	}
 	var ann struct {
-		ID int64 `json:"id"`
+		ID      int64 `json:"id"`
+		Details []struct {
+			ID int64 `json:"id"`
+		} `json:"details"`
 	}
-	if err := json.Unmarshal([]byte(made), &ann); err != nil {
+	if err := json.Unmarshal([]byte(made), &ann); err != nil || len(ann.Details) != 2 {
+		t.Fatalf("%v %s", err, made)
+	}
+	c.must(http.StatusConflict, "POST", "/api/people/"+strconv.FormatInt(ann.ID, 10)+"/details", map[string]any{"identifier_type": "email", "identifier": "ann@home.example"})
+	if got := c.must(http.StatusOK, "GET", "/api/people?q=HOME&group=work", nil); !strings.Contains(got, `"name":"Ann"`) {
+		t.Fatalf("search: %s", got)
+	}
+	detailPath := "/api/details/" + strconv.FormatInt(ann.Details[0].ID, 10)
+	c.must(http.StatusBadRequest, "PUT", detailPath, map[string]any{"status": "weird"})
+	if got := c.must(http.StatusOK, "PUT", detailPath, map[string]any{"status": "blocked", "is_approver": true, "label": "old"}); !strings.Contains(got, `"is_approver":false`) || !strings.Contains(got, `"label":"old"`) {
+		t.Fatalf("blocked detail must not approve: %s", got)
+	}
+	c.must(http.StatusNoContent, "DELETE", detailPath, nil)
+	c.must(http.StatusNotFound, "DELETE", detailPath, nil)
+
+	// A change an agent asked for waits until the user approves it.
+	ch, err := s.app.channel.Records().Contacts.Propose(ctx, contacts.ChangeInput{Action: contacts.ActionEdit, PersonID: ann.ID, Edits: contacts.Edits{Name: &[]string{"Anne"}[0]}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	annPath := "/api/contacts/" + strconv.FormatInt(ann.ID, 10)
-	c.must(http.StatusBadRequest, "PUT", annPath, map[string]any{"status": "weird"})
-	if got := c.must(http.StatusOK, "PUT", annPath, map[string]any{"status": "blocked", "is_approver": true}); !strings.Contains(got, `"is_approver":false`) {
-		t.Fatalf("blocked contact must not approve: %s", got)
+	if got := c.must(http.StatusOK, "GET", "/api/status", nil); !strings.Contains(got, `"contact_changes":1`) {
+		t.Fatalf("status: %s", got)
+	}
+	if got := c.must(http.StatusOK, "GET", "/api/contact-changes?status=pending", nil); !strings.Contains(got, `"summary"`) {
+		t.Fatalf("changes: %s", got)
+	}
+	c.must(http.StatusNoContent, "POST", "/api/contact-changes/"+strconv.FormatInt(ch.ID, 10)+"/approve", nil)
+	c.must(http.StatusNotFound, "POST", "/api/contact-changes/"+strconv.FormatInt(ch.ID, 10)+"/reject", nil)
+	if got := c.must(http.StatusOK, "GET", "/api/people", nil); !strings.Contains(got, `"name":"Anne"`) {
+		t.Fatalf("approved change: %s", got)
 	}
 
 	// Timers can be listed and cancelled.
@@ -113,7 +142,7 @@ func TestChannelFlow(t *testing.T) {
 	c.must(http.StatusNoContent, "DELETE", "/api/channels/mail", nil)
 	c.must(http.StatusNoContent, "DELETE", "/api/plugins/smtp", nil)
 	c.must(http.StatusNotFound, "POST", "/api/channels", body)
-	if got := c.must(http.StatusOK, "GET", "/api/contacts", nil); !strings.Contains(got, "bob@example.org") || !strings.Contains(got, `"plugin_id":"smtp"`) {
+	if got := c.must(http.StatusOK, "GET", "/api/people", nil); !strings.Contains(got, "bob@example.org") || !strings.Contains(got, `"plugin_ids":["smtp"]`) {
 		t.Fatalf("contacts lost after uninstall: %s", got)
 	}
 	if got := c.must(http.StatusOK, "GET", "/api/channel-messages", nil); !strings.Contains(got, "bob@example.org") {

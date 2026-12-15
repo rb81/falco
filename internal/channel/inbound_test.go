@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"falco/internal/contacts"
 	"fmt"
 	"strings"
 	"sync"
@@ -137,7 +138,7 @@ func TestInboundFlow(t *testing.T) {
 	if status["Sub 1"] != MsgReceived || status["Sub 2"] != MsgQuarantined || status["Sub 3"] != MsgQuarantined {
 		t.Fatalf("statuses: %v", status)
 	}
-	if ct, _ := f.client.store.ListContacts(ctx, "testmail", StatusPending, 10); len(ct) != 3 {
+	if ct, _ := f.client.store.Contacts.ListDetails(ctx, "testmail", StatusPending, 10); len(ct) != 3 {
 		t.Fatalf("unknown senders become pending contacts: %d", len(ct))
 	}
 
@@ -212,8 +213,8 @@ func TestInboundBlockedAndInvalid(t *testing.T) {
 	ctx := context.Background()
 	f := newInboxFixture(t,
 		`{"cursor":"c","more":false,"messages":[`+msg("1", "spam@example.com", "hi")+`,`+msg("2", "not-an-address", "hi")+`]}`)
-	ct, _, _ := f.client.store.Touch(ctx, "testmail", "mail", "email", "spam@example.com", "", "inbound")
-	if err := f.client.store.SetContact(ctx, ct.ID, StatusBlocked, false); err != nil {
+	ct, _, _ := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", "spam@example.com", "", "inbound")
+	if err := f.client.store.Contacts.SetDetail(ctx, ct.ID, StatusBlocked, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.client.Poll(ctx, "mail"); err != nil {
@@ -237,11 +238,11 @@ func TestInboundPendingLimit(t *testing.T) {
 	f := newInboxFixture(t,
 		`{"cursor":"c","more":false,"messages":[`+msg("1", "new@example.com", "hi")+`,`+msg("2", "known@example.com", "hi")+`]}`)
 	for i := 0; i < MaxPendingInbound; i++ {
-		if _, _, err := f.client.store.Touch(ctx, "testmail", "mail", "email", fmt.Sprintf("p%d@example.com", i), "", "inbound"); err != nil {
+		if _, _, err := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", fmt.Sprintf("p%d@example.com", i), "", "inbound"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := f.client.store.Touch(ctx, "testmail", "mail", "email", "known@example.com", "", "user"); err != nil {
+	if _, _, err := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", "known@example.com", "", "user"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.client.Poll(ctx, "mail"); err != nil {
@@ -252,7 +253,7 @@ func TestInboundPendingLimit(t *testing.T) {
 	if m1.Status != MsgDiscarded || !strings.Contains(m1.Detail, "too many") || m2.Status == MsgDiscarded {
 		t.Fatalf("new sender %s %q, known sender %s", m1.Status, m1.Detail, m2.Status)
 	}
-	if _, err := f.client.store.FindContact(ctx, "testmail", "email", "new@example.com"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.client.store.Contacts.FindDetail(ctx, "email", "new@example.com"); !errors.Is(err, contacts.ErrNotFound) {
 		t.Fatalf("a contact was created: %v", err)
 	}
 }

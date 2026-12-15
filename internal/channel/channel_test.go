@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
@@ -142,11 +144,11 @@ const sendArgs = `{"recipients":[{"identifier":"Ann@Example.com","name":"Ann"}],
 func (f *fixture) approve(t *testing.T, ident string) {
 	t.Helper()
 	ctx := context.Background()
-	ct, _, err := f.client.store.Touch(ctx, "testmail", "mail", "email", ident, "", "outbound")
+	ct, _, err := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", ident, "", "outbound")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.client.store.SetContact(ctx, ct.ID, StatusApproved, false); err != nil {
+	if err := f.client.store.Contacts.SetDetail(ctx, ct.ID, StatusApproved, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -166,10 +168,10 @@ func TestToolsFollowAccessLevel(t *testing.T) {
 	if got := names(pluginmeta.AccessRead); got != "list_contacts" {
 		t.Fatalf("read: %s", got)
 	}
-	if got := names(pluginmeta.AccessReadWrite); got != "list_contacts,out_of_office" {
+	if got := names(pluginmeta.AccessReadWrite); got != "list_contacts,add_contact,edit_contact,delete_contact,out_of_office" {
 		t.Fatalf("read_write: %s", got)
 	}
-	if got := names(pluginmeta.AccessSend); got != "list_contacts,send,out_of_office,poll" {
+	if got := names(pluginmeta.AccessSend); got != "list_contacts,add_contact,edit_contact,delete_contact,send,out_of_office,poll" {
 		t.Fatalf("send: %s", got)
 	}
 }
@@ -186,15 +188,18 @@ func TestSendHoldsUnknownThenReleases(t *testing.T) {
 		t.Fatal("held message reached the plugin")
 	}
 	// The contact exists, lower-cased, and is pending.
-	cs, _ := f.client.store.ListContacts(ctx, "", StatusPending, 10)
-	if len(cs) != 1 || cs[0].Identifier != "ann@example.com" || cs[0].Name != "Ann" {
+	cs, _ := f.client.store.Contacts.ListDetails(ctx, "", StatusPending, 10)
+	if len(cs) != 1 || cs[0].Identifier != "ann@example.com" {
 		t.Fatalf("contacts: %+v", cs)
+	}
+	if pe, _ := f.client.store.Contacts.GetPerson(ctx, cs[0].PersonID); pe.Name != "Ann" {
+		t.Fatalf("person: %+v", pe)
 	}
 	// Release fails while the contact is unapproved.
 	if err := f.client.Release(ctx, 1); !errors.Is(err, ErrNotReleasable) {
 		t.Fatalf("release before approval: %v", err)
 	}
-	if err := f.client.store.SetContact(ctx, cs[0].ID, StatusApproved, true); err != nil {
+	if err := f.client.store.Contacts.SetDetail(ctx, cs[0].ID, StatusApproved, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.client.Release(ctx, 1); err != nil {
@@ -230,15 +235,15 @@ func TestDiscardAndBlock(t *testing.T) {
 	if err := f.client.Release(ctx, 1); !errors.Is(err, ErrNotReleasable) {
 		t.Fatalf("release discarded: %v", err)
 	}
-	cs, _ := f.client.store.ListContacts(ctx, "", "", 10)
-	_ = f.client.store.SetContact(ctx, cs[0].ID, StatusBlocked, true)
+	cs, _ := f.client.store.Contacts.ListDetails(ctx, "", "", 10)
+	_ = f.client.store.Contacts.SetDetail(ctx, cs[0].ID, StatusBlocked, true)
 	if _, err := f.exec(t, "send", sendArgs); !errors.Is(err, ErrBlocked) {
 		t.Fatalf("blocked send: %v", err)
 	}
 	if f.eng.count() != 0 {
 		t.Fatal("blocked contact reached the plugin")
 	}
-	if c, _ := f.client.store.GetContact(ctx, cs[0].ID); c.IsApprover {
+	if c, _ := f.client.store.Contacts.GetDetail(ctx, cs[0].ID); c.IsApprover {
 		t.Fatal("blocked contact kept approver flag")
 	}
 }
@@ -398,7 +403,7 @@ func TestRecordsSurviveUninstall(t *testing.T) {
 	if err := f.store.Uninstall(ctx, "testmail"); err != nil {
 		t.Fatal(err)
 	}
-	cs, _ := f.client.store.ListContacts(ctx, "testmail", "", 10)
+	cs, _ := f.client.store.Contacts.ListDetails(ctx, "testmail", "", 10)
 	ms, _ := f.client.store.ListMessages(ctx, "testmail", "", 10)
 	if len(cs) != 1 || len(ms) != 1 {
 		t.Fatalf("records lost: %d contacts, %d messages", len(cs), len(ms))
@@ -422,7 +427,7 @@ func TestUserTestMessage(t *testing.T) {
 	if f.eng.count() != 1 {
 		t.Fatalf("plugin calls: %d", f.eng.count())
 	}
-	if cs, _ := f.client.store.ListContacts(ctx, "", "", 10); len(cs) != 0 {
+	if cs, _ := f.client.store.Contacts.ListDetails(ctx, "", "", 10); len(cs) != 0 {
 		t.Fatalf("a test must not create contacts: %+v", cs)
 	}
 	ms, _ := f.client.store.ListMessages(ctx, "", MsgSent, 10)
@@ -432,5 +437,50 @@ func TestUserTestMessage(t *testing.T) {
 	f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) { return nil, errors.New("chan_auth: no") }
 	if _, err := f.client.Test(ctx, "mail", "me@example.com"); !errors.Is(err, ErrAuth) {
 		t.Fatalf("auth failure: %v", err)
+	}
+}
+
+// TestContactTools checks what an agent can do with the contact book: added
+// details stay pending and hidden, edits and deletes wait for the user, and
+// the user's own entry is protected.
+func TestContactTools(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, pluginmeta.AccessReadWrite)
+	out, err := f.exec(t, "add_contact", `{"name":"Cy","details":[{"identifier":"Cy@Example.com","label":"work"}]}`)
+	if err != nil || !strings.Contains(out, "pending") {
+		t.Fatalf("add: %v %s", err, out)
+	}
+	if out, _ := f.exec(t, "list_contacts", `{}`); strings.Contains(out, "cy@example.com") {
+		t.Fatalf("a pending address was listed: %s", out)
+	}
+	if _, err := f.exec(t, "add_contact", `{"name":"Dup","details":[{"identifier":"cy@example.com"}]}`); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("duplicate address: %v", err)
+	}
+	if _, err := f.exec(t, "add_contact", `{"name":"Bad","details":[{"identifier_type":"phone","identifier":"+1555"}]}`); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("foreign identifier type: %v", err)
+	}
+	people, _ := f.client.store.Contacts.ListPeople(ctx, contacts.Filter{Query: "Cy"})
+	if len(people) != 1 || people[0].Details[0].Status != StatusPending || people[0].Details[0].Source != contacts.SourceAgent {
+		t.Fatalf("stored: %+v", people)
+	}
+	if left, _ := f.client.store.Contacts.ListPeople(ctx, contacts.Filter{Query: "Dup"}); len(left) != 0 {
+		t.Fatal("a failed add left an empty person behind")
+	}
+	id := people[0].ID
+	if _, err := f.exec(t, "edit_contact", fmt.Sprintf(`{"person_id":%d,"name":"Cyrus"}`, id)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.exec(t, "delete_contact", fmt.Sprintf(`{"person_id":%d}`, id)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.client.store.Contacts.GetPerson(ctx, id); got.Name != "Cy" {
+		t.Fatalf("edit applied without approval: %q", got.Name)
+	}
+	if n, _ := f.client.store.Contacts.CountPendingChanges(ctx); n != 2 {
+		t.Fatalf("pending changes: %d", n)
+	}
+	_ = f.client.store.Contacts.SetMe(ctx, id, true)
+	if _, err := f.exec(t, "delete_contact", fmt.Sprintf(`{"person_id":%d}`, id)); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("delete me: %v", err)
 	}
 }

@@ -106,6 +106,25 @@ func actionSchema(a pluginmeta.Action) map[string]any {
 	return s
 }
 
+// addContactSchema describes add_contact's arguments.
+func addContactSchema(types []string) map[string]any {
+	enum := make([]any, len(types))
+	for i, t := range types {
+		enum[i] = t
+	}
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"person_id": map[string]any{"type": "integer", "minimum": 1},
+		"name":      map[string]any{"type": "string", "maxLength": 200},
+		"notes":     map[string]any{"type": "string", "maxLength": 2000},
+		"group":     map[string]any{"type": "string", "maxLength": 100},
+		"details": map[string]any{"type": "array", "maxItems": 10, "items": map[string]any{"type": "object", "properties": map[string]any{
+			"identifier_type": map[string]any{"type": "string", "enum": enum},
+			"identifier":      map[string]any{"type": "string", "maxLength": 320},
+			"label":           map[string]any{"type": "string", "maxLength": 100}},
+			"required": []string{"identifier"}, "additionalProperties": false}}},
+		"additionalProperties": false}
+}
+
 // Tools returns the tools an instance exposes at an access level, given its
 // plugin's metadata. Unknown levels expose nothing.
 func Tools(instanceID, instanceName, level string, meta pluginmeta.Metadata) ([]toolpolicy.Tool, error) {
@@ -119,16 +138,35 @@ func Tools(instanceID, instanceName, level string, meta pluginmeta.Metadata) ([]
 	}
 	entries := []entry{
 		{OpListContacts, pluginmeta.ClassRead,
-			"List the approved contacts of this channel, with their names, identifiers and whether each is an approver.",
+			"List people in the user's contact book with their approved contact details (names, addresses, labels, group, notes and whether each is an approver). The person with is_me true is the user. Filter by a search text or a group.",
 			map[string]any{"type": "object", "properties": map[string]any{
-				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}}, "additionalProperties": false}},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+				"query": map[string]any{"type": "string", "maxLength": 200},
+				"group": map[string]any{"type": "string", "maxLength": 100}}, "additionalProperties": false}},
+		{OpAddContact, pluginmeta.ClassWrite,
+			"Add a person to the contact book, or add contact details to an existing person (give person_id). New details are pending: they cannot be messaged until the user approves them.",
+			addContactSchema(types)},
+		{OpEditContact, pluginmeta.ClassWrite,
+			"Ask to change a person's name, notes or group, or a detail's label (give detail_id). Addresses cannot be changed. The change waits until the user approves it.",
+			map[string]any{"type": "object", "properties": map[string]any{
+				"person_id": map[string]any{"type": "integer", "minimum": 1},
+				"detail_id": map[string]any{"type": "integer", "minimum": 1},
+				"name":      map[string]any{"type": "string", "maxLength": 200},
+				"notes":     map[string]any{"type": "string", "maxLength": 2000},
+				"group":     map[string]any{"type": "string", "maxLength": 100},
+				"label":     map[string]any{"type": "string", "maxLength": 100}}, "required": []string{"person_id"}, "additionalProperties": false}},
+		{OpDeleteContact, pluginmeta.ClassWrite,
+			"Ask to delete a person with all their details, or one detail (give detail_id). The user's own entry cannot be deleted. The deletion waits until the user approves it.",
+			map[string]any{"type": "object", "properties": map[string]any{
+				"person_id": map[string]any{"type": "integer", "minimum": 1},
+				"detail_id": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"person_id"}, "additionalProperties": false}},
 		{OpSend, pluginmeta.ClassSend,
 			"Send a message. Messages to approved contacts go out at once. A message to anyone else is held until the user approves it.",
 			sendSchema(types)},
 	}
 	if meta.Inbound != nil {
 		if meta.Inbound.ReceiveOnly {
-			entries = entries[:1]
+			entries = entries[:4]
 		}
 		entries = append(entries,
 			entry{OpListMessages, pluginmeta.ClassRead,

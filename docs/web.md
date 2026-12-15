@@ -82,10 +82,12 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);
   changing `access` resyncs tools at once. See [calendar](calendar.md).
 - Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `PUT/DELETE channels/{id}` and `POST channels/{id}/test` which sends a test message to `{recipient}`),
-  `contacts` (`GET`, `POST`, `PUT/DELETE contacts/{id}` with `status` and `is_approver`),
+  contacts: `people` (`GET` returns `{people, groups, identifier_types}`, `POST`, `PUT/DELETE people/{id}`, `POST people/{id}/details`),
+  `PUT/DELETE details/{id}` (`status`, `is_approver`, `label`), `contact-changes` (`GET ?status=pending`, `POST …/{id}/approve`, `…/reject`); `/api/status` `review` counts `contact_changes`. See [contacts](contacts.md).
+  
   `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`).
   A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.
-  Block a sender with `PUT contacts/{id}` and `status: blocked`
+  Block a sender with `PUT details/{id}` and `status: blocked`
   and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). See [channels](channels.md) and [timers](timers.md).
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,

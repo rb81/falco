@@ -124,7 +124,7 @@ func TestPluginsTableUpgradeAddsChannelAdapter(t *testing.T) {
 	for _, stmt := range []string{
 		`CREATE TEMP TABLE b AS SELECT * FROM plugins`, `DROP TABLE plugins`, old,
 		`INSERT INTO plugins SELECT * FROM b`, `DROP TABLE b`,
-		`DROP TABLE contacts`, `DROP TABLE channel_messages`, `DROP TABLE timers`, `PRAGMA user_version = 18`,
+		`DROP TABLE people`, `DROP TABLE channel_messages`, `DROP TABLE timers`, `PRAGMA user_version = 18`,
 	} {
 		if _, err := raw.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -144,8 +144,8 @@ func TestPluginsTableUpgradeAddsChannelAdapter(t *testing.T) {
 		VALUES ('m', '1.0.0', 'channel', CAST(? AS BLOB), 's', '{}', 0, 'now')`, digest); err != nil {
 		t.Fatalf("channel adapter rejected after upgrade: %v", err)
 	}
-	if err := db.QueryRow(`SELECT count(*) FROM contacts`).Scan(&n); err != nil {
-		t.Fatalf("contacts table missing: %v", err)
+	if err := db.QueryRow(`SELECT count(*) FROM people`).Scan(&n); err != nil {
+		t.Fatalf("people table missing: %v", err)
 	}
 }
 
@@ -220,5 +220,55 @@ func TestUpgradeToV20(t *testing.T) {
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM channel_cursors`).Scan(&n); err != nil {
 		t.Fatalf("cursor table missing: %v", err)
+	}
+}
+
+// TestUpgradeToV22 checks that the flat contact list becomes people with
+// details: duplicates across plugins merge, the strongest status wins, and
+// the old table is gone.
+func TestUpgradeToV22(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "falco.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DROP TABLE contact_changes`, `DROP TABLE contact_details`, `DROP TABLE people`,
+		`CREATE TABLE contacts (id INTEGER PRIMARY KEY AUTOINCREMENT, plugin_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+ identifier_type TEXT NOT NULL, identifier TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL,
+ is_approver INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ UNIQUE(plugin_id, identifier_type, identifier))`,
+		`INSERT INTO contacts(plugin_id, instance_id, identifier_type, identifier, name, status, is_approver, source, created_at, updated_at) VALUES
+ ('a', 'i1', 'email', 'ann@example.com', 'Ann', 'pending', 0, 'inbound', 't', 't'),
+ ('b', 'i2', 'email', 'ann@example.com', '', 'approved', 1, 'user', 't', 't'),
+ ('a', 'i1', 'email', 'bob@example.com', '', 'blocked', 0, 'inbound', 't', 't')`,
+		`PRAGMA user_version = 21`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	_ = db.Close()
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	defer db.Close()
+	var people, details int
+	var annStatus, annPlugins, bobName string
+	var annApprover int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM people), (SELECT count(*) FROM contact_details)`).Scan(&people, &details); err != nil || people != 2 || details != 2 {
+		t.Fatalf("rows: %d people, %d details, %v", people, details, err)
+	}
+	if err := db.QueryRow(`SELECT status, is_approver, plugin_ids_json FROM contact_details WHERE identifier = 'ann@example.com'`).Scan(&annStatus, &annApprover, &annPlugins); err != nil ||
+		annStatus != "approved" || annApprover != 1 || annPlugins != `["a","b"]` {
+		t.Fatalf("ann: %s %d %s %v", annStatus, annApprover, annPlugins, err)
+	}
+	if err := db.QueryRow(`SELECT p.name FROM people p JOIN contact_details d ON d.person_id = p.id WHERE d.identifier = 'bob@example.com'`).Scan(&bobName); err != nil || bobName != "bob@example.com" {
+		t.Fatalf("bob: %q %v", bobName, err)
+	}
+	if _, err := db.Exec(`SELECT 1 FROM contacts`); err == nil {
+		t.Fatal("old contacts table still exists")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -229,7 +230,12 @@ func New(ctx context.Context, o Options) (*App, error) {
 	// Every model call gets a fresh date, time and place note.
 	resolver.Context = func(c context.Context) string {
 		settings, _ := instr.GetContext(c)
-		return nowctx.Render(time.Now(), settings)
+		text := nowctx.Render(time.Now(), settings)
+		// Tell the model who the user is (the name only, never addresses).
+		if me, err := chanRecords.Contacts.Me(c); err == nil {
+			text += "\nThe user's name is " + strconv.Quote(me.Name) + "."
+		}
+		return text
 	}
 	usageStore, err := usage.New(ctx, db)
 	if err != nil {
