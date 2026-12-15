@@ -544,3 +544,26 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .update-slot:empty { display: none; }
 .update-slot ul { margin: var(--s2) 0 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
 progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }
+
+/* Record cards: one card per item that a table row cannot hold. */
+.record { min-width: 0; }
+.record-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s3) var(--s4); }
+.record-main { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; flex: 1 1 50%; }
+.record-main p { margin: 0; }
+.record-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.record-name { font-size: var(--t-base); font-weight: 600; overflow-wrap: anywhere; }
+.record-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); margin-left: auto; }
+.record-status { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-2); }
+.record-status p { margin: 0; }
+.record-status progress { max-width: none; }
+.status-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+.record-pager { border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
+.host-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.host-chip { font-family: var(--mono); font-size: var(--t-sm); padding: 2px var(--s2); border-radius: var(--r-1); background: var(--surface); border: 1px solid var(--control); overflow-wrap: anywhere; }
+.group { display: flex; flex-direction: column; gap: var(--s4); margin: 0; padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-2); min-width: 0; }
+.group > legend { padding: 0 var(--s2); font-weight: 600; }
+.voice-actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+@media (max-width: 680px) {
+  .record-actions { justify-content: flex-start; margin-left: 0; }
+  .record-actions .btn { flex: 1 1 auto; }
+}

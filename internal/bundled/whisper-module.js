@@ -8,14 +8,23 @@
 (() => {
   let asr = null;
 
+  // noBrowserCache gives the runtime a Cache API that stores nothing. The frame
+  // has no storage, and the runtime throws when the API is missing while its
+  // browser cache is on; a cache that never holds anything makes it fetch each
+  // file from the host, which keeps the verified copies on disk.
+  function noBrowserCache() {
+    const empty = { match: async () => undefined, put: async () => {}, delete: async () => false, keys: async () => [] };
+    const store = { open: async () => empty, match: async () => undefined, has: async () => false, delete: async () => false, keys: async () => [] };
+    try { Object.defineProperty(self, "caches", { value: store, configurable: true }); } catch (e) { /* keep going */ }
+  }
+
   FalcoVoice.register({
     kind: "stt",
 
     // init loads the runtime and the model from base (same-origin files). The
     // model folder is the plugin's own download folder, so the model id is its name.
     async init({ base, progress }) {
-      // The frame has no storage; making the Cache API absent makes the runtime skip it.
-      try { Object.defineProperty(self, "caches", { value: undefined, configurable: true }); } catch (e) { /* keep going */ }
+      noBrowserCache();
       const lib = await import(base + "transformers.min.js");
       const env = lib.env;
       env.allowRemoteModels = false;

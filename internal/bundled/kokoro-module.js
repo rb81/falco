@@ -10,6 +10,16 @@
   const REMOTE = /^https:\/\/huggingface\.co\/onnx-community\/Kokoro-82M-v1\.0-ONNX\/resolve\/main\/([a-zA-Z0-9_./-]+)$/;
   let tts = null;
 
+  // noBrowserCache gives the runtime a Cache API that stores nothing. The frame
+  // has no storage, and the runtime throws when the API is missing while its
+  // browser cache is on; a cache that never holds anything makes it fetch each
+  // file from the host, which keeps the verified copies on disk.
+  function noBrowserCache() {
+    const empty = { match: async () => undefined, put: async () => {}, delete: async () => false, keys: async () => [] };
+    const store = { open: async () => empty, match: async () => undefined, has: async () => false, delete: async () => false, keys: async () => [] };
+    try { Object.defineProperty(self, "caches", { value: store, configurable: true }); } catch (e) { /* keep going */ }
+  }
+
   // lockFetch maps the runtime's model requests to local files below base and
   // allows local files only; every other request fails.
   function lockFetch(base) {
@@ -28,9 +38,12 @@
 
     // init loads the runtime and the model.
     async init({ base, progress }) {
-      try { Object.defineProperty(self, "caches", { value: undefined, configurable: true }); } catch (e) { /* keep going */ }
+      noBrowserCache();
       lockFetch(base);
       const lib = await import(base + "kokoro.web.js");
+      // The library's own env only has cacheDir and wasmPaths (it does not
+      // expose the Transformers.js env), so the browser cache cannot be switched
+      // off from here; noBrowserCache above makes it harmless instead.
       lib.env.wasmPaths = { mjs: base + "ort-wasm-simd-threaded.jsep.mjs", wasm: base + "ort-wasm-simd-threaded.jsep.wasm" };
       tts = await lib.KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", {
         dtype: "q8", device: "wasm",

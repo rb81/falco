@@ -75,7 +75,7 @@ func voiceFor(files map[string][]byte) *pluginmeta.Voice {
 func wait(t *testing.T, d *Downloader, v *pluginmeta.Voice) Status {
 	t.Helper()
 	for i := 0; i < 500; i++ {
-		if s := d.Status("p", v); s.State != "downloading" {
+		if s := d.Status("p", v); s.State != "downloading" && s.State != "queued" {
 			return s
 		}
 		time.Sleep(5 * time.Millisecond)

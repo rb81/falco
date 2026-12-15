@@ -164,7 +164,7 @@ func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
 	return s.Prefs.Save(ctx, p)
 }
 
-// StartDownload starts fetching a plugin's files from its sources (or the
+// StartDownload queues a plugin's files for download from its sources (or the
 // user's overrides). approved must list every host that will be contacted.
 func (s *Service) StartDownload(ctx context.Context, pluginID string, approved []string) error {
 	p, err := s.Client.Plugin(ctx, pluginID, "")
@@ -184,10 +184,20 @@ func (s *Service) DeleteFiles(ctx context.Context, pluginID string) error {
 	if err != nil {
 		return ErrNotFound
 	}
-	if s.Downloads.Status(p.ID, p.Meta.Voice).State == "downloading" {
+	if s.Downloads.Active(p.ID) {
 		return ErrBusy
 	}
 	return s.Files.Delete(p.ID)
+}
+
+// CancelDownload removes a model's download from the queue or stops it when
+// it is running. A stopped download keeps its partial file.
+func (s *Service) CancelDownload(ctx context.Context, pluginID string) error {
+	p, err := s.Client.Plugin(ctx, pluginID, "")
+	if err != nil {
+		return ErrNotFound
+	}
+	return s.Downloads.Cancel(p.ID)
 }
 
 // Asset opens one pinned, hash-verified file of a plugin for serving.

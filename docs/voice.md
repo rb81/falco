@@ -10,9 +10,15 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
 
 ## Using it
 
-1. Open Settings, **Voice**. The voice plugins are registered at every start; each row shows its voices, licence, source and size, and a **Download model** button.
+1. Open Settings, **Voice**. The voice plugins are registered at every start.
+   Each model is a card with its licence, size, version, needs and a status:
+   not downloaded, queued (with its position), downloading (progress bar,
+   percent, bytes, speed, file), ready, or failed (with the reason and Retry).
 2. Pick a speech recognition plugin, a text-to-speech plugin, a voice and a
-   speed. Open a plugin's details, read the hosts, and approve the download.
+   speed. **Try this voice** speaks a sample once the model is downloaded.
+   **Download recommended** queues the chosen models that are missing, after one
+   approval that lists every host. **Sources & details** on a card shows the
+   hosts to approve and lets you replace a source with your own mirror.
 3. In a chat, press the microphone button. The text box is replaced by voice
    controls. Hold **Talk** (or press Space once to start and again to stop),
    speak, release. The state shows *loading, listening, transcribing, thinking,
@@ -81,15 +87,24 @@ metadata, download manager and adapter operations.
 
 ## Downloads
 
-`voice.Downloader` fetches each pinned file from the plugin's sources (or the
-user's override for a source), through the egress client, one job at a time,
-resumable (range requests), with a per-file size cap from the pin, SHA-256 check
+`voice.Downloader` keeps a first-in first-out queue (at most 8 models, the
+running one included). A request while another download runs is queued; asking
+again for a model that is already queued or running changes nothing. Jobs run
+**one at a time**: the files are large, parallel downloads would only share the
+same bandwidth (each finishing later, none usable sooner) and hold several
+partial files and hash states at once. A failed or cancelled job never blocks
+the ones behind it. **Cancel** removes a queued model, or stops the running one;
+a stopped download **keeps its partial file** and resumes when requested again
+(Delete files removes it). The queue lives in memory only and is empty after a
+restart; partial files on disk still resume. Each pinned file is fetched from
+the plugin's sources (or the user's override for a source), through the egress
+client, resumable (range requests), with a per-file size cap from the pin, SHA-256 check
 before a file is made visible, and the cache under `<data>/voice/`. A download
 starts only when the approved hosts equal exactly the hosts that will be
 contacted (an override replaces a source's redirect hosts). The cache is on disk
 rather than IndexedDB because an opaque-origin frame has no persistent storage.
-Deleting files is in Settings, Voice. State: `none`, `partial`, `downloading`,
-`ready`, `error`.
+Deleting files is in Settings, Voice. State: `none`, `partial`, `queued` (with `position`), `downloading` (with `file`
+and `speed`), `ready`, `error`.
 
 Storage: one row in `voice_prefs` (migration 25).
 

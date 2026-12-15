@@ -79,6 +79,8 @@ func TestVoicePluginsRegisteredOnExistingDatabase(t *testing.T) {
 	// user points at a local fake model server fails visibly, with a reason.
 	id := st.Plugins[0].ID
 	c.must(http.StatusConflict, "POST", "/api/voice/plugins/"+id+"/download", map[string]any{"approved_hosts": []string{}})
+	c.must(http.StatusConflict, "POST", "/api/voice/plugins/"+id+"/cancel", nil)
+	c.must(http.StatusNotFound, "POST", "/api/voice/plugins/no-such-plugin/cancel", nil)
 	fake := httptest.NewTLSServer(http.NotFoundHandler())
 	defer fake.Close()
 	var cur map[string]any

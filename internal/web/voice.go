@@ -1,6 +1,6 @@
 // This file holds the voice settings API: the list of voice plugins with their
-// download state, the saved choices, starting a download and deleting cached
-// files. The voice-mode flag of a chat message is handled in chat.go.
+// download state, the saved choices, queueing and cancelling downloads and
+// deleting cached files. The voice-mode flag of a chat message is handled in chat.go.
 package web
 
 import (
@@ -15,6 +15,7 @@ func (s *Server) voiceRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/voice", s.getVoice)
 	m.HandleFunc("PUT /api/voice", s.putVoice)
 	m.HandleFunc("POST /api/voice/plugins/{id}/download", s.downloadVoice)
+	m.HandleFunc("POST /api/voice/plugins/{id}/cancel", s.cancelVoiceDownload)
 	m.HandleFunc("DELETE /api/voice/plugins/{id}/files", s.deleteVoiceFiles)
 }
 
@@ -76,10 +77,32 @@ func (s *Server) downloadVoice(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
 	case errors.Is(err, voice.ErrNotApproved):
 		s.fail(w, http.StatusConflict, "approve the download hosts shown on the page first")
+	case errors.Is(err, voice.ErrQueueFull):
+		s.fail(w, http.StatusConflict, "the download queue is full; wait for a download to finish or cancel one")
 	case errors.Is(err, voice.ErrBusy):
-		s.fail(w, http.StatusConflict, "another voice download is already running")
+		s.fail(w, http.StatusConflict, "voice downloads are stopping")
 	default:
 		s.fail(w, http.StatusBadRequest, err.Error())
+	}
+}
+
+// cancelVoiceDownload takes a model out of the download queue or stops its
+// running download; the partial file is kept for a later resume.
+func (s *Server) cancelVoiceDownload(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	err := s.d.Voice.CancelDownload(r.Context(), r.PathValue("id"))
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, voice.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
+	case errors.Is(err, voice.ErrNotQueued):
+		s.fail(w, http.StatusConflict, "that model is not queued or downloading")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not cancel the download")
 	}
 }
 
@@ -96,7 +119,7 @@ func (s *Server) deleteVoiceFiles(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, voice.ErrNotFound):
 		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
 	case errors.Is(err, voice.ErrBusy):
-		s.fail(w, http.StatusConflict, "wait for the download to finish")
+		s.fail(w, http.StatusConflict, "cancel the download first")
 	default:
 		s.fail(w, http.StatusInternalServerError, "could not delete the files")
 	}

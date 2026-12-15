@@ -133,7 +133,8 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   **Update available** pill and an **Update** button from these.
 - Voice: `GET /api/voice` (plugins, sources, download state, saved choices),
   `PUT /api/voice` (choices and source overrides), `POST voice/plugins/{id}/download`
-  (body `approved_hosts`), `DELETE voice/plugins/{id}/files`. Chat messages accept
+  (body `approved_hosts`; queues the model, 409 when the queue is full),
+  `POST voice/plugins/{id}/cancel` (queued or running), `DELETE voice/plugins/{id}/files`. Chat messages accept
   `voice: true`. Public read-only routes `/voice/host|lib|module|model/…` feed the
   sandboxed voice frame. See [voice](voice.md).
 
@@ -158,6 +159,7 @@ are woken.
 Plain scripts in `internal/web/static`, loaded in this order:
 the component kit `ui.js` (element builder, icons, toasts, API client),
 `ui-components.js` (cards, rows, tables, fields, switches, status lights, sub-tabs),
+`ui-records.js` (`recordCard` and `recordList`: one card per record, with a pager, for records a table row cannot hold),
 `ui-listbox.js` (drop-downs), `ui-format.js` (token and cost text), `ui-dialogs.js`
 and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (the workspace groups at the top of the sidebar, alphabetical, and their dialogs), `chat-list.js` (sidebar
 list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one

@@ -1,0 +1,106 @@
+// Node test that renders the Voice settings tab in jsdom with sample data in
+// every download state (not downloaded, queued, downloading, partial, ready,
+// failed), checks the cards, status areas and actions, opens the approval
+// dialog and checks the host chips, and renders the empty states. It needs the
+// jsdom package; without it the test prints "skipped" and passes. Point
+// FALCO_JSDOM at a folder that has jsdom in its node_modules to run it.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+let JSDOM;
+try {
+  const base = process.env.FALCO_JSDOM ? require("module").createRequire(path.join(process.env.FALCO_JSDOM, "x.js")) : require;
+  ({ JSDOM } = base("jsdom"));
+} catch (e) { console.log("skipped: jsdom is not installed"); process.exit(0); }
+
+const dir = path.join(__dirname, "..", "static");
+const dom = new JSDOM('<!doctype html><body><div id="box"></div><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { runScripts: "outside-only", pretendToBeVisual: true });
+const w = dom.window;
+const ctx = dom.getInternalVMContext();
+w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "voice-protocol.js", "voice-client.js", "settings-voice-model.js", "settings-voice.js"]) {
+  new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
+}
+
+let n = 0;
+function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
+const tick = () => new Promise((r) => setTimeout(r, 20));
+
+const MB = 1 << 20;
+const src = [{ id: "model", base_url: "https://models.example.com/r/", override: "", host: "models.example.com", licence: "Apache-2.0", version: "1" }];
+const plugin = (id, kind, status) => ({ id, name: "Model " + id, purpose: "Purpose of " + id + ".", kind, runtime: "browser", version: "1.0.0",
+  voices: kind === "tts" ? [{ id: "v1", label: "Voice one", language: "en-US" }] : [], requirements: { min_memory_mb: 1024, webgpu: "none" }, sources: src, module_ok: true,
+  status: Object.assign({ state: "none", done: 0, total: 100 * MB, files: 2, files_done: 0 }, status) });
+const sample = (plugins) => ({ available: true, prefs: { tts_plugin: "t-ready", tts_voice: "v1", stt_plugin: "s-none", speed: 1, overrides: {} }, plugins });
+const states = sample([
+  plugin("s-none", "stt", {}),
+  plugin("s-queued", "stt", { state: "queued", position: 2 }),
+  plugin("s-part", "stt", { state: "partial", done: 30 * MB, files_done: 1 }),
+  plugin("t-down", "tts", { state: "downloading", done: 50 * MB, speed: 2 * MB, file: "model.onnx" }),
+  plugin("t-ready", "tts", { state: "ready", done: 100 * MB, files_done: 2 }),
+  plugin("t-fail", "tts", { state: "error", error: "model.onnx: the server answered 404" }),
+]);
+
+let data = states;
+const calls = [];
+w.api = async (method, p, body) => {
+  calls.push(method + " " + p + (body ? " " + JSON.stringify(body) : ""));
+  if (method === "GET" && p === "/api/voice") return { ok: true, status: 200, data };
+  return { ok: true, status: 200, data: {} };
+};
+const text = (el) => el.textContent.replace(/\s+/g, " ");
+
+(async () => {
+  const box = w.document.getElementById("box");
+  await w.voiceTab(box);
+  const cards = [...box.querySelectorAll(".record")];
+  check(cards.length === 6, "one card per model");
+  check(box.querySelector("table") === null, "no table");
+  const by = (id) => cards.find((c) => text(c).includes("Model " + id));
+  const btns = (c) => [...c.querySelectorAll("button")].map((b) => b.textContent);
+  check(/Not downloaded/.test(text(by("s-none"))) && btns(by("s-none")).some((t) => t.startsWith("Download (100 MB)")), "not downloaded has a download action");
+  check(/Queued, position 2/.test(text(by("s-queued"))) && btns(by("s-queued")).includes("Remove from queue"), "queued shows position and removal");
+  check(/Partly downloaded/.test(text(by("s-part"))) && by("s-part").querySelector("progress"), "partial shows kept bytes");
+  const down = by("t-down");
+  const bar = down.querySelector("progress");
+  check(bar && bar.getAttribute("max") === String(100 * MB) && bar.getAttribute("value") === String(50 * MB), "downloading has a real progress bar");
+  check(/50%/.test(text(down)) && /50 MB of 100 MB/.test(text(down)) && /2 MB\/s/.test(text(down)) && /model\.onnx/.test(text(down)) && btns(down).includes("Cancel download"), "downloading shows percent, bytes, speed, file, cancel");
+  check(/Ready/.test(text(by("t-ready"))) && btns(by("t-ready")).includes("Delete files"), "ready can be deleted");
+  const fail = by("t-fail");
+  check(/Failed/.test(text(fail)) && /404/.test(text(fail)) && fail.querySelector(".notice.bad") && btns(fail).includes("Retry"), "failed shows the reason and Retry");
+  check(/Apache-2\.0/.test(text(by("s-none"))) && /100 MB/.test(text(by("s-none"))), "pills and facts line");
+
+  // The choices card offers a preview for the ready voice and queues the chosen models.
+  const all = [...box.querySelectorAll("button")];
+  const tryBtn = all.find((b) => b.textContent === "Try this voice");
+  check(tryBtn && !tryBtn.disabled, "preview enabled for a ready voice");
+  const rec = all.find((b) => b.textContent.startsWith("Download recommended"));
+  check(rec && !rec.disabled, "download recommended offers the missing chosen models");
+
+  // The approval dialog shows the host chips and sends the request.
+  [...by("s-none").querySelectorAll("button")].find((b) => b.textContent.startsWith("Download (")).click();
+  await tick();
+  const dlg = w.document.querySelector("dialog");
+  check(dlg && dlg.querySelector(".host-chip") && dlg.querySelector(".host-chip").textContent === "models.example.com", "dialog lists the hosts to approve");
+  check(dlg.querySelector("fieldset.group input[type=url]"), "dialog groups the source override fields");
+  [...dlg.querySelectorAll("button")].find((b) => b.textContent.startsWith("Approve and download")).click();
+  await tick();
+  await tick();
+  check(calls.some((c) => c.startsWith("POST /api/voice/plugins/s-none/download") && c.includes("models.example.com")), "approving sends the download with the hosts");
+  check(w.document.querySelector("dialog") === null, "dialog closes");
+
+  // Empty states.
+  data = sample([]);
+  const empty = w.document.createElement("div");
+  await w.voiceTab(empty);
+  check(/No voice models yet/.test(text(empty)) && [...empty.querySelectorAll("button")].some((b) => b.textContent === "Check again"), "empty state offers an action");
+  data = sample([plugin("only-stt", "stt", {})]);
+  const half = w.document.createElement("div");
+  await w.voiceTab(half);
+  check(/No text to speech models/.test(text(half)), "a kind without models says so");
+  console.log("ok " + n + " checks");
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });

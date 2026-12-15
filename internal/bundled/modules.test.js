@@ -1,0 +1,79 @@
+// Node test for the two bundled voice browser modules, run with stub runtimes
+// instead of the real libraries. The stubs fail the way the real runtime does
+// when the Cache API is missing, and the Whisper stub also fails when its
+// browser cache is left on. It also checks that the Kokoro module answers the
+// runtime's model requests locally and blocks every other address.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const dir = __dirname;
+let n = 0;
+function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
+
+// load runs a module source in a fresh fake worker scope with a stub runtime.
+// The module's dynamic import is replaced by the stub (test only).
+function load(file, runtime) {
+  const registered = [];
+  const fetched = [];
+  const self = { fetch: (u) => { fetched.push(String(u)); return Promise.resolve("ok"); } };
+  const ctx = vm.createContext({ self, FalcoVoice: { register: (m) => registered.push(m) }, Object, Float32Array, Array, TypeError, Promise, String, __import: runtime });
+  self.self = self;
+  vm.runInContext(fs.readFileSync(path.join(dir, file), "utf8").replace(/\bimport\(/g, "__import("), ctx, { filename: file });
+  return { mod: registered[0], self, fetched };
+}
+
+// cacheLikeRuntime mimics the model loader: it needs a Cache API to exist.
+function cacheUse(self) {
+  return async () => {
+    if (typeof self.caches === "undefined") throw new Error("Browser cache is not available in this environment.");
+    const c = await self.caches.open("x");
+    check((await c.match("u")) === undefined, "stub cache never holds files");
+    await c.put("u", {});
+  };
+}
+
+(async () => {
+  const base = "/voice/model/tts-test-1/";
+  const k = load("kokoro-module.js", async (u) => {
+    check(u === base + "kokoro.web.js", "kokoro runtime comes from the plugin folder");
+    const use = cacheUse(k.self);
+    return {
+      env: {},
+      KokoroTTS: { from_pretrained: async () => { await use(); return { generate: async () => ({ audio: [0, 0.5], sampling_rate: 24000 }) }; } },
+    };
+  });
+  check(k.mod.kind === "tts", "kokoro registers as tts");
+  await k.mod.init({ base, progress: () => {} });
+  check(typeof k.self.caches !== "undefined", "kokoro installs a Cache API");
+  const out = [];
+  await k.mod.speak({ text: "hi", voice: "af_heart", speed: 1, signal: { aborted: false }, emit: (pcm, rate) => out.push([pcm.length, rate]) });
+  check(out.length === 1 && out[0][1] === 24000, "kokoro speaks");
+  await k.self.fetch("https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx");
+  await k.self.fetch(base + "x.bin");
+  check(k.fetched.join() === base + "onnx/model_quantized.onnx," + base + "x.bin", "model requests are answered locally");
+  let blocked = false;
+  await k.self.fetch("https://evil.example/x").catch(() => { blocked = true; });
+  check(blocked, "other addresses are blocked");
+
+  const w = load("whisper-module.js", async () => {
+    const env = { backends: { onnx: { wasm: {} } }, useBrowserCache: true };
+    return {
+      env,
+      pipeline: async () => {
+        if (env.useBrowserCache) throw new Error("the browser cache was left on");
+        await cacheUse(w.self)();
+        return async () => ({ text: "hello" });
+      },
+    };
+  });
+  check(w.mod.kind === "stt", "whisper registers as stt");
+  await w.mod.init({ base: "/voice/model/stt-test/", progress: () => {} });
+  check(await w.mod.transcribe({ audio: new Float32Array(10) }) === "hello", "whisper transcribes");
+
+  // The stubs themselves must fail without the fix, or the checks prove nothing.
+  const bare = {};
+  await cacheUse(bare)().then(() => check(false, "stub should fail without caches"), (e) => check(/not available/.test(e.message), "stub fails without caches"));
+  console.log("ok " + n + " checks");
+})();

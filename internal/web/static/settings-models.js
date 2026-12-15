@@ -111,23 +111,22 @@ async function modelsTab(box) {
       presetsCard()));
   };
 
-  // providersCard lists connected providers in a table with row actions.
+  // providersCard lists connected providers, one card each with its actions.
   function providersCard() {
     const add = button("Add provider", addProvider, "small");
-    const table = dataTable([
-      { label: "Name", cls: "main", cell: (p) => p.name },
-      { label: "Endpoint", cls: "text", cell: (p) => hostOf(p.settings && p.settings.base_url) || "Not set" },
-      { label: "Key", cls: "muted", cell: (p) => (p.configured_secrets && p.configured_secrets.length ? "Key saved" : "No key") },
-      { label: "Status", cell: (p) => [pill(p.enabled ? "Enabled" : "Off", p.enabled ? "ok" : ""), updatePill(p)] },
-      { label: "Actions", cls: "actions", cell: (p) => [
+    const one = (p) => recordCard({ title: p.name,
+      pills: [pill(p.enabled ? "Enabled" : "Off", p.enabled ? "ok" : ""), updatePill(p)],
+      text: "Endpoint: " + (hostOf(p.settings && p.settings.base_url) || "not set"),
+      facts: [p.configured_secrets && p.configured_secrets.length ? "Key saved" : "No key"],
+      actions: [
         button(p.enabled ? "Turn off" : "Turn on", () => toggleProvider(p), "small ghost", { "aria-label": (p.enabled ? "Turn off " : "Turn on ") + p.name }),
-        p.update ? button("Update", () => updateInstance(p, render), "small", { "aria-label": "Review the update for " + p.name }) : null,
+        p.update ? button("Update", () => updateInstance(p, render), "small primary", { "aria-label": "Review the update for " + p.name }) : null,
         button("Change key", () => changeKey(p), "small ghost", { "aria-label": "Change key for " + p.name }),
-        p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger", { "aria-label": "Remove " + p.name }) : null] },
-    ], models.providers, { caption: "Providers", pageSize: SETTINGS_PAGE });
-    return card({ title: "Providers", hint: "Services or programs that run models, including ones on your own computer. Your API key is stored on this computer.",
-      actions: add, flush: true,
-      body: models.providers.length ? table : emptyIn("sliders", "No providers yet", "Connect a provider to choose the models your agent uses.", button("Add provider", addProvider)) });
+        p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger", { "aria-label": "Remove " + p.name }) : null] });
+    return h("section", { class: "section" },
+      sectionHead("Providers", "Services or programs that run models, including ones on your own computer. Your API key is stored on this computer.", add),
+      models.providers.length ? recordList(models.providers, one, SETTINGS_PAGE)
+        : emptyCard("sliders", "No providers yet", "Connect a provider to choose the models your agent uses.", button("Add provider", addProvider)));
   }
 
   // toggleProvider turns a provider on or off.
@@ -177,22 +176,23 @@ async function modelsTab(box) {
     return out;
   }
 
-  // presetsCard manages named worker model presets in a table.
+  // presetsCard manages named worker model presets, one card each.
   function presetsCard() {
     const add = () => presetDialog(null);
-    const table = dataTable([
-      { label: "Name", cls: "main", cell: (w) => w.name },
-      { label: "Model", cls: "text", cell: (w) => w.model },
-      { label: "How it works", cell: (w) => [pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : ""),
-        (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null,
-        missedMedia(w).length ? pill("This model can make " + missedMedia(w).join(" and ") + " but the preset only asks for text", "warn") : null] },
-      { label: "Actions", cls: "actions", cell: (w) => [
-        button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
-        button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] },
-    ], models.worker_models, { caption: "Task model presets", pageSize: SETTINGS_PAGE });
-    return card({ title: "Task model presets", hint: "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems.",
-      actions: button("Add preset", add, "small"), flush: true,
-      body: models.worker_models.length ? table : emptyIn("sliders", "No presets yet", "Add one so the agent can pick a model by name for a task.", button("Add preset", add)) });
+    const one = (w) => {
+      const missed = missedMedia(w);
+      return recordCard({ title: w.name,
+        pills: [pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : ""),
+          (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null],
+        facts: ["Model: " + w.model],
+        status: missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null,
+        actions: [button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
+          button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] });
+    };
+    return h("section", { class: "section" },
+      sectionHead("Task model presets", "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems.", button("Add preset", add, "small")),
+      models.worker_models.length ? recordList(models.worker_models, one, SETTINGS_PAGE)
+        : emptyCard("sliders", "No presets yet", "Add one so the agent can pick a model by name for a task.", button("Add preset", add)));
   }
 
   // removePreset deletes a preset after asking.
@@ -230,25 +230,32 @@ async function modelsTab(box) {
       for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", () => { capsTouched = true; });
       const mediaNote = slotEl();
       let made = [];
-      // showMediaNote compares what the model makes with the ticked boxes.
+      const boxes = { text: outText, image: outImage, audio: outAudio };
+      const words = { text: "text", image: "images", audio: "audio" };
+      const labels = { text: "Text", image: "Images", audio: "Audio" };
+      const list = (kinds, map) => kinds.map((k) => map[k]).join(" and ");
+      // showMediaNote compares every output the model reports with the ticked
+      // boxes. Providers can refuse a request that leaves one out (for example
+      // image only, for a model that makes text and images).
       const showMediaNote = () => {
-        const missing = made.filter((k) => !(k === "image" ? outImage : outAudio).box.checked);
-        const words = made.map((k) => (k === "image" ? "images" : "audio")).join(" and ");
-        if (missing.length) setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model can make " + words + " but the preset only asks for text. Tick " + missing.map((k) => (k === "image" ? "Images" : "Audio")).join(" and ") + " below, or it may fail."));
-        else if (made.length) setSlot(mediaNote, h("p", { class: "notice info", role: "status" }, "This model makes " + words + ", so the matching boxes are ticked."));
-        else setSlot(mediaNote, null);
+        if (!made.some((k) => k !== "text")) { setSlot(mediaNote, null); return; }
+        const ticked = Object.keys(boxes).filter((k) => boxes[k].box.checked);
+        const missing = made.filter((k) => !ticked.includes(k));
+        const extra = ticked.filter((k) => !made.includes(k));
+        if (!missing.length && !extra.length) setSlot(mediaNote, h("p", { class: "notice info", role: "status" }, "This model makes " + list(made, words) + ", so the matching boxes are ticked."));
+        else if (!ticked.some((k) => k !== "text")) setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model can make " + list(made.filter((k) => k !== "text"), words) + " but the preset only asks for text. Tick " + list(missing, labels) + " below, or it may fail."));
+        else setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model reports " + list(made, words) + ", but the preset asks for " + list(ticked, words) + ". " + (missing.length ? "Tick " + list(missing, labels) + " below" : "Untick " + list(extra, labels) + " below") + ", or the provider may refuse the request."));
       };
-      for (const c of [outImage, outAudio]) c.box.addEventListener("change", showMediaNote);
+      for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", showMediaNote);
       const pk = modelPicker(models, cur, (info) => {
-        made = ["image", "audio"].filter((k) => (info.outputs || []).includes(k));
-        if (made.length && !capsTouched) {
-          outImage.box.checked = made.includes("image");
-          outAudio.box.checked = made.includes("audio");
+        made = ["text", "image", "audio"].filter((k) => (info.outputs || []).includes(k));
+        if (made.some((k) => k !== "text") && !capsTouched) {
+          for (const k of Object.keys(boxes)) boxes[k].box.checked = made.includes(k);
           syncMedia();
         }
         showMediaNote();
         if (touched || !info.features) return;
-        mode.value = made.length ? "one-shot" : (info.features.tools ? "agent" : "one-shot");
+        mode.value = made.some((k) => k !== "text") ? "one-shot" : (info.features.tools ? "agent" : "one-shot");
       });
       const notes = textarea(cur ? (cur.notes || "") : "", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
       const out = slotEl();

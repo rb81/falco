@@ -116,6 +116,13 @@ keyboard users, who get the label through the accessible name.
 A record that has its own controls, results or tabs (an account, a tool
 server) is a **card** with the same anatomy as above, stacked 16 apart.
 
+**Prefer cards when a table cannot show everything.** A table is only right
+when every fact fits in one short cell. If a record needs a progress bar, a
+reason, several facts or more than two actions, if a cell would wrap or be cut,
+or if the user needs the hidden part to decide, use a card per record (a
+status area, a compact facts line, right-aligned actions). Never squeeze data
+into a table and hide the rest behind a details button.
+
 ## Feedback
 
 | Situation | Use |

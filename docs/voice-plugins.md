@@ -72,3 +72,12 @@ back to the core default if it is missing or wrong.
 Test a module against a fake model with the frame runtime; see
 `internal/web/jstest/voice.test.js`. The bundled catalog test checks that every
 voice plugin's metadata is valid and its module matches its pin.
+
+## No browser cache in the frame
+
+The sandboxed frame has an opaque origin and no persistent storage, so the Cache
+API is not available. Model libraries that insist on it (for example
+Transformers.js with `useBrowserCache` on) throw. A module must install a no-op
+`caches` object and turn the library's browser cache off where the library
+exposes that switch. The host's own on-disk cache is used instead. A Node test
+(`internal/bundled/modules.test.js`) fails if a module relies on `caches`.

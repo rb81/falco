@@ -2,7 +2,7 @@
 ---
 id: tts-kokoro
 name: Text to speech (small open model)
-version: 1.0.0
+version: 1.0.1
 adapter: voice
 purpose: Speak replies aloud with a small open model that runs on this device after a one-time download. Text never leaves your browser.
 permissions:
@@ -18,7 +18,7 @@ voice:
     - { id: am_michael, label: Michael (US), gender: male, language: en-US }
     - { id: bf_emma, label: Emma (UK), gender: female, language: en-GB }
     - { id: bm_george, label: George (UK), gender: male, language: en-GB }
-  module: { sha256: 267cd50b87838cc54cb3a160c1d5780f5a4496781ef204a35092fde44a895cf0, size: 2256 }
+  module: { sha256: 7d43b707f4e4d8b3fb9131f41665b3bdd7b10ffb08937ff7febb3c7116fb51f9, size: 3116 }
   requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 1024 }
   sources:
     - id: runtime
