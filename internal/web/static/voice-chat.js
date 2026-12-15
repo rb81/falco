@@ -44,7 +44,7 @@ function voiceUI(env) {
     phase = p;
     const [kind, label] = LABELS[p] || ["off", ""];
     status.textContent = text || label;
-    light.replaceChildren(statusLight(kind, p === "off" ? "" : p[0].toUpperCase() + p.slice(1)));
+    light.replaceChildren(statusLight(kind, "")); // the status text beside it carries the meaning
     talk.setAttribute("aria-pressed", String(p === "listening"));
     talk.querySelector("span").textContent = p === "listening" ? "Stop and send" : "Talk";
     quiet.hidden = p !== "speaking";
