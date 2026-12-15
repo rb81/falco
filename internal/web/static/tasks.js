@@ -218,6 +218,8 @@ function overviewTab(box, w, id, active, refresh) {
     if (w.result.inline !== undefined) body.push(resultText(w.result.inline));
     else body.push(h("p", { class: "hint" }, "The full answer is long. Read it a piece at a time:"), chunkReader(info.id));
   }
+  const media = artifactList(w.artifacts);
+  if (media) body.push(media);
   if (!active && !body.length) body.push(h("p", { class: "hint" }, "This task finished without leaving an answer."));
   if (body.length) cards.push(card({ title: "What it found", body }));
   if (!active) cards.push(card({ title: "Add context", body: h("p", { class: "hint" }, "This task is over, so it cannot take new notes. Ask your agent in the chat to start a new one if you want more.") }));

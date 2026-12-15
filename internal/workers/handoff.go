@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
+
+	"falco/internal/artifacts"
 )
 
 // handoff is untrusted worker data, not an instruction to the conversation.
@@ -24,7 +27,21 @@ type handoff struct {
 	Truncated        bool    `json:"truncated"`
 	Output           *string `json:"output,omitempty"`
 	Hint             string  `json:"hint,omitempty"`
+	// Artifacts names generated images and audio by reference. The bytes never
+	// enter the conversation.
+	Artifacts []handoffArtifact `json:"artifacts,omitempty"`
 }
+
+// handoffArtifact is the short reference to one artifact: no bytes, no description.
+type handoffArtifact struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	MIME string `json:"mime"`
+	Size int    `json:"size"`
+}
+
+// artifactHint tells the conversation how to pass media on to the user.
+const artifactHint = "Generated media is listed in artifacts. To show an item to the user, put ![short description](artifact:ID) on its own line in your reply. Never invent an ID."
 
 // recordHandoff stores the terminal notification in the same transaction as the state.
 func recordHandoff(ctx context.Context, tx *sql.Tx, id, now string) error {
@@ -78,6 +95,16 @@ func recordHandoff(ctx context.Context, tx *sql.Tx, id, now string) error {
 			}
 			h.Output = &text
 		}
+	}
+	media, err := artifacts.ForWorkerTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	for _, m := range media {
+		h.Artifacts = append(h.Artifacts, handoffArtifact{ID: m.ID, Kind: string(m.Kind), MIME: m.MIME, Size: m.Size})
+	}
+	if len(media) > 0 {
+		h.Hint = strings.TrimSpace(h.Hint + " " + artifactHint)
 	}
 	content, err := json.Marshal(h)
 	if err != nil {

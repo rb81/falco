@@ -89,6 +89,9 @@ func (l *Loop) tools(ctx context.Context) ([]ToolDescriptor, error) {
 					part := fmt.Sprintf("%s (%s)", m.Name, strings.Join(m.Capabilities, ", "))
 					if m.OneShot {
 						part = fmt.Sprintf("%s (one-shot: no tools, a single reply; leave tools empty and put everything it needs in the instructions)", m.Name)
+						if makes := mediaCapabilities(m.Capabilities); makes != "" {
+							part = fmt.Sprintf("%s (makes %s: describe what to create in the goal; generated files come back as artifacts you can show the user; one-shot: no tools, a single reply)", m.Name, makes)
+						}
 					}
 					if m.Notes != "" {
 						part += " " + m.Notes
@@ -445,4 +448,15 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 		return "", mutating, fmt.Errorf("%w: operation output", ErrLoopLimit)
 	}
 	return string(encoded), mutating, nil
+}
+
+// mediaCapabilities names the media (image, audio) a worker model makes, or "".
+func mediaCapabilities(capabilities []string) string {
+	var kinds []string
+	for _, c := range capabilities {
+		if c == "image" || c == "audio" {
+			kinds = append(kinds, c)
+		}
+	}
+	return strings.Join(kinds, " and ")
 }

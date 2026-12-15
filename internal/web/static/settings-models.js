@@ -184,7 +184,8 @@ async function modelsTab(box) {
     const table = dataTable([
       { label: "Name", cls: "main", cell: (w) => w.name },
       { label: "Model", cls: "text", cell: (w) => w.model },
-      { label: "How it works", cell: (w) => pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : "") },
+      { label: "How it works", cell: (w) => [pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : ""),
+        (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null] },
       { label: "Actions", cls: "actions", cell: (w) => [
         button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
         button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] },
@@ -213,6 +214,16 @@ async function modelsTab(box) {
       if (cur) touched = true;
       const structured = select([{ value: "auto", label: "Automatic (use what the model list says)" }, { value: "on", label: "Always ask for structured replies" }, { value: "off", label: "Never ask for structured replies" }],
         cur ? (cur.structured || "auto") : "auto", null, "Structured replies");
+      // The output types the model makes. Images and audio need the one-shot mode.
+      const have = (cur && cur.capabilities && cur.capabilities.length) ? cur.capabilities : ["text"];
+      const outText = checkbox("Text", have.includes("text"));
+      const outImage = checkbox("Images", have.includes("image"));
+      const outAudio = checkbox("Audio", have.includes("audio"));
+      const makesMedia = () => outImage.box.checked || outAudio.box.checked;
+      const syncMedia = () => {
+        if (makesMedia()) { mode.value = "one-shot"; touched = true; }
+      };
+      for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", syncMedia);
       const pk = modelPicker(models, cur, (info) => {
         if (touched || !info.features) return;
         mode.value = info.features.tools ? "agent" : "one-shot";
@@ -226,13 +237,17 @@ async function modelsTab(box) {
       anyway.hidden = true;
       const f = h("form", { class: "dialog-body" }, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el,
         field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
+        field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them. Files are saved with the task result and shown in the chat and on the task page. These presets are always one-shot, and the model check is skipped because it would create a file and may cost money."),
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
         field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."),
         settingRow("Test the model before saving", "The check sends two short requests. Turn it off for slow models, such as deep research, that cannot answer quickly.", test.el), out,
         dialogFoot(button("Cancel", () => close(null), "ghost"), anyway, save));
       // submit tests and saves; force skips a test the provider refused for billing reasons.
       async function submit(force) {
-        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value });
+        const caps = [outText.box.checked && "text", outImage.box.checked && "image", outAudio.box.checked && "audio"].filter(Boolean);
+        if (!caps.length) { setSlot(out, errorNote("Choose at least one thing the model makes.")); return; }
+        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value, capabilities: caps });
+        if (makesMedia()) v.mode = "one-shot";
         if (cur) v.sort_order = cur.sort_order || 0;
         if (!nm.value.trim() || !v.model) { setSlot(out, errorNote("Enter a name and a model.")); return; }
         if (force) v.force = true;
@@ -243,6 +258,7 @@ async function modelsTab(box) {
         setSlot(out, failReport(r));
       }
       f.addEventListener("submit", (e) => { e.preventDefault(); submit(false); });
+      syncMedia();
       return f;
     }, true);
     if (done) { toast(cur ? "Preset updated." : "Preset saved."); render(); }

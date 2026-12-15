@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"falco/internal/appconfig"
+	"falco/internal/artifacts"
 	"falco/internal/auth"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
@@ -87,6 +88,8 @@ type Deps struct {
 	Gateway *orchestrator.Gateway
 	Loop    ChatLoop
 	Results *results.Store
+	// Artifacts serves generated images and audio (optional; without it none are served).
+	Artifacts *artifacts.Store
 	// Usage is optional; without it the usage endpoint reports nothing.
 	Usage   *usage.Store
 	Workers *workers.Store
@@ -192,6 +195,7 @@ func (s *Server) routes() http.Handler {
 	s.chatRoutes(api)
 	s.workspaceRoutes(api)
 	s.taskRoutes(api)
+	s.artifactRoutes(api)
 	s.usageRoutes(api)
 	s.notifyRoutes(api)
 	api.HandleFunc("GET /api/status", s.status)
@@ -208,7 +212,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
@@ -221,7 +225,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 func (s *Server) secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "+
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; "+
 			"base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
@@ -262,9 +266,18 @@ func (s *Server) sameOriginAPI(next http.Handler) http.Handler {
 	})
 }
 
+// mediaFetch reports whether r is a plain read of an artifact made by the page
+// itself. An <img> or <audio> element cannot add the marker header, so for
+// this one read-only path the browser's own Fetch Metadata header stands in
+// for it: it must say the request came from this same origin.
+func (s *Server) mediaFetch(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/artifacts/") &&
+		r.Header.Get("Sec-Fetch-Site") == "same-origin"
+}
+
 // sameOriginOK checks the marker header, Origin and Fetch Metadata headers.
 func (s *Server) sameOriginOK(r *http.Request) bool {
-	if v := r.Header.Values(requestHeader); len(v) != 1 || v[0] != "1" {
+	if v := r.Header.Values(requestHeader); (len(v) != 1 || v[0] != "1") && !s.mediaFetch(r) {
 		return false
 	}
 	origins := r.Header.Values("Origin")

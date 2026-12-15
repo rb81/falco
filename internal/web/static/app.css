@@ -515,3 +515,11 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Generated media (images and audio) from workers. */
+.artifacts { display: flex; flex-direction: column; gap: var(--s4); }
+.artifact { margin: 0; display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.artifact-img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--raised); }
+.artifact-audio { width: 100%; }
+.artifact-cap { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+.check-row { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); }

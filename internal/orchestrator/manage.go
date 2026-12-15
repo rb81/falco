@@ -70,6 +70,7 @@ func (l *Loop) Delete(ctx context.Context, id string) error {
 	return l.withSlot(ctx, id, func(tx *sql.Tx) error {
 		for _, q := range []string{
 			`DELETE FROM worker_handoffs WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
+			`DELETE FROM artifacts WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
 			`DELETE FROM worker_origins WHERE conversation_id = ?`,
 			`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?`,
 			`DELETE FROM conversation_turns WHERE conversation_id = ?`,

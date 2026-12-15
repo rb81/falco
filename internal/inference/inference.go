@@ -93,6 +93,29 @@ type Request struct {
 	// when the plugin or the model is not known to support it, and callers must
 	// still cope with an unstructured reply. Plugins declare it in `supports`.
 	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+	// OutputModalities asks for more than text: "text", "image" and "audio".
+	// It is empty for an ordinary text request. A plugin declares the media
+	// it can produce with the image_output and audio_output capabilities,
+	// and a request that asks for media cannot offer tools. Such a call
+	// runs with the larger limits described in docs/artifacts.md.
+	OutputModalities []string `json:"output_modalities,omitempty"`
+}
+
+// Output modality names.
+const (
+	ModalityText  = "text"
+	ModalityImage = "image"
+	ModalityAudio = "audio"
+)
+
+// asksForMedia reports whether the request wants image or audio output.
+func (r *Request) asksForMedia() bool {
+	for _, m := range r.OutputModalities {
+		if m == ModalityImage || m == ModalityAudio {
+			return true
+		}
+	}
+	return false
 }
 
 // ResponseFormat names a JSON schema the reply should follow. Strict asks the
@@ -156,6 +179,18 @@ type AssistantMessage struct {
 	Content   string     `json:"content"`
 	ToolCalls []ToolCall `json:"tool_calls"`
 	Reasoning string     `json:"reasoning,omitempty"`
+	// Media holds the images and audio the model produced. The adapter has
+	// decoded and checked them (see parseMedia); Data is the finished file.
+	Media []Media `json:"-"`
+}
+
+// Media is one checked image or audio clip. MIME comes from the bytes, never
+// from the provider. Description is the provider's transcript or caption.
+type Media struct {
+	Kind        string
+	MIME        string
+	Data        []byte
+	Description string
 }
 
 // Usage reports token counts. Zero means the provider did not report a value.

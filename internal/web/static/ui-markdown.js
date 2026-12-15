@@ -70,7 +70,9 @@ function tableBlock(head, divider, rows) {
 
 // renderMarkdown converts a reply to safe DOM. It supports paragraphs,
 // headings, lists, quotes, tables and code blocks; anything else shows as plain text.
-function renderMarkdown(src) {
+// media is optional: it maps an artifact marker ("![alt](artifact:ID)" alone on
+// a line) to an element, or null for an unknown ID, which then shows as text.
+function renderMarkdown(src, media) {
   const root = h("div", { class: "md" });
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   let i = 0, para = [];
@@ -87,6 +89,9 @@ function renderMarkdown(src) {
       root.append(codeBlock(body.join("\n"), fence[1]));
       continue;
     }
+    const marker = media && line.match(artifactMarker);
+    const shown = marker && media(marker[2], marker[1]);
+    if (shown) { flush(); root.append(shown); i++; continue; }
     const head = line.match(/^(#{1,4})\s+(.*)$/);
     if (head) { flush(); root.append(h("h" + Math.min(6, head[1].length + 2), {}, inlineMd(head[2]))); i++; continue; }
     if (/^\s*([-*]|\d+\.)\s+/.test(line)) {

@@ -1,0 +1,73 @@
+# Artifacts (generated images and audio)
+
+A worker whose preset makes images or audio can return files. Falco keeps them
+as **artifacts**: blobs in the SQLite database, linked to the worker's result.
+Code: `internal/artifacts` (checks and storage), `internal/inference` (asking
+for media and reading it), `internal/web/artifacts.go` (serving).
+
+## Design in short
+
+- **Ask:** a worker preset lists output types in its capabilities: `text`,
+  `image`, `audio`. The core sends them as neutral `output_modalities`; the
+  chat-completions codec turns them into the wire `modalities` field. Image or
+  audio presets must be **one-shot** (no tools), and the capability test is skipped
+  for them because it would create (and bill for) a file.
+- **Read:** the bundled provider plugin reads `message.images` (data URLs) and
+  `message.audio` (base64, streamed as chunks, PCM16 wrapped into WAV by the
+  host) and hands back `message.media`. Provider-claimed types are ignored.
+- **Check:** every body is decoded with strict base64, sniffed by its first
+  bytes and kept only if it is on the allow-list and matches the requested kind.
+- **Store:** the result text, the artifacts and their metadata are saved in one
+  transaction. A bad item stores nothing; the worker's text answer is kept and
+  says the media was discarded.
+- **Tell the agent:** the worker result text ends with `artifact:ID (kind, mime,
+  N bytes)` lines. The hand-off to the chat agent carries `artifacts` (id, kind,
+  mime, size) and a hint to put `![short description](artifact:ID)` on its own
+  line. The agent never sees the bytes, so its context stays small.
+- **Show:** the chat draws that marker as an `<img>` or `<audio controls>` only
+  when the ID is in `GET /api/conversations/{id}/artifacts`. Unknown IDs stay
+  plain text. The Tasks page and the chat's task note show a worker's files too.
+
+## Limits
+
+| Limit | Value | Why |
+| --- | --- | --- |
+| Allowed types | png, jpeg, webp, gif; mp3, wav, ogg, flac, aac, mp4 (M4A) audio | Never SVG, HTML or anything that can run. |
+| Per artifact | 8 MiB | The plugin sandbox holds several copies of the base64 text; 8 MiB was measured to fit. |
+| Per result | 4 artifacts | Bounds a reply. |
+| Description | 512 bytes, plain text | Used as alt text. |
+
+The normal limits are **not** raised for other calls: 2 MiB plugin output, 1 MiB
+HTTP bodies. Only a call that asks for media runs on a second plugin engine with
+more memory (built on first use) and raised output (16 MiB) and stream (24 MiB)
+limits. Media replies are always read through the streaming helper so the body
+never has to fit the 1 MiB non-stream cap. Without that engine a media request
+fails as unsupported.
+
+## Not supported
+
+- **Links.** If a provider returns an `https://` URL instead of the bytes, the
+  call fails with `unsupported_media`. Falco does not fetch it: that would be a
+  second, unreviewed egress path. Use a provider/model that returns data inline.
+- Providers' separate image endpoints, video, and speech input (voice mode).
+- Audio is requested as PCM16 (24 kHz mono) and stored as WAV.
+
+## Serving: `GET /api/artifacts/{id}`
+
+Requires a session. Sends the stored type, `X-Content-Type-Options: nosniff`,
+`Content-Disposition: inline` (only allow-listed image/audio ever reach it),
+and `Content-Security-Policy: default-src 'none'; sandbox`. Unknown, malformed
+or unlisted IDs return 404. `<img>`/`<audio>` cannot add the page's marker
+header, so this one read-only path accepts `Sec-Fetch-Site: same-origin` instead.
+The page policy gains `media-src 'self'`.
+
+## Failure behaviour
+
+| Case | Result |
+| --- | --- |
+| Provider returns text only | Worker completes; its result says no image/audio was returned. |
+| Oversize, bad base64, wrong or disallowed type, too many | The model call fails (or the save is rejected); no artifact is stored. |
+| Media rejected at save time | The worker's text is saved with a note that the media was discarded. |
+| Conversation deleted | Its workers' artifacts are deleted too. |
+
+Artifacts are removed with their result (database cascade).

@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.5.0
+version: 1.6.0
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
@@ -25,7 +25,7 @@ settings:
     label: API key
     help: Optional. Sent only to the Base URL as a Bearer token. Leave empty for servers without authentication.
     type: secret
-capabilities: [tools, streaming]
+capabilities: [tools, streaming, image_output, audio_output]
 reference_models: true
 presets:
   - id: openrouter
@@ -69,6 +69,10 @@ options:
     type: number
     min: -2
     max: 2
+  - name: audio_voice
+    label: Audio voice
+    help: Voice name sent with audio output requests (for example alloy). Only used when a preset produces audio.
+    type: string
   - name: stream_usage
     label: Request usage while streaming
     help: Sends stream_options.include_usage. Turn off if the server rejects it.
@@ -91,14 +95,24 @@ options:
 // it is attached by the core when the request is sent.
 //
 // Output: the adapter's neutral response, or {error: {code, message, retryable}}.
+// Media: when the request lists "image" or "audio" in output_modalities, the
+// plugin sends the Chat Completions "modalities" field and returns what the
+// provider produced in message.media as base64 (images: message.images data
+// URLs; audio: streamed 24 kHz PCM16 chunks). A link to media is never
+// fetched: it is reported as an error. The reply of such a call is larger than
+// 1 MB, so it is always read with http.stream, and the core grants the larger
+// limits only to media calls.
+//
 // Stream events sent with ctx.emit: {type: "text"|"reasoning", delta: string}.
 
 const MAX_BODY_CHARS = 1000000; // the core refuses larger HTTP bodies
 const MAX_ACCUMULATED_CHARS = 1000000; // streamed text + reasoning + tool arguments
 const MAX_RAW_CHARS = 1000000; // plain JSON body returned to a streaming request
+const MEDIA_MAX_CHARS = 12000000; // base64 text of media in one reply (an 8 MiB file is about 11.2 million)
+const AUDIO_RATE = 24000; // sample rate of PCM16 audio output
 const REQUEST_FIELDS = ["settings", "configured_secrets", "model", "messages", "tools", "max_output_tokens",
-  "stream", "temperature", "top_p", "stop", "reasoning", "options", "response_format"];
-const OPTION_FIELDS = ["max_tokens_field", "seed", "top_k", "frequency_penalty", "presence_penalty", "stream_usage"];
+  "stream", "temperature", "top_p", "stop", "reasoning", "options", "response_format", "output_modalities"];
+const OPTION_FIELDS = ["max_tokens_field", "seed", "top_k", "frequency_penalty", "presence_penalty", "stream_usage", "audio_voice"];
 const FINISH_REASONS = { stop: "stop", length: "length", tool_calls: "tool_calls", function_call: "tool_calls", content_filter: "content_filter" };
 
 // Builds the error object the adapter expects in place of a response.
@@ -183,6 +197,12 @@ function checkRequest(input) {
       return fail("invalid_field", "response_format must be {name, schema, strict?}", false);
     }
   }
+  if (input.output_modalities !== undefined) {
+    const m = input.output_modalities;
+    if (!Array.isArray(m) || m.length < 1 || m.some(function (x) { return ["text", "image", "audio"].indexOf(x) < 0; })) {
+      return fail("invalid_field", "output_modalities must list text, image or audio", false);
+    }
+  }
   if (input.options !== undefined) {
     const o = input.options;
     if (!o || typeof o !== "object" || Array.isArray(o)) return fail("invalid_field", "options must be an object", false);
@@ -230,11 +250,42 @@ function buildBody(input) {
   for (const key of ["seed", "top_k", "frequency_penalty", "presence_penalty"]) {
     if (options[key] !== undefined) body[key] = options[key];
   }
+  if (wants(input, "image") || wants(input, "audio")) body.modalities = input.output_modalities;
+  // Audio is always requested as a PCM16 stream: it is the one format both
+  // OpenAI and OpenRouter accept for streamed audio, and OpenRouter requires streaming.
+  if (wants(input, "audio")) {
+    body.audio = { voice: options.audio_voice || "alloy", format: "pcm16" };
+    body.stream = true;
+  }
   if (input.stream) {
     body.stream = true;
     if (options.stream_usage !== false) body.stream_options = { include_usage: true };
   }
   return body;
+}
+
+// True when the request lists the output modality (image or audio).
+function wants(input, modality) {
+  return Array.isArray(input.output_modalities) && input.output_modalities.indexOf(modality) >= 0;
+}
+
+// Takes the base64 payload out of an image entry. Only data URLs are used: a
+// link is never fetched, so it becomes an error the user can read.
+function imageData(entry) {
+  const url = entry && entry.image_url && typeof entry.image_url.url === "string" ? entry.image_url.url :
+    (entry && entry.image_url && typeof entry.image_url === "string" ? entry.image_url : "");
+  const at = url.indexOf(";base64,");
+  if (url.indexOf("data:") === 0 && at > 0) return { data: url.slice(at + 8) };
+  return { error: fail("unsupported_media", "the provider returned a link to the image instead of the image itself; links are not fetched", false) };
+}
+
+// Builds the neutral media list from collected images and audio chunks.
+function mediaList(images, audioChunks, transcript) {
+  const media = images.map(function (data) { return { kind: "image", data: data }; });
+  if (audioChunks.length > 0) {
+    media.push({ kind: "audio", format: "pcm16", sample_rate: AUDIO_RATE, chunks: audioChunks, description: transcript });
+  }
+  return media;
 }
 
 // Reads token usage; providers that omit it report zero.
@@ -251,7 +302,7 @@ function argumentsText(value) {
 }
 
 // Converts one non-streaming completion to the neutral response.
-function fromCompletion(c) {
+function fromCompletion(c, input) {
   const choice = c && Array.isArray(c.choices) ? c.choices[0] : null;
   if (!choice || !choice.message) return fail("bad_response", "response has no choice", false);
   const message = choice.message;
@@ -268,6 +319,18 @@ function fromCompletion(c) {
   const reasoning = typeof message.reasoning_content === "string" ? message.reasoning_content :
     (typeof message.reasoning === "string" ? message.reasoning : "");
   if (reasoning !== "") out.reasoning = reasoning;
+  const images = [];
+  if (wants(input, "image")) {
+    for (const entry of message.images || []) {
+      const r = imageData(entry);
+      if (r.error) return r.error;
+      images.push(r.data);
+    }
+  }
+  const audio = wants(input, "audio") && message.audio && typeof message.audio.data === "string" && message.audio.data !== "" ? [message.audio.data] : [];
+  const transcript = message.audio && typeof message.audio.transcript === "string" ? message.audio.transcript : "";
+  const media = mediaList(images, audio, transcript);
+  if (media.length > 0) out.media = media;
   let finish = FINISH_REASONS[choice.finish_reason] || "other";
   if (!choice.finish_reason) finish = out.tool_calls.length > 0 ? "tool_calls" : "stop";
   return { message: out, finish_reason: finish, usage: readUsage(c.usage) };
@@ -285,7 +348,7 @@ async function chatOnce(input, url, body) {
   let parsed;
   try { parsed = JSON.parse(res.body); } catch (_) { return fail("bad_response", "response is not JSON", false); }
   if (parsed && parsed.error) return httpError(200, res.body);
-  return fromCompletion(parsed);
+  return fromCompletion(parsed, input);
 }
 
 // Runs a streaming chat request: parses server-sent events, emits text and
@@ -305,6 +368,12 @@ async function chatStream(input, ctx, url, body) {
   let pendingText = "";
   let pendingReasoning = "";
   const calls = [];
+  const images = [];
+  const audioChunks = [];
+  let transcript = "";
+  const isMedia = wants(input, "image") || wants(input, "audio");
+  const accumulatedLimit = isMedia ? MEDIA_MAX_CHARS : MAX_ACCUMULATED_CHARS;
+  const rawLimit = isMedia ? MEDIA_MAX_CHARS + 1000000 : MAX_RAW_CHARS;
 
   // Applies one decoded SSE data object.
   function apply(obj) {
@@ -319,6 +388,17 @@ async function chatStream(input, ctx, url, body) {
     const r = typeof delta.reasoning_content === "string" ? delta.reasoning_content :
       (typeof delta.reasoning === "string" ? delta.reasoning : "");
     if (r !== "") { reasoning += r; pendingReasoning += r; accumulated += r.length; }
+    if (wants(input, "image")) {
+      for (const entry of delta.images || []) {
+        const r = imageData(entry);
+        if (r.error) { streamError = r.error; return; }
+        images.push(r.data); accumulated += r.data.length;
+      }
+    }
+    if (wants(input, "audio") && delta.audio) {
+      if (typeof delta.audio.data === "string" && delta.audio.data !== "") { audioChunks.push(delta.audio.data); accumulated += delta.audio.data.length; }
+      if (typeof delta.audio.transcript === "string") transcript += delta.audio.transcript;
+    }
     for (const frag of delta.tool_calls || []) {
       const index = typeof frag.index === "number" ? frag.index : (frag.id ? calls.length : Math.max(calls.length - 1, 0));
       if (index < 0 || index > 64) { streamError = fail("bad_response", "tool call index out of range", false); return; }
@@ -346,7 +426,7 @@ async function chatStream(input, ctx, url, body) {
 
   let res;
   try {
-    res = await http.stream({ method: "POST", url: url, headers: buildHeaders(input, "text/event-stream"), body: body }, function (chunk) {
+    res = await http.stream({ method: "POST", url: url, headers: buildHeaders(input, input.stream || wants(input, "audio") ? "text/event-stream" : "application/json"), body: body }, function (chunk) {
       if (ctx.cancelled()) throw new Error("cancelled");
       if (!started) {
         const first = chunk.replace(/^\s+/, "");
@@ -356,7 +436,7 @@ async function chatStream(input, ctx, url, body) {
       }
       if (rawMode) {
         raw += chunk;
-        if (raw.length > MAX_RAW_CHARS) throw new Error("response body too large");
+        if (raw.length > rawLimit) throw new Error("response body too large");
         return;
       }
       buffer += chunk;
@@ -366,7 +446,7 @@ async function chatStream(input, ctx, url, body) {
         buffer = buffer.slice(i + 1);
         line(l);
       }
-      if (accumulated > MAX_ACCUMULATED_CHARS) throw new Error("response too large");
+      if (accumulated > accumulatedLimit) throw new Error("response too large");
       if (pendingText !== "") { ctx.emit({ type: "text", delta: pendingText }); pendingText = ""; }
       if (pendingReasoning !== "") { ctx.emit({ type: "reasoning", delta: pendingReasoning }); pendingReasoning = ""; }
     });
@@ -378,7 +458,7 @@ async function chatStream(input, ctx, url, body) {
     let parsed;
     try { parsed = JSON.parse(raw); } catch (_) { return fail("bad_response", "response is not JSON", false); }
     if (parsed && parsed.error) return httpError(200, raw);
-    return fromCompletion(parsed);
+    return fromCompletion(parsed, input);
   }
   if (buffer.trim() !== "") line(buffer.replace(/\r$/, ""));
   if (pendingText !== "") ctx.emit({ type: "text", delta: pendingText });
@@ -391,6 +471,8 @@ async function chatStream(input, ctx, url, body) {
     out.tool_calls.push({ id: c.id, name: c.name, arguments: c.arguments === "" ? "{}" : c.arguments });
   }
   if (reasoning !== "") out.reasoning = reasoning;
+  const media = mediaList(images, audioChunks, transcript);
+  if (media.length > 0) out.media = media;
   if (finish === null) finish = out.tool_calls.length > 0 ? "tool_calls" : "stop";
   return { message: out, finish_reason: finish, usage: usage || { input_tokens: 0, output_tokens: 0 } };
 }
@@ -459,7 +541,9 @@ export default {
     const body = JSON.stringify(buildBody(input));
     if (body.length > MAX_BODY_CHARS) return fail("request_too_large", "request body exceeds 1 MB", false);
     const url = endpoint(input.settings, "/chat/completions");
-    const result = input.stream ? await chatStream(input, ctx, url, body) : await chatOnce(input, url, body);
+    // Media replies are large, so they are always read as a stream of bytes.
+    const media = wants(input, "image") || wants(input, "audio");
+    const result = input.stream || media ? await chatStream(input, ctx, url, body) : await chatOnce(input, url, body);
     if (result.error) log.warn("chat failed", { code: result.error.code });
     return result;
   },

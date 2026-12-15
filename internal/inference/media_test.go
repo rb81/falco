@@ -1,0 +1,274 @@
+// These tests run the real bundled plugin on the media engine against fake
+// provider servers: image and audio replies, the size limits, and the hostile
+// replies (bad base64, wrong type, links, unrequested media).
+package inference
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"falco/internal/artifacts"
+	"falco/internal/pluginrt"
+	"falco/internal/runner"
+	"falco/internal/workers"
+)
+
+var (
+	mediaOnce   sync.Once
+	mediaEngine *pluginrt.WazeroEngine
+	mediaErr    error
+)
+
+// sharedMediaEngine returns the larger-memory engine (creating it is slow).
+func sharedMediaEngine(t *testing.T) *pluginrt.WazeroEngine {
+	t.Helper()
+	mediaOnce.Do(func() {
+		mediaEngine, mediaErr = pluginrt.NewWazeroEngine(context.Background(), pluginrt.WazeroConfig{MemoryPages: MediaMemoryPages})
+	})
+	if mediaErr != nil {
+		t.Fatal(mediaErr)
+	}
+	return mediaEngine
+}
+
+// pngBytes makes a PNG-looking blob of n bytes (signature plus filler).
+func pngBytes(n int) []byte {
+	b := bytes.Repeat([]byte{0x5a}, n)
+	copy(b, "\x89PNG\r\n\x1a\n")
+	return b
+}
+
+// mediaRequest asks for the given output kinds with no tools.
+func mediaRequest(stream bool, kinds ...string) Request {
+	r := userRequest(stream)
+	r.OutputModalities = append([]string{ModalityText}, kinds...)
+	return r
+}
+
+// mediaClient builds a client for the server with the media engine attached.
+func mediaClient(t *testing.T, url string, withMedia bool) *Client {
+	t.Helper()
+	e := newEnv(t)
+	c := e.compat(t, "pm", url+"/v1", true)
+	if withMedia {
+		c.media = sharedMediaEngine(t)
+	}
+	return c
+}
+
+// imageReply is a chat-completions reply carrying one image data URL.
+func imageReply(data []byte) string {
+	return `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"a cat",` +
+		`"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + base64.StdEncoding.EncodeToString(data) + `"}}]}}]}`
+}
+
+// TestMediaImageMaxSize runs an image of the largest allowed size through the
+// real plugin; it pins the limits so a change that breaks them is noticed.
+func TestMediaImageMaxSize(t *testing.T) {
+	want := pngBytes(artifacts.MaxBytes)
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		_, _ = io.WriteString(w, imageReply(want))
+	}))
+	defer srv.Close()
+	resp, err := mediaClient(t, srv.URL, true).Chat(context.Background(), mediaRequest(false, ModalityImage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"modalities":["text","image"]`) {
+		t.Fatalf("request did not ask for image output: %s", body)
+	}
+	if len(resp.Message.Media) != 1 || resp.Message.Media[0].MIME != "image/png" || !bytes.Equal(resp.Message.Media[0].Data, want) || resp.Message.Content != "a cat" {
+		t.Fatalf("unexpected reply: %d media, text %q", len(resp.Message.Media), resp.Message.Content)
+	}
+}
+
+// TestMediaOversizeRejected checks a too-large image is refused, not stored.
+func TestMediaOversizeRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, imageReply(pngBytes(artifacts.MaxBytes+1024)))
+	}))
+	defer srv.Close()
+	if _, err := mediaClient(t, srv.URL, true).Chat(context.Background(), mediaRequest(false, ModalityImage)); err == nil {
+		t.Fatal("oversize image accepted")
+	}
+}
+
+// TestMediaNeedsMediaEngine checks media is never run on the normal engine.
+func TestMediaNeedsMediaEngine(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("provider called") }))
+	defer srv.Close()
+	_, err := mediaClient(t, srv.URL, false).Chat(context.Background(), mediaRequest(false, ModalityImage))
+	if !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// TestNormalCallKeepsSmallLimit checks a plain call still cannot carry a big body.
+func TestNormalCallKeepsSmallLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"`+strings.Repeat("a", 1500000)+`"}}]}`)
+	}))
+	defer srv.Close()
+	if _, err := mediaClient(t, srv.URL, true).Chat(context.Background(), userRequest(false)); err == nil {
+		t.Fatal("oversize plain reply accepted")
+	}
+}
+
+// TestMediaHostileReplies covers replies the adapter must refuse.
+func TestMediaHostileReplies(t *testing.T) {
+	good := base64.StdEncoding.EncodeToString(pngBytes(100))
+	svg := base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>`))
+	wrap := func(url string) string {
+		return `{"choices":[{"message":{"role":"assistant","content":"x","images":[{"type":"image_url","image_url":{"url":"` + url + `"}}]}}]}`
+	}
+	cases := map[string]string{
+		"svg":           wrap("data:image/svg+xml;base64," + svg),
+		"html":          wrap("data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("<html><script>x</script></html>"))),
+		"bad base64":    wrap("data:image/png;base64,!!!notbase64"),
+		"truncated":     wrap("data:image/png;base64," + good[:len(good)-3]),
+		"remote link":   wrap("https://example.com/cat.png"),
+		"audio as img":  wrap("data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("RIFF\x24\x00\x00\x00WAVEfmt "))),
+		"five images":   `{"choices":[{"message":{"role":"assistant","content":"x","images":[` + strings.TrimSuffix(strings.Repeat(`{"image_url":{"url":"data:image/png;base64,`+good+`"}},`, 5), ",") + `]}}]}`,
+		"empty content": `{"choices":[{"message":{"role":"assistant","content":null,"images":[{"image_url":{"url":""}}]}}]}`,
+	}
+	for name, reply := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, reply) }))
+			defer srv.Close()
+			resp, err := mediaClient(t, srv.URL, true).Chat(context.Background(), mediaRequest(false, ModalityImage))
+			if err == nil {
+				t.Fatalf("accepted: %d media", len(resp.Message.Media))
+			}
+		})
+	}
+}
+
+// TestMediaUnrequestedIgnored checks an image in a plain-text call is dropped, never kept.
+func TestMediaUnrequestedIgnored(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, imageReply(pngBytes(100)))
+	}))
+	defer srv.Close()
+	resp, err := mediaClient(t, srv.URL, true).Chat(context.Background(), userRequest(false))
+	if err == nil && len(resp.Message.Media) != 0 {
+		t.Fatal("unrequested image kept")
+	}
+}
+
+// TestMediaTextOnlyReply checks a provider that ignores the media request
+// returns plain text with no media (the worker layer reports it).
+func TestMediaTextOnlyReply(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"I cannot draw."}}]}`)
+	}))
+	defer srv.Close()
+	resp, err := mediaClient(t, srv.URL, true).Chat(context.Background(), mediaRequest(false, ModalityImage))
+	if err != nil || len(resp.Message.Media) != 0 || resp.Message.Content != "I cannot draw." {
+		t.Fatalf("%+v %v", resp, err)
+	}
+}
+
+// TestMediaAudioStream checks a streamed pcm16 reply becomes a playable WAV with its transcript.
+func TestMediaAudioStream(t *testing.T) {
+	pcm := bytes.Repeat([]byte{1, 2}, 30000)
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		w.Header().Set("Content-Type", "text/event-stream")
+		half := len(pcm) / 2
+		for _, part := range [][]byte{pcm[:half], pcm[half:]} {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":%q,\"transcript\":\"hel\"}}}]}\n\n", base64.StdEncoding.EncodeToString(part))
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	resp, err := mediaClient(t, srv.URL, true).Chat(context.Background(), mediaRequest(false, ModalityAudio))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"modalities":["text","audio"]`) || !strings.Contains(body, `"pcm16"`) || !strings.Contains(body, `"stream":true`) {
+		t.Fatalf("audio request wrong: %s", body)
+	}
+	if len(resp.Message.Media) != 1 || resp.Message.Media[0].MIME != "audio/wav" || len(resp.Message.Media[0].Data) != len(pcm)+44 {
+		t.Fatalf("unexpected media: %+v", resp.Message.Media)
+	}
+	if !strings.Contains(resp.Message.Media[0].Description, "helhel") {
+		t.Fatalf("transcript lost: %q", resp.Message.Media[0].Description)
+	}
+}
+
+// TestMediaProviderError checks a provider failure is an error, not a success.
+func TestMediaProviderError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":{"message":"no image output"}}`, http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	if _, err := mediaClient(t, srv.URL, true).Chat(context.Background(), mediaRequest(false, ModalityImage)); err == nil {
+		t.Fatal("provider error treated as success")
+	}
+}
+
+// mediaWorker returns a worker model for a preset that makes the given output kinds.
+func mediaWorker(t *testing.T, c *Client, kinds ...string) runner.Model {
+	t.Helper()
+	m, err := NewWorkerModel(c, ModelConfig{Model: "img", MaxOutputTokens: 100, OneShot: true, OutputModalities: append([]string{ModalityText}, kinds...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// mediaTurn runs one worker step and returns its completion.
+func mediaTurn(t *testing.T, m runner.Model) *runner.Completion {
+	t.Helper()
+	turn, err := m.Next(context.Background(), runner.Request{Definition: workers.Definition{Goal: "draw a cat", Model: "p", MaxToolCalls: 1, MaxSeconds: 30}})
+	if err != nil || turn.Complete == nil {
+		t.Fatalf("turn: %+v %v", turn, err)
+	}
+	return turn.Complete
+}
+
+// TestWorkerModelMakesImage checks the worker path asks for media, sends no
+// tools or JSON format, and returns the file for storage.
+func TestWorkerModelMakesImage(t *testing.T) {
+	var body string
+	png := pngBytes(2000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		_, _ = io.WriteString(w, imageReply(png))
+	}))
+	defer srv.Close()
+	done := mediaTurn(t, mediaWorker(t, mediaClient(t, srv.URL, true), ModalityImage))
+	if len(done.Media) != 1 || !bytes.Equal(done.Media[0].Data, png) || done.Output != "a cat" || !strings.Contains(done.Summary, "1 image") {
+		t.Fatalf("completion: %+v", done)
+	}
+	if !strings.Contains(body, `"modalities":["text","image"]`) || strings.Contains(body, `"tools"`) || strings.Contains(body, "response_format") {
+		t.Fatalf("request: %s", body)
+	}
+}
+
+// TestWorkerModelTextOnlyIsHonest checks a provider that returns no image is reported as such.
+func TestWorkerModelTextOnlyIsHonest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"Sorry, no."}}]}`)
+	}))
+	defer srv.Close()
+	done := mediaTurn(t, mediaWorker(t, mediaClient(t, srv.URL, true), ModalityImage))
+	if len(done.Media) != 0 || !strings.Contains(done.Output, "No image was returned") || !strings.Contains(done.Summary, "text only") {
+		t.Fatalf("completion: %+v", done)
+	}
+}

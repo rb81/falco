@@ -28,6 +28,22 @@ const (
 	maxStreamTotalBytes = 4 << 20
 )
 
+// Limits for a call that asks for image or audio output. Only such calls get
+// them, and only on the media engine (see WithMediaEngine); every other call
+// keeps the defaults above. The reply carries base64 media, about a third
+// larger than the file, so the output, the HTTP read and the script's memory
+// all need room for it: 16 MiB of output holds one 8 MiB artifact (11 MiB of
+// base64) with space for text and a few small ones. The script keeps a few
+// copies of the text while it parses, hence 48 MiB of script memory inside the
+// media engine's 64 MiB ceiling.
+const (
+	mediaMaxOutputBytes = 16 << 20
+	mediaMaxHTTPBytes   = 24 << 20
+	mediaJSMemoryBytes  = 48 << 20
+	// MediaMemoryPages is the WASM memory ceiling (64 KiB pages, 64 MiB) the media engine must be built with.
+	MediaMemoryPages = 1024
+)
+
 type streamKey struct{}
 
 // WithStream returns a context whose chat calls pass each validated stream
@@ -52,6 +68,9 @@ type Client struct {
 	registry   *pluginrt.RequestRegistry
 	timeout    time.Duration
 	logger     pluginrt.Logger
+	// media runs calls that ask for image or audio output. Nil means such
+	// calls are refused, so the larger limits can never apply by accident.
+	media pluginrt.Engine
 }
 
 // Option customizes a Client.
@@ -78,6 +97,13 @@ func WithTimeout(d time.Duration) Option {
 // WithLogger receives the plugin's redacted log lines.
 func WithLogger(l pluginrt.Logger) Option {
 	return func(c *Client) { c.logger = l }
+}
+
+// WithMediaEngine sets the plugin engine used for calls that ask for image or
+// audio output. It must be built with a larger memory ceiling than the normal
+// engine (see mediaJSMemoryBytes); without it such calls fail as unsupported.
+func WithMediaEngine(e pluginrt.Engine) Option {
+	return func(c *Client) { c.media = e }
 }
 
 // NewClient creates a client for one plugin instance. Nothing is contacted
@@ -143,6 +169,11 @@ type pluginInput struct {
 
 // run executes one operation and returns the raw output.
 func (c *Client) run(ctx context.Context, p *prepared, op string, request any, onEmit func(json.RawMessage) error) ([]byte, error) {
+	return c.runWith(ctx, c.engine, false, p, op, request, onEmit)
+}
+
+// runWith is run on a chosen engine. With media set the larger media limits apply.
+func (c *Client) runWith(ctx context.Context, engine pluginrt.Engine, media bool, p *prepared, op string, request any, onEmit func(json.RawMessage) error) ([]byte, error) {
 	call := p.call
 	call.Operation = op
 	call.Request = request
@@ -155,7 +186,12 @@ func (c *Client) run(ctx context.Context, p *prepared, op string, request any, o
 		MaxStreamEventBytes: maxStreamEventBytes,
 		MaxStreamTotalBytes: maxStreamTotalBytes,
 	}
-	resp, err := c.engine.Call(ctx, call)
+	if media {
+		call.Limits.JSMemoryBytes = mediaJSMemoryBytes
+		call.Limits.MaxOutputBytes = mediaMaxOutputBytes
+		call.Limits.MaxStreamHTTPBytes = mediaMaxHTTPBytes
+	}
+	resp, err := engine.Call(ctx, call)
 	if err != nil {
 		return nil, mapCallError(err, call.Redactor)
 	}
@@ -256,7 +292,15 @@ func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
 		return nil
 	}
 
-	output, err := c.run(ctx, p, "chat", input, onEmit)
+	var output []byte
+	if req.asksForMedia() {
+		if c.media == nil {
+			return nil, unsupported("a media engine (image and audio output is not set up)")
+		}
+		output, err = c.runWith(ctx, c.media, true, p, "chat", input, onEmit)
+	} else {
+		output, err = c.run(ctx, p, "chat", input, onEmit)
+	}
 	if emitErr != nil {
 		return nil, emitErr
 	}

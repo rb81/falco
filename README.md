@@ -74,7 +74,9 @@ There is no email recovery, so keep it safe.
 - **Settings**
   - **Agent**: the name, description, personality and standing rules.
   - **Models**: providers, the main model, the default worker model, and named
-    worker models.
+    worker models. A one-shot preset can make **images or audio**; the files are
+    saved with the task and shown in the chat and on the Tasks page. See
+    [artifacts](docs/artifacts.md).
   - **Tools**: tool servers (MCP). A green light means connected. Each tool must
     be approved before the agent may use it. Web search through Exa is built
     in; add its key if you have one.
@@ -102,7 +104,7 @@ go vet ./...
 Technical notes for each part of the code are in [docs](docs). Start with
 [Web server and application](docs/web.md).
 
-Smaller modules: [results](docs/results.md), [usage](docs/usage.md),
+Smaller modules: [artifacts](docs/artifacts.md), [results](docs/results.md), [usage](docs/usage.md),
 [worker tools](docs/worker-tools.md), [tool-call IDs](docs/tool-call-ids.md),
 [now context](docs/now-context.md) and
 [architecture rules](docs/architecture-rules.md).

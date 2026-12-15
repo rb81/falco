@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"falco/internal/artifacts"
 	"falco/internal/ctxprune"
 	"falco/internal/redact"
 	"falco/internal/results"
@@ -90,6 +91,9 @@ type ToolCall struct {
 type Completion struct {
 	Output  string
 	Summary string
+	// Media holds generated images and audio. The results store checks and
+	// saves them with the output; the model never sees their bytes again.
+	Media []artifacts.Item
 }
 
 // Turn contains exactly one tool call or completion, optional partial output and optional reasoning.
@@ -236,6 +240,7 @@ type outcome struct {
 	output    string
 	truncated bool
 	cause     error
+	media     []artifacts.Item
 }
 
 // finish persists a final or partial result before recording its terminal state.
@@ -268,7 +273,15 @@ func (r *Runner) finish(ctx context.Context, id string, result outcome) error {
 	}
 	saved, err := r.results.Save(ctx, results.Input{
 		TaskID: id, Text: result.output, Incomplete: result.status != workers.Completed, Truncated: result.truncated,
+		Media: result.media,
 	})
+	if err != nil && len(result.media) > 0 && isMediaRejection(err) {
+		// Bad media must not lose the worker's text: keep the text and say why the media is missing.
+		result.output += "\n\nGenerated media was discarded: " + mediaReason(err) + "."
+		saved, err = r.results.Save(ctx, results.Input{
+			TaskID: id, Text: result.output, Incomplete: result.status != workers.Completed, Truncated: result.truncated,
+		})
+	}
 	if err != nil {
 		finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
 		return r.persistenceError(errors.Join(fmt.Errorf("store worker output: %w", err), finishErr))
@@ -319,4 +332,21 @@ func (r *Runner) SetLoopThreshold(n int) error {
 	}
 	r.loopThreshold.Store(int64(n))
 	return nil
+}
+
+// isMediaRejection reports whether a save failed because the media broke a rule.
+func isMediaRejection(err error) bool {
+	return errors.Is(err, artifacts.ErrNotAllowed) || errors.Is(err, artifacts.ErrTooLarge) || errors.Is(err, artifacts.ErrTooMany)
+}
+
+// mediaReason names the rule a rejected media set broke, in plain words.
+func mediaReason(err error) string {
+	switch {
+	case errors.Is(err, artifacts.ErrTooMany):
+		return "too many items"
+	case errors.Is(err, artifacts.ErrTooLarge):
+		return "an item was empty or too large"
+	default:
+		return "an item was not an allowed image or audio type"
+	}
 }

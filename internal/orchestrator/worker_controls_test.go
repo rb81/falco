@@ -61,7 +61,7 @@ func TestSpawnModelSelectionAndLimits(t *testing.T) {
 	catalog := fakeCatalog{
 		{Name: "fast", Model: "m1", Capabilities: []string{"text"}},
 		{Name: "painter", Model: "m2", Capabilities: []string{"image"}},
-		{Name: "deep", Model: "m3", Capabilities: []string{"text", "image"}},
+		{Name: "deep", Model: "m3", Capabilities: []string{"text"}},
 	}
 	var notified atomic.Int32
 	maxCalls := 30

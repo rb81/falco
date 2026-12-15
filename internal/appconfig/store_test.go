@@ -163,3 +163,37 @@ func TestWorkerModelModeAndNotes(t *testing.T) {
 		t.Fatalf("extras left behind: %d %v", n, err)
 	}
 }
+
+// TestMediaPresetRules checks image and audio presets must be one-shot and
+// (the web layer limits the names to text, image and audio).
+func TestMediaPresetRules(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	digest := sha256.Sum256([]byte("js"))
+	if _, err := db.Exec(`
+		INSERT INTO plugins VALUES('openai', '1.0.0', 'inference', ?, '//', '{}', 1, '2026-01-01T00:00:00Z');
+		INSERT INTO plugin_instances VALUES('prov-1', 'openai', '1.0.0', 'Provider 1', 1, 1, '{}', ?, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');`,
+		digest[:], digest[:]); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(db)
+	put := func(caps []string, mode string) error {
+		return store.PutWorkerModel(ctx, WorkerModel{Name: "m", InstanceID: "prov-1", Model: "x", Capabilities: caps, Mode: mode})
+	}
+	if err := put([]string{"image"}, ModeOneShot); err != nil {
+		t.Fatalf("one-shot image refused: %v", err)
+	}
+	if err := put([]string{"text", "audio"}, ModeOneShot); err != nil {
+		t.Fatalf("one-shot audio refused: %v", err)
+	}
+	if err := put([]string{"image"}, ModeAgent); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("agent-mode image accepted: %v", err)
+	}
+	if !ProducesOutput([]string{"image"}) || ProducesOutput([]string{"embeddings"}) {
+		t.Fatal("ProducesOutput wrong")
+	}
+}

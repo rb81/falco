@@ -277,7 +277,7 @@ func firstPositive(value, fallback int) int {
 }
 
 // resolveModel maps a requested name (empty means the first entry) to a
-// configured text-capable worker model and returns its canonical name.
+// configured worker model that can produce output and returns its canonical name.
 func (g *Gateway) resolveModel(ctx context.Context, name string) (appconfig.WorkerModel, error) {
 	model, err := g.models.ResolveWorkerModel(ctx, name)
 	if errors.Is(err, appconfig.ErrNotFound) {
@@ -289,8 +289,11 @@ func (g *Gateway) resolveModel(ctx context.Context, name string) (appconfig.Work
 	if err != nil {
 		return appconfig.WorkerModel{}, fmt.Errorf("resolve worker model: %w", err)
 	}
-	if !slices.Contains(model.Capabilities, "text") {
-		return appconfig.WorkerModel{}, fmt.Errorf("%w: worker model %q does not support text tasks", errRejected, model.Name)
+	if !appconfig.ProducesOutput(model.Capabilities) {
+		return appconfig.WorkerModel{}, fmt.Errorf("%w: worker model %q does not support text, image or audio tasks", errRejected, model.Name)
+	}
+	if (slices.Contains(model.Capabilities, "image") || slices.Contains(model.Capabilities, "audio")) && model.Mode != appconfig.ModeOneShot {
+		return appconfig.WorkerModel{}, fmt.Errorf("%w: worker model %q makes images or audio and must be one-shot", errRejected, model.Name)
 	}
 	return model, nil
 }

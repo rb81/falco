@@ -2,10 +2,13 @@
 package results
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"falco/internal/artifacts"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -33,7 +36,7 @@ func TestStorePersistsAndSearches(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	got, err := store.Info(ctx, saved.ID)
-	if err != nil || got != saved {
+	if err != nil || !reflect.DeepEqual(got, saved) {
 		t.Fatalf("reopened result: %#v, %v; want %#v", got, err, saved)
 	}
 	chunks, err := store.Read(ctx, saved.ID, 1, 100)
@@ -192,5 +195,46 @@ func TestSetChunkBytes(t *testing.T) {
 	}
 	if store.SetChunkBytes(2) == nil || store.SetChunkBytes(2048) == nil {
 		t.Fatal("invalid sizes must be rejected")
+	}
+}
+
+// TestSaveMediaAtomic checks media is stored with the result, named in its
+// text, and that a rejected item saves nothing at all.
+func TestSaveMediaAtomic(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "r.db"), Limits{ChunkBytes: 64, MaxBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	png := append([]byte("\x89PNG\r\n\x1a\n"), 9, 9)
+	saved, err := store.Save(ctx, Input{TaskID: "w1", Tool: "worker", Text: "done", Media: []artifacts.Item{{Data: png, Alt: "pic"}}})
+	if err != nil || len(saved.Artifacts) != 1 {
+		t.Fatalf("save: %+v %v", saved, err)
+	}
+	meta, data, err := artifacts.NewStore(store.db).Get(ctx, saved.Artifacts[0].ID)
+	if err != nil || !bytes.Equal(data, png) || meta.ResultID != saved.ID || meta.WorkerID != "w1" {
+		t.Fatalf("get: %+v %v", meta, err)
+	}
+	text, err := store.Read(ctx, saved.ID, 1, 100)
+	var all strings.Builder
+	for _, c := range text {
+		all.WriteString(c.Text)
+	}
+	if err != nil || !strings.Contains(all.String(), "artifact:"+meta.ID) {
+		t.Fatalf("text: %+v %v", text, err)
+	}
+	var count int
+	_ = store.db.QueryRowContext(ctx, `SELECT count(*) FROM results`).Scan(&count)
+	if _, err := store.Save(ctx, Input{TaskID: "w2", Tool: "worker", Text: "x", Media: []artifacts.Item{{Data: png}, {Data: []byte("<svg/>")}}}); !errors.Is(err, artifacts.ErrNotAllowed) {
+		t.Fatalf("svg accepted: %v", err)
+	}
+	var after int
+	_ = store.db.QueryRowContext(ctx, `SELECT count(*) FROM results`).Scan(&after)
+	if after != count {
+		t.Fatalf("a rejected save left %d results", after-count)
 	}
 }

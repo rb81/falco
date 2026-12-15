@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"falco/internal/appconfig"
+	"falco/internal/artifacts"
 	"falco/internal/auth"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
@@ -157,6 +158,13 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, fmt.Errorf("start plugin runtime: %w", err)
 	}
 	a.engine = engine
+	// Calls that make images or audio need a larger memory ceiling than any
+	// other call, so they run on a second engine that starts on first use.
+	mediaEngine := pluginrt.NewLazyEngine(func(context.Context) (pluginrt.Engine, error) {
+		return pluginrt.NewWazeroEngine(context.Background(), pluginrt.WazeroConfig{MemoryPages: inference.MediaMemoryPages})
+	})
+	a.closers = append(a.closers, func() error { return mediaEngine.Close(context.Background()) })
+	providerOptions := append([]inference.Option{inference.WithMediaEngine(mediaEngine)}, o.ProviderOptions...)
 	a.closers = append(a.closers, func() error { return engine.Close(context.Background()) })
 
 	cfg := appconfig.NewStore(db)
@@ -222,7 +230,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	a.timers = timerSvc
 	a.channel = chn
-	resolver, err := inference.NewResolver(cfg, pluginStore, engine, o.ProviderOptions...)
+	resolver, err := inference.NewResolver(cfg, pluginStore, engine, providerOptions...)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +261,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		worker, _ := c.Value(workerKey{}).(string)
 		_ = usageStore.Record(context.WithoutCancel(c), conv, worker, u.Model, u.Usage.InputTokens, u.Usage.OutputTokens)
 	}
-	catalog := inference.NewCatalog(cfg, pluginStore, engine, o.ProviderOptions...)
+	catalog := inference.NewCatalog(cfg, pluginStore, engine, providerOptions...)
 	redactor := pluginStore.Redactor().Snapshot
 	tools := workertools.New(policy)
 	if err := skillStore.SeedBundle(ctx, []skills.CoreSkill{{ID: orchestratorSkillID, Version: "1", Text: orchestratorSkill}}); err != nil {
@@ -346,7 +354,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, Results: rs, Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
+		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, Results: rs, Artifacts: artifacts.NewStore(db), Workers: ws, Waker: waker, Hub: a.Hub, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

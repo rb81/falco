@@ -156,7 +156,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			if err := r.acknowledgeGuidance(ctx, worker.ID, guidanceIDs); err != nil {
 				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
 			}
-			return outcome{status: workers.Completed, output: final.Output, summary: final.Summary}
+			return outcome{status: workers.Completed, output: final.Output, summary: final.Summary, media: final.Media}
 		}
 		call := turn.Call
 		if call.ToolCallID != "" && !toolcallid.Valid(call.ToolCallID) {
@@ -326,7 +326,7 @@ func (r *Runner) wrapUp(ctx context.Context, id string, turn Turn, guidanceIDs [
 	if err := r.acknowledgeGuidance(ctx, id, guidanceIDs); err != nil {
 		return limited
 	}
-	return outcome{status: workers.Completed, output: final.Output, summary: final.Summary}
+	return outcome{status: workers.Completed, output: final.Output, summary: final.Summary, media: final.Media}
 }
 
 // timeRunningOut reports whether so little of the time budget is left that the

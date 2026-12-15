@@ -57,6 +57,18 @@ Pass a callback with `inference.WithStream(ctx, fn)` to receive them.
 The worker and conversation wrappers also refuse `tool_choice` or
 `parallel_tool_calls` values the neutral contract cannot express.
 
+## Media output
+
+`chat` input may carry `output_modalities` (`text`, `image`, `audio`). It needs
+the plugin capabilities `image_output` / `audio_output` and cannot be combined
+with tools. The output message may carry `media`: up to 4 items of `{kind, data
+or chunks, format?, sample_rate?, description?}` (base64). The adapter decodes
+strictly, wraps `pcm16` into WAV, sniffs the bytes and returns `Message.Media`;
+see [artifacts](artifacts.md) for the limits and why media calls use a separate,
+larger engine (`WithMediaEngine`). The bundled plugin (1.6.0) sets `modalities`,
+and for audio `audio: {voice, format: pcm16}` with streaming (option `audio_voice`).
+Remote media links are refused.
+
 ## Streaming
 
 `Stream` is a per-role and per-preset setting. The default is **on**.
@@ -109,6 +121,7 @@ beat `:free` or `:batch` variants on a tie. A match is a guess; screens say so.
 
 - Non-streaming requests time out after 15 s (egress limit), so use streaming
   for slow models.
+- Media calls (image/audio output) are the only exception: see [artifacts](artifacts.md).
 - Request and non-stream response bodies are limited to 1 MiB, so
   `list_models` fails on very large lists. Streams are capped at 16 MiB.
 - `developer` messages are passed to the provider as-is.

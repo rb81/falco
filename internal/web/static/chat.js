@@ -20,6 +20,9 @@ async function chatView(root, convId) {
     use: null, useTimer: 0, ctl: null, closed: false, stick: true, hasModel: true, editing: 0, queued: false, liveTimer: 0,
   };
   const cache = new Map(); // block key -> {el, sig, upd}
+  // art knows this chat's generated media; a reply's marker is drawn only for known IDs.
+  const art = artifactBook(convId, () => redraw());
+  const mediaFor = (id, alt) => { const a = art.find(id); return a ? artifactEl(a, alt) : null; };
 
   // ---- structure ---------------------------------------------------------
   const heading = h("h1", { class: "sr-only" }); // the visible title is in the top bar
@@ -218,9 +221,17 @@ async function chatView(root, convId) {
     const next = all[i + 1];
     const closing = !next || next.kind === "user";
     const el = h("article", { class: "msg msg-assistant", "data-id": m.id },
-      renderMarkdown(m.content),
+      renderMarkdown(m.content, mediaFor),
       closing ? h("div", { class: "actions" }, copyBtn(m.content), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
-    return { el, sig: "a" + m.id + (closing ? "c" : "") };
+    return { el, sig: "a" + m.id + (closing ? "c" : "") + "m" + art.version };
+  }
+
+  // noteMedia draws the media a finished task listed in its hand-off, for IDs the server knows.
+  function noteMedia(content) {
+    let ids = [];
+    try { ids = (JSON.parse(content).artifacts || []).map((a) => a.id); } catch (e) { return null; }
+    const found = ids.map((id) => art.find(String(id))).filter(Boolean);
+    return found.length ? artifactList(found) : null;
   }
 
   // noteBlock draws a review note or a finished background task's result.
@@ -228,8 +239,8 @@ async function chatView(root, convId) {
     const m = b.m;
     const el = m.kind === "review"
       ? h("div", { class: "note" }, h("strong", {}, "Your review note: "), m.content)
-      : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(pretty(m.content), 20000)));
-    return { el, sig: "n" + m.id };
+      : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(pretty(m.content), 20000)), noteMedia(m.content));
+    return { el, sig: "n" + m.id + "m" + art.version };
   }
 
   // stepsBlock draws a collapsed group of tool steps. The group updates in
@@ -325,8 +336,8 @@ async function chatView(root, convId) {
       else {
         const probe = b.kind === "steps" ? "g" + b.msgs.length + ":" + b.msgs[b.msgs.length - 1].id + (active ? "r" : "")
           : b.kind === "user" ? "u" + b.m.id + (S.editing === b.m.id ? "e" : "")
-          : b.kind === "assistant" ? "a" + b.m.id + ((!bl[i + 1] || bl[i + 1].kind === "user") ? "c" : "")
-          : "n" + b.m.id;
+          : b.kind === "assistant" ? "a" + b.m.id + ((!bl[i + 1] || bl[i + 1].kind === "user") ? "c" : "") + "m" + art.version
+          : "n" + b.m.id + "m" + art.version;
         if (probe !== c.sig) {
           if (c.upd) c.sig = c.upd(b, probe, active);
           else { const n = build(b, i, bl, active); c.el.replaceWith(n.el); c.el = n.el; c.sig = n.sig; }

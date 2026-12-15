@@ -108,11 +108,12 @@ func (r *Resolver) WorkerModel() runner.Model {
 		var cfg ModelConfig
 		switch {
 		case err == nil:
-			if !slices.Contains(wm.Capabilities, "text") {
-				return runner.Turn{}, fmt.Errorf("inference: worker model %q lacks the text capability", wm.Name)
+			if !appconfig.ProducesOutput(wm.Capabilities) {
+				return runner.Turn{}, fmt.Errorf("inference: worker model %q declares no output (text, image or audio)", wm.Name)
 			}
 			client, cfg, err = r.build(wm.InstanceID, wm.Model, wm.Stream, wm.Options)
 			cfg.OneShot = wm.Mode == appconfig.ModeOneShot
+			cfg.OutputModalities = outputModalities(wm.Capabilities)
 			cfg.Features = overrideFeatures(cfg.Features, wm.Structured)
 		case errors.Is(err, appconfig.ErrNotFound) && name == "":
 			var role appconfig.RoleModel
@@ -135,6 +136,21 @@ func (r *Resolver) WorkerModel() runner.Model {
 		}
 		return m.Next(ctx, req)
 	})
+}
+
+// outputModalities picks the output modalities out of a preset's capability
+// list. Text-only presets return nil, so ordinary workers send no modalities.
+func outputModalities(capabilities []string) []string {
+	if !wantsMedia(capabilities) {
+		return nil
+	}
+	var out []string
+	for _, m := range []string{ModalityText, ModalityImage, ModalityAudio} {
+		if slices.Contains(capabilities, m) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // Client returns a client for an instance, for the settings page (list and test).

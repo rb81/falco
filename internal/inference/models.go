@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
+	"falco/internal/artifacts"
 	"falco/internal/chatcompletions"
 	"falco/internal/orchestrator"
 	"falco/internal/runner"
@@ -38,6 +40,10 @@ type ModelConfig struct {
 	// OneShot makes a worker model send one request with no tools and use the
 	// whole reply as its result (for models that cannot call tools).
 	OneShot bool
+	// OutputModalities lists what the model produces: text, image, audio. A
+	// list with image or audio makes the worker a media worker (one-shot, no
+	// tools) whose generated files are returned with its text.
+	OutputModalities []string
 	// Features says which structured-output options this model is known to
 	// accept. Unknown models get none, so nothing optional is sent to them.
 	Features Features
@@ -101,7 +107,7 @@ func toNeutral(data []byte, cfg ModelConfig) (Request, error) {
 	if max == 0 {
 		max = DefaultMaxOutputTokens
 	}
-	req := Request{Model: cfg.Model, MaxOutputTokens: max, Stream: cfg.Stream, Options: cfg.Options, Reasoning: cfg.Reasoning}
+	req := Request{Model: cfg.Model, MaxOutputTokens: max, Stream: cfg.Stream, Options: cfg.Options, Reasoning: cfg.Reasoning, OutputModalities: cfg.OutputModalities}
 	for _, m := range w.Messages {
 		msg := Message{Role: m.Role, Name: m.Name, ToolCallID: m.ToolCallID}
 		if m.Content != nil {
@@ -217,6 +223,9 @@ func (m *workerModel) Next(ctx context.Context, request runner.Request) (runner.
 	if m.cfg.Context != nil {
 		request.Context = m.cfg.Context(ctx)
 	}
+	if wantsMedia(m.cfg.OutputModalities) {
+		return m.nextMedia(ctx, request)
+	}
 	encode, decode := chatcompletions.EncodeWorker, func(reply []byte) (runner.Turn, error) {
 		return chatcompletions.DecodeWorkerResponse(reply, request.Definition.Tools)
 	}
@@ -237,6 +246,88 @@ func (m *workerModel) Next(ctx context.Context, request runner.Request) (runner.
 	}
 	turn.Reasoning = resp.Message.Reasoning
 	return turn, nil
+}
+
+// wantsMedia reports whether a modality list includes image or audio.
+func wantsMedia(modalities []string) bool {
+	for _, m := range modalities {
+		if m == ModalityImage || m == ModalityAudio {
+			return true
+		}
+	}
+	return false
+}
+
+// nextMedia runs a media worker: one request that asks for image or audio
+// output, answered by the model's text plus the files it made. The files go
+// back as Completion.Media (never as text). If the provider returned no media,
+// the result says so plainly instead of reporting success.
+func (m *workerModel) nextMedia(ctx context.Context, request runner.Request) (runner.Turn, error) {
+	if !m.cfg.OneShot {
+		return runner.Turn{}, errors.New("inference: a worker model that makes images or audio must be a one-shot worker")
+	}
+	var kinds []string
+	for _, k := range m.cfg.OutputModalities {
+		if k != ModalityText {
+			kinds = append(kinds, k)
+		}
+	}
+	encoded, err := chatcompletions.EncodeWorkerMedia(request, kinds)
+	if err != nil {
+		return runner.Turn{}, err
+	}
+	neutral, err := toNeutral(encoded, m.cfg)
+	if err != nil {
+		return runner.Turn{}, err
+	}
+	resp, err := m.client.Chat(ctx, neutral)
+	if err != nil {
+		return runner.Turn{}, err
+	}
+	if m.cfg.OnUsage != nil {
+		m.cfg.OnUsage(ctx, UsageRecord{InstanceID: m.client.instanceID, Model: m.cfg.Model, Stream: m.cfg.Stream, Usage: resp.Usage})
+	}
+	output, summary, media := mediaCompletion(kinds, request.Definition.Goal, resp.Message)
+	return runner.Turn{Reasoning: resp.Message.Reasoning, Complete: &runner.Completion{Output: output, Summary: summary, Media: media}}, nil
+}
+
+// mediaCompletion turns a media reply into the worker's output, summary and
+// media list. Each file's description is the model's own text (or transcript);
+// without one it falls back to the start of the brief so it always has a label.
+func mediaCompletion(kinds []string, goal string, msg AssistantMessage) (string, string, []artifacts.Item) {
+	text := strings.TrimSpace(msg.Content)
+	what := strings.Join(kinds, " or ")
+	if len(msg.Media) == 0 {
+		out := "No " + what + " was returned. The model or provider answered with text only, so nothing was generated."
+		if text != "" {
+			out += "\n\nIts reply:\n" + text
+		}
+		return out, "No " + what + " was generated: the provider returned text only.", nil
+	}
+	items := make([]artifacts.Item, 0, len(msg.Media))
+	counts := map[string]int{}
+	for _, md := range msg.Media {
+		alt := strings.TrimSpace(md.Description)
+		if alt == "" {
+			alt = text
+		}
+		if alt == "" {
+			alt = "Generated " + md.Kind + " for: " + goal
+		}
+		items = append(items, artifacts.Item{Data: md.Data, Alt: alt})
+		counts[md.Kind]++
+	}
+	var parts []string
+	for _, k := range []string{ModalityImage, ModalityAudio} {
+		if counts[k] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[k], k))
+		}
+	}
+	summary := "Generated " + strings.Join(parts, " and ") + "."
+	if text == "" {
+		text = summary
+	}
+	return text, summary, items
 }
 
 // conversationModel implements orchestrator.ConversationModel over a Client.

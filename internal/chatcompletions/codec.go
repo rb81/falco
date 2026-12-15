@@ -376,11 +376,25 @@ func EncodeWorkerOneShot(request runner.Request) ([]byte, error) {
 	return encodeWorker(request, true)
 }
 
+// EncodeWorkerMedia builds the request for a worker whose model makes images
+// or audio. Like a one-shot worker it has no tools and one reply, but it asks
+// for no JSON format: the model's output is the media itself. kinds names what
+// to make ("image", "audio") and only changes the instruction.
+func EncodeWorkerMedia(request runner.Request, kinds []string) ([]byte, error) {
+	return encodeWorkerWith(request, true, "You have no tools and one reply. Make what the brief asks for as "+strings.Join(kinds, " and ")+" output, and add a short plain-text description of it. Say plainly if you could not.")
+}
+
 // oneShotNote replaces the tool-based hand-in instruction for one-shot workers.
 const oneShotNote = "You have no tools and one reply. Do the task from your own knowledge and abilities, answer in plain text or Markdown, and say plainly what you could not confirm. If a JSON format is required, fill in its fields. Your whole reply is handed back as the result."
 
 // encodeWorker builds the worker request. With oneShot set it offers no tools.
 func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
+	return encodeWorkerWith(request, oneShot, "")
+}
+
+// encodeWorkerWith is encodeWorker with an optional replacement hand-in note.
+// A replacement note also drops the JSON reply format, for media workers.
+func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([]byte, error) {
 	definition := request.Definition
 	if !validText(definition.Model, maxWorkerModel) || !validText(definition.Goal, maxWorkerGoal) ||
 		strings.TrimSpace(definition.Model) == "" || strings.TrimSpace(definition.Goal) == "" ||
@@ -401,8 +415,12 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 		definition.MaxToolCalls, definition.MaxSeconds) + " " + workerBudgetNote(request)
 	if oneShot {
 		handIn = oneShotNote
-		body.ResponseFormat = &chatFormat{Type: "json_schema", JSONSchema: chatFormatBody{
-			Name: "worker_result", Strict: true, Schema: json.RawMessage(finishSchema)}}
+		if mediaNote != "" {
+			handIn = mediaNote
+		} else {
+			body.ResponseFormat = &chatFormat{Type: "json_schema", JSONSchema: chatFormatBody{
+				Name: "worker_result", Strict: true, Schema: json.RawMessage(finishSchema)}}
+		}
 	}
 	body.Messages = append(body.Messages,
 		textMessage("developer", "", policy),

@@ -222,6 +222,15 @@ func (s *Server) getWorker(w http.ResponseWriter, r *http.Request) {
 		}
 		out["result"] = res
 	}
+	list := []artifactJSON{}
+	if s.d.Artifacts != nil {
+		if metas, err := s.d.Artifacts.ForWorker(r.Context(), id); err == nil {
+			for _, m := range metas {
+				list = append(list, s.toArtifactJSON(m))
+			}
+		}
+	}
+	out["artifacts"] = list
 	s.json(w, http.StatusOK, out)
 }
 

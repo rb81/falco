@@ -65,18 +65,28 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 	if len(caps) == 0 {
 		caps = []string{"text"}
 	}
+	seen := map[string]bool{}
+	media := false
 	for _, c := range caps {
-		if c != "text" {
-			s.fail(w, http.StatusBadRequest, "only the text capability is supported for now")
+		if (c != "text" && c != "image" && c != "audio") || seen[c] {
+			s.fail(w, http.StatusBadRequest, "capabilities are the output types text, image and audio, each at most once")
 			return
 		}
+		seen[c] = true
+		media = media || c != "text"
+	}
+	if media && in.Mode != appconfig.ModeOneShot {
+		s.fail(w, http.StatusBadRequest, "a worker model that makes images or audio must use the one-shot mode")
+		return
 	}
 	stream, ok := s.check(w, r, &in)
 	if !ok {
 		return
 	}
 	var res inference.TestResult
-	if !in.SkipTest {
+	// The capability test is a text and tool check. For media presets it would
+	// either fail on image-only models or create (and bill) a real file, so it is not run.
+	if !in.SkipTest && !media {
 		var err error
 		res, err = s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
 		if !s.testReply(w, r, in.InstanceID, in.Model, res, err, in.Force) {

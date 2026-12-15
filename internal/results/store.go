@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/artifacts"
 	"falco/internal/storage"
 )
 
@@ -70,6 +71,9 @@ type Input struct {
 	Text       string
 	Incomplete bool
 	Truncated  bool
+	// Media holds generated images and audio. They are checked, stored in
+	// the same transaction as the result and named at the end of its text.
+	Media []artifacts.Item
 }
 
 // Result describes stored content without loading all of its text.
@@ -82,6 +86,8 @@ type Result struct {
 	ChunkCount int
 	Incomplete bool
 	Truncated  bool
+	// Artifacts lists the media stored with the result (set by Save only).
+	Artifacts []artifacts.Meta
 }
 
 // Chunk is a numbered piece of a result.
@@ -131,6 +137,13 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 			text = text[:len(text)-1]
 		}
 	}
+	media, err := artifacts.Prepare(in.Media)
+	if err != nil {
+		return Result{}, fmt.Errorf("check media: %w", err)
+	}
+	if len(media) > 0 {
+		text += mediaNote(media)
+	}
 	chunks, err := split(text, limits.ChunkBytes)
 	if err != nil {
 		return Result{}, err
@@ -152,6 +165,9 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("save result: %w", err)
 	}
+	if err := artifacts.Insert(ctx, tx, in.TaskID, result.ID, media); err != nil {
+		return Result{}, err
+	}
 	for i, chunk := range chunks {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO result_chunks(result_id, number, content) VALUES (?, ?, ?)", result.ID, i+1, chunk); err != nil {
 			return Result{}, fmt.Errorf("save result chunk: %w", err)
@@ -160,7 +176,22 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	if err := tx.Commit(); err != nil {
 		return Result{}, fmt.Errorf("commit result: %w", err)
 	}
+	for _, m := range media {
+		result.Artifacts = append(result.Artifacts, m.Meta)
+	}
 	return result, nil
+}
+
+// mediaNote lists the stored media at the end of a result's text. It names
+// each artifact by ID, type and size, never by content, so the text stays
+// small and a reader (or the chat agent) can refer to the media by ID.
+func mediaNote(media []artifacts.Prepared) string {
+	var b strings.Builder
+	b.WriteString("\n\nGenerated media (stored separately, not shown here):")
+	for _, m := range media {
+		b.WriteString("\n- " + artifacts.Reference(m.Meta))
+	}
+	return b.String()
 }
 
 // split prefers line boundaries while keeping UTF-8 characters intact.

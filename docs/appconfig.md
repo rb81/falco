@@ -10,7 +10,8 @@ cached model catalog suggestions, and configurable runtime limits in SQLite.
   on by default in callers), and bounded JSON options object.
 - `PutWorkerModel`, `ListWorkerModels`, `ResolveWorkerModel`, and
   `DeleteWorkerModel` manage ordered worker model presets with declared
-  capabilities (for example `["text"]`). `ResolveWorkerModel` selects a named
+  capabilities (for example `["text"]`; `image` and `audio` mark presets that make
+  media and require the one-shot mode, see [artifacts](artifacts.md)). `ResolveWorkerModel` selects a named
   preset or falls back to the first ordered entry when `name` is empty.
   A preset also has a `Mode` (`agent`, the default, or `one-shot`) and optional
   `Notes` for the agent, and a `Structured` setting (`auto`, `on` or `off`) that

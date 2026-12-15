@@ -175,6 +175,28 @@ func (s *Store) GetRole(ctx context.Context, role string) (RoleModel, error) {
 	return cfg, nil
 }
 
+// wantsMedia reports whether a capability list makes images or audio. Such a
+// preset must be one-shot: media calls offer no tools.
+func wantsMedia(capabilities []string) bool {
+	for _, c := range capabilities {
+		if c == "image" || c == "audio" {
+			return true
+		}
+	}
+	return false
+}
+
+// ProducesOutput reports whether a capability list names at least one output
+// modality a worker can produce: text, image or audio.
+func ProducesOutput(capabilities []string) bool {
+	for _, c := range capabilities {
+		if c == "text" || c == "image" || c == "audio" {
+			return true
+		}
+	}
+	return false
+}
+
 // PutWorkerModel creates or updates a named worker model preset.
 func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 	if !validText(wm.Name, 128) || !validText(wm.InstanceID, 128) || !validText(wm.Model, 256) ||
@@ -204,6 +226,9 @@ func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 	}
 	if (wm.Structured != StructuredAuto && wm.Structured != StructuredOn && wm.Structured != StructuredOff) ||
 		(wm.Mode != ModeAgent && wm.Mode != ModeOneShot) || len(wm.Notes) > maxNotes || !validNotes(wm.Notes) {
+		return ErrInvalid
+	}
+	if wantsMedia(wm.Capabilities) && wm.Mode != ModeOneShot {
 		return ErrInvalid
 	}
 	if err := s.requireInferenceInstance(ctx, wm.InstanceID); err != nil {

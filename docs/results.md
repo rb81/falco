@@ -16,6 +16,15 @@ database through `internal/storage`.
   every chunk. Queries are at most 1024 bytes; pages hold up to 100 chunks.
   The Tasks page uses this for **Search what workers found**.
 
+## Media
+
+`Input.Media` carries generated images and audio. `Save` checks them (see
+[artifacts](artifacts.md)), stores them in the same transaction as the result,
+and appends a footer naming each as `artifact:ID (kind, mime, size)` after the
+text limit is applied, so the footer is never cut. A rejected item fails the
+whole save; the runner then saves the text alone and notes that media was
+discarded. `Result.Artifacts` lists the stored metadata (never the bytes).
+
 ## Limits
 
 Invalid UTF-8, an empty task ID, more than 8192 chunks or a bad range are

@@ -112,6 +112,10 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   tool calls and estimated cost (`cost_usd` is null when no model had a known
   price), plus `total_cost_usd`. Workers are the newest 100 that used anything;
   `workers_total` says how many there are and the total covers only those shown.
+- Artifacts: `GET artifacts/{id}` (bytes with the stored type, nosniff and a strict
+  CSP; 404 if unknown), `GET conversations/{id}/artifacts` (metadata of media made
+  by that chat's workers); `workers/{id}` adds `artifacts`. A worker preset may
+  list `image` and `audio` capabilities when it is one-shot. See [artifacts](artifacts.md).
 - Places: `GET places` returns `{places: [...]}`, the bundled "City, Country"
   suggestions for the Agent tab's location box. It works offline; typed text is
   still accepted and validated by the normal location rules.

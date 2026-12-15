@@ -4,6 +4,7 @@ package inference
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"falco/internal/artifacts"
 	"falco/internal/pluginmeta"
 	"falco/internal/toolcallid"
 )
@@ -79,7 +81,46 @@ func validateRequest(req *Request, meta *pluginmeta.Metadata) error {
 	if req.Stream && !hasDeclared(meta.Capabilities, "streaming") {
 		return unsupported("the streaming capability")
 	}
+	if err := validateModalities(req, meta); err != nil {
+		return err
+	}
 	return validateOptional(req, meta)
+}
+
+// validateModalities checks the requested output modalities against the
+// plugin's declared media capabilities. Media and tools do not mix: a media
+// call is one request with one reply.
+func validateModalities(req *Request, meta *pluginmeta.Metadata) error {
+	if len(req.OutputModalities) == 0 {
+		return nil
+	}
+	if len(req.OutputModalities) > 3 {
+		return invalidRequest("too many output modalities")
+	}
+	seen := map[string]bool{}
+	for _, m := range req.OutputModalities {
+		if seen[m] {
+			return invalidRequest("output modality %q is repeated", m)
+		}
+		seen[m] = true
+		switch m {
+		case ModalityText:
+		case ModalityImage:
+			if !hasDeclared(meta.Capabilities, "image_output") {
+				return unsupported("the image_output capability")
+			}
+		case ModalityAudio:
+			if !hasDeclared(meta.Capabilities, "audio_output") {
+				return unsupported("the audio_output capability")
+			}
+		default:
+			return invalidRequest("unknown output modality %q", m)
+		}
+	}
+	if req.asksForMedia() && len(req.Tools) > 0 {
+		return invalidRequest("a request for image or audio output cannot offer tools")
+	}
+	return nil
 }
 
 // containsControl reports whether s has control characters.
@@ -240,13 +281,104 @@ func jsonObjectString(s string, max int) bool {
 // wireResponse is the exact shape a plugin may return from chat.
 type wireResponse struct {
 	Message *struct {
-		Content   *string    `json:"content"`
-		ToolCalls []ToolCall `json:"tool_calls"`
-		Reasoning string     `json:"reasoning"`
+		Content   *string     `json:"content"`
+		ToolCalls []ToolCall  `json:"tool_calls"`
+		Reasoning string      `json:"reasoning"`
+		Media     []wireMedia `json:"media"`
 	} `json:"message"`
 	FinishReason string `json:"finish_reason"`
 	Usage        *Usage `json:"usage"`
 	Error        *Error `json:"error"`
+}
+
+// wireMedia is one media item as a plugin reports it: base64 text, the kind,
+// and for bare PCM audio the format and sample rate. The plugin's idea of the
+// file type is not used; parseMedia sniffs the bytes.
+type wireMedia struct {
+	Kind string `json:"kind"`
+	Data string `json:"data"`
+	// Chunks is the other way to send audio: base64 pieces, each decoded on
+	// its own and joined (a stream pads every piece separately).
+	Chunks      []string `json:"chunks"`
+	Format      string   `json:"format"`
+	SampleRate  int      `json:"sample_rate"`
+	Description string   `json:"description"`
+}
+
+// maxBase64Chars is the longest base64 text that can hold MaxBytes of data.
+var maxBase64Chars = (artifacts.MaxBytes+2)/3*4 + 4
+
+// parseMedia decodes and checks the media a plugin returned. It rejects, with
+// a plain reason and without storing anything: media nobody asked for, too
+// many items, text that is not strict base64 (this also catches truncation),
+// oversize data, bytes that are not an allowed image or audio type, and a
+// kind that differs from what the bytes are. A "pcm16" item is wrapped in a
+// WAV header here, so everything that leaves this function is a playable file.
+func parseMedia(items []wireMedia, req *Request) ([]Media, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if !req.asksForMedia() {
+		return nil, invalidResponse("media returned but not requested")
+	}
+	if len(items) > artifacts.MaxPerResult {
+		return nil, invalidResponse("more than %d media items", artifacts.MaxPerResult)
+	}
+	wanted := map[string]bool{}
+	for _, m := range req.OutputModalities {
+		wanted[m] = true
+	}
+	out := make([]Media, 0, len(items))
+	for i, w := range items {
+		if w.Kind != ModalityImage && w.Kind != ModalityAudio || !wanted[w.Kind] {
+			return nil, invalidResponse("media item %d has a kind that was not requested", i+1)
+		}
+		pieces := w.Chunks
+		if w.Data != "" {
+			if len(pieces) > 0 {
+				return nil, invalidResponse("media item %d has both data and chunks", i+1)
+			}
+			pieces = []string{w.Data}
+		}
+		var data []byte
+		total := 0
+		for _, piece := range pieces {
+			if total += len(piece); total > maxBase64Chars {
+				return nil, invalidResponse("media item %d is larger than %d bytes", i+1, artifacts.MaxBytes)
+			}
+			part, err := base64.StdEncoding.Strict().DecodeString(piece)
+			if err != nil {
+				return nil, invalidResponse("media item %d is not valid base64 (it may be cut short)", i+1)
+			}
+			data = append(data, part...)
+		}
+		if len(data) == 0 {
+			return nil, invalidResponse("media item %d is empty", i+1)
+		}
+		var err error
+		if w.Format == "pcm16" {
+			if w.Kind != ModalityAudio {
+				return nil, invalidResponse("media item %d: pcm16 is audio", i+1)
+			}
+			if data, err = artifacts.WAVFromPCM16(data, w.SampleRate); err != nil {
+				return nil, invalidResponse("media item %d is not valid PCM audio", i+1)
+			}
+		} else if w.Format != "" {
+			return nil, invalidResponse("media item %d has an unknown format", i+1)
+		}
+		if len(data) > artifacts.MaxBytes {
+			return nil, invalidResponse("media item %d is larger than %d bytes", i+1, artifacts.MaxBytes)
+		}
+		mime, kind, err := artifacts.Sniff(data)
+		if err != nil || string(kind) != w.Kind {
+			return nil, invalidResponse("media item %d is not an allowed %s file", i+1, w.Kind)
+		}
+		if !cleanText(w.Description, MaxContentBytes) {
+			return nil, invalidResponse("media item %d description is not clean text", i+1)
+		}
+		out = append(out, Media{Kind: w.Kind, MIME: mime, Data: data, Description: w.Description})
+	}
+	return out, nil
 }
 
 // decodeStrict decodes one JSON value, rejecting unknown fields and trailing data.
@@ -338,8 +470,12 @@ func parseChat(output []byte, req *Request, newID func() string) (*Response, err
 	case len(calls) > 0 && finish != FinishToolCalls:
 		return nil, invalidResponse("tool calls with finish_reason %s", finish)
 	}
+	media, err := parseMedia(msg.Media, req)
+	if err != nil {
+		return nil, err
+	}
 	return &Response{
-		Message:      AssistantMessage{Content: *msg.Content, ToolCalls: calls, Reasoning: msg.Reasoning},
+		Message:      AssistantMessage{Content: *msg.Content, ToolCalls: calls, Reasoning: msg.Reasoning, Media: media},
 		FinishReason: finish,
 		Usage:        *wire.Usage,
 	}, nil
