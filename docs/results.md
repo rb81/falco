@@ -1,0 +1,22 @@
+# Results
+
+`internal/results` keeps the output of worker tool calls so it can be read and
+searched later without filling the model's context. It uses its own SQLite
+database through `internal/storage`.
+
+- **Save:** one call stores a result and all its chunks in one transaction.
+  Text is cut at the size limit (default 4 MiB) on a character boundary and
+  marked `truncated` and `incomplete`.
+- **Chunks:** numbered from 1, about 8000 bytes by default (the app sets it from
+  the chunk setting). Splits prefer line ends and never break a UTF-8 character.
+  Changing the size affects only results saved afterwards.
+- **Read:** `Info` gives metadata only. `Read` returns up to 100 chunks from a
+  chunk number.
+- **Search:** each word in the query is matched literally (all must appear) over
+  every chunk. Queries are at most 1024 bytes; pages hold up to 100 chunks.
+  The Tasks page uses this for **Search what workers found**.
+
+## Limits
+
+Invalid UTF-8, an empty task ID, more than 8192 chunks or a bad range are
+rejected with an error. An unknown result returns `ErrNotFound`.

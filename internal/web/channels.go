@@ -344,6 +344,10 @@ func (s *Server) discardMessage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
+	if _, err := s.d.Channel.Records().GetMessage(r.Context(), id); err != nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
 	if err := s.d.Channel.Discard(r.Context(), id); err != nil {
 		s.fail(w, http.StatusConflict, "the message is no longer held or quarantined")
 		return
@@ -371,6 +375,11 @@ func (s *Server) cancelTimer(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.d.Timers.Cancel(r.Context(), id); err != nil {
 		if errors.Is(err, timers.ErrNotFound) {
+			// An id that exists but is not pending is a conflict; an unknown id is not found.
+			if _, gerr := s.d.Timers.Get(r.Context(), id); errors.Is(gerr, timers.ErrNotFound) {
+				s.fail(w, http.StatusNotFound, "not found")
+				return
+			}
 			s.fail(w, http.StatusConflict, "only pending timers can be cancelled")
 			return
 		}

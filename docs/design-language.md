@@ -1,7 +1,7 @@
 # Design language
 
 The rules every screen of the web interface follows. Tokens and components live
-in `internal/web/static/app.css`; shared building blocks live in `ui.js`. A new
+in `internal/web/static/app.css`; shared building blocks live in `ui.js` and the `ui-*.js` files. A new
 screen uses these parts and the placement rules below. It does not add
 one-off styling, margins or sizes. `internal/web/design_test.go` enforces the
 token rules and the palette contrast.

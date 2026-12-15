@@ -1,4 +1,5 @@
-// Falco web UI: the chat screen and the chat list in the sidebar.
+// Falco web UI: the chat screen. The sidebar chat list is in chat-list.js and
+// small pure helpers (explain, pairSteps, shorten) are in chat-steps.js.
 //
 // The transcript is drawn by a small keyed renderer: every message or group of
 // tool steps has a stable key, is created once, and is only touched again when
@@ -10,113 +11,6 @@
 // The stream is read with fetch because EventSource cannot send the headers
 // the API requires.
 "use strict";
-
-let agentName = "Falco"; // display name of the assistant; updated from settings
-
-// later runs a function on the next frame (or soon after, where there are no frames).
-const later = (fn) => (window.requestAnimationFrame ? window.requestAnimationFrame(fn) : setTimeout(fn, 16));
-
-// markSeen tells the server the user has read this chat, which clears its
-// "new reply" icon and its reply notifications. It is safe to call often.
-async function markSeen(id) {
-  if (!id) return;
-  await api("POST", "/api/conversations/" + id + "/seen");
-  Convs.load();
-  Notes.refresh();
-}
-
-// ---- chat list (sidebar) ---------------------------------------------------
-
-// CONV_STATES maps a chat's display state (from the server) to its icon class
-// and a plain label. The icon sits left of the title: a pulsing blue dot while
-// the agent answers, a spinning ring while workers are busy, an amber dot when
-// the chat needs a decision, a green dot for a new reply and a red one for a
-// problem. Idle chats show a quiet outline.
-const CONV_STATES = {
-  working: ["working", "The agent is working"],
-  background: ["background", "Workers are busy on this chat"],
-  needs_you: ["needs", "Needs your review"],
-  attention: ["attention", "New reply to read"],
-  idle: ["idle", "Nothing new"],
-};
-
-// convIcon builds the status icon for one chat in the list.
-function convIcon(c) {
-  let key = c.display || "idle";
-  if (key === "attention" && c.outcome === "failed") key = "problem";
-  const [cls, label] = key === "problem" ? ["problem", "Something went wrong"] : (CONV_STATES[key] || CONV_STATES.idle);
-  return h("span", { class: "conv-icon conv-" + cls, role: "img", "aria-label": label, title: label });
-}
-
-const Convs = {
-  list: [], current: "", box: null, timer: null, sig: "",
-
-  // mount puts the list into the sidebar element and starts light polling.
-  mount(box) { this.box = box; },
-
-  // load fetches the list again and redraws it.
-  async load() {
-    const r = await api("GET", "/api/conversations");
-    if (!r.ok) return false;
-    this.list = r.data.conversations || [];
-    this.draw();
-    return true;
-  },
-
-  // titleOf is the display name of a chat.
-  titleOf(id) {
-    const c = this.list.find((x) => x.id === id);
-    return c && c.title ? c.title : "New chat";
-  },
-
-  // setCurrent marks which chat is open.
-  setCurrent(id) { this.current = id || ""; this.draw(); },
-
-  // draw renders the sidebar list. It skips the work when nothing visible
-  // changed and keeps keyboard focus on the same chat link, so the regular
-  // refresh never makes the focus jump away.
-  draw() {
-    if (!this.box) return;
-    const sig = this.current + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome]));
-    if (sig === this.sig) return;
-    this.sig = sig;
-    const focused = document.activeElement;
-    const keep = focused && this.box.contains(focused) ? focused.getAttribute("href") : null;
-    if (!this.list.length) { fill(this.box, h("p", { class: "conv-empty" }, "Your chats will appear here.")); return; }
-    fill(this.box, h("h2", { class: "side-label" }, "Recent"), h("ul", { class: "conv-list" }, this.list.map((c) => h("li", {},
-      h("a", { class: "conv" + (c.id === this.current ? " current" : ""), href: "#/chat/" + c.id, "aria-current": c.id === this.current ? "page" : null },
-        convIcon(c),
-        h("span", { class: "conv-title" }, c.title || "New chat"))))));
-    if (keep) [...this.box.querySelectorAll("a")].find((a) => a.getAttribute("href") === keep)?.focus();
-  },
-
-  // start begins refreshing the list every few seconds while the page is visible.
-  start() { this.stop(); this.timer = setInterval(() => { if (!document.hidden) this.load(); }, 8000); },
-  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; this.sig = ""; },
-};
-
-// ---- explaining problems ---------------------------------------------------
-
-// explain turns a server error into a title, plain advice and whether the
-// problem is a limit (where "Continue" makes sense).
-function explain(text) {
-  const t = (text || "").toLowerCase();
-  if (t.includes("limit")) {
-    return { title: "This reply hit a safety limit", limit: true,
-      body: "It stopped before it finished, but your chat is safe. Choose Continue to let it carry on, or raise the limits under Settings, Advanced." };
-  }
-  if (t.includes("timeout") || t.includes("deadline")) {
-    return { title: "The model took too long to answer", body: "Nothing was lost. Try again, or pick a faster model under Settings, Models." };
-  }
-  return { title: "This reply failed", body: "Try again. If it keeps happening, check your model and tools under Settings." };
-}
-
-const OUTCOME_NOTES = {
-  stopped: "You stopped this reply.",
-  interrupted: "This reply was interrupted, for example by a restart. You can retry it.",
-};
-
-// ---- chat screen -----------------------------------------------------------
 
 // chatView builds the chat screen for conversation convId ("" is a new, empty
 // chat that is only created on the first message). It returns a cleanup function.
@@ -265,20 +159,6 @@ async function chatView(root, convId) {
     return out;
   }
 
-  // pairSteps matches each tool result to the earliest call still waiting for
-  // one. Tools run one at a time, so results arrive in the order of the calls.
-  function pairSteps(msgs) {
-    const steps = [], waiting = [];
-    for (const m of msgs) {
-      if (m.kind === "call") { const s = { call: m, result: null }; steps.push(s); waiting.push(s); }
-      else if (waiting.length) waiting.shift().result = m;
-      else steps.push({ call: null, result: m });
-    }
-    return steps;
-  }
-
-  // shorten cuts very long text for display; the full result stays stored.
-  const shorten = (s, n) => (s.length > n ? s.slice(0, n) + "\n… (" + (s.length - n).toLocaleString() + " more characters not shown)" : s);
 
   // copyBtn copies a message to the clipboard and shows a tick for a moment.
   function copyBtn(text) {

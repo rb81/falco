@@ -108,6 +108,19 @@ function coreSections(box, which, actions) {
   const load = (path) => api("GET", path).then((r) => (r.ok ? r.data : null));
   const notice = (text) => h("p", { class: "notice bad", role: "alert" }, text);
 
+  // loadPeople reads the whole book page by page, because the search and group
+  // filter on this page run in the browser and must see every person.
+  async function loadPeople() {
+    const people = [];
+    for (let page = 0; page < 20; page++) {
+      const r = await api("GET", "/api/people?limit=500&offset=" + people.length);
+      if (!r.ok) return null;
+      people.push(...r.data.people);
+      if (!r.data.more) return { ...r.data, people, more: false };
+    }
+    return { people, more: true };
+  }
+
   // emptyBox puts an empty state in the same bordered box a table would use.
   // add, if given, is the button that creates the first item.
   const emptyBox = (iconName, title, text, add) => {
@@ -119,7 +132,7 @@ function coreSections(box, which, actions) {
   // draw loads everything the page needs and redraws the sections.
   async function draw() {
     const [held, quar, book, changes, tm, guard] = await Promise.all([
-      load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), load("/api/people"), load("/api/contact-changes?status=pending"), load("/api/timers"), load("/api/models")]);
+      load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), loadPeople(), load("/api/contact-changes?status=pending"), load("/api/timers"), load("/api/models")]);
     if (gone) return;
     if (!held || !quar || !book || !changes || !tm) { wrap.replaceChildren(notice("This page could not be loaded. Reload it to try again.")); return; }
     const noGuardian = !!(guard && guard.roles && !guard.roles.guardian);

@@ -204,7 +204,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/chat-list.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

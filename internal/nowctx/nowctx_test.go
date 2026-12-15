@@ -40,3 +40,22 @@ func TestValidation(t *testing.T) {
 		t.Error("long text accepted")
 	}
 }
+
+// TestPlaces checks that every bundled place is a valid, unique location, so
+// choosing one from the list can always be saved.
+func TestPlaces(t *testing.T) {
+	seen := map[string]bool{}
+	list := Places()
+	if len(list) < 100 {
+		t.Fatalf("only %d places", len(list))
+	}
+	for _, p := range list {
+		if c, ok := CleanLocation(p); !ok || c != p || !strings.Contains(p, ", ") {
+			t.Errorf("bad place %q", p)
+		}
+		if seen[p] {
+			t.Errorf("duplicate place %q", p)
+		}
+		seen[p] = true
+	}
+}

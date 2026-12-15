@@ -1,0 +1,231 @@
+// Falco web UI: layout and form building blocks (page and card heads, setting
+// rows, tables, fields, switches, badges, sub-tabs, buttons).
+"use strict";
+
+// docs/design-language.md. Screens use them instead of hand-made markup so
+// that spacing and placement are identical everywhere.
+
+// pageHead is the top of a page: title and one-line lede on the left, the
+// page's one main action (a button node, optional) on the right.
+function pageHead(title, lede, action) {
+  return h("header", { class: "page-head" },
+    h("div", {}, h("h1", {}, title), lede ? h("p", { class: "lede" }, lede) : null),
+    action || null);
+}
+
+// sectionHead titles a group inside a page: title and hint left, an action right.
+function sectionHead(title, hint, action) {
+  return h("div", { class: "section-head" },
+    h("div", {}, h("h2", {}, title), hint ? h("p", { class: "hint" }, hint) : null),
+    action || null);
+}
+
+// card is the only card. spec: title, hint, status (a pill, shown top right),
+// actions (nodes shown top right), body (node or array), foot (node or array of
+// buttons, right-aligned, primary last), flush (true when the body is a table
+// that should run edge to edge), cls (extra class). The container's gap spaces
+// the body, so children never carry margins.
+function card(spec) {
+  const right = [spec.status, spec.actions].flat().filter(Boolean);
+  const body = [spec.body].flat(Infinity).filter(Boolean);
+  const foot = [spec.foot].flat(Infinity).filter(Boolean);
+  return h("section", { class: "card" + (spec.flush ? " flush" : "") + (spec.cls ? " " + spec.cls : "") },
+    h("header", { class: "card-head" },
+      h("div", {}, h("h3", {}, spec.title), spec.hint ? h("p", { class: "hint" }, spec.hint) : null),
+      right.length ? h("div", { class: "card-actions" }, right) : null),
+    body.length ? h("div", { class: "card-body" }, body) : null,
+    foot.length ? h("div", { class: "card-foot" }, foot) : null);
+}
+
+// settingRow is one on/off or choice setting: label and hint on the left, its
+// control (usually a switch) on the right. Use it inside a card body.
+function settingRow(label, hint, control) {
+  return h("div", { class: "setting" },
+    h("div", { class: "setting-text" }, h("span", { class: "setting-label" }, label), hint ? h("span", { class: "hint" }, hint) : null),
+    control);
+}
+
+// dataTable draws a list of records as a table: one record per row, one line
+// per row, each fact in its own column. columns is [{label, cls, cell(item)}]
+// where cls is main (name, grows, bold), text (long text, cut with an
+// ellipsis), muted, num or actions (right-aligned buttons). opts: onOpen(item)
+// makes rows clickable, caption names the table for screen readers.
+function dataTable(columns, items, opts) {
+  opts = opts || {};
+  const head = h("tr", {}, columns.map((c) => h("th", { scope: "col", class: c.cls ? "col-" + c.cls : "" },
+    c.cls === "actions" ? h("span", { class: "sr-only" }, c.label || "Actions") : c.label)));
+  const rows = items.map((item) => {
+    const tr = h("tr", { class: opts.onOpen ? "clickable" : "" }, columns.map((c) => {
+      const v = c.cell(item);
+      return h("td", { class: c.cls ? "col-" + c.cls : "", "data-label": c.cls === "actions" || c.cls === "main" ? null : c.label },
+        c.cls === "actions" ? h("div", { class: "cell-actions" }, v) : v);
+    }));
+    if (opts.onOpen) tr.addEventListener("click", (e) => { if (!e.target.closest("a, button")) opts.onOpen(item); });
+    return tr;
+  });
+  const table = h("table", { class: "table", "aria-label": opts.caption || null }, h("thead", {}, head), h("tbody", {}, rows));
+  return h("div", { class: "table-wrap" }, table);
+}
+
+// ---- form pieces -----------------------------------------------------------
+
+// field wraps a control with a visible label and an optional hint. The label
+// and hint are linked to the control for assistive technology.
+function field(label, control, hint) {
+  const id = nextId("f");
+  control.id = id;
+  const wrap = h("div", { class: "field" }, h("label", { for: id }, label), control);
+  if (hint) {
+    const hid = id + "-h";
+    wrap.append(h("p", { class: "hint", id: hid }, hint));
+    control.setAttribute("aria-describedby", hid);
+  }
+  return wrap;
+}
+
+// input builds a text-like input with an initial value.
+function input(type, value, attrs) {
+  const el = h("input", Object.assign({ type, autocomplete: "off", spellcheck: "false" }, attrs || {}));
+  el.value = value == null ? "" : value;
+  return el;
+}
+
+// textarea builds a multi-line input with an initial value.
+function textarea(value, rows, attrs) {
+  const el = h("textarea", Object.assign({ rows: rows || 4 }, attrs || {}));
+  el.value = value || "";
+  return el;
+}
+
+// switchEl is an on/off toggle (role "switch"). onChange may be async and may
+// return false to refuse the change, which reverts the switch. texts, if given,
+// is [offText, onText] shown beside the switch; label is then read by screen
+// readers only.
+function switchEl(label, checked, onChange, texts) {
+  let on = !!checked;
+  const state = texts ? h("span", { class: "switch-state" }, texts[on ? 1 : 0]) : null;
+  const btn = h("button", { type: "button", role: "switch", class: "switch", "aria-checked": String(on), "aria-label": texts ? label : null },
+    h("span", { class: "switch-track", "aria-hidden": "true" }, h("span", { class: "switch-knob" })),
+    texts ? state : h("span", { class: "switch-label" }, label));
+  const set = (v) => { on = v; btn.setAttribute("aria-checked", String(on)); if (state) state.textContent = texts[on ? 1 : 0]; };
+  btn.addEventListener("click", async () => {
+    const want = !on;
+    set(want);
+    btn.disabled = true;
+    let keep = true;
+    try { if (onChange) keep = (await onChange(want)) !== false; } finally { btn.disabled = false; }
+    if (!keep) set(!want);
+  });
+  return { el: btn, get value() { return on; }, set };
+}
+
+// statusLight shows a coloured dot plus a text label, so colour is never the
+// only signal. state is one of ok, bad, warn, busy, off.
+function statusLight(state, text) {
+  return h("span", { class: "light light-" + state }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { class: "light-text" }, text));
+}
+
+// badge is a small neutral or coloured label.
+function badge(text, kind) { return h("span", { class: "badge " + (kind || "") }, text); }
+
+// pill is a short status word with a coloured dot (kind: ok, warn, bad, info
+// or empty for neutral). The word always carries the meaning, not the colour.
+function pill(text, kind) { return h("span", { class: "pill " + (kind || "") }, text); }
+
+// stateIcon is a small read-only icon that stands for a state, for tables where
+// a word would be too wide. The label is the hover tooltip and the accessible
+// name, so the state is never shown by colour or shape alone.
+function stateIcon(name, label, kind) {
+  return h("span", { class: "state-icon " + (kind || ""), role: "img", title: label, "aria-label": label }, icon(name));
+}
+
+// metaLine joins small facts (who, when, where) into one quiet line.
+function metaLine(...facts) {
+  return h("div", { class: "meta" }, facts.flat().filter(Boolean).map((f) => h("span", {}, f)));
+}
+
+// emptyState explains an empty list and says what will appear there.
+function emptyState(iconName, title, text) {
+  return h("div", { class: "empty-state" }, icon(iconName), h("strong", {}, title), text ? h("p", {}, text) : null);
+}
+
+// subTabs builds a horizontal tab strip with one panel per tab. Everyday
+// content goes in the first tab; technical detail goes in a later one so it is
+// easy to find but out of the way. Each tab is { id, label, build(box) }; the
+// content is built the first time its tab is opened. Arrow keys move between tabs.
+function subTabs(tabs, label) {
+  const uid = "st" + Math.random().toString(36).slice(2, 7);
+  const list = h("div", { class: "subtabs", role: "tablist", "aria-label": label || "Sections" });
+  const panel = h("div", { class: "subpanel", role: "tabpanel", tabindex: "-1" });
+  const built = new Map();
+  const buttons = tabs.map((t) => h("button", { type: "button", role: "tab", id: uid + t.id, class: "subtab", "aria-controls": uid + "panel", onclick: () => pick(t) }, t.label));
+  panel.id = uid + "panel";
+  list.append(...buttons);
+  // pick shows one tab's panel, building it on first use.
+  function pick(t) {
+    tabs.forEach((x, i) => { const on = x === t; buttons[i].classList.toggle("current", on); buttons[i].setAttribute("aria-selected", String(on)); buttons[i].tabIndex = on ? 0 : -1; });
+    panel.setAttribute("aria-labelledby", uid + t.id);
+    if (!built.has(t)) { const box = h("div", {}); built.set(t, box); Promise.resolve(t.build(box)); }
+    panel.replaceChildren(built.get(t));
+  }
+  list.addEventListener("keydown", (e) => {
+    const i = buttons.indexOf(document.activeElement);
+    if (i < 0 || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+    e.preventDefault();
+    const n = (i + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    buttons[n].focus();
+    pick(tabs[n]);
+  });
+  pick(tabs[0]);
+  return h("div", { class: "subtabs-wrap" }, list, panel);
+}
+
+// TOOL_WORDS gives each built-in agent tool a short, friendly phrase. The
+// first is shown while it is running, the second once it has finished.
+const TOOL_WORDS = {
+  spawn: ["Sending a worker off with a task…", "Worker spawned with a task"],
+  list: ["Checking on the workers…", "Checked on the workers"],
+  inspect: ["Peeking at a worker…", "Peeked at a worker"],
+  logs: ["Reading a worker's notes…", "Read a worker's notes"],
+  events: ["Checking a worker's progress…", "Checked a worker's progress"],
+  resume: ["Giving a worker more room…", "Gave a worker more room to finish"],
+  guide: ["Passing a note to a worker…", "Passed a note to a worker"],
+  stop: ["Calling a worker back…", "Called a worker back"],
+  result_info: ["Looking at the findings…", "Looked at the findings"],
+  read_result: ["Reading the findings…", "Read the findings"],
+  search_results: ["Searching the findings…", "Searched the findings"],
+  load_skill: ["Brushing up on a skill…", "Brushed up on a skill"],
+  search_conversation: ["Flipping back through the chat…", "Flipped back through the chat"],
+};
+
+// toolLabel turns a tool name into friendly words. Tools from tool servers are
+// named server__tool; those get a plain guess from the name, never raw jargon.
+function toolLabel(name, done) {
+  const known = TOOL_WORDS[name];
+  if (known) return known[done ? 1 : 0];
+  const bare = String(name || "").split("__").pop().replace(/[_-]+/g, " ").trim();
+  if (/search/i.test(bare)) return done ? "Searched around" : "Searching around…";
+  if (/fetch|read|get|open/i.test(bare)) return done ? "Looked something up" : "Looking something up…";
+  return done ? "Used a tool: " + bare : "Using a tool: " + bare + "…";
+}
+
+// checkbox is a labelled checkbox; read .box.checked.
+function checkbox(label, checked) {
+  const box = h("input", { type: "checkbox" });
+  box.checked = !!checked;
+  return { box, el: h("label", { class: "check" }, box, h("span", {}, label)) };
+}
+
+// button builds a button with optional kind (primary, danger, ghost).
+function button(text, onclick, kind, attrs) {
+  return h("button", Object.assign({ type: "button", class: "btn " + (kind || ""), onclick }, attrs || {}), text);
+}
+
+// busy runs an async action while disabling a button and showing a label, then
+// restores it. It returns the action's result.
+async function busy(btn, label, action) {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try { return await action(); } finally { btn.disabled = false; btn.textContent = old; }
+}

@@ -1,0 +1,295 @@
+Kabul, Afghanistan
+Tirana, Albania
+Algiers, Algeria
+Luanda, Angola
+Buenos Aires, Argentina
+Córdoba, Argentina
+Yerevan, Armenia
+Sydney, Australia
+Melbourne, Australia
+Brisbane, Australia
+Perth, Australia
+Adelaide, Australia
+Canberra, Australia
+Hobart, Australia
+Darwin, Australia
+Vienna, Austria
+Salzburg, Austria
+Baku, Azerbaijan
+Nassau, Bahamas
+Manama, Bahrain
+Dhaka, Bangladesh
+Minsk, Belarus
+Brussels, Belgium
+Antwerp, Belgium
+Ghent, Belgium
+La Paz, Bolivia
+Sarajevo, Bosnia and Herzegovina
+Gaborone, Botswana
+São Paulo, Brazil
+Rio de Janeiro, Brazil
+Brasília, Brazil
+Salvador, Brazil
+Belo Horizonte, Brazil
+Porto Alegre, Brazil
+Sofia, Bulgaria
+Phnom Penh, Cambodia
+Toronto, Canada
+Vancouver, Canada
+Montreal, Canada
+Calgary, Canada
+Edmonton, Canada
+Ottawa, Canada
+Winnipeg, Canada
+Halifax, Canada
+Quebec City, Canada
+Victoria, Canada
+Santiago, Chile
+Beijing, China
+Shanghai, China
+Shenzhen, China
+Guangzhou, China
+Chengdu, China
+Hong Kong, China
+Bogotá, Colombia
+Medellín, Colombia
+San José, Costa Rica
+Zagreb, Croatia
+Split, Croatia
+Havana, Cuba
+Nicosia, Cyprus
+Prague, Czechia
+Brno, Czechia
+Copenhagen, Denmark
+Aarhus, Denmark
+Santo Domingo, Dominican Republic
+Quito, Ecuador
+Cairo, Egypt
+Alexandria, Egypt
+San Salvador, El Salvador
+Tallinn, Estonia
+Addis Ababa, Ethiopia
+Helsinki, Finland
+Tampere, Finland
+Paris, France
+Marseille, France
+Lyon, France
+Toulouse, France
+Nice, France
+Bordeaux, France
+Tbilisi, Georgia
+Berlin, Germany
+Hamburg, Germany
+Munich, Germany
+Cologne, Germany
+Frankfurt, Germany
+Stuttgart, Germany
+Düsseldorf, Germany
+Leipzig, Germany
+Dresden, Germany
+Accra, Ghana
+Athens, Greece
+Thessaloniki, Greece
+Guatemala City, Guatemala
+Tegucigalpa, Honduras
+Budapest, Hungary
+Reykjavík, Iceland
+Mumbai, India
+Delhi, India
+Bengaluru, India
+Hyderabad, India
+Chennai, India
+Kolkata, India
+Pune, India
+Ahmedabad, India
+Jakarta, Indonesia
+Surabaya, Indonesia
+Tehran, Iran
+Baghdad, Iraq
+Dublin, Ireland
+Cork, Ireland
+Galway, Ireland
+Jerusalem, Israel
+Tel Aviv, Israel
+Rome, Italy
+Milan, Italy
+Naples, Italy
+Turin, Italy
+Florence, Italy
+Venice, Italy
+Bologna, Italy
+Palermo, Italy
+Kingston, Jamaica
+Tokyo, Japan
+Osaka, Japan
+Kyoto, Japan
+Yokohama, Japan
+Nagoya, Japan
+Sapporo, Japan
+Fukuoka, Japan
+Amman, Jordan
+Almaty, Kazakhstan
+Astana, Kazakhstan
+Nairobi, Kenya
+Kuwait City, Kuwait
+Riga, Latvia
+Beirut, Lebanon
+Vilnius, Lithuania
+Luxembourg, Luxembourg
+Antananarivo, Madagascar
+Kuala Lumpur, Malaysia
+Valletta, Malta
+Mexico City, Mexico
+Guadalajara, Mexico
+Monterrey, Mexico
+Cancún, Mexico
+Chisinau, Moldova
+Casablanca, Morocco
+Marrakesh, Morocco
+Rabat, Morocco
+Maputo, Mozambique
+Yangon, Myanmar
+Windhoek, Namibia
+Kathmandu, Nepal
+Amsterdam, Netherlands
+Rotterdam, Netherlands
+The Hague, Netherlands
+Utrecht, Netherlands
+Eindhoven, Netherlands
+Auckland, New Zealand
+Wellington, New Zealand
+Christchurch, New Zealand
+Managua, Nicaragua
+Lagos, Nigeria
+Abuja, Nigeria
+Skopje, North Macedonia
+Oslo, Norway
+Bergen, Norway
+Muscat, Oman
+Karachi, Pakistan
+Lahore, Pakistan
+Islamabad, Pakistan
+Panama City, Panama
+Asunción, Paraguay
+Lima, Peru
+Manila, Philippines
+Cebu, Philippines
+Warsaw, Poland
+Kraków, Poland
+Gdańsk, Poland
+Wrocław, Poland
+Lisbon, Portugal
+Porto, Portugal
+San Juan, Puerto Rico
+Doha, Qatar
+Bucharest, Romania
+Cluj-Napoca, Romania
+Moscow, Russia
+Saint Petersburg, Russia
+Novosibirsk, Russia
+Riyadh, Saudi Arabia
+Jeddah, Saudi Arabia
+Dakar, Senegal
+Belgrade, Serbia
+Singapore, Singapore
+Bratislava, Slovakia
+Ljubljana, Slovenia
+Johannesburg, South Africa
+Cape Town, South Africa
+Durban, South Africa
+Pretoria, South Africa
+Seoul, South Korea
+Busan, South Korea
+Madrid, Spain
+Barcelona, Spain
+Valencia, Spain
+Seville, Spain
+Bilbao, Spain
+Málaga, Spain
+Colombo, Sri Lanka
+Stockholm, Sweden
+Gothenburg, Sweden
+Malmö, Sweden
+Zürich, Switzerland
+Geneva, Switzerland
+Bern, Switzerland
+Basel, Switzerland
+Taipei, Taiwan
+Dar es Salaam, Tanzania
+Bangkok, Thailand
+Chiang Mai, Thailand
+Tunis, Tunisia
+Istanbul, Turkey
+Ankara, Turkey
+Izmir, Turkey
+Kampala, Uganda
+Kyiv, Ukraine
+Lviv, Ukraine
+Dubai, United Arab Emirates
+Abu Dhabi, United Arab Emirates
+London, United Kingdom
+Manchester, United Kingdom
+Birmingham, United Kingdom
+Leeds, United Kingdom
+Liverpool, United Kingdom
+Sheffield, United Kingdom
+Bristol, United Kingdom
+Newcastle upon Tyne, United Kingdom
+Nottingham, United Kingdom
+Leicester, United Kingdom
+Southampton, United Kingdom
+Oxford, United Kingdom
+Cambridge, United Kingdom
+Edinburgh, United Kingdom
+Glasgow, United Kingdom
+Aberdeen, United Kingdom
+Cardiff, United Kingdom
+Swansea, United Kingdom
+Belfast, United Kingdom
+New York, United States
+Los Angeles, United States
+Chicago, United States
+Houston, United States
+Phoenix, United States
+Philadelphia, United States
+San Antonio, United States
+San Diego, United States
+Dallas, United States
+San Jose, United States
+Austin, United States
+Jacksonville, United States
+San Francisco, United States
+Seattle, United States
+Denver, United States
+Washington, United States
+Boston, United States
+Nashville, United States
+Detroit, United States
+Portland, United States
+Las Vegas, United States
+Memphis, United States
+Baltimore, United States
+Milwaukee, United States
+Atlanta, United States
+Miami, United States
+Minneapolis, United States
+Tampa, United States
+New Orleans, United States
+Cleveland, United States
+Pittsburgh, United States
+St. Louis, United States
+Salt Lake City, United States
+Kansas City, United States
+Raleigh, United States
+Charlotte, United States
+Orlando, United States
+Sacramento, United States
+Honolulu, United States
+Anchorage, United States
+Montevideo, Uruguay
+Tashkent, Uzbekistan
+Caracas, Venezuela
+Hanoi, Vietnam
+Ho Chi Minh City, Vietnam
+Lusaka, Zambia
+Harare, Zimbabwe

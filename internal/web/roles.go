@@ -1,0 +1,122 @@
+// This file serves the role and worker-model endpoints: each choice is tested
+// first and saved only if the test passes.
+
+package web
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"falco/internal/appconfig"
+	"falco/internal/inference"
+)
+
+// putRole tests a model and saves it for a role only if the test passes. A
+// failing choice leaves the previous working one in place.
+func (s *Server) putRole(w http.ResponseWriter, r *http.Request) {
+	role := r.PathValue("role")
+	if role != appconfig.RoleOrchestrator && role != appconfig.RoleWorker && role != appconfig.RoleGuardian {
+		s.fail(w, http.StatusNotFound, "unknown role")
+		return
+	}
+	var in modelIn
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	stream, ok := s.check(w, r, &in)
+	if !ok {
+		return
+	}
+	// The guardian only reads and answers; it never calls tools.
+	res, err := s.runTest(r.Context(), in.InstanceID, in.Model, stream, role == appconfig.RoleGuardian)
+	if !s.testReply(w, r, in.InstanceID, in.Model, res, err, false) {
+		return
+	}
+	if err := s.d.Config.SetRole(r.Context(), appconfig.RoleModel{Role: role, InstanceID: in.InstanceID, Model: in.Model, Stream: stream}); err != nil {
+		s.fail(w, http.StatusBadRequest, "could not save the role")
+		return
+	}
+	s.wakePending(r.Context())
+	s.json(w, http.StatusOK, map[string]any{"saved": true, "test": res})
+}
+
+// putWorkerModel tests and saves a named worker model preset.
+func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !workerModelName.MatchString(name) {
+		s.fail(w, http.StatusBadRequest, "the name may use letters, digits, dot, underscore and hyphen (up to 64)")
+		return
+	}
+	var in modelIn
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if in.Mode != "" && in.Mode != appconfig.ModeAgent && in.Mode != appconfig.ModeOneShot {
+		s.fail(w, http.StatusBadRequest, "the mode must be agent or one-shot")
+		return
+	}
+	if in.Structured != "" && in.Structured != appconfig.StructuredAuto && in.Structured != appconfig.StructuredOn && in.Structured != appconfig.StructuredOff {
+		s.fail(w, http.StatusBadRequest, "structured must be auto, on or off")
+		return
+	}
+	caps := in.Capabilities
+	if len(caps) == 0 {
+		caps = []string{"text"}
+	}
+	for _, c := range caps {
+		if c != "text" {
+			s.fail(w, http.StatusBadRequest, "only the text capability is supported for now")
+			return
+		}
+	}
+	stream, ok := s.check(w, r, &in)
+	if !ok {
+		return
+	}
+	var res inference.TestResult
+	if !in.SkipTest {
+		var err error
+		res, err = s.runTest(r.Context(), in.InstanceID, in.Model, stream, in.Mode == appconfig.ModeOneShot)
+		if !s.testReply(w, r, in.InstanceID, in.Model, res, err, in.Force) {
+			return
+		}
+	}
+	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream,
+		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes), Structured: in.Structured}
+	if err := s.d.Config.PutWorkerModel(r.Context(), wm); err != nil {
+		s.fail(w, http.StatusBadRequest, "could not save the worker model")
+		return
+	}
+	s.wakePending(r.Context())
+	s.json(w, http.StatusOK, map[string]any{"saved": true, "test": res})
+}
+
+// deleteWorkerModel removes a worker model preset.
+func (s *Server) deleteWorkerModel(w http.ResponseWriter, r *http.Request) {
+	err := s.d.Config.DeleteWorkerModel(r.Context(), r.PathValue("name"))
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, appconfig.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "not found")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not delete")
+	}
+}
+
+// wakePending asks the waker to retry conversations that were waiting, for
+// example because no model was configured yet.
+func (s *Server) wakePending(ctx context.Context) {
+	if s.d.Waker == nil {
+		return
+	}
+	ids, err := s.d.Loop.PendingConversations(ctx)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		s.d.Waker.Wake(id)
+	}
+}

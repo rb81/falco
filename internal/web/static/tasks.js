@@ -65,6 +65,9 @@ async function taskList(root) {
   const box = h("div", {});
   let status = "";
   let shown = ""; // what the table currently shows, so an unchanged refresh leaves it alone
+  let extra = []; // tasks added by "Load more", kept until the search or filter changes
+  let lastQuery = "";
+  let extraMore = false; // whether the server has still more after the extra pages
   const q = input("search", "", { maxlength: 100, placeholder: "Search by chat, brief or task number" });
   const filter = select([
     { value: "", label: "All tasks" }, { value: "active", label: "Working or waiting" },
@@ -82,10 +85,13 @@ async function taskList(root) {
   // load fetches the matching tasks and redraws the table when something changed.
   async function load() {
     const words = q.value.trim();
+    if (words + "|" + status !== lastQuery) { extra = []; lastQuery = words + "|" + status; }
     const r = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status));
     if (!r.ok) { shown = ""; box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
-    const list = r.data.workers;
-    const sig = JSON.stringify([words, status, list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at])]);
+    const first = r.data.workers;
+    const list = first.concat(extra.filter((t) => !first.some((f) => f.id === t.id)));
+    const more = extra.length ? extraMore : !!r.data.more;
+    const sig = JSON.stringify([words, status, more, list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at])]);
     if (sig === shown) return;
     shown = sig;
     if (!list.length) {
@@ -95,13 +101,23 @@ async function taskList(root) {
         : emptyState("tasks", "No tasks yet", "Ask for something big in a chat, like researching a topic, and the task will appear here.")));
       return;
     }
-    box.replaceChildren(dataTable([
+    const table = dataTable([
       { label: "Chat", cls: "main", cell: (t) => h("a", { href: "#/tasks/" + t.id }, chatName(t)) },
       { label: "Task", cls: "num", cell: (t) => "#" + t.number },
       { label: "Brief", cls: "text", cell: (t) => t.brief },
       { label: "Status", cell: (t) => taskStatus(t.status, t.stop_requested) },
       { label: "Started", cls: "muted", cell: (t) => startedAt(t.created_at) },
-    ], list, { onOpen: (t) => { location.hash = "#/tasks/" + t.id; }, caption: "Tasks" }));
+    ], list, { onOpen: (t) => { location.hash = "#/tasks/" + t.id; }, caption: "Tasks" });
+    const btn = h("button", { type: "button", class: "btn", hidden: !more }, "Load more");
+    btn.addEventListener("click", () => busy(btn, "Loading…", async () => {
+      const n = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status) + "&offset=" + list.length);
+      if (!n.ok) { toast(errMsg(n), "bad"); return; }
+      extra = list.slice(first.length).concat(n.data.workers);
+      extraMore = !!n.data.more;
+      shown = "";
+      await load();
+    }));
+    box.replaceChildren(table, h("div", { class: "toolbar" }, btn));
   }
   // Typing searches after a short pause, so each key press does not hit the server.
   let pause = null;

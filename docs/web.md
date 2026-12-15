@@ -104,6 +104,13 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   state (`working`, `background`, `needs_you`, `attention`, `idle`), is ordered
   by latest activity, and `conversations/{id}/usage` is the whole chat's cost
   with the agent's own context. `workers/{id}/usage` is one worker's.
+- Usage tab: `GET usage` gives the agent's and each worker's calls, tokens,
+  tool calls and estimated cost (`cost_usd` is null when no model had a known
+  price), plus `total_cost_usd`. Workers are the newest 100 that used anything;
+  `workers_total` says how many there are and the total covers only those shown.
+- Places: `GET places` returns `{places: [...]}`, the bundled "City, Country"
+  suggestions for the Agent tab's location box. It works offline; typed text is
+  still accepted and validated by the normal location rules.
 - Tasks: `workers/{id}/resume` (continue a limit-hit or interrupted task), `workers` (newest first, at most 50; each row has `number`, `chat_id`,
   `chat_title`, `status`, `created_at` and `brief`, the first 140 characters of the goal with secrets removed; `q` searches the goal and chat name, or a task number such as `#12`, up to 100 characters; `status` is `active`, `done` or `problem`; bad input is a 400), `workers/{id}`
   (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,
@@ -128,9 +135,17 @@ are woken.
 
 ## The page
 
-Plain scripts in `internal/web/static`, loaded in this order: `ui.js` (small
-component kit: dialogs, drop-downs, switches, status lights, safe Markdown),
-`chat.js`, `settings.js`, `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
+Plain scripts in `internal/web/static`, loaded in this order:
+the component kit `ui.js` (element builder, icons, toasts, API client),
+`ui-components.js` (cards, rows, tables, fields, switches, status lights, sub-tabs),
+`ui-listbox.js` (drop-downs), `ui-format.js` (token and cost text), `ui-dialogs.js`
+and `ui-markdown.js` (the safe renderer); the chat files `chat-list.js` (sidebar
+list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one
+file per Settings tab, `settings-common.js` (shared helpers), `settings-agent.js`,
+`settings-models.js`, `settings-tools.js`, `settings-calendars.js` (also the
+account list the Channels tab reuses), `settings-channels.js`, `settings-plugins.js`,
+`settings-skills.js` and `settings-advanced.js`, then `settings.js` (the tab
+shell, last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
 are in `app.css` (tokens first; toasts, notices and the feedback rules are described in the design language); the rules they follow are in [design-language](design-language.md). A message waiting for approval (a send to someone not yet approved) opens an **Approval needed** dialog over whatever page is showing, with **Approve and send**, **Discard** and **Decide later**. The app checks `review` in `GET status` every few seconds and, when a message is held, fetches `GET channel-messages?status=held` and offers each request once; it never stacks on another open dialog. Anything not decided stays on the Review page, and the Review link in the sidebar shows a count of waiting messages. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
@@ -144,7 +159,7 @@ retry from any message, edit and resend, rename, delete), Tasks, and Settings
 with vertical tabs (Agent, Models, Tools, Calendars, Channels, Plugins, Skills, Advanced). Channels shows one section per channel plugin, each with its own add button. Review, Contacts and Timers are core pages with their own sidebar entries beside Tasks and Settings; they work across all plugins. Adding an account whose plugin has a pair (such as SMTP and IMAP for email) continues straight into a second step with the shared login filled in; a receive-only account is checked as soon as it is added. When an enabled account can receive messages and no guardian model is set, the Channels tab offers **Use the chat model** or **Choose another** in place. Each account card has **Edit settings**, which changes any saved setting (server, port, security, secrets) through `PUT channels/{id}` or `PUT calendars/{id}`; an omitted secret keeps its stored value and an emptied optional field is removed. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
 
 Everyday content comes first and technical data sits one click away.
-`subTabs` in `ui.js` builds the tab strip. Models, Tools and Skills have a
+`subTabs` in `ui-components.js` builds the tab strip. Models, Tools and Skills have a
 second **Technical** tab with the page's raw JSON (never API keys). A task
 opens at `#/tasks/<id>` with **Overview** (brief, result, add context, stop),
 **Activity** (plain-language steps) and **Technical** (IDs, limits, events, raw

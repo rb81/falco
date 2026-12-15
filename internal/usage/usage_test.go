@@ -54,3 +54,46 @@ func TestLedger(t *testing.T) {
 		t.Fatalf("after delete = %+v", sum)
 	}
 }
+
+// TestOverview checks that the overview separates the agent from workers and
+// counts tool calls for both, listing only workers that used something.
+func TestOverview(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	ctx := context.Background()
+	s, err := New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE conversation_turns (id INTEGER PRIMARY KEY, kind TEXT)`,
+		`CREATE TABLE workers (queue_order INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, goal TEXT, status TEXT)`,
+		`CREATE TABLE worker_call_logs (id INTEGER PRIMARY KEY, worker_id TEXT, kind TEXT)`,
+		`INSERT INTO conversation_turns(kind) VALUES ('call'), ('tool'), ('call'), ('user')`,
+		`INSERT INTO workers(id, goal, status) VALUES ('w1', 'one', 'completed'), ('w2', 'two', 'running'), ('w3', 'idle', 'queued')`,
+		`INSERT INTO worker_call_logs(worker_id, kind) VALUES ('w1', 'tool_call'), ('w1', 'tool_result'), ('w2', 'tool_call'), ('w2', 'tool_call')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Record(ctx, "c1", "", "m-a", 100, 10)
+	_ = s.Record(ctx, "c1", "w1", "m-b", 50, 5)
+	o, err := s.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.Agent.Models) != 1 || o.Agent.ToolCalls != 2 {
+		t.Fatalf("agent = %+v", o.Agent)
+	}
+	if o.WorkersTotal != 2 || len(o.Workers) != 2 || o.Workers[0].ID != "w2" || o.Workers[0].ToolCalls != 2 || len(o.Workers[0].Models) != 0 {
+		t.Fatalf("workers = %+v", o.Workers)
+	}
+	if w := o.Workers[1]; w.ID != "w1" || w.ToolCalls != 1 || len(w.Models) != 1 || w.Models[0].Input != 50 || w.Goal != "one" {
+		t.Fatalf("w1 = %+v", w)
+	}
+}

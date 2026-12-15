@@ -81,7 +81,8 @@ func likeText(text string) string {
 // listWorkers lists tasks, newest first, with the number and chat each one
 // belongs to. Optional q finds tasks by words in the chat name or the brief, or
 // by number ("#12"); optional status is one of active, done or problem. The
-// brief is cut short because it can be very long.
+// brief is cut short because it can be very long. The list is paged: limit (at
+// most 50) and offset choose the page, and "more" says whether another follows.
 func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	group := r.URL.Query().Get("status")
@@ -107,7 +108,9 @@ func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
 			args = append(args, st)
 		}
 	}
-	args = append(args, intParam(r, "limit", 50, 1, 50), intParam(r, "offset", 0, 0, 1<<20))
+	limit := intParam(r, "limit", 50, 1, 50)
+	// One extra row tells whether another page exists.
+	args = append(args, limit+1, intParam(r, "offset", 0, 0, 1<<20))
 	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT w.queue_order, w.id, w.status, w.stop_requested, w.created_at, w.updated_at,
 		COALESCE(o.conversation_id, ''), `+chatNameSQL+`, substr(w.goal, 1, 140)
 		FROM workers w LEFT JOIN worker_origins o ON o.worker_id = w.id LEFT JOIN conversations c ON c.id = o.conversation_id
@@ -146,7 +149,11 @@ func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not list tasks")
 		return
 	}
-	s.json(w, http.StatusOK, map[string]any{"workers": out})
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	s.json(w, http.StatusOK, map[string]any{"workers": out, "more": more})
 }
 
 // taskMeta finds a task's number and the chat it belongs to.
@@ -244,6 +251,14 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, map[string]any{"status": string(page.Status), "entries": entries, "next_after": page.NextAfterID, "more": page.More})
 }
 
+// taskMissing reports whether no task has this id. Stop and guidance report an
+// unknown task and an inactive one with the same error, so the handlers look
+// the task up to answer "not found" for the first and "conflict" for the second.
+func (s *Server) taskMissing(ctx context.Context, id string) bool {
+	_, err := s.d.Gateway.Inspect(ctx, id)
+	return errors.Is(err, workers.ErrNotFound)
+}
+
 // stopWorker asks a worker to stop.
 func (s *Server) stopWorker(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.workerID(w, r)
@@ -251,7 +266,7 @@ func (s *Server) stopWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.d.Gateway.Stop(r.Context(), id); err != nil {
-		if errors.Is(err, workers.ErrNotFound) {
+		if s.taskMissing(r.Context(), id) {
 			s.fail(w, http.StatusNotFound, "not found")
 		} else {
 			s.fail(w, http.StatusConflict, "the task cannot be stopped (it may have finished)")
@@ -280,7 +295,7 @@ func (s *Server) guideWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.d.Gateway.Guide(r.Context(), id, text); err != nil {
-		if errors.Is(err, workers.ErrNotFound) {
+		if s.taskMissing(r.Context(), id) {
 			s.fail(w, http.StatusNotFound, "not found")
 		} else {
 			s.fail(w, http.StatusConflict, "the task is not active")

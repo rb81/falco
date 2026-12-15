@@ -43,21 +43,29 @@ func (s *Server) contactFail(w http.ResponseWriter, err error) {
 }
 
 // getPeople lists people. q searches names, notes, groups, addresses and
-// labels; group and status narrow the list.
+// labels; group and status narrow the list. The list is paged: limit (default
+// 200, at most 500) and offset choose the page, and "more" says whether
+// another page follows.
 func (s *Server) getPeople(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	st := s.d.Channel.Records().Contacts
-	people, err := st.ListPeople(r.Context(), contacts.Filter{Query: q.Get("q"), Group: q.Get("group"), Status: q.Get("status"), Limit: listLimit(r)})
+	limit := listLimit(r)
+	// One extra row tells whether another page exists.
+	people, err := st.ListPeople(r.Context(), contacts.Filter{Query: q.Get("q"), Group: q.Get("group"), Status: q.Get("status"), Limit: limit + 1, Offset: intParam(r, "offset", 0, 0, 1<<20)})
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not load contacts")
 		return
+	}
+	more := len(people) > limit
+	if more {
+		people = people[:limit]
 	}
 	groups, err := st.Groups(r.Context())
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not load contacts")
 		return
 	}
-	s.json(w, http.StatusOK, map[string]any{"people": people, "groups": groups, "identifier_types": identifierTypes})
+	s.json(w, http.StatusOK, map[string]any{"people": people, "more": more, "groups": groups, "identifier_types": identifierTypes})
 }
 
 // detailIn is one contact detail in a request body.

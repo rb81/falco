@@ -24,6 +24,8 @@ func (s *Server) usageRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/model-info", s.modelInfo)
 	m.HandleFunc("GET /api/conversations/{id}/usage", s.conversationUsage)
 	m.HandleFunc("GET /api/workers/{id}/usage", s.workerUsage)
+	m.HandleFunc("GET /api/usage", s.usageOverview)
+	m.HandleFunc("GET /api/places", s.places)
 }
 
 // info is what is known about one model name. Prices are US dollars per
@@ -149,19 +151,7 @@ func (s *Server) usageReply(w http.ResponseWriter, r *http.Request, read func(co
 	}
 	list, _ := s.catalogList(r.Context())
 	own := s.allProviderModels(r.Context())
-	models := make([]usageModel, 0, len(sum.Models))
-	var total float64
-	priced := false
-	for _, u := range sum.Models {
-		m := usageModel{info: describe(own, list, u.Model), Calls: u.Calls, Input: u.Input, Output: u.Output}
-		if m.Matched && (m.InputPerM > 0 || m.OutputPerM > 0) {
-			c := (float64(u.Input)*m.InputPerM + float64(u.Output)*m.OutputPerM) / 1e6
-			m.Cost = &c
-			total += c
-			priced = true
-		}
-		models = append(models, m)
-	}
+	models, total, priced := priceModels(sum.Models, own, list)
 	out["models"] = models
 	if priced {
 		out["total_cost_usd"] = total
@@ -176,6 +166,9 @@ func (s *Server) usageReply(w http.ResponseWriter, r *http.Request, read func(co
 // allProviderModels gathers what every provider reported. Usage is recorded by
 // model name only, so the first provider listing a name exactly speaks for it.
 func (s *Server) allProviderModels(ctx context.Context) []inference.Model {
+	if s.d.Plugins == nil {
+		return nil
+	}
 	list, err := s.instancesOfAdapter(ctx, "inference")
 	if err != nil {
 		return nil

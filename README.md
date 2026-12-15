@@ -39,9 +39,33 @@ There is no email recovery, so keep it safe.
   progress. Hover a message for **Copy**, **Edit and resend** and **Retry**.
   Rename or delete a chat from its header.
 - **Tasks**: a table of the agent's background work (chat, task number, status,
-  start time). Open one to read the brief and result, follow what the worker
-  did, add context or stop it. A badge shows whenever tasks are running.
+  start time). Search by chat, brief or task number, and use **Show** to see
+  all tasks, those working or waiting, those done, or those stopped or failed.
+  Open one to read the brief and result, follow what the worker did, add
+  context or stop it. **Search what workers found** looks for words in the
+  results of finished tasks. A badge shows whenever tasks are running.
   Chats get a short title automatically.
+- **Review**: two tabs, each with a count. **Waiting for you** lists outgoing
+  messages held because a recipient is not approved yet. **Quarantined** lists
+  incoming messages the safety check held back; the agent cannot see them. Press
+  **Review** on a row to read the whole message. A held message can be
+  **Approved and sent** (this also approves its recipients), **Discarded** or
+  left with **Decide later**. A quarantined one can be **Released to the agent**,
+  **Discarded**, or its sender blocked and the message discarded. See
+  [channels](docs/channels.md) and [guardian](docs/guardian.md).
+- **Contacts**: people the agent writes to or hears from, each with their
+  addresses. Search by name, address, label or note, and filter by group. For
+  each address you see its status (approved, waiting for a decision or blocked)
+  and whether it is an **approver**, someone who may approve messages for the
+  agent. Use the icons on a row to approve, block, make or remove an approver,
+  edit the label or delete it. **Add a person** and **Add an address** create
+  new entries. When the agent asks to edit or delete a contact, the change waits
+  here (or in the approval dialog) until you approve or discard it. See
+  [contacts](docs/contacts.md).
+- **Timers**: reminders and scheduled actions the agent has set, with name,
+  schedule (once or every so often), next run and status (scheduled, running,
+  done, failed, outcome unknown, missed or cancelled). Cancel a scheduled one
+  with **Cancel**. See [timers](docs/timers.md).
 - **Settings**
   - **Agent**: the name, description, personality and standing rules.
   - **Models**: providers, the main model, the default worker model, and named
@@ -72,6 +96,11 @@ go vet ./...
 
 Technical notes for each part of the code are in [docs](docs). Start with
 [Web server and application](docs/web.md).
+
+Smaller modules: [results](docs/results.md), [usage](docs/usage.md),
+[worker tools](docs/worker-tools.md), [tool-call IDs](docs/tool-call-ids.md),
+[now context](docs/now-context.md) and
+[architecture rules](docs/architecture-rules.md).
 
 ## License
 
