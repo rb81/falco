@@ -34,6 +34,8 @@ func TestStylesheetUsesTokens(t *testing.T) {
 	colour := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(`)
 	size := regexp.MustCompile(`font-size:\s*([^;}]+)`)
 	radius := regexp.MustCompile(`border-radius:\s*([^;}]+)`)
+	zeros := regexp.MustCompile(`^(0\s*)*$`)
+	radiusToken := regexp.MustCompile(`var\(--r-[a-z0-9]+\)`)
 	for n, line := range strings.Split(rules, "\n") {
 		if colour.MatchString(line) {
 			t.Errorf("app.css rule line %d uses a raw colour; use a token: %s", n+1, strings.TrimSpace(line))
@@ -44,7 +46,8 @@ func TestStylesheetUsesTokens(t *testing.T) {
 			}
 		}
 		for _, m := range radius.FindAllStringSubmatch(line, -1) {
-			if v := strings.TrimSpace(m[1]); !strings.HasPrefix(v, "var(--r-") && v != "50%" && v != "0" && v != "inherit" {
+			v := strings.TrimSpace(m[1])
+			if rest := strings.TrimSpace(radiusToken.ReplaceAllString(v, "")); !zeros.MatchString(rest) && v != "50%" && v != "inherit" {
 				t.Errorf("app.css rule line %d: border-radius %q is not a radius token", n+1, v)
 			}
 		}
@@ -111,17 +114,19 @@ func TestPaletteContrast(t *testing.T) {
 	for _, bg := range []string{"bg", "side", "surface", "raised", "hover"} {
 		pairs = append(pairs, pair{"text", bg, 4.5}, pair{"muted", bg, 4.5})
 	}
-	for _, bg := range []string{"surface", "bg", "raised", "accent-soft"} {
-		pairs = append(pairs, pair{"accent-ink", bg, 4.5})
+	for _, bg := range []string{"surface", "bg", "side", "raised", "accent-soft"} {
+		pairs = append(pairs, pair{"accent", bg, 4.5})
+	}
+	for _, bg := range []string{"accent-soft", "ok-soft", "warn-soft"} {
+		pairs = append(pairs, pair{"text", bg, 4.5}, pair{"muted", bg, 4.5})
 	}
 	pairs = append(pairs,
-		pair{"accent-text", "accent", 4.5}, pair{"accent-text", "accent-hover", 4.5},
-		pair{"on-ink", "accent-ink", 4.5}, pair{"on-bad", "bad", 4.5},
+		pair{"on-ink", "ink", 4.5}, pair{"on-accent", "accent", 4.5}, pair{"on-bad", "bad", 4.5},
 		pair{"ok", "ok-soft", 4.5}, pair{"warn", "warn-soft", 4.5}, pair{"bad", "bad-soft", 4.5}, pair{"info", "info-soft", 4.5},
 		pair{"ok", "surface", 4.5}, pair{"warn", "surface", 4.5}, pair{"bad", "surface", 4.5}, pair{"info", "surface", 4.5},
-		pair{"control", "surface", 3}, pair{"control", "bg", 3}, pair{"control", "raised", 3},
+		pair{"control", "surface", 3}, pair{"control", "bg", 3}, pair{"control", "side", 3}, pair{"control", "raised", 3},
 		pair{"focus", "surface", 3}, pair{"focus", "bg", 3}, pair{"focus", "side", 3},
-		pair{"ok-solid", "surface", 3}, pair{"warn-solid", "surface", 3}, pair{"bad", "bg", 3}, pair{"info", "bg", 3},
+		pair{"ink", "surface", 3}, pair{"ok-solid", "surface", 3}, pair{"warn-solid", "surface", 3},
 	)
 	for name, p := range map[string]map[string]string{"light": light, "dark": dark} {
 		for _, c := range pairs {
@@ -132,6 +137,55 @@ func TestPaletteContrast(t *testing.T) {
 			}
 			if r := ratio(t, fg, bg); r < c.min {
 				t.Errorf("%s: --%s on --%s is %.2f:1, needs %.1f:1", name, c.fg, c.bg, r, c.min)
+			}
+		}
+	}
+}
+
+// TestScriptClassesExist fails when a script builds an element with a CSS
+// class the stylesheet does not define, which is how dead or misspelt classes
+// (and so unstyled, inconsistent screens) creep in. Classes that are only
+// toggled by state or built from a prefix are listed in dynamic.
+func TestScriptClassesExist(t *testing.T) {
+	css, err := staticFiles.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defined := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\.([a-zA-Z][a-zA-Z0-9_-]*)`).FindAllStringSubmatch(string(css), -1) {
+		defined[m[1]] = true
+	}
+	// Names with no rule of their own: hooks, state flags and prefixes.
+	dynamic := map[string]bool{
+		"active": true, "al-": true, "live": true, "list": true, "label": true, "x": true, "bad": true, "ok": true,
+		"warn": true, "info": true, "pend": true, "tail": true, "steps-lead": true, "report-slot": true, "task-usage": true,
+		"brand-name": true, "light-text": true, "combo-input": true, "msg": true, "light-": true, "conv-": true, "meter-": true, "small": true,
+		"primary": true, "ghost": true, "danger": true, "end": true, "between": true, "big": true, "tab-name": true, "tab-sub": true,
+	}
+	entries, err := staticFiles.ReadDir("static")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attr := regexp.MustCompile(`class: *"([^"]+)"`)
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".js") && !strings.HasSuffix(e.Name(), ".html") {
+			continue
+		}
+		src, err := staticFiles.ReadFile("static/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(src)
+		if strings.HasSuffix(e.Name(), ".html") {
+			attr = regexp.MustCompile(`class="([^"]+)"`)
+		} else {
+			attr = regexp.MustCompile(`class: *"([^"]+)"`)
+		}
+		for _, m := range attr.FindAllStringSubmatch(text, -1) {
+			for _, c := range strings.Fields(m[1]) {
+				if !defined[c] && !dynamic[c] {
+					t.Errorf("%s uses class %q that app.css does not define", e.Name(), c)
+				}
 			}
 		}
 	}

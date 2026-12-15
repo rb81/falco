@@ -2,7 +2,9 @@
 <!-- Falco web UI shell. Every piece of content is built by the scripts with
      textContent only; there is no inline script or style, so the strict
      content security policy applies. The shell has a sidebar (chats and
-     navigation), a top bar (title and actions) and the main area. -->
+     navigation), a top bar (title and actions) and the main area, marked as
+     aside, nav, header and main landmarks; the skip link jumps to main. The
+     top bar title is plain text: each screen's own heading is its one h1. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -12,7 +14,7 @@
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+<a id="skip" class="skip" href="#main">Skip to content</a>
 <div id="app" class="app" hidden>
   <aside id="side" class="side" aria-label="Sidebar">
     <div class="side-head">
@@ -25,21 +27,21 @@
       <button type="button" id="logout" class="rail-link rail-out"></button>
     </nav>
   </aside>
-  <div id="scrim" class="scrim"></div>
+  <div id="scrim" class="scrim" aria-hidden="true"></div>
   <div class="stage">
     <header class="topbar">
       <button type="button" id="side-toggle" class="icon-btn" aria-controls="side" aria-expanded="true" aria-label="Hide sidebar"></button>
-      <h1 id="view-title" class="view-title">Falco</h1>
-      <a id="bg-pill" class="bg-pill" href="#/tasks" title="Background tasks are running. Open Tasks." hidden></a>
+      <p id="view-title" class="view-title">Falco</p>
+      <a id="bg-pill" class="bg-pill" href="#/tasks" hidden></a>
       <div id="top-state" class="top-state"></div>
       <div id="note-wrap" class="note-wrap"></div>
-      <div id="top-actions" class="top-actions"></div>
+      <div id="top-actions" class="top-actions" role="group" aria-label="Page actions"></div>
     </header>
     <main id="main" class="main" tabindex="-1"></main>
   </div>
 </div>
-<div id="auth" class="auth" hidden></div>
-<div id="note-pop" class="note-pop" aria-live="polite"></div>
+<main id="auth" class="auth" hidden></main>
+<div id="note-pop" class="note-pop" role="status" aria-live="polite"></div>
 <div id="toasts" class="toasts">
   <div id="toasts-polite" class="toast-region" role="status" aria-live="polite"></div>
   <div id="toasts-urgent" class="toast-region" role="alert"></div>

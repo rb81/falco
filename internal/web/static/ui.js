@@ -183,6 +183,73 @@ async function api(method, path, body) {
   return { ok: res.ok, status: res.status, data: data || {} };
 }
 
+// ---- layout building blocks ---------------------------------------------
+// These produce the page, section, card and table anatomy described in
+// docs/design-language.md. Screens use them instead of hand-made markup so
+// that spacing and placement are identical everywhere.
+
+// pageHead is the top of a page: title and one-line lede on the left, the
+// page's one main action (a button node, optional) on the right.
+function pageHead(title, lede, action) {
+  return h("header", { class: "page-head" },
+    h("div", {}, h("h1", {}, title), lede ? h("p", { class: "lede" }, lede) : null),
+    action || null);
+}
+
+// sectionHead titles a group inside a page: title and hint left, an action right.
+function sectionHead(title, hint, action) {
+  return h("div", { class: "section-head" },
+    h("div", {}, h("h2", {}, title), hint ? h("p", { class: "hint" }, hint) : null),
+    action || null);
+}
+
+// card is the only card. spec: title, hint, status (a pill, shown top right),
+// actions (nodes shown top right), body (node or array), foot (node or array of
+// buttons, right-aligned, primary last), flush (true when the body is a table
+// that should run edge to edge), cls (extra class). The container's gap spaces
+// the body, so children never carry margins.
+function card(spec) {
+  const right = [spec.status, spec.actions].flat().filter(Boolean);
+  const body = [spec.body].flat(Infinity).filter(Boolean);
+  const foot = [spec.foot].flat(Infinity).filter(Boolean);
+  return h("section", { class: "card" + (spec.flush ? " flush" : "") + (spec.cls ? " " + spec.cls : "") },
+    h("header", { class: "card-head" },
+      h("div", {}, h("h3", {}, spec.title), spec.hint ? h("p", { class: "hint" }, spec.hint) : null),
+      right.length ? h("div", { class: "card-actions" }, right) : null),
+    body.length ? h("div", { class: "card-body" }, body) : null,
+    foot.length ? h("div", { class: "card-foot" }, foot) : null);
+}
+
+// settingRow is one on/off or choice setting: label and hint on the left, its
+// control (usually a switch) on the right. Use it inside a card body.
+function settingRow(label, hint, control) {
+  return h("div", { class: "setting" },
+    h("div", { class: "setting-text" }, h("span", { class: "setting-label" }, label), hint ? h("span", { class: "hint" }, hint) : null),
+    control);
+}
+
+// dataTable draws a list of records as a table: one record per row, one line
+// per row, each fact in its own column. columns is [{label, cls, cell(item)}]
+// where cls is main (name, grows, bold), text (long text, cut with an
+// ellipsis), muted, num or actions (right-aligned buttons). opts: onOpen(item)
+// makes rows clickable, caption names the table for screen readers.
+function dataTable(columns, items, opts) {
+  opts = opts || {};
+  const head = h("tr", {}, columns.map((c) => h("th", { scope: "col", class: c.cls ? "col-" + c.cls : "" },
+    c.cls === "actions" ? h("span", { class: "sr-only" }, c.label || "Actions") : c.label)));
+  const rows = items.map((item) => {
+    const tr = h("tr", { class: opts.onOpen ? "clickable" : "" }, columns.map((c) => {
+      const v = c.cell(item);
+      return h("td", { class: c.cls ? "col-" + c.cls : "", "data-label": c.cls === "actions" || c.cls === "main" ? null : c.label },
+        c.cls === "actions" ? h("div", { class: "cell-actions" }, v) : v);
+    }));
+    if (opts.onOpen) tr.addEventListener("click", (e) => { if (!e.target.closest("a, button")) opts.onOpen(item); });
+    return tr;
+  });
+  const table = h("table", { class: "table", "aria-label": opts.caption || null }, h("thead", {}, head), h("tbody", {}, rows));
+  return h("div", { class: "table-wrap" }, table);
+}
+
 // ---- form pieces -----------------------------------------------------------
 
 // field wraps a control with a visible label and an optional hint. The label
@@ -537,11 +604,15 @@ function openDialog(title, build, wide) {
   });
 }
 
+// dialogFoot is the right-aligned button row at the bottom of a dialog:
+// Cancel (ghost) first, the main action last.
+function dialogFoot(...buttons) { return h("div", { class: "row end" }, buttons.flat().filter(Boolean)); }
+
 // confirmDialog asks a yes/no question. It resolves true only on confirm.
 async function confirmDialog(title, body, confirmLabel, danger) {
   const ok = await openDialog(title, (done) => h("div", { class: "dialog-body" },
     h("p", {}, body),
-    h("div", { class: "row end" }, button("Cancel", () => done(null), "ghost"), button(confirmLabel || "Confirm", () => done(true), danger ? "danger" : "primary", { autofocus: true }))));
+    dialogFoot(button("Cancel", () => done(null), "ghost"), button(confirmLabel || "Confirm", () => done(true), danger ? "danger" : "primary", { autofocus: true }))));
   return ok === true;
 }
 
@@ -550,7 +621,7 @@ async function promptDialog(title, label, value, maxlength) {
   return openDialog(title, (done) => {
     const inp = input("text", value, { maxlength: maxlength || 120 });
     const form = h("form", { class: "dialog-body" }, field(label, inp),
-      h("div", { class: "row end" }, button("Cancel", () => done(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save")));
+      dialogFoot(button("Cancel", () => done(null), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Save")));
     form.addEventListener("submit", (e) => { e.preventDefault(); done(inp.value); });
     setTimeout(() => inp.select(), 0);
     return form;

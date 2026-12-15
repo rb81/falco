@@ -49,7 +49,7 @@ function convIcon(c) {
 }
 
 const Convs = {
-  list: [], current: "", box: null, timer: null,
+  list: [], current: "", box: null, timer: null, sig: "",
 
   // mount puts the list into the sidebar element and starts light polling.
   mount(box) { this.box = box; },
@@ -72,19 +72,27 @@ const Convs = {
   // setCurrent marks which chat is open.
   setCurrent(id) { this.current = id || ""; this.draw(); },
 
-  // draw renders the sidebar list.
+  // draw renders the sidebar list. It skips the work when nothing visible
+  // changed and keeps keyboard focus on the same chat link, so the regular
+  // refresh never makes the focus jump away.
   draw() {
     if (!this.box) return;
+    const sig = this.current + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome]));
+    if (sig === this.sig) return;
+    this.sig = sig;
+    const focused = document.activeElement;
+    const keep = focused && this.box.contains(focused) ? focused.getAttribute("href") : null;
     if (!this.list.length) { fill(this.box, h("p", { class: "conv-empty" }, "Your chats will appear here.")); return; }
-    fill(this.box, h("div", { class: "side-label" }, "Recent"), h("ul", { class: "conv-list" }, this.list.map((c) => h("li", {},
+    fill(this.box, h("h2", { class: "side-label" }, "Recent"), h("ul", { class: "conv-list" }, this.list.map((c) => h("li", {},
       h("a", { class: "conv" + (c.id === this.current ? " current" : ""), href: "#/chat/" + c.id, "aria-current": c.id === this.current ? "page" : null },
         convIcon(c),
         h("span", { class: "conv-title" }, c.title || "New chat"))))));
+    if (keep) [...this.box.querySelectorAll("a")].find((a) => a.getAttribute("href") === keep)?.focus();
   },
 
   // start begins refreshing the list every few seconds while the page is visible.
   start() { this.stop(); this.timer = setInterval(() => { if (!document.hidden) this.load(); }, 8000); },
-  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; },
+  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; this.sig = ""; },
 };
 
 // ---- explaining problems ---------------------------------------------------
@@ -114,12 +122,13 @@ const OUTCOME_NOTES = {
 // chat that is only created on the first message). It returns a cleanup function.
 async function chatView(root, convId) {
   const S = {
-    id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", lastId: 0,
+    id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", lastId: 0, alert: "",
     use: null, useTimer: 0, ctl: null, closed: false, stick: true, hasModel: true, editing: 0, queued: false, liveTimer: 0,
   };
   const cache = new Map(); // block key -> {el, sig, upd}
 
   // ---- structure ---------------------------------------------------------
+  const heading = h("h1", { class: "sr-only" }); // the visible title is in the top bar
   const inner = h("div", { class: "thread-inner" });
   const thread = h("div", { class: "thread", role: "log", "aria-label": "Conversation", tabindex: "0" }, inner);
   const emptyEl = h("div", {});
@@ -129,7 +138,7 @@ async function chatView(root, convId) {
   // waitEl tells the user the agent is idle only because a background task is still working.
   const waitEl = h("a", { class: "thinking waiting", hidden: true, role: "status", href: "#/tasks" }, h("span", { class: "typing", "aria-hidden": "true" }, h("span"), h("span"), h("span")), h("span", {}));
   const tailEl = h("div", { class: "tail" }, pendEl, liveEl, thinkEl, waitEl);
-  const jump = h("button", { type: "button", class: "jump", hidden: true, onclick: () => scrollDown(true) }, icon("down"), "Latest");
+  const jump = h("button", { type: "button", class: "jump", hidden: true, "aria-label": "Jump to latest message", onclick: () => scrollDown(true) }, icon("down"), "Latest");
   const notice = h("div", { class: "notice-slot" });
   const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName, "aria-label": "Message" });
   const sendBtn = h("button", { type: "submit", class: "send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
@@ -137,18 +146,23 @@ async function chatView(root, convId) {
   const form = h("form", { class: "dock-inner" }, notice,
     h("div", { class: "composer-box" }, box, stopBtn, sendBtn),
     h("p", { class: "hint composer-hint" }, "Enter to send, Shift+Enter for a new line. Replies come from an AI model and can be wrong."));
-  root.replaceChildren(h("div", { class: "chat" }, thread, jump, h("div", { class: "dock" }, form)));
+  root.replaceChildren(h("div", { class: "chat" }, heading, thread, jump, h("div", { class: "dock" }, form)));
   inner.append(emptyEl, tailEl);
 
   // ---- top bar -----------------------------------------------------------
-    let topSig = "";
+  let topSig = "";
+
+  // drawTop fills the top bar: the chat's title, rename and delete buttons, the
+  // run state and the context meter. It does nothing when nothing changed, so
+  // the buttons keep keyboard focus.
   function drawTop() {
     const title = S.id ? Convs.titleOf(S.id) : "New chat";
     const meter = usageSummary(S.use);
     const bg = Activity.byChat[S.id] || 0;
     const sig = title + "|" + S.run.state + "|" + bg + "|" + (meter ? meter.label : "");
-    if (sig === topSig) return; // keep the buttons (and focus) when nothing changed
+    if (sig === topSig) return;
     topSig = sig;
+    heading.textContent = title;
     const actions = S.id ? [iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)] : [];
     setTop(title, actions,
       h("div", { class: "top-state-row" },
@@ -157,26 +171,35 @@ async function chatView(root, convId) {
   }
 
   // usageMeter is the small context-and-cost readout. It opens a plain
-  // explanation of the figures, since they are estimates.
+  // explanation of the figures, since they are estimates. The word "nearly
+  // full" is added at 90% so the warning never depends on colour.
   function usageMeter(m) {
-    const fill = h("span", {});
-    fill.style.width = (m.pct || 0) + "%"; // set through the style API; the CSP forbids style attributes
+    const bar = h("span", {});
+    bar.style.width = (m.pct || 0) + "%"; // set through the style API; the CSP forbids style attributes
     return h("button", { type: "button", class: "meter meter-" + m.level, onclick: showUsage, "aria-label": "Usage: " + m.label + ". Open details" },
-      m.pct === null ? null : h("span", { class: "meter-bar", "aria-hidden": "true" }, fill),
-      h("span", { class: "meter-text" }, m.label + (m.level === "bad" ? " (nearly full)" : "")));
+      m.pct === null ? null : h("span", { class: "meter-bar", "aria-hidden": "true" }, bar),
+      h("span", {}, m.label + (m.level === "bad" ? " (nearly full)" : "")));
   }
+
+  // showUsage explains the figures: one table row per model, then what each
+  // model can do and cost.
   function showUsage() {
     const u = S.use;
     if (!u) return;
-    const rows = u.models.map((x) => h("li", { class: "item" },
-      h("div", { class: "item-main" }, h("strong", {}, x.model), h("span", { class: "hint" }, modelFacts(x))),
-      h("div", { class: "hint" }, fmtTokens(x.input_tokens) + " in, " + fmtTokens(x.output_tokens) + " out · " + x.calls + (x.calls === 1 ? " call" : " calls") + (x.cost_usd !== null && x.cost_usd !== undefined ? " · about " + fmtMoney(x.cost_usd) : " · no price"))));
+    const table = dataTable([
+      { label: "Model", cls: "main", cell: (x) => x.model },
+      { label: "In", cls: "num", cell: (x) => fmtTokens(x.input_tokens) },
+      { label: "Out", cls: "num", cell: (x) => fmtTokens(x.output_tokens) },
+      { label: "Calls", cls: "num", cell: (x) => String(x.calls) },
+      { label: "Cost", cls: "num", cell: (x) => (x.cost_usd !== null && x.cost_usd !== undefined ? "about " + fmtMoney(x.cost_usd) : "no price") },
+    ], u.models, { caption: "Usage by model" });
     openDialog("Usage in this chat", (done) => h("div", { class: "dialog-body" },
       h("p", {}, "Agent context: " + fmtTokens(u.context_used) + (u.context_limit ? " of " + fmtTokens(u.context_limit) + " tokens used by the agent's last request." : " tokens used by the agent's last request. The model's size is unknown.")),
       h("p", {}, "Cost covers the agent and every worker in this chat."),
-      h("ul", { class: "list" }, ...rows),
+      table,
+      h("ul", { class: "report hint" }, u.models.map((x) => h("li", {}, x.model + ": " + modelFacts(x)))),
       h("p", { class: "hint" }, "Token counts come from your model provider. Sizes and prices come from a public model list, matched by name, so treat costs as estimates. Each worker's own context and cost are on its task page."),
-      h("div", { class: "row end" }, button("Close", () => done(null), "primary"))));
+      dialogFoot(button("Close", () => done(null), "primary"))));
   }
 
   // loadUsage fetches the figures, at most once every 1.5 seconds.
@@ -200,18 +223,28 @@ async function chatView(root, convId) {
   }
   thread.addEventListener("scroll", () => { S.stick = nearBottom(); jump.hidden = S.stick; });
 
-  // ---- rename and delete -------------------------------------------------
+  // ---- problems, rename and delete ---------------------------------------
+
+  // problem shows a failure as an inline notice above the composer. It stays
+  // until the user dismisses it or the next action works, so it is never missed.
+  function problem(text) { S.alert = text; redraw(); }
+
+  // rename asks for a new chat name and saves it.
   async function rename() {
     const t = await promptDialog("Rename chat", "Chat name (leave empty to name it automatically)", Convs.titleOf(S.id) === "New chat" ? "" : Convs.titleOf(S.id), 120);
     if (t === null) return;
     const r = await api("PUT", "/api/conversations/" + S.id, { title: t });
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    if (!r.ok) { problem(errMsg(r)); return; }
+    S.alert = "";
     await Convs.load(); drawTop();
+    toast("Chat renamed.");
   }
+
+  // remove deletes this chat after asking, then returns to a new chat.
   async function remove() {
     if (!await confirmDialog("Delete this chat?", "Its messages are deleted for good. A reply in progress is stopped.", "Delete", true)) return;
     const r = await api("DELETE", "/api/conversations/" + S.id);
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    if (!r.ok) { problem(errMsg(r)); return; }
     toast("Chat deleted.");
     await Convs.load();
     location.hash = "#/chat";
@@ -247,32 +280,44 @@ async function chatView(root, convId) {
   // shorten cuts very long text for display; the full result stays stored.
   const shorten = (s, n) => (s.length > n ? s.slice(0, n) + "\n… (" + (s.length - n).toLocaleString() + " more characters not shown)" : s);
 
-  // msgActions are the small buttons under a message.
+  // copyBtn copies a message to the clipboard and shows a tick for a moment.
   function copyBtn(text) {
     const b = iconButton("copy", "Copy", async () => {
       try { await navigator.clipboard.writeText(text); b.replaceChildren(icon("check")); setTimeout(() => b.replaceChildren(icon("copy")), 1200); announce("Copied"); }
-      catch (e) { toast("Copy is not available in this browser.", "bad"); }
+      catch (e) { problem("Copying is not available in this browser."); }
     });
     return b;
   }
 
+  // precedingUser finds the id of the user message that a reply answers.
   function precedingUser(id) {
     let found = 0;
     for (const m of S.messages) { if (m.id >= id) break; if (m.kind === "user") found = m.id; }
     return found;
   }
 
-  // userBlock draws one of your messages, or its editor.
+  // userBlock draws one of your messages, or its editor. The editor's buttons
+  // sit right-aligned: Cancel (ghost), then Save (primary). A failed save shows
+  // a notice inside the editor, beside the button that was pressed.
   function userBlock(b) {
     const m = b.m;
     const el = h("article", { class: "msg msg-user", "data-id": m.id });
     if (S.editing === m.id) {
-      const ta = textarea(m.content, 3, { maxlength: 8192, "aria-label": "Edit your message" });
+      const ta = textarea(m.content, 3, { maxlength: 8192, required: true, "aria-label": "Edit your message" });
       const save = h("button", { type: "submit", class: "btn primary small" }, "Save and resend");
+      const foot = h("div", { class: "row end" }, button("Cancel", () => { S.editing = 0; redraw(); }, "ghost small"), save);
       const f = h("form", { class: "edit" }, ta,
-        h("div", { class: "row end" }, button("Cancel", () => { S.editing = 0; redraw(); }, "ghost small"), save),
-        h("p", { class: "hint" }, "Everything after this message is removed, then " + agentName + " replies again."));
-      f.addEventListener("submit", async (e) => { e.preventDefault(); if (!ta.value.trim()) return; save.disabled = true; await rewind(m.id, ta.value); save.disabled = false; });
+        h("p", { class: "hint" }, "Everything after this message is removed, then " + agentName + " replies again."), foot);
+      let err = null;
+      f.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!ta.value.trim()) return;
+        if (err) { err.remove(); err = null; }
+        save.disabled = true;
+        const why = await rewind(m.id, ta.value);
+        save.disabled = false;
+        if (why) { err = h("p", { class: "notice bad", role: "alert" }, why); f.insertBefore(err, foot); }
+      });
       ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); S.editing = 0; redraw(); } });
       el.append(f);
       later(() => ta.focus());
@@ -280,7 +325,7 @@ async function chatView(root, convId) {
       el.append(h("div", { class: "bubble" }, renderMarkdown(m.content)),
         h("div", { class: "actions" }, copyBtn(m.content),
           iconButton("edit", "Edit and resend", () => { S.editing = m.id; redraw(); }),
-          iconButton("retry", "Retry from this message", () => rewind(m.id, ""))));
+          iconButton("retry", "Retry from this message", () => retry(m.id))));
     }
     return { el, sig: "u" + m.id + (S.editing === m.id ? "e" : "") };
   }
@@ -292,10 +337,11 @@ async function chatView(root, convId) {
     const closing = !next || next.kind === "user";
     const el = h("article", { class: "msg msg-assistant", "data-id": m.id },
       renderMarkdown(m.content),
-      closing ? h("div", { class: "actions" }, copyBtn(m.content), iconButton("retry", "Try again", () => rewind(precedingUser(m.id), ""))) : null);
+      closing ? h("div", { class: "actions" }, copyBtn(m.content), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
     return { el, sig: "a" + m.id + (closing ? "c" : "") };
   }
 
+  // noteBlock draws a review note or a finished background task's result.
   function noteBlock(b) {
     const m = b.m;
     const el = m.kind === "review"
@@ -429,7 +475,7 @@ async function chatView(root, convId) {
     if (!S.hasModel) {
       fill(emptyEl, h("div", { class: "empty" }, h("h2", {}, "Connect a model to begin"),
         h("p", {}, agentName + " needs a model provider before it can reply. It takes about a minute."),
-        h("a", { class: "btn primary", href: "#/settings/models" }, "Set up a model")));
+        h("div", { class: "chips" }, h("a", { class: "btn primary", href: "#/settings/models" }, "Set up a model"))));
       return;
     }
     const ideas = ["Summarise today's top technology news", "Help me plan my week", "Explain what tools you can use"];
@@ -474,51 +520,76 @@ async function chatView(root, convId) {
   Activity.listeners.add(drawWait);
   Activity.listeners.add(drawTop);
 
-  // drawState updates the top bar, the stop button and the notice above the composer.
+  // drawState updates the top bar, the stop button and the notices above the
+  // composer. The notices are rebuilt only when something changed, so text
+  // typed into the review form is never lost to a refresh.
+  let noticeSig = "";
   function drawState(running) {
     stopBtn.hidden = !running;
     drawTop();
-    notice.replaceChildren();
     const o = S.run.outcome;
+    const sig = [S.run.state, o, S.run.error, lastUserId(), S.alert].join("|");
+    if (sig === noticeSig) return;
+    noticeSig = sig;
+    notice.replaceChildren();
     if (S.run.state === "uncertain") notice.append(reviewForm());
-    else if (running) return;
+    else if (running) { /* a reply is in progress: no notice */ }
     else if (S.run.error || o === "limit_reached" || o === "failed") notice.append(problemNotice(S.run.error));
-    else if (OUTCOME_NOTES[o] && lastUserId()) notice.append(h("div", { class: "notice info" }, h("span", {}, OUTCOME_NOTES[o]), button("Retry", () => retryLast(), "small")));
+    else if (OUTCOME_NOTES[o] && lastUserId()) notice.append(h("div", { class: "notice info" }, h("span", {}, OUTCOME_NOTES[o]),
+      h("div", { class: "row end" }, button("Retry", () => retryLast(), "small"))));
+    if (S.alert) notice.append(h("div", { class: "notice bad", role: "alert" }, h("span", {}, S.alert),
+      h("div", { class: "row end" }, button("Dismiss", () => { S.alert = ""; redraw(); }, "small ghost"))));
   }
 
-  // problemNotice says what went wrong, in plain words, and offers a way forward.
+  // problemNotice says what went wrong, in plain words, and offers a way
+  // forward. Its buttons are small and right-aligned inside the notice.
   function problemNotice(text) {
     const e = explain(text);
-    const actions = h("div", { class: "row" },
-      e.limit ? button("Continue", () => sendText("Please continue."), "small primary") : null,
-      lastUserId() ? button("Try again", () => retryLast(), "small") : null);
+    const actions = h("div", { class: "row end" },
+      lastUserId() ? button("Try again", () => retryLast(), "small") : null,
+      e.limit ? button("Continue", () => sendText("Please continue."), "small primary") : null);
     return h("div", { class: "notice bad", role: "alert" }, h("div", {}, h("strong", {}, e.title), h("p", {}, e.body),
       text ? h("details", { class: "hint" }, h("summary", {}, "Technical detail"), h("pre", {}, text)) : null), actions);
   }
-  function lastUserId() { for (let i = S.messages.length - 1; i >= 0; i--) if (S.messages[i].kind === "user") return S.messages[i].id; return 0; }
-  function retryLast() { return rewind(lastUserId(), ""); }
 
-  // reviewForm lets you confirm you checked an action that may or may not have happened.
+  // lastUserId is the id of your latest message, or 0 when there is none.
+  function lastUserId() { for (let i = S.messages.length - 1; i >= 0; i--) if (S.messages[i].kind === "user") return S.messages[i].id; return 0; }
+
+  // retry sends the chat back to one of your messages; a failure shows as a notice.
+  async function retry(id) { const why = await rewind(id, ""); if (why) problem(why); }
+  function retryLast() { return retry(lastUserId()); }
+
+  // reviewForm lets you confirm you checked an action that may or may not have
+  // happened: say what you found, then mark it reviewed. The text, the field
+  // and the button each have their own place, and a failure shows below them.
   function reviewForm() {
     const note = input("text", "", { maxlength: 2000, required: true, "aria-label": "What you found", placeholder: "For example: I checked and it did not happen" });
-    const f = h("form", { class: "notice warn" }, h("div", {}, h("strong", {}, "An action may or may not have happened"), h("p", {}, "The last tool call did not report back. Check it yourself, write down what you found, then continue.")),
-      note, h("button", { type: "submit", class: "btn small" }, "Mark as reviewed"));
+    const mark = h("button", { type: "submit", class: "btn small primary" }, "Mark as reviewed");
+    const foot = h("div", { class: "row end" }, mark);
+    const f = h("form", { class: "notice warn" }, h("div", { class: "grow stack" },
+      h("div", {}, h("strong", {}, "An action may or may not have happened"), h("p", {}, "The last tool call did not report back. Check it yourself, write down what you found, then continue.")),
+      note, foot));
+    let err = null;
     f.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const r = await api("POST", "/api/conversations/" + S.id + "/resolve", { note: note.value });
-      if (!r.ok) toast(errMsg(r), "bad"); else announce("Chat unlocked.");
+      if (err) { err.remove(); err = null; }
+      const r = await busy(mark, "Saving…", () => api("POST", "/api/conversations/" + S.id + "/resolve", { note: note.value }));
+      if (!r.ok) { err = h("p", { class: "notice bad", role: "alert" }, errMsg(r)); foot.before(err); return; }
+      toast("Marked as reviewed. Chat unlocked.");
     });
     return f;
   }
 
   // ---- retry and edit ------------------------------------------------------
-  // rewind cuts the chat back to one of your messages and sends it again.
+  // rewind cuts the chat back to one of your messages and sends it again. It
+  // returns "" when it worked, otherwise the reason it did not.
   async function rewind(id, content) {
-    if (!id) { toast("There is no message to retry.", "bad"); return; }
+    if (!id) return "There is no message to retry.";
     const body = { from: id };
     if (content) body.content = content;
     const r = await api("POST", "/api/conversations/" + S.id + "/rewind", body);
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    if (!r.ok) return errMsg(r);
+    S.alert = "";
     S.messages = S.messages.filter((m) => m.id < id);
     S.lastId = S.messages.length ? S.messages[S.messages.length - 1].id : 0;
     S.live = ""; S.editing = 0;
@@ -526,6 +597,7 @@ async function chatView(root, convId) {
     S.run = { state: "running", outcome: "", error: "" };
     S.stick = true;
     redraw();
+    return "";
   }
 
   // ---- stream events -------------------------------------------------------
@@ -600,19 +672,22 @@ async function chatView(root, convId) {
   }
 
   // ---- sending and stopping ------------------------------------------------
+  // sendText sends a message (creating the chat on the first one). A failure
+  // shows as a notice above the composer and keeps the typed text.
   async function sendText(text) {
     if (!text.trim()) return false;
     if (!S.hasModel) { location.hash = "#/settings/models"; return false; }
     let id = S.id;
     if (!id) {
       const c = await api("POST", "/api/conversations");
-      if (!c.ok) { toast(errMsg(c), "bad"); return false; }
+      if (!c.ok) { problem(errMsg(c)); return false; }
       id = c.data.id;
     }
     sendBtn.disabled = true;
     const r = await api("POST", "/api/conversations/" + id + "/messages", { content: text });
     sendBtn.disabled = false;
-    if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+    if (!r.ok) { problem(errMsg(r)); return false; }
+    S.alert = "";
     if (!S.id) { await Convs.load(); location.hash = "#/chat/" + id; return true; }
     S.pending.push({ id: r.data.id, content: text, opt: true });
     S.run = { state: "running", outcome: "", error: "" };
@@ -620,16 +695,22 @@ async function chatView(root, convId) {
     redraw();
     return true;
   }
+
+  // send takes the text from the composer and clears it once it is sent.
   async function send() {
     const text = box.value;
     if (await sendText(text)) { box.value = ""; autosize(); box.focus(); }
   }
+
+  // stop asks the server to end the reply in progress.
   async function stop() {
     stopBtn.disabled = true;
     const r = await api("POST", "/api/conversations/" + S.id + "/stop");
     stopBtn.disabled = false;
-    if (!r.ok) toast(errMsg(r), "bad"); else announce("Stopping.");
+    if (!r.ok) problem(errMsg(r)); else announce("Stopping.");
   }
+
+  // autosize grows the composer with its text, up to a limit.
   function autosize() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 220) + "px"; }
   form.addEventListener("submit", (e) => { e.preventDefault(); send(); });
   box.addEventListener("input", autosize);

@@ -1,6 +1,9 @@
 // Falco web UI: the entry script. It handles first-time setup and login, the
-// shell (sidebar, top bar), hash-based routing between Chat, Tasks, the core pages
-// (Review, Contacts, Timers) and Settings, the background-activity badge and the notification bell (notes.js). The Tasks screen is in tasks.js.
+// shell (sidebar, top bar), hash-based routing between Chat, Tasks, the core
+// pages (Review, Contacts, Timers) and Settings, the background-activity pill
+// and the approval pop-up. The notification bell is in notes.js, the chat in
+// chat.js and the Tasks screen in tasks.js. Layout and feedback rules are in
+// docs/design-language.md.
 "use strict";
 
 let leaveView = null; // cleanup for the screen currently shown
@@ -23,22 +26,42 @@ function setTop(title, actions, state) {
 
 // ---- sidebar ---------------------------------------------------------------
 
+// narrow is true below 860 px, where the sidebar is a drawer over the page.
 const narrow = () => window.matchMedia && window.matchMedia("(max-width: 859px)").matches;
 
-// setSide opens or closes the sidebar and keeps the toggle button's label honest.
+// setSide opens or closes the sidebar and keeps the toggle button's label
+// honest. On wide screens the choice is remembered; the narrow drawer is not.
 function setSide(open) {
   const app = $("app");
   if (narrow()) { app.classList.toggle("side-open", open); app.classList.remove("collapsed"); }
-  else { app.classList.toggle("collapsed", !open); app.classList.remove("side-open"); localStorage.setItem("falco.side", open ? "open" : "closed"); }
+  else {
+    app.classList.toggle("collapsed", !open); app.classList.remove("side-open");
+    try { localStorage.setItem("falco.side", open ? "open" : "closed"); } catch (e) { /* storage is off: the choice just is not remembered */ }
+  }
   const t = $("side-toggle");
   t.setAttribute("aria-expanded", String(open));
   t.setAttribute("aria-label", open ? "Hide sidebar" : "Show sidebar");
+}
+
+// sideWanted says whether the sidebar should start open: always closed as a
+// drawer, otherwise as the user last left it.
+function sideWanted() {
+  if (narrow()) return false;
+  try { return localStorage.getItem("falco.side") !== "closed"; } catch (e) { return true; }
 }
 const sideOpen = () => (narrow() ? $("app").classList.contains("side-open") : !$("app").classList.contains("collapsed"));
 
 // ---- sign in -----------------------------------------------------------------
 
-// showAuth shows the setup or login form depending on the server state.
+// authBrand is the Falco mark and name shown at the top of the sign-in card.
+function authBrand() {
+  return h("div", { class: "brand big" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), h("span", { class: "brand-name" }, "Falco"));
+}
+
+// showAuth shows the setup or login form depending on the server state. The
+// form is the card itself, so the card's own gap spaces every field and the
+// single full-width button ends it. Errors appear as an inline notice just
+// above that button.
 async function showAuth() {
   if (leaveView) { leaveView(); leaveView = null; }
   Convs.stop();
@@ -46,33 +69,45 @@ async function showAuth() {
   Notes.stop();
   csrf = "";
   $("app").hidden = true;
+  $("skip").hidden = true;
   const box = $("auth");
   box.hidden = false;
-  const brand = h("div", { class: "brand big" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), h("span", { class: "brand-name" }, "Falco"));
   const st = await api("GET", "/api/auth/state");
-  if (!st.ok) { box.replaceChildren(h("div", { class: "auth-card" }, brand, h("p", { class: "notice bad", role: "alert" }, errMsg(st)))); return; }
+  if (!st.ok) {
+    box.replaceChildren(h("div", { class: "auth-card" }, authBrand(),
+      h("p", { class: "notice bad", role: "alert" }, errMsg(st)),
+      button("Try again", () => showAuth(), "primary wide-btn")));
+    return;
+  }
   const setup = !!st.data.setup_required;
   const pw = input("password", "", { autocomplete: setup ? "new-password" : "current-password", required: true, minlength: setup ? 15 : 1 });
   const pw2 = input("password", "", { autocomplete: "new-password", required: true });
-  const out = h("div", { "aria-live": "polite" });
   const go = h("button", { type: "submit", class: "btn primary wide-btn" }, setup ? "Create password and start" : "Log in");
-  const form = h("form", { class: "stack" },
+  const form = h("form", { class: "auth-card" }, authBrand(),
+    h("h1", {}, setup ? "Set up Falco" : "Welcome back"),
+    h("p", { class: "lede" }, setup ? "Choose the password that protects this installation. It stays on this computer." : "Log in to continue."),
     field(setup ? "Choose a password" : "Password", pw, setup ? "At least 15 characters. Several words in a row work well. There is no email recovery, so keep it somewhere safe." : undefined),
-    setup ? field("Repeat the password", pw2) : null, out, go);
+    setup ? field("Repeat the password", pw2) : null, go);
+  let problem = null;
+  // showProblem puts one error notice above the button, replacing any earlier one.
+  const showProblem = (text) => {
+    if (problem) problem.remove();
+    problem = h("p", { class: "notice bad", role: "alert" }, text);
+    form.insertBefore(problem, go);
+  };
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (setup && pw.value !== pw2.value) { out.replaceChildren(h("p", { class: "notice bad" }, "The two passwords are different. Type them again.")); pw2.focus(); return; }
+    if (problem) { problem.remove(); problem = null; }
+    if (setup && pw.value !== pw2.value) { showProblem("The two passwords are different. Type them again."); pw2.focus(); return; }
     const r = await busy(go, "Please wait…", async () => {
       if (setup) { const s = await api("POST", "/api/auth/setup", { password: pw.value }); if (!s.ok) return s; }
       return api("POST", "/api/auth/login", { password: pw.value });
     });
     pw.value = ""; pw2.value = "";
-    if (!r.ok) { out.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+    if (!r.ok) { showProblem(errMsg(r)); pw.focus(); return; }
     start();
   });
-  box.replaceChildren(h("div", { class: "auth-card" }, brand,
-    h("h1", {}, setup ? "Set up Falco" : "Welcome back"),
-    h("p", { class: "lede" }, setup ? "Choose the password that protects this installation. It stays on this computer." : "Log in to continue."), form));
+  box.replaceChildren(form);
   pw.focus();
 }
 
@@ -83,7 +118,8 @@ async function start() {
   csrf = s.data.csrf_token;
   $("auth").hidden = true;
   $("app").hidden = false;
-  setSide(narrow() ? false : localStorage.getItem("falco.side") !== "closed");
+  $("skip").hidden = false;
+  setSide(sideWanted());
   const inst = await api("GET", "/api/instructions");
   if (inst.ok && inst.data.agent_name) agentName = inst.data.agent_name;
   await Convs.load();
@@ -112,12 +148,20 @@ async function route() {
   const token = {};
   route.token = token;
   let cleanup;
-  if (id === "chat") cleanup = await chatView(main, parts[1] || "");
-  else {
-    Convs.setCurrent("");
-    if (id === "tasks") { setTop("Tasks", [], null); cleanup = await tasksView(main, parts[1] || ""); }
-    else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id); }
-    else { setTop("Settings", [], null); cleanup = await settingsView(main, parts[1]); }
+  try {
+    if (id === "chat") cleanup = await chatView(main, parts[1] || "");
+    else {
+      Convs.setCurrent("");
+      if (id === "tasks") { setTop("Tasks", [], null); cleanup = await tasksView(main, parts[1] || ""); }
+      else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id); }
+      else { setTop("Settings", [], null); cleanup = await settingsView(main, parts[1]); }
+    }
+  } catch (e) {
+    console.error(e);
+    // A screen that fails to build must not leave a blank page: say so, with a way out.
+    if (route.token === token) main.replaceChildren(h("div", { class: "page" },
+      h("p", { class: "notice bad", role: "alert" }, "This page could not be shown. Reload the page to try again.")));
+    return;
   }
   if (route.token !== token) { if (cleanup) cleanup(); return; } // a newer navigation won
   leaveView = cleanup;
@@ -133,18 +177,24 @@ function buildShell() {
   nc.replaceChildren(icon("plus"), h("span", {}, "New chat"));
   nc.addEventListener("click", () => { if (location.hash === "#/chat" || location.hash === "") route(); else location.hash = "#/chat"; });
   $("side-toggle").replaceChildren(icon("menu"));
-  $("side-toggle").addEventListener("click", () => setSide(!sideOpen()));
+  $("side-toggle").addEventListener("click", () => { setSide(!sideOpen()); if (narrow() && sideOpen()) setTimeout(() => $("new-chat").focus(), 50); });
   $("scrim").addEventListener("click", () => setSide(false));
   $("side").addEventListener("keydown", (e) => { if (e.key === "Escape" && narrow()) { setSide(false); $("side-toggle").focus(); } });
+  // Crossing the 860 px line switches between drawer and fixed sidebar, so reset to that mode's default.
+  if (window.matchMedia) window.matchMedia("(max-width: 859px)").addEventListener("change", () => { if (!$("app").hidden) setSide(sideWanted()); });
   Convs.mount($("side-convs"));
   Notes.mount();
 }
 
 // ---- background activity ------------------------------------------------------
 
-// Activity watches for tasks that are running and shows a small pulsing badge
-// in the top bar and on the Tasks link, on every screen. Chat reads the
-// per-chat counts to show that the agent is waiting on a worker.
+// navCount is the small number at the right of a sidebar link. Its unit is
+// read out by screen readers; steady is for counts that wait for the user
+// rather than ones that are still moving.
+function navCount(n, unit, steady) {
+  return h("span", { class: "nav-count" + (steady ? " steady" : "") }, String(n), h("span", { class: "sr-only" }, " " + unit));
+}
+
 // Held messages already shown in the approval dialog, so "Decide later" is
 // respected until a new request arrives.
 const offeredApprovals = new Set();
@@ -168,15 +218,18 @@ async function offerApprovals() {
         const card = heldCard(m, (ok) => { if (!ok) return; document.dispatchEvent(new Event("review-changed")); card.remove(); if (!list.children.length) close(true); });
         list.append(card);
       });
-      return h("div", { class: "dialog-body stack" },
+      return h("div", { class: "dialog-body" },
         h("p", { class: "hint" }, "Your agent wants to message someone you have not approved yet. Nothing is sent until you approve."), list,
-        h("div", { class: "row end" }, button("Decide later", () => close(null), "ghost")));
+        dialogFoot(button("Decide later", () => close(null), "ghost")));
     }, true);
   } finally {
     askingApproval = false;
   }
 }
 
+// Activity watches for tasks that are running and shows a small pulsing pill
+// in the top bar and a count on the Tasks link, on every screen. Chat reads the
+// per-chat counts to show that the agent is waiting on a worker.
 const Activity = {
   total: 0, byChat: {}, timer: null, listeners: new Set(),
 
@@ -193,14 +246,14 @@ const Activity = {
     const link = document.querySelector('#rail-links a[data-id="tasks"]');
     if (link) {
       link.querySelector(".nav-count")?.remove();
-      if (this.total) link.append(h("span", { class: "nav-count", "aria-label": this.total + " running" }, String(this.total)));
+      if (this.total) link.append(navCount(this.total, "running", false));
     }
     const rv = r.data.review || {};
     const waiting = (rv.held || 0) + (rv.quarantined || 0);
     const rl = document.querySelector('#rail-links a[data-id="review"]');
     if (rl) {
       rl.querySelector(".nav-count")?.remove();
-      if (waiting) rl.append(h("span", { class: "nav-count steady", "aria-label": waiting + " waiting for review" }, String(waiting)));
+      if (waiting) rl.append(navCount(waiting, "waiting for review", true));
     }
     if (rv.held) offerApprovals();
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed

@@ -1,102 +1,152 @@
 # Design language
 
-The rules every page of the web interface follows. They live in
-`internal/web/static/app.css` (tokens and components) and `ui.js` (helpers).
-New screens reuse these parts; they do not add one-off styling.
+The rules every screen of the web interface follows. Tokens and components live
+in `internal/web/static/app.css`; shared building blocks live in `ui.js`. A new
+screen uses these parts and the placement rules below. It does not add
+one-off styling, margins or sizes. `internal/web/design_test.go` enforces the
+token rules and the palette contrast.
 
-## Identity: "Stoop"
+## Identity
 
-Cool slate neutrals, one signal amber, tight radii, quiet hairline borders and
-no decoration that carries no meaning. It should look precise and calm, like
-an instrument, not like a toy or a desktop-toolkit default. Dark mode follows
-the system setting and uses the same roles.
+Calm, precise and light: neutral greys, near-black ink for the main action,
+one blue for "selected, on or a link", hairline borders, tight radii and no
+shadows except on things that float. Dark mode follows the system setting and
+uses the same roles. No decorative colour, gradients or glow.
 
-## Tokens
+| Role | Token | Used for |
+| --- | --- | --- |
+| Ink | `--ink` / `--on-ink` | The primary button. Nothing else is filled dark. |
+| Accent (blue) | `--accent`, `--accent-soft`, `--on-accent` | Links, the selected nav item and tab, switches that are on, the focus ring, progress. |
+| Status | `--ok`, `--warn`, `--bad`, `--info` (+ `-soft`) | Pills, notices, toasts. Always with a word or icon. |
+| Surfaces | `--bg` page, `--side` sidebar, `--surface` cards, `--raised` wells and table heads, `--hover` | |
+| Lines | `--line` decorative hairlines, `--control` borders of inputs and buttons (3:1) | |
 
-All tokens are at the top of `app.css`. Rules below them use tokens only; a
-test (`internal/web/design_test.go`) fails on raw colours, font sizes or radii.
+## Type
 
-| Group | Tokens |
+System font stack (the content security policy allows no external fonts).
+Six sizes, one job each. Nothing else.
+
+| Token | Size | Job |
+| --- | --- | --- |
+| `--t-xs` | 12 | Meta lines, table heads, counts, pills |
+| `--t-sm` | 13 | Hints, secondary text, small buttons |
+| `--t-base` | 14 | Everything else: body, labels, controls, table cells, names |
+| `--t-md` | 16 | Card and section titles; chat messages |
+| `--t-lg` | 20 | Page title (one per screen) |
+| `--t-xl` | 24 | Sign-in and empty chat only |
+
+Weights: 400 text, 500 buttons and nav, 600 names, titles and table heads.
+A name inside a card (a provider, a calendar) is `--t-base` 600, so it is
+never visually louder than the card title above it.
+
+## Shape and spacing
+
+Radii: `--r-1` 4 (tiny chips), `--r-2` 6 (buttons, inputs, menus), `--r-3` 10
+(cards, dialogs, tables), `--r-pill`. Spacing: `--s1`..`--s6` = 4, 8, 12, 16,
+24, 32. Controls are 36 px high (small 28, icon 32); never below 24.
+
+**Space is set by the container with `gap`, never by margins on children.**
+
+| Where | Rule |
 | --- | --- |
-| Surfaces | `--bg`, `--side`, `--surface`, `--raised`, `--hover` |
-| Text and lines | `--text`, `--muted`, `--line` (decorative hairlines), `--control` (borders of inputs and buttons, 3:1) |
-| Amber | `--accent` (fills primary actions, always with `--accent-text`), `--accent-ink` (amber as text, links, tab lines, indicators), `--accent-soft` |
-| Status | `--ok`, `--warn`, `--bad`, `--info`, each with `-soft`; `--ok-solid` and `--warn-solid` for dots and bars |
-| Type | `--t-xs` .75, `--t-sm` .875, `--t-base` 1, `--t-md` 1.125, `--t-lg` 1.375, `--t-xl` 1.75 rem; system font stack (the content security policy allows no external fonts) |
-| Shape | `--r-1` 4, `--r-2` 8 (controls), `--r-3` 12 (cards and dialogs), `--r-pill` |
-| Spacing | `--s1`..`--s6` |
-| Other | `--focus`, `--scrim`, `--shadow-2` (menus, dialogs and toasts only) |
+| Between sections on a page | 24 (`.stack-lg`) |
+| Between cards in a list | 16 (`.stack`) |
+| Inside a card: header, body items | 16 between every direct child (`.card-body` gap) |
+| Card padding | 20 on all sides, head, body and foot alike |
+| Label, control, hint in a field | 8 |
+| Buttons side by side | 8 |
+| Table cell | 12 vertical, 16 horizontal |
 
-Amber and the warning colour are close in hue, so a warning always carries an
-icon and a word; amber is for things you can act on.
+## Screen anatomy
 
-## Feedback: which one to use
+1. **Page head** (`pageHead(title, lede, action)`): title (`--t-lg`) left,
+   the page's one main action right, a one-line lede below. Nothing else sits
+   above the content.
+2. **Content**: a column at most 960 px wide, sections 24 apart.
+3. **Section**: an optional section head (`--t-md` title, hint, action right)
+   followed by a card or table.
+
+## Cards
+
+`card({ title, hint, status, actions, body, foot })` is the only card. Its parts
+are always in this order:
+
+1. **Head**: title (`--t-md` 600) and hint (`--t-sm` muted) at the left; at the
+   right, either a status pill or header actions.
+2. **Body**: fields, setting rows, notices, tables. 16 between children.
+3. **Foot** (only if the card has a save or main action): a tinted band with a
+   top hairline. Buttons are **right-aligned, primary last**. A destructive
+   action sits alone at the far left as a ghost danger button.
+
+A card holds one subject. Do not put a toggle, a result and a button in one
+loose row; give each its own row in the body and put the buttons in the foot.
+
+## Where things go
+
+| Element | Placement |
+| --- | --- |
+| Save, Test and save, Apply | Card foot, right, primary last |
+| Remove, Delete | Card foot, far left, ghost danger; or the last icon in a table row |
+| Add something (provider, server, contact) | Right side of the section head or page head; repeated in an empty state |
+| Row actions in a table | Last column, right-aligned, small ghost buttons or icon buttons |
+| On/off settings | A **setting row** (`settingRow(label, hint, control)`): text left, switch right, in the body. Never in a foot. |
+| Dialog buttons | Right-aligned in the dialog foot: Cancel (ghost) then the action |
+| Status of an object | A pill in the card head or a table column. Ongoing state in text ("Last checked 3 min ago") sits in the body, left. |
+
+Buttons: **primary** (ink) is the one main action per card or page;
+**secondary** (outlined) is any other action; **ghost** is quiet or in-row;
+**danger** is red text and is confirmed when it cannot be undone. One primary
+per card.
+
+## Lists and tables
+
+A collection of simple records is a **table** (`dataTable(columns, items,
+opts)`), the same one used by Tasks. One record per row, one line per row,
+each fact in its own column: name first (600), then status pill, then plain
+facts, then actions. Long text is cut with an ellipsis and shown in full in the
+detail dialog. Do not stack facts on two lines inside a cell. Below 680 px
+each row becomes a labelled block.
+
+A record that has its own controls, results or tabs (an account, a tool
+server) is a **card** with the same anatomy as above, stacked 16 apart.
+
+## Feedback
 
 | Situation | Use |
 | --- | --- |
-| Something you just did worked ("Saved.") | `toast(text)` |
-| Something you just did failed | An inline `.notice.bad` next to the control, and `toast(text, "bad")` if the control is out of view |
-| A problem that stays until fixed | Inline `.notice` (`bad`, `warn`, `info`) |
-| An ongoing state (checking, connected, last checked) | `statusLight` or `pill` |
-| Something that happened while you were away | The notification bell |
+| Something you just did worked | `toast(text)` |
+| Something you just did failed | Inline notice next to the control, plus `toast(text, "bad")` if it is out of view |
+| A problem that stays until fixed | Inline `.notice` (`bad`, `warn`, `info`) at the top of the card body |
+| An ongoing state | `statusLight`, `pill` or text |
+| Happened while you were away | The notification bell |
 
-Errors never rely on a toast alone. Toasts have four kinds: `ok` (default),
-`info`, `warn`, `bad`. Each shows an icon and words and has a dismiss button.
-`ok` and `info` are announced politely and fade after 5 seconds (hover or focus
-keeps them); `warn` and `bad` are announced at once and stay until dismissed.
-Notices, toasts and the notification pop-up share one look: soft status
-background, a 3px status edge, icon plus words.
+Toasts have four kinds (`ok`, `info`, `warn`, `bad`), an icon, words and a
+dismiss button. `ok` and `info` fade after 5 s (hover or focus keeps them);
+`warn` and `bad` are announced at once and stay until dismissed. Errors never
+rely on a toast alone.
 
-## Principles
+## Empty states
 
-1. **One record, one row or card.** Never run facts together in a single line
-   of text. Name first, then separate facts (status, channel, time), then actions.
-2. **Words carry meaning, colour only supports it.** A status is always a word
-   (a *pill*), never just a coloured dot.
-3. **The primary action is obvious.** One filled button per card or page header.
-   Secondary actions are plain buttons, quiet ones are ghost buttons, and
-   destructive ones are red and confirmed when they cannot be undone.
-4. **Decide where you are.** An approval request appears where the user already
-   is: a dialog over the current page, with the Review page and a sidebar
-   count as the fallback. Both use the same card.
-5. **Empty states explain.** They say what will appear and when.
+Inside the place the content would be: icon, a one-line title (`--t-base`
+600), one muted sentence saying what will appear, and the main action if the
+user can create something.
 
-## Spacing
+## Accessibility (WCAG 2.2 AA)
 
-One scale: 4, 8, 12, 16, 24, 32 px (`--s1` to `--s6`).
+- Text 4.5:1; control borders, focus rings and status graphics 3:1, in both
+  colour schemes. `design_test.go` checks the token pairs.
+- Everything works by keyboard; focus is always visible (2 px accent ring).
+- Targets are at least 24 px.
+- Status never relies on colour alone: pills and lights carry words, icons have
+  text alternatives.
+- Layout reflows at 320 px; tables become labelled blocks; nothing scrolls
+  sideways except code and wide Markdown tables.
+- Motion stops when the system asks for less.
+- Not yet verified by people or tools: screen readers, browser rendering, 200%
+  zoom and text-spacing overrides.
 
-- Gap between cards or rows in a list: 16 (`.stack`).
-- Gap between page sections: 24 (`.stack-lg`).
-- Card padding: 16. Header, body and footer are separate bands (`.card-top`,
-  `.card-body`, `.card-foot`).
-- Cards have no outer margin; the container's gap sets the space, so it is
-  always equal.
+## Responsive
 
-## Components
-
-| Part | Use |
-| --- | --- |
-| `.page-head` | Page title, one-line intro, page-level action (right). |
-| `.section-head` | Section title with an action on the right and a hint below. |
-| `.subtabs` + `.count` | Switching between peers on one page (Review). Counts show what needs attention. |
-| `.rows` > `li` | Lists of people or items: `.row-main` (title, sub, facts) and `.row-actions`. |
-| `.card.flush` | A message or account: `.card-top`, `.card-body`, `.card-foot`. |
-| `pill(text, kind)` | Status word: `ok`, `warn`, `bad`, `info` or neutral. |
-| `metaLine(...)` | Quiet line of small facts (who, when). |
-| `emptyState(icon, title, text)` | Empty list. |
-| `icon(name)` | One shape per meaning. No two navigation entries share an icon. |
-
-## Accessibility
-
-- Text contrast 4.5:1, controls, focus rings and status graphics 3:1, in both colour sets. `internal/web/design_test.go` checks the token pairs.
-- Everything works with the keyboard. Tabs use arrow keys; focus is always visible.
-- Targets are at least 24 px (WCAG 2.2 minimum); in practice 26 px for dismiss icons, 32 px for small buttons and 40 px by default.
-- Layout reflows at 320 px: rows and card footers wrap, nothing scrolls sideways.
-- Animation stops when the system asks for less motion.
-- Status icons and dots have a text alternative; colour is never the only cue.
-- Not yet verified by people or tools: screen readers, browser rendering, 200% zoom and text-spacing overrides. Contrast and token rules are checked by tests only.
-
-## Responsive behaviour
-
-Below 860 px the sidebar becomes a drawer. Below 680 px a row's actions move
-under its text. The page column is at most 1080 px wide.
+Below 860 px the sidebar is a drawer and settings navigation becomes a row of
+tabs. Below 680 px tables become labelled blocks and card feet stack their
+buttons full-width.

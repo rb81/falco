@@ -4,11 +4,13 @@
 // arrive together are grouped in that card with back, forward and close
 // controls. The bell panel lets you mark items read, delete them, and change
 // which pop-ups you want. The server keeps the list; the pop-up choices are
-// kept in this browser.
+// kept in this browser. Failures show as a notice inside the panel; bulk
+// actions confirm with a toast.
 "use strict";
 
 const Notes = {
   items: [], unread: 0, known: null, timer: null, open: false, view: "list",
+  err: "", sig: "", gearBtn: null, backBtn: null,
   group: [], at: 0, hide: null, hover: false,
   prefs: { popups: true, replies: true, tasks: true },
 
@@ -18,23 +20,45 @@ const Notes = {
     this.btn = h("button", { type: "button", class: "icon-btn bell", "aria-label": "Notifications", "aria-expanded": "false", "aria-controls": "note-panel" }, icon("bell"));
     this.badge = h("span", { class: "bell-badge", hidden: true });
     this.btn.append(this.badge);
-    this.panel = h("div", { id: "note-panel", class: "note-panel", hidden: true, role: "region", "aria-label": "Notifications" });
+    this.panel = h("div", { id: "note-panel", class: "note-panel", hidden: true, role: "region", "aria-label": "Notifications", tabindex: "-1" });
     this.btn.addEventListener("click", () => this.toggle(!this.open));
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.open) { this.toggle(false); this.btn.focus(); } });
-    document.addEventListener("click", (e) => { if (this.open && !$("note-wrap").contains(e.target)) this.toggle(false); });
+    // A dialog opened from the panel (for example "Delete all") is outside it,
+    // so clicks and Escape inside such a dialog must not close the panel.
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.open && !document.querySelector("dialog[open]")) { this.toggle(false); this.btn.focus(); } });
+    // The click path is fixed when the click starts. Testing e.target instead
+    // would wrongly close the panel after a button inside it redrew the panel
+    // or closed a dialog (that button is no longer in the page by then).
+    document.addEventListener("click", (e) => {
+      if (!this.open) return;
+      const path = e.composedPath();
+      if (!path.includes($("note-wrap")) && !path.some((el) => el.tagName === "DIALOG")) this.toggle(false);
+    });
     $("note-wrap").replaceChildren(this.btn, this.panel);
   },
 
-  // savePrefs remembers the pop-up choices in this browser.
+  // savePrefs remembers the pop-up choices in this browser. It throws when
+  // the browser refuses to store them.
   savePrefs() { localStorage.setItem("falco.notes", JSON.stringify(this.prefs)); },
 
-  // toggle opens or closes the panel (always starting on the list).
+  // toggle opens or closes the panel (always starting on a fresh list).
   toggle(on) {
     this.open = on;
     this.view = "list";
+    this.err = "";
+    this.sig = "";
     this.panel.hidden = !on;
     this.btn.setAttribute("aria-expanded", String(on));
     if (on) { this.closePop(); this.draw(); }
+  },
+
+  // show switches the panel between the list and the settings, and puts the
+  // keyboard focus on the button that leads back, since the one pressed is gone.
+  show(view) {
+    this.view = view;
+    this.err = "";
+    this.sig = "";
+    this.draw();
+    (view === "settings" ? this.backBtn : this.gearBtn).focus();
   },
 
   // refresh loads the list. Items not seen on an earlier load pop up; the
@@ -51,7 +75,7 @@ const Notes = {
     this.badge.textContent = this.unread > 99 ? "99+" : String(this.unread);
     this.btn.setAttribute("aria-label", this.unread ? "Notifications, " + this.unread + " unread" : "Notifications");
     if (fresh.length && !this.open) this.pop(fresh.reverse()); // oldest first, so the newest is shown
-    if (this.open) this.draw();
+    if (this.open) this.draw(); // draw skips the work when the list is unchanged
   },
 
   // wanted is false for pop-ups the user switched off, and for a reply to the
@@ -93,7 +117,9 @@ const Notes = {
     this.arm();
   },
 
-  // drawPop renders the card for the current group.
+  // drawPop renders the card for the current group. A problem is marked with an
+  // alert icon and the word "Problem" (hidden, for screen readers), not only
+  // with the red edge.
   drawPop() {
     const n = this.group[this.at];
     if (!n) { this.closePop(); return; }
@@ -106,9 +132,9 @@ const Notes = {
         iconButton("next", "Next notification", () => this.step(1), "mini"),
       ] : null,
       iconButton("x", many ? "Dismiss all" : "Dismiss", () => this.closePop(), "mini"));
-    const text = [h("strong", {}, n.title), n.body ? h("span", { class: "pop-body" }, n.body) : null];
-    const card = h("div", { class: "pop" + (many ? " stacked" : "") + (bad ? " bad" : ""), role: "status" },
-      h("span", { class: "pop-dot", "aria-hidden": "true" }),
+    const text = [h("strong", {}, bad ? h("span", { class: "sr-only" }, "Problem: ") : null, n.title), n.body ? h("span", { class: "pop-body" }, n.body) : null];
+    const card = h("div", { class: "pop" + (many ? " stacked" : "") + (bad ? " bad" : "") },
+      bad ? icon("alert") : null,
       n.link ? h("a", { class: "pop-text", href: n.link, onclick: () => this.closePop() }, text) : h("div", { class: "pop-text" }, text),
       controls);
     card.addEventListener("mouseenter", () => { this.hover = true; clearTimeout(this.hide); });
@@ -120,48 +146,94 @@ const Notes = {
 
   // ---- bell panel -------------------------------------------------------
 
-  // act runs one change on the server, then reloads the list.
-  async act(method, path) {
+  // act runs one change on the server, then reloads the list. A failure shows
+  // as a notice in the panel; done, if given, is the toast for a success.
+  async act(method, path, done) {
     const r = await api(method, path);
-    if (!r.ok) toast(errMsg(r), "bad");
+    this.err = r.ok ? "" : errMsg(r);
+    if (r.ok && done) toast(done);
     await this.refresh();
+    if (this.open) this.draw();
   },
 
-  // draw renders the panel: the list, or the settings view.
+  // clearAll deletes every notification, after asking, since that cannot be undone.
+  async clearAll() {
+    if (!this.items.length) return;
+    if (!await confirmDialog("Delete all notifications?", "The whole list is removed for good.", "Delete all", true)) return;
+    this.act("DELETE", "/api/notifications", "All notifications deleted.");
+  },
+
+  // draw renders the panel: the list, or the settings view. It skips the work
+  // when nothing it shows has changed, so a refresh never replaces a button
+  // while it is being pressed, and keeps focus inside the panel.
   draw() {
-    if (this.view === "settings") { this.drawSettings(); return; }
-    const head = h("div", { class: "note-head" }, h("strong", {}, "Notifications"),
+    const sig = this.view + "|" + this.err + "|" + this.items.map((n) => n.id + (n.read ? "r" : "u")).join(",");
+    if (sig === this.sig) return;
+    this.sig = sig;
+    const had = this.panel.contains(document.activeElement);
+    if (this.view === "settings") this.drawSettings(); else this.drawList();
+    if (had && !this.panel.contains(document.activeElement)) this.panel.focus();
+  },
+
+  // problemNotice is the panel's inline error, or nothing.
+  problemNotice() { return this.err ? h("p", { class: "notice bad", role: "alert" }, this.err) : null; },
+
+  // drawList shows the notifications, unread first.
+  drawList() {
+    this.gearBtn = iconButton("gear", "Notification settings", () => this.show("settings"), "mini");
+    const head = h("div", { class: "note-head" }, h("h2", {}, "Notifications"),
       h("span", { class: "note-tools" },
-        iconButton("checks", "Mark all as read", () => this.act("POST", "/api/notifications/read-all"), "mini"),
-        iconButton("trash", "Delete all", () => this.act("DELETE", "/api/notifications"), "mini"),
-        iconButton("gear", "Notification settings", () => { this.view = "settings"; this.draw(); }, "mini")));
+        iconButton("checks", "Mark all as read", () => this.act("POST", "/api/notifications/read-all", "All notifications marked as read."), "mini"),
+        iconButton("trash", "Delete all", () => this.clearAll(), "mini"),
+        this.gearBtn));
     const fresh = this.items.filter((n) => !n.read), older = this.items.filter((n) => n.read);
     const section = (label, list) => (list.length ? [h("h3", { class: "note-label" }, label), h("ul", { class: "note-list" }, list.map((n) => this.row(n)))] : []);
     const body = this.items.length ? [section("New", fresh), section("Earlier", older)]
-      : h("p", { class: "hint note-empty" }, "Nothing yet. Finished tasks and new replies will show up here.");
-    fill(this.panel, head, body);
+      : emptyState("bell", "Nothing yet", "Finished tasks and new replies will show up here.");
+    fill(this.panel, head, this.problemNotice(), body);
   },
 
-  // drawSettings shows which pop-ups to display.
+  // setPref saves one pop-up choice. If the browser refuses to store it the
+  // switch goes back and the panel says why.
+  setPref(key, value) {
+    const old = this.prefs[key];
+    this.prefs[key] = value;
+    try { this.savePrefs(); } catch (e) {
+      this.prefs[key] = old;
+      this.err = "This browser would not save the choice. Check that it allows Falco to store settings.";
+      this.sig = "";
+      this.draw();
+      return false;
+    }
+    this.err = "";
+    return true;
+  },
+
+  // drawSettings shows which pop-ups to display: one setting row per choice,
+  // the switch on the right.
   drawSettings() {
-    const pref = (key, label) => switchEl(label, this.prefs[key], (v) => { this.prefs[key] = v; this.savePrefs(); }).el;
+    const pref = (key, label, hint) => settingRow(label, hint, switchEl(label, this.prefs[key], (v) => this.setPref(key, v), ["Off", "On"]).el);
+    this.backBtn = iconButton("back", "Back to notifications", () => this.show("list"), "mini");
     fill(this.panel,
-      h("div", { class: "note-head" }, iconButton("back", "Back to notifications", () => { this.view = "list"; this.draw(); }, "mini"), h("strong", {}, "Notification settings")),
+      h("div", { class: "note-head" }, h("div", { class: "row" }, this.backBtn, h("h2", {}, "Notification settings"))),
+      this.problemNotice(),
       h("div", { class: "note-prefs" },
-        pref("popups", "Show pop-ups"),
-        pref("replies", "Agent replies"),
-        pref("tasks", "Task updates"),
-        h("p", { class: "hint" }, "Pop-ups last three seconds. Everything still lands in this list. These choices are saved in this browser.")));
+        pref("popups", "Show pop-ups", "A small card in the corner when something new arrives."),
+        pref("replies", "Agent replies", "Pop up when your agent answers a chat you are not looking at."),
+        pref("tasks", "Task updates", "Pop up when a background task finishes or fails."),
+        h("p", { class: "hint" }, "Pop-ups last three seconds. Everything still lands in the list. These choices are saved in this browser.")));
   },
 
   // row renders one notification: text on the left, small actions on the right.
+  // A problem carries a "Problem" pill, so it never relies on colour alone.
   row(n) {
-    const read = () => this.act("POST", "/api/notifications/" + n.id + "/read");
-    const text = [h("strong", {}, n.title), n.body ? h("span", { class: "note-body" }, n.body) : null, h("span", { class: "note-time" }, relTime(n.created_at))];
+    const read = () => { if (!n.read) this.act("POST", "/api/notifications/" + n.id + "/read"); };
+    const bad = n.kind === "task_failed" || n.kind === "reply_problem";
+    const text = [h("strong", {}, n.title), n.body ? h("span", { class: "note-body" }, n.body) : null,
+      h("span", { class: "note-time" }, bad ? [pill("Problem", "bad"), " "] : null, relTime(n.created_at))];
     const main = n.link
       ? h("a", { class: "note-main", href: n.link, onclick: () => { read(); this.toggle(false); } }, text)
       : h("div", { class: "note-main" }, text);
-    const bad = n.kind === "task_failed" || n.kind === "reply_problem";
     return h("li", { class: "note-item" + (n.read ? "" : " unread") + (bad ? " bad" : "") },
       h("span", { class: "note-dot", "aria-hidden": "true" }),
       main,
