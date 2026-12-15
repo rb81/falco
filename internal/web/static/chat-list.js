@@ -69,16 +69,31 @@ const Convs = {
   // refresh never makes the focus jump away.
   draw() {
     if (!this.box) return;
-    const sig = Workspaces.sig() + "|" + this.current + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id]));
+    const sig = Workspaces.sig() + "|" + this.current + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id, c.updated_at]));
     if (sig === this.sig) return;
     this.sig = sig;
     const focused = document.activeElement;
     const keep = focused && this.box.contains(focused) ? focused.getAttribute("href") : null;
-    const loose = this.list.filter((c) => !c.workspace_id || !Workspaces.nameOf(c.workspace_id));
-    fill(this.box, h("h2", { class: "side-label" }, "Recent"),
-      loose.length ? h("ul", { class: "conv-list" }, loose.map((c) => h("li", {}, this.link(c)))) : h("p", { class: "conv-empty" }, "Your chats will appear here."),
-      Workspaces.groups(this.list, (c) => this.link(c)));
+    const chats = this.recent();
+    const loose = chats.filter((c) => !c.workspace_id || !Workspaces.nameOf(c.workspace_id));
+    fill(this.box, Workspaces.groups(chats, (c) => this.link(c)),
+      loose.length ? h("ul", { class: "conv-list", "aria-label": "Chats outside any workspace" }, loose.map((c) => h("li", {}, this.link(c))))
+        : (this.list.length ? null : h("p", { class: "conv-empty" }, "Your chats will appear here.")));
     if (keep) [...this.box.querySelectorAll("a")].find((a) => a.getAttribute("href") === keep)?.focus();
+  },
+
+  // recent returns the chats with the most recently active first, whatever
+  // order the server sent them in. Equal times keep the server's order.
+  recent() {
+    const t = (c) => Date.parse(c.updated_at) || 0;
+    return this.list.map((c, i) => [c, i]).sort((a, b) => t(b[0]) - t(a[0]) || a[1] - b[1]).map((x) => x[0]);
+  },
+
+  // touch refreshes the list soon after a chat had activity, so that chat
+  // floats to the top of its list. Bursts of messages cause one refresh.
+  touch() {
+    if (this.touching) return;
+    this.touching = setTimeout(() => { this.touching = null; this.load(); }, 1500);
   },
 
   // link builds the sidebar link for one chat.

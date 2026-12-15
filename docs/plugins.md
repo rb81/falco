@@ -64,7 +64,19 @@ all show an **Update** button (`POST /api/instances/{id}/upgrade`), because they
 build their rows with `viewOf` (a test enforces this). An instance never
 upgrades if the new version drops one of its secrets or the migrated settings
 are invalid; `PendingUpgrade.Blocked` then says why and the page shows it, so
-nothing stays behind silently. Only built-in plugins upgrade.
+nothing stays behind silently. Only built-in plugins upgrade. A newer version
+with no automatic path (for example a non-built-in row) is also listed, as
+blocked, rather than hidden.
+
+Updates are shown in four places: an **Update available** pill and an **Update**
+button on every instance row, a count pill per plugin in Settings, Plugins, a
+warning notice at the top of Settings listing every outdated instance
+(`GET /api/updates`), and the error a worker gets when a request needs a newer
+version. The update dialog states the version change and the destinations or
+permissions it adds before the user approves.
+
+The voice plugins are protected: `Sync` installs them at every start, on new and
+existing databases, with their default instances.
 
 ## Life cycle: install and uninstall
 

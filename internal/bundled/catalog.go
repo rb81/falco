@@ -29,7 +29,9 @@ type Seed struct {
 // Entry is one bundled plugin.
 type Entry struct {
 	Source string
-	// Protected plugins are installed on first start and cannot be uninstalled.
+	// Protected plugins are installed on every start, also on existing databases,
+	// and cannot be uninstalled. The voice plugins are protected so the Voice
+	// settings always list them; they cost nothing until a model is downloaded.
 	// All others are offered in the catalog and installed on request.
 	Protected bool
 	Seeds     []Seed
@@ -52,8 +54,8 @@ func entries() []Entry {
 		{Source: CalDAV},
 		{Source: SMTP},
 		{Source: IMAP},
-		{Source: STTWhisper, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
-		{Source: TTSKokoro, Module: ttsKokoroModule, Seeds: []Seed{{InstanceID: "tts-kokoro", Name: "Text to speech"}}},
+		{Source: STTWhisper, Protected: true, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
+		{Source: TTSKokoro, Protected: true, Module: ttsKokoroModule, Seeds: []Seed{{InstanceID: "tts-kokoro", Name: "Text to speech"}}},
 	}
 }
 

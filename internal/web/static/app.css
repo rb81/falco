@@ -90,7 +90,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .brand.big { font-size: var(--t-xl); }
 .side-new { padding: var(--s2) var(--s3); }
 .new-chat { width: 100%; justify-content: flex-start; }
-.side-convs { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s1) var(--s2); }
+.side-convs { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s1) var(--s2); display: flex; flex-direction: column; gap: var(--s2); }
 .side-label { font-size: var(--t-xs); color: var(--muted); font-weight: 600; padding: var(--s3) var(--s3) var(--s1); }
 .conv-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .conv { display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 32px; text-align: left; background: none; border: 0; border-radius: var(--r-2); padding: var(--s1) var(--s3); cursor: pointer; text-decoration: none; color: var(--text); }
@@ -532,3 +532,6 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .voice-hint { margin: 0; }
 .talk { min-width: 160px; min-height: 44px; }
 .voice-choices { display: block; }
+.update-slot:empty { display: none; }
+.update-slot ul { margin: var(--s2) 0 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
+progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }

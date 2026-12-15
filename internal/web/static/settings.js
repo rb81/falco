@@ -51,6 +51,9 @@ async function settingsView(root, tabId) {
   const body = h("div", { class: "panel-body" }, h("p", { class: "loading" }, "Loading…"));
   panel.append(pageHead(tab.label, tab.lede),
     h("p", { class: "applied" }, statusLight("ok", "Changes take effect straight away. You do not need to restart Falco.")), body);
+  const updates = h("div", { class: "update-slot" });
+  panel.insertBefore(updates, body);
+  updatesNotice(updates);
   let cleanup = null;
   try {
     if (!tab.raw) cleanup = await tab.build(body);

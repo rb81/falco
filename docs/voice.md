@@ -10,7 +10,7 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
 
 ## Using it
 
-1. Install the voice plugins (Settings, Plugins), then open Settings, **Voice**.
+1. Open Settings, **Voice**. The voice plugins are registered at every start; each row shows its voices, licence, source and size, and a **Download model** button.
 2. Pick a speech recognition plugin, a text-to-speech plugin, a voice and a
    speed. Open a plugin's details, read the hosts, and approve the download.
 3. In a chat, press the microphone button. The text box is replaced by voice

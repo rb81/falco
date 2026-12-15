@@ -59,6 +59,7 @@ type instanceView struct {
 // updateView tells the browser what a waiting plugin update asks for.
 type updateView struct {
 	Version string   `json:"version"`
+	Current string   `json:"current"`
 	Adds    []string `json:"adds"`
 	// Blocked says why the instance cannot move to the new version, if so.
 	Blocked string `json:"blocked,omitempty"`
@@ -74,7 +75,7 @@ func (s *Server) viewOf(ctx context.Context, in plugins.Instance) instanceView {
 		if adds == nil {
 			adds = []string{}
 		}
-		view.Update = &updateView{Version: pending.Version, Adds: adds, Blocked: pending.Blocked}
+		view.Update = &updateView{Version: pending.Version, Current: pending.Current, Adds: adds, Blocked: pending.Blocked}
 	}
 	return view
 }

@@ -118,7 +118,7 @@ async function modelsTab(box) {
       { label: "Name", cls: "main", cell: (p) => p.name },
       { label: "Endpoint", cls: "text", cell: (p) => hostOf(p.settings && p.settings.base_url) || "Not set" },
       { label: "Key", cls: "muted", cell: (p) => (p.configured_secrets && p.configured_secrets.length ? "Key saved" : "No key") },
-      { label: "Status", cell: (p) => pill(p.enabled ? "Enabled" : "Off", p.enabled ? "ok" : "") },
+      { label: "Status", cell: (p) => [pill(p.enabled ? "Enabled" : "Off", p.enabled ? "ok" : ""), updatePill(p)] },
       { label: "Actions", cls: "actions", cell: (p) => [
         button(p.enabled ? "Turn off" : "Turn on", () => toggleProvider(p), "small ghost", { "aria-label": (p.enabled ? "Turn off " : "Turn on ") + p.name }),
         p.update ? button("Update", () => updateInstance(p, render), "small", { "aria-label": "Review the update for " + p.name }) : null,
@@ -134,18 +134,6 @@ async function modelsTab(box) {
   async function toggleProvider(p) {
     const r = await api("PUT", "/api/providers/" + encodeURIComponent(p.id), { enabled: !p.enabled });
     if (!r.ok) toast(errMsg(r), "bad"); else render();
-  }
-
-  // updateInstance shows what a newer plugin version asks for and moves the
-  // instance (provider, tool server or account) to it only after the user agrees.
-  async function updateInstance(inst, after, note) {
-    if (inst.update.blocked) { const msg = inst.name + " cannot update yet: " + inst.update.blocked; if (note) failIn(note, msg); else toast(msg, "bad"); return; }
-    const adds = inst.update.adds.length ? "The new version can: " + inst.update.adds.join("; ") + "." : "The new version asks for nothing new.";
-    if (!await confirmDialog("Update " + inst.name + "?", adds, "Update")) return;
-    const r = await api("POST", "/api/instances/" + encodeURIComponent(inst.id) + "/upgrade");
-    if (!r.ok) { if (note) failIn(note, errMsg(r)); else toast(errMsg(r), "bad"); return; }
-    toast("Updated " + inst.name + ".");
-    after();
   }
 
   // roleCard edits one role (chat, background or guardian) with test-then-save.
@@ -217,6 +205,7 @@ async function modelsTab(box) {
   // presetDialog adds a preset, or edits one when cur is given (the name stays).
   async function presetDialog(cur) {
     if (!models.providers.some((p) => p.enabled)) { toast("Add a provider first.", "bad"); return; }
+    const outdated = models.providers.filter((p) => p.update);
     const done = await openDialog(cur ? "Edit " + cur.name : "Add a worker model preset", (close) => {
       const nm = input("text", cur ? cur.name : "", { maxlength: 64, placeholder: "fast" });
       if (cur) nm.disabled = true;
@@ -268,7 +257,8 @@ async function modelsTab(box) {
       const save = h("button", { type: "submit", class: "btn primary" }, label());
       const anyway = button("Save without this check", () => submit(true));
       anyway.hidden = true;
-      const f = h("form", { class: "dialog-body" }, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el, mediaNote,
+      const staleNote = outdated.length ? h("p", { class: "notice warn", role: "status" }, "A provider is out of date (" + outdated.map((p) => p.name).join(", ") + "), which can stop images and audio working. Close this and press Update next to it under Providers first.") : null;
+      const f = h("form", { class: "dialog-body" }, staleNote, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el, mediaNote,
         field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
         field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them. Files are saved with the task result and shown in the chat and on the task page. These presets are always one-shot, and the model check is skipped because it would create a file and may cost money."),
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),

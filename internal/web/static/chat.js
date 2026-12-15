@@ -510,7 +510,7 @@ async function chatView(root, convId) {
         S.messages.push(m);
         S.lastId = m.id;
       }
-      if (firstUser) Convs.load();
+      if (firstUser) Convs.load(); else Convs.touch();
       loadUsage();
     } else if (name === "pending") {
       S.pending = data;

@@ -720,6 +720,7 @@ func (s *Store) moveInstance(ctx context.Context, inst Instance, target Plugin, 
 // moved to yet because it asks for more permissions.
 type PendingUpgrade struct {
 	Version   string
+	Current   string   // the version the instance is pinned to now
 	Additions []string // plain-language list of what the new version adds
 	// Blocked is set when a newer version exists but the instance cannot move
 	// to it (for example its saved settings do not fit). It says why, so the
@@ -742,12 +743,17 @@ func (s *Store) PendingUpgrade(ctx context.Context, instanceID string) (*Pending
 	}
 	plan, err := s.planUpgrade(ctx, inst, target)
 	if errors.Is(err, errNoUpgradePath) {
+		// A newer version that the instance cannot move to is still shown, with
+		// the reason, so an instance never stays behind without a visible sign.
+		if pluginmeta.CompareVersions(target.Version, inst.PluginVersion) > 0 {
+			return &PendingUpgrade{Version: target.Version, Current: inst.PluginVersion, Blocked: "this plugin version cannot be updated automatically"}, nil
+		}
 		return nil, nil
 	}
 	if err != nil {
-		return &PendingUpgrade{Version: target.Version, Blocked: err.Error()}, nil
+		return &PendingUpgrade{Version: target.Version, Current: inst.PluginVersion, Blocked: err.Error()}, nil
 	}
-	return &PendingUpgrade{Version: target.Version, Additions: plan.additions}, nil
+	return &PendingUpgrade{Version: target.Version, Current: inst.PluginVersion, Additions: plan.additions}, nil
 }
 
 // ApplyUpgrade moves an instance to the latest built-in version after the user

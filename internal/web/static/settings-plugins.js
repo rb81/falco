@@ -12,7 +12,7 @@ async function pluginsTab(box) {
       { label: "Name", cls: "main", cell: (p) => p.name },
       { label: "Type", cls: "muted", cell: (p) => p.adapter },
       { label: "Version", cls: "muted", cell: (p) => p.version },
-      { label: "Status", cell: (p) => (p.protected ? pill("Built in", "info") : p.installed ? pill("Installed", "ok") : pill("Not installed")) },
+      { label: "Status", cell: (p) => [p.protected ? pill("Built in", "info") : p.installed ? pill("Installed", "ok") : pill("Not installed"), p.outdated ? pill(p.outdated + (p.outdated === 1 ? " account needs an update" : " accounts need updates"), "warn") : null] },
       { label: "Purpose", cls: "text", cell: (p) => p.purpose },
       { label: "Actions", cls: "actions", cell: (p) => [
         button("Details", () => details(p), "small ghost", { "aria-label": "Details of " + p.name }),

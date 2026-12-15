@@ -20,7 +20,8 @@ const Workspaces = {
   async load() {
     const r = await api("GET", "/api/workspaces");
     if (!r.ok) return false;
-    this.list = r.data.workspaces || [];
+    const by = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.name.localeCompare(b.name);
+    this.list = (r.data.workspaces || []).slice().sort(by);
     return true;
   },
 
@@ -49,7 +50,8 @@ const Workspaces = {
     Convs.box.querySelector('[data-ws="' + id + '"] .grp-toggle')?.focus();
   },
 
-  // groups draws the "Workspaces" heading with its new button, then one
+  // groups draws the "Workspaces" heading (the top section of the sidebar,
+  // listed alphabetically) with its new button, then one
   // collapsible group per workspace holding that workspace's chats.
   groups(chats, link) {
     const head = h("div", { class: "side-head-row" }, h("h2", { class: "side-label" }, "Workspaces"),

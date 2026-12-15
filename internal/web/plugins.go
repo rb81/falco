@@ -20,6 +20,7 @@ func (s *Server) pluginRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/plugins/{id}/install", s.installPlugin)
 	m.HandleFunc("DELETE /api/plugins/{id}", s.uninstallPlugin)
 	m.HandleFunc("POST /api/instances/{id}/upgrade", s.upgradeInstance)
+	m.HandleFunc("GET /api/updates", s.getUpdates)
 }
 
 // upgradeInstance moves any instance, whatever its adapter, to its newer
@@ -37,6 +38,39 @@ func (s *Server) upgradeInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.json(w, http.StatusOK, s.viewOf(r.Context(), got))
+}
+
+// outdatedView is one instance that has a newer plugin version waiting.
+type outdatedView struct {
+	ID      string      `json:"id"`
+	Name    string      `json:"name"`
+	Adapter string      `json:"adapter"`
+	Update  *updateView `json:"update"`
+}
+
+// getUpdates lists every instance, of any adapter, whose pinned plugin version
+// is older than the newest registered one. The settings screen uses it for the
+// notice at the top, so no outdated instance goes unseen.
+func (s *Server) getUpdates(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	all, err := s.d.Plugins.ListInstances(ctx)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load instances")
+		return
+	}
+	out := []outdatedView{}
+	for _, in := range all {
+		v := s.viewOf(ctx, in)
+		if v.Update == nil {
+			continue
+		}
+		p, err := s.d.Plugins.GetPlugin(ctx, in.PluginID, in.PluginVersion)
+		if err != nil {
+			continue
+		}
+		out = append(out, outdatedView{ID: in.ID, Name: in.Name, Adapter: p.Adapter, Update: v.Update})
+	}
+	s.json(w, http.StatusOK, map[string]any{"updates": out})
 }
 
 // errChoosePlugin means several plugins fit and the request named none.
@@ -139,16 +173,18 @@ func settingViews(meta pluginmeta.Metadata) []settingView {
 
 // pluginView is one plugin for the catalog and for adapter pages.
 type pluginView struct {
-	ID        string        `json:"id"`
-	Name      string        `json:"name"`
-	Version   string        `json:"version"`
-	Adapter   string        `json:"adapter"`
-	Purpose   string        `json:"purpose"`
-	Installed bool          `json:"installed"`
-	Protected bool          `json:"protected"`
-	Instances int           `json:"instances"`
-	Settings  []settingView `json:"settings"`
-	Presets   []presetView  `json:"presets"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	Adapter   string `json:"adapter"`
+	Purpose   string `json:"purpose"`
+	Installed bool   `json:"installed"`
+	Protected bool   `json:"protected"`
+	Instances int    `json:"instances"`
+	// Outdated counts the instances pinned to an older version than this one.
+	Outdated int           `json:"outdated"`
+	Settings []settingView `json:"settings"`
+	Presets  []presetView  `json:"presets"`
 	// ReceiveOnly marks a channel plugin that can only receive messages.
 	ReceiveOnly bool `json:"receive_only,omitempty"`
 	// PairGroup links plugins that belong together, such as sending and receiving email.
@@ -186,7 +222,13 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose,
+		outdated := 0
+		for _, in := range ins {
+			if pending, err := s.d.Plugins.PendingUpgrade(ctx, in.ID); err == nil && pending != nil {
+				outdated++
+			}
+		}
+		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose, Outdated: outdated,
 			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
 			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup})
 	}

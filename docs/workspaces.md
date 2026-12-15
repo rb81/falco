@@ -31,7 +31,10 @@ preferences for a skill a worker loads are a separate, older path.
 
 `internal/workspaces` holds the store and validation (table `workspaces`, column
 `conversations.workspace_id`, schema 23). The routes are listed in
-[web](web.md). The sidebar shows "Recent" (no workspace) first, then one
-collapsible group per workspace with buttons for a new chat and settings.
+[web](web.md). The sidebar lists workspaces first, alphabetically
+(ignoring case), each a collapsible group with buttons for a new chat and
+settings; its chats are newest activity first. Below them are the chats in no
+workspace, also newest activity first, with no visible heading. A chat with new
+activity moves to the top of its list within a couple of seconds.
 Tests: `internal/workspaces`, `internal/storage`, `internal/orchestrator`,
 `internal/app`.

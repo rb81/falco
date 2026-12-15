@@ -263,7 +263,7 @@ func (m *workerModel) withMediaHint(ctx context.Context, err error) error {
 	}
 	hint := "the model may be returning an image or audio, but this preset only asks for text; tick Images or Audio for the preset under Task model presets"
 	if m.client.LacksMediaOutput(ctx) {
-		hint += ", and press Update next to the provider under Providers (its plugin is too old to request media)"
+		hint += ", and open Settings, Models, Providers and press Update next to the provider (its plugin is too old to request media)"
 	}
 	return fmt.Errorf("%w (%s)", err, hint)
 }

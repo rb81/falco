@@ -72,10 +72,12 @@ async function voiceTab(box) {
     const table = dataTable([
       { label: "Name", cls: "main", cell: (p) => p.name },
       { label: "Type", cls: "muted", cell: (p) => (p.kind === "tts" ? "Text to speech" : "Speech recognition") },
-      { label: "Status", cell: (p) => voiceStatusPill(p.status) },
+      { label: "Status", cell: (p) => [voiceStatusPill(p.status), p.status.state === "error" && p.status.error ? h("p", { class: "hint" }, "Reason: " + p.status.error) : null,
+        p.status.state === "downloading" ? h("progress", { max: p.status.total || 1, value: p.status.done, "aria-label": "Download progress of " + p.name }) : null] },
+      { label: "Licence and source", cls: "muted", cell: (p) => [...new Set(p.sources.map((s) => s.licence))].join(", ") + " · " + [...new Set(p.sources.map((s) => s.host))].join(", ") },
       { label: "Size", cls: "muted", cell: (p) => voiceSize(p.status.total) },
       { label: "Actions", cls: "actions", cell: (p) => [
-        button(p.status.state === "ready" ? "Details" : "Download", () => details(d, p), "small ghost", { "aria-label": (p.status.state === "ready" ? "Details of " : "Download ") + p.name }),
+        button(p.status.state === "ready" ? "Details" : p.status.state === "downloading" ? "Progress" : "Download model (" + voiceSize(p.status.total) + ")", () => details(d, p), p.status.state === "ready" || p.status.state === "downloading" ? "small ghost" : "small", { "aria-label": (p.status.state === "ready" ? "Details of " : "Download model for ") + p.name }),
         p.status.state === "none" || p.status.state === "downloading" ? null : button("Delete", () => remove(p), "small ghost danger", { "aria-label": "Delete files of " + p.name })] },
     ], d.plugins, { caption: "Voice models", onOpen: (p) => details(d, p), pageSize: SETTINGS_PAGE });
     return card({ title: "Voice models", hint: "Install a voice plugin in Plugins first if none is listed. Downloaded files are checked against fixed hashes and kept on this computer.", flush: true,
@@ -90,7 +92,7 @@ async function voiceTab(box) {
       const need = p.requirements.min_memory_mb ? "About " + p.requirements.min_memory_mb + " MB of memory" + (p.requirements.webgpu === "required" ? " and WebGPU." : ".") : "";
       const out = slotEl();
       const hosts = () => [...new Set(p.sources.map((s, i) => voiceHostOf(inputs[i].value.trim() || s.base_url)))];
-      const go = h("button", { type: "button", class: "btn primary" }, p.status.state === "ready" ? "Check again" : "Approve and download");
+      const go = h("button", { type: "button", class: "btn primary" }, p.status.state === "ready" ? "Check again" : "Approve and download " + voiceSize(p.status.total));
       go.addEventListener("click", async () => {
         const bad = hosts().some((x) => !x);
         if (bad) { failIn(out, "Every source must be an https address."); return; }
@@ -106,7 +108,7 @@ async function voiceTab(box) {
       });
       return h("div", { class: "dialog-body" },
         h("p", {}, p.purpose),
-        settingsFacts([["Version", p.version], ["Size", voiceSize(p.status.total)], ["Status", p.status.state === "ready" ? "Ready" : p.status.state], ["Needs", need || "Nothing special"]]),
+        settingsFacts([["Version", p.version], ["Size", voiceSize(p.status.total)], ["Status", p.status.state === "ready" ? "Ready" : p.status.state === "error" ? "Failed: " + (p.status.error || "unknown reason") : p.status.state], ["Needs", need || "Nothing special"]]),
         h("p", { class: "notice info" }, "Files come only from the addresses below. Each file is checked against a fixed hash and rejected if it differs. Approving downloads from the hosts listed under Sources."),
         ...p.sources.map((s, i) => field("Source " + s.id + " (" + s.licence + ", version " + s.version + ")", inputs[i],
           "Downloads from " + (voiceHostOf(inputs[i].value.trim() || s.base_url) || s.host) + ". Leave empty to use " + s.base_url + ". Your own mirror must serve the same files.")),

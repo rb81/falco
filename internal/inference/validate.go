@@ -39,7 +39,7 @@ func unsupported(feature string) error {
 // outdatedForMedia is the error for a media request when the provider's pinned
 // plugin version predates media output. The fix is the provider's Update button.
 func outdatedForMedia(capability string) error {
-	return fmt.Errorf("%w: the provider's plugin does not declare the %s capability, so it is out of date; press Update next to the provider under Providers", ErrUnsupported, capability)
+	return fmt.Errorf("%w: the provider's plugin does not declare the %s capability, so it is out of date; open Settings, Models, Providers and press Update next to the provider (or use the notice at the top of Settings)", ErrUnsupported, capability)
 }
 
 // invalidResponse builds an ErrInvalidResponse with a plain-language reason.
