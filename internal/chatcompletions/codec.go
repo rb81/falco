@@ -18,6 +18,7 @@ import (
 	"falco/internal/skills"
 	"falco/internal/toolcallid"
 	"falco/internal/workers"
+	"falco/internal/workspaces"
 )
 
 const (
@@ -174,6 +175,10 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		strings.ContainsRune(request.UserInstructions.GeneralInstructions, '\x00') {
 		return nil, requestError(ErrInvalidRequest, "user instructions exceed their text limits")
 	}
+	if !validText(request.WorkspaceInstructions, workspaces.MaxInstructionsBytes) ||
+		strings.ContainsRune(request.WorkspaceInstructions, '\x00') {
+		return nil, requestError(ErrInvalidRequest, "workspace instructions exceed their text limits")
+	}
 	body := chatRequest{Model: model}
 	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy+briefPolicy))
 	if request.Context != "" {
@@ -185,7 +190,12 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.UserInstructions.GeneralInstructions != "" {
 		body.Messages = append(body.Messages, textMessage("user", "general_instructions", request.UserInstructions.GeneralInstructions))
 	}
-	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions)
+	// Workspace instructions come last so they refine the general ones.
+	if request.WorkspaceInstructions != "" {
+		body.Messages = append(body.Messages, textMessage("user", "workspace_instructions", request.WorkspaceInstructions))
+	}
+	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
+		len(request.WorkspaceInstructions)
 	if len(request.Messages) > maxConversationMessages {
 		return nil, requestError(ErrInvalidRequest, "too many conversation messages")
 	}

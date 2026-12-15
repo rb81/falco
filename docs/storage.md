@@ -52,6 +52,8 @@ the plugin id as plain text with no foreign key, so they stay when a plugin or
 instance is removed; timers are tied to their instance and are deleted with it.
 Version 22 replaces `contacts` with `people`, `contact_details` and
 `contact_changes` (see [contacts](contacts.md)), migrating existing rows.
+Version 23 adds `workspaces` (see [workspaces](workspaces.md)) and a nullable
+`conversations.workspace_id` that is set to NULL when its workspace is deleted.
 Version 20 lets `model_roles` hold a `guardian` role, adds the message states
 `quarantined` and `received` and a `verdict` column to `channel_messages`, and
 adds `channel_cursors` (one saved fetch position per instance, deleted with it).

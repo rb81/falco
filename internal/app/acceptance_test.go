@@ -27,6 +27,7 @@ type script struct {
 	mu      sync.Mutex
 	orch    []string // every orchestrator request body, in order
 	offered []int    // how many tools each worker request offered
+	work    []string // every worker request body, in order
 	workers atomic.Int64
 	slow    atomic.Int64 // orchestrator requests held by SCENARIO:slowturn
 	calls   atomic.Int64
@@ -51,6 +52,13 @@ func (s *script) bodies() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.orch...)
+}
+
+// workerBodies returns a copy of the recorded worker request bodies.
+func (s *script) workerBodies() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.work...)
 }
 
 // serve answers one chat-completions request.
@@ -129,6 +137,9 @@ func (s *script) serve(w http.ResponseWriter, r *http.Request) {
 		reply("stop", map[string]any{"content": "OK"})
 	default:
 		s.workers.Add(1)
+		s.mu.Lock()
+		s.work = append(s.work, body)
+		s.mu.Unlock()
 		if strings.Contains(body, "look it up") {
 			s.mu.Lock()
 			s.offered = append(s.offered, len(req.Tools))

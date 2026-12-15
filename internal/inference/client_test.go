@@ -4,6 +4,7 @@ package inference
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -54,6 +55,7 @@ func sharedEngine(t *testing.T) *pluginrt.WazeroEngine {
 
 // env bundles the stores a test needs.
 type env struct {
+	db     *sql.DB
 	store  *plugins.Store
 	config *appconfig.Store
 }
@@ -79,7 +81,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &env{store: plugins.NewStore(db, sec, skills.New(db)), config: appconfig.NewStore(db)}
+	return &env{db: db, store: plugins.NewStore(db, sec, skills.New(db)), config: appconfig.NewStore(db)}
 }
 
 // compat installs the bundled plugin and an approved instance pointing at baseURL.

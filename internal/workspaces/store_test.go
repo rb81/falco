@@ -1,0 +1,137 @@
+// Tests workspace storage: validation, name uniqueness, moving conversations
+// and the rule that deleting a workspace keeps its conversations.
+package workspaces
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"falco/internal/inbox"
+	"falco/internal/storage"
+)
+
+// open returns a store over a fresh database and a helper that creates a conversation.
+func open(t *testing.T) (*Store, context.Context, func() string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := storage.Open(ctx, t.TempDir()+"/w.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return New(db), ctx, func() string {
+		id, err := inbox.CreateConversation(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+}
+
+// TestValidation rejects bad names and instruction text, and never truncates.
+func TestValidation(t *testing.T) {
+	s, ctx, _ := open(t)
+	for _, name := range []string{"", "   ", "two\nlines", "tab\there", "nul\x00", "sep\u2028x", strings.Repeat("a", 81), "bad\xff"} {
+		if _, err := s.Create(ctx, name, ""); !errors.Is(err, ErrInvalid) {
+			t.Errorf("name %q: %v", name, err)
+		}
+	}
+	for _, text := range []string{"nul\x00", strings.Repeat("a", MaxInstructionsBytes+1), "bad\xff"} {
+		if _, err := s.Create(ctx, "ok", text); !errors.Is(err, ErrInvalid) {
+			t.Errorf("instructions %.10q: %v", text, err)
+		}
+	}
+	full := strings.Repeat("é", MaxInstructionsBytes/2)
+	w, err := s.Create(ctx, "  "+strings.Repeat("a", 80)+"  ", full)
+	if err != nil || w.Instructions != full || len(w.Name) != 80 {
+		t.Fatalf("limits are allowed: %v %d", err, len(w.Name))
+	}
+	if e, err := s.Update(ctx, w.ID, "x", ""); err != nil || e.Instructions != "" {
+		t.Fatalf("empty instructions are allowed: %+v %v", e, err)
+	}
+}
+
+// TestUniqueNames compares names ignoring case, including non-ASCII letters.
+func TestUniqueNames(t *testing.T) {
+	s, ctx, _ := open(t)
+	a, err := s.Create(ctx, "Étude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(ctx, "éTUDE", ""); !errors.Is(err, ErrExists) {
+		t.Fatalf("duplicate: %v", err)
+	}
+	b, _ := s.Create(ctx, "Other", "")
+	if _, err := s.Update(ctx, b.ID, "ÉTUDE", ""); !errors.Is(err, ErrExists) {
+		t.Fatalf("rename onto another: %v", err)
+	}
+	if _, err := s.Update(ctx, a.ID, "ÉTUDE", "kept"); err != nil {
+		t.Fatalf("recasing own name: %v", err)
+	}
+	if _, err := s.Update(ctx, "nope", "Z", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown id: %v", err)
+	}
+	list, _ := s.List(ctx)
+	if len(list) != 2 || list[0].Name != "Other" || list[1].Name != "ÉTUDE" {
+		t.Fatalf("list: %+v", list)
+	}
+}
+
+// TestMoveAndDelete checks moving, unknown ids and that delete keeps chats.
+func TestMoveAndDelete(t *testing.T) {
+	s, ctx, newChat := open(t)
+	w, _ := s.Create(ctx, "Work", "Use British spelling.")
+	in, out := newChat(), newChat()
+	if err := s.SetConversation(ctx, in, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.InstructionsFor(ctx, in); got != "Use British spelling." {
+		t.Fatalf("instructions for member: %q", got)
+	}
+	if got, _ := s.InstructionsFor(ctx, out); got != "" {
+		t.Fatalf("instructions for non-member: %q", got)
+	}
+	if err := s.SetConversation(ctx, in, "unknown"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown workspace: %v", err)
+	}
+	if err := s.SetConversation(ctx, "unknown", w.ID); !errors.Is(err, ErrConversationNotFound) {
+		t.Fatalf("unknown conversation: %v", err)
+	}
+	if err := s.Delete(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, w.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+	if got, err := s.InstructionsFor(ctx, in); err != nil || got != "" {
+		t.Fatalf("after delete: %q %v", got, err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM conversations WHERE id = ? AND workspace_id IS NULL`, in).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("conversation must be kept with no workspace: %d %v", n, err)
+	}
+	w2, _ := s.Create(ctx, "Again", "")
+	_ = s.SetConversation(ctx, in, w2.ID)
+	if err := s.SetConversation(ctx, in, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.InstructionsFor(ctx, in); got != "" {
+		t.Fatalf("moved to none: %q", got)
+	}
+}
+
+// TestLimit stops at the maximum number of workspaces.
+func TestLimit(t *testing.T) {
+	s, ctx, _ := open(t)
+	for i := 0; i < MaxWorkspaces; i++ {
+		if _, err := s.Create(ctx, fmt.Sprintf("w%d", i), ""); err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+	}
+	if _, err := s.Create(ctx, "one more", ""); !errors.Is(err, ErrLimit) {
+		t.Fatalf("limit: %v", err)
+	}
+}

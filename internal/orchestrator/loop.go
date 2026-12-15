@@ -21,6 +21,7 @@ import (
 	"falco/internal/timers"
 	"falco/internal/toolcallid"
 	"falco/internal/workers"
+	"falco/internal/workspaces"
 )
 
 const (
@@ -43,6 +44,10 @@ type ConversationModel interface {
 type ConversationRequest struct {
 	// UserInstructions holds editable settings apart from conversation data.
 	UserInstructions instructions.Settings
+	// WorkspaceInstructions is the instruction text of the conversation's
+	// workspace, empty when it has none. It is user configuration like
+	// UserInstructions and goes to the chat agent only, never to workers.
+	WorkspaceInstructions string
 	// Context is the current date, time and place note, built per request.
 	Context  string
 	Messages []ConversationMessage
@@ -86,6 +91,7 @@ type Loop struct {
 	gateway      *Gateway
 	model        ConversationModel
 	instructions *instructions.Store
+	workspaces   *workspaces.Store
 	config       LoopConfig
 	skills       *skills.Store
 	skillTools   map[string]string
@@ -124,7 +130,7 @@ func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model Conversati
 	}
 	l := &Loop{
 		db: db, gateway: gateway, model: model,
-		instructions: instructions.New(db), config: config,
+		instructions: instructions.New(db), workspaces: workspaces.New(db), config: config,
 	}
 	for _, option := range options {
 		option(l)
@@ -186,7 +192,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if profile, perr := l.instructions.GetProfile(runCtx); perr == nil && profile.Name != "" {
 			settings.GeneralInstructions = "Your name is " + profile.Name + ". You are the assistant; the person you serve is the user, not you.\n\n" + settings.GeneralInstructions
 		}
-		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions)
+		workspaceText, err := l.workspaces.InstructionsFor(runCtx, id)
+		if err != nil {
+			return "", fmt.Errorf("load workspace instructions: %w", err)
+		}
+		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) + len(workspaceText)
 		messageBudget := l.config.MaxContextBytes - instructionBytes
 		if messageBudget < 1 {
 			return "", fmt.Errorf("%w: user instructions exceed conversation context", ErrLoopLimit)
@@ -207,7 +217,8 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", err
 		}
 		turn, err := l.model.Next(runCtx, ConversationRequest{
-			UserInstructions: settings, Messages: messages, Tools: tools,
+			UserInstructions: settings, WorkspaceInstructions: workspaceText,
+			Messages: messages, Tools: tools,
 		})
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {

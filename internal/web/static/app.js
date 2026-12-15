@@ -132,6 +132,7 @@ async function start() {
 // route shows the screen for the current #/path and highlights the nav item.
 async function route() {
   if ($("app").hidden) return;
+  if (location.hash.replace(/^#\/?/, "").split("/")[0] === "chat" && location.hash.split("/")[2]) Workspaces.takeNext();
   const parts = (location.hash.replace(/^#\/?/, "") || "chat").split("/");
   const id = ["tasks", "settings", "review", "contacts", "timers"].includes(parts[0]) ? parts[0] : "chat";
   Activity.refresh();
@@ -175,7 +176,7 @@ function buildShell() {
   out.addEventListener("click", async () => { await api("POST", "/api/auth/logout"); showAuth(); });
   const nc = $("new-chat");
   nc.replaceChildren(icon("plus"), h("span", {}, "New chat"));
-  nc.addEventListener("click", () => { if (location.hash === "#/chat" || location.hash === "") route(); else location.hash = "#/chat"; });
+  nc.addEventListener("click", () => { Workspaces.takeNext(); if (location.hash === "#/chat" || location.hash === "") route(); else location.hash = "#/chat"; });
   $("side-toggle").replaceChildren(icon("menu"));
   $("side-toggle").addEventListener("click", () => { setSide(!sideOpen()); if (narrow() && sideOpen()) setTimeout(() => $("new-chat").focus(), 50); });
   $("scrim").addEventListener("click", () => setSide(false));

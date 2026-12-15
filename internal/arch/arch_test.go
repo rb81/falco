@@ -6,6 +6,8 @@
 package arch
 
 import (
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -87,5 +89,76 @@ func TestCoreNamesNoPlugin(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// workerSide are the packages that build, store or run workers and their tools.
+// Hard requirement: workers never receive personality, general instructions,
+// workspace instructions or any other user-configured agent instruction text;
+// the only instruction-like text a worker sees is the brief the chat agent
+// writes. So none of these may reach the packages that hold that text, even
+// through other packages. (The inference and chatcompletions packages also
+// serve the chat agent, so they are covered by tests that read the real
+// request bodies instead; see internal/inference/worker_isolation_test.go.)
+var workerSide = []string{"internal/workers", "internal/runner", "internal/workertools"}
+
+// userInstructionPackages hold the user-configured instruction text.
+var userInstructionPackages = []string{"internal/instructions", "internal/workspaces"}
+
+// moduleImports returns the in-module packages each package imports, read
+// from the non-test source files.
+func moduleImports(t *testing.T, root string) map[string][]string {
+	t.Helper()
+	graph := map[string][]string{}
+	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, filepath.Dir(path))
+		pkg := filepath.ToSlash(rel)
+		for _, imp := range file.Imports {
+			if name := strings.Trim(imp.Path.Value, `"`); strings.HasPrefix(name, "falco/") {
+				graph[pkg] = append(graph[pkg], strings.TrimPrefix(name, "falco/"))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return graph
+}
+
+// TestWorkersNeverImportUserInstructions fails if a worker-side package can
+// reach the instructions or workspaces packages, directly or indirectly.
+func TestWorkersNeverImportUserInstructions(t *testing.T) {
+	graph := moduleImports(t, filepath.Join("..", ".."))
+	banned := map[string]bool{}
+	for _, p := range userInstructionPackages {
+		banned[p] = true
+	}
+	for _, start := range workerSide {
+		if _, ok := graph[start]; !ok {
+			t.Fatalf("%s has no sources; update workerSide", start)
+		}
+		seen := map[string]bool{start: true}
+		queue := []string{start}
+		for len(queue) > 0 {
+			pkg := queue[0]
+			queue = queue[1:]
+			for _, dep := range graph[pkg] {
+				if banned[dep] {
+					t.Errorf("%s imports %s (through %s); workers must never receive user-configured instruction text", start, dep, pkg)
+				}
+				if !seen[dep] {
+					seen[dep] = true
+					queue = append(queue, dep)
+				}
+			}
+		}
 	}
 }

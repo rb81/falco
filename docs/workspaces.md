@@ -1,0 +1,37 @@
+<!-- Describes workspaces: grouping chats and per-group instructions. -->
+# Workspaces
+
+A workspace groups chats and gives the chat agent extra instructions in them.
+
+- A chat is in no workspace or in one. New chats, and chats from channels, start
+  in none. A chat can be moved to another workspace or out of one at any time.
+- Deleting a workspace never deletes chats; they move to "no workspace".
+- Name: one line, up to 80 bytes, unique ignoring case. Instructions: up to
+  16 KiB of valid UTF-8 without NUL bytes; empty is allowed; never truncated.
+  At most 200 workspaces.
+
+## What the agent sees
+
+Order: fixed policy, core, personality, general instructions, then the
+workspace instructions as a separate labelled message. They are user
+configuration: they cannot approve tools or widen permissions. They count in
+the context budget like other instruction text, and are read again on every
+model call.
+
+## Workers never see them
+
+**Hard requirement:** workers never receive personality, general instructions,
+workspace instructions or other user-configured instruction text. They see only
+the brief the chat agent writes. `internal/arch` forbids the worker-side
+packages from importing `internal/instructions` and `internal/workspaces`, and a
+test in `internal/inference` checks the worker request body. Per-skill
+preferences for a skill a worker loads are a separate, older path.
+
+## Code and API
+
+`internal/workspaces` holds the store and validation (table `workspaces`, column
+`conversations.workspace_id`, schema 23). The routes are listed in
+[web](web.md). The sidebar shows "Recent" (no workspace) first, then one
+collapsible group per workspace with buttons for a new chat and settings.
+Tests: `internal/workspaces`, `internal/storage`, `internal/orchestrator`,
+`internal/app`.

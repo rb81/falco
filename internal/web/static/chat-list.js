@@ -43,13 +43,14 @@ const Convs = {
   list: [], current: "", box: null, timer: null, sig: "",
 
   // mount puts the list into the sidebar element and starts light polling.
-  mount(box) { this.box = box; },
+  mount(box) { this.box = box; Workspaces.restore(); },
 
   // load fetches the list again and redraws it.
   async load() {
     const r = await api("GET", "/api/conversations");
     if (!r.ok) return false;
     this.list = r.data.conversations || [];
+    await Workspaces.load();
     this.draw();
     return true;
   },
@@ -68,17 +69,22 @@ const Convs = {
   // refresh never makes the focus jump away.
   draw() {
     if (!this.box) return;
-    const sig = this.current + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome]));
+    const sig = Workspaces.sig() + "|" + this.current + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id]));
     if (sig === this.sig) return;
     this.sig = sig;
     const focused = document.activeElement;
     const keep = focused && this.box.contains(focused) ? focused.getAttribute("href") : null;
-    if (!this.list.length) { fill(this.box, h("p", { class: "conv-empty" }, "Your chats will appear here.")); return; }
-    fill(this.box, h("h2", { class: "side-label" }, "Recent"), h("ul", { class: "conv-list" }, this.list.map((c) => h("li", {},
-      h("a", { class: "conv" + (c.id === this.current ? " current" : ""), href: "#/chat/" + c.id, "aria-current": c.id === this.current ? "page" : null },
-        convIcon(c),
-        h("span", { class: "conv-title" }, c.title || "New chat"))))));
+    const loose = this.list.filter((c) => !c.workspace_id || !Workspaces.nameOf(c.workspace_id));
+    fill(this.box, h("h2", { class: "side-label" }, "Recent"),
+      loose.length ? h("ul", { class: "conv-list" }, loose.map((c) => h("li", {}, this.link(c)))) : h("p", { class: "conv-empty" }, "Your chats will appear here."),
+      Workspaces.groups(this.list, (c) => this.link(c)));
     if (keep) [...this.box.querySelectorAll("a")].find((a) => a.getAttribute("href") === keep)?.focus();
+  },
+
+  // link builds the sidebar link for one chat.
+  link(c) {
+    return h("a", { class: "conv" + (c.id === this.current ? " current" : ""), href: "#/chat/" + c.id, "aria-current": c.id === this.current ? "page" : null },
+      convIcon(c), h("span", { class: "conv-title" }, c.title || "New chat"));
   },
 
   // start begins refreshing the list every few seconds while the page is visible.

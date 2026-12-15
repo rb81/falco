@@ -1,0 +1,196 @@
+// This file serves the workspaces API: named groups of conversations, each
+// with its own instructions for the chat agent, and moving a conversation
+// into or out of a workspace. A workspace never owns a conversation's
+// existence: deleting one keeps its chats.
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+
+	"falco/internal/workspaces"
+)
+
+// workspaceID matches the 32-hex identifiers the store creates.
+var workspaceID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// workspaceRoutes registers the workspace endpoints.
+func (s *Server) workspaceRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/workspaces", s.listWorkspaces)
+	m.HandleFunc("POST /api/workspaces", s.createWorkspace)
+	m.HandleFunc("GET /api/workspaces/{id}", s.getWorkspace)
+	m.HandleFunc("PUT /api/workspaces/{id}", s.updateWorkspace)
+	m.HandleFunc("DELETE /api/workspaces/{id}", s.deleteWorkspace)
+	m.HandleFunc("PUT /api/conversations/{id}/workspace", s.setConversationWorkspace)
+}
+
+// workspaceJSON is the wire form of a workspace. The list leaves the
+// instructions out (it reports their size) so it stays small.
+type workspaceJSON struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Instructions *string `json:"instructions,omitempty"`
+	Bytes        int     `json:"instructions_bytes"`
+	Created      string  `json:"created_at"`
+	Updated      string  `json:"updated_at"`
+}
+
+// toWorkspace converts a stored workspace; withText includes its instructions.
+func toWorkspace(w workspaces.Workspace, withText bool) workspaceJSON {
+	out := workspaceJSON{ID: w.ID, Name: w.Name, Bytes: len(w.Instructions), Created: w.CreatedAt, Updated: w.UpdatedAt}
+	if withText {
+		out.Instructions = &w.Instructions
+	}
+	return out
+}
+
+// workspaceFailure turns a store error into the matching reply.
+func (s *Server) workspaceFailure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, workspaces.ErrNotFound), errors.Is(err, workspaces.ErrConversationNotFound):
+		s.fail(w, http.StatusNotFound, "not found")
+	case errors.Is(err, workspaces.ErrInvalid):
+		s.fail(w, http.StatusBadRequest, "the name must be one line of up to 80 bytes, and the instructions up to 16384 bytes of text")
+	case errors.Is(err, workspaces.ErrExists):
+		s.fail(w, http.StatusConflict, "a workspace with that name already exists")
+	case errors.Is(err, workspaces.ErrLimit):
+		s.fail(w, http.StatusConflict, "too many workspaces; delete one first")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not save the workspace")
+	}
+}
+
+// workspaceFromPath validates the path id and loads the workspace.
+func (s *Server) workspaceFromPath(w http.ResponseWriter, r *http.Request) (workspaces.Workspace, bool) {
+	id := r.PathValue("id")
+	if !workspaceID.MatchString(id) {
+		s.fail(w, http.StatusNotFound, "not found")
+		return workspaces.Workspace{}, false
+	}
+	ws, err := s.d.Workspaces.Get(r.Context(), id)
+	if err != nil {
+		s.workspaceFailure(w, err)
+		return workspaces.Workspace{}, false
+	}
+	return ws, true
+}
+
+// listWorkspaces returns every workspace ordered by name.
+func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Workspaces.List(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not list workspaces")
+		return
+	}
+	out := make([]workspaceJSON, 0, len(list))
+	for _, ws := range list {
+		out = append(out, toWorkspace(ws, false))
+	}
+	s.json(w, http.StatusOK, map[string]any{"workspaces": out})
+}
+
+// getWorkspace returns one workspace with its instructions.
+func (s *Server) getWorkspace(w http.ResponseWriter, r *http.Request) {
+	if ws, ok := s.workspaceFromPath(w, r); ok {
+		s.json(w, http.StatusOK, toWorkspace(ws, true))
+	}
+}
+
+// createWorkspace adds a workspace.
+func (s *Server) createWorkspace(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name         string `json:"name"`
+		Instructions string `json:"instructions"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	ws, err := s.d.Workspaces.Create(r.Context(), in.Name, in.Instructions)
+	if err != nil {
+		s.workspaceFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusCreated, toWorkspace(ws, true))
+}
+
+// updateWorkspace renames a workspace and/or replaces its instructions. A
+// field left out stays as it is; instructions may be set to empty text.
+func (s *Server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
+	current, ok := s.workspaceFromPath(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name         *string `json:"name"`
+		Instructions *string `json:"instructions"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if in.Name == nil && in.Instructions == nil {
+		s.fail(w, http.StatusBadRequest, "send a name, instructions, or both")
+		return
+	}
+	if in.Name != nil {
+		current.Name = *in.Name
+	}
+	if in.Instructions != nil {
+		current.Instructions = *in.Instructions
+	}
+	ws, err := s.d.Workspaces.Update(r.Context(), current.ID, current.Name, current.Instructions)
+	if err != nil {
+		s.workspaceFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, toWorkspace(ws, true))
+}
+
+// deleteWorkspace removes a workspace; its conversations are kept with no workspace.
+func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.workspaceFromPath(w, r)
+	if !ok {
+		return
+	}
+	if err := s.d.Workspaces.Delete(r.Context(), ws.ID); err != nil {
+		s.workspaceFailure(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setConversationWorkspace moves a conversation into a workspace. The body
+// must hold workspace_id; null or an empty string moves it out of any workspace.
+func (s *Server) setConversationWorkspace(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.convID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		WorkspaceID json.RawMessage `json:"workspace_id"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	target := ""
+	switch {
+	case in.WorkspaceID == nil:
+		s.fail(w, http.StatusBadRequest, "send workspace_id (null for no workspace)")
+		return
+	case string(in.WorkspaceID) != "null":
+		if json.Unmarshal(in.WorkspaceID, &target) != nil {
+			s.fail(w, http.StatusBadRequest, "workspace_id must be text or null")
+			return
+		}
+	}
+	if target != "" && !workspaceID.MatchString(target) {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Workspaces.SetConversation(r.Context(), id, target); err != nil {
+		s.workspaceFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"workspace_id": nilIfEmpty(target)})
+}

@@ -38,6 +38,11 @@ There is no email recovery, so keep it safe.
 - **Chat**: Enter sends, Shift+Enter adds a new line. **Stop** ends a reply in
   progress. Hover a message for **Copy**, **Edit and resend** and **Retry**.
   Rename or delete a chat from its header.
+- **Workspaces**: group chats in the sidebar. Each workspace can have its own
+  instructions for the agent in its chats (never for workers). Create one with
+  **+** next to *Workspaces*, start a chat in it, move a chat with the folder
+  button in its header, and change or delete it from its gear button. Deleting
+  a workspace keeps its chats. See [workspaces](docs/workspaces.md).
 - **Tasks**: a table of the agent's background work (chat, task number, status,
   start time). Search by chat, brief or task number, and use **Show** to see
   all tasks, those working or waiting, those done, or those stopped or failed.

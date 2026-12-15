@@ -9,6 +9,7 @@ import (
 
 	"falco/internal/inbox"
 	"falco/internal/instructions"
+	"falco/internal/workspaces"
 )
 
 // TestLoopPassesInstructionsSeparately keeps user messages outside configuration.
@@ -154,5 +155,73 @@ func TestLoopSurfacesInstructionReadFailure(t *testing.T) {
 	}
 	if _, err := loop.Run(ctx, id); err == nil || calls != 0 {
 		t.Fatalf("run error = %v, model calls = %d", err, calls)
+	}
+}
+
+// TestLoopPassesWorkspaceInstructionsOnlyToMembers sends a workspace's
+// instructions with the request of a conversation in that workspace and with
+// no other conversation's request.
+func TestLoopPassesWorkspaceInstructionsOnlyToMembers(t *testing.T) {
+	ctx := context.Background()
+	var seen []string
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		seen = append(seen, req.WorkspaceInstructions)
+		return ConversationTurn{Answer: "done"}, nil
+	})
+	loop, db, member := loopFixture(t, model, loopConfig())
+	other, err := inbox.CreateConversation(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := workspaces.New(db)
+	w, err := store.Create(ctx, "Work", "Reply formally.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetConversation(ctx, member, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{member, other} {
+		if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "hello"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loop.Run(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 2 || seen[0] != "Reply formally." || seen[1] != "" {
+		t.Fatalf("workspace instructions per conversation: %q", seen)
+	}
+}
+
+// TestWorkspaceInstructionsCountAgainstBudget treats workspace text like the
+// other instruction text: it shrinks the room left for messages, and text that
+// leaves none fails the run.
+func TestWorkspaceInstructionsCountAgainstBudget(t *testing.T) {
+	ctx := context.Background()
+	model := conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		t.Fatal("model must not be called when instructions fill the context")
+		return ConversationTurn{}, nil
+	})
+	config := loopConfig()
+	config.MaxContextBytes = 200
+	loop, db, id := loopFixture(t, model, config)
+	loop, err := NewLoop(ctx, db, loop.gateway, model, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := workspaces.New(db)
+	w, _ := store.Create(ctx, "Big", strings.Repeat("w", 150))
+	if err := store.SetConversation(ctx, id, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := instructions.New(db).SetPersonality(ctx, strings.Repeat("p", 50)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "u"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, id); !errors.Is(err, ErrLoopLimit) {
+		t.Fatalf("personality plus workspace text must use the whole budget: %v", err)
 	}
 }

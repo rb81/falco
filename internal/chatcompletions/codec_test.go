@@ -874,3 +874,35 @@ func TestPoliciesKeepAssistantAndUserApart(t *testing.T) {
 		t.Fatal("worker policy lacks the assistant/user rule")
 	}
 }
+
+// TestEncodeConversationLayersWorkspaceInstructions places the workspace text
+// last among the instruction messages, as its own labelled user message, and
+// rejects text over the limit.
+func TestEncodeConversationLayersWorkspaceInstructions(t *testing.T) {
+	request := orchestrator.ConversationRequest{
+		UserInstructions:      instructions.Settings{Personality: "calm", GeneralInstructions: "be concise"},
+		WorkspaceInstructions: "use the project glossary",
+	}
+	encoded, err := EncodeConversation("example-model", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Messages []struct{ Role, Name, Content string } `json:"messages"`
+	}
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, m := range body.Messages {
+		labels = append(labels, m.Role+":"+m.Name)
+	}
+	want := []string{"developer:", "user:personality", "user:general_instructions", "user:workspace_instructions"}
+	if strings.Join(labels, ",") != strings.Join(want, ",") || body.Messages[3].Content != "use the project glossary" {
+		t.Fatalf("layering: %v", labels)
+	}
+	request.WorkspaceInstructions = strings.Repeat("w", 16385)
+	if _, err := EncodeConversation("example-model", request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("oversized workspace instructions: %v", err)
+	}
+}

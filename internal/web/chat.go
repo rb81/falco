@@ -119,7 +119,7 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 		COALESCE(r.state, 'idle'), COALESCE(r.outcome, ''),
 		COALESCE((SELECT max(t.created_at) FROM conversation_turns t WHERE t.conversation_id = c.id), c.created_at),
 		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant'), 0),
-		COALESCE(sn.turn_id, 0)
+		COALESCE(sn.turn_id, 0), c.workspace_id
 		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
 		LEFT JOIN conversation_seen sn ON sn.conversation_id = c.id
 		ORDER BY 7 DESC, c.id LIMIT ?`, maxConversations)
@@ -137,13 +137,15 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 		Display string `json:"display"`
 		Outcome string `json:"outcome"`
 		Tasks   int    `json:"active_tasks"`
+		// Workspace is null when the conversation is in no workspace.
+		Workspace *string `json:"workspace_id"`
 	}
 	out := []conv{}
 	for rows.Next() {
 		var c conv
 		var custom, first string
 		var lastReply, seen int64
-		if err := rows.Scan(&c.ID, &c.Created, &custom, &first, &c.State, &c.Outcome, &c.Updated, &lastReply, &seen); err != nil {
+		if err := rows.Scan(&c.ID, &c.Created, &custom, &first, &c.State, &c.Outcome, &c.Updated, &lastReply, &seen, &c.Workspace); err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not list conversations")
 			return
 		}
@@ -173,14 +175,47 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, map[string]any{"conversations": out})
 }
 
-// newConversation creates an empty conversation.
+// newConversation creates an empty conversation. An optional workspace_id in
+// the body puts it in that workspace; an unknown one is a 404 and creates nothing.
 func (s *Server) newConversation(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		WorkspaceID string `json:"workspace_id"`
+	}
+	if r.ContentLength != 0 && !s.readJSON(w, r, &in) {
+		return
+	}
+	if in.WorkspaceID != "" {
+		if !workspaceID.MatchString(in.WorkspaceID) {
+			s.fail(w, http.StatusNotFound, "not found")
+			return
+		}
+		if _, err := s.d.Workspaces.Get(r.Context(), in.WorkspaceID); err != nil {
+			s.workspaceFailure(w, err)
+			return
+		}
+	}
 	id, err := inbox.CreateConversation(r.Context(), s.d.DB)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not create conversation")
 		return
 	}
-	s.json(w, http.StatusCreated, map[string]string{"id": id})
+	if in.WorkspaceID != "" {
+		if err := s.d.Workspaces.SetConversation(r.Context(), id, in.WorkspaceID); err != nil {
+			// The workspace was deleted in between: drop the empty chat rather than leave a stray one.
+			_, _ = s.d.DB.ExecContext(r.Context(), `DELETE FROM conversations WHERE id = ?`, id)
+			s.workspaceFailure(w, err)
+			return
+		}
+	}
+	s.json(w, http.StatusCreated, map[string]any{"id": id, "workspace_id": nilIfEmpty(in.WorkspaceID)})
+}
+
+// nilIfEmpty returns nil for empty text, so JSON shows null.
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 // getMessages returns a page of history, the waiting messages and the state.

@@ -1,6 +1,16 @@
 <!-- Describes storage and security boundaries for editable agent text. -->
 # Agent instructions
 
+> **Hard requirement: workers never receive user-configured instruction text.**
+> Personality, general instructions, workspace instructions and any other
+> instruction text the user configured are for the chat agent only. The only
+> instruction-like text a worker sees is the brief the chat agent writes for it.
+> This is enforced by structure (the worker-side packages cannot import
+> `internal/instructions` or `internal/workspaces`; `internal/arch`) and by a
+> test that runs the worker model with all of that text stored and checks it is
+> absent from the provider request. One older, separate path remains: a worker
+> that loads a skill also receives that skill's own per-skill preferences.
+
 `internal/instructions` stores two editable text values in the shared SQLite
 database: personality and general instructions. Each value is limited to 16 KiB
 of UTF-8 text. Invalid UTF-8, NUL bytes and oversized values are rejected,
@@ -31,3 +41,12 @@ model call and the codec sends as a `current_context` developer message to both
 the orchestrator and every worker. The clock is read per call, so it is never
 stale. The location is treated as data and cannot contain line breaks. See [storage](storage.md) for migration and rollback
 behavior.
+
+## Workspace instructions
+
+A [workspace](workspaces.md) adds a third text for the conversations in it. It
+is layered last: fixed policy, core, personality, general instructions, then
+workspace instructions. It follows the same rules (16 KiB, valid UTF-8, no NUL,
+never truncated) and is user configuration: it cannot approve tools or widen
+permissions. It is sent as its own labelled message and counted in the context
+budget like the other instruction text.

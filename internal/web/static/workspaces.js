@@ -1,0 +1,171 @@
+// Falco web UI: workspaces. A workspace groups chats and carries its own
+// instructions for the chat agent. This file loads the workspace list, draws
+// the grouped sidebar, and has the dialogs to create, change, delete and move
+// chats. Workers never see workspace instructions (docs/workspaces.md).
+// The chat list itself is in chat-list.js.
+"use strict";
+
+const MAX_WS_NAME = 80; // bytes, same as the server
+const MAX_WS_TEXT = 16384; // bytes, same as the server
+
+// byteLength is the size of a string as the server counts it (UTF-8).
+function byteLength(s) { return new TextEncoder().encode(s).length; }
+
+const Workspaces = {
+  list: [], // {id, name, instructions_bytes}
+  next: "", // workspace for the chat that is about to be started ("" = none)
+  shut: new Set(), // ids of collapsed groups, remembered in this browser
+
+  // load fetches the workspace list. It returns false when the request fails.
+  async load() {
+    const r = await api("GET", "/api/workspaces");
+    if (!r.ok) return false;
+    this.list = r.data.workspaces || [];
+    return true;
+  },
+
+  // restore reads which groups were collapsed last time.
+  restore() {
+    try { this.shut = new Set(JSON.parse(localStorage.getItem("falco.groups") || "[]")); } catch (e) { this.shut = new Set(); }
+  },
+
+  // remember stores which groups are collapsed; failing to store is harmless.
+  remember() {
+    try { localStorage.setItem("falco.groups", JSON.stringify([...this.shut])); } catch (e) { /* the choice just is not remembered */ }
+  },
+
+  // nameOf is the name of a workspace, or "" for none.
+  nameOf(id) { const w = this.list.find((x) => x.id === id); return w ? w.name : ""; },
+
+  // sig is a short fingerprint so the sidebar redraws only when something changed.
+  sig() { return JSON.stringify([this.list.map((w) => [w.id, w.name]), [...this.shut]]); },
+
+  // toggle opens or closes one group and keeps focus on its button.
+  toggle(id) {
+    if (this.shut.has(id)) this.shut.delete(id); else this.shut.add(id);
+    this.remember();
+    Convs.sig = "";
+    Convs.draw();
+    Convs.box.querySelector('[data-ws="' + id + '"] .grp-toggle')?.focus();
+  },
+
+  // groups draws the "Workspaces" heading with its new button, then one
+  // collapsible group per workspace holding that workspace's chats.
+  groups(chats, link) {
+    const head = h("div", { class: "side-head-row" }, h("h2", { class: "side-label" }, "Workspaces"),
+      iconButton("plus", "New workspace", () => this.create(), "mini"));
+    if (!this.list.length) return [head, h("p", { class: "conv-empty" }, "Group chats and give them shared instructions.")];
+    return [head, this.list.map((w) => this.group(w, chats.filter((c) => c.workspace_id === w.id), link))];
+  },
+
+  // group draws one workspace: a toggle button (aria-expanded), a button for a
+  // new chat inside it, a settings button, and its chats.
+  group(w, chats, link) {
+    const open = !this.shut.has(w.id);
+    const listId = "grp-" + w.id;
+    const toggle = h("button", { type: "button", class: "grp-toggle", "aria-expanded": String(open), "aria-controls": listId, onclick: () => this.toggle(w.id) },
+      icon(open ? "down" : "next"), icon("folder"), h("span", { class: "conv-title" }, w.name),
+      h("span", { class: "nav-count steady" }, String(chats.length), h("span", { class: "sr-only" }, chats.length === 1 ? " chat" : " chats")));
+    const body = chats.length
+      ? h("ul", { class: "conv-list", id: listId }, chats.map((c) => h("li", {}, link(c))))
+      : h("p", { class: "conv-empty", id: listId }, "No chats yet.");
+    body.hidden = !open;
+    return h("div", { class: "grp", "data-ws": w.id },
+      h("div", { class: "grp-head" }, toggle,
+        iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
+        iconButton("gear", "Settings for " + w.name, () => this.settings(w.id), "mini")),
+      body);
+  },
+
+  // startChat opens an empty chat that will be created inside a workspace
+  // when its first message is sent.
+  startChat(id) {
+    this.next = id;
+    if (location.hash === "#/chat" || location.hash === "") route(); else location.hash = "#/chat";
+  },
+
+  // takeNext returns the workspace chosen for the next new chat and clears it.
+  takeNext() { const id = this.next; this.next = ""; return id; },
+
+  // create asks for a name and makes the workspace, then opens its settings so
+  // the instructions can be written straight away.
+  async create() {
+    const name = await promptDialog("New workspace", "Workspace name", "", MAX_WS_NAME);
+    if (name === null) return;
+    const r = await api("POST", "/api/workspaces", { name });
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    await Convs.load();
+    toast("Workspace created.");
+    this.settings(r.data.id);
+  },
+
+  // settings opens the dialog to rename a workspace, edit its instructions or
+  // delete it. Deleting keeps its chats; they move to "no workspace".
+  async settings(id) {
+    const r = await api("GET", "/api/workspaces/" + id);
+    if (!r.ok) { toast(errMsg(r), "bad"); Convs.load(); return; }
+    const w = r.data;
+    const saved = await openDialog("Workspace settings", (done) => {
+      const name = input("text", w.name, { maxlength: MAX_WS_NAME, required: true });
+      const text = textarea(w.instructions, 8, { maxlength: MAX_WS_TEXT, placeholder: "Rules and background for chats in this workspace" });
+      const count = h("span", {});
+      const slot = h("div", {});
+      const save = h("button", { type: "submit", class: "btn primary" }, "Save");
+      const update = () => {
+        const n = byteLength(text.value);
+        count.textContent = n.toLocaleString() + " of " + MAX_WS_TEXT.toLocaleString() + " bytes used";
+        save.disabled = n > MAX_WS_TEXT;
+      };
+      text.addEventListener("input", update);
+      update();
+      const del = button("Delete workspace", async () => {
+        if (!await confirmDialog("Delete this workspace?", "The chats in it are kept and move to no workspace. Its instructions are deleted.", "Delete workspace", true)) return;
+        const d = await api("DELETE", "/api/workspaces/" + id);
+        if (!d.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(d))); return; }
+        done("deleted");
+      }, "ghost danger");
+      const form = h("form", { class: "dialog-body" }, slot,
+        field("Name", name),
+        field("Instructions", text, "Added after your personality and general instructions, for the agent in this workspace's chats only. Workers never see them."),
+        h("p", { class: "hint", "aria-live": "polite" }, count),
+        h("div", { class: "row between" }, del, dialogFoot(button("Cancel", () => done(null), "ghost"), save)));
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const u = await busy(save, "Saving…", () => api("PUT", "/api/workspaces/" + id, { name: name.value, instructions: text.value }));
+        if (!u.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(u))); return; }
+        done("saved");
+      });
+      return form;
+    }, true);
+    if (!saved) return;
+    await Convs.load();
+    toast(saved === "deleted" ? "Workspace deleted. Its chats were kept." : "Workspace saved.");
+  },
+
+  // move opens a dialog to put a chat in a workspace or take it out of one.
+  async move(convId) {
+    const current = (Convs.list.find((c) => c.id === convId) || {}).workspace_id || "";
+    const options = [{ value: "", label: "No workspace" }].concat(this.list.map((w) => ({ value: w.id, label: w.name })));
+    const picked = await openDialog("Move chat", (done) => {
+      const sel = select(options, current, null, "Workspace");
+      sel.btn.id = nextId("f");
+      const slot = h("div", {});
+      const go = h("button", { type: "submit", class: "btn primary" }, "Move");
+      const form = h("form", { class: "dialog-body" }, slot,
+        h("div", { class: "field" }, h("label", { for: sel.btn.id }, "Workspace"), sel.el,
+          h("p", { class: "hint" }, "The chat uses the workspace's instructions from its next reply.")),
+        dialogFoot(button("Cancel", () => done(null), "ghost"), go));
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const r = await busy(go, "Moving…", () => api("PUT", "/api/conversations/" + convId + "/workspace", { workspace_id: sel.value || null }));
+        if (!r.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+        done(true);
+      });
+      return form;
+    });
+    if (!picked) return false;
+    await Convs.load();
+    toast("Chat moved.");
+    return true;
+  },
+};

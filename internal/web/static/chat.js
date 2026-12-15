@@ -51,15 +51,17 @@ async function chatView(root, convId) {
   // the buttons keep keyboard focus.
   function drawTop() {
     const title = S.id ? Convs.titleOf(S.id) : "New chat";
+    const ws = Workspaces.nameOf(S.id ? (Convs.list.find((c) => c.id === S.id) || {}).workspace_id : Workspaces.next);
     const meter = usageSummary(S.use);
     const bg = Activity.byChat[S.id] || 0;
-    const sig = title + "|" + S.run.state + "|" + bg + "|" + (meter ? meter.label : "");
+    const sig = title + "|" + ws + "|" + S.run.state + "|" + bg + "|" + (meter ? meter.label : "");
     if (sig === topSig) return;
     topSig = sig;
     heading.textContent = title;
-    const actions = S.id ? [iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)] : [];
+    const actions = S.id ? [iconButton("folder", "Move chat to a workspace", async () => { if (await Workspaces.move(S.id)) drawTop(); }), iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)] : [];
     setTop(title, actions,
       h("div", { class: "top-state-row" },
+        ws ? pill(ws) : null,
         S.run.state === "running" ? statusLight("busy", "Working") : bg ? statusLight("busy", bg === 1 ? "Worker busy" : bg + " workers busy") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
         meter ? usageMeter(meter) : null));
   }
@@ -559,9 +561,11 @@ async function chatView(root, convId) {
     if (!S.hasModel) { location.hash = "#/settings/models"; return false; }
     let id = S.id;
     if (!id) {
-      const c = await api("POST", "/api/conversations");
+      const wid = Workspaces.next;
+      const c = await api("POST", "/api/conversations", wid ? { workspace_id: wid } : undefined);
       if (!c.ok) { problem(errMsg(c)); return false; }
       id = c.data.id;
+      Workspaces.takeNext();
     }
     sendBtn.disabled = true;
     const r = await api("POST", "/api/conversations/" + id + "/messages", { content: text });

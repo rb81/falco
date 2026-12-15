@@ -15,7 +15,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 22
+const CurrentSchemaVersion = 23
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -242,6 +242,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV22(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV23(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -1020,6 +1023,47 @@ func migrateV22(ctx context.Context, tx *sql.Tx, version int) error {
 	for _, stmt := range []string{`DROP TABLE IF EXISTS contacts`, "PRAGMA user_version = 22"} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate to version 22: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV23 adds workspaces: named groups of conversations, each with its own
+// instructions. A conversation belongs to at most one workspace, so the link
+// is a nullable column on conversations (null means no workspace) rather than
+// a mapping table: it needs no join and cannot hold two workspaces. Deleting a
+// workspace sets the column back to null and never deletes conversations.
+// name_key holds the lower-cased name so names are unique ignoring case for
+// every script, which SQLite's own NOCASE collation does not do. Existing
+// conversations keep a null link. The column is added only when missing so the
+// step can be repeated safely.
+func migrateV23(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 23 {
+		return nil
+	}
+	var hasColumn bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'workspace_id')`).Scan(&hasColumn); err != nil {
+		return fmt.Errorf("migrate to version 23: %w", err)
+	}
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS workspaces (
+ id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 64),
+ name TEXT NOT NULL CHECK(length(CAST(name AS BLOB)) BETWEEN 1 AND 80),
+ name_key TEXT NOT NULL UNIQUE CHECK(length(CAST(name_key AS BLOB)) BETWEEN 1 AND 320),
+ instructions TEXT NOT NULL DEFAULT '' CHECK(length(CAST(instructions AS BLOB)) <= 16384),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+)`,
+	}
+	if !hasColumn {
+		stmts = append(stmts, `ALTER TABLE conversations ADD COLUMN workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL`)
+	}
+	stmts = append(stmts,
+		`CREATE INDEX IF NOT EXISTS conversations_workspace ON conversations(workspace_id)`,
+		"PRAGMA user_version = 23")
+	for _, stmt := range stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate to version 23: %w", err)
 		}
 	}
 	return nil

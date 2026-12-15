@@ -36,6 +36,7 @@ import (
 	"falco/internal/toolpolicy"
 	"falco/internal/usage"
 	"falco/internal/workers"
+	"falco/internal/workspaces"
 )
 
 //go:embed static
@@ -89,8 +90,10 @@ type Deps struct {
 	// Usage is optional; without it the usage endpoint reports nothing.
 	Usage   *usage.Store
 	Workers *workers.Store
-	Waker   *scheduler.Waker
-	Hub     *Hub
+	// Workspaces groups conversations and holds their instructions.
+	Workspaces *workspaces.Store
+	Waker      *scheduler.Waker
+	Hub        *Hub
 	// AutoTitle is optional. It is called with a chat that has no title and its
 	// first message, and may name the chat in the background.
 	AutoTitle func(conversationID, firstMessage string)
@@ -134,7 +137,7 @@ type Server struct {
 func New(cfg Config, d Deps) (*Server, error) {
 	if d.DB == nil || d.Auth == nil || d.Config == nil || d.Plugins == nil || d.Resolver == nil ||
 		d.Instructions == nil || d.Skills == nil || d.Policy == nil || d.MCP == nil || d.Calendar == nil || d.Channel == nil || d.Timers == nil || d.Gateway == nil ||
-		d.Loop == nil || d.Results == nil || d.Workers == nil || d.Hub == nil || d.Redactor == nil {
+		d.Loop == nil || d.Results == nil || d.Workers == nil || d.Workspaces == nil || d.Hub == nil || d.Redactor == nil {
 		return nil, errors.New("web: missing dependency")
 	}
 	if cfg.MaxBodyBytes <= 0 {
@@ -187,6 +190,7 @@ func (s *Server) routes() http.Handler {
 	s.contactRoutes(api)
 	s.pluginRoutes(api)
 	s.chatRoutes(api)
+	s.workspaceRoutes(api)
 	s.taskRoutes(api)
 	s.usageRoutes(api)
 	s.notifyRoutes(api)
@@ -204,7 +208,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/chat-list.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

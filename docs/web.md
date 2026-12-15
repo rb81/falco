@@ -44,6 +44,10 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 
 ## API (all under `/api`, JSON)
 
+- Workspaces: `GET|POST workspaces`, `GET|PUT|DELETE workspaces/{id}`,
+  `PUT conversations/{id}/workspace` (`{"workspace_id": id|null}`). Chat list
+  rows carry `workspace_id`; `POST conversations` takes an optional
+  `workspace_id`. See [workspaces](workspaces.md).
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
 - Model info: `GET model-info?model=` (context size and price per million
   tokens, matched by name from the reference model list, plus `features` — tools,
@@ -139,7 +143,7 @@ Plain scripts in `internal/web/static`, loaded in this order:
 the component kit `ui.js` (element builder, icons, toasts, API client),
 `ui-components.js` (cards, rows, tables, fields, switches, status lights, sub-tabs),
 `ui-listbox.js` (drop-downs), `ui-format.js` (token and cost text), `ui-dialogs.js`
-and `ui-markdown.js` (the safe renderer); the chat files `chat-list.js` (sidebar
+and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (workspace groups and dialogs), `chat-list.js` (sidebar
 list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one
 file per Settings tab, `settings-common.js` (shared helpers), `settings-agent.js`,
 `settings-models.js`, `settings-tools.js`, `settings-calendars.js` (also the

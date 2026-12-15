@@ -1,5 +1,15 @@
 # Orchestrator operations
 
+> **Hard requirement: workers never receive user-configured instruction text.**
+> Personality, general instructions, workspace instructions and any other
+> instruction text the user configured are for the chat agent only. The only
+> instruction-like text a worker sees is the brief the chat agent writes for it.
+> This is enforced by structure (the worker-side packages cannot import
+> `internal/instructions` or `internal/workspaces`; `internal/arch`) and by a
+> test that runs the worker model with all of that text stored and checks it is
+> absent from the provider request. One older, separate path remains: a worker
+> that loads a skill also receives that skill's own per-skill preferences.
+
 The internal gateway gives the orchestrator access to worker and result
 operations. A bounded internal model loop uses an injected model and the
 durable inbox; tests use model and worker doubles. Background scheduling is in
@@ -14,6 +24,13 @@ with `ErrStopped` ends with the outcome `stopped`. If an agent name is set it
 is added to the start of the general instructions.
 
 ## Conversation loop
+
+Instructions reach the chat agent in a fixed order: fixed policy, core,
+personality, general instructions, then the instructions of the conversation's
+[workspace](workspaces.md), if it has one. They are re-read on every model call,
+so moving a chat takes effect on its next call. Workspace text is a separate
+labelled message and counts in the context byte budget like the rest. Workers
+never get any of it (see the hard requirement above).
 
 Open the shared file-backed database with `storage.Open`, create a conversation
 with `inbox.CreateConversation`, and send messages using `inbox.Send`.
