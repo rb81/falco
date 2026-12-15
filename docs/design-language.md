@@ -156,3 +156,7 @@ user can create something.
 Below 860 px the sidebar is a drawer and settings navigation becomes a row of
 tabs. Below 680 px tables become labelled blocks and card feet stack their
 buttons full-width.
+
+Navigation icons are never repeated: each settings tab has its own icon, and
+none matches a main navigation icon. `TestSettingsTabIconsAreDistinct` checks
+this, so give a new tab a new shape in `ICONS` (`ui.js`).

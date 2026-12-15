@@ -12,15 +12,15 @@
 "use strict";
 
 const SETTINGS_TABS = [
-  { id: "agent", label: "Agent", icon: "chat", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
-  { id: "models", label: "Models", icon: "sliders", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
+  { id: "agent", label: "Agent", icon: "bot", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
+  { id: "models", label: "Models", icon: "chip", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
   { id: "tools", label: "Tools", icon: "tool", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
-  { id: "calendars", label: "Calendars", icon: "tasks", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
-  { id: "channels", label: "Channels", icon: "chat", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Some services need two accounts, one to send and one to receive.", build: channelsTab, raw: "/api/channels" },
-  { id: "plugins", label: "Plugins", icon: "tool", lede: "Plugins add support for providers and services. Install one when you need it; removing it deletes its accounts, secrets and skill from Falco. Built-in plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
-  { id: "skills", label: "Skills", icon: "tasks", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
-  { id: "usage", label: "Usage", icon: "tasks", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
-  { id: "advanced", label: "Advanced", icon: "sliders", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
+  { id: "calendars", label: "Calendars", icon: "calendar", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
+  { id: "channels", label: "Channels", icon: "mail", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Some services need two accounts, one to send and one to receive.", build: channelsTab, raw: "/api/channels" },
+  { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it; removing it deletes its accounts, secrets and skill from Falco. Built-in plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
+  { id: "skills", label: "Skills", icon: "book", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
+  { id: "usage", label: "Usage", icon: "chart", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
+  { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
 ];
 
 // settingsView builds the tabbed settings screen into root. tabId picks the open tab.

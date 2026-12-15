@@ -59,3 +59,29 @@ func TestEveryPageScriptIsServed(t *testing.T) {
 		}
 	}
 }
+
+// TestSettingsTabIconsAreDistinct fails if two settings tabs share an icon or
+// a tab names an icon that does not exist.
+func TestSettingsTabIconsAreDistinct(t *testing.T) {
+	tabs, err := staticFiles.ReadFile("static/settings.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui, err := staticFiles.ReadFile("static/ui.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[string]string{}
+	for _, m := range regexp.MustCompile(`id: "([a-z]+)", label: "[^"]+", icon: "([a-z]+)"`).FindAllStringSubmatch(string(tabs), -1) {
+		if prev, dup := used[m[2]]; dup {
+			t.Errorf("settings tabs %s and %s share the icon %q", prev, m[1], m[2])
+		}
+		used[m[2]] = m[1]
+		if !strings.Contains(string(ui), "\n  "+m[2]+": \"") {
+			t.Errorf("settings tab %s uses the unknown icon %q", m[1], m[2])
+		}
+	}
+	if len(used) == 0 {
+		t.Fatal("no settings tab icons found")
+	}
+}
