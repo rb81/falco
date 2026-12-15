@@ -65,7 +65,7 @@ with tools. The output message may carry `media`: up to 4 items of `{kind, data
 or chunks, format?, sample_rate?, description?}` (base64). The adapter decodes
 strictly, wraps `pcm16` into WAV, sniffs the bytes and returns `Message.Media`;
 see [artifacts](artifacts.md) for the limits and why media calls use a separate,
-larger engine (`WithMediaEngine`). The bundled plugin (1.6.1) sets `modalities`,
+larger engine (`WithMediaEngine`). The bundled plugin (1.6.2) sets `modalities`,
 and for audio `audio: {voice, format: pcm16}` with streaming (option `audio_voice`).
 Remote media links are refused.
 
@@ -73,6 +73,32 @@ Remote media links are refused.
 `audio`; from the provider's `output_modalities`). The field is optional, so
 facts cached before 1.6.1 still work. It reaches the preset dialog through
 `model-info`.
+
+Wire modalities: a media preset sends what is ticked, plus `text` when the
+model's known facts list text as an output (providers refuse image-only for a
+model that makes text and images; image-only models want just `image`). Media
+comes first, as the provider docs list them (`["image","text"]`). With unknown
+facts only the ticked ones are sent. Streaming is fine for image output.
+
+**Compatibility rule for media calls.** Image models behind gateways are
+picky, so a call that asks for image or audio uses a plain message shape: the
+fixed policy and worker text are sent as role `system` (not `developer`), the
+goal, instructions and context are plain messages without a `name` field
+(labelled in the text: `Goal:`, `Instructions:`), and empty messages are left
+out. `max_tokens`, `modalities` and `stream` are unchanged. Ordinary text calls
+are not affected. This is a deliberate precaution, not a confirmed fix.
+
+**Error detail.** When a provider returns an error body, the plugin (1.6.2)
+adds `(provider detail: code …; provider …; reason …)` from the error's `code`
+and `metadata.provider_name` / `metadata.raw` (string or object), stripped of
+control characters and cut to about 480 characters. The same text reaches the
+worker call log, so an upstream rejection can be diagnosed from the database.
+Error frames inside a stream are handled the same way.
+
+A media call that fails with HTTP 502/503 is retried once after a short pause.
+Any failed media call's error lists the output types sent, so the worker call
+log shows them (no secrets). A 5xx says the provider failed upstream and may
+succeed on retry, or may not accept that combination of output types.
 
 A text-only preset whose call fails with the output limit, a too-large body or
 an empty/too-long reply gets a hint: the model may be returning media, so tick

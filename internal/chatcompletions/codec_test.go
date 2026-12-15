@@ -938,3 +938,40 @@ func TestEncodeConversationAddsVoiceLayerLast(t *testing.T) {
 		t.Fatalf("oversized voice text: %v", err)
 	}
 }
+
+// TestMediaWorkerUsesPlainMessageShape checks the compatibility rule: media
+// calls send "system" (never "developer"), no "name" fields and labelled plain
+// user messages, while ordinary one-shot calls keep developer roles and names.
+func TestMediaWorkerUsesPlainMessageShape(t *testing.T) {
+	request := runner.Request{Context: "earlier notes", Definition: workers.Definition{Goal: "draw a cat", Model: "img", MaxToolCalls: 1, MaxSeconds: 1}}
+	media, err := EncodeWorkerMedia(request, []string{"image"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body chatRequest
+	if err := json.Unmarshal(media, &body); err != nil {
+		t.Fatal(err)
+	}
+	var user []string
+	for _, m := range body.Messages {
+		if m.Role == "developer" || m.Name != "" {
+			t.Fatalf("media message keeps developer role or name: %+v", m)
+		}
+		if m.Role == "user" {
+			user = append(user, *m.Content)
+		}
+	}
+	if len(user) != 1 || user[0] != "Goal:\ndraw a cat" {
+		t.Fatalf("user messages (empty instructions must be dropped): %q", user)
+	}
+	if !strings.Contains(string(media), "Current context:\\nearlier notes") {
+		t.Fatalf("context label missing: %s", media)
+	}
+	plain, err := EncodeWorkerOneShot(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(plain), `"role":"developer"`) || !strings.Contains(string(plain), `"name":"worker_goal"`) {
+		t.Fatalf("ordinary calls must keep developer roles and names: %s", plain)
+	}
+}

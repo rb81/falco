@@ -419,6 +419,7 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 		return nil, requestError(ErrInvalidRequest, "worker definition")
 	}
 	body := chatRequest{Model: definition.Model}
+	mk := messageBuilder(mediaNote != "")
 	policy := trustPolicy + workerRolePolicy
 	if request.CoreSkillLoading {
 		policy += skillPolicy
@@ -435,14 +436,14 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 		}
 	}
 	body.Messages = append(body.Messages,
-		textMessage("developer", "", policy),
-		textMessage("developer", "", handIn))
+		mk("developer", "", policy),
+		mk("developer", "", handIn))
 	if request.Context != "" {
-		body.Messages = append(body.Messages, textMessage("developer", "current_context", request.Context))
+		body.Messages = append(body.Messages, mk("developer", "current_context", request.Context))
 	}
 	body.Messages = append(body.Messages,
-		textMessage("user", "worker_goal", definition.Goal),
-		textMessage("user", "worker_instructions", definition.Instructions))
+		mk("user", "worker_goal", definition.Goal),
+		mk("user", "worker_instructions", definition.Instructions))
 	totalBytes := len(definition.Goal) + len(definition.Instructions)
 	if !request.CoreSkillLoading && (len(request.Skills) > 0 || len(request.SkillIndex) > 0 ||
 		len(request.SkillPlaceholders) > 0) {
@@ -464,9 +465,9 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 		}
 		seenSkills[core.ID] = true
 		totalBytes += len(core.ID) + len(core.Version) + len(core.Text) + len(skill.Preferences)
-		body.Messages = append(body.Messages, textMessage("developer", "skill_core", core.Text))
+		body.Messages = append(body.Messages, mk("developer", "skill_core", core.Text))
 		if skill.Preferences != "" {
-			body.Messages = append(body.Messages, textMessage("user", "skill_preferences", skill.Preferences))
+			body.Messages = append(body.Messages, mk("user", "skill_preferences", skill.Preferences))
 		}
 	}
 	if totalBytes > maxWorkerHistoryBytes {
@@ -520,11 +521,11 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 	}
 	if len(request.SkillIndex) > 0 {
 		text, _ := json.Marshal(request.SkillIndex)
-		body.Messages = append(body.Messages, textMessage("developer", "authorized_skill_index", string(text)))
+		body.Messages = append(body.Messages, mk("developer", "authorized_skill_index", string(text)))
 	}
 	if len(request.SkillPlaceholders) > 0 {
 		text, _ := json.Marshal(request.SkillPlaceholders)
-		body.Messages = append(body.Messages, textMessage("developer", "skill_reload_placeholders", string(text)))
+		body.Messages = append(body.Messages, mk("developer", "skill_reload_placeholders", string(text)))
 	}
 	totalBytes += runner.SkillMetadataBytes(request.SkillIndex, request.SkillPlaceholders)
 	if totalBytes > maxWorkerHistoryBytes {
@@ -560,7 +561,7 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 				len(message.Text) > 8192 || strings.TrimSpace(message.Text) == "" {
 				return nil, requestError(ErrInvalidRequest, "invalid guidance message")
 			}
-			body.Messages = append(body.Messages, textMessage("user", "guidance", message.Text))
+			body.Messages = append(body.Messages, mk("user", "guidance", message.Text))
 		case "tool":
 			historicalCoreLoad := request.CoreSkillLoading && message.Tool == runner.LoadSkillTool
 			if (!allowed[message.Tool] && !historicalCoreLoad) || len(message.Arguments) > maxWorkerArguments ||
@@ -613,6 +614,9 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 		return nil, requestError(ErrInvalidRequest, "worker protocol message count exceeds byte bound")
 	}
 	if oneShot {
+		if mediaNote != "" {
+			body.Messages = dropEmpty(body.Messages)
+		}
 		return marshalRequest(body)
 	}
 	if !request.WrapUp {
@@ -919,6 +923,39 @@ func jsonObject(data []byte) bool {
 	}
 	var object map[string]json.RawMessage
 	return json.Unmarshal(data, &object) == nil && object != nil
+}
+
+// messageBuilder returns the function that builds worker messages. Normal
+// calls use textMessage unchanged. Media calls use a deliberately plain shape
+// because image models behind gateways are picky: the "developer" role becomes
+// "system", the "name" field is dropped, and the name becomes a text label in
+// the content. dropEmpty then leaves out messages with no content.
+func messageBuilder(media bool) func(role, name, content string) chatMessage {
+	if !media {
+		return textMessage
+	}
+	labels := map[string]string{"worker_goal": "Goal", "worker_instructions": "Instructions", "current_context": "Current context",
+		"skill_core": "Skill", "skill_preferences": "Skill preferences"}
+	return func(role, name, content string) chatMessage {
+		if role == "developer" {
+			role = "system"
+		}
+		if label := labels[name]; label != "" && content != "" {
+			content = label + ":\n" + content
+		}
+		return textMessage(role, "", content)
+	}
+}
+
+// dropEmpty removes messages whose content is empty (media calls only).
+func dropEmpty(messages []chatMessage) []chatMessage {
+	out := messages[:0]
+	for _, m := range messages {
+		if m.Content == nil || *m.Content != "" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // textMessage creates one text-bearing protocol message while preserving its source label.

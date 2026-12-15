@@ -113,7 +113,7 @@ func (r *Resolver) WorkerModel() runner.Model {
 			}
 			client, cfg, err = r.build(wm.InstanceID, wm.Model, wm.Stream, wm.Options)
 			cfg.OneShot = wm.Mode == appconfig.ModeOneShot
-			cfg.OutputModalities = outputModalities(wm.Capabilities)
+			cfg.OutputModalities = r.withModelText(wm.InstanceID, wm.Model, outputModalities(wm.Capabilities))
 			cfg.Features = overrideFeatures(cfg.Features, wm.Structured)
 		case errors.Is(err, appconfig.ErrNotFound) && name == "":
 			var role appconfig.RoleModel
@@ -138,14 +138,30 @@ func (r *Resolver) WorkerModel() runner.Model {
 	})
 }
 
+// withModelText adds text to a media request when the model's known facts say
+// it also outputs text: providers reject image-only for such models. Order
+// follows the provider docs (media first, then text). Unknown facts, or a
+// text-only request, leave the list as ticked.
+func (r *Resolver) withModelText(instanceID, model string, modalities []string) []string {
+	if len(modalities) == 0 || slices.Contains(modalities, ModalityText) {
+		return modalities
+	}
+	match, ok := Lookup(ProviderModels(context.Background(), r.config, instanceID), CachedModels(context.Background(), r.config), model)
+	if !ok || !match.Exact || !slices.Contains(match.Model.Outputs, ModalityText) {
+		return modalities
+	}
+	return append(slices.Clone(modalities), ModalityText)
+}
+
 // outputModalities picks the output modalities out of a preset's capability
-// list. Text-only presets return nil, so ordinary workers send no modalities.
+// list, media first as provider docs list them. Text-only presets return nil,
+// so ordinary workers send no modalities.
 func outputModalities(capabilities []string) []string {
 	if !wantsMedia(capabilities) {
 		return nil
 	}
 	var out []string
-	for _, m := range []string{ModalityText, ModalityImage, ModalityAudio} {
+	for _, m := range []string{ModalityImage, ModalityAudio, ModalityText} {
 		if slices.Contains(capabilities, m) {
 			out = append(out, m)
 		}

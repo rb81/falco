@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"falco/internal/artifacts"
 	"falco/internal/chatcompletions"
@@ -301,14 +302,47 @@ func (m *workerModel) nextMedia(ctx context.Context, request runner.Request) (ru
 		return runner.Turn{}, err
 	}
 	resp, err := m.client.Chat(ctx, neutral)
+	if retryableUpstream(err) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(mediaRetryDelay):
+			resp, err = m.client.Chat(ctx, neutral)
+		}
+	}
 	if err != nil {
-		return runner.Turn{}, err
+		return runner.Turn{}, mediaCallError(err, m.cfg.OutputModalities)
 	}
 	if m.cfg.OnUsage != nil {
 		m.cfg.OnUsage(ctx, UsageRecord{InstanceID: m.client.instanceID, Model: m.cfg.Model, Stream: m.cfg.Stream, Usage: resp.Usage})
 	}
 	output, summary, media := mediaCompletion(kinds, request.Definition.Goal, resp.Message)
 	return runner.Turn{Reasoning: resp.Message.Reasoning, Complete: &runner.Completion{Output: output, Summary: summary, Media: media}}, nil
+}
+
+// mediaRetryDelay is the pause before the one automatic retry of a media call
+// that failed with a 502 or 503. Media calls are slow and costly to repeat, so
+// only these brief upstream failures are retried, and only once.
+var mediaRetryDelay = 3 * time.Second
+
+// retryableUpstream reports whether err is a provider 502 or 503.
+func retryableUpstream(err error) bool {
+	var perr *Error
+	if !errors.As(err, &perr) || !perr.Retryable {
+		return false
+	}
+	return strings.Contains(perr.Message, "HTTP 502") || strings.Contains(perr.Message, "HTTP 503")
+}
+
+// mediaCallError adds to a failed media call the modalities that were sent
+// (they go to the worker's call log, so a refusal can be diagnosed later) and,
+// for a 5xx, says the provider failed upstream and a retry may work.
+func mediaCallError(err error, modalities []string) error {
+	text := "asked for output types: " + strings.Join(modalities, ", ")
+	var perr *Error
+	if errors.As(err, &perr) && strings.Contains(perr.Message, "HTTP 5") {
+		text += "; the provider failed upstream and may succeed if tried again, or it may not accept this combination of output types (check the preset's Text, Images and Audio boxes against the model)"
+	}
+	return fmt.Errorf("%w (%s)", err, text)
 }
 
 // mediaCompletion turns a media reply into the worker's output, summary and

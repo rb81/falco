@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.6.1
+version: 1.6.2
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
@@ -135,16 +135,37 @@ function buildHeaders(input, accept) {
   return headers;
 }
 
+// Strips control characters and cuts text to max characters.
+function cleanDetail(value, max) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return String(text === undefined ? "" : text).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
+}
+
+// Builds the "provider detail" text from an error object: its code, the
+// provider name and the upstream reason that gateways put in metadata.raw
+// (a string or an object). The whole detail stays under 480 characters.
+function errorDetail(e) {
+  if (!e || typeof e !== "object") return "";
+  const parts = [];
+  if (typeof e.code === "string" || typeof e.code === "number") parts.push("code " + cleanDetail(String(e.code), 40));
+  const meta = e.metadata && typeof e.metadata === "object" ? e.metadata : null;
+  if (meta && typeof meta.provider_name === "string") parts.push("provider " + cleanDetail(meta.provider_name, 60));
+  if (meta && meta.raw !== undefined && meta.raw !== null) parts.push("reason " + cleanDetail(meta.raw, 360));
+  return parts.join("; ").slice(0, 480);
+}
+
 // Maps an HTTP failure (status and raw body) to an adapter error.
 function httpError(status, bodyText) {
   let message = "";
   let providerCode = "";
+  let detail = "";
   try {
     const parsed = JSON.parse(bodyText);
     const e = parsed && parsed.error !== undefined ? parsed.error : parsed;
     if (typeof e === "string") message = e;
     else if (e && typeof e.message === "string") message = e.message;
     if (e && (typeof e.code === "string" || typeof e.code === "number")) providerCode = String(e.code);
+    detail = errorDetail(e);
   } catch (_) {
     message = String(bodyText).slice(0, 300);
   }
@@ -157,7 +178,7 @@ function httpError(status, bodyText) {
   else if (status === 429) { code = "rate_limit"; retryable = true; }
   else if (status >= 500) { code = "server_error"; retryable = true; }
   else if (status === 413 || providerCode === "context_length_exceeded" || /context length|maximum context/i.test(message)) code = "context_length";
-  return fail(code, "HTTP " + status + (message ? ": " + message : ""), retryable);
+  return fail(code, "HTTP " + status + (message ? ": " + cleanDetail(message, 120) : "") + (detail ? " (provider detail: " + detail + ")" : ""), retryable);
 }
 
 // Maps an error thrown by a helper (network, denied destination, limits).

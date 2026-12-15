@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +16,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"falco/internal/appconfig"
 	"falco/internal/artifacts"
 	"falco/internal/pluginrt"
 	"falco/internal/runner"
@@ -342,5 +345,128 @@ func TestModelOutputsFacts(t *testing.T) {
 	}
 	if got := strings.Join(models[0].Outputs, ","); got != "text,image" || len(models[1].Outputs) != 0 {
 		t.Fatalf("outputs: %+v", models)
+	}
+}
+
+// TestMediaSendsTextForTextAndImageModel runs a preset that ticked Images for a
+// model whose facts also list text. The fake provider rejects image-only
+// modalities with a 502, as the real one does for such models. It also checks
+// text parts in the reply, and that without facts only the ticked box is sent.
+func TestMediaSendsTextForTextAndImageModel(t *testing.T) {
+	var sent []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Modalities []string `json:"modalities"`
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &b)
+		sent = b.Modalities
+		if len(b.Modalities) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, `{"error":{"message":"Provider returned error"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":[{"type":"text","text":"Here is "},{"type":"text","text":"your cat"}],`+
+			`"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,`+base64.StdEncoding.EncodeToString(pngBytes(2000))+`"}}]}}]}`)
+	}))
+	defer srv.Close()
+	e := newEnv(t)
+	e.compat(t, "pm", srv.URL+"/v1", true)
+	ctx := context.Background()
+	if err := e.config.PutWorkerModel(ctx, appconfig.WorkerModel{Name: "art", InstanceID: "pm", Model: "v/art", Capabilities: []string{"image"}, Mode: appconfig.ModeOneShot}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewResolver(e.config, e.store, sharedEngine(t), WithMediaEngine(sharedMediaEngine(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := mediaRetryDelay
+	mediaRetryDelay = time.Millisecond
+	defer func() { mediaRetryDelay = old }()
+	req := runner.Request{Definition: workers.Definition{Goal: "draw a cat", Model: "art", MaxToolCalls: 1, MaxSeconds: 30}}
+
+	// Facts unknown: only the ticked output is sent, the 502 is retried once,
+	// and the error carries the sent modalities and the upstream hint.
+	_, err = r.WorkerModel().Next(ctx, req)
+	if err == nil || !strings.Contains(err.Error(), "asked for output types: image") || !strings.Contains(err.Error(), "failed upstream") {
+		t.Fatalf("error: %v", err)
+	}
+
+	// Facts known: text is added, in the documented order, and the reply works.
+	if err := SaveProviderModels(ctx, e.config, "pm", []Model{{ID: "v/art", Outputs: []string{"text", "image"}}}); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := r.WorkerModel().Next(ctx, req)
+	if err != nil || turn.Complete == nil || len(turn.Complete.Media) != 1 {
+		t.Fatalf("turn: %+v %v", turn, err)
+	}
+	if strings.Join(sent, ",") != "image,text" || !strings.Contains(turn.Complete.Output, "Here is your cat") {
+		t.Fatalf("sent %v output %q", sent, turn.Complete.Output)
+	}
+}
+
+// TestProviderErrorDetailSurvives checks that a gateway's error detail
+// (code, provider name, and metadata.raw as a string or an object) reaches the
+// error, bounded and free of control characters, for a plain 502 and for an
+// error frame inside a stream.
+func TestProviderErrorDetailSurvives(t *testing.T) {
+	long := strings.Repeat("x", 2000)
+	cases := map[string]struct {
+		stream bool
+		body   string
+		status int
+		want   []string
+	}{
+		"raw string": {false, `{"error":{"message":"Provider returned error","code":502,"metadata":{"provider_name":"Acme","raw":"model rejects\u0000role developer"}}}`, 502,
+			[]string{"HTTP 502: Provider returned error", "provider detail:", "code 502", "provider Acme", "model rejects role developer"}},
+		"raw object": {false, `{"error":{"message":"Provider returned error","code":502,"metadata":{"raw":{"error":{"message":"bad modalities"}}}}}`, 502,
+			[]string{"bad modalities"}},
+		"long raw": {false, `{"error":{"message":"Provider returned error","code":502,"metadata":{"raw":"` + long + `"}}}`, 502, []string{"provider detail:"}},
+		"stream frame": {true, "data: {\"error\":{\"message\":\"Provider returned error\",\"code\":502,\"metadata\":{\"raw\":\"upstream said no\"}}}\n\n", 200,
+			[]string{"upstream said no"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if c.stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+				}
+				w.WriteHeader(c.status)
+				_, _ = io.WriteString(w, c.body)
+			}))
+			defer srv.Close()
+			_, err := mediaClient(t, srv.URL, true).Chat(context.Background(), mediaRequest(c.stream, ModalityImage))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			var perr *Error
+			if !errors.As(err, &perr) || len(perr.Message) > MaxErrorMessageBytes {
+				t.Fatalf("bad error: %v", err)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(perr.Message, want) {
+					t.Errorf("missing %q in %q", want, perr.Message)
+				}
+			}
+			if strings.ContainsAny(perr.Message, "\x00\n") {
+				t.Errorf("control characters kept: %q", perr.Message)
+			}
+		})
+	}
+}
+
+// TestMediaRequestShapeOnTheWire checks the bytes a media call sends through
+// the real plugin: system roles, no name fields, labelled user text.
+func TestMediaRequestShapeOnTheWire(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		_, _ = io.WriteString(w, imageReply(pngBytes(500)))
+	}))
+	defer srv.Close()
+	mediaTurn(t, mediaWorker(t, mediaClient(t, srv.URL, true), ModalityImage))
+	if strings.Contains(body, `"developer"`) || strings.Contains(body, `"name"`) || !strings.Contains(body, `Goal:\ndraw a cat`) || !strings.Contains(body, `"system"`) {
+		t.Fatalf("unexpected request shape: %s", body)
 	}
 }

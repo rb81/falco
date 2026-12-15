@@ -64,9 +64,11 @@ The page policy gains `media-src 'self'`.
 ## Setting up a preset
 
 Pick the model in the preset dialog. When the model list says it makes images or
-audio, the matching boxes are ticked for you (until you tick or untick one) and
+audio, all the outputs it reports (text, images, audio) are ticked for you (until you tick or untick one) and
 a notice says so. Editing a text-only preset whose model makes media shows a
-warning in the dialog and a warning pill in the presets table. If the provider
+warning in the dialog and a warning pill in the presets table. If the ticked boxes differ from what the
+model reports (for example Images without Text for a model that makes both),
+the dialog says so, because some providers refuse that request. If the provider
 was added with an older plugin, press **Update** next to it under Providers.
 
 ## Failure behaviour
