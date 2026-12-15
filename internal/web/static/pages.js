@@ -225,7 +225,7 @@ function coreSections(box, which, actions) {
     const order = { pending: 0, approved: 1, blocked: 2 };
     const sorted = list.slice().sort((a, b) => (order[a.status] - order[b.status]) || (a.name || a.identifier).localeCompare(b.name || b.identifier));
     const kind = { approved: "ok", pending: "warn", blocked: "bad" };
-    const sicon = { approved: "check", pending: "timers", blocked: "x" };
+    const sicon = { approved: "check", pending: "timers", blocked: "hand" };
     const label = { approved: "Approved", pending: "Waiting for a decision", blocked: "Blocked" };
     const put = (c, body, okText) => act(api("PUT", "/api/contacts/" + c.id, body), okText);
     const who = (c) => c.name || c.identifier;
@@ -237,8 +237,8 @@ function coreSections(box, which, actions) {
       { label: "Added", cls: "muted", cell: (c) => relTime(c.created_at) },
       { label: "Actions", cls: "actions", cell: (c) => [
         c.status !== "approved" ? iconButton("check", "Approve " + who(c), () => put(c, { status: "approved", is_approver: c.is_approver }, "Approved " + who(c) + ".")) : null,
-        c.status === "approved" ? iconButton("review", (c.is_approver ? "Remove approver: " : "Make approver: ") + who(c), () => put(c, { status: "approved", is_approver: !c.is_approver }, c.is_approver ? "Approver removed." : who(c) + " is now an approver.")) : null,
-        c.status !== "blocked" ? iconButton("stop", "Block " + who(c), () => put(c, { status: "blocked" }, "Blocked " + who(c) + ".")) : null,
+        c.status === "approved" ? iconButton(c.is_approver ? "userminus" : "userplus", (c.is_approver ? "Remove approver: " : "Make approver: ") + who(c), () => put(c, { status: "approved", is_approver: !c.is_approver }, c.is_approver ? "Approver removed." : who(c) + " is now an approver.")) : null,
+        c.status !== "blocked" ? iconButton("hand", "Block " + who(c), () => put(c, { status: "blocked" }, "Blocked " + who(c) + ".")) : null,
         iconButton("trash", "Delete " + who(c), async () => {
           if (await confirmDialog("Delete " + who(c) + "?", "The contact is removed. Logged messages keep their copy.", "Delete", true)) act(api("DELETE", "/api/contacts/" + c.id), "Contact deleted.");
         }, "danger"),
