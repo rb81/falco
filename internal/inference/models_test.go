@@ -382,3 +382,21 @@ func TestReferenceModelsProviderOnlyWhenPublicFails(t *testing.T) {
 		t.Fatalf("models=%+v err=%v publicHits=%d", models, err, pub)
 	}
 }
+
+// TestCatalogKeepsOlderCache checks a list stored under an older source name
+// is still served when no plugin can fetch a fresh one, with the error that
+// says why.
+func TestCatalogKeepsOlderCache(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	if err := e.config.SaveCatalog(ctx, "openrouter3", json.RawMessage(`[{"id":"a/b","context_length":8000}]`)); err != nil {
+		t.Fatal(err)
+	}
+	models, err := NewCatalog(e.config, e.store, sharedEngine(t)).Suggestions(ctx)
+	if !errors.Is(err, ErrNoReferenceSource) || len(models) != 1 || models[0].ContextLength != 8000 {
+		t.Fatalf("older cache: %+v %v", models, err)
+	}
+	if got := CachedModels(ctx, e.config); len(got) != 1 {
+		t.Fatalf("CachedModels: %+v", got)
+	}
+}

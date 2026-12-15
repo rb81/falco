@@ -358,6 +358,21 @@ func (s *Store) GetCatalog(ctx context.Context, source string) (CatalogCache, er
 	return c, nil
 }
 
+// NewestCatalog returns the most recently fetched cached catalog of any
+// source, or ErrNotFound. It lets a list stored under an older source name
+// (before the list came from a plugin) still be used until a fresh one loads.
+func (s *Store) NewestCatalog(ctx context.Context) (CatalogCache, error) {
+	var source string
+	err := s.db.QueryRowContext(ctx, `SELECT source FROM model_catalog_cache ORDER BY fetched_at DESC LIMIT 1`).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CatalogCache{}, ErrNotFound
+	}
+	if err != nil {
+		return CatalogCache{}, fmt.Errorf("read model catalog: %w", err)
+	}
+	return s.GetCatalog(ctx, source)
+}
+
 // GetRuntimeSettings returns saved runtime settings, or Section 1A defaults if not yet customized.
 func (s *Store) GetRuntimeSettings(ctx context.Context) (RuntimeSettings, error) {
 	var rs RuntimeSettings

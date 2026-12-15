@@ -8,7 +8,9 @@ function hostOf(u) { try { return new URL(u).hostname; } catch (e) { return ""; 
 // modelFactRows turns a /model-info reply into label and value pairs: context
 // size, price and tool support. It says so when nothing matched.
 function modelFactRows(i) {
-  if (i && i.unavailable) return [["Size and price", "Could not load the model list just now, so they are unknown."]];
+  if (i && i.unavailable) return [["Size and price", i.needs_update
+    ? "Your provider needs updating before it can load the model list. Press Update next to it under Providers."
+    : "Could not load the model list just now, so they are unknown."]];
   if (!i || !i.matched) return [["Size and price", "Nothing found for this model."]];
   const rows = [];
   if (i.context_length) rows.push(["Context", fmtTokens(i.context_length) + " tokens"]);
@@ -17,6 +19,7 @@ function modelFactRows(i) {
   if (i.features) rows.push(["Tools", i.features.tools ? "Can use tools" + (i.features.structured_output ? " · structured answers" : "") : "No tool support listed"]);
   if (!i.exact) rows.push(["Closest match", i.matched_id]);
   if (!i.from_provider) rows.push(["Source", "A public list, so figures are approximate"]);
+  if (i.needs_update) rows.push(["Model list", "Saved copy. Update your provider under Providers to refresh it."]);
   return rows;
 }
 

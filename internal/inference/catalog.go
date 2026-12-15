@@ -31,12 +31,18 @@ var ErrNoReferenceSource = errors.New("inference: no plugin offers a reference m
 
 // CachedModels returns the stored list without using the network. It returns
 // nil when nothing is stored. Staleness is ignored on purpose: an old size or
-// price is better than none.
+// price is better than none. If nothing is stored under CatalogSource, the
+// newest list stored under any older source name is used, so a database made
+// before the list came from a plugin keeps its sizes and prices.
 func CachedModels(ctx context.Context, config *appconfig.Store) []Model {
-	if cached, err := config.GetCatalog(ctx, CatalogSource); err == nil {
-		return decodeCatalog(cached.Models)
+	cached, err := config.GetCatalog(ctx, CatalogSource)
+	if errors.Is(err, appconfig.ErrNotFound) {
+		cached, err = config.NewestCatalog(ctx)
 	}
-	return nil
+	if err != nil {
+		return nil
+	}
+	return decodeCatalog(cached.Models)
 }
 
 // Catalog serves the cached reference list and refreshes it when stale.

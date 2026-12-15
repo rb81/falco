@@ -92,6 +92,13 @@ request never carries the key. If both fail, the provider's error is shown, as
 that is the one the user can fix. `list_models` is not changed: it never falls
 back, because the model picker must show only what the provider offers.
 
+A provider saved with an older plugin version has no `reference_models`, so
+nothing can fetch a fresh list for it. The core then serves the newest list it
+stored earlier (under any source name) and `GET /api/model-info` sets
+`needs_update`; the Models tab tells the user to press **Update** next to the
+provider. The update needs the user's approval because the new version adds a
+network destination.
+
 `BestMatch(list, name)` finds the list entry closest to a provider's model
 name. Names are split into lower-case words (vendor prefix and `:variant`
 removed, so `v4-1` and `v4.1` agree) and compared with a Dice score; a score

@@ -45,6 +45,9 @@ type info struct {
 	// Unavailable is true when the list could not be loaded at all, so "no
 	// match" would be a wrong thing to tell the user.
 	Unavailable bool `json:"unavailable,omitempty"`
+	// NeedsUpdate is true when no provider plugin in use can fetch a fresh
+	// list; updating the provider (Settings, Models) fixes that.
+	NeedsUpdate bool `json:"needs_update,omitempty"`
 }
 
 // features are the abilities the reference list shows for a model. They guide the
@@ -98,13 +101,14 @@ func (s *Server) modelInfo(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "give a model name")
 		return
 	}
-	list, _ := s.catalogList(r.Context())
+	list, lerr := s.catalogList(r.Context())
 	var own []inference.Model
 	if id := r.URL.Query().Get("provider"); id != "" {
 		own = inference.ProviderModels(r.Context(), s.d.Config, id)
 	}
 	out := describe(own, list, name)
 	out.Unavailable = len(list) == 0
+	out.NeedsUpdate = errors.Is(lerr, inference.ErrNoReferenceSource)
 	s.json(w, http.StatusOK, out)
 }
 
