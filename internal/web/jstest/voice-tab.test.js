@@ -21,7 +21,7 @@ const w = dom.window;
 const ctx = dom.getInternalVMContext();
 w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
-for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "voice-protocol.js", "voice-client.js", "settings-voice-model.js", "settings-voice.js"]) {
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "voice-protocol.js", "voice-client.js", "voice-speaker.js", "settings-voice-model.js", "settings-voice.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
 

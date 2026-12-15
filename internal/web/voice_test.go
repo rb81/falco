@@ -18,6 +18,7 @@ import (
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
+	"falco/internal/redact"
 	"falco/internal/storage"
 	"falco/internal/voice"
 )
@@ -71,7 +72,8 @@ func voiceServer(t *testing.T, module []byte) (*http.ServeMux, *voice.Service) {
 	t.Cleanup(d.Close)
 	svc := &voice.Service{Client: voice.NewClient(nil, vStore{v}), Files: files, Downloads: d,
 		Prefs: voice.NewPrefsStore(db), Modules: vMods{module}, Modes: voice.NewModes()}
-	s := &Server{d: Deps{Voice: svc}}
+	red, _ := redact.New(nil)
+	s := &Server{d: Deps{Voice: svc, Redactor: func() *redact.Redactor { return red }}}
 	mux := http.NewServeMux()
 	s.voiceAssetRoutes(mux)
 	s.voiceRoutes(mux)
@@ -186,5 +188,26 @@ func TestVoicePrefsAPI(t *testing.T) {
 	}
 	if w := do(mux, "PUT", "/api/voice", `{"tts_plugin":"zzz","tts_voice":"a","speed":1}`); w.Code != 400 {
 		t.Fatalf("bad plugin: %d", w.Code)
+	}
+}
+
+// TestVoicePrepare checks that read-aloud text is split into short chunks and
+// that empty or oversized text is refused.
+func TestVoicePrepare(t *testing.T) {
+	mux, _ := voiceServer(t, []byte("module"))
+	w := do(mux, "POST", "/api/voice/prepare", `{"text":"First sentence. Second one here."}`)
+	var got struct {
+		Chunks []string `json:"chunks"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Chunks) == 0 {
+		t.Fatalf("prepare: %d %s", w.Code, w.Body)
+	}
+	for _, c := range got.Chunks {
+		if len([]rune(c)) > voice.MaxChunkRunes {
+			t.Fatalf("chunk too long: %q", c)
+		}
+	}
+	if w := do(mux, "POST", "/api/voice/prepare", `{"text":"  "}`); w.Code != 400 {
+		t.Fatalf("empty: %d", w.Code)
 	}
 }

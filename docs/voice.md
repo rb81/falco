@@ -22,7 +22,17 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
 3. In a chat, press the microphone button. The text box is replaced by voice
    controls. Hold **Talk** (or press Space once to start and again to stop),
    speak, release. The state shows *loading, listening, transcribing, thinking,
-   speaking*. **Stop speaking** cancels audio; the keyboard icon beside the buttons returns to text. The controls replace the text box inside the same composer box.
+   speaking*. **Stop speaking** cancels audio; the keyboard icon beside the buttons returns to text. The controls replace the text box inside the same composer box. Animated bars
+   beside the state follow the loudness of the speech.
+4. **Read aloud:** every closing reply has a speaker button, in or out of voice
+   mode. It sends the message text to `POST /api/voice/prepare` (redacted and
+   split like a live reply), then speaks it with the chosen voice. Press it again
+   to stop.
+
+Smooth playback: the shared speaker (`voice-speaker.js`) measures how fast the
+voice makes speech on this device. If it is slower than real time, it holds
+playback until enough audio is ready for the rest to keep up (up to 15 s of
+lead), so long replies do not stop and start.
 
 Voice mode is UI state of the open chat. Each message carries a `voice` flag.
 

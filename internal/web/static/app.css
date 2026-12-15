@@ -546,6 +546,13 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .voice-light { display: inline-flex; flex: none; }
 .voice-status { font-weight: 500; overflow-wrap: anywhere; }
 @media (max-width: 520px) { .voice-status { display: none; } }
+.wave { display: inline-flex; align-items: center; gap: var(--s1); height: var(--s5); }
+.wave[hidden] { display: none; }
+.wave-bar { width: var(--s1); height: var(--s1); border-radius: var(--r-pill); background: var(--accent); transition: height 80ms linear; }
+.wave-bar[data-l="1"] { height: var(--s2); }
+.wave-bar[data-l="2"] { height: var(--s3); }
+.wave-bar[data-l="3"] { height: var(--s4); }
+.wave-bar[data-l="4"] { height: var(--s5); }
 .talk { min-width: 120px; min-height: 40px; }
 .voice-choices { display: block; }
 .update-slot:empty { display: none; }

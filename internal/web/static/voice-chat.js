@@ -22,10 +22,7 @@ function voiceUI(env) {
   let cfg = null; // {prefs, stt, tts} from /api/voice
   let rec = null;
   let pressAt = 0;
-  let epoch = 0;
-  let pumping = false;
-  const queue = [];
-  const player = audioPlayer(() => settle());
+  const wave = speakerWave();
 
   const status = h("span", { class: "voice-status", role: "status", "aria-live": "polite" });
   const light = h("span", { class: "voice-light" });
@@ -34,7 +31,7 @@ function voiceUI(env) {
   const HINT = "Hold the button, or press Space once to start and again to stop.";
   // bar fills the composer box while voice mode is on: state on the left, buttons on the right.
   const bar = h("div", { class: "voice-bar", role: "group", "aria-label": "Voice controls", hidden: true },
-    h("div", { class: "voice-state" }, light, status), quiet, talk);
+    h("div", { class: "voice-state" }, light, status, wave.el), quiet, talk);
   const toggle = iconButton("mic", "Talk instead of typing", () => (on ? leave() : enter()), "voice-toggle");
 
   const LABELS = {
@@ -51,6 +48,8 @@ function voiceUI(env) {
     talk.setAttribute("aria-pressed", String(p === "listening"));
     talk.querySelector("span").textContent = p === "listening" ? "Stop and send" : "Talk";
     quiet.hidden = p !== "speaking";
+    wave.el.hidden = p !== "speaking";
+    if (p === "speaking") wave.start(); else wave.stop();
     talk.disabled = p === "loading" || p === "transcribing";
   }
 
@@ -82,7 +81,7 @@ function voiceUI(env) {
     setPhase("loading");
     try {
       const jobs = [initFrame(cfg.stt, "speech recognition")];
-      if (cfg.tts) jobs.push(initFrame(cfg.tts, "voice"));
+      if (cfg.tts) jobs.push(Speaker.use(cfg.tts, cfg.prefs, progress("voice")));
       await Promise.all(jobs);
     } catch (e) {
       env.problem("Could not load the voice models: " + e.message);
@@ -95,11 +94,14 @@ function voiceUI(env) {
     announce("Voice mode on.");
   }
 
+  // progress shows a model's loading percentage in the status line.
+  function progress(label) {
+    return (m) => { if (m.total > 0 && phase === "loading") status.textContent = "Loading " + label + "… " + Math.min(100, Math.round(100 * m.done / m.total)) + "%"; };
+  }
+
   // initFrame loads one plugin's model and shows its progress.
   function initFrame(p, label) {
-    return voiceFrame(p.id, p.kind).init((m) => {
-      if (m.total > 0 && phase === "loading") status.textContent = "Loading " + label + "… " + Math.min(100, Math.round(100 * m.done / m.total)) + "%";
-    });
+    return voiceFrame(p.id, p.kind).init(progress(label));
   }
 
   // leave turns voice mode off and releases the microphone and speaker.
@@ -160,42 +162,25 @@ function voiceUI(env) {
   // A click with no pointer or key behind it comes from assistive technology.
   talk.addEventListener("click", (e) => { if (e.detail === 0 && !e.pointerType) { if (phase === "listening") end(); else begin(); } });
 
-  // speech queues the sentence chunks of a reply for synthesis and playback.
+  // speech speaks the sentence chunks of a reply (a "speech" event).
   function speech(data) {
     if (!on || !cfg || !cfg.tts || !data || !Array.isArray(data.chunks)) return;
-    for (const c of data.chunks.slice(0, 12)) if (typeof c === "string" && c) queue.push(c);
-    pump();
+    Speaker.say(data.chunks.slice(0, 12), "live", (e) => env.problem("Could not speak the reply: " + e.message));
   }
 
-  // pump synthesises the queued chunks one at a time; audio plays as it arrives.
-  async function pump() {
-    if (pumping || !queue.length) return;
-    pumping = true;
-    const mine = epoch;
-    setPhase("speaking");
-    try {
-      while (queue.length && mine === epoch) {
-        const chunk = queue.shift();
-        await voiceFrame(cfg.tts.id, "tts").speak(chunk, cfg.prefs.tts_voice, cfg.prefs.speed, (pcm, rate) => { if (mine === epoch) player.push(pcm, rate); });
-      }
-    } catch (e) {
-      if (mine === epoch) { queue.length = 0; env.problem("Could not speak the reply: " + e.message); }
-    }
-    if (mine === epoch) { pumping = false; settle(); }
-  }
+  // cancelSpeech silences the speaker.
+  function cancelSpeech() { Speaker.stop(); }
 
-  // cancelSpeech drops queued chunks, stops synthesis and silences playback.
-  function cancelSpeech() {
-    epoch++;
-    queue.length = 0;
-    pumping = false;
-    if (cfg && cfg.tts && voiceFrames.has(cfg.tts.id)) voiceFrames.get(cfg.tts.id).cancel();
-    player.stop();
-  }
+  // follow keeps the voice state in step with the speaker.
+  const unfollow = Speaker.subscribe((s, k) => {
+    if (!on) return;
+    if (s === "speaking" && k === "live") setPhase("speaking");
+    else if (s === "idle" && phase === "speaking") setPhase(env.running() ? "thinking" : "idle");
+  });
 
   // settle leaves the speaking state once nothing is left to say.
   function settle() {
-    if (!on || pumping || queue.length || player.busy() || phase === "listening" || phase === "transcribing") return;
+    if (!on || Speaker.busy() || phase === "listening" || phase === "transcribing") return;
     setPhase(env.running() ? "thinking" : "idle");
   }
 
@@ -209,6 +194,6 @@ function voiceUI(env) {
     // when a first message creates the chat), without stealing focus on failure.
     restore() { if (sessionStorage.getItem("falco.voice") === "1") enter(); },
     // destroy releases everything when the chat screen closes.
-    destroy() { if (on) { cancelSpeech(); if (rec) rec.cancel(); } on = false; },
+    destroy() { if (on) { cancelSpeech(); if (rec) rec.cancel(); } on = false; wave.stop(); unfollow(); },
   };
 }

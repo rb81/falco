@@ -182,6 +182,36 @@ async function chatView(root, convId) {
     return b;
   }
 
+  // listenBtn reads one message aloud with the chosen voice. While it speaks, the
+  // button shows the moving bars and stops the speech when pressed again.
+  function listenBtn(m) {
+    const key = "msg" + m.id;
+    const wave = speakerWave();
+    const b = iconButton("speaker", "Read aloud", () => listen(m, key));
+    const show = (state, k) => {
+      const mine = k === key && state !== "idle";
+      b.title = b.ariaLabel = mine ? "Stop reading" : "Read aloud";
+      b.setAttribute("aria-label", b.title);
+      b.replaceChildren(mine ? (state === "loading" ? icon("stop") : wave.el) : icon("speaker"));
+      if (mine) wave.start(); else wave.stop();
+    };
+    Speaker.subscribe(show, b);
+    show(Speaker.state, Speaker.key);
+    return b;
+  }
+
+  // listen starts or stops reading a message aloud.
+  async function listen(m, key) {
+    if (Speaker.key === key && Speaker.busy()) { Speaker.stop(); return; }
+    Speaker.stop();
+    announce("Preparing to read aloud.");
+    const why = await Speaker.load(key);
+    if (why) { problem(why); return; }
+    const r = await api("POST", "/api/voice/prepare", { text: m.content });
+    if (!r.ok) { problem(errMsg(r)); return; }
+    await Speaker.say(r.data.chunks || [], key, (e) => problem("Could not read the reply aloud: " + e.message));
+  }
+
   // precedingUser finds the id of the user message that a reply answers.
   function precedingUser(id) {
     let found = 0;
@@ -230,7 +260,7 @@ async function chatView(root, convId) {
     const closing = !next || next.kind === "user";
     const el = h("article", { class: "msg msg-assistant", "data-id": m.id },
       renderMarkdown(m.content, mediaFor),
-      closing ? h("div", { class: "actions" }, copyBtn(m.content), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
+      closing ? h("div", { class: "actions" }, copyBtn(m.content), listenBtn(m), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
     return { el, sig: "a" + m.id + (closing ? "c" : "") + "m" + art.version };
   }
 

@@ -1,0 +1,57 @@
+// Node test for the shared speaker's buffering: a voice that is fast enough
+// starts playing after its first chunk, a voice slower than real time is held
+// back until the rest can keep up, and stop() drops everything. No browser
+// needed: the frame and Web Audio are small stubs.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const pushed = []; // [time, seconds] of each piece handed to the (stub) audio output
+const t0 = Date.now();
+let synthMs = 0;
+let audioSamples = 0;
+class AC {
+  constructor() { this.currentTime = 0; this.state = "running"; this.destination = {}; }
+  createAnalyser() { return { connect() {}, getByteFrequencyData() {}, frequencyBinCount: 16 }; }
+  createBuffer(n, len, rate) { return { duration: len / rate, copyToChannel() {} }; }
+  createBufferSource() { const s = { connect() {}, start() { pushed.push([Date.now() - t0, s.buffer.duration]); }, stop() {} }; return s; }
+}
+const frames = new Map();
+const sandbox = {
+  window: { AudioContext: AC }, performance, Map, Set, Float32Array, Uint8Array, Promise, setTimeout, Math, console,
+  voiceFrames: frames,
+  voiceFrame: (id) => frames.get(id) || (frames.set(id, {
+    init: async () => {},
+    speak: async (text, voice, speed, onAudio) => { await new Promise((r) => setTimeout(r, synthMs)); onAudio(new Float32Array(audioSamples), 1000); },
+    cancel() {},
+  }), frames.get(id)),
+};
+vm.createContext(sandbox);
+new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "voice-speaker.js"), "utf8")).runInContext(sandbox);
+const Speaker = vm.runInContext("Speaker", sandbox);
+function check(ok, what) { if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const chunks = ["a".repeat(100), "b".repeat(100), "c".repeat(100)];
+
+(async () => {
+  await Speaker.use({ id: "v" }, { tts_voice: "x", speed: 1 });
+  // Fast voice: one second of audio per 5 ms of work. Playback starts after the first chunk.
+  synthMs = 5; audioSamples = 1000;
+  pushed.length = 0;
+  await Speaker.say(chunks, "k");
+  await wait(120);
+  check(pushed.length === 3 && pushed[0][0] < pushed[2][0] + 1, "fast voice plays every chunk");
+  Speaker.stop();
+  // Slow voice: 150 ms of work per 100 ms of audio. Playback is held until the last chunk is ready.
+  synthMs = 150; audioSamples = 100;
+  pushed.length = 0;
+  await Speaker.say(chunks, "k");
+  await wait(220);
+  check(pushed.length === 0, "slow voice is held back at first (got " + pushed.length + ")");
+  await wait(400);
+  check(pushed.length === 3, "slow voice plays everything once buffered");
+  Speaker.stop();
+  check(Speaker.state === "idle", "stop goes idle");
+  console.log("ok");
+})();

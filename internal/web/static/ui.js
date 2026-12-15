@@ -78,6 +78,7 @@ const ICONS = {
   book: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2zM22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   chart: "M18 20V10M12 20V4M6 20v-6",
+  speaker: "M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",
   download: "M12 3v12M7 10l5 5 5-5M5 21h14",
   expand: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
 };

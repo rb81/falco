@@ -87,8 +87,6 @@ async function voiceTab(box) {
     const recBtn = button("Download recommended", () => voiceDialog(latest, recommended(), true, refresh));
     const speedNow = () => { const v = parseFloat(speed.value); return v >= 0.5 && v <= 2 ? v : 1; };
     let previewing = false;
-    let pumping = false;
-    let epoch = 0;
 
     // recommended is the chosen models that still need downloading; with
     // nothing chosen it falls back to the first model of each kind.
@@ -109,36 +107,29 @@ async function voiceTab(box) {
       recBtn.textContent = rec.length ? "Download recommended (" + voiceSize(rec.reduce((n, p) => n + p.status.total, 0)) + ")" : "Download recommended";
     };
 
-    // The preview speaks one sample through the same sandboxed frame a chat uses.
-    const player = audioPlayer(() => { if (previewing && !pumping) stopPreview(); });
-    function stopPreview() {
-      epoch++;
-      previewing = false;
-      pumping = false;
-      player.stop();
-      if (voiceFrames.has(tts.value)) voiceFrames.get(tts.value).cancel();
-      tryBtn.textContent = "Try this voice";
-      say.textContent = "";
+    // The preview speaks one sample with the shared speaker, using the choices on screen (saved or not).
+    const unfollow = Speaker.subscribe((s, k) => {
+      if (!tryBtn.isConnected) { unfollow(); return; }
+      previewing = k === "preview" && s !== "idle";
+      tryBtn.textContent = previewing ? "Stop" : "Try this voice";
+      if (!previewing && say.textContent === "Speaking…") say.textContent = "";
       sync();
-    }
+    });
     async function tryVoice() {
-      if (previewing) { stopPreview(); return; }
-      const mine = ++epoch;
+      if (previewing) { Speaker.stop(); return; }
       previewing = true;
-      pumping = true;
       tryBtn.textContent = "Stop";
       say.textContent = "Loading the voice…";
       setSlot(out);
       try {
-        const f = voiceFrame(tts.value, "tts");
-        await f.init((m) => { if (mine === epoch && m && m.total) say.textContent = "Loading the voice… " + Math.floor(100 * m.done / m.total) + "%"; });
-        if (mine !== epoch) return;
+        await Speaker.use({ id: tts.value }, { tts_voice: voice.value, speed: speedNow() }, (m) => { if (m && m.total) say.textContent = "Loading the voice… " + Math.floor(100 * m.done / m.total) + "%"; });
         say.textContent = "Speaking…";
-        await f.speak(VOICE_SAMPLE, voice.value, speedNow(), (pcm, rate) => { if (mine === epoch) player.push(pcm, rate); });
-        if (mine === epoch) { pumping = false; if (!player.busy()) stopPreview(); }
+        await Speaker.say([VOICE_SAMPLE], "preview", (e) => { failIn(out, "Could not play the sample: " + e.message); });
       } catch (e) {
-        if (mine !== epoch) return;
-        stopPreview();
+        previewing = false;
+        tryBtn.textContent = "Try this voice";
+        say.textContent = "";
+        sync();
         failIn(out, "Could not play the sample: " + e.message);
       }
     }

@@ -6,6 +6,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"falco/internal/voice"
 )
@@ -13,6 +14,7 @@ import (
 // voiceRoutes registers the voice settings endpoints.
 func (s *Server) voiceRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/voice", s.getVoice)
+	m.HandleFunc("POST /api/voice/prepare", s.prepareVoice)
 	m.HandleFunc("PUT /api/voice", s.putVoice)
 	m.HandleFunc("POST /api/voice/plugins/{id}/download", s.downloadVoice)
 	m.HandleFunc("POST /api/voice/plugins/{id}/cancel", s.cancelVoiceDownload)
@@ -123,4 +125,35 @@ func (s *Server) deleteVoiceFiles(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.fail(w, http.StatusInternalServerError, "could not delete the files")
 	}
+}
+
+// maxReadAloudBytes bounds the text of one read-aloud request.
+const maxReadAloudBytes = 16 << 10
+
+// prepareVoice turns the text of a stored message into sentence chunks for the
+// browser to speak (the "read aloud" button). It does the same work as live
+// voice replies: redact, then let the chosen voice plugin (or the core default)
+// split it. Nothing is stored and no audio is made here.
+func (s *Server) prepareVoice(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	var in struct {
+		Text string `json:"text"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if strings.TrimSpace(in.Text) == "" || len(in.Text) > maxReadAloudBytes {
+		s.fail(w, http.StatusBadRequest, "the text is empty or too long to read aloud")
+		return
+	}
+	prefs, err := s.d.Voice.Prefs.Get(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read the voice settings")
+		return
+	}
+	chunks, _ := s.d.Voice.Client.Prepare(r.Context(), prefs.TTSPlugin, s.redact(in.Text))
+	s.json(w, http.StatusOK, map[string]any{"chunks": chunks})
 }

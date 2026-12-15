@@ -1,6 +1,5 @@
 // Falco web UI: the browser side of voice. This file has three small parts: a
-// sandboxed frame for a voice plugin (voiceFrame), a Web Audio playback queue
-// (audioPlayer) and a microphone recorder that returns 16 kHz mono samples
+// sandboxed frame for a voice plugin (voiceFrame) and a microphone recorder that returns 16 kHz mono samples
 // (startRecording). Models run inside the frame, which has an opaque origin
 // and talks to the page only through the checked messages of voice-protocol.js.
 // Audio never goes to a server. See docs/voice.md.
@@ -91,40 +90,6 @@ function voiceFrame(pluginId, kind) {
   };
   voiceFrames.set(pluginId, api);
   return api;
-}
-
-// audioPlayer plays audio pieces one after another with Web Audio. push queues
-// a piece; stop drops everything at once; busy tells whether sound is queued.
-function audioPlayer(onIdle) {
-  let ctx = null;
-  let next = 0;
-  const live = new Set();
-  return {
-    // push schedules mono samples right after the ones already queued.
-    push(pcm, rate) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) throw new Error("this browser cannot play audio");
-      if (!ctx) ctx = new AC();
-      if (ctx.state === "suspended") ctx.resume();
-      const buf = ctx.createBuffer(1, pcm.length, rate);
-      buf.copyToChannel(pcm, 0);
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(ctx.destination);
-      const at = Math.max(ctx.currentTime + 0.03, next);
-      src.start(at);
-      next = at + buf.duration;
-      live.add(src);
-      src.onended = () => { live.delete(src); if (!live.size) onIdle(); };
-    },
-    // stop silences and forgets everything queued.
-    stop() {
-      for (const s of live) { s.onended = null; try { s.stop(); } catch (e) { /* already ended */ } }
-      live.clear();
-      next = 0;
-    },
-    busy: () => live.size > 0,
-  };
 }
 
 // resample16k turns decoded audio into mono samples at 16 kHz.
