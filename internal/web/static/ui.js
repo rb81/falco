@@ -315,6 +315,13 @@ function badge(text, kind) { return h("span", { class: "badge " + (kind || "") }
 // or empty for neutral). The word always carries the meaning, not the colour.
 function pill(text, kind) { return h("span", { class: "pill " + (kind || "") }, text); }
 
+// stateIcon is a small read-only icon that stands for a state, for tables where
+// a word would be too wide. The label is the hover tooltip and the accessible
+// name, so the state is never shown by colour or shape alone.
+function stateIcon(name, label, kind) {
+  return h("span", { class: "state-icon " + (kind || ""), role: "img", title: label, "aria-label": label }, icon(name));
+}
+
 // metaLine joins small facts (who, when, where) into one quiet line.
 function metaLine(...facts) {
   return h("div", { class: "meta" }, facts.flat().filter(Boolean).map((f) => h("span", {}, f)));

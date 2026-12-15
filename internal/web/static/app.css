@@ -142,6 +142,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .btn:disabled, .icon-btn:disabled { opacity: .55; cursor: default; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: var(--r-2); background: none; color: var(--muted); cursor: pointer; flex: none; }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn.danger:hover { background: var(--bad-soft); color: var(--bad); }
 .icon-btn.mini { width: 28px; height: 28px; }
 
 /* ---- controls: fields ---- */
@@ -201,6 +202,12 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .pill.bad { background: var(--bad-soft); color: var(--bad); }
 .pill.info { background: var(--info-soft); color: var(--info); }
+.state-icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--r-pill); background: var(--raised); color: var(--muted); }
+.state-icon.ok { background: var(--ok-soft); color: var(--ok); }
+.state-icon.warn { background: var(--warn-soft); color: var(--warn); }
+.state-icon.bad { background: var(--bad-soft); color: var(--bad); }
+.state-icon.info { background: var(--info-soft); color: var(--info); }
+.state-icon .icon { width: 16px; height: 16px; }
 .count { display: inline-block; min-width: 20px; margin-left: var(--s2); padding: 0 6px; border-radius: var(--r-pill); background: var(--raised); color: var(--muted); font-size: var(--t-xs); font-weight: 600; text-align: center; }
 .subtab.current .count { background: var(--accent-soft); color: var(--accent); }
 .count.alert { background: var(--warn-soft); color: var(--warn); }

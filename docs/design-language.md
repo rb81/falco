@@ -107,6 +107,12 @@ facts, then actions. Long text is cut with an ellipsis and shown in full in the
 detail dialog. Do not stack facts on two lines inside a cell. Below 680 px
 each row becomes a labelled block.
 
+When several short states share a column (for example Approved and Approver),
+use `stateIcon(name, label, kind)` instead of pills, and `iconButton` for row
+actions that repeat on every row. Both carry the label as tooltip and
+accessible name; the tooltip is the native `title`, so it is not shown to
+keyboard users, who get the label through the accessible name.
+
 A record that has its own controls, results or tabs (an account, a tool
 server) is a **card** with the same anatomy as above, stacked 16 apart.
 

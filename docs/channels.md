@@ -25,7 +25,7 @@ and `send`. Choosing the level is the approval.
 
 ## Connection test
 
-In Settings → Channels, each service (for example SMTP Service) has its own section and "Send a test" asks for an address and sends one short
+In Settings → Channels, each service (for example Email (SMTP)) has its own section and "Send a test" asks for an address and sends one short
 message to it (`POST channels/{id}/test`). The user typing the address is the
 approval, so no contact is created and the message is only logged. It works at
 every access level, remembers the result for the status light, and reports

@@ -13,7 +13,7 @@ const SETTINGS_TABS = [
   { id: "models", label: "Models", icon: "sliders", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
   { id: "tools", label: "Tools", icon: "tool", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
   { id: "calendars", label: "Calendars", icon: "tasks", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
-  { id: "channels", label: "Channels", icon: "chat", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Email needs two: an SMTP Service to send and an IMAP Service to receive.", build: channelsTab, raw: "/api/channels" },
+  { id: "channels", label: "Channels", icon: "chat", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Email needs two: an Email (SMTP) account to send and an Email (IMAP) account to receive.", build: channelsTab, raw: "/api/channels" },
   { id: "plugins", label: "Plugins", icon: "tool", lede: "Plugins add support for providers and services. Install one when you need it; removing it deletes its accounts, secrets and skill from Falco. Built-in plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
   { id: "skills", label: "Skills", icon: "tasks", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
   { id: "advanced", label: "Advanced", icon: "sliders", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
@@ -728,7 +728,7 @@ async function accountsTab(box, cfg) {
     }, "Access level for " + c.name);
     const p = pluginOf(c.plugin_id);
     const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
-    const detail = [p ? p.name : ""].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).filter(Boolean).join(" · ");
+    const detail = [].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).filter(Boolean).join(" · ");
     const byMessage = cfg.testPrompt && !c.receive_only;
     return card({
       title: c.name, hint: detail, status: healthPill(c),

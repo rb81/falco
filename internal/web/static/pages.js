@@ -106,7 +106,7 @@ function coreSections(box, which, actions) {
       contacts: () => contactSection(contacts.contacts, names),
       timers: () => timerSection(tm.timers),
     };
-    wrap.replaceChildren(problem ? notice(problem) : null, ...which.map((k) => parts[k]()));
+    wrap.replaceChildren(...(problem ? [notice(problem)] : []), ...which.map((k) => parts[k]()));
   }
 
   // act runs one row action (a contact or timer change), toasts okText when it
@@ -225,21 +225,22 @@ function coreSections(box, which, actions) {
     const order = { pending: 0, approved: 1, blocked: 2 };
     const sorted = list.slice().sort((a, b) => (order[a.status] - order[b.status]) || (a.name || a.identifier).localeCompare(b.name || b.identifier));
     const kind = { approved: "ok", pending: "warn", blocked: "bad" };
+    const sicon = { approved: "check", pending: "timers", blocked: "x" };
     const label = { approved: "Approved", pending: "Waiting for a decision", blocked: "Blocked" };
     const put = (c, body, okText) => act(api("PUT", "/api/contacts/" + c.id, body), okText);
     const who = (c) => c.name || c.identifier;
     return dataTable([
       { label: "Name", cls: "main", cell: (c) => personLabel(c) },
-      { label: "Status", cell: (c) => h("span", { class: "row" }, pill(label[c.status] || c.status, kind[c.status]), c.is_approver ? pill("Approver", "info") : null) },
+      { label: "Status", cell: (c) => h("span", { class: "row" }, stateIcon(sicon[c.status] || "info", label[c.status] || c.status, kind[c.status]), c.is_approver ? stateIcon("review", "Approver: can approve messages for the agent", "info") : null) },
       { label: "Channel", cls: "muted", cell: (c) => names[c.instance_id] || c.plugin_id },
       { label: "Added", cls: "muted", cell: (c) => relTime(c.created_at) },
       { label: "Actions", cls: "actions", cell: (c) => [
-        c.status !== "approved" ? button("Approve", () => put(c, { status: "approved", is_approver: c.is_approver }, "Approved " + who(c) + "."), "small", { "aria-label": "Approve " + who(c) }) : null,
-        c.status === "approved" ? button(c.is_approver ? "Remove approver" : "Make approver", () => put(c, { status: "approved", is_approver: !c.is_approver }, c.is_approver ? "Approver removed." : who(c) + " is now an approver."), "small ghost", { "aria-label": (c.is_approver ? "Remove approver: " : "Make approver: ") + who(c) }) : null,
-        c.status !== "blocked" ? button("Block", () => put(c, { status: "blocked" }, "Blocked " + who(c) + "."), "small ghost", { "aria-label": "Block " + who(c) }) : null,
-        button("Delete", async () => {
+        c.status !== "approved" ? iconButton("check", "Approve " + who(c), () => put(c, { status: "approved", is_approver: c.is_approver }, "Approved " + who(c) + ".")) : null,
+        c.status === "approved" ? iconButton("review", (c.is_approver ? "Remove approver: " : "Make approver: ") + who(c), () => put(c, { status: "approved", is_approver: !c.is_approver }, c.is_approver ? "Approver removed." : who(c) + " is now an approver.")) : null,
+        c.status !== "blocked" ? iconButton("stop", "Block " + who(c), () => put(c, { status: "blocked" }, "Blocked " + who(c) + ".")) : null,
+        iconButton("trash", "Delete " + who(c), async () => {
           if (await confirmDialog("Delete " + who(c) + "?", "The contact is removed. Logged messages keep their copy.", "Delete", true)) act(api("DELETE", "/api/contacts/" + c.id), "Contact deleted.");
-        }, "small ghost danger", { "aria-label": "Delete " + who(c) }),
+        }, "danger"),
       ] },
     ], sorted, { caption: "Contacts" });
   }

@@ -1,8 +1,8 @@
 /*
 ---
 id: smtp
-name: SMTP Service
-version: 1.1.0
+name: Email (SMTP)
+version: 1.1.1
 adapter: channel
 purpose: Send email through any SMTP server with a user name and password, using a TLS connection only.
 identifiers: [email]

@@ -1,8 +1,8 @@
 /*
 ---
 id: imap
-name: IMAP Service
-version: 1.1.0
+name: Email (IMAP)
+version: 1.1.1
 adapter: channel
 purpose: Receive email from any IMAP server with a user name and password, using a TLS connection only. Receive only; it never sends, marks as read or deletes mail.
 identifiers: [email]
