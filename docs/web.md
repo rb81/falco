@@ -16,7 +16,7 @@ go run ./cmd/falco -data ~/falco-data   # choose the data directory
 | Flag | Meaning |
 | --- | --- |
 | `-data` | Data directory (default `~/.local/share/falco`, mode 0700). |
-| `-listen` | Address (default `127.0.0.1:8484`). |
+| `-listen` | `host:port` (default `127.0.0.1:8484`). A malformed address or port stops the start with a clear message. |
 | `-origin` | Public origin, e.g. `https://falco.example`. Required when not on loopback. |
 | `-tls-cert`, `-tls-key` | TLS files. Required when not on loopback. |
 
@@ -102,8 +102,8 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   state (`working`, `background`, `needs_you`, `attention`, `idle`), is ordered
   by latest activity, and `conversations/{id}/usage` is the whole chat's cost
   with the agent's own context. `workers/{id}/usage` is one worker's.
-- Tasks: `workers/{id}/resume` (continue a limit-hit or interrupted task), `workers` (newest first; each row has `number`, `chat_id`,
-  `chat_title`, `status` and `created_at`, never the brief), `workers/{id}`
+- Tasks: `workers/{id}/resume` (continue a limit-hit or interrupted task), `workers` (newest first, at most 50; each row has `number`, `chat_id`,
+  `chat_title`, `status`, `created_at` and `brief`, the first 140 characters of the goal with secrets removed; `q` searches the goal and chat name, or a task number such as `#12`, up to 100 characters; `status` is `active`, `done` or `problem`; bad input is a 400), `workers/{id}`
   (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,
   `…/guidance`, `results/search`, `results/{id}`, `…/chunks`, `status`
   (includes `active_tasks` and `active_by_chat`: queued or running tasks).

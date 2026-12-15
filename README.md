@@ -60,7 +60,7 @@ There is no email recovery, so keep it safe.
 | Flag | Meaning |
 | --- | --- |
 | `-data DIR` | Where Falco keeps its data. Default `~/.local/share/falco`. |
-| `-listen ADDR` | Address to listen on. Default `127.0.0.1:8484` (this computer only). |
+| `-listen ADDR` | Address to listen on. Written `host:port`. Default `127.0.0.1:8484` (this computer only). |
 | `-origin URL`, `-tls-cert FILE`, `-tls-key FILE` | Needed together to make Falco reachable from other computers. Use HTTPS. |
 
 ## For developers

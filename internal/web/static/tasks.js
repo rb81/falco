@@ -72,7 +72,7 @@ async function taskList(root) {
   ], "", (v) => { status = v; load(); }, "Show");
   const bar = h("div", { class: "toolbar", role: "search" },
     h("div", { class: "field grow" }, h("label", { for: "task-search" }, "Search tasks"), q),
-    h("div", { class: "field" }, h("span", { class: "label", id: "task-filter-label" }, "Show"), filter));
+    h("div", { class: "field" }, h("span", { class: "label", id: "task-filter-label" }, "Show"), filter.el));
   q.id = "task-search";
   root.replaceChildren(h("div", { class: "page" },
     pageHead("Tasks", "When a job is too big for one reply, such as research, your agent sends a worker to do it in the background. Every worker's job shows up here."),
