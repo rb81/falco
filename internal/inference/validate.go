@@ -392,6 +392,13 @@ func parseEvent(raw []byte) (Event, error) {
 	return ev, nil
 }
 
+// keptParams and keptInputs are the only features accepted in a model list, so
+// a large or odd answer cannot bloat what is stored.
+var (
+	keptParams = []string{"tools", "tool_choice", "response_format", "structured_outputs", "strict_tool_schemas", "reasoning"}
+	keptInputs = []string{"text", "image", "file", "audio", "video"}
+)
+
 // validFacts checks the optional facts of a listed model: prices must be
 // finite and not negative, and features must come from the known sets.
 func validFacts(m Model) bool {

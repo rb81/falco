@@ -60,6 +60,11 @@ each with an `id`, a `label`, and optional `detail`, `name` and `settings`
 The web page offers them when adding an instance, so no provider is named in
 core code or in the page.
 
+An inference plugin may set `reference_models: true` and implement a
+`reference_models` operation that returns a public list of well-known models
+(same shape as `list_models`). The URL it reads must be one of its declared
+destinations. The core only uses the list to fill facts a provider leaves out.
+
 Each setting has a unique lowercase underscore-separated `name`, a `label`,
 and a `type`: `string`, `url`, `secret`, `integer`, `number`, `boolean` or
 `enum`. Optional fields are `help`, `required`, `min_length`, `max_length`,

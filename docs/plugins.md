@@ -4,6 +4,16 @@
 non-secret settings, and coordinates encrypted secrets and fail-closed
 known-secret redaction across the core.
 
+## The adapter is the only door
+
+A plugin reaches the core only through its adapter. The adapter fixes the
+operations, checks input and output, applies access levels and limits, and maps
+errors. Core, adapter, web and app code never name a plugin or a vendor and
+find plugins by the `adapter:` field in their metadata, never by id. A feature
+only one plugin has is declared by that plugin (name, input schema, risk class)
+and passed through the adapter generically. `internal/arch` fails the build if
+production code outside `internal/bundled` names a bundled plugin or a vendor.
+
 ## Installation and trust
 
 - `InstallBuiltIn` parses leading YAML front matter via

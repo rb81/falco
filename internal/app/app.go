@@ -240,10 +240,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		worker, _ := c.Value(workerKey{}).(string)
 		_ = usageStore.Record(context.WithoutCancel(c), conv, worker, u.Model, u.Usage.InputTokens, u.Usage.OutputTokens)
 	}
-	catalog, err := inference.NewCatalog(cfg)
-	if err != nil {
-		return nil, err
-	}
+	catalog := inference.NewCatalog(cfg, pluginStore, engine, o.ProviderOptions...)
 	redactor := pluginStore.Redactor().Snapshot
 	tools := workertools.New(policy)
 	if err := skillStore.SeedBundle(ctx, []skills.CoreSkill{{ID: orchestratorSkillID, Version: "1", Text: orchestratorSkill}}); err != nil {

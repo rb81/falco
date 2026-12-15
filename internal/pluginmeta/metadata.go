@@ -34,6 +34,10 @@ type Metadata struct {
 	Supports     []string    `yaml:"supports"`
 	Options      []Setting   `yaml:"options"`
 	Presets      []Preset    `yaml:"presets"`
+	// ReferenceModels (inference only) says the plugin can fetch a public list
+	// of well-known models through its reference_models operation. The core
+	// uses that list only to fill facts a provider leaves out.
+	ReferenceModels bool `yaml:"reference_models"`
 	// Identifiers and Actions are only defined for the channel adapter.
 	Identifiers []string `yaml:"identifiers"`
 	Actions     []Action `yaml:"actions"`

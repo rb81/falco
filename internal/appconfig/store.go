@@ -73,7 +73,7 @@ const (
 	maxNotes    = 1000
 )
 
-// CatalogCache stores a cached model suggestion list (for example OpenRouter's public list).
+// CatalogCache stores a cached model suggestion list (for example the reference model list).
 type CatalogCache struct {
 	Source    string
 	Models    json.RawMessage

@@ -419,7 +419,7 @@ func hostLabels(s string, minLabels int) (string, bool) {
 	return s, true
 }
 
-// validMethod limits requests to conventional non-tunneling HTTP methods, including the WebDAV/CalDAV PROPFIND and REPORT queries.
+// validMethod limits requests to conventional non-tunneling HTTP methods, including the WebDAV PROPFIND and REPORT queries.
 func validMethod(method string) bool {
 	switch method {
 	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "PROPFIND", "REPORT":

@@ -13,7 +13,7 @@ const SETTINGS_TABS = [
   { id: "models", label: "Models", icon: "sliders", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
   { id: "tools", label: "Tools", icon: "tool", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
   { id: "calendars", label: "Calendars", icon: "tasks", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
-  { id: "channels", label: "Channels", icon: "chat", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Email needs two: an Email (SMTP) account to send and an Email (IMAP) account to receive.", build: channelsTab, raw: "/api/channels" },
+  { id: "channels", label: "Channels", icon: "chat", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Some services need two accounts, one to send and one to receive.", build: channelsTab, raw: "/api/channels" },
   { id: "plugins", label: "Plugins", icon: "tool", lede: "Plugins add support for providers and services. Install one when you need it; removing it deletes its accounts, secrets and skill from Falco. Built-in plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
   { id: "skills", label: "Skills", icon: "tasks", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
   { id: "advanced", label: "Advanced", icon: "sliders", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
@@ -375,7 +375,7 @@ async function modelsTab(box) {
     const done = await openDialog(cur ? "Edit " + cur.name : "Add a worker model preset", (close) => {
       const nm = input("text", cur ? cur.name : "", { maxlength: 64, placeholder: "fast" });
       if (cur) nm.disabled = true;
-      // The mode follows OpenRouter's tool support until the user picks one.
+      // The mode follows the reference list's tool support until the user picks one.
       let touched = false;
       const mode = select([{ value: "agent", label: "Uses tools (searches, reads pages)" }, { value: "one-shot", label: "One-shot (a single reply, no tools)" }], cur ? (cur.mode || "agent") : "agent", () => { touched = true; }, "How it works");
       if (cur) touched = true;
@@ -808,7 +808,7 @@ async function accountsTab(box, cfg) {
     for (let n = 2; taken.has(id); n++) id = base + "-" + n;
     return id;
   };
-  // pairOther returns the other half of a pair (for example IMAP for SMTP)
+  // pairOther returns the other half of a pair (for example the receiving account for a sending one)
   // when the plugin names a pair group and nothing of the other plugin exists yet.
   const pairOther = (p) => (p && p.pair_group ? data.plugins.find((o) => o.id !== p.id && o.pair_group === p.pair_group && !data[cfg.list].some((c) => c.plugin_id === o.id)) : null);
 

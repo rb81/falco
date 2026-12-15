@@ -46,7 +46,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
 - Model info: `GET model-info?model=` (context size and price per million
-  tokens, matched by name from OpenRouter's list, plus `features` — tools,
+  tokens, matched by name from the reference model list, plus `features` — tools,
   structured output, reasoning, images — when the list states them; absent
   means unknown, not unsupported, and the pre-save test stays the real check) and
   `GET conversations/{id}/usage` (tokens, context fill and estimated cost of the
@@ -61,7 +61,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   text test and a tool-call test; a failing choice is **not** saved (422). A
   failure carries a plain-words `hint`. A worker model may set `mode` to
   `one-shot` (no tools, a single reply; only the text test runs) and add `notes`
-  for the agent. The preset form suggests `one-shot` when OpenRouter lists the
+  for the agent. The preset form suggests `one-shot` when the reference list shows the
   model without tool support. `structured` (`auto`, `on`, `off`) overrides the
   automatic structured-output choice. Saving an existing name edits the preset
   (the settings page has an Edit button). The task view reports `one_shot`, so

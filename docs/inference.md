@@ -12,7 +12,7 @@ provider. The adapter checks everything that goes in and comes out.
 | `NewWorkerModel`, `NewConversationModel` | Wrap a `Client` as `runner.Model` and `orchestrator.ConversationModel`. They reuse `internal/chatcompletions`. |
 | `Resolver` | Picks the model for the orchestrator role, a worker preset or the worker role. Reads config on every call, so settings changes apply to the next turn. |
 | One-shot presets | A preset in `one-shot` mode sends a single request with no tools; the whole reply is the result. For models that cannot call tools. The pre-save test then checks text only. |
-| `Catalog` | Optional model-name suggestions from OpenRouter's public list. |
+| `Catalog` | Optional reference list of well-known models, fetched by a plugin that declares `reference_models`. |
 
 ## Plugin contract
 
@@ -76,10 +76,13 @@ request and reports each result. Use it before saving a model. `ListModels`
 calls the plugin's `list_models`. Both are optional helpers: a model name can
 always be typed by hand.
 
-`Catalog.Suggestions` fetches OpenRouter's list directly (not through a
-plugin), keeps `id`, `name`, `context_length` and the per-token prompt and completion
-prices, and caches it for 24 hours.
-If a refresh fails it returns the old cache and an error that callers may ignore.
+`Catalog.Suggestions` asks the first enabled inference plugin that declares
+`reference_models: true` in its metadata to run its `reference_models`
+operation. The call goes through the adapter like any other, with the plugin's
+own permissions and the same output checks as `list_models`. The core knows no
+provider or list format. The result is cached for 24 hours. If a refresh fails
+(or no plugin offers a list) it returns the old cache and an error that callers
+may ignore.
 
 `BestMatch(list, name)` finds the list entry closest to a provider's model
 name. Names are split into lower-case words (vendor prefix and `:variant`
@@ -100,7 +103,7 @@ beat `:free` or `:batch` variants on a tie. A match is a guess; screens say so.
 Strict tools and `response_format` are best-effort. The plugin only maps them
 to the vendor's fields. The adapter decides whether to send them: only when the
 plugin declares support **and** the model is known to accept them (from
-OpenRouter's `strict_tool_schemas`, `structured_outputs` and `response_format`
+the reference list's `strict_tool_schemas`, `structured_outputs` and `response_format`
 flags; an unknown model gets neither). If a provider answers `invalid_request`
 to a request that used them, the adapter retries once without them and
 remembers the refusal for that provider and model until the app restarts.

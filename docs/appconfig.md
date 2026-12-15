@@ -17,7 +17,7 @@ cached model catalog suggestions, and configurable runtime limits in SQLite.
   overrides whether strict tools and a JSON reply format are requested. They are kept in the `worker_model_extras` table and
   removed with the preset.
 - `SaveCatalog` and `GetCatalog` store cached model suggestion payloads (such
-  as OpenRouter's public catalog) up to 4 MiB.
+  as the reference model list) up to 4 MiB.
 
 ## Runtime limits and pruning thresholds
 

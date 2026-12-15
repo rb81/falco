@@ -1,5 +1,5 @@
 // This file matches a model name used with some provider to the closest entry
-// in OpenRouter's public list. Providers spell the same model differently
+// in the reference model list. Providers spell the same model differently
 // (vendor prefixes, "4.1" versus "4-1", ":free" suffixes, date stamps), so the
 // match compares word-like tokens rather than exact text. A match is a guess
 // and is reported with its score so the screen can say so.

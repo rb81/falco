@@ -104,7 +104,7 @@ type ResponseFormat struct {
 }
 
 // Features are the structured-output abilities known for one model. The
-// resolver fills them from OpenRouter's list; an unknown model has none, so
+// resolver fills them from the reference model list; an unknown model has none, so
 // nothing optional is sent to it.
 type Features struct {
 	StrictTools    bool
@@ -185,10 +185,10 @@ type Model struct {
 	Name          string `json:"name,omitempty"`
 	ContextLength int64  `json:"context_length,omitempty"`
 	// PromptPrice and CompletionPrice are US dollars per token, when the
-	// OpenRouter list gives them. Zero means unknown or free.
+	// the reference list gives them. Zero means unknown or free.
 	PromptPrice     float64 `json:"prompt_price,omitempty"`
 	CompletionPrice float64 `json:"completion_price,omitempty"`
-	// Params are the request features OpenRouter says the model accepts
+	// Params are the request features the reference list says the model accepts
 	// (only the ones Falco cares about, see keptParams), and Inputs are the
 	// kinds of input it reads (text, image, ...). Both are empty when the list
 	// gave no information, which is not the same as "unsupported".

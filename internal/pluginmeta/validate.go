@@ -50,8 +50,8 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if !hasField(root, "permissions") {
 		return fmt.Errorf("permissions is required")
 	}
-	if m.Adapter != "inference" && (hasField(root, "supports") || hasField(root, "capabilities") || hasField(root, "options")) {
-		return fmt.Errorf("supports, capabilities and options are only defined for inference")
+	if m.Adapter != "inference" && (hasField(root, "supports") || hasField(root, "capabilities") || hasField(root, "options") || hasField(root, "reference_models")) {
+		return fmt.Errorf("supports, capabilities, options and reference_models are only defined for inference")
 	}
 	if err := uniqueAllowed("helpers", m.Permissions.Helpers, map[string]bool{"http": true, "log": true, "crypto": true, "time": true, "tcp": true}); err != nil {
 		return err

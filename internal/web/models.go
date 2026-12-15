@@ -1,6 +1,6 @@
-// This file serves the model configuration page API: OpenAI-compatible
-// providers, the orchestrator and worker roles, worker models, the OpenRouter
-// suggestion list and the capability test that must pass before any model
+// This file serves the model configuration page API: chat-completions
+// providers, the orchestrator and worker roles, worker models, the reference
+// list and the capability test that must pass before any model
 // choice is saved.
 package web
 
@@ -145,7 +145,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// getCatalog returns the cached OpenRouter suggestions. A failed refresh is
+// getCatalog returns the cached reference model list. A failed refresh is
 // reported but never blocks manual model entry.
 func (s *Server) getCatalog(w http.ResponseWriter, r *http.Request) {
 	if s.d.Catalog == nil {
@@ -460,7 +460,7 @@ func billingFailure(detail string) bool {
 }
 
 // testHint explains a failed capability test in plain words, using what
-// OpenRouter's list says about the model and the provider's own wording. It
+// the reference model list says about the model and the provider's own wording. It
 // returns an empty string when it has nothing useful to add.
 func (s *Server) testHint(ctx context.Context, instanceID, model string, res inference.TestResult) string {
 	var hints []string

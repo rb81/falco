@@ -1,5 +1,5 @@
 // These tests cover the worker and conversation wrappers, the Resolver's
-// per-call config reads, and the OpenRouter suggestion Catalog.
+// per-call config reads, and the reference-model Catalog.
 package inference
 
 import (
@@ -9,16 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"falco/internal/appconfig"
-	"falco/internal/httpegress"
 	"falco/internal/orchestrator"
+	"falco/internal/plugins"
 	"falco/internal/runner"
 	"falco/internal/workers"
 )
@@ -175,8 +173,36 @@ func TestResolverReadsConfigEachCall(t *testing.T) {
 	}
 }
 
-// catalogServer serves an OpenRouter-style list and counts requests.
-func catalogServer(t *testing.T, status *atomic.Int32, hits *atomic.Int32) (*httptest.Server, *httpegress.Client) {
+// referencePlugin is a minimal plugin whose reference_models answer comes from
+// a test server, so catalog tests need no network.
+func referencePlugin(url string) string {
+	return `/*
+---
+id: ref-plugin
+name: Reference plugin
+version: 1.0.0
+adapter: inference
+purpose: Test plugin offering a reference model list.
+permissions:
+  helpers: [http]
+  destinations:
+    - url: ` + url + `
+reference_models: true
+---
+*/
+export default {
+  async reference_models() {
+    const res = await http.request({ method: "GET", url: "` + url + `" });
+    if (res.status !== 200) return { error: { code: "http_error", message: "status " + res.status, retryable: false } };
+    return JSON.parse(res.body);
+  },
+};
+`
+}
+
+// catalogEnv returns a catalog backed by the test plugin and a counter of
+// requests; status controls what the test server answers.
+func catalogEnv(t *testing.T, e *env, status, hits *atomic.Int32) *Catalog {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -184,17 +210,21 @@ func catalogServer(t *testing.T, status *atomic.Int32, hits *atomic.Int32) (*htt
 			w.WriteHeader(s)
 			return
 		}
-		_, _ = io.WriteString(w, `{"data":[{"id":"a/b","name":"AB","context_length":8000,"pricing":{"x":1},"supported_parameters":["temperature","tools","structured_outputs","junk"],"architecture":{"input_modalities":["text","image"]}},{"id":"a/b"},{"id":""}]}`)
+		_, _ = io.WriteString(w, `{"models":[{"id":"a/b","name":"AB","context_length":8000,"params":["tools","structured_outputs"],"inputs":["text","image"]}]}`)
 	}))
 	t.Cleanup(srv.Close)
-	u, _ := url.Parse(srv.URL)
-	port, _ := strconv.Atoi(u.Port())
-	client, err := httpegress.NewWithOptions([]httpegress.Destination{{Hostname: u.Hostname(), Port: uint16(port)}},
-		httpegress.Options{AllowPrivate: true, AllowInsecureHTTP: true})
+	ctx := context.Background()
+	p, err := e.store.InstallBuiltIn(ctx, referencePlugin(srv.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv, client
+	if _, err := e.store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "ref", PluginID: p.ID, PluginVersion: p.Version, Name: "ref", Enabled: true, Deletable: true,
+		ApprovePermissions: true, ApproveHTTPInsecure: true, ApprovePrivateNet: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return NewCatalog(e.config, e.store, sharedEngine(t))
 }
 
 // TestCatalogCacheAndFailure checks caching, TTL refresh and non-fatal failures.
@@ -202,53 +232,49 @@ func TestCatalogCacheAndFailure(t *testing.T) {
 	e := newEnv(t)
 	var status, hits atomic.Int32
 	status.Store(200)
-	srv, client := catalogServer(t, &status, &hits)
-	cat := newCatalog(e.config, client, srv.URL, time.Hour)
+	cat := catalogEnv(t, e, &status, &hits)
 	ctx := context.Background()
 
 	models, err := cat.Suggestions(ctx)
 	if err != nil || len(models) != 1 || models[0].ID != "a/b" || models[0].ContextLength != 8000 {
 		t.Fatalf("first fetch: %+v %v", models, err)
 	}
-	if m := models[0]; !m.Known() || !m.Has("tools") || !m.Has("structured_outputs") || m.Has("junk") || m.Has("temperature") || len(m.Inputs) != 2 {
+	if m := models[0]; !m.Known() || !m.Has("tools") || !m.Has("structured_outputs") || len(m.Inputs) != 2 {
 		t.Fatalf("features not kept as expected: %+v", m)
 	}
 	if _, err := cat.Suggestions(ctx); err != nil || hits.Load() != 1 {
 		t.Fatalf("second call should use the cache: hits=%d err=%v", hits.Load(), err)
 	}
-	cat.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	cat.now = func() time.Time { return time.Now().Add(2 * DefaultCatalogTTL) }
 	status.Store(500)
 	models, err = cat.Suggestions(ctx)
 	if err == nil || len(models) != 1 {
 		t.Fatalf("stale cache should be returned with an error: %+v %v", models, err)
 	}
-
-	fresh := newEnv(t)
-	cat2 := newCatalog(fresh.config, client, srv.URL, time.Hour)
-	if models, err := cat2.Suggestions(ctx); err == nil || len(models) != 0 {
-		t.Fatalf("failure without cache: %+v %v", models, err)
+	if got := CachedModels(ctx, e.config); len(got) != 1 {
+		t.Fatalf("CachedModels: %+v", got)
 	}
 }
 
-// TestCatalogFallsBackToOlderCache checks that a failed download still serves
-// the previous cache key's list, and that CachedModels never uses the network.
-func TestCatalogFallsBackToOlderCache(t *testing.T) {
+// TestCatalogWithoutSource checks that no offering plugin is a quiet failure.
+func TestCatalogWithoutSource(t *testing.T) {
 	e := newEnv(t)
-	ctx := context.Background()
-	old, _ := json.Marshal([]Model{{ID: "a/old", ContextLength: 1000}})
-	if err := e.config.SaveCatalog(ctx, legacyCatalogSource, old); err != nil {
+	cat := NewCatalog(e.config, e.store, sharedEngine(t))
+	models, err := cat.Suggestions(context.Background())
+	if !errors.Is(err, ErrNoReferenceSource) || len(models) != 0 {
+		t.Fatalf("no source: %+v %v", models, err)
+	}
+}
+
+// TestReferenceModelsNeedDeclaration checks a plugin without the metadata
+// flag cannot be asked for a reference list.
+func TestReferenceModelsNeedDeclaration(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.store.InstallBuiltIn(context.Background(), badPlugin); err != nil {
 		t.Fatal(err)
 	}
-	var status, hits atomic.Int32
-	status.Store(500)
-	srv, client := catalogServer(t, &status, &hits)
-	cat := newCatalog(e.config, client, srv.URL, time.Hour)
-	models, err := cat.Suggestions(ctx)
-	if err == nil || len(models) != 1 || models[0].ID != "a/old" {
-		t.Fatalf("expected the older list with an error: %+v %v", models, err)
-	}
-	if got := CachedModels(ctx, e.config); len(got) != 1 {
-		t.Fatalf("CachedModels: %+v", got)
+	if _, err := e.bad(t).ReferenceModels(context.Background()); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("undeclared reference list: %v", err)
 	}
 }
 

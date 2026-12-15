@@ -1,7 +1,7 @@
 // This file serves the model information shown in the chat top bar and the
 // model settings: how big the model's context is, what it roughly costs, and
 // how much of a conversation's context is in use. Sizes and prices come from
-// OpenRouter's public list, matched by name, so every figure is an estimate.
+// the reference model list, matched by name, so every figure is an estimate.
 package web
 
 import (
@@ -15,7 +15,7 @@ import (
 	"falco/internal/usage"
 )
 
-// catalogTimeout bounds waiting for the OpenRouter list on these screens. It is
+// catalogTimeout bounds waiting for the reference model list on these screens. It is
 // generous because the first download of the list is about a megabyte.
 const catalogTimeout = 20 * time.Second
 
@@ -45,7 +45,7 @@ type info struct {
 	Unavailable bool `json:"unavailable,omitempty"`
 }
 
-// features are the abilities OpenRouter lists for a model. They guide the
+// features are the abilities the reference list shows for a model. They guide the
 // model picker; the pre-save test remains the real check.
 type features struct {
 	Tools      bool `json:"tools"`
@@ -54,7 +54,7 @@ type features struct {
 	Images     bool `json:"images"`
 }
 
-// catalogList returns the OpenRouter list, from cache when it is fresh. A
+// catalogList returns the reference model list, from cache when it is fresh. A
 // failed refresh falls back to whatever is cached; nil means nothing is known.
 // The error says why a refresh failed, so callers can tell "no list" from
 // "model not in the list".

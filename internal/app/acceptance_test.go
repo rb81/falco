@@ -28,6 +28,7 @@ type script struct {
 	orch    []string // every orchestrator request body, in order
 	offered []int    // how many tools each worker request offered
 	workers atomic.Int64
+	slow    atomic.Int64 // orchestrator requests held by SCENARIO:slowturn
 	calls   atomic.Int64
 	once    sync.Once
 }
@@ -95,6 +96,14 @@ func (s *script) serve(w http.ResponseWriter, r *http.Request) {
 		s.orch = append(s.orch, body)
 		s.mu.Unlock()
 		switch {
+		case strings.Contains(body, "SCENARIO:slowturn"):
+			s.slow.Add(1)
+			select {
+			case <-s.release:
+			case <-r.Context().Done():
+				return
+			}
+			reply("stop", map[string]any{"content": "slow answer"})
 		case strings.Contains(body, "SCENARIO:block"):
 			if strings.Contains(body, `\"Status\"`) {
 				reply("stop", map[string]any{"content": "Worker started."})
@@ -268,6 +277,31 @@ func TestAcceptanceWorkerControl(t *testing.T) {
 		if w.Status == "running" {
 			t.Fatalf("worker %s still running after restart", w.ID)
 		}
+	}
+}
+
+// TestAcceptanceStopTurn: stopping a chat while the agent is still thinking
+// ends that turn without an answer, and the chat accepts new messages.
+func TestAcceptanceStopTurn(t *testing.T) {
+	sc, provider := newScript(t)
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	configure(t, c, provider.URL)
+
+	id := chat(t, c, "SCENARIO:slowturn think hard")
+	eventually(t, "turn in flight", func() bool { return sc.slow.Load() > 0 })
+	eventually(t, "stop accepted", func() bool {
+		_, text := c.do("POST", "/api/conversations/"+id+"/stop", nil)
+		return strings.Contains(text, `"stopped":true`)
+	})
+	sc.free()
+	// The stopped turn never answers; a new message gets a normal reply.
+	c.must(http.StatusAccepted, "POST", "/api/conversations/"+id+"/messages", map[string]string{"content": "again"})
+	msgs := waitFor(t, c, id, "slow answer")
+	if strings.Count(msgs, "slow answer") != 1 {
+		t.Fatalf("the stopped turn must not answer: %s", msgs)
 	}
 }
 

@@ -2,13 +2,14 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.3.0
+version: 1.4.0
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
   helpers: [http, log]
   destinations:
     - from_setting: base_url
+    - url: https://openrouter.ai/api/v1/models
   secret_bindings:
     - setting: api_key
       destination:
@@ -25,6 +26,7 @@ settings:
     help: Optional. Sent only to the Base URL as a Bearer token. Leave empty for servers without authentication.
     type: secret
 capabilities: [tools, streaming]
+reference_models: true
 presets:
   - id: openrouter
     label: OpenRouter
@@ -79,6 +81,7 @@ options:
 // Operations (called by Falco's inference adapter):
 //   chat        - one Chat Completions turn, streamed or not.
 //   list_models - GET {base_url}/models.
+//   reference_models - GET a public list of well-known models (no credentials).
 //
 // Input: the adapter's neutral request plus `settings` (non-secret settings)
 // and `configured_secrets` (names only). The API key is never visible here:
@@ -393,6 +396,52 @@ async function chatStream(input, ctx, url, body) {
 const PARAMS = ["tools", "tool_choice", "response_format", "structured_outputs", "strict_tool_schemas", "reasoning"];
 const INPUTS = ["text", "image", "file", "audio", "video"];
 
+// Public list used by reference_models. Declared as a destination above.
+const REFERENCE_URL = "https://openrouter.ai/api/v1/models";
+const MAX_MODELS = 5000;
+
+// Downloads a model list and keeps only the neutral facts the adapter accepts.
+async function fetchModels(url, headers) {
+  let res;
+  try {
+    res = await http.request({ method: "GET", url: url, headers: headers });
+  } catch (e) {
+    return transportError(e);
+  }
+  if (res.status !== 200) return httpError(res.status, res.body);
+  let parsed;
+  try { parsed = JSON.parse(res.body); } catch (_) { return fail("bad_response", "response is not JSON", false); }
+  const list = parsed && Array.isArray(parsed.data) ? parsed.data : (Array.isArray(parsed) ? parsed : null);
+  if (!list) return fail("bad_response", "response has no model list", false);
+  const models = [];
+  const seen = new Set();
+  for (const m of list) {
+    if (models.length >= MAX_MODELS) break;
+    if (!m || typeof m.id !== "string" || m.id === "" || m.id.length > 200 || seen.has(m.id)) continue;
+    seen.add(m.id);
+    const entry = { id: m.id };
+    if (typeof m.name === "string" && m.name !== "" && m.name.length <= 200) entry.name = m.name;
+    // Facts are passed on only when the provider states them. Field names
+    // vary between providers, so the common spellings are read.
+    for (const key of ["context_length", "context_window", "max_input_tokens"]) {
+      if (typeof m[key] === "number" && m[key] > 0) { entry.context_length = Math.floor(m[key]); break; }
+    }
+    // A per-token price above 1 or below 0 is not a real price; it is dropped.
+    const price = (v) => { const n = typeof v === "string" ? Number(v) : v; return typeof n === "number" && isFinite(n) && n > 0 && n <= 1 ? n : 0; };
+    if (m.pricing && typeof m.pricing === "object") {
+      if (price(m.pricing.prompt) > 0) entry.prompt_price = price(m.pricing.prompt);
+      if (price(m.pricing.completion) > 0) entry.completion_price = price(m.pricing.completion);
+    }
+    const strings = (v, allowed) => Array.isArray(v) ? allowed.filter((a) => v.includes(a)) : [];
+    const params = strings(m.supported_parameters, PARAMS);
+    if (params.length) entry.params = params;
+    const inputs = strings((m.architecture && m.architecture.input_modalities) || m.input_modalities, INPUTS);
+    if (inputs.length) entry.inputs = inputs;
+    models.push(entry);
+  }
+  return { models: models };
+}
+
 export default {
   // Sends one chat turn and returns the neutral response or an error object.
   async chat(input, ctx) {
@@ -408,40 +457,13 @@ export default {
 
   // Lists model IDs offered by the endpoint (GET {base_url}/models).
   async list_models(input) {
-    let res;
-    try {
-      res = await http.request({ method: "GET", url: endpoint(input.settings, "/models"), headers: buildHeaders(input, "application/json") });
-    } catch (e) {
-      return transportError(e);
-    }
-    if (res.status !== 200) return httpError(res.status, res.body);
-    let parsed;
-    try { parsed = JSON.parse(res.body); } catch (_) { return fail("bad_response", "response is not JSON", false); }
-    const list = parsed && Array.isArray(parsed.data) ? parsed.data : (Array.isArray(parsed) ? parsed : null);
-    if (!list) return fail("bad_response", "response has no model list", false);
-    const models = [];
-    for (const m of list) {
-      if (m && typeof m.id === "string" && m.id !== "") {
-        const entry = { id: m.id };
-        if (typeof m.name === "string" && m.name !== "") entry.name = m.name;
-        // Facts are passed on only when the provider states them. Field names
-        // vary between providers, so the common spellings are read.
-        for (const key of ["context_length", "context_window", "max_input_tokens"]) {
-          if (typeof m[key] === "number" && m[key] > 0) { entry.context_length = Math.floor(m[key]); break; }
-        }
-        const price = (v) => { const n = typeof v === "string" ? Number(v) : v; return typeof n === "number" && isFinite(n) && n > 0 ? n : 0; };
-        if (m.pricing && typeof m.pricing === "object") {
-          if (price(m.pricing.prompt) > 0) entry.prompt_price = price(m.pricing.prompt);
-          if (price(m.pricing.completion) > 0) entry.completion_price = price(m.pricing.completion);
-        }
-        const strings = (v, allowed) => Array.isArray(v) ? allowed.filter((a) => v.includes(a)) : [];
-        const params = strings(m.supported_parameters, PARAMS);
-        if (params.length) entry.params = params;
-        const inputs = strings((m.architecture && m.architecture.input_modalities) || m.input_modalities, INPUTS);
-        if (inputs.length) entry.inputs = inputs;
-        models.push(entry);
-      }
-    }
-    return { models: models };
+    return fetchModels(endpoint(input.settings, "/models"), buildHeaders(input, "application/json"));
+  },
+
+  // Fetches a public list of well-known models (names, sizes, prices and
+  // features). The core uses it only to fill in facts a provider leaves out.
+  // It sends no credentials: the API key is bound to the Base URL only.
+  async reference_models() {
+    return fetchModels(REFERENCE_URL, { Accept: "application/json" });
   },
 };

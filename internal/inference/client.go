@@ -282,15 +282,29 @@ func (c *Client) Chat(ctx context.Context, req Request) (*Response, error) {
 
 // ListModels asks the plugin for the models its endpoint offers.
 func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
+	return c.modelList(ctx, "list_models", false)
+}
+
+// ReferenceModels asks the plugin for its public list of well-known models. It
+// fails unless the plugin's metadata declares reference_models.
+func (c *Client) ReferenceModels(ctx context.Context) ([]Model, error) {
+	return c.modelList(ctx, "reference_models", true)
+}
+
+// modelList runs one model-listing operation and validates its output.
+func (c *Client) modelList(ctx context.Context, op string, reference bool) ([]Model, error) {
 	p, err := c.prepare(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if reference && !p.meta.ReferenceModels {
+		return nil, ErrUnsupported
 	}
 	input := struct {
 		Settings          map[string]any `json:"settings"`
 		ConfiguredSecrets []string       `json:"configured_secrets"`
 	}{p.settings, p.secrets}
-	output, err := c.run(ctx, p, "list_models", input, nil)
+	output, err := c.run(ctx, p, op, input, nil)
 	if err != nil {
 		return nil, err
 	}

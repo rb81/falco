@@ -1,5 +1,5 @@
 // This file implements the tcp helper: bounded, TLS-only text sockets for
-// plugins that speak line protocols such as SMTP and IMAP.
+// plugins that speak line protocols such as mail protocols.
 //
 // A plugin may only open sockets its metadata declares, by name. The core
 // decides the host, port and security mode, dials through the same egress
@@ -228,7 +228,7 @@ func (d *callDispatcher) socketReadLine(sc *socketConn, timeoutMS int) ([]byte, 
 	line := sc.partial
 	sc.partial = nil
 	if timeoutMS > 0 {
-		// A short wait lets a plugin watch for news (such as IMAP IDLE) and give
+		// A short wait lets a plugin watch for news (such as a server push) and give
 		// up in time; it can never extend the whole call's own deadline.
 		wait := time.Now().Add(time.Duration(min(timeoutMS, 300_000)) * time.Millisecond)
 		if dl, ok := d.ctx.Deadline(); !ok || wait.Before(dl) {
@@ -260,7 +260,7 @@ func (d *callDispatcher) socketReadLine(sc *socketConn, timeoutMS int) ([]byte, 
 	return json.Marshal(map[string]string{"line": strings.ToValidUTF8(text, "\uFFFD")})
 }
 
-// socketRead reads exactly n bytes (for example an IMAP literal).
+// socketRead reads exactly n bytes (for example a length-prefixed block).
 func (d *callDispatcher) socketRead(sc *socketConn, n int, binary bool) ([]byte, error) {
 	if n < 0 || n > maxSocketRead {
 		return nil, ErrOutputLimit
