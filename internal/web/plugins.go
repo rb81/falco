@@ -19,6 +19,24 @@ func (s *Server) pluginRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/plugins", s.getPlugins)
 	m.HandleFunc("POST /api/plugins/{id}/install", s.installPlugin)
 	m.HandleFunc("DELETE /api/plugins/{id}", s.uninstallPlugin)
+	m.HandleFunc("POST /api/instances/{id}/upgrade", s.upgradeInstance)
+}
+
+// upgradeInstance moves any instance, whatever its adapter, to its newer
+// plugin version. Sending the request is the user's approval of what the update
+// adds, which the page showed first.
+func (s *Server) upgradeInstance(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.d.Plugins.ApplyUpgrade(r.Context(), id); err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	got, err := s.d.Plugins.GetInstance(r.Context(), id)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, s.viewOf(r.Context(), got))
 }
 
 // errChoosePlugin means several plugins fit and the request named none.

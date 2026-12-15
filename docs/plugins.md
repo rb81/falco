@@ -58,10 +58,13 @@ instance and migrates its settings with the plugin's `upgrades` rules (see
 asks for no permission beyond the old one; the approval is then pinned to the
 new digest. If the new version asks for more, the instance keeps working on its
 old version. `PendingUpgrade` lists what the update adds in plain words, and
-`ApplyUpgrade` moves the instance once the user agrees (the provider page shows
-an **Update** button, `POST /api/providers/{id}/upgrade`). An instance never
+`ApplyUpgrade` moves the instance once the user agrees. This works the same for
+every adapter: the model providers, tool servers, calendars and channels pages
+all show an **Update** button (`POST /api/instances/{id}/upgrade`), because they
+build their rows with `viewOf` (a test enforces this). An instance never
 upgrades if the new version drops one of its secrets or the migrated settings
-are invalid. Only built-in plugins upgrade.
+are invalid; `PendingUpgrade.Blocked` then says why and the page shows it, so
+nothing stays behind silently. Only built-in plugins upgrade.
 
 ## Life cycle: install and uninstall
 

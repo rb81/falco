@@ -518,3 +518,39 @@ func TestUpgradeNeedsApprovalForNewAccess(t *testing.T) {
 		t.Fatalf("still pending: %+v", pending)
 	}
 }
+
+// TestBlockedUpgradeIsReported checks that an instance whose saved settings do
+// not fit the new version is reported as blocked instead of staying behind
+// silently, and that ApplyUpgrade refuses it.
+func TestBlockedUpgradeIsReported(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "bl", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "Bl", Enabled: true, Deletable: true,
+		ApprovePermissions: true, Settings: map[string]any{"base_url": "https://api.example.com/v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The new version requires a setting that no rule fills in.
+	next := strings.Replace(testInferencePlugin, "version: 1.0.0", "version: 1.1.0", 1)
+	next = strings.Replace(next, "settings:\n", "settings:\n  - name: region\n    label: Region\n    type: string\n    required: true\n", 1)
+	if _, err := store.InstallBuiltIn(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpgradeInstances(ctx, "openai-compatible", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.PendingUpgrade(ctx, "bl")
+	if err != nil || pending == nil || pending.Blocked == "" {
+		t.Fatalf("a blocked upgrade must be reported: %+v %v", pending, err)
+	}
+	if err := store.ApplyUpgrade(ctx, "bl"); err == nil {
+		t.Fatal("a blocked upgrade must be refused")
+	}
+	if inst, _ := store.GetInstance(ctx, "bl"); inst.PluginVersion != "1.0.0" {
+		t.Fatalf("moved despite being blocked: %s", inst.PluginVersion)
+	}
+}

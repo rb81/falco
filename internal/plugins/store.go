@@ -663,6 +663,9 @@ func (s *Store) UpgradeInstances(ctx context.Context, pluginID, version string) 
 	return nil
 }
 
+// errNoUpgradePath means the instance has no newer built-in version to move to.
+var errNoUpgradePath = fmt.Errorf("%w: no upgrade path", ErrConflict)
+
 // upgradePlan is what an upgrade would do: the migrated settings and the new
 // permissions the user would have to accept.
 type upgradePlan struct {
@@ -679,7 +682,7 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 		return upgradePlan{}, err
 	}
 	if !old.BuiltIn || !target.BuiltIn || target.ID != old.ID || pluginmeta.CompareVersions(target.Version, old.Version) <= 0 {
-		return upgradePlan{}, fmt.Errorf("%w: no upgrade path", ErrConflict)
+		return upgradePlan{}, errNoUpgradePath
 	}
 	newSecrets := secretSettingNames(target.Meta)
 	for name := range secretSettingNames(old.Meta) {
@@ -718,6 +721,10 @@ func (s *Store) moveInstance(ctx context.Context, inst Instance, target Plugin, 
 type PendingUpgrade struct {
 	Version   string
 	Additions []string // plain-language list of what the new version adds
+	// Blocked is set when a newer version exists but the instance cannot move
+	// to it (for example its saved settings do not fit). It says why, so the
+	// problem is shown instead of the instance silently staying behind.
+	Blocked string
 }
 
 // PendingUpgrade returns the waiting upgrade of an instance, or nil when it is
@@ -734,8 +741,11 @@ func (s *Store) PendingUpgrade(ctx context.Context, instanceID string) (*Pending
 		return nil, nil
 	}
 	plan, err := s.planUpgrade(ctx, inst, target)
-	if err != nil {
+	if errors.Is(err, errNoUpgradePath) {
 		return nil, nil
+	}
+	if err != nil {
+		return &PendingUpgrade{Version: target.Version, Blocked: err.Error()}, nil
 	}
 	return &PendingUpgrade{Version: target.Version, Additions: plan.additions}, nil
 }

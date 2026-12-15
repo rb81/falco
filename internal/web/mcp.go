@@ -106,7 +106,7 @@ func (s *Server) loadServer(r *http.Request, in plugins.Instance) (serverView, e
 	if err != nil {
 		return serverView{}, err
 	}
-	return serverView{instanceView: viewInstance(in), Builtin: !in.Deletable, Health: s.healthOf(in), Tools: s.viewTools(in.ID, list)}, nil
+	return serverView{instanceView: s.viewOf(r.Context(), in), Builtin: !in.Deletable, Health: s.healthOf(in), Tools: s.viewTools(in.ID, list)}, nil
 }
 
 // getMCP lists MCP servers and their tools.

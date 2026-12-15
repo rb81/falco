@@ -302,7 +302,7 @@ async function modelsTab(box) {
       { label: "Status", cell: (p) => pill(p.enabled ? "Enabled" : "Off", p.enabled ? "ok" : "") },
       { label: "Actions", cls: "actions", cell: (p) => [
         button(p.enabled ? "Turn off" : "Turn on", () => toggleProvider(p), "small ghost", { "aria-label": (p.enabled ? "Turn off " : "Turn on ") + p.name }),
-        p.update ? button("Update", () => updateProvider(p), "small", { "aria-label": "Review the update for " + p.name }) : null,
+        p.update ? button("Update", () => updateInstance(p, render), "small", { "aria-label": "Review the update for " + p.name }) : null,
         button("Change key", () => changeKey(p), "small ghost", { "aria-label": "Change key for " + p.name }),
         p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger", { "aria-label": "Remove " + p.name }) : null] },
     ], models.providers, { caption: "Providers" });
@@ -317,15 +317,16 @@ async function modelsTab(box) {
     if (!r.ok) toast(errMsg(r), "bad"); else render();
   }
 
-  // updateProvider shows what a newer provider version asks for and moves the
-  // provider to it only after the user agrees.
-  async function updateProvider(p) {
-    const adds = p.update.adds.length ? "The new version can: " + p.update.adds.join("; ") + "." : "The new version asks for nothing new.";
-    if (!await confirmDialog("Update " + p.name + "?", adds, "Update")) return;
-    const r = await api("POST", "/api/providers/" + encodeURIComponent(p.id) + "/upgrade");
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    toast("Updated " + p.name + ".");
-    render();
+  // updateInstance shows what a newer plugin version asks for and moves the
+  // instance (provider, tool server or account) to it only after the user agrees.
+  async function updateInstance(inst, after, note) {
+    if (inst.update.blocked) { const msg = inst.name + " cannot update yet: " + inst.update.blocked; if (note) failIn(note, msg); else toast(msg, "bad"); return; }
+    const adds = inst.update.adds.length ? "The new version can: " + inst.update.adds.join("; ") + "." : "The new version asks for nothing new.";
+    if (!await confirmDialog("Update " + inst.name + "?", adds, "Update")) return;
+    const r = await api("POST", "/api/instances/" + encodeURIComponent(inst.id) + "/upgrade");
+    if (!r.ok) { if (note) failIn(note, errMsg(r)); else toast(errMsg(r), "bad"); return; }
+    toast("Updated " + inst.name + ".");
+    after();
   }
 
   // roleCard edits one role (chat, background or guardian) with test-then-save.
@@ -544,6 +545,7 @@ async function toolsTab(box) {
       body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using any tool from this server.", en.el),
         h("div", { class: "stack" }, h("span", { class: "setting-label" }, "Tools"), tools)],
       foot: [!s.builtin ? [button("Remove", () => removeServer(s, note), "ghost danger"), h("span", { class: "spacer" })] : null,
+        s.update ? button("Update", () => updateInstance(s, refresh, note), "", { "aria-label": "Review the update for " + s.name }) : null,
         !s.builtin ? button("Change address", () => setUrl(s, note)) : null,
         button(keySet ? "Change key" : "Add key", () => setKey(s, keySet, note)),
         s.enabled ? button("Check now", () => check(s, slot), "primary") : null],
@@ -748,6 +750,7 @@ async function accountsTab(box, cfg) {
         field("What the agent may do", sel.el, levelText(c.access)),
         settingsFacts([["Tools", c.tools.length ? c.tools.join(", ") : "None"]])],
       foot: [button("Remove", () => removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
+        c.update ? button("Update", () => updateInstance(c, refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,
         button("Rename", () => renameAccount(c, note)),
         p && p.settings.length ? button("Edit settings", () => editSettings(c, p, note)) : null,
         c.enabled ? button(byMessage ? "Send a test" : "Check now", () => (byMessage ? testByMessage(c, slot) : test(c, slot)), "primary") : null],

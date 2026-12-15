@@ -36,7 +36,6 @@ func (s *Server) modelRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/providers", s.createProvider)
 	m.HandleFunc("PUT /api/providers/{id}", s.updateProvider)
 	m.HandleFunc("DELETE /api/providers/{id}", s.deleteProvider)
-	m.HandleFunc("POST /api/providers/{id}/upgrade", s.upgradeProvider)
 	m.HandleFunc("POST /api/providers/{id}/list-models", s.listProviderModels)
 	m.HandleFunc("POST /api/models/test", s.testModelEndpoint)
 	m.HandleFunc("PUT /api/roles/{role}", s.putRole)
@@ -64,6 +63,23 @@ type instanceView struct {
 type updateView struct {
 	Version string   `json:"version"`
 	Adds    []string `json:"adds"`
+	// Blocked says why the instance cannot move to the new version, if so.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// viewOf converts a stored instance for the browser and adds the update
+// waiting for the user's approval, if there is one. Every adapter page uses it,
+// so no kind of instance can miss an update.
+func (s *Server) viewOf(ctx context.Context, in plugins.Instance) instanceView {
+	view := viewInstance(in)
+	if pending, err := s.d.Plugins.PendingUpgrade(ctx, in.ID); err == nil && pending != nil {
+		adds := pending.Additions
+		if adds == nil {
+			adds = []string{}
+		}
+		view.Update = &updateView{Version: pending.Version, Adds: adds, Blocked: pending.Blocked}
+	}
+	return view
 }
 
 // viewInstance converts a stored instance for the browser.
@@ -119,11 +135,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 	}
 	providers := []instanceView{}
 	for _, in := range list {
-		view := viewInstance(in)
-		if pending, err := s.d.Plugins.PendingUpgrade(ctx, in.ID); err == nil && pending != nil {
-			view.Update = &updateView{Version: pending.Version, Adds: pending.Additions}
-		}
-		providers = append(providers, view)
+		providers = append(providers, s.viewOf(ctx, in))
 	}
 	roles := map[string]*roleView{}
 	for _, role := range []string{appconfig.RoleOrchestrator, appconfig.RoleWorker, appconfig.RoleGuardian} {
@@ -363,26 +375,6 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// upgradeProvider moves a provider to its newer plugin version. Sending the
-// request is the user's approval of what the update adds, which the page showed first.
-func (s *Server) upgradeProvider(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, err := s.instanceOf(r.Context(), id, "inference"); err != nil {
-		s.fail(w, http.StatusNotFound, "not found")
-		return
-	}
-	if err := s.d.Plugins.ApplyUpgrade(r.Context(), id); err != nil {
-		s.pluginErr(w, err)
-		return
-	}
-	got, err := s.instanceOf(r.Context(), id, "inference")
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "could not load the provider")
-		return
-	}
-	s.json(w, http.StatusOK, viewInstance(got))
 }
 
 // listProviderModels asks a provider for its own model list (optional help).

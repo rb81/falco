@@ -551,8 +551,8 @@ func TestAcceptanceUpgradeNothingPending(t *testing.T) {
 	if _, text := c.do("GET", "/api/models", nil); strings.Contains(text, `"update"`) {
 		t.Fatalf("a current provider must not show an update: %s", text)
 	}
-	c.must(http.StatusConflict, "POST", "/api/providers/p1/upgrade", nil)
-	c.must(http.StatusNotFound, "POST", "/api/providers/missing/upgrade", nil)
+	c.must(http.StatusConflict, "POST", "/api/instances/p1/upgrade", nil)
+	c.must(http.StatusNotFound, "POST", "/api/instances/missing/upgrade", nil)
 }
 
 // TestAcceptanceTaskSearch: the task list can be searched by brief or number

@@ -62,7 +62,7 @@ func (s *Server) loadCalendar(r *http.Request, in plugins.Instance) (calendarVie
 			tools = append(tools, st.Tool.Name)
 		}
 	}
-	return calendarView{instanceView: viewInstance(in), Access: in.Access, Health: s.healthOf(in), Tools: tools}, nil
+	return calendarView{instanceView: s.viewOf(r.Context(), in), Access: in.Access, Health: s.healthOf(in), Tools: tools}, nil
 }
 
 // calendarInstance loads a calendar instance by path id or writes a 404.
