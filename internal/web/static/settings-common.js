@@ -2,6 +2,9 @@
 // result slots, fact lists, the secret-key dialog). Loaded before the tab files.
 "use strict";
 
+// SETTINGS_PAGE is how many rows a settings table shows before it adds pages.
+const SETTINGS_PAGE = 10;
+
 // errorNote builds an inline error notice that screen readers announce at once.
 function errorNote(msg) { return h("p", { class: "notice bad", role: "alert" }, msg); }
 

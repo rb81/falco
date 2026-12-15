@@ -160,3 +160,7 @@ buttons full-width.
 Navigation icons are never repeated: each settings tab has its own icon, and
 none matches a main navigation icon. `TestSettingsTabIconsAreDistinct` checks
 this, so give a new tab a new shape in `ICONS` (`ui.js`).
+
+Long tables page themselves. Pass `pageSize` to `dataTable` and it adds a
+footer with the range shown and Previous and Next buttons. Settings tables use
+`SETTINGS_PAGE` (10 rows); a list that fits on one page shows no footer.

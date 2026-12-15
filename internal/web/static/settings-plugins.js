@@ -18,7 +18,7 @@ async function pluginsTab(box) {
         button("Details", () => details(p), "small ghost", { "aria-label": "Details of " + p.name }),
         p.protected ? null : p.installed ? button("Uninstall", () => uninstall(p), "small ghost danger", { "aria-label": "Uninstall " + p.name })
           : button("Install", () => install(p), "small", { "aria-label": "Install " + p.name })] },
-    ], d.plugins, { caption: "Plugins", onOpen: details });
+    ], d.plugins, { caption: "Plugins", onOpen: details, pageSize: SETTINGS_PAGE });
     fill(box, card({ title: "Available plugins", hint: "Built-in plugins are always installed. Optional ones are added or removed here.", flush: true,
       body: d.plugins.length ? table : emptyIn("tool", "No plugins available", "Plugins that Falco ships with will appear here.") }));
   };

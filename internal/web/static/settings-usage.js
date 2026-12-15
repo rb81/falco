@@ -15,7 +15,7 @@ function usageTable(caption, rows) {
     { label: "Out", cls: "num", cell: (r) => fmtTokens(r.output_tokens) },
     { label: "Tool calls", cls: "num", cell: (r) => String(r.tool_calls) },
     { label: "Est. cost", cls: "num", cell: (r) => usageCost(r.cost_usd) },
-  ], rows, { caption: caption.text });
+  ], rows, { caption: caption.text, pageSize: SETTINGS_PAGE });
 }
 
 // usageTab loads /api/usage and shows the totals, the agent's models and the workers.

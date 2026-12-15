@@ -14,7 +14,7 @@ async function skillsTab(box) {
       { label: "Version", cls: "muted", cell: (s) => s.version },
       { label: "Preferences", cell: (s) => (s.preferences && s.preferences.trim() ? pill("Customised", "info") : pill("Default")) },
       { label: "Actions", cls: "actions", cell: (s) => button("Open", () => edit(s), "small ghost", { "aria-label": "Open " + (s.name || s.id) }) },
-    ], d.skills, { caption: "Skills", onOpen: edit });
+    ], d.skills, { caption: "Skills", onOpen: edit, pageSize: SETTINGS_PAGE });
     fill(box, card({ title: "Skills", hint: "Open a skill to read what it does and add your own preferences.", flush: true,
       body: d.skills.length ? table : emptyIn("tasks", "No skills installed", "Skills that Falco or its plugins ship with will appear here.") }));
   };

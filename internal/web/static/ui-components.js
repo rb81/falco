@@ -49,12 +49,14 @@ function settingRow(label, hint, control) {
 // per row, each fact in its own column. columns is [{label, cls, cell(item)}]
 // where cls is main (name, grows, bold), text (long text, cut with an
 // ellipsis), muted, num or actions (right-aligned buttons). opts: onOpen(item)
-// makes rows clickable, caption names the table for screen readers.
+// makes rows clickable, caption names the table for screen readers, and
+// pageSize (a number) splits a long list into pages with Previous and Next
+// buttons; a list that fits on one page shows no pager.
 function dataTable(columns, items, opts) {
   opts = opts || {};
   const head = h("tr", {}, columns.map((c) => h("th", { scope: "col", class: c.cls ? "col-" + c.cls : "" },
     c.cls === "actions" ? h("span", { class: "sr-only" }, c.label || "Actions") : c.label)));
-  const rows = items.map((item) => {
+  const rowOf = (item) => {
     const tr = h("tr", { class: opts.onOpen ? "clickable" : "" }, columns.map((c) => {
       const v = c.cell(item);
       return h("td", { class: c.cls ? "col-" + c.cls : "", "data-label": c.cls === "actions" || c.cls === "main" ? null : c.label },
@@ -62,9 +64,34 @@ function dataTable(columns, items, opts) {
     }));
     if (opts.onOpen) tr.addEventListener("click", (e) => { if (!e.target.closest("a, button")) opts.onOpen(item); });
     return tr;
-  });
-  const table = h("table", { class: "table", "aria-label": opts.caption || null }, h("thead", {}, head), h("tbody", {}, rows));
-  return h("div", { class: "table-wrap" }, table);
+  };
+  const body = h("tbody", {});
+  const table = h("table", { class: "table", "aria-label": opts.caption || null }, h("thead", {}, head), body);
+  const wrap = h("div", { class: "table-wrap" }, table);
+  const size = opts.pageSize > 0 ? opts.pageSize : 0;
+  if (!size || items.length <= size) {
+    body.append(...items.map(rowOf));
+    return wrap;
+  }
+  const pages = Math.ceil(items.length / size);
+  let page = 0;
+  const status = h("span", { class: "pager-status", "aria-live": "polite" });
+  const prev = button("Previous", () => go(page - 1, next), "small ghost", { "aria-label": "Previous page" });
+  const next = button("Next", () => go(page + 1, prev), "small ghost", { "aria-label": "Next page" });
+  // go shows one page. If the pressed button is now disabled, focus moves to
+  // its partner so keyboard users are not dropped at the top of the page.
+  function go(n, partner) {
+    page = Math.min(Math.max(n, 0), pages - 1);
+    const from = page * size;
+    body.replaceChildren(...items.slice(from, from + size).map(rowOf));
+    status.textContent = (from + 1) + "–" + Math.min(from + size, items.length) + " of " + items.length;
+    prev.disabled = page === 0;
+    next.disabled = page === pages - 1;
+    if (document.activeElement === document.body || document.activeElement.disabled) partner.focus();
+  }
+  go(0, next);
+  wrap.append(h("div", { class: "pager" }, status, h("div", { class: "pager-buttons" }, prev, next)));
+  return wrap;
 }
 
 // ---- form pieces -----------------------------------------------------------

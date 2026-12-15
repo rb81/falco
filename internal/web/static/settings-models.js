@@ -121,7 +121,7 @@ async function modelsTab(box) {
         p.update ? button("Update", () => updateInstance(p, render), "small", { "aria-label": "Review the update for " + p.name }) : null,
         button("Change key", () => changeKey(p), "small ghost", { "aria-label": "Change key for " + p.name }),
         p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger", { "aria-label": "Remove " + p.name }) : null] },
-    ], models.providers, { caption: "Providers" });
+    ], models.providers, { caption: "Providers", pageSize: SETTINGS_PAGE });
     return card({ title: "Providers", hint: "Services or programs that run models, including ones on your own computer. Your API key is stored on this computer.",
       actions: add, flush: true,
       body: models.providers.length ? table : emptyIn("sliders", "No providers yet", "Connect a provider to choose the models your agent uses.", button("Add provider", addProvider)) });
@@ -185,7 +185,7 @@ async function modelsTab(box) {
       { label: "Actions", cls: "actions", cell: (w) => [
         button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
         button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] },
-    ], models.worker_models, { caption: "Task model presets" });
+    ], models.worker_models, { caption: "Task model presets", pageSize: SETTINGS_PAGE });
     return card({ title: "Task model presets", hint: "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems.",
       actions: button("Add preset", add, "small"), flush: true,
       body: models.worker_models.length ? table : emptyIn("sliders", "No presets yet", "Add one so the agent can pick a model by name for a task.", button("Add preset", add)) });
