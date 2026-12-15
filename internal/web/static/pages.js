@@ -231,7 +231,8 @@ function coreSections(box, which, actions) {
     const who = (c) => c.name || c.identifier;
     return dataTable([
       { label: "Name", cls: "main", cell: (c) => personLabel(c) },
-      { label: "Status", cell: (c) => h("span", { class: "row" }, stateIcon(sicon[c.status] || "info", label[c.status] || c.status, kind[c.status]), c.is_approver ? stateIcon("review", "Approver: can approve messages for the agent", "info") : null) },
+      { label: "Status", cell: (c) => stateIcon(sicon[c.status] || "info", label[c.status] || c.status, kind[c.status]) },
+      { label: "Approver", cell: (c) => c.is_approver ? stateIcon("review", "Approver: can approve messages for the agent", "info") : h("span", { class: "sr-only" }, "Not an approver") },
       { label: "Channel", cls: "muted", cell: (c) => names[c.instance_id] || c.plugin_id },
       { label: "Added", cls: "muted", cell: (c) => relTime(c.created_at) },
       { label: "Actions", cls: "actions", cell: (c) => [
