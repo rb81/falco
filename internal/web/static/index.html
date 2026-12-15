@@ -40,7 +40,10 @@
 </div>
 <div id="auth" class="auth" hidden></div>
 <div id="note-pop" class="note-pop" aria-live="polite"></div>
-<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<div id="toasts" class="toasts">
+  <div id="toasts-polite" class="toast-region" role="status" aria-live="polite"></div>
+  <div id="toasts-urgent" class="toast-region" role="alert"></div>
+</div>
 <noscript><p class="noscript">Falco needs JavaScript to run its interface.</p></noscript>
 <script src="/ui.js"></script>
 <script src="/chat.js"></script>

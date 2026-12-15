@@ -61,6 +61,8 @@ const ICONS = {
   mail: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM22 7l-10 7L2 7",
   out: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
   tool: "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z",
+  info: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-5M12 8h.01",
+  alert: "M12 3l10 18H2L12 3zM12 10v5M12 18h.01",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
 };
 
@@ -98,17 +100,34 @@ function nextId(prefix) { return (prefix || "x") + "-" + (++uid); }
 
 // announce tells screen readers something happened without moving focus.
 function announce(text) {
-  const box = $("toasts");
   const live = h("span", { class: "sr-only" }, text);
-  box.append(live);
+  $("toasts-polite").append(live);
   setTimeout(() => live.remove(), 1500);
 }
 
-// toast shows a short message that fades after a few seconds. Errors stay longer.
+// toast shows a confirmation of something that just happened. kind is ok
+// (default), info, warn or bad. Each toast has an icon and words, so colour is
+// never the only cue, and a dismiss button. ok and info are polite and fade
+// after a few seconds; warn and bad are announced at once and stay until
+// dismissed, so a problem is never missed. Hovering or focusing a toast
+// keeps it open.
 function toast(text, kind) {
-  const t = h("div", { class: "toast " + (kind || "") }, text);
-  $("toasts").append(t);
-  setTimeout(() => t.remove(), kind === "bad" ? 8000 : 3500);
+  kind = kind || "ok";
+  const urgent = kind === "bad" || kind === "warn";
+  const shape = { ok: "check", info: "info", warn: "alert", bad: "alert" }[kind] || "check";
+  const t = h("div", { class: "toast " + kind },
+    icon(shape),
+    h("span", { class: "toast-text" }, text),
+    iconButton("x", "Dismiss message", () => t.remove(), "mini"));
+  $(urgent ? "toasts-urgent" : "toasts-polite").append(t);
+  if (urgent) return;
+  let timer = 0;
+  const start = () => { clearTimeout(timer); timer = setTimeout(() => t.remove(), 5000); };
+  t.addEventListener("mouseenter", () => clearTimeout(timer));
+  t.addEventListener("focusin", () => clearTimeout(timer));
+  t.addEventListener("mouseleave", start);
+  t.addEventListener("focusout", start);
+  start();
 }
 
 // errMsg extracts a readable error from an api() result.
