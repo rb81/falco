@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.4.0
+version: 1.5.0
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
@@ -81,7 +81,10 @@ options:
 // Operations (called by Falco's inference adapter):
 //   chat        - one Chat Completions turn, streamed or not.
 //   list_models - GET {base_url}/models.
-//   reference_models - GET a public list of well-known models (no credentials).
+//   reference_models - the model facts Falco shows (size, price, features):
+//                      the provider's own list first, then OpenRouter's public
+//                      list as the fallback and to fill in what the provider
+//                      leaves out.
 //
 // Input: the adapter's neutral request plus `settings` (non-secret settings)
 // and `configured_secrets` (names only). The API key is never visible here:
@@ -442,6 +445,12 @@ async function fetchModels(url, headers) {
   return { models: models };
 }
 
+// True when a model entry already carries a context size or a price, so the
+// public list is not needed for it.
+function hasFacts(m) {
+  return Boolean(m.context_length || m.prompt_price || m.completion_price);
+}
+
 export default {
   // Sends one chat turn and returns the neutral response or an error object.
   async chat(input, ctx) {
@@ -460,10 +469,24 @@ export default {
     return fetchModels(endpoint(input.settings, "/models"), buildHeaders(input, "application/json"));
   },
 
-  // Fetches a public list of well-known models (names, sizes, prices and
-  // features). The core uses it only to fill in facts a provider leaves out.
-  // It sends no credentials: the API key is bound to the Base URL only.
-  async reference_models() {
-    return fetchModels(REFERENCE_URL, { Accept: "application/json" });
+  // Returns the model facts Falco shows next to a model name. The provider's
+  // own list comes first (GET {base_url}/models, with the key, like
+  // list_models). OpenRouter's public list is the fallback when the provider
+  // cannot answer, and it also fills in sizes and prices when the provider's
+  // list has none (OpenAI's does not). The public request never carries the API
+  // key: the key is bound to the Base URL only. If both lists fail, the
+  // provider's error is returned, because that is the one the user can fix.
+  async reference_models(input) {
+    const own = await fetchModels(endpoint(input.settings, "/models"), buildHeaders(input, "application/json"));
+    const ownModels = own.error ? [] : own.models;
+    if (ownModels.length > 0 && ownModels.every(hasFacts)) return own;
+    const pub = await fetchModels(REFERENCE_URL, { Accept: "application/json" });
+    if (pub.error) {
+      log.warn("public model list unavailable", { code: pub.error.code });
+      return ownModels.length > 0 ? own : own.error ? own : pub;
+    }
+    const ids = new Set(ownModels.map((m) => m.id));
+    const merged = ownModels.concat(pub.models.filter((m) => !ids.has(m.id)));
+    return { models: merged.slice(0, MAX_MODELS) };
   },
 };

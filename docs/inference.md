@@ -84,6 +84,14 @@ provider or list format. The result is cached for 24 hours. If a refresh fails
 (or no plugin offers a list) it returns the old cache and an error that callers
 may ignore.
 
+The bundled OpenAI-compatible plugin builds this list in its own code: it asks
+the provider's `/models` first (with the key), then uses OpenRouter's public
+list as the fallback when the provider cannot answer, and to add sizes and
+prices when the provider's list has none (OpenAI's does not). The public
+request never carries the key. If both fail, the provider's error is shown, as
+that is the one the user can fix. `list_models` is not changed: it never falls
+back, because the model picker must show only what the provider offers.
+
 `BestMatch(list, name)` finds the list entry closest to a provider's model
 name. Names are split into lower-case words (vendor prefix and `:variant`
 removed, so `v4-1` and `v4.1` agree) and compared with a Dice score; a score

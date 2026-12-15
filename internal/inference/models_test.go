@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"falco/internal/appconfig"
+	"falco/internal/bundled"
 	"falco/internal/orchestrator"
 	"falco/internal/plugins"
 	"falco/internal/runner"
@@ -293,5 +294,91 @@ func TestStructuredOverride(t *testing.T) {
 	}
 	if got := overrideFeatures(Features{}, appconfig.StructuredOn); !got.StrictTools || !got.ResponseFormat {
 		t.Fatalf("on should force both: %+v", got)
+	}
+}
+
+// referenceViaCompat runs the bundled plugin's reference_models against a test
+// provider and a test "public list" server (so no test touches the network).
+// providerStatus is what the provider's /models answers; providerBody is its
+// JSON. It returns the models plus how many times each server was asked.
+func referenceViaCompat(t *testing.T, providerStatus int, providerBody, publicBody string, publicStatus int) (models []Model, err error, providerHits, publicHits int32) {
+	t.Helper()
+	var ph, pubh atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ph.Add(1)
+		w.WriteHeader(providerStatus)
+		_, _ = io.WriteString(w, providerBody)
+	}))
+	t.Cleanup(provider.Close)
+	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pubh.Add(1)
+		w.WriteHeader(publicStatus)
+		_, _ = io.WriteString(w, publicBody)
+	}))
+	t.Cleanup(public.Close)
+
+	e := newEnv(t)
+	ctx := context.Background()
+	src := strings.ReplaceAll(bundled.OpenAICompatible, "https://openrouter.ai/api/v1/models", public.URL)
+	p, perr := e.store.InstallBuiltIn(ctx, src)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if _, cerr := e.store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "p1", PluginID: p.ID, PluginVersion: p.Version, Name: "p1", Enabled: true, Deletable: true,
+		Settings: map[string]any{"base_url": provider.URL}, ApprovePermissions: true, ApproveHTTPInsecure: true, ApprovePrivateNet: true,
+	}); cerr != nil {
+		t.Fatal(cerr)
+	}
+	c, cerr := NewClient(e.store, sharedEngine(t), "p1")
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	models, err = c.ReferenceModels(ctx)
+	return models, err, ph.Load(), pubh.Load()
+}
+
+// TestReferenceModelsProviderFirst checks the provider's own list is used
+// alone when it already states sizes, so the public list is never asked.
+func TestReferenceModelsProviderFirst(t *testing.T) {
+	own := `{"data":[{"id":"mine","context_length":4000}]}`
+	models, err, _, pub := referenceViaCompat(t, 200, own, `{"data":[{"id":"x/y"}]}`, 200)
+	if err != nil || len(models) != 1 || models[0].ID != "mine" || pub != 0 {
+		t.Fatalf("models=%+v err=%v publicHits=%d", models, err, pub)
+	}
+}
+
+// TestReferenceModelsFillsGaps checks a provider list without facts (like
+// OpenAI's) is extended with the public list, provider entries first.
+func TestReferenceModelsFillsGaps(t *testing.T) {
+	own := `{"data":[{"id":"gpt-x"},{"id":"shared"}]}`
+	public := `{"data":[{"id":"shared","context_length":9000},{"id":"openai/gpt-x","context_length":8000}]}`
+	models, err, _, pub := referenceViaCompat(t, 200, own, public, 200)
+	if err != nil || pub != 1 || len(models) != 3 || models[0].ID != "gpt-x" || models[1].ID != "shared" || models[1].ContextLength != 0 || models[2].ID != "openai/gpt-x" {
+		t.Fatalf("models=%+v err=%v publicHits=%d", models, err, pub)
+	}
+}
+
+// TestReferenceModelsFallsBack checks the public list is used when the
+// provider cannot answer, and that failing both reports the provider's error.
+func TestReferenceModelsFallsBack(t *testing.T) {
+	public := `{"data":[{"id":"openai/gpt-x","context_length":8000}]}`
+	models, err, prov, _ := referenceViaCompat(t, 500, "{}", public, 200)
+	if err != nil || prov != 1 || len(models) != 1 || models[0].ContextLength != 8000 {
+		t.Fatalf("fallback: models=%+v err=%v providerHits=%d", models, err, prov)
+	}
+	_, err, _, _ = referenceViaCompat(t, 401, `{"error":{"message":"bad key"}}`, "{}", 500)
+	var perr *Error
+	if !errors.As(err, &perr) || !strings.Contains(perr.Message, "401") {
+		t.Fatalf("both failing should report the provider error, got %v", err)
+	}
+}
+
+// TestReferenceModelsProviderOnlyWhenPublicFails checks a working provider
+// list is kept when the public list is down.
+func TestReferenceModelsProviderOnlyWhenPublicFails(t *testing.T) {
+	models, err, _, pub := referenceViaCompat(t, 200, `{"data":[{"id":"gpt-x"}]}`, "{}", 500)
+	if err != nil || pub != 1 || len(models) != 1 || models[0].ID != "gpt-x" {
+		t.Fatalf("models=%+v err=%v publicHits=%d", models, err, pub)
 	}
 }
