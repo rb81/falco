@@ -911,12 +911,12 @@ func TestInvalidTurnLeavesGuidancePending(t *testing.T) {
 // whole and a huge one is cut on a character boundary with a note.
 func TestInlineTextCutsOnlyHugeResults(t *testing.T) {
 	small := strings.Repeat("a", 30000)
-	if inlineText(small) != small {
+	if inlineText(small, "r1") != small {
 		t.Fatal("a 30 KB result must be shown whole")
 	}
 	huge := strings.Repeat("é", maxInlineBytes)
-	out := inlineText(huge)
-	if !strings.Contains(out, "bytes are shown here") || !utf8.ValidString(out) || len(out) > maxInlineBytes+100 {
+	out := inlineText(huge, "r1")
+	if !strings.Contains(out, "bytes are shown here") || !utf8.ValidString(out) || len(out) > maxInlineBytes+300 {
 		t.Fatalf("huge result: %d bytes", len(out))
 	}
 }

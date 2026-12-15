@@ -365,7 +365,7 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 		strings.ContainsRune(definition.Instructions, '\x00') ||
 		definition.MaxToolCalls < 1 || definition.MaxToolCalls > workers.MaxToolCalls ||
 		definition.MaxSeconds < 1 || definition.MaxSeconds > workers.MaxRunSeconds ||
-		len(definition.Tools) > maxWorkerTools+1 || (oneShot && len(definition.Tools) > 0) {
+		len(definition.Tools) > maxWorkerTools+2 || (oneShot && len(definition.Tools) > 0) {
 		return nil, requestError(ErrInvalidRequest, "worker definition")
 	}
 	body := chatRequest{Model: definition.Model}
@@ -428,7 +428,14 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 	if allowed[finishTool] {
 		return nil, requestError(ErrUnsupportedRequest, "worker tool name is reserved")
 	}
-	if len(definition.Tools) > maxWorkerTools && !(request.CoreSkillLoading && allowed[runner.LoadSkillTool]) {
+	reserved := 0
+	if allowed[runner.ReadResultTool] {
+		reserved++
+	}
+	if request.CoreSkillLoading && allowed[runner.LoadSkillTool] {
+		reserved++
+	}
+	if len(definition.Tools)-reserved > maxWorkerTools {
 		return nil, requestError(ErrInvalidRequest, "too many worker tools")
 	}
 	if len(request.SkillIndex) > skills.MaxBundleSkills || len(request.SkillPlaceholders) > skills.MaxBundleSkills ||
@@ -561,6 +568,10 @@ func encodeWorker(request runner.Request, oneShot bool) ([]byte, error) {
 			if name == runner.LoadSkillTool && request.CoreSkillLoading {
 				parameters = json.RawMessage(`{"type":"object","properties":{"skill_id":{"type":"string"}},"required":["skill_id"],"additionalProperties":false}`)
 				description = "Load a bundled skill by ID. Core requires an explicitly associated, approved tool in this worker's scope."
+			}
+			if name == runner.ReadResultTool {
+				parameters = json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string"},"start":{"type":"integer","minimum":1},"count":{"type":"integer","minimum":1,"maximum":5}},"required":["result_id"],"additionalProperties":false}`)
+				description = "Read back one of your own earlier tool results, a few parts at a time. Use the result_id shown in the note about an omitted or cut result."
 			}
 			body.Tools = append(body.Tools, chatTool{
 				Type: "function",

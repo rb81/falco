@@ -88,9 +88,7 @@ func toNeutral(workerID string, messages []Message) ([]ctxprune.Message, map[str
 				reload = fmt.Sprintf("call load_skill again with skill_id %q", args.SkillID)
 			}
 		case m.ResultID != "":
-			// Workers have no result-reading tools, so point them at the only
-			// thing that works: repeating the call with a narrower request.
-			reload = fmt.Sprintf("result %q is stored but you cannot read it; call the tool again with a narrower request if you still need it", m.ResultID)
+			reload = fmt.Sprintf("call read_result with result_id %q (start at 1) to read it again in parts", m.ResultID)
 		}
 		out = append(out,
 			ctxprune.Message{Role: ctxprune.Assistant, ToolCalls: []ctxprune.ToolCall{{ID: m.ToolCallID, Name: m.Tool, Arguments: m.Arguments}}},

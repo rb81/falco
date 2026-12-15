@@ -62,6 +62,13 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 				def.Tools = append(def.Tools, LoadSkillTool)
 			}
 		}
+		// A worker that can call tools can also read back its own stored results.
+		if len(worker.Definition.Tools) > 0 {
+			if allowed(def.Tools, ReadResultTool) {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: errors.New("worker scope uses reserved core tool")}
+			}
+			def.Tools = append(def.Tools, ReadResultTool)
+		}
 		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, len(worker.Definition.Goal)+len(worker.Definition.Instructions))
 		if err != nil {
 			if errors.Is(err, ErrLimited) {
@@ -163,7 +170,8 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		args, err := canonicalArgs(call.Arguments)
 		internalLoad := r.skills != nil && len(*r.assoc()) > 0 && call.Name == LoadSkillTool
-		if err != nil || (!internalLoad && !allowed(worker.Definition.Tools, call.Name)) {
+		internalRead := call.Name == ReadResultTool && len(worker.Definition.Tools) > 0
+		if err != nil || (!internalLoad && !internalRead && !allowed(worker.Definition.Tools, call.Name)) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
 		}
 		key := call.Name + "\x00" + string(args)
@@ -195,7 +203,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		var text string
 		var callErr error
-		if r.skills != nil {
+		if internalRead {
+			text, callErr = r.readResult(ctx, worker.ID, args)
+		} else if r.skills != nil {
 			baseBytes := historyBytes + SkillMetadataBytes(skillIndex, nil)
 			text, callErr = r.skillCall(ctx, worker.ID, call.Name, args, &skillState, baseBytes)
 		} else {
@@ -267,9 +277,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		message := Message{Kind: "tool", Tool: call.Name, ToolCallID: callID, Arguments: string(args),
 			ResultID: saved.ID, Bytes: saved.Bytes, ChunkCount: saved.ChunkCount,
 			Incomplete: saved.Incomplete, Truncated: saved.Truncated}
-		// The worker has no tool to read stored chunks, so it must see the text
-		// itself. Only an unusually large result is cut, and says so.
-		message.Text = inlineText(text)
+		// The worker sees the text itself. Only an unusually large result is
+		// cut, and the note says how to read the rest.
+		message.Text = inlineText(text, saved.ID)
 		size := len(message.Text) + len(message.Tool) + 2*len(message.ToolCallID) + len(message.Arguments) + len(message.ResultID)
 		if historyBytes+size > maxHistoryBytes || len(messages) >= maxMessages {
 			return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: ErrLimited}
@@ -471,7 +481,7 @@ var maxInlineBytes = 40 << 10
 
 // inlineText returns the text a worker model sees for one tool result. A result
 // over maxInlineBytes is cut at a character boundary with a plain note.
-func inlineText(text string) string {
+func inlineText(text, resultID string) string {
 	if len(text) <= maxInlineBytes {
 		return text
 	}
@@ -479,5 +489,5 @@ func inlineText(text string) string {
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return text[:cut] + fmt.Sprintf("\n[Only the first %d of %d bytes are shown here.]", cut, len(text))
+	return text[:cut] + fmt.Sprintf("\n[Only the first %d of %d bytes are shown here. Read all of it in parts with read_result and result_id %q.]", cut, len(text), resultID)
 }

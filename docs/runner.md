@@ -101,6 +101,18 @@ they do not, the call continues to occupy its slot, and the worker is not
 reported as stopped until it returns. Cancellation cannot undo an external
 side effect.
 
+## Reading saved results
+
+Any worker that has tools also gets a reserved `read_result` tool. Long tool
+output is saved, and only the start is shown inline. The worker calls
+`read_result` with `result_id`, `start` (default 1) and `count` (default 1,
+at most 5 parts, 24 KiB) to read the rest in parts. Each reply says which
+parts it holds and where to continue. A worker can read only results saved by
+its own task; anything else is refused. The name is reserved: a worker scope
+that already holds a tool called `read_result` fails. Workers without tools
+get no `read_result`. When context pruning drops an old result, the
+placeholder tells the worker to use `read_result` to bring it back.
+
 ## Tool budget and wrap-up
 
 Each request tells the model how many tool calls are left, and asks it to

@@ -102,7 +102,7 @@ func TestProtectedOutputWrites(t *testing.T) {
 		if turns == 1 {
 			return Turn{Call: &ToolCall{Name: "search", Arguments: []byte(`{}`)}}, nil
 		}
-		if len(req.Messages) != 1 || req.Messages[0].ResultID == "" || len(req.Messages[0].Text) > maxInlineBytes+100 || strings.Contains(req.Messages[0].Text, secret) {
+		if len(req.Messages) != 1 || req.Messages[0].ResultID == "" || len(req.Messages[0].Text) > maxInlineBytes+300 || strings.Contains(req.Messages[0].Text, secret) {
 			t.Fatalf("large tool history: %#v", req.Messages)
 		}
 		return Turn{Complete: &Completion{Output: "final " + secret, Summary: "summary " + secret}}, nil
