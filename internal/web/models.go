@@ -36,6 +36,7 @@ func (s *Server) modelRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/providers", s.createProvider)
 	m.HandleFunc("PUT /api/providers/{id}", s.updateProvider)
 	m.HandleFunc("DELETE /api/providers/{id}", s.deleteProvider)
+	m.HandleFunc("POST /api/providers/{id}/upgrade", s.upgradeProvider)
 	m.HandleFunc("POST /api/providers/{id}/list-models", s.listProviderModels)
 	m.HandleFunc("POST /api/models/test", s.testModelEndpoint)
 	m.HandleFunc("PUT /api/roles/{role}", s.putRole)
@@ -55,6 +56,14 @@ type instanceView struct {
 	ConfiguredSecrets []string       `json:"configured_secrets"`
 	AllowInsecureHTTP bool           `json:"allow_insecure_http"`
 	AllowPrivate      bool           `json:"allow_private_network"`
+	// Update is set when a newer version waits for the user's approval.
+	Update *updateView `json:"update,omitempty"`
+}
+
+// updateView tells the browser what a waiting plugin update asks for.
+type updateView struct {
+	Version string   `json:"version"`
+	Adds    []string `json:"adds"`
 }
 
 // viewInstance converts a stored instance for the browser.
@@ -110,7 +119,11 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 	}
 	providers := []instanceView{}
 	for _, in := range list {
-		providers = append(providers, viewInstance(in))
+		view := viewInstance(in)
+		if pending, err := s.d.Plugins.PendingUpgrade(ctx, in.ID); err == nil && pending != nil {
+			view.Update = &updateView{Version: pending.Version, Adds: pending.Additions}
+		}
+		providers = append(providers, view)
 	}
 	roles := map[string]*roleView{}
 	for _, role := range []string{appconfig.RoleOrchestrator, appconfig.RoleWorker, appconfig.RoleGuardian} {
@@ -350,6 +363,26 @@ func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// upgradeProvider moves a provider to its newer plugin version. Sending the
+// request is the user's approval of what the update adds, which the page showed first.
+func (s *Server) upgradeProvider(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.instanceOf(r.Context(), id, "inference"); err != nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Plugins.ApplyUpgrade(r.Context(), id); err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	got, err := s.instanceOf(r.Context(), id, "inference")
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load the provider")
+		return
+	}
+	s.json(w, http.StatusOK, viewInstance(got))
 }
 
 // listProviderModels asks a provider for its own model list (optional help).

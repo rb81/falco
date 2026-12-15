@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -619,10 +618,12 @@ func (s *Store) ApproveInstance(ctx context.Context, instanceID string, httpInse
 }
 
 // UpgradeInstances moves instances of a built-in plugin from older versions to
-// the given version. An instance moves only if the new version asks for exactly
-// the same permissions and settings as its current one, so the user's earlier
-// approval still covers it; the approval is then re-pinned to the new digest.
-// Instances that would need fresh approval stay on their old version.
+// the given version. The plugin's upgrade rules migrate the saved settings. An
+// instance moves by itself only when the new version asks for no permission
+// beyond the old one, so the user's earlier approval still covers it; the
+// approval is then re-pinned to the new digest. An instance whose new version
+// asks for more stays on its old version until the user approves it through
+// ApplyUpgrade.
 func (s *Store) UpgradeInstances(ctx context.Context, pluginID, version string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -651,22 +652,113 @@ func (s *Store) UpgradeInstances(ctx context.Context, pluginID, version string) 
 		if err != nil {
 			return err
 		}
-		old, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
-		if err != nil || !old.BuiltIn || !reflect.DeepEqual(old.Meta.Permissions, target.Meta.Permissions) ||
-			!reflect.DeepEqual(old.Meta.Settings, target.Meta.Settings) {
+		plan, err := s.planUpgrade(ctx, inst, target)
+		if err != nil || len(plan.additions) > 0 {
 			continue
 		}
-		approved := inst.ApprovedDigest == inst.PluginDigest
-		digest := inst.ApprovedDigest[:]
-		if approved {
-			digest = target.Digest[:]
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE plugin_instances SET plugin_version = ?, approved_digest = ?, updated_at = ? WHERE id = ?`,
-			version, digest, time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
-			return fmt.Errorf("upgrade instance: %w", err)
+		if err := s.moveInstance(ctx, inst, target, plan.settings, inst.ApprovedDigest == inst.PluginDigest); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// upgradePlan is what an upgrade would do: the migrated settings and the new
+// permissions the user would have to accept.
+type upgradePlan struct {
+	settings  map[string]any
+	additions []string
+}
+
+// planUpgrade checks that inst can move to target and works out the result.
+// Only built-in plugins upgrade, secrets must keep their names (rules cannot
+// touch them), and the migrated settings must be valid for the new version.
+func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (upgradePlan, error) {
+	old, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return upgradePlan{}, err
+	}
+	if !old.BuiltIn || !target.BuiltIn || target.ID != old.ID || pluginmeta.CompareVersions(target.Version, old.Version) <= 0 {
+		return upgradePlan{}, fmt.Errorf("%w: no upgrade path", ErrConflict)
+	}
+	newSecrets := secretSettingNames(target.Meta)
+	for name := range secretSettingNames(old.Meta) {
+		if !newSecrets[name] {
+			return upgradePlan{}, fmt.Errorf("%w: the new version drops the secret %q", ErrConflict, name)
+		}
+	}
+	settings := target.Meta.Migrate(old.Version, inst.Settings)
+	if err := target.Meta.ValidateStoredSettings(settings); err != nil {
+		return upgradePlan{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return upgradePlan{settings: settings, additions: pluginmeta.PermissionAdditions(old.Meta.Permissions, target.Meta.Permissions)}, nil
+}
+
+// moveInstance saves the new version and settings. When approve is true the
+// approval is pinned to the new digest; otherwise it is left as it was, which
+// keeps an unapproved instance unapproved.
+func (s *Store) moveInstance(ctx context.Context, inst Instance, target Plugin, settings map[string]any, approve bool) error {
+	settingsJSON, err := json.Marshal(settings)
+	if err != nil {
+		return fmt.Errorf("encode instance settings: %w", err)
+	}
+	digest := inst.ApprovedDigest[:]
+	if approve {
+		digest = target.Digest[:]
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE plugin_instances SET plugin_version = ?, settings_json = ?, approved_digest = ?, updated_at = ? WHERE id = ?`,
+		target.Version, string(settingsJSON), digest, time.Now().UTC().Format(time.RFC3339Nano), inst.ID); err != nil {
+		return fmt.Errorf("upgrade instance: %w", err)
+	}
+	return nil
+}
+
+// PendingUpgrade describes a newer built-in version that an instance has not
+// moved to yet because it asks for more permissions.
+type PendingUpgrade struct {
+	Version   string
+	Additions []string // plain-language list of what the new version adds
+}
+
+// PendingUpgrade returns the waiting upgrade of an instance, or nil when it is
+// current or cannot upgrade.
+func (s *Store) PendingUpgrade(ctx context.Context, instanceID string) (*PendingUpgrade, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.Latest(ctx, inst.PluginID)
+	if err != nil || target.Version == inst.PluginVersion {
+		return nil, nil
+	}
+	plan, err := s.planUpgrade(ctx, inst, target)
+	if err != nil {
+		return nil, nil
+	}
+	return &PendingUpgrade{Version: target.Version, Additions: plan.additions}, nil
+}
+
+// ApplyUpgrade moves an instance to the latest built-in version after the user
+// accepted what it adds. The caller must have shown PendingUpgrade first; the
+// approval is pinned to the new digest.
+func (s *Store) ApplyUpgrade(ctx context.Context, instanceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	target, err := s.Latest(ctx, inst.PluginID)
+	if err != nil {
+		return err
+	}
+	plan, err := s.planUpgrade(ctx, inst, target)
+	if err != nil {
+		return err
+	}
+	return s.moveInstance(ctx, inst, target, plan.settings, true)
 }
 
 // DeleteInstance deletes a deletable instance and removes its encrypted secrets.

@@ -467,3 +467,54 @@ func uninstallRefusedFor(t *testing.T, role string) {
 		t.Fatalf("plugin lost after refused uninstall: %v", err)
 	}
 }
+
+// upgradeTarget builds version 1.1.0 of the test plugin with one extra
+// destination and a renamed setting, to exercise migration and approval.
+func upgradeTarget() string {
+	s := strings.Replace(testInferencePlugin, "version: 1.0.0", "version: 1.1.0", 1)
+	s = strings.Replace(s, "    - from_setting: base_url\n", "    - from_setting: base_url\n    - url: https://lists.example.com/models\n", 1)
+	return strings.Replace(s, "settings:\n", "upgrades:\n  - version: 1.1.0\n    set: { region: eu }\nsettings:\n  - name: region\n    label: Region\n    type: string\n", 1)
+}
+
+// TestUpgradeNeedsApprovalForNewAccess checks that a version asking for more
+// stays pending until ApplyUpgrade, and that the upgrade rules then migrate the
+// settings and re-pin the approval.
+func TestUpgradeNeedsApprovalForNewAccess(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "up", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "Up", Enabled: true, Deletable: true,
+		ApprovePermissions: true, Settings: map[string]any{"base_url": "https://api.example.com/v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InstallBuiltIn(ctx, upgradeTarget()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpgradeInstances(ctx, "openai-compatible", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	inst, _ := store.GetInstance(ctx, "up")
+	if inst.PluginVersion != "1.0.0" {
+		t.Fatalf("moved without approval: %s", inst.PluginVersion)
+	}
+	pending, err := store.PendingUpgrade(ctx, "up")
+	if err != nil || pending == nil || pending.Version != "1.1.0" || len(pending.Additions) != 1 ||
+		!strings.Contains(pending.Additions[0], "lists.example.com") {
+		t.Fatalf("pending upgrade: %+v %v", pending, err)
+	}
+	if err := store.ApplyUpgrade(ctx, "up"); err != nil {
+		t.Fatal(err)
+	}
+	inst, _ = store.GetInstance(ctx, "up")
+	if inst.PluginVersion != "1.1.0" || inst.ApprovedDigest != inst.PluginDigest || inst.Settings["region"] != "eu" ||
+		inst.Settings["base_url"] != "https://api.example.com/v1" {
+		t.Fatalf("not upgraded and migrated: %+v", inst)
+	}
+	if pending, _ := store.PendingUpgrade(ctx, "up"); pending != nil {
+		t.Fatalf("still pending: %+v", pending)
+	}
+}

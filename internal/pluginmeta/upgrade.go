@@ -1,0 +1,278 @@
+// Upgrade rules let a plugin version say how an instance's saved settings move
+// from an older version to this one. The rules are data, not code: they cannot
+// run anything, read secrets or reach the network, so a first-party upgrade is
+// easy to review and to test.
+package pluginmeta
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const (
+	maxUpgradeSteps   = 32
+	maxUpgradeEntries = 64
+)
+
+// Upgrade is one step of settings changes, introduced by the plugin version
+// named in Version. Within a step the order is fixed: rename, then set, then
+// remove. Only non-secret settings can change; secrets keep their names.
+type Upgrade struct {
+	Version string            `yaml:"version"`
+	Rename  map[string]string `yaml:"rename"` // old name -> new name
+	Set     map[string]string `yaml:"set"`    // name -> value as text, used only when the setting is not set yet
+	Remove  []string          `yaml:"remove"` // names no longer used
+}
+
+// CompareVersions orders two semantic versions: -1, 0 or 1. A version with a
+// prerelease sorts before the same version without one. Build metadata is ignored.
+func CompareVersions(a, b string) int {
+	pa, pb := versionParts(a), versionParts(b)
+	for i := 0; i < 3; i++ {
+		if pa.num[i] != pb.num[i] {
+			if pa.num[i] < pb.num[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case pa.pre == pb.pre:
+		return 0
+	case pa.pre == "":
+		return 1
+	case pb.pre == "":
+		return -1
+	}
+	return strings.Compare(pa.pre, pb.pre)
+}
+
+type versionInfo struct {
+	num [3]int
+	pre string
+}
+
+// versionParts splits a version already accepted by the version pattern. Text
+// that does not match yields zeros, which is safe because validation rejects it.
+func versionParts(v string) versionInfo {
+	match := versionPattern.FindStringSubmatch(v)
+	var out versionInfo
+	if match == nil {
+		return out
+	}
+	for i := 0; i < 3; i++ {
+		out.num[i], _ = strconv.Atoi(match[i+1])
+	}
+	out.pre = match[4]
+	return out
+}
+
+// validateUpgrades checks the rules when the plugin is parsed, so a bad rule
+// fails at install time and never during a user's upgrade.
+func (m *Metadata) validateUpgrades(plain map[string]Setting) error {
+	if len(m.Upgrades) > maxUpgradeSteps {
+		return fmt.Errorf("at most %d upgrade steps are allowed", maxUpgradeSteps)
+	}
+	last := ""
+	for i, step := range m.Upgrades {
+		if versionPattern.FindStringSubmatch(step.Version) == nil {
+			return fmt.Errorf("step %d: version must be semantic versioning", i+1)
+		}
+		if CompareVersions(step.Version, m.Version) > 0 {
+			return fmt.Errorf("step %d: version %s is newer than the plugin", i+1, step.Version)
+		}
+		if last != "" && CompareVersions(step.Version, last) <= 0 {
+			return fmt.Errorf("step %d: versions must be listed in increasing order", i+1)
+		}
+		last = step.Version
+		if len(step.Rename)+len(step.Set)+len(step.Remove) > maxUpgradeEntries {
+			return fmt.Errorf("step %d: too many entries", i+1)
+		}
+		used := map[string]bool{}
+		use := func(name string) error {
+			if !namePattern.MatchString(name) || used[name] {
+				return fmt.Errorf("step %d: setting name %q is invalid or used twice", i+1, name)
+			}
+			used[name] = true
+			return nil
+		}
+		// The new names must exist in this version's schema and not be secrets.
+		for from, to := range step.Rename {
+			if err := use(from); err != nil {
+				return err
+			}
+			if err := use(to); err != nil {
+				return err
+			}
+			if _, ok := plain[to]; !ok {
+				return fmt.Errorf("step %d: %q is not a plain setting of this version", i+1, to)
+			}
+		}
+		for name, value := range step.Set {
+			if err := use(name); err != nil {
+				return err
+			}
+			setting, ok := plain[name]
+			if !ok {
+				return fmt.Errorf("step %d: %q is not a plain setting of this version", i+1, name)
+			}
+			typed, err := typedValue(setting, value)
+			if err == nil {
+				err = validateValue(setting, typed)
+			}
+			if err != nil {
+				return fmt.Errorf("step %d: the value for %q is not valid", i+1, name)
+			}
+		}
+		for _, name := range step.Remove {
+			if err := use(name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// typedValue turns the text of a set rule into the type the setting expects.
+func typedValue(s Setting, text string) (any, error) {
+	switch s.Type {
+	case "boolean":
+		return strconv.ParseBool(text)
+	case "integer":
+		n, err := strconv.ParseInt(text, 10, 64)
+		return n, err
+	case "number":
+		return strconv.ParseFloat(text, 64)
+	case "secret":
+		return nil, fmt.Errorf("secrets cannot be set by an upgrade")
+	}
+	return text, nil
+}
+
+// Migrate applies every upgrade step newer than from to a copy of the saved
+// settings and returns the result. The caller must still validate it against
+// the plugin's settings with ValidateStoredSettings.
+func (m *Metadata) Migrate(from string, values map[string]any) map[string]any {
+	out := make(map[string]any, len(values))
+	for k, v := range values {
+		out[k] = v
+	}
+	for _, step := range m.Upgrades {
+		if CompareVersions(step.Version, from) <= 0 {
+			continue
+		}
+		for old, name := range step.Rename {
+			if v, ok := out[old]; ok {
+				if _, taken := out[name]; !taken {
+					out[name] = v
+				}
+				delete(out, old)
+			}
+		}
+		for name, text := range step.Set {
+			if _, ok := out[name]; ok {
+				continue
+			}
+			for _, setting := range m.Settings {
+				if v, err := typedValue(setting, text); setting.Name == name && err == nil {
+					out[name] = v
+				}
+			}
+		}
+		for _, name := range step.Remove {
+			delete(out, name)
+		}
+	}
+	return out
+}
+
+// ValidateStoredSettings checks saved non-secret settings: nothing unknown,
+// nothing secret, every value valid and every required plain setting present.
+// Secrets are stored apart and are checked elsewhere.
+func (m *Metadata) ValidateStoredSettings(values map[string]any) error {
+	schema := make(map[string]Setting, len(m.Settings))
+	for _, s := range m.Settings {
+		schema[s.Name] = s
+	}
+	for name, value := range values {
+		s, ok := schema[name]
+		if !ok || s.Type == "secret" {
+			return fmt.Errorf("unknown setting %q", name)
+		}
+		if err := validateValue(s, value); err != nil {
+			return fmt.Errorf("setting %q: %w", name, err)
+		}
+	}
+	for _, s := range m.Settings {
+		if _, ok := values[s.Name]; !ok && s.Type != "secret" && s.Required && s.Default.Kind == 0 {
+			return fmt.Errorf("required setting %q is missing", s.Name)
+		}
+	}
+	return nil
+}
+
+// PermissionAdditions lists, in plain words, what next asks for beyond old.
+// An empty result means the new version asks for nothing new.
+func PermissionAdditions(old, next Permissions) []string {
+	var out []string
+	for _, h := range next.Helpers {
+		if !slices.Contains(old.Helpers, h) {
+			out = append(out, "use the "+h+" helper")
+		}
+	}
+	oldDest := map[string]bool{}
+	for _, d := range old.Destinations {
+		oldDest[describeDestination(d)] = true
+	}
+	for _, d := range next.Destinations {
+		if text := describeDestination(d); !oldDest[text] {
+			out = append(out, "contact "+text)
+		}
+	}
+	for _, name := range next.RawSecrets {
+		if !slices.Contains(old.RawSecrets, name) {
+			out = append(out, "read the secret "+name)
+		}
+	}
+	oldBind := map[string]bool{}
+	for _, b := range old.SecretBindings {
+		oldBind[describeBinding(b)] = true
+	}
+	for _, b := range next.SecretBindings {
+		if text := describeBinding(b); !oldBind[text] {
+			out = append(out, "send "+text)
+		}
+	}
+	for _, sock := range next.Sockets {
+		if !slices.Contains(old.Sockets, sock) {
+			out = append(out, "open the connection "+sock.Name)
+		}
+	}
+	for _, name := range next.SocketSecrets {
+		if !slices.Contains(old.SocketSecrets, name) {
+			out = append(out, "use the secret "+name+" on a connection")
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// describeDestination names a destination for people: the fixed address, or
+// the setting that supplies it.
+func describeDestination(d Destination) string {
+	switch {
+	case d.URL != nil:
+		return *d.URL
+	case d.FromSetting != nil:
+		return "the address in the setting " + *d.FromSetting
+	}
+	return "an unspecified address"
+}
+
+// describeBinding names a secret binding for people.
+func describeBinding(b SecretBinding) string {
+	return "the secret " + b.Setting + " in the " + b.Header + " header to " + describeDestination(b.Destination)
+}

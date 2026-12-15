@@ -92,6 +92,27 @@ permission enforcement exists here. Actual secret handling, destination
 matching, redirects, DNS and network restrictions must be enforced by future
 code before a plugin is run.
 
+## Upgrades
+
+`upgrades` is an optional list of steps that tell the core how an instance's
+saved settings move to this version. It is data, not code, so an upgrade cannot
+run anything, read secrets or reach the network.
+
+```yaml
+upgrades:
+  - version: 1.2.0          # the version that introduced this change
+    rename: { old_name: new_name }
+    set: { region: "eu" }   # text; only used if the setting is not set yet
+    remove: [legacy]
+```
+
+- Steps are listed in increasing version order and none is newer than the plugin.
+- An instance saved at version V gets every step newer than V, in order. Within
+  a step the order is rename, then set, then remove.
+- Rules touch plain settings only. `set` values are text, read as the type of
+  the setting (`"5"` for an integer). Secrets cannot be renamed, set or dropped.
+- The result must be valid for the new version, or the instance stays where it is.
+
 ## Channel plugins
 
 A plugin with `adapter: channel` also declares:

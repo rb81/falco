@@ -538,3 +538,58 @@ func TestAcceptanceOneShotWorker(t *testing.T) {
 		t.Fatalf("task view lacks one_shot: %s", got)
 	}
 }
+
+// TestAcceptanceUpgradeNothingPending: a current provider shows no update and
+// refuses an upgrade request instead of changing anything.
+func TestAcceptanceUpgradeNothingPending(t *testing.T) {
+	_, provider := newScript(t)
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	configure(t, c, provider.URL)
+	if _, text := c.do("GET", "/api/models", nil); strings.Contains(text, `"update"`) {
+		t.Fatalf("a current provider must not show an update: %s", text)
+	}
+	c.must(http.StatusConflict, "POST", "/api/providers/p1/upgrade", nil)
+	c.must(http.StatusNotFound, "POST", "/api/providers/missing/upgrade", nil)
+}
+
+// TestAcceptanceTaskSearch: the task list can be searched by brief or number
+// and narrowed by status, and bad input is refused.
+func TestAcceptanceTaskSearch(t *testing.T) {
+	sc, provider := newScript(t)
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	configure(t, c, provider.URL)
+	chat(t, c, "SCENARIO:block please wait")
+	eventually(t, "worker running", func() bool {
+		ws := workerList(t, c)
+		return len(ws) == 1 && ws[0].Status == "running"
+	})
+	defer sc.free()
+
+	count := func(query string) int {
+		var out struct {
+			Workers []struct {
+				Brief string `json:"brief"`
+			} `json:"workers"`
+		}
+		if err := json.Unmarshal([]byte(c.must(http.StatusOK, "GET", "/api/workers?"+query, nil)), &out); err != nil {
+			t.Fatal(err)
+		}
+		return len(out.Workers)
+	}
+	for query, want := range map[string]int{
+		"q=release": 1, "q=RELEASE": 1, "q=nothing-like-this": 0, "q=%25": 0, "q=%23" + "1": 1,
+		"status=active": 1, "status=done": 0, "status=problem": 0, "q=release&status=done": 0,
+	} {
+		if got := count(query); got != want {
+			t.Errorf("%s: got %d tasks, want %d", query, got, want)
+		}
+	}
+	c.must(http.StatusBadRequest, "GET", "/api/workers?status=bogus", nil)
+	c.must(http.StatusBadRequest, "GET", "/api/workers?q="+strings.Repeat("a", 101), nil)
+}

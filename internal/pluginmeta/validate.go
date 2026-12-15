@@ -66,6 +66,15 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
+	plain := make(map[string]Setting, len(m.Settings))
+	for _, s := range m.Settings {
+		if s.Type != "secret" {
+			plain[s.Name] = s
+		}
+	}
+	if err := m.validateUpgrades(plain); err != nil {
+		return fmt.Errorf("upgrades: %w", err)
+	}
 	if _, err := validateSchema(m.Options); err != nil {
 		return fmt.Errorf("options: %w", err)
 	}

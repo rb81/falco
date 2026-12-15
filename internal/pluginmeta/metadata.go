@@ -46,6 +46,8 @@ type Metadata struct {
 	// PairGroup names a group of channel plugins that belong together (for
 	// example the sending and the receiving half of email); see channel.go.
 	PairGroup string `yaml:"pair_group"`
+	// Upgrades says how saved settings move from older versions; see upgrade.go.
+	Upgrades []Upgrade `yaml:"upgrades"`
 }
 
 // Preset is a ready-made starting point for a new instance, such as a known

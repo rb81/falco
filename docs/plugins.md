@@ -50,6 +50,19 @@ production code outside `internal/bundled` names a bundled plugin or a vendor.
 - Plugin rows are immutable: database triggers reject updates, and reject
   deletes except inside `Uninstall` (which holds a `plugin_removal` marker row).
 
+## Upgrading instances
+
+When a newer built-in version is installed, `UpgradeInstances` moves each
+instance and migrates its settings with the plugin's `upgrades` rules (see
+`plugin-metadata.md`). It moves an instance by itself only when the new version
+asks for no permission beyond the old one; the approval is then pinned to the
+new digest. If the new version asks for more, the instance keeps working on its
+old version. `PendingUpgrade` lists what the update adds in plain words, and
+`ApplyUpgrade` moves the instance once the user agrees (the provider page shows
+an **Update** button, `POST /api/providers/{id}/upgrade`). An instance never
+upgrades if the new version drops one of its secrets or the migrated settings
+are invalid. Only built-in plugins upgrade.
+
 ## Life cycle: install and uninstall
 
 Plugins are installable and removable. `internal/bundled/catalog.go` is the only

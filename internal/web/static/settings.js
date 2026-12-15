@@ -302,6 +302,7 @@ async function modelsTab(box) {
       { label: "Status", cell: (p) => pill(p.enabled ? "Enabled" : "Off", p.enabled ? "ok" : "") },
       { label: "Actions", cls: "actions", cell: (p) => [
         button(p.enabled ? "Turn off" : "Turn on", () => toggleProvider(p), "small ghost", { "aria-label": (p.enabled ? "Turn off " : "Turn on ") + p.name }),
+        p.update ? button("Update", () => updateProvider(p), "small", { "aria-label": "Review the update for " + p.name }) : null,
         button("Change key", () => changeKey(p), "small ghost", { "aria-label": "Change key for " + p.name }),
         p.deletable ? button("Remove", () => removeProvider(p), "small ghost danger", { "aria-label": "Remove " + p.name }) : null] },
     ], models.providers, { caption: "Providers" });
@@ -314,6 +315,17 @@ async function modelsTab(box) {
   async function toggleProvider(p) {
     const r = await api("PUT", "/api/providers/" + encodeURIComponent(p.id), { enabled: !p.enabled });
     if (!r.ok) toast(errMsg(r), "bad"); else render();
+  }
+
+  // updateProvider shows what a newer provider version asks for and moves the
+  // provider to it only after the user agrees.
+  async function updateProvider(p) {
+    const adds = p.update.adds.length ? "The new version can: " + p.update.adds.join("; ") + "." : "The new version asks for nothing new.";
+    if (!await confirmDialog("Update " + p.name + "?", adds, "Update")) return;
+    const r = await api("POST", "/api/providers/" + encodeURIComponent(p.id) + "/upgrade");
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    toast("Updated " + p.name + ".");
+    render();
   }
 
   // roleCard edits one role (chat, background or guardian) with test-then-save.

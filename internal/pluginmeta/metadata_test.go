@@ -249,3 +249,60 @@ func TestPresets(t *testing.T) {
 		})
 	}
 }
+
+// TestUpgradeRules checks that upgrade rules are validated when parsed and
+// that Migrate applies only the steps newer than the saved version.
+func TestUpgradeRules(t *testing.T) {
+	good := example + "upgrades:\n  - version: 0.9.0\n    set: { mode: fast }\n" +
+		"  - version: 1.0.0\n    rename: { old_title: title }\n    set: { count: \"5\" }\n    remove: [legacy]\n"
+	m, err := Parse(strings.NewReader(plugin(good)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// From 0.8.0 both steps run; an existing count is kept, a missing mode is filled.
+	got := m.Migrate("0.8.0", map[string]any{"old_title": "abc", "legacy": true, "count": 2})
+	if got["title"] != "abc" || got["count"] != 2 || got["mode"] != "fast" || got["legacy"] != nil || got["old_title"] != nil {
+		t.Fatalf("migrate from 0.8.0: %#v", got)
+	}
+	// From 0.9.0 only the 1.0.0 step runs, so mode stays unset.
+	if got := m.Migrate("0.9.0", map[string]any{}); got["mode"] != nil || got["count"] != int64(5) {
+		t.Fatalf("migrate from 0.9.0: %#v", got)
+	}
+	bad := map[string]string{
+		"newer than plugin": "upgrades:\n  - { version: 2.0.0, remove: [x] }\n",
+		"out of order":      "upgrades:\n  - { version: 0.9.0, remove: [x] }\n  - { version: 0.8.0, remove: [y] }\n",
+		"secret target":     "upgrades:\n  - { version: 0.9.0, set: { api_key: x } }\n",
+		"unknown target":    "upgrades:\n  - { version: 0.9.0, rename: { a: nope } }\n",
+		"name used twice":   "upgrades:\n  - { version: 0.9.0, rename: { a: title }, remove: [a] }\n",
+		"value off type":    "upgrades:\n  - { version: 0.9.0, set: { enabled: maybe } }\n",
+		"bad version":       "upgrades:\n  - { version: one, remove: [x] }\n",
+	}
+	for name, extra := range bad {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(plugin(example + extra))); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
+// TestCompareVersionsAndAdditions checks version order and the plain-language
+// permission difference.
+func TestCompareVersionsAndAdditions(t *testing.T) {
+	order := []string{"1.0.0-alpha", "1.0.0", "1.2.0", "1.10.0", "2.0.0"}
+	for i := 1; i < len(order); i++ {
+		if CompareVersions(order[i-1], order[i]) != -1 || CompareVersions(order[i], order[i-1]) != 1 {
+			t.Fatalf("%s should sort before %s", order[i-1], order[i])
+		}
+	}
+	url := "https://example.com/list"
+	old := Permissions{Helpers: []string{"http"}}
+	next := Permissions{Helpers: []string{"http", "log"}, Destinations: []Destination{{URL: &url}}}
+	adds := PermissionAdditions(old, next)
+	if len(adds) != 2 || !strings.Contains(strings.Join(adds, "|"), url) {
+		t.Fatalf("additions: %v", adds)
+	}
+	if got := PermissionAdditions(next, old); len(got) != 0 {
+		t.Fatalf("narrower permissions reported as additions: %v", got)
+	}
+}
