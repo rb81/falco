@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 
 	"falco/internal/app"
@@ -40,6 +41,11 @@ func run(args []string) error {
 	}
 	if (*cert == "") != (*key == "") {
 		return errors.New("-tls-cert and -tls-key must be given together")
+	}
+	if _, port, err := net.SplitHostPort(*listen); err != nil {
+		return fmt.Errorf("-listen %q must look like host:port, for example 127.0.0.1:8484", *listen)
+	} else if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
+		return fmt.Errorf("-listen %q has an invalid port %q", *listen, port)
 	}
 	loopback := web.IsLoopbackAddr(*listen)
 	if !loopback && *cert == "" {
