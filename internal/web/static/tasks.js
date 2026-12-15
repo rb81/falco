@@ -1,6 +1,7 @@
 // Falco web UI: the Tasks screen. A task is a piece of background work the
 // agent hands to a worker. The list is a table (chat name, task number,
-// status, start time) with a card to search what finished workers found.
+// brief, status, start time) under a search bar and status filter, with a
+// card to search what finished workers found.
 // Opening a task shows its brief and result first, with the step-by-step
 // activity and the technical data in separate tabs. Components and spacing
 // follow docs/design-language.md.
@@ -57,37 +58,57 @@ async function tasksView(root, id) {
   return id ? taskDetail(root, id) : taskList(root);
 }
 
-// taskList draws the table of tasks and keeps it fresh while it is open.
+// taskList draws the search bar and the table of tasks, and keeps the table
+// fresh while it is open. The search and the status filter are answered by the
+// server, so they cover every task and not only the ones on screen.
 async function taskList(root) {
   const box = h("div", {});
+  let status = "";
+  let shown = ""; // what the table currently shows, so an unchanged refresh leaves it alone
+  const q = input("search", "", { maxlength: 100, placeholder: "Search by chat, brief or task number" });
+  const filter = select([
+    { value: "", label: "All tasks" }, { value: "active", label: "Working or waiting" },
+    { value: "done", label: "Done" }, { value: "problem", label: "Stopped or failed" },
+  ], "", (v) => { status = v; load(); }, "Show");
+  const bar = h("div", { class: "toolbar", role: "search" },
+    h("div", { class: "field grow" }, h("label", { for: "task-search" }, "Search tasks"), q),
+    h("div", { class: "field" }, h("span", { class: "label", id: "task-filter-label" }, "Show"), filter));
+  q.id = "task-search";
   root.replaceChildren(h("div", { class: "page" },
     pageHead("Tasks", "When a job is too big for one reply, such as research, your agent sends a worker to do it in the background. Every worker's job shows up here."),
-    box,
+    bar, box,
     searchCard()));
-  let shown = ""; // what the table currently shows, so an unchanged refresh leaves it alone
 
-  // load fetches the tasks and redraws the table when something changed.
+  // load fetches the matching tasks and redraws the table when something changed.
   async function load() {
-    const r = await api("GET", "/api/workers");
+    const words = q.value.trim();
+    const r = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status));
     if (!r.ok) { shown = ""; box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
     const list = r.data.workers;
-    const sig = JSON.stringify(list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at]));
+    const sig = JSON.stringify([words, status, list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at])]);
     if (sig === shown) return;
     shown = sig;
     if (!list.length) {
-      box.replaceChildren(h("div", { class: "table-wrap" }, emptyState("tasks", "No tasks yet", "Ask for something big in a chat, like researching a topic, and the task will appear here.")));
+      const narrowed = words || status;
+      box.replaceChildren(h("div", { class: "table-wrap" }, narrowed
+        ? emptyState("tasks", "No tasks match", "Try other words, or show all tasks.")
+        : emptyState("tasks", "No tasks yet", "Ask for something big in a chat, like researching a topic, and the task will appear here.")));
       return;
     }
     box.replaceChildren(dataTable([
       { label: "Chat", cls: "main", cell: (t) => h("a", { href: "#/tasks/" + t.id }, chatName(t)) },
       { label: "Task", cls: "num", cell: (t) => "#" + t.number },
+      { label: "Brief", cls: "text", cell: (t) => t.brief },
       { label: "Status", cell: (t) => taskStatus(t.status, t.stop_requested) },
       { label: "Started", cls: "muted", cell: (t) => startedAt(t.created_at) },
     ], list, { onOpen: (t) => { location.hash = "#/tasks/" + t.id; }, caption: "Tasks" }));
   }
+  // Typing searches after a short pause, so each key press does not hit the server.
+  let pause = null;
+  q.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(load, 250); });
   await load();
   const timer = setInterval(() => { if (!document.hidden) load(); }, 5000);
-  return () => clearInterval(timer);
+  return () => { clearInterval(timer); clearTimeout(pause); };
 }
 
 // taskDetail shows one task. The page is rebuilt when the task's status

@@ -9,7 +9,10 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"falco/internal/appconfig"
 	"falco/internal/results"
@@ -62,14 +65,54 @@ func (s *Server) workerErr(w http.ResponseWriter, err error) {
 const chatNameSQL = `COALESCE(NULLIF(c.title, ''), (SELECT substr(t.content, 1, 80) FROM conversation_turns t
 	WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name <> 'worker_completion' ORDER BY t.id LIMIT 1), '')`
 
+// taskGroups maps the status filter of the Tasks page to the statuses it covers.
+var taskGroups = map[string][]string{
+	"active":  {"queued", "running"},
+	"done":    {"completed"},
+	"problem": {"failed", "limit_reached", "stopped"},
+}
+
+// likeText turns words typed by the user into a LIKE pattern that matches them
+// literally, so % and _ typed by the user are not wildcards.
+func likeText(text string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(text) + "%"
+}
+
 // listWorkers lists tasks, newest first, with the number and chat each one
-// belongs to. The brief is not included: it can be very long.
+// belongs to. Optional q finds tasks by words in the chat name or the brief, or
+// by number ("#12"); optional status is one of active, done or problem. The
+// brief is cut short because it can be very long.
 func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	group := r.URL.Query().Get("status")
+	statuses, known := taskGroups[group]
+	if len(query) > 100 || !utf8.ValidString(query) || (group != "" && !known) {
+		s.fail(w, http.StatusBadRequest, "invalid search or filter")
+		return
+	}
+	where, args := []string{"1 = 1"}, []any{}
+	if query != "" {
+		match := "(w.goal LIKE ? ESCAPE '\\' OR " + chatNameSQL + " LIKE ? ESCAPE '\\'"
+		args = append(args, likeText(query), likeText(query))
+		if n, err := strconv.ParseInt(strings.TrimPrefix(query, "#"), 10, 64); err == nil {
+			match += " OR w.queue_order = ?"
+			args = append(args, n)
+		}
+		where = append(where, match+")")
+	}
+	if known {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(statuses)), ",")
+		where = append(where, "w.status IN ("+marks+")")
+		for _, st := range statuses {
+			args = append(args, st)
+		}
+	}
+	args = append(args, intParam(r, "limit", 50, 1, 50), intParam(r, "offset", 0, 0, 1<<20))
 	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT w.queue_order, w.id, w.status, w.stop_requested, w.created_at, w.updated_at,
-		COALESCE(o.conversation_id, ''), `+chatNameSQL+`
+		COALESCE(o.conversation_id, ''), `+chatNameSQL+`, substr(w.goal, 1, 140)
 		FROM workers w LEFT JOIN worker_origins o ON o.worker_id = w.id LEFT JOIN conversations c ON c.id = o.conversation_id
-		ORDER BY w.queue_order DESC LIMIT ? OFFSET ?`,
-		intParam(r, "limit", 50, 1, 50), intParam(r, "offset", 0, 0, 1<<20))
+		WHERE `+strings.Join(where, " AND ")+`
+		ORDER BY w.queue_order DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list tasks")
 		return
@@ -84,18 +127,19 @@ func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
 		Updated       string `json:"updated_at"`
 		ChatID        string `json:"chat_id"`
 		ChatTitle     string `json:"chat_title"`
+		Brief         string `json:"brief"`
 	}
 	out := []row{}
 	for rows.Next() {
 		var x row
 		var stop int
 		var created, updated string
-		if err := rows.Scan(&x.Number, &x.ID, &x.Status, &stop, &created, &updated, &x.ChatID, &x.ChatTitle); err != nil {
+		if err := rows.Scan(&x.Number, &x.ID, &x.Status, &stop, &created, &updated, &x.ChatID, &x.ChatTitle, &x.Brief); err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not list tasks")
 			return
 		}
 		x.StopRequested, x.Created, x.Updated = stop != 0, created, updated
-		x.ChatTitle = s.redact(x.ChatTitle)
+		x.ChatTitle, x.Brief = s.redact(x.ChatTitle), s.redact(x.Brief)
 		out = append(out, x)
 	}
 	if rows.Err() != nil {
