@@ -13,7 +13,8 @@ const parent = { postMessage: (m) => posted.push(m) };
 const listeners = {};
 const ctx = vm.createContext({
   window: { parent, addEventListener: (n, f) => { listeners[n] = f; } },
-  AbortController, console, Float32Array, setTimeout,
+  AbortController, console, Float32Array, setTimeout, URL,
+  location: { href: "https://falco.test/voice/host/p", pathname: "/voice/host/p" },
 });
 // const declarations are not globals of the context, so read them back out.
 const load = (f, name) => vm.runInContext(fs.readFileSync(path.join(dir, f), "utf8") + "\n;" + name, ctx, { filename: f });

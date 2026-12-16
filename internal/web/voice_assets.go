@@ -19,13 +19,14 @@ import (
 )
 
 // frameCSP is the policy of the host page. Scripts and fetches come only from
-// this origin, WebAssembly may compile, and the page can load no frames.
+// this origin, WebAssembly may compile, the model may run in a worker the frame
+// builds from a blob, and the page can load no frames.
 // "sandbox allow-scripts" keeps the page sandboxed even if opened directly.
-const frameCSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; " +
+const frameCSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'; " +
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
 
 // frameLibs are the shared scripts the host page loads, by public name.
-var frameLibs = map[string]string{"protocol.js": "voice-protocol.js", "frame.js": "voice-frame.js"}
+var frameLibs = map[string]string{"protocol.js": "voice-protocol.js", "frame.js": "voice-frame.js", "worker.js": "voice-worker.js"}
 
 // voiceAssetRoutes mounts the public voice routes. They are GET only.
 func (s *Server) voiceAssetRoutes(root *http.ServeMux) {

@@ -2,7 +2,7 @@
 ---
 id: stt-moonshine
 name: Speech recognition (Moonshine, fast English model)
-version: 1.0.0
+version: 1.0.1
 adapter: voice
 purpose: Turn your speech into text with a small, fast open model made for live voice that runs on this device after a one-time download. Audio never leaves your browser.
 permissions:
@@ -12,7 +12,7 @@ voice:
   runtime: browser
   version: 1.0.0
   prepare: false
-  module: { sha256: b5ccd0acbf8aaea4e3fed8c82bde9c486fea8c1938dc94a49c56e64b7acc2acb, size: 2725 }
+  module: { sha256: 01c86e56bbe927995768bdc9f1d4d2e07a05c67312959422bc7a359b987c0a24, size: 2918 }
   requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 1024 }
   sources:
     - id: runtime

@@ -53,6 +53,9 @@ FalcoVoice.register({
 });
 ```
 
+The module may run in a Web Worker or in the frame, so use only `self` (never
+`window` or `document`). `base` is an absolute address.
+
 Rules: use only same-origin URLs under `base` (the CSP blocks the rest); stop
 work when `signal` aborts; do not use storage or cookies (there are none). One
 job runs at a time. After editing a module, update `module.sha256` and `size`:

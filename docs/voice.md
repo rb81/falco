@@ -94,9 +94,15 @@ version, no audio or text of yours.
   `sandbox="allow-scripts"` (no `allow-same-origin`): an opaque origin, no
   cookies, no API access, no storage.
 - The frame page `/voice/host/{plugin}` has its own CSP:
-  `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'`
+  `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'`
   and `sandbox allow-scripts`; no frames, forms or base. It can fetch only
   same-origin files, never the internet.
+- Heavy work runs in a Web Worker started by the frame from a blob, so it never
+  blocks the chat page. The worker has the same opaque origin and CSP as the
+  frame and loads the same pinned module. If a worker cannot start, or the model
+  fails to load in it, the frame runs the module itself (slower for the page).
+  The speed test shows which one ran (`runs`). A worker cannot interrupt a
+  synthesis step already running; cancel stops the output at the next piece.
 - The host serves the plugin module only if its SHA-256 and size match the
   metadata. Model files are served only if pinned and re-verified (size and
   hash, cached by modification time). Paths are exact matches against the pins,

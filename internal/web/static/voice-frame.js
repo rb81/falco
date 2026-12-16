@@ -5,6 +5,11 @@
 // hands the real work to the plugin's browser module, which registers itself
 // with FalcoVoice.register. See docs/voice-plugins.md for the module contract.
 //
+// Where the model runs: the frame first tries to start a Web Worker (see
+// voice-worker.js) so heavy work never blocks the chat page, and falls back to
+// running the module in the frame itself if a worker cannot start or its model
+// fails to load there.
+//
 // A module is an object: { kind: "tts" | "stt",
 //   init({ base, progress }) -> Promise, // load the model from base (same-origin files)
 //   speak({ text, voice, speed, signal, emit }) -> Promise, // call emit(Float32Array, rate)
@@ -13,8 +18,10 @@
 
 const FalcoVoice = (() => {
   let mod = null;
+  let impl = null; // what really runs jobs: the module itself or a worker proxy
   let ready = false;
   let active = null; // {id, ctl} of the job in progress
+  let jobs = 0;
 
   // register is called once by the plugin's module script.
   function register(m) {
@@ -38,16 +45,87 @@ const FalcoVoice = (() => {
     return active;
   }
 
+  // spawn starts the plugin's module in a worker and resolves to a proxy with
+  // the module's own interface, or to null if no worker can be started (no
+  // Worker support, blocked blob workers, or no boot signal in time). The worker
+  // is a blob that only loads the shared worker runtime and the plugin module.
+  function spawn(kind) {
+    return new Promise((resolve) => {
+      let w = null;
+      try {
+        const id = location.pathname.split("/").pop();
+        const lib = new URL("/voice/lib/worker.js", location.href).href;
+        const modUrl = new URL("/voice/module/" + encodeURIComponent(id) + ".js", location.href).href;
+        const boot = "importScripts(" + JSON.stringify(lib) + "," + JSON.stringify(modUrl) + ");";
+        w = new Worker(URL.createObjectURL(new Blob([boot], { type: "text/javascript" })));
+      } catch (e) { resolve(null); return; }
+      const give = (v) => { clearTimeout(timer); w.onerror = null; resolve(v); };
+      const timer = setTimeout(() => { w.terminate(); give(null); }, 5000);
+      w.onerror = () => { w.terminate(); give(null); };
+      w.onmessage = (ev) => { if (ev.data && ev.data.t === "boot") give(ev.data.kind === kind ? proxy(w, kind) : (w.terminate(), null)); };
+    });
+  }
+
+  // proxy makes a worker look like a module. One job runs at a time, and the
+  // job number drops late messages of a job that was cancelled.
+  function proxy(w, kind) {
+    function call(msg, signal, on, transfer) {
+      const job = ++jobs;
+      return new Promise((resolve, reject) => {
+        w.onerror = (e) => reject(new Error((e && e.message) || "the voice worker failed"));
+        w.onmessage = (ev) => {
+          const d = ev.data || {};
+          if (d.job !== job) return;
+          if (d.t === "progress" && on.progress) on.progress(d.stage, d.done, d.total);
+          else if (d.t === "audio" && on.emit) on.emit(d.pcm, d.rate);
+          else if (d.t === "done") resolve(d.text);
+          else if (d.t === "error") reject(new Error(d.message));
+        };
+        if (signal) signal.addEventListener("abort", () => { w.postMessage({ op: "cancel" }); resolve(""); }, { once: true });
+        w.postMessage(Object.assign({ job }, msg), transfer || []);
+      });
+    }
+    return {
+      kind,
+      worker: w,
+      init: ({ base, progress }) => call({ op: "init", base }, null, { progress }),
+      speak: ({ text, voice, speed, signal, emit }) => call({ op: "speak", text, voice, speed }, signal, { emit }),
+      transcribe: ({ audio, rate, signal }) => call({ op: "transcribe", audio, rate }, signal, {}, [audio.buffer]),
+      stop: () => w.terminate(),
+    };
+  }
+
+  // loadModel loads the model in a worker if it can and in the frame if not;
+  // progress says which one runs.
+  async function loadModel(base, progress) {
+    if (typeof Worker === "function") {
+      const p = await spawn(mod.kind);
+      if (p) {
+        try {
+          progress("in a worker", 0, 0);
+          await p.init({ base, progress });
+          impl = p;
+          return;
+        } catch (e) { p.stop(); }
+      }
+    }
+    progress("in the page frame", 0, 0);
+    await mod.init({ base, progress });
+    impl = mod;
+  }
+
   // onInit loads the model and reports progress and readiness.
   async function onInit(m) {
     if (!mod) { fail(m.id, "no_module", "the plugin module did not register"); return; }
     const job = begin(m.id);
     if (!job) return;
     try {
-      await mod.init({ base: m.base, progress: (stage, done, total) => {
+      // The model gets absolute addresses: a worker started from a blob cannot
+      // resolve paths against the page.
+      await loadModel(new URL(m.base, location.href).href, (stage, done, total) => {
         const p = VoiceProtocol.fromFrame({ type: "progress", id: m.id, stage: String(stage).slice(0, 40), done: Number(done) || 0, total: Number(total) || 0 });
         if (p) send(p);
-      } });
+      });
       ready = true;
       send({ type: "ready", id: m.id, kind: mod.kind });
     } catch (e) { fail(m.id, "init_failed", e); } finally { if (active === job) active = null; }
@@ -59,7 +137,7 @@ const FalcoVoice = (() => {
     const job = begin(m.id);
     if (!job) return;
     try {
-      await mod.speak({ text: m.text, voice: m.voice, speed: m.speed, signal: job.ctl.signal, emit: (pcm, rate) => {
+      await impl.speak({ text: m.text, voice: m.voice, speed: m.speed, signal: job.ctl.signal, emit: (pcm, rate) => {
         if (job.ctl.signal.aborted) return;
         const a = VoiceProtocol.fromFrame({ type: "audio", id: m.id, pcm, rate });
         if (a) send(a, [a.pcm.buffer]);
@@ -74,7 +152,7 @@ const FalcoVoice = (() => {
     const job = begin(m.id);
     if (!job) return;
     try {
-      const text = String(await mod.transcribe({ audio: m.audio, rate: m.rate, signal: job.ctl.signal }) || "").trim().slice(0, 8192);
+      const text = String(await impl.transcribe({ audio: m.audio, rate: m.rate, signal: job.ctl.signal }) || "").trim().slice(0, 8192);
       if (!job.ctl.signal.aborted) send({ type: "text", id: m.id, text });
     } catch (e) { if (!job.ctl.signal.aborted) fail(m.id, "transcribe_failed", e); } finally { if (active === job) active = null; }
   }

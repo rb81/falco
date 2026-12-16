@@ -119,8 +119,9 @@ async function voiceBench(ids, opts, say) {
   if (ids.tts) {
     const frame = (() => { if (voiceFrames.has(ids.tts)) voiceFrames.get(ids.tts).destroy(); return voiceFrame(ids.tts, "tts"); })();
     say("Loading the speech model…");
-    const init = await benchStep(() => frame.init(() => {}));
-    report.tts = { plugin: ids.tts, load_ms: init.ms, load_error: init.error, load_page: init.page, sentences: [] };
+    let tWhere = "";
+    const init = await benchStep(() => frame.init((p) => { if (/^in (a worker|the page frame)$/.test(p && p.stage)) tWhere = p.stage; }));
+    report.tts = { plugin: ids.tts, runs: tWhere, load_ms: init.ms, load_error: init.error, load_page: init.page, sentences: [] };
     if (!init.error) {
       for (const [i, text] of BENCH_SENTENCES.entries()) {
         say("Speaking sentence " + (i + 1) + " of " + BENCH_SENTENCES.length + "…");
@@ -145,8 +146,9 @@ async function voiceBench(ids, opts, say) {
   if (ids.stt) {
     const frame = (() => { if (voiceFrames.has(ids.stt)) voiceFrames.get(ids.stt).destroy(); return voiceFrame(ids.stt, "stt"); })();
     say("Loading the recognition model…");
-    const init = await benchStep(() => frame.init(() => {}));
-    report.stt = { plugin: ids.stt, load_ms: init.ms, load_error: init.error, load_page: init.page };
+    let sWhere = "";
+    const init = await benchStep(() => frame.init((p) => { if (/^in (a worker|the page frame)$/.test(p && p.stage)) sWhere = p.stage; }));
+    report.stt = { plugin: ids.stt, runs: sWhere, load_ms: init.ms, load_error: init.error, load_page: init.page };
     if (!init.error && audio) {
       say("Listening to the first sentence again…");
       const samples = await benchResample16k(audio.pcm, audio.rate);

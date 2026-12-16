@@ -22,21 +22,23 @@
   FalcoVoice.register({
     kind: "stt",
 
-    // init loads the runtime and the model from base (same-origin files). The
-    // model folder is the plugin's own download folder, so the model id is its name.
+    // init loads the runtime and the model from base (same-origin files, given
+    // as an absolute address so it also works inside a worker). The model folder
+    // is the plugin's own download folder, so the model id is its name.
     async init({ base, progress }) {
       noBrowserCache();
       const lib = await import(base + "transformers.min.js");
       const env = lib.env;
       env.allowRemoteModels = false;
       env.allowLocalModels = true;
-      env.localModelPath = "/voice/model/";
+      const root = new URL(base, (self.location && self.location.href) || "http://frame.invalid/");
+      env.localModelPath = root.origin + "/voice/model/";
       env.useBrowserCache = false;
       const wasm = env.backends.onnx.wasm;
       wasm.wasmPaths = { mjs: base + "ort-wasm-simd-threaded.jsep.mjs", wasm: base + "ort-wasm-simd-threaded.jsep.wasm" };
       wasm.numThreads = 1;
       wasm.proxy = false;
-      asr = await lib.pipeline("automatic-speech-recognition", base.split("/")[3], {
+      asr = await lib.pipeline("automatic-speech-recognition", root.pathname.split("/")[3], {
         dtype: "q8", device: "wasm",
         progress_callback: (p) => progress(p.status || "loading", p.loaded || 0, p.total || 0),
       });
