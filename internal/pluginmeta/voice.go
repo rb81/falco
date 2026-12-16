@@ -32,6 +32,9 @@ type Voice struct {
 	// Prepare says the plugin implements the "prepare" operation (turn text
 	// into speakable sentence chunks). Without it the core's default is used.
 	Prepare bool `yaml:"prepare"`
+	// Recommended marks the plugin Falco suggests for its kind. It is used
+	// as the choice until the user picks another, and only if it is installed.
+	Recommended bool `yaml:"recommended"`
 	// Requirements describe what the device needs.
 	Requirements VoiceRequirements `yaml:"requirements"`
 	// Sources lists where the model files can be downloaded from.

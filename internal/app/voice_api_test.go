@@ -209,3 +209,34 @@ func TestUninstallClearsVoiceChoice(t *testing.T) {
 		t.Fatalf("choice kept: %q", cur.Prefs.STT)
 	}
 }
+
+// TestRecommendedRecognitionIsDefault checks that with nothing saved the
+// plugin that declares itself recommended is the chosen speech recognition,
+// and that a saved choice always wins.
+func TestRecommendedRecognitionIsDefault(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	chosen := func() string {
+		var cur struct {
+			Prefs struct {
+				STT string `json:"stt_plugin"`
+			} `json:"prefs"`
+		}
+		decode(t, c.must(http.StatusOK, "GET", "/api/voice", nil), &cur)
+		return cur.Prefs.STT
+	}
+	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-whisper/install", nil)
+	if got := chosen(); got != "" {
+		t.Fatalf("default without the recommended plugin installed: %q", got)
+	}
+	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-moonshine/install", nil)
+	if got := chosen(); got != "stt-moonshine" {
+		t.Fatalf("default: %q", got)
+	}
+	c.must(http.StatusOK, "PUT", "/api/voice", map[string]any{"stt_plugin": "stt-whisper", "tts_plugin": "", "tts_voice": "", "speed": 1.0, "overrides": map[string]string{}})
+	if got := chosen(); got != "stt-whisper" {
+		t.Fatalf("saved choice replaced: %q", got)
+	}
+}

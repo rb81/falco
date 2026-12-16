@@ -14,6 +14,7 @@ voice:
   runtime: browser     # the only runtime today
   version: 1.0.0
   prepare: true        # tts only: the script has a "prepare" operation
+  recommended: true    # optional: the choice until the user picks another (installed plugins only)
   voices:              # tts: id, label, gender (optional), language
     - { id: v1, label: One, gender: female, language: en-US }
   module: { sha256: <hex>, size: <bytes> }   # the browser module

@@ -2,7 +2,7 @@
 ---
 id: stt-moonshine
 name: Speech recognition (Moonshine, fast English model)
-version: 1.0.2
+version: 1.0.3
 author: Falco
 published: "2026-12-16"
 licence: Apache-2.0
@@ -15,6 +15,7 @@ voice:
   runtime: browser
   version: 1.0.0
   prepare: false
+  recommended: true
   module: { sha256: 01c86e56bbe927995768bdc9f1d4d2e07a05c67312959422bc7a359b987c0a24, size: 2918 }
   requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 1024 }
   sources:

@@ -34,6 +34,7 @@ func (s *Server) getVoice(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not read the voice settings")
 		return
 	}
+	prefs = s.d.Voice.WithDefaults(r.Context(), prefs)
 	list, err := s.d.Voice.Overview(r.Context(), prefs)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list the voice plugins")
