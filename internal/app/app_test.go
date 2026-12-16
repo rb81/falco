@@ -256,6 +256,14 @@ func TestEndToEnd(t *testing.T) {
 	}
 	// With the test skipped, the model that fails the check is still saved.
 	c.must(http.StatusOK, "PUT", "/api/worker-models/w2", map[string]any{"instance_id": "p1", "model": "bad", "skip_test": true})
+	c.must(http.StatusOK, "PUT", "/api/worker-models/w3", map[string]any{"instance_id": "p1", "model": "good", "stream": false, "inputs": []string{"image"}})
+	if got := c.must(http.StatusOK, "GET", "/api/models", nil); !strings.Contains(got, `"inputs":["text","image"]`) {
+		t.Fatalf("saved inputs missing from the model list: %s", got)
+	}
+	if code, _ := c.do("PUT", "/api/worker-models/w4", map[string]any{"instance_id": "p1", "model": "good", "inputs": []string{"video"}}); code != http.StatusBadRequest {
+		t.Fatalf("unknown input type accepted: %d", code)
+	}
+	c.must(http.StatusNoContent, "DELETE", "/api/worker-models/w3", nil)
 	c.must(http.StatusNoContent, "DELETE", "/api/worker-models/w2", nil)
 	if code, _ := c.do("DELETE", "/api/providers/p1", nil); code != http.StatusConflict {
 		t.Fatalf("provider in use deleted: %d", code)

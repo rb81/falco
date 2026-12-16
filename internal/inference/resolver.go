@@ -111,6 +111,16 @@ func (r *Resolver) WorkerModel() runner.Model {
 			if !appconfig.ProducesOutput(wm.Capabilities) {
 				return runner.Turn{}, fmt.Errorf("inference: worker model %q declares no output (text, image or audio)", wm.Name)
 			}
+			if wm.Inherit {
+				// The built-in general worker uses the main agent's model.
+				var role appconfig.RoleModel
+				if role, err = r.config.GetRole(ctx, appconfig.RoleOrchestrator); errors.Is(err, appconfig.ErrNotFound) {
+					return runner.Turn{}, fmt.Errorf("%w: orchestrator", ErrNotConfigured)
+				} else if err != nil {
+					return runner.Turn{}, err
+				}
+				wm.InstanceID, wm.Model, wm.Stream, wm.Options = role.InstanceID, role.Model, role.Stream, role.Options
+			}
 			client, cfg, err = r.build(wm.InstanceID, wm.Model, wm.Stream, wm.Options)
 			cfg.OneShot = wm.Mode == appconfig.ModeOneShot
 			cfg.OutputModalities = r.withModelText(wm.InstanceID, wm.Model, outputModalities(wm.Capabilities))

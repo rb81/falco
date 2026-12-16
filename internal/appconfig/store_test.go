@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"falco/internal/storage"
@@ -195,5 +196,77 @@ func TestMediaPresetRules(t *testing.T) {
 	}
 	if !ProducesOutput([]string{"image"}) || ProducesOutput([]string{"embeddings"}) {
 		t.Fatal("ProducesOutput wrong")
+	}
+}
+
+// TestWorkerInputsAndGeneralWorker checks input types round-trip (text first,
+// bad lists refused), and that the built-in general worker is always
+// available, resolves by name, is replaceable and never becomes the default
+// while a real preset exists.
+func TestWorkerInputsAndGeneralWorker(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "inputs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	digest := sha256.Sum256([]byte("js"))
+	if _, err := db.Exec(`INSERT INTO plugins VALUES('openai', '1.0.0', 'inference', ?, '//', '{}', 1, '2026-01-01T00:00:00Z');
+		INSERT INTO plugin_instances VALUES('prov-1', 'openai', '1.0.0', 'Provider 1', 1, 1, '{}', ?, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');`,
+		digest[:], digest[:]); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(db)
+
+	// With no presets the general worker is the only choice, but the plain
+	// default lookup still reports "none" so the legacy worker role applies.
+	all, err := store.AvailableWorkerModels(ctx)
+	if err != nil || len(all) != 1 || all[0].Name != GeneralWorker || !all[0].Inherit {
+		t.Fatalf("available with no presets: %+v (%v)", all, err)
+	}
+	if _, err := store.ResolveWorkerModel(ctx, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty name with no presets: %v", err)
+	}
+	if got, err := store.ResolveWorkerModel(ctx, GeneralWorker); err != nil || !got.Inherit {
+		t.Fatalf("general by name: %+v (%v)", got, err)
+	}
+
+	vision := WorkerModel{Name: "vision", InstanceID: "prov-1", Model: "m", Capabilities: []string{"text"}, Inputs: []string{"audio", "image"}}
+	if err := store.PutWorkerModel(ctx, vision); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := store.ResolveWorkerModel(ctx, "vision")
+	if want := []string{"text", "image", "audio"}; !slices.Equal(got.Inputs, want) {
+		t.Fatalf("inputs = %v, want %v", got.Inputs, want)
+	}
+	plain := vision
+	plain.Name, plain.Inputs = "plain", nil
+	if err := store.PutWorkerModel(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.ResolveWorkerModel(ctx, "plain"); !slices.Equal(got.Inputs, []string{"text"}) {
+		t.Fatalf("default inputs = %v", got.Inputs)
+	}
+	for _, bad := range [][]string{{"video"}, {"image", "image"}} {
+		invalid := vision
+		invalid.Name, invalid.Inputs = "bad", bad
+		if err := store.PutWorkerModel(ctx, invalid); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("inputs %v should be invalid: %v", bad, err)
+		}
+	}
+
+	if first, _ := store.ResolveWorkerModel(ctx, ""); first.Name != "plain" {
+		t.Fatalf("default = %q, want the first real preset", first.Name)
+	}
+	if all, _ := store.AvailableWorkerModels(ctx); all[len(all)-1].Name != GeneralWorker {
+		t.Fatalf("general should be listed last: %+v", all)
+	}
+	own := vision
+	own.Name = GeneralWorker
+	if err := store.PutWorkerModel(ctx, own); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.ResolveWorkerModel(ctx, GeneralWorker); got.Inherit {
+		t.Fatal("a configured preset should replace the built-in general worker")
 	}
 }

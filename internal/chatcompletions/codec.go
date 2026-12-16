@@ -72,9 +72,14 @@ const trustPolicy = "Authority order: this fixed policy takes precedence over ed
 // delegationPolicy is added for the orchestrator only. It stops the habit of
 // polling a worker and re-reading the same stored result, which wastes the
 // per-run tool-call limit.
-const delegationPolicy = " After you start a worker, tell the user in a sentence and finish your turn: " +
+const delegationPolicy = " Answer simple questions and quick lookups yourself. Delegate research that needs " +
+	"several searches or pages: call worker_profiles, then spawn with a profile name and the exact tool names " +
+	"the worker needs (it can use only those). Give each worker one focused question; start several for " +
+	"several questions. After you start a worker, tell the user in a sentence and finish your turn: " +
 	"the worker's completion message, with its output, arrives on its own. Do not poll inspect, logs or events " +
-	"while a worker runs. Use read_result only when the completion output is cut or missing, and read each part once."
+	"while a worker runs; use inspect only to check progress, guide to add context and stop to cancel. " +
+	"If a worker hits a limit with real progress, use resume instead of starting over. " +
+	"Use read_result only when the completion output is cut or missing, and read each part once."
 
 // briefPolicy tells the orchestrator how to name people in a worker brief. A
 // worker only knows what the brief says, so a vague "I" or "my" would be

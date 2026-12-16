@@ -183,14 +183,15 @@ async function modelsTab(box) {
       const missed = missedMedia(w);
       return recordCard({ title: w.name,
         pills: [pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : ""),
-          (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null],
+          (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null,
+          (w.inputs || []).includes("image") ? pill("Reads images", "info") : null, (w.inputs || []).includes("audio") ? pill("Hears audio", "info") : null],
         facts: ["Model: " + w.model],
         status: missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null,
         actions: [button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
           button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] });
     };
     return h("section", { class: "section" },
-      sectionHead("Task model presets", "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems.", button("Add preset", add, "small")),
+      sectionHead("Task model presets", "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems. A built-in “general” worker, which uses the main agent’s model, is always available.", button("Add preset", add, "small")),
       models.worker_models.length ? recordList(models.worker_models, one, SETTINGS_PAGE)
         : emptyCard("sliders", "No presets yet", "Add one so the agent can pick a model by name for a task.", button("Add preset", add)));
   }
@@ -220,6 +221,10 @@ async function modelsTab(box) {
       const outText = checkbox("Text", have.includes("text"));
       const outImage = checkbox("Images", have.includes("image"));
       const outAudio = checkbox("Audio", have.includes("audio"));
+      // What the model can take in. Text is always accepted.
+      const haveIn = (cur && cur.inputs) || [];
+      const inImage = checkbox("Images", haveIn.includes("image"));
+      const inAudio = checkbox("Audio", haveIn.includes("audio"));
       const makesMedia = () => outImage.box.checked || outAudio.box.checked;
       const syncMedia = () => {
         if (makesMedia()) { mode.value = "one-shot"; touched = true; }
@@ -267,6 +272,7 @@ async function modelsTab(box) {
       const staleNote = outdated.length ? h("p", { class: "notice warn", role: "status" }, "A provider is out of date (" + outdated.map((p) => p.name).join(", ") + "), which can stop images and audio working. Close this and press Update next to it under Providers first.") : null;
       const f = h("form", { class: "dialog-body" }, staleNote, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el, mediaNote,
         field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
+        field("What it takes in", h("div", { class: "check-row" }, inImage.el, inAudio.el), "Text is always accepted. Tick Images or Audio if this model can read them. The agent only hands a worker the images or audio it can take."),
         field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them. Files are saved with the task result and shown in the chat and on the task page. These presets are always one-shot, and the model check is skipped because it would create a file and may cost money."),
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
         field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."),
@@ -276,7 +282,7 @@ async function modelsTab(box) {
       async function submit(force) {
         const caps = [outText.box.checked && "text", outImage.box.checked && "image", outAudio.box.checked && "audio"].filter(Boolean);
         if (!caps.length) { setSlot(out, errorNote("Choose at least one thing the model makes.")); return; }
-        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value, capabilities: caps });
+        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value, capabilities: caps, inputs: [inImage.box.checked && "image", inAudio.box.checked && "audio"].filter(Boolean) });
         if (makesMedia()) v.mode = "one-shot";
         if (cur) v.sort_order = cur.sort_order || 0;
         if (!nm.value.trim() || !v.model) { setSlot(out, errorNote("Enter a name and a model.")); return; }

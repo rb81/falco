@@ -22,8 +22,8 @@ import (
 // fakeCatalog is an in-memory worker model list.
 type fakeCatalog []appconfig.WorkerModel
 
-// ListWorkerModels returns the configured entries.
-func (c fakeCatalog) ListWorkerModels(context.Context) ([]appconfig.WorkerModel, error) {
+// AvailableWorkerModels returns the configured entries.
+func (c fakeCatalog) AvailableWorkerModels(context.Context) ([]appconfig.WorkerModel, error) {
 	return c, nil
 }
 

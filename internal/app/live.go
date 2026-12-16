@@ -151,7 +151,6 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		MaxSeconds: 600, MaxMessages: 1000, MaxContextBytes: 256 << 10, LoopThreshold: ls.loopThreshold,
 		PruneTriggerPercent: ls.trigger, PruneTargetPercent: ls.target, ContextWindowTokens: ls.window,
 	},
-		orchestrator.WithSkills(a.skills, map[string]string{orchestratorSkillID: "spawn"}),
 		orchestrator.WithTimers(a.timers),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
 		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),
@@ -188,6 +187,9 @@ func (a *App) orchestratorWindow(ctx context.Context) int {
 func (a *App) workerWindow(ctx context.Context) int {
 	var windows []int
 	if role, err := a.Config.GetRole(ctx, appconfig.RoleWorker); err == nil {
+		windows = append(windows, a.window(ctx, role.Model, role.Options))
+	}
+	if role, err := a.Config.GetRole(ctx, appconfig.RoleOrchestrator); err == nil {
 		windows = append(windows, a.window(ctx, role.Model, role.Options))
 	}
 	if list, err := a.Config.ListWorkerModels(ctx); err == nil {

@@ -124,12 +124,6 @@ func (s *script) serve(w http.ResponseWriter, r *http.Request) {
 			} else {
 				call("spawn", `{"goal":"look it up","profile":"os"}`)
 			}
-		case strings.Contains(body, "SCENARIO:skill"):
-			if strings.Contains(body, "PREF-MARKER-42") {
-				reply("stop", map[string]any{"content": "skill ok"})
-			} else {
-				call("load_skill", `{"skill_id":"worker-delegation"}`)
-			}
 		default:
 			reply("stop", map[string]any{"content": "ack"})
 		}
@@ -335,40 +329,6 @@ func TestAcceptanceRestartInterrupts(t *testing.T) {
 	ws := workerList(t, s2.c)
 	if len(ws) != 1 || (ws[0].Status != "queued" && ws[0].Status != "running") {
 		t.Fatalf("after restart: %+v", ws)
-	}
-}
-
-// TestAcceptanceSkills: the orchestrator loads its bundled skill, user
-// preferences reach the model, the core text cannot be edited and derived
-// per-tool skills stay hidden.
-func TestAcceptanceSkills(t *testing.T) {
-	sc, provider := newScript(t)
-	sc.free()
-	s := startApp(t, t.TempDir())
-	defer s.stop(t)
-	c := s.c
-	c.login(true)
-	configure(t, c, provider.URL)
-
-	list := c.must(http.StatusOK, "GET", "/api/skills", nil)
-	if !strings.Contains(list, `"worker-delegation"`) || strings.Contains(list, `"mcp:`) {
-		t.Fatalf("skills list: %s", list)
-	}
-	c.must(http.StatusOK, "PUT", "/api/skills/worker-delegation", map[string]string{"preferences": "PREF-MARKER-42"})
-	c.must(http.StatusNotFound, "PUT", "/api/skills/mcp:anything", map[string]string{"preferences": "x"})
-	c.must(http.StatusNotFound, "PUT", "/api/skills/missing", map[string]string{"preferences": "x"})
-	// Unknown fields such as core text are not honoured: the core text stays.
-	before := c.must(http.StatusOK, "GET", "/api/skills", nil)
-	c.do("PUT", "/api/skills/worker-delegation", map[string]string{"preferences": "PREF-MARKER-42", "core_text": "HACKED"})
-	if after := c.must(http.StatusOK, "GET", "/api/skills", nil); strings.Contains(after, "HACKED") || after != before {
-		t.Fatalf("core text changed: %s", after)
-	}
-
-	id := chat(t, c, "SCENARIO:skill")
-	waitFor(t, c, id, "skill ok")
-	last := sc.bodies()
-	if len(last) < 2 || !strings.Contains(last[len(last)-1], "PREF-MARKER-42") {
-		t.Fatalf("preferences did not reach the model: %d requests", len(last))
 	}
 }
 

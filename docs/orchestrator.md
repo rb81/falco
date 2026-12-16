@@ -230,8 +230,9 @@ models; `appconfig.Store` fits), `WithLimitsSource` / `SettingsLimits` (limits
 re-read from saved runtime settings on each spawn), `WithWorkerUsage` (model-call and token totals for `inspect`), `WithSpawnNotify` (called
 after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
 
-- `worker_profiles` lists the configured worker models (name, capabilities,
-  default, one-shot, notes). The agent picks one by name and cannot change its
+- `worker_profiles` lists the available worker models (name, what each makes
+  and takes in, default, one-shot, notes), ending with the built-in `general`
+  worker that uses the main agent's model. The agent picks one by name and cannot change its
   model, capabilities or limits.
 - `spawn` needs only `goal`. Limits always come from the runtime settings
   (20 calls and 10 minutes at first); a settings change applies to the next

@@ -117,6 +117,7 @@ type roleView struct {
 	Model        string   `json:"model"`
 	Stream       bool     `json:"stream"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	Inputs       []string `json:"inputs,omitempty"`
 	SortOrder    int      `json:"sort_order,omitempty"`
 	Mode         string   `json:"mode,omitempty"`
 	Notes        string   `json:"notes,omitempty"`
@@ -164,7 +165,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 	for _, wm := range wms {
 		outputs := describe(inference.ProviderModels(ctx, s.d.Config, wm.InstanceID), reference, wm.Model).Outputs
 		models = append(models, roleView{ModelOutputs: outputs, Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
-			Stream: wm.Stream, Capabilities: wm.Capabilities, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured})
+			Stream: wm.Stream, Capabilities: wm.Capabilities, Inputs: wm.Inputs, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured})
 	}
 	kinds, err := s.pluginViews(ctx, "inference")
 	if err != nil {

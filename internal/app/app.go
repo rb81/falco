@@ -266,8 +266,10 @@ func New(ctx context.Context, o Options) (*App, error) {
 	catalog := inference.NewCatalog(cfg, pluginStore, engine, providerOptions...)
 	redactor := pluginStore.Redactor().Snapshot
 	tools := workertools.New(policy)
-	if err := skillStore.SeedBundle(ctx, []skills.CoreSkill{{ID: orchestratorSkillID, Version: "1", Text: orchestratorSkill}}); err != nil {
-		return nil, fmt.Errorf("seed orchestrator skill: %w", err)
+	// The delegation advice now lives in the fixed prompt. Drop the skill an
+	// earlier version seeded; removing an unknown skill is harmless.
+	if err := skillStore.Remove(ctx, "worker-delegation"); err != nil {
+		return nil, fmt.Errorf("remove retired delegation skill: %w", err)
 	}
 	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn}, policy, skillStore, tools,
 		func(c context.Context, instanceID string) (string, error) {

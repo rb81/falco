@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"falco/internal/appconfig"
@@ -61,6 +62,12 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "structured must be auto, on or off")
 		return
 	}
+	for i, input := range in.Inputs {
+		if (input != "image" && input != "audio") || slices.Contains(in.Inputs[:i], input) {
+			s.fail(w, http.StatusBadRequest, "inputs may list image and audio, each at most once; text is always accepted")
+			return
+		}
+	}
 	caps := in.Capabilities
 	if len(caps) == 0 {
 		caps = []string{"text"}
@@ -93,7 +100,7 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Stream: stream,
+	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Inputs: in.Inputs, Stream: stream,
 		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes), Structured: in.Structured}
 	if err := s.d.Config.PutWorkerModel(r.Context(), wm); err != nil {
 		s.fail(w, http.StatusBadRequest, "could not save the worker model")

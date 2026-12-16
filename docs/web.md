@@ -143,8 +143,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 Storage, secrets, plugin store (bundled OpenAI-compatible plugin, Exa seed),
 live redactor (via `runner.WithRedactorSource`), inference resolver, worker
 runner, gateway, orchestrator loop, scheduler and waker, then the web server.
-Skills: the orchestrator loads the bundled `worker-delegation` skill with
-`load_skill`; workers get the owning plugin's skill (`mcp`, `caldav`) attached to each approved tool.
+Skills: workers get the owning plugin's skill (`mcp`, `caldav`) attached to each approved tool.
 Preferences edited in the UI reach the next model call. Context pruning reads
 the percentages from runtime settings and the window from the model options or
 cached catalog (default 8,192 tokens; workers use the smallest window of their

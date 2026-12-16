@@ -14,7 +14,7 @@ import (
 // WorkerModelCatalog lists and resolves named worker models.
 // appconfig.Store implements it.
 type WorkerModelCatalog interface {
-	ListWorkerModels(ctx context.Context) ([]appconfig.WorkerModel, error)
+	AvailableWorkerModels(ctx context.Context) ([]appconfig.WorkerModel, error)
 	ResolveWorkerModel(ctx context.Context, name string) (appconfig.WorkerModel, error)
 }
 

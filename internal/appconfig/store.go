@@ -57,6 +57,49 @@ type WorkerModel struct {
 	// Structured overrides the automatic structured-output choice for this
 	// preset: StructuredAuto (follow the model list), StructuredOn or StructuredOff.
 	Structured string
+	// Inputs lists what the model can take in: text, image and audio. Empty
+	// means text only. Capabilities above are what it can make.
+	Inputs []string
+	// Inherit marks the built-in general worker: it has no model of its own
+	// and uses the main agent's model.
+	Inherit bool
+}
+
+// GeneralWorker is the name of the built-in worker that uses the main
+// agent's model. It is always available, so there is always a worker to
+// delegate to.
+const GeneralWorker = "general"
+
+// generalNotes tells the agent what the built-in worker is for.
+const generalNotes = "General-purpose worker that uses the same model as you. Text in, text out, with tools."
+
+// Input types a worker model can take. Text is always accepted.
+var inputTypes = []string{"text", "image", "audio"}
+
+// generalWorkerModel returns the built-in worker preset.
+func generalWorkerModel() WorkerModel {
+	return WorkerModel{Name: GeneralWorker, Capabilities: []string{"text"}, Inputs: []string{"text"},
+		Mode: ModeAgent, Notes: generalNotes, Inherit: true}
+}
+
+// normalizeInputs checks an input list (each type at most once) and returns
+// it with text first, since text is always accepted. An empty list means
+// text only.
+func normalizeInputs(inputs []string) ([]string, error) {
+	seen := map[string]bool{}
+	for _, in := range inputs {
+		if !slices.Contains(inputTypes, in) || seen[in] {
+			return nil, ErrInvalid
+		}
+		seen[in] = true
+	}
+	out := []string{"text"}
+	for _, in := range inputTypes[1:] {
+		if seen[in] {
+			out = append(out, in)
+		}
+	}
+	return out, nil
 }
 
 // Structured-output settings. An empty value means StructuredAuto.
@@ -218,6 +261,14 @@ func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 	if err != nil {
 		return err
 	}
+	inputs, err := normalizeInputs(wm.Inputs)
+	if err != nil {
+		return err
+	}
+	inputsJSON, err := json.Marshal(inputs)
+	if err != nil {
+		return err
+	}
 	if wm.Mode == "" {
 		wm.Mode = ModeAgent
 	}
@@ -254,9 +305,10 @@ func (s *Store) PutWorkerModel(ctx context.Context, wm WorkerModel) error {
 		wm.Name, wm.SortOrder, wm.InstanceID, wm.Model, string(capsJSON), wm.Stream, string(opts), now); err != nil {
 		return fmt.Errorf("save worker model: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_model_extras (name, mode, notes, structured) VALUES (?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET mode = excluded.mode, notes = excluded.notes, structured = excluded.structured`,
-		wm.Name, wm.Mode, wm.Notes, wm.Structured); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO worker_model_extras (name, mode, notes, structured, inputs_json) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET mode = excluded.mode, notes = excluded.notes, structured = excluded.structured,
+			inputs_json = excluded.inputs_json`,
+		wm.Name, wm.Mode, wm.Notes, wm.Structured, string(inputsJSON)); err != nil {
 		return fmt.Errorf("save worker model mode: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -278,7 +330,7 @@ func validNotes(text string) bool {
 // ListWorkerModels returns configured worker model presets in display/default order.
 func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT m.name, m.sort_order, m.instance_id, m.model, m.capabilities_json, m.stream, m.options_json, m.updated_at,
-		COALESCE(x.mode, 'agent'), COALESCE(x.notes, ''), COALESCE(x.structured, 'auto')
+		COALESCE(x.mode, 'agent'), COALESCE(x.notes, ''), COALESCE(x.structured, 'auto'), COALESCE(x.inputs_json, '["text"]')
 		FROM worker_models m LEFT JOIN worker_model_extras x ON x.name = m.name ORDER BY m.sort_order, m.name`)
 	if err != nil {
 		return nil, fmt.Errorf("list worker models: %w", err)
@@ -287,11 +339,14 @@ func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
 	var list []WorkerModel
 	for rows.Next() {
 		var wm WorkerModel
-		var capsJSON, opts, updated string
-		if err := rows.Scan(&wm.Name, &wm.SortOrder, &wm.InstanceID, &wm.Model, &capsJSON, &wm.Stream, &opts, &updated, &wm.Mode, &wm.Notes, &wm.Structured); err != nil {
+		var capsJSON, opts, updated, inputsJSON string
+		if err := rows.Scan(&wm.Name, &wm.SortOrder, &wm.InstanceID, &wm.Model, &capsJSON, &wm.Stream, &opts, &updated, &wm.Mode, &wm.Notes, &wm.Structured, &inputsJSON); err != nil {
 			return nil, fmt.Errorf("scan worker model: %w", err)
 		}
 		if err := json.Unmarshal([]byte(capsJSON), &wm.Capabilities); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(inputsJSON), &wm.Inputs); err != nil {
 			return nil, err
 		}
 		wm.Options = json.RawMessage(opts)
@@ -304,23 +359,40 @@ func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
 	return list, rows.Err()
 }
 
-// ResolveWorkerModel looks up a named worker model, or returns the first entry when name is empty.
+// AvailableWorkerModels returns the configured presets followed by the
+// built-in general worker, unless a preset of the same name replaces it.
+func (s *Store) AvailableWorkerModels(ctx context.Context) ([]WorkerModel, error) {
+	list, err := s.ListWorkerModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(list, func(wm WorkerModel) bool { return wm.Name == GeneralWorker }) {
+		list = append(list, generalWorkerModel())
+	}
+	return list, nil
+}
+
+// ResolveWorkerModel looks up a named worker model, or returns the first
+// configured preset when name is empty (ErrNotFound when there is none). The
+// built-in general worker resolves by name.
 func (s *Store) ResolveWorkerModel(ctx context.Context, name string) (WorkerModel, error) {
 	list, err := s.ListWorkerModels(ctx)
 	if err != nil {
 		return WorkerModel{}, err
 	}
-	if len(list) == 0 {
-		return WorkerModel{}, ErrNotFound
-	}
 	if name == "" {
+		if len(list) == 0 {
+			return WorkerModel{}, ErrNotFound
+		}
 		return list[0], nil
 	}
-	idx := slices.IndexFunc(list, func(wm WorkerModel) bool { return wm.Name == name })
-	if idx < 0 {
-		return WorkerModel{}, ErrNotFound
+	if idx := slices.IndexFunc(list, func(wm WorkerModel) bool { return wm.Name == name }); idx >= 0 {
+		return list[idx], nil
 	}
-	return list[idx], nil
+	if name == GeneralWorker {
+		return generalWorkerModel(), nil
+	}
+	return WorkerModel{}, ErrNotFound
 }
 
 // DeleteWorkerModel removes a named worker model preset.

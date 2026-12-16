@@ -113,8 +113,11 @@ type LogPage struct {
 
 // WorkerModelInfo describes a selectable worker model for the orchestrator.
 type WorkerModelInfo struct {
-	Name         string
+	Name string
+	// Capabilities are the output types the worker makes; Inputs are the
+	// input types it accepts (text always, image and audio when listed).
 	Capabilities []string
+	Inputs       []string
 	Default      bool
 	// OneShot workers make a single request with no tools. Notes is the
 	// owner's advice to the agent on how to use the worker.
@@ -299,11 +302,18 @@ func firstPositive(value, fallback int) int {
 // resolveModel maps a requested name (empty means the first entry) to a
 // configured worker model that can produce output and returns its canonical name.
 func (g *Gateway) resolveModel(ctx context.Context, name string) (appconfig.WorkerModel, error) {
-	model, err := g.models.ResolveWorkerModel(ctx, name)
-	if errors.Is(err, appconfig.ErrNotFound) {
-		if name == "" {
+	if name == "" {
+		list, err := g.models.AvailableWorkerModels(ctx)
+		if err != nil {
+			return appconfig.WorkerModel{}, fmt.Errorf("list worker models: %w", err)
+		}
+		if len(list) == 0 {
 			return appconfig.WorkerModel{}, fmt.Errorf("%w: no worker models are configured", errRejected)
 		}
+		name = list[0].Name
+	}
+	model, err := g.models.ResolveWorkerModel(ctx, name)
+	if errors.Is(err, appconfig.ErrNotFound) {
 		return appconfig.WorkerModel{}, fmt.Errorf("%w: unknown worker model %q; choose a configured model name", errRejected, excerptName(name))
 	}
 	if err != nil {
@@ -330,7 +340,7 @@ func (g *Gateway) WorkerModels(ctx context.Context) ([]WorkerModelInfo, error) {
 	if g.models == nil {
 		return nil, nil
 	}
-	list, err := g.models.ListWorkerModels(ctx)
+	list, err := g.models.AvailableWorkerModels(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list worker models: %w", err)
 	}
@@ -347,6 +357,12 @@ func (g *Gateway) WorkerModels(ctx context.Context) ([]WorkerModelInfo, error) {
 			}
 			text, _ := excerpt(capability, 64)
 			info.Capabilities = append(info.Capabilities, text)
+		}
+		info.Inputs = []string{"text"}
+		for _, input := range model.Inputs {
+			if input != "text" && len(info.Inputs) < 3 {
+				info.Inputs = append(info.Inputs, input)
+			}
 		}
 		infos = append(infos, info)
 	}

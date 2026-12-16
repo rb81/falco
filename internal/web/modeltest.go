@@ -19,10 +19,12 @@ type modelIn struct {
 	Model        string   `json:"model"`
 	Stream       *bool    `json:"stream"`
 	Capabilities []string `json:"capabilities"`
-	SortOrder    int      `json:"sort_order"`
-	Mode         string   `json:"mode"`
-	Notes        string   `json:"notes"`
-	Structured   string   `json:"structured"`
+	// Inputs are the input types the worker takes: image and audio (text is always on).
+	Inputs     []string `json:"inputs"`
+	SortOrder  int      `json:"sort_order"`
+	Mode       string   `json:"mode"`
+	Notes      string   `json:"notes"`
+	Structured string   `json:"structured"`
 	// Force saves a worker preset although the test was refused for billing reasons.
 	Force bool `json:"force"`
 	// SkipTest saves a worker preset without running the capability test, for

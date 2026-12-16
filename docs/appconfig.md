@@ -17,6 +17,13 @@ cached model catalog suggestions, and configurable runtime limits in SQLite.
   `Notes` for the agent, and a `Structured` setting (`auto`, `on` or `off`) that
   overrides whether strict tools and a JSON reply format are requested. They are kept in the `worker_model_extras` table and
   removed with the preset.
+  `Inputs` lists what the model can take in (`text` always, plus `image` and/or
+  `audio`; none means text only), kept in the same table.
+- The built-in `general` worker (`GeneralWorker`) has no model of its own: it uses
+  the main agent's model and is text in, text out, with tools. `AvailableWorkerModels`
+  lists the presets followed by it (a preset named `general` replaces it);
+  `ResolveWorkerModel("general")` finds it. It is never the default while a real
+  preset exists, and `ListWorkerModels` (used by settings) does not include it.
 - `SaveCatalog` and `GetCatalog` store cached model suggestion payloads (such
   as the reference model list) up to 4 MiB.
 
