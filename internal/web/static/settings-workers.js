@@ -42,12 +42,11 @@ async function workersTab(box) {
         ["Takes in", list(w.inputs) + (w.built_in ? " (images if the chat model reads them)" : "")],
         ["Makes", list(w.capabilities)],
       ];
-      return recordCard({ title: w.name, stacked: true, text: w.built_in ? w.notes || "" : "",
-        pills: [w.built_in ? pill("Built-in", "ok") : null, models.worker_models[0] === w ? pill("Default", "info") : null],
-        table: settingsFacts(rows),
-        status: missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null,
-        actions: w.built_in ? [] : [button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
-          button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] });
+      const status = [w.built_in ? pill("Built-in", "ok") : null, models.worker_models[0] === w ? pill("Default", "info") : null];
+      return card({ title: w.name, hint: w.built_in ? w.notes || "" : "", status,
+        body: [settingsFacts(rows), missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null],
+        foot: w.built_in ? [] : [button("Remove", () => removePreset(w), "ghost danger", { "aria-label": "Remove " + w.name }), h("span", { class: "spacer" }),
+          button("Edit", () => presetDialog(w), "", { "aria-label": "Edit " + w.name })] });
     };
     return h("section", { class: "section" },
       sectionHead("Worker presets", "Named workers the agent can pick for a task, for example “fast” for simple lookups and “deep” for hard problems. The agent only chooses a name; the model and limits are yours to set. The first card is the default. A preset named “general” replaces the built-in worker.", button("Add preset", add, "small")),

@@ -94,10 +94,10 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   const wbox = w.document.createElement("div");
   w.document.body.append(wbox);
   await w.workersTab(wbox);
-  const rows = [...wbox.querySelectorAll(".record")];
+  const rows = [...wbox.querySelectorAll(".card")];
   check(rows.length === 2 && !wbox.querySelector("table"), "worker presets are cards");
-  check(/general/.test(text(rows[0])) && /Built-in/.test(text(rows[0])) && /Default/.test(text(rows[0])) && rows[0].querySelectorAll("button").length === 0, "the default, built-in worker is first and has no actions");
-  check(/fast/.test(text(rows[1])) && /m-1/.test(text(rows[1])) && rows[1].querySelector("dl.facts") && [...rows[1].querySelectorAll("button")].map((b) => b.textContent).join() === "Edit,Remove", "preset card shows its name, model, details and actions");
+  check(/general/.test(text(rows[0])) && /Built-in/.test(text(rows[0])) && /Default/.test(text(rows[0])) && rows[0].querySelectorAll(".card-foot").length === 0, "the default, built-in worker is first and has no actions");
+  check(/fast/.test(text(rows[1])) && /m-1/.test(text(rows[1])) && rows[1].querySelector("dl.facts") && [...rows[1].querySelectorAll(".card-foot button")].map((b) => b.textContent).join() === "Remove,Edit", "preset card shows its name, model, details and actions");
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
