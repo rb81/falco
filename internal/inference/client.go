@@ -64,8 +64,8 @@ func WithReasoningEffort(ctx context.Context, effort string) context.Context {
 	return context.WithValue(ctx, effortKey{}, effort)
 }
 
-// effortFrom returns the effort set by WithReasoningEffort, or "".
-func effortFrom(ctx context.Context) string {
+// ReasoningEffort returns the effort set by WithReasoningEffort, or "".
+func ReasoningEffort(ctx context.Context) string {
 	e, _ := ctx.Value(effortKey{}).(string)
 	return e
 }

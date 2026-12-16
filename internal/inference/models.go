@@ -475,7 +475,7 @@ var refusedStructure sync.Map
 // keep the lenient reply parser, so a missing format costs nothing.
 func (c *Client) chatAdapted(ctx context.Context, cfg ModelConfig, req Request) (*Response, error) {
 	key := c.instanceID + "\x00" + cfg.Model
-	if effort := effortFrom(ctx); effort != "" && req.Reasoning == nil {
+	if effort := ReasoningEffort(ctx); effort != "" && req.Reasoning == nil {
 		if _, refused := refusedEffort.Load(key); !refused {
 			if p, err := c.prepare(ctx); err == nil && hasDeclared(p.meta.Supports, "reasoning") {
 				asked := req
