@@ -252,11 +252,11 @@ async function chatView(root, convId) {
       el.append(f);
       later(() => ta.focus());
     } else {
-      el.append(h("div", { class: "bubble" }, renderMarkdown(m.content)),
+      appendKids(el, [h("div", { class: "bubble" }, renderMarkdown(m.content)),
         (m.attachments || []).length ? h("div", { class: "files" }, m.attachments.map((f) => fileChip(f))) : null,
         h("div", { class: "actions" }, copyBtn(m.content),
           iconButton("edit", "Edit and resend", () => { S.editing = m.id; redraw(); }),
-          iconButton("retry", "Retry from this message", () => retry(m.id))));
+          iconButton("retry", "Retry from this message", () => retry(m.id)))]);
     }
     return { el, sig: "u" + m.id + ((m.attachments || []).length ? "f" : "") + (S.editing === m.id ? "e" : "") };
   }
