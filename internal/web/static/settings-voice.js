@@ -87,15 +87,17 @@ async function voiceTab(box) {
     const accountVoices = () => { const t = latest.plugins.find((x) => x.id === tts.value); return t && t.remote && t.remote.account_voices && t.status.state === "ready" ? t : null; };
     // findVoices loads the account's voices (matching the search word) into the voice list,
     // keeping the voice that is chosen now so a search never drops it.
+    let searchSeq = 0;
     async function findVoices() {
       const t = accountVoices();
       searchField.hidden = !t;
       voiceNote.textContent = "";
       if (!t) return;
-      const keep = voice.value;
+      const keep = voice.value, mine = ++searchSeq;
       voiceNote.textContent = "Loading voices…";
       const r = await api("GET", "/api/voice/plugins/" + encodeURIComponent(t.id) + "/voices?search=" + encodeURIComponent(search.value.trim()));
-      if (!accountVoices() || accountVoices().id !== t.id) return;
+      if (mine !== searchSeq) return;
+      if (!accountVoices() || accountVoices().id !== t.id) { voiceNote.textContent = ""; return; }
       if (!r.ok) { voiceNote.textContent = errMsg(r); return; }
       const list = (r.data.voices || []).map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") }));
       if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: (voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label });

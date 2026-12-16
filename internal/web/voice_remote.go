@@ -7,6 +7,7 @@
 package web
 
 import (
+	"log"
 	"errors"
 	"net/http"
 	"strconv"
@@ -38,6 +39,9 @@ func (s *Server) listRemoteVoices(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := s.d.Voice.Client.ListVoices(r.Context(), r.PathValue("id"), r.URL.Query().Get("search"))
 	var se *voice.SpeakError
+	if err != nil {
+		log.Printf("voice: listing voices for %q failed: %v", r.PathValue("id"), err)
+	}
 	switch {
 	case err == nil:
 		s.json(w, http.StatusOK, map[string]any{"voices": list})
