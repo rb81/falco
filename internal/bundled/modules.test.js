@@ -17,8 +17,8 @@ function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); proce
 function load(file, runtime) {
   const registered = [];
   const fetched = [];
-  const self = { fetch: (u) => { fetched.push(String(u)); return Promise.resolve("ok"); } };
-  const ctx = vm.createContext({ self, FalcoVoice: { register: (m) => registered.push(m) }, Object, Float32Array, Array, TypeError, Promise, String, __import: runtime });
+  const self = { location: { href: "https://falco.test/voice/frame/" }, fetch: (u) => { fetched.push(String(u)); return Promise.resolve("ok"); } };
+  const ctx = vm.createContext({ self, FalcoVoice: { register: (m) => registered.push(m) }, Object, Float32Array, Array, TypeError, Promise, String, URL, __import: runtime });
   self.self = self;
   vm.runInContext(fs.readFileSync(path.join(dir, file), "utf8").replace(/\bimport\(/g, "__import("), ctx, { filename: file });
   return { mod: registered[0], self, fetched };
@@ -97,6 +97,8 @@ function cacheUse(self) {
   await h.mod.speak({ text: "Hi Xzyqor ok", voice: "heart", speed: 1, signal: { aborted: false }, emit: (p, r) => pcs.push([p.length, r]) });
   check(pcs.length === 2 && pcs[0][1] === 24000, "heart emits each piece");
   check(spoken[1] === "Hi X z y q o r ok", "heart spells out unknown words");
+  await h.self.fetch("https://falco.test/voice/model/tts-heart-1/models/v2g.pdn");
+  check(h.fetched.pop() === "https://falco.test/voice/model/tts-heart-1/models/v2g.pdn", "heart allows its own absolute addresses");
   let hb = false;
   await h.self.fetch("https://evil.example/x").catch(() => { hb = true; });
   check(hb, "heart blocks other addresses");

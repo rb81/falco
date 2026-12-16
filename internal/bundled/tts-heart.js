@@ -2,7 +2,7 @@
 ---
 id: tts-heart
 name: Text to speech (Heart, tiny fast model)
-version: 1.0.0
+version: 1.0.1
 adapter: voice
 purpose: Speak replies aloud with a tiny open model (a few megabytes) that starts speaking within milliseconds and runs on this device after a one-time download. Text never leaves your browser.
 permissions:
@@ -15,7 +15,7 @@ voice:
   voices:
     - { id: heart, label: Heart (US - fastest), gender: female, language: en-US }
     - { id: heart_hq, label: Heart (US - higher quality), gender: female, language: en-US }
-  module: { sha256: 87582512e468e602ba43cae171a4513b5417b3c622a89f2f5295713622dd5446, size: 3658 }
+  module: { sha256: c0d29f13639a8001d169004e6cc1509186c99d3fcb4140768dbec3b1b53f4a57, size: 4044 }
   requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 256 }
   sources:
     - id: engine

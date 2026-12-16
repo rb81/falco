@@ -16,11 +16,17 @@
   let base = "";
 
   // lockFetch lets the frame fetch only files from the plugin's own folder.
+  // The engine asks for absolute addresses while the folder is given as a path,
+  // so both sides are turned into absolute addresses before they are compared.
   function lockFetch() {
     const real = self.fetch.bind(self);
+    const here = (self.location && self.location.href) || "http://frame.invalid/";
+    const root = new URL(base, here).href;
     self.fetch = (input, init) => {
-      const url = typeof input === "string" ? input : (input && input.url) || String(input);
-      if (url.startsWith(base) && !url.includes("..")) return real(url, init);
+      const raw = typeof input === "string" ? input : (input && input.url) || String(input);
+      let url = "";
+      try { url = new URL(raw, here).href; } catch (e) { /* blocked below */ }
+      if (url.startsWith(root) && !url.includes("..")) return real(url, init);
       return Promise.reject(new TypeError("blocked request"));
     };
   }
