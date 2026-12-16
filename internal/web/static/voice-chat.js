@@ -165,7 +165,7 @@ function voiceUI(env) {
   // speech speaks the sentence chunks of a reply (a "speech" event).
   function speech(data) {
     if (!on || !cfg || !cfg.tts || !data || !Array.isArray(data.chunks)) return;
-    Speaker.say(data.chunks.slice(0, 12), "live", (e) => env.problem("Could not speak the reply: " + e.message));
+    Speaker.add(data.chunks.slice(0, 12), "live", (e) => env.problem("Could not speak the reply: " + e.message));
   }
 
   // cancelSpeech silences the speaker.

@@ -62,6 +62,14 @@ const chunks = ["a".repeat(100), "b".repeat(100), "c".repeat(100)];
   check(pushed.length === 3, "slow voice plays everything once buffered");
   Speaker.stop();
   check(Speaker.state === "idle", "stop goes idle");
+  // add queues behind what is playing instead of cutting it off.
+  synthMs = 5; audioSamples = 1000;
+  pushed.length = 0;
+  await Speaker.say(["a".repeat(50)], "live");
+  await Speaker.add(["b".repeat(50)], "live");
+  await wait(120);
+  check(pushed.length === 2, "added chunks are spoken after the earlier ones (got " + pushed.length + ")");
+  Speaker.stop();
   // Online voice: audio comes from the server, odd byte splits are rejoined, nothing but text, voice and speed is sent.
   pushed.length = 0;
   await Speaker.use({ id: "net", remote: true }, { tts_voice: "bella", speed: 1.1 });

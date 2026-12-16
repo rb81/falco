@@ -164,6 +164,21 @@ const Speaker = (() => {
     pump(onError);
   }
 
+  // add appends chunks to what is already queued or playing, so a reply that
+  // arrives in several parts (for example around tool calls) is spoken in
+  // order without cutting the earlier part off. If something else is being
+  // spoken (another key) it is replaced, as say does.
+  async function add(chunks, k, onError) {
+    if (!tts) return;
+    if (state !== "idle" && key !== k) { await say(chunks, k, onError); return; }
+    const more = chunks.slice(0, 40).filter((c) => typeof c === "string" && c);
+    if (!more.length) return;
+    queue = queue.concat(more).slice(0, 40);
+    key = k;
+    if (state === "idle") set("speaking", k);
+    pump(onError);
+  }
+
   // pump synthesises the queued chunks one at a time. Audio is held back until
   // the lead is long enough that, at the speed this device makes speech, the
   // rest will be ready before the held part has played.
@@ -173,7 +188,6 @@ const Speaker = (() => {
     const mine = epoch;
     held = [];
     set("speaking", key);
-    const total = queue.reduce((n, c) => n + c.length, 0);
     let done = 0, audioSec = 0, synthSec = 0, heldSec = 0;
     try {
       while (queue.length && mine === epoch) {
@@ -196,7 +210,7 @@ const Speaker = (() => {
         if (held && !queue.length) flush();
         else if (held && audioSec > 0) {
           const speedRatio = synthSec / audioSec; // above 1: slower than real time
-          const remainingAudio = ((total - done) * audioSec) / Math.max(1, done);
+          const remainingAudio = (queue.reduce((n, c) => n + c.length, 0) * audioSec) / Math.max(1, done);
           const lead = speedRatio > 1 ? Math.min(SPEAKER_MAX_LEAD, remainingAudio * (speedRatio - 1) + 0.3) : 0.3;
           if (heldSec >= lead) flush();
         }
@@ -222,7 +236,7 @@ const Speaker = (() => {
   }
 
   return {
-    use, load, say,
+    use, load, say, add,
     // stop silences everything and goes idle.
     stop() { cancel(); set("idle", ""); },
     get state() { return state; },
