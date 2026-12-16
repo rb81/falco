@@ -20,6 +20,7 @@ async function voiceTab(box) {
   const previous = new Map(first.plugins.map((p) => [p.id, p.status.state]));
   const modelsBox = h("div", { class: "stack-lg" });
   const ctx = {
+    refresh: () => refresh(),
     approve: (p, focus) => voiceDialog(latest, [p], focus, refresh),
     cancel: async (p) => {
       const queued = p.status.state === "queued";
@@ -39,7 +40,7 @@ async function voiceTab(box) {
   function kindSection(d, kind, title, hint) {
     const list = d.plugins.filter((p) => p.kind === kind);
     return h("section", { class: "section" }, sectionHead(title, hint),
-      list.length ? recordList(list, (p) => voiceCard(p, ctx), SETTINGS_PAGE) :
+      list.length ? recordList(list, (p) => (p.remote ? voiceRemoteCard(p, ctx) : voiceCard(p, ctx)), SETTINGS_PAGE) :
         emptyCard("wave", "No " + title.toLowerCase() + " models", "None is registered in this build. It will appear here as soon as one is."));
   }
 
@@ -94,8 +95,8 @@ async function voiceTab(box) {
     // nothing chosen it falls back to the first model of each kind.
     function recommended() {
       const chosen = [stt.value, tts.value].filter(Boolean);
-      const pool = chosen.length ? latest.plugins.filter((p) => chosen.includes(p.id)) : ["stt", "tts"].map((k) => latest.plugins.find((p) => p.kind === k)).filter(Boolean);
-      return pool.filter((p) => p.status.state !== "ready" && !VOICE_BUSY.includes(p.status.state));
+      const pool = chosen.length ? latest.plugins.filter((p) => chosen.includes(p.id)) : ["stt", "tts"].map((k) => latest.plugins.find((p) => p.kind === k && !p.remote)).filter(Boolean);
+      return pool.filter((p) => !p.remote && p.status.state !== "ready" && !VOICE_BUSY.includes(p.status.state));
     }
 
     // sync enables the two helpers only when they can do something.
@@ -105,7 +106,7 @@ async function voiceTab(box) {
       tryBtn.disabled = !ready && !previewing;
       const readyId = (id) => { const x = latest.plugins.find((p) => p.id === id); return !!x && x.status.state === "ready" && x.module_ok; };
       benchBtn.disabled = !(readyId(tts.value) || readyId(stt.value));
-      if (!previewing) say.textContent = ready || !tts.value ? "" : "Download the text to speech model below to try its voice.";
+      if (!previewing) say.textContent = ready || !tts.value ? "" : t && t.remote ? "Add the key and agree below to try this online voice." : "Download the text to speech model below to try its voice.";
       const rec = recommended();
       recBtn.disabled = rec.length === 0;
       recBtn.textContent = rec.length ? "Download recommended (" + voiceSize(rec.reduce((n, p) => n + p.status.total, 0)) + ")" : "Download recommended";
@@ -145,7 +146,7 @@ async function voiceTab(box) {
       say.textContent = "Loading the voice…";
       setSlot(out);
       try {
-        await Speaker.use({ id: tts.value }, { tts_voice: voice.value, speed: speedNow() }, (m) => { if (m && m.total) say.textContent = "Loading the voice… " + Math.floor(100 * m.done / m.total) + "%"; });
+        await Speaker.use({ id: tts.value, remote: !!(latest.plugins.find((x) => x.id === tts.value) || {}).remote }, { tts_voice: voice.value, speed: speedNow() }, (m) => { if (m && m.total) say.textContent = "Loading the voice… " + Math.floor(100 * m.done / m.total) + "%"; });
         say.textContent = "Speaking…";
         await Speaker.say([VOICE_SAMPLE], "preview", (e) => { failIn(out, "Could not play the sample: " + e.message); });
       } catch (e) {

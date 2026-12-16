@@ -139,10 +139,24 @@ and `speed`), `ready`, `error`.
 
 Storage: one row in `voice_prefs` (migration 25).
 
+## Online voices
+
+Besides the voices that run on this device, a plugin can speak through an
+online service (the bundled one is ElevenLabs). Open Settings, Voice, add the
+key, tick the agreement and save. Only the short spoken text (the audio
+block of a reply, a sample or a read-aloud passage, after redaction) is sent,
+together with the voice and speed. Your chat, files, history and other keys
+are not sent. The audio streams back and plays as it arrives. The key is stored
+encrypted and is never shown again; "Remove key" deletes it. Using an online
+voice may cost money with the provider. Writers of new providers: see
+[voice plugins](voice-plugins.md).
+
 ## Not verified here
 
 Real browsers, audio devices and model downloads were not available during
 development. The Whisper, Moonshine, Kokoro and Heart runtime configuration (library options, ONNX
 WebAssembly paths, the phonemiser under the CSP) follows the libraries'
 documentation and is covered by tests only with tiny fake modules. Treat the
-first run on real hardware as the test.
+first run on real hardware as the test. The online voice was tested against a
+fake service only; try it with a real key. Its built-in voice names map to
+provider ids that should be checked, and a custom voice id can be set instead.

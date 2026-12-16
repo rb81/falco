@@ -57,6 +57,11 @@ func (s fakeStore) RuntimeConfig(context.Context, string) (pluginrt.Call, map[st
 	return pluginrt.Call{}, map[string]any{}, nil
 }
 
+// UpdateSettings is not used by these tests.
+func (s fakeStore) UpdateSettings(context.Context, string, map[string]any, []string, *bool, *bool) (plugins.Instance, error) {
+	return plugins.Instance{}, nil
+}
+
 // TestPrepare checks the plugin path, validation and the default fallback.
 func TestPrepare(t *testing.T) {
 	ctx := context.Background()

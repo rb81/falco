@@ -41,6 +41,10 @@ func (s vStore) RuntimeConfig(context.Context, string) (pluginrt.Call, map[strin
 	return pluginrt.Call{}, map[string]any{}, nil
 }
 
+func (s vStore) UpdateSettings(context.Context, string, map[string]any, []string, *bool, *bool) (plugins.Instance, error) {
+	return plugins.Instance{}, nil
+}
+
 // vNet serves one fixed file.
 type vNet struct{ body []byte }
 

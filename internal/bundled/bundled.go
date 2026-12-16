@@ -50,6 +50,12 @@ var STTMoonshine string
 //go:embed tts-heart.js
 var TTSHeart string
 
+// TTSElevenLabs is a remote text-to-speech voice plugin. The server calls the
+// ElevenLabs service with the short spoken text only.
+//
+//go:embed tts-elevenlabs.js
+var TTSElevenLabs string
+
 // The browser modules of the voice plugins. The host serves them only if
 // they match the hash in the plugin's metadata.
 var (

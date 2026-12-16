@@ -30,6 +30,8 @@ type PluginSource interface {
 	ListPlugins(ctx context.Context, adapter string) ([]plugins.Plugin, error)
 	InstancesOf(ctx context.Context, pluginID string) ([]plugins.Instance, error)
 	RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.Call, map[string]any, error)
+	UpdateSettings(ctx context.Context, instanceID string, settings map[string]any, clearSecrets []string,
+		approveHTTPInsecure, approvePrivateNet *bool) (plugins.Instance, error)
 }
 
 // ModuleSource supplies the browser module of a plugin by plugin id. The

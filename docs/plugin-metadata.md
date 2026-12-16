@@ -116,8 +116,10 @@ upgrades:
 ## Voice plugins
 
 A plugin with `adapter: voice` declares a `voice:` block: `kind` (`tts`/`stt`),
-`runtime` (`browser`), `version`, `voices`, `prepare`, `module` (sha256, size),
-`requirements` and `sources` with pinned `files`. See
+`runtime` (`browser` or `remote`), `version`, `voices`, `prepare`, `module`
+(sha256, size), `requirements` and `sources` with pinned `files`. A `remote`
+voice has no module or sources; it adds `sample_rate`, `tags` and `disclosure`
+(`sends`, `not_sent`). See
 [voice plugins](voice-plugins.md).
 
 ## Channel plugins

@@ -59,6 +59,8 @@ type PluginInfo struct {
 	Sources      []SourceInfo                 `json:"sources"`
 	ModuleOK     bool                         `json:"module_ok"`
 	Status       Status                       `json:"status"`
+	// Remote is set for a plugin that calls an online service.
+	Remote *RemoteInfo `json:"remote"`
 }
 
 // SourceInfo describes one place files come from, for the user's approval.
@@ -88,6 +90,9 @@ func (s *Service) Overview(ctx context.Context, prefs Prefs) ([]PluginInfo, erro
 // info builds the view of one plugin.
 func (s *Service) info(ctx context.Context, p plugins.Plugin, prefs Prefs) PluginInfo {
 	v := p.Meta.Voice
+	if v.Runtime == "remote" {
+		return s.remoteInfo(ctx, p)
+	}
 	_, modErr := s.Module(ctx, p.ID)
 	voices := v.Voices
 	if voices == nil {
@@ -117,6 +122,34 @@ func (s *Service) info(ctx context.Context, p plugins.Plugin, prefs Prefs) Plugi
 	}
 }
 
+// remoteInfo builds the view of a remote plugin. It has no files, so the state
+// is "ready" once the key is stored and the user has agreed to what is sent,
+// and "setup" until then.
+func (s *Service) remoteInfo(ctx context.Context, p plugins.Plugin) PluginInfo {
+	v := p.Meta.Voice
+	voices := v.Voices
+	if voices == nil {
+		voices = []pluginmeta.VoiceChoice{}
+	}
+	st := Status{State: "setup"}
+	if s.Client.RemoteReady(ctx, p) {
+		st.State = "ready"
+	}
+	return PluginInfo{
+		ID: p.ID, Name: p.Meta.Name, Purpose: p.Meta.Purpose, Kind: v.Kind, Runtime: v.Runtime, Version: v.Version,
+		Voices: voices, Sources: []SourceInfo{}, ModuleOK: true, Status: st, Remote: s.Client.RemoteInfo(ctx, p),
+	}
+}
+
+// SaveRemote stores the key, settings and consent of a remote plugin.
+func (s *Service) SaveRemote(ctx context.Context, pluginID string, values map[string]string, clear []string, consent bool) error {
+	p, err := s.Client.Plugin(ctx, pluginID, "tts")
+	if err != nil {
+		return ErrNotFound
+	}
+	return s.Client.SaveRemote(ctx, p, values, clear, consent)
+}
+
 // ErrBadPrefs means the chosen plugins or voice are not installed or do not
 // fit their role.
 var ErrBadPrefs = errors.New("voice: the chosen plugin or voice is not available")
@@ -139,6 +172,9 @@ func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
 		}
 		if !known {
 			return ErrBadPrefs
+		}
+		if tts.Meta.Voice.Runtime == "remote" && !s.Client.RemoteReady(ctx, tts) {
+			return ErrNotReady
 		}
 	}
 	if p.STTPlugin != "" {

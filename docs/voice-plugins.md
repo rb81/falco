@@ -84,3 +84,36 @@ Transformers.js with `useBrowserCache` on) throw. A module must install a no-op
 `caches` object and turn the library's browser cache off where the library
 exposes that switch. The host's own on-disk cache is used instead. A Node test
 (`internal/bundled/modules.test.js`) fails if a module relies on `caches`.
+
+## Online voices (`runtime: remote`)
+
+An online voice is a text-to-speech plugin that sends the spoken text to a
+service and streams the audio back. Nothing is downloaded or run in the
+browser. The plugin is one small script with a fixed destination host; Falco
+holds the key, makes the request and checks the audio.
+
+Metadata, on top of the usual `voice:` fields (`kind: tts`, `voices`):
+
+| Field | Meaning |
+| --- | --- |
+| `runtime: remote` | No `module`, `sources` or `requirements`. |
+| `sample_rate` | 16000, 22050, 24000 or 44100. The audio is 16-bit mono. |
+| `tags` | Up to 24 expression tags such as `[laughs]`, offered to the model. |
+| `disclosure.sends` / `not_sent` | Plain text (600 bytes each) shown on the card. |
+
+The plugin must use the `http` helper with a fixed `url` (not `from_setting`),
+declare `secret_bindings` for the key, and have the settings `api_key` (secret)
+and `consent` (boolean). Falco never calls it until the key is saved and the
+user ticks the agreement (`consent`).
+
+Operations: `prepare` (text to speakable chunks, as for browser voices) and
+`speak`, which takes `{text, voice, speed}` and emits
+`{type: "audio", pcm_b64}` events (at most 8 MiB in total, 45 s, 1000
+characters of text). Errors use the codes `unauthorized`, `not_found`,
+`invalid_request`, `rate_limited` and `upstream`.
+
+Core code only knows `POST /api/voice/speak` (text, optional voice and speed;
+it re-redacts the text, allows two at a time and streams the audio) and
+`PUT /api/voice/plugins/{id}/remote` (settings, keys to clear, agreement). The
+key is stored encrypted like other secrets and never sent to the browser. To
+add a provider, copy `internal/bundled/tts-elevenlabs.js` and its test.

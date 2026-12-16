@@ -17,8 +17,17 @@ class AC {
   createBuffer(n, len, rate) { return { duration: len / rate, copyToChannel() {} }; }
   createBufferSource() { const s = { connect() {}, start() { pushed.push([Date.now() - t0, s.buffer.duration]); }, stop() {} }; return s; }
 }
+const sent = [];
 const frames = new Map();
 const sandbox = {
+  AbortController, Uint8Array, DataView, parseInt, JSON, Error, csrf: "tok",
+  fetch: async (url, o) => {
+    sent.push([url, JSON.parse(o.body), o.headers]);
+    // 3 samples (6 bytes) delivered as 3 + 3 bytes would break without the carry; use 1 + 5.
+    const parts = [new Uint8Array([0x00]), new Uint8Array([0x40, 0x00, 0xc0, 0xff, 0x7f])];
+    let i = 0;
+    return { ok: true, headers: { get: () => "24000" }, body: { getReader: () => ({ read: async () => (i < parts.length ? { done: false, value: parts[i++] } : { done: true }) }) } };
+  },
   window: { AudioContext: AC }, performance, Map, Set, Float32Array, Uint8Array, Promise, setTimeout, Math, console,
   voiceFrames: frames,
   voiceFrame: (id) => frames.get(id) || (frames.set(id, {
@@ -53,5 +62,15 @@ const chunks = ["a".repeat(100), "b".repeat(100), "c".repeat(100)];
   check(pushed.length === 3, "slow voice plays everything once buffered");
   Speaker.stop();
   check(Speaker.state === "idle", "stop goes idle");
+  // Online voice: audio comes from the server, odd byte splits are rejoined, nothing but text, voice and speed is sent.
+  pushed.length = 0;
+  await Speaker.use({ id: "net", remote: true }, { tts_voice: "bella", speed: 1.1 });
+  await Speaker.say(["Hello there."], "k");
+  await wait(60);
+  check(sent.length === 1 && sent[0][0] === "/api/voice/speak", "online voice posts to the server");
+  check(JSON.stringify(Object.keys(sent[0][1]).sort()) === '["plugin","speed","text","voice"]', "online request holds only text, voice and speed");
+  check(sent[0][2]["X-Falco-CSRF"] === "tok", "online request carries the CSRF token");
+  check(pushed.length === 1 && Math.abs(pushed[0][1] - 3 / 24000) < 1e-9, "three samples arrive intact across a split byte");
+  Speaker.stop();
   console.log("ok");
 })();

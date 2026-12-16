@@ -154,7 +154,8 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		orchestrator.WithSkills(a.skills, map[string]string{orchestratorSkillID: "spawn"}),
 		orchestrator.WithTimers(a.timers),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
-		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction))
+		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),
+		orchestrator.WithVoiceTextFunc(a.voiceInstruction))
 }
 
 // catalogLength returns the context length the cached model catalog reports
@@ -249,4 +250,14 @@ func (a *App) Reload(ctx context.Context) {
 	if err := a.applyLimits(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		a.Hub.SetError("", "could not apply limit settings")
 	}
+}
+
+// voiceInstruction builds the voice-mode instruction for one turn: the fixed
+// text, plus the expression tags of the chosen voice when it has any.
+func (a *App) voiceInstruction(ctx context.Context) string {
+	prefs, err := a.voice.Prefs.Get(ctx)
+	if err != nil {
+		return ""
+	}
+	return voice.InstructionFor(a.voice.Client.RemoteTags(ctx, prefs.TTSPlugin))
 }

@@ -106,6 +106,9 @@ type Loop struct {
 	// the fixed instruction used then. Both are set by trusted configuration.
 	voice     func(conversationID string) bool
 	voiceText string
+	// voiceTextFor, when set, builds the instruction for each turn (it adds
+	// what the chosen voice can do); an empty answer keeps voiceText.
+	voiceTextFor func(ctx context.Context) string
 }
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.
@@ -207,6 +210,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		voiceText := ""
 		if l.voice != nil && l.voice(id) {
 			voiceText = l.voiceText
+			if l.voiceTextFor != nil {
+				if t := l.voiceTextFor(runCtx); t != "" {
+					voiceText = t
+				}
+			}
 		}
 		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) + len(workspaceText) + len(voiceText)
 		messageBudget := l.config.MaxContextBytes - instructionBytes

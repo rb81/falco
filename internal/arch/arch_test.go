@@ -20,7 +20,7 @@ import (
 )
 
 // vendors are service and product names that belong inside plugins only.
-var vendors = []string{"openrouter", "openai", "anthropic", "ollama", "exa", "zoho", "fastmail", "gmail", "google", "outlook", "icloud", "telegram", "whisper", "kokoro", "moonshine", "paradee", "mesm"}
+var vendors = []string{"openrouter", "openai", "anthropic", "ollama", "exa", "zoho", "fastmail", "gmail", "google", "outlook", "icloud", "telegram", "whisper", "kokoro", "moonshine", "paradee", "mesm", "elevenlabs"}
 
 // allowedFiles are the only non-plugin places where a vendor word may appear
 // because it names a wire protocol, not a plugin.

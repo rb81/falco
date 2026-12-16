@@ -120,7 +120,10 @@ server) is a **card** with the same anatomy as above, stacked 16 apart.
 when every fact fits in one short cell. If a record needs a progress bar, a
 reason, several facts or more than two actions, if a cell would wrap or be cut,
 or if the user needs the hidden part to decide, use a card per record (a
-status area, a compact facts line, right-aligned actions). Never squeeze data
+status area, actions). Labelled facts (size, version, licence) go in a
+two-column facts table (`settingsFacts`), never in a line separated by dots.
+A card with long text or a table uses `stacked`, so the text runs the full
+width and the actions sit in a row below. Never squeeze data
 into a table and hide the rest behind a details button.
 
 ## Feedback

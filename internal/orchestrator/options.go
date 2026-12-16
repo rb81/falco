@@ -102,3 +102,11 @@ func WithContextSummaries(summarizer ctxprune.Summarizer, store ctxprune.Summary
 func WithVoiceMode(active func(conversationID string) bool, text string) LoopOption {
 	return func(l *Loop) { l.voice, l.voiceText = active, text }
 }
+
+// WithVoiceTextFunc lets trusted code build the voice instruction for each
+// turn, for example to add the expression tags of the chosen voice. It only
+// takes effect together with WithVoiceMode, and an empty result keeps the
+// fixed text.
+func WithVoiceTextFunc(f func(ctx context.Context) string) LoopOption {
+	return func(l *Loop) { l.voiceTextFor = f }
+}

@@ -9,19 +9,26 @@
 // (nodes shown beside the name), text (one muted line), facts (short strings
 // joined in one quiet line), status (a node, shown in a tinted area under the
 // text), actions (buttons, right-aligned), label (accessible name, defaults to
-// the title) and cls (extra class).
+// the title) and cls (extra class). With stacked set, the text runs the full
+// width and the actions sit in their own row at the bottom; table (a node, for
+// example settingsFacts) shows labelled data as a two-column table instead of facts.
 function recordCard(spec) {
   const facts = (spec.facts || []).filter(Boolean);
   const actions = (spec.actions || []).filter(Boolean);
-  return h("section", { class: "card record" + (spec.cls ? " " + spec.cls : ""), "aria-label": spec.label || spec.title },
+  const stacked = !!spec.stacked;
+  const table = spec.table || null;
+  const actionsEl = actions.length ? h("div", { class: "record-actions" }, actions) : null;
+  return h("section", { class: "card record" + (stacked ? " stacked" : "") + (spec.cls ? " " + spec.cls : ""), "aria-label": spec.label || spec.title },
     h("div", { class: "card-body" },
       h("div", { class: "record-head" },
         h("div", { class: "record-main" },
           h("div", { class: "record-title" }, h("h3", { class: "record-name" }, spec.title), (spec.pills || []).filter(Boolean)),
           spec.text ? h("p", { class: "hint" }, spec.text) : null,
           facts.length ? metaLine(facts) : null),
-        actions.length ? h("div", { class: "record-actions" }, actions) : null),
-      spec.status ? h("div", { class: "record-status" }, spec.status) : null));
+        stacked ? null : actionsEl),
+      table,
+      spec.status ? h("div", { class: "record-status" }, spec.status) : null,
+      stacked ? actionsEl : null));
 }
 
 // recordList stacks record cards 16 apart and, when there are more than

@@ -105,6 +105,12 @@ func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
 			continue
 		}
 		kinds[m.Voice.Kind] = true
+		if m.Voice.Runtime == "remote" {
+			if _, has := cat.VoiceModule(m.ID); has {
+				t.Errorf("%s: a remote plugin has no browser module", m.ID)
+			}
+			continue
+		}
 		b, ok := cat.VoiceModule(m.ID)
 		sum := sha256.Sum256(b)
 		if !ok || int64(len(b)) != m.Voice.Module.Size || hex.EncodeToString(sum[:]) != m.Voice.Module.SHA256 {

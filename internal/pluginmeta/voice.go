@@ -7,17 +7,21 @@ package pluginmeta
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Voice is the declaration block of a plugin with adapter "voice".
 type Voice struct {
 	// Kind is "tts" (text to speech) or "stt" (speech to text).
 	Kind string `yaml:"kind"`
-	// Runtime says where the model runs. Only "browser" exists today; a
-	// server-side runtime can be added later without changing this contract.
+	// Runtime says where the model runs: "browser" (a module in the sandboxed
+	// frame) or "remote" (a text-to-speech service the plugin calls from the
+	// server; tts only). A server-side local runtime can be added later
+	// without changing this contract.
 	Runtime string `yaml:"runtime"`
 	// Version is the version of the model and glue, shown in the settings.
 	Version string `yaml:"version"`
@@ -32,6 +36,23 @@ type Voice struct {
 	Requirements VoiceRequirements `yaml:"requirements"`
 	// Sources lists where the model files can be downloaded from.
 	Sources []VoiceSource `yaml:"sources"`
+	// SampleRate (remote only) is the rate in hertz of the 16-bit mono
+	// audio the plugin's "speak" operation returns.
+	SampleRate int `yaml:"sample_rate"`
+	// Tags (remote only) are the expression tags the service understands,
+	// such as [laughs]. The core offers them to the agent for the spoken
+	// block; it never interprets them.
+	Tags []string `yaml:"tags"`
+	// Disclosure (remote only) tells the user, before they choose the plugin,
+	// what leaves this computer and what does not.
+	Disclosure VoiceDisclosure `yaml:"disclosure"`
+}
+
+// VoiceDisclosure is the plain statement a remote voice plugin makes about the
+// data it sends. The settings page shows it and asks for consent.
+type VoiceDisclosure struct {
+	Sends   string `yaml:"sends" json:"sends"`
+	NotSent string `yaml:"not_sent" json:"not_sent"`
 }
 
 // VoiceChoice is one selectable voice.
@@ -76,6 +97,9 @@ const (
 	maxVoiceChoices = 128
 	maxVoiceSources = 4
 	maxVoiceFiles   = 64
+	maxVoiceTags    = 24
+	// maxDisclosureBytes bounds each half of a remote plugin's disclosure.
+	maxDisclosureBytes = 600
 	// MaxVoiceModuleBytes bounds the plugin's own browser module.
 	MaxVoiceModuleBytes = 4 << 20
 	// MaxVoiceSourceBytes bounds the total download of one source.
@@ -86,6 +110,7 @@ var (
 	voicePathPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}$`)
 	sha256Pattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	languagePattern  = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$`)
+	voiceTagPattern  = regexp.MustCompile(`^\[[a-z]{2,14}( [a-z]{2,14})?\]$`)
 	hostPattern      = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )
 
@@ -105,14 +130,20 @@ func validateVoice(m *Metadata) error {
 	if !slices.Contains([]string{"tts", "stt"}, v.Kind) {
 		return fmt.Errorf("voice kind must be tts or stt")
 	}
-	if v.Runtime != "browser" {
-		return fmt.Errorf("voice runtime must be browser")
+	if !slices.Contains([]string{"browser", "remote"}, v.Runtime) {
+		return fmt.Errorf("voice runtime must be browser or remote")
 	}
 	if len(v.Version) > 64 || !versionPattern.MatchString(v.Version) {
 		return fmt.Errorf("voice version must be semantic versioning")
 	}
 	if err := validateVoiceChoices(v); err != nil {
 		return err
+	}
+	if v.Runtime == "remote" {
+		return validateRemoteVoice(m)
+	}
+	if v.SampleRate != 0 || len(v.Tags) > 0 || v.Disclosure != (VoiceDisclosure{}) {
+		return fmt.Errorf("sample_rate, tags and disclosure are only defined for remote voice plugins")
 	}
 	if err := validateVoiceFile(v.Module, false); err != nil || v.Module.Size > MaxVoiceModuleBytes {
 		return fmt.Errorf("voice module needs a sha256 and a size of at most %d bytes", MaxVoiceModuleBytes)
@@ -142,6 +173,64 @@ func validateVoice(m *Metadata) error {
 		}
 	}
 	return nil
+}
+
+// validateRemoteVoice checks a remote text-to-speech plugin: no module, files
+// or device needs; a fixed audio format; a plain disclosure; and at least one
+// fixed (not setting-driven) destination, so the host it talks to is known
+// before anything is saved.
+func validateRemoteVoice(m *Metadata) error {
+	v := m.Voice
+	if v.Kind != "tts" {
+		return fmt.Errorf("only text-to-speech plugins can be remote")
+	}
+	if v.Module != (VoiceFile{}) || len(v.Sources) > 0 || v.Requirements != (VoiceRequirements{}) {
+		return fmt.Errorf("a remote voice plugin has no module, sources or requirements")
+	}
+	if !slices.Contains([]int{16000, 22050, 24000, 44100}, v.SampleRate) {
+		return fmt.Errorf("remote voice sample_rate must be 16000, 22050, 24000 or 44100")
+	}
+	if len(v.Tags) > maxVoiceTags {
+		return fmt.Errorf("a remote voice plugin lists at most %d tags", maxVoiceTags)
+	}
+	seen := map[string]bool{}
+	for _, t := range v.Tags {
+		if seen[t] || !voiceTagPattern.MatchString(t) {
+			return fmt.Errorf("tag %q must be one or two lower-case words in square brackets", t)
+		}
+		seen[t] = true
+	}
+	for _, text := range []string{v.Disclosure.Sends, v.Disclosure.NotSent} {
+		if strings.TrimSpace(text) == "" || len(text) > maxDisclosureBytes || !utf8.ValidString(text) {
+			return fmt.Errorf("a remote voice plugin must state what it sends and what it does not (up to %d bytes each)", maxDisclosureBytes)
+		}
+	}
+	if !slices.Contains(m.Permissions.Helpers, "http") || len(m.Permissions.Destinations) == 0 {
+		return fmt.Errorf("a remote voice plugin needs the http helper and fixed destinations")
+	}
+	for _, d := range m.Permissions.Destinations {
+		if d.URL == nil || d.FromSetting != nil {
+			return fmt.Errorf("a remote voice plugin's destinations must be fixed addresses, not settings")
+		}
+	}
+	return nil
+}
+
+// RemoteHosts returns the host names a remote voice plugin sends text to, for
+// the consent text. Other plugins return nil.
+func (v *Voice) RemoteHosts(m *Metadata) []string {
+	if v == nil || v.Runtime != "remote" {
+		return nil
+	}
+	var out []string
+	for _, d := range m.Permissions.Destinations {
+		if d.URL != nil {
+			if u, err := url.Parse(*d.URL); err == nil && u.Host != "" && !slices.Contains(out, u.Host) {
+				out = append(out, u.Host)
+			}
+		}
+	}
+	return out
 }
 
 // validateVoiceChoices checks the voice list: tts needs at least one, stt none.

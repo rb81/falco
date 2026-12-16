@@ -69,8 +69,41 @@ function speakerPlayer(onIdle) {
 
 // Speaker is the one shared speaker. state is "idle", "loading" or "speaking";
 // key says what is being spoken (a message id or "live").
+// speakRemote asks the server to speak one chunk through the chosen online
+// voice and hands the audio on as it arrives. Only the text to speak, the voice
+// and the speed are sent; the server adds the key. The audio is 16-bit
+// little-endian mono; a byte left over at the end of a read is kept for the next.
+async function speakRemote(plugin, chunk, voice, speed, onAudio, signal) {
+  const headers = { "X-Falco-Request": "1", "Content-Type": "application/json" };
+  if (csrf) headers["X-Falco-CSRF"] = csrf;
+  const res = await fetch("/api/voice/speak", { method: "POST", headers, credentials: "same-origin", signal,
+    body: JSON.stringify({ text: chunk, plugin: plugin.id, voice, speed }) });
+  if (!res.ok) {
+    let msg = "The online voice failed.";
+    try { const d = await res.json(); if (d && d.error) msg = d.error; } catch (e) { /* keep the generic message */ }
+    throw new Error(msg);
+  }
+  const rate = parseInt(res.headers.get("X-Sample-Rate"), 10) || 24000;
+  const reader = res.body.getReader();
+  let rest = new Uint8Array(0);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const all = new Uint8Array(rest.length + value.length);
+    all.set(rest); all.set(value, rest.length);
+    const n = all.length - (all.length % 2);
+    rest = all.slice(n);
+    if (!n) continue;
+    const view = new DataView(all.buffer, 0, n);
+    const pcm = new Float32Array(n / 2);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = view.getInt16(i * 2, true) / 32768;
+    onAudio(pcm, rate);
+  }
+}
+
 const Speaker = (() => {
-  let tts = null; // the ready voice plugin: {id}
+  let tts = null;
+  let aborter = null; // cancels the running online request // the ready voice plugin: {id}
   let prefs = null;
   const inited = new Set();
   const listeners = new Set();
@@ -91,7 +124,7 @@ const Speaker = (() => {
   // use remembers which voice to speak with and loads its model once.
   async function use(plugin, p, onProgress) {
     tts = plugin; prefs = p;
-    if (!plugin || inited.has(plugin.id)) return;
+    if (!plugin || plugin.remote || inited.has(plugin.id)) return;
     await voiceFrame(plugin.id, "tts").init(onProgress || (() => {}));
     inited.add(plugin.id);
   }
@@ -105,7 +138,7 @@ const Speaker = (() => {
     const r = await api("GET", "/api/voice");
     if (!r.ok || !r.data.available) return fail("Voice is not available in this build.");
     const p = r.data.plugins.find((x) => x.id === r.data.prefs.tts_plugin);
-    if (!p || p.status.state !== "ready" || !p.module_ok) return fail("Choose and download a voice first: Settings, Voice.");
+    if (!p || p.status.state !== "ready" || !p.module_ok) return fail(p && p.remote ? "Finish setting up the online voice first: Settings, Voice." : "Choose and download a voice first: Settings, Voice.");
     try { await use(p, r.data.prefs); } catch (e) { return fail("Could not load the voice: " + e.message); }
     return "";
   }
@@ -116,6 +149,7 @@ const Speaker = (() => {
     queue = [];
     held = null;
     pumping = false;
+    if (aborter) { aborter.abort(); aborter = null; }
     if (tts && voiceFrames.has(tts.id)) voiceFrames.get(tts.id).cancel();
     player.stop();
   }
@@ -146,11 +180,17 @@ const Speaker = (() => {
         const chunk = queue.shift();
         const t0 = performance.now();
         let got = 0;
-        await voiceFrame(tts.id, "tts").speak(chunk, prefs.tts_voice, prefs.speed, (pcm, rate) => {
+        const onAudio = (pcm, rate) => {
           if (mine !== epoch) return;
           got += pcm.length / rate;
           if (held) { held.push([pcm, rate]); heldSec += pcm.length / rate; } else player.push(pcm, rate);
-        });
+        };
+        if (tts.remote) {
+          aborter = new AbortController();
+          await speakRemote(tts, chunk, prefs.tts_voice, prefs.speed, onAudio, aborter.signal);
+        } else {
+          await voiceFrame(tts.id, "tts").speak(chunk, prefs.tts_voice, prefs.speed, onAudio);
+        }
         if (mine !== epoch) return;
         done += chunk.length; audioSec += got; synthSec += (performance.now() - t0) / 1000;
         if (held && !queue.length) flush();

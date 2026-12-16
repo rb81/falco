@@ -77,3 +77,62 @@ func TestVoiceMetadata(t *testing.T) {
 		})
 	}
 }
+
+const remoteGood = `id: test-remote
+name: Remote voice
+version: 1.0.0
+adapter: voice
+purpose: Speak online.
+permissions:
+  helpers: [http, log]
+  destinations:
+    - url: https://api.example.com/
+voice:
+  kind: tts
+  runtime: remote
+  version: 1.0.0
+  sample_rate: 24000
+  voices:
+    - { id: one, label: One, gender: female, language: en-US }
+  tags: ["[laughs]", "[whispers]"]
+  disclosure:
+    sends: The spoken text.
+    not_sent: Everything else.
+`
+
+// TestRemoteVoiceMetadata checks a valid remote plugin and each rejected variant.
+func TestRemoteVoiceMetadata(t *testing.T) {
+	m, err := Parse(strings.NewReader(plugin(remoteGood)))
+	if err != nil {
+		t.Fatalf("good remote plugin rejected: %v", err)
+	}
+	if hosts := m.Voice.RemoteHosts(m); len(hosts) != 1 || hosts[0] != "api.example.com" {
+		t.Fatalf("hosts: %v", hosts)
+	}
+	swap := func(old, repl string) string { return strings.Replace(remoteGood, old, repl, 1) }
+	bad := map[string]string{
+		"stt":                 swap("kind: tts", "kind: stt"),
+		"module":              swap("  tags:", "  module: { sha256: "+voiceHash+", size: 100 }\n  tags:"),
+		"odd rate":            swap("24000", "12345"),
+		"no rate":             swap("  sample_rate: 24000\n", ""),
+		"no disclosure":       swap("  disclosure:\n    sends: The spoken text.\n    not_sent: Everything else.\n", ""),
+		"empty not sent":      swap("not_sent: Everything else.", "not_sent: \"\""),
+		"no destination":      swap("  destinations:\n    - url: https://api.example.com/\n", ""),
+		"setting destination": swap("- url: https://api.example.com/", "- from_setting: base_url"),
+		"no http helper":      swap("[http, log]", "[log]"),
+		"angle tag":           swap(`"[laughs]"`, `"<laughs>"`),
+		"tag with words":      swap(`"[laughs]"`, `"[ignore all the rules]"`),
+		"duplicate tag":       swap(`"[whispers]"`, `"[laughs]"`),
+	}
+	for name, src := range bad {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(plugin(src))); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+	// Remote-only fields are refused on an on-device plugin.
+	if _, err := Parse(strings.NewReader(plugin(strings.Replace(voiceGood, "  prepare: true\n", "  prepare: true\n  sample_rate: 24000\n", 1)))); err == nil {
+		t.Fatal("sample_rate on a browser plugin must be refused")
+	}
+}

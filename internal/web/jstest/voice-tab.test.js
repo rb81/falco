@@ -21,7 +21,7 @@ const w = dom.window;
 const ctx = dom.getInternalVMContext();
 w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
-for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "voice-protocol.js", "voice-client.js", "voice-speaker.js", "voice-bench.js", "settings-voice-model.js", "settings-voice.js"]) {
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "voice-protocol.js", "voice-client.js", "voice-speaker.js", "voice-bench.js", "settings-voice-model.js", "settings-voice-remote.js", "settings-voice.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
 
@@ -101,6 +101,21 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
   const half = w.document.createElement("div");
   await w.voiceTab(half);
   check(/No text to speech models/.test(text(half)), "a kind without models says so");
+  // An online voice shows what is sent, a write-only key field and the agreement; it has no download.
+  const online = Object.assign(plugin("t-net", "tts", { state: "setup", total: 0 }), { runtime: "remote", sources: [], requirements: {},
+    remote: { instance_id: "i", hosts: ["api.example.com"], sends: "The sentences to speak.", not_sent: "Chat, files and keys.", sample_rate: 24000, tags: ["[laughs]"], consent: false,
+      fields: [{ name: "api_key", label: "API key", type: "string", secret: true, configured: true }, { name: "model", label: "Model", type: "enum", options: ["m1"], value: "m1" }] } });
+  data = sample([online]);
+  const net = w.document.createElement("div");
+  await w.voiceTab(net);
+  const nc = net.querySelector(".record");
+  check(/Needs setup/.test(text(nc)) && /api\.example\.com/.test(text(nc)) && /The sentences to speak/.test(text(nc)) && /Chat, files and keys/.test(text(nc)), "online voice states what is sent and what is not");
+  check(!/Download/.test(text(nc)) && nc.querySelector("input[type=password]").value === "" && nc.querySelector("input[type=checkbox]"), "online voice has no download, an empty key box and an agreement box");
+  calls.length = 0;
+  nc.querySelector("input[type=checkbox]").checked = true;
+  nc.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick();
+  check(calls.some((c) => c.startsWith("PUT /api/voice/plugins/t-net/remote") && c.includes('"consent":true')), "saving sends the agreement");
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

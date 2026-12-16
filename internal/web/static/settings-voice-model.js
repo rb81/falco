@@ -65,7 +65,10 @@ function voiceStatus(p) {
 function voiceCard(p, ctx) {
   const st = p.status.state;
   const licences = [...new Set(p.sources.map((s) => s.licence).filter(Boolean))];
-  const facts = [voiceSize(p.status.total), "version " + p.version, p.kind === "tts" && p.voices.length ? p.voices.length + (p.voices.length === 1 ? " voice" : " voices") : "", voiceNeeds(p) ? "needs " + voiceNeeds(p) : ""];
+  const rows = [["Download size", voiceSize(p.status.total)], ["Version", p.version]];
+  if (p.kind === "tts" && p.voices.length) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
+  if (voiceNeeds(p)) rows.push(["Needs", voiceNeeds(p)]);
+  if (licences.length) rows.push(["Licence", licences.join(", ")]);
   const label = (t) => ({ "aria-label": t + " " + p.name });
   const details = button("Sources & details", () => ctx.approve(p, false), "small ghost", label("Sources and details of"));
   let actions;
@@ -73,8 +76,8 @@ function voiceCard(p, ctx) {
   else if (st === "ready") actions = [button("Delete files", () => ctx.remove(p), "small ghost danger", label("Delete the files of")), details];
   else actions = [button(st === "error" ? "Retry" : "Download (" + voiceSize(p.status.total) + ")", () => ctx.approve(p, true), "small primary", label(st === "error" ? "Retry the download of" : "Download")),
     st === "partial" ? button("Delete files", () => ctx.remove(p), "small ghost danger", label("Delete the files of")) : null, details];
-  return recordCard({ title: p.name, label: p.name, text: p.purpose, status: voiceStatus(p), actions, facts,
-    pills: [pill(p.kind === "tts" ? "Text to speech" : "Speech recognition", "info")].concat(licences.map((l) => pill(l))) });
+  return recordCard({ title: p.name, label: p.name, text: p.purpose, status: voiceStatus(p), actions, stacked: true, table: settingsFacts(rows),
+    pills: [pill(p.kind === "tts" ? "Text to speech" : "Speech recognition", "info")] });
 }
 
 // voiceDialog asks the user to approve downloading one or more models and

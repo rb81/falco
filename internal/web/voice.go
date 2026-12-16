@@ -19,6 +19,7 @@ func (s *Server) voiceRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/voice/plugins/{id}/download", s.downloadVoice)
 	m.HandleFunc("POST /api/voice/plugins/{id}/cancel", s.cancelVoiceDownload)
 	m.HandleFunc("DELETE /api/voice/plugins/{id}/files", s.deleteVoiceFiles)
+	s.remoteRoutes(m)
 }
 
 // getVoice reports whether voice is available, the saved choices and every
