@@ -240,3 +240,36 @@ func TestRecommendedRecognitionIsDefault(t *testing.T) {
 		t.Fatalf("saved choice replaced: %q", got)
 	}
 }
+
+// TestReplyDepthSaved checks the reply depth is saved, defaults to deep and
+// refuses unknown values.
+func TestReplyDepthSaved(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	depth := func() string {
+		var cur struct {
+			Prefs struct {
+				Depth string `json:"reply_depth"`
+			} `json:"prefs"`
+		}
+		decode(t, c.must(http.StatusOK, "GET", "/api/voice", nil), &cur)
+		return cur.Prefs.Depth
+	}
+	put := func(want int, d string) {
+		c.must(want, "PUT", "/api/voice", map[string]any{"stt_plugin": "", "tts_plugin": "", "tts_voice": "", "speed": 1.0, "overrides": map[string]string{}, "reply_depth": d})
+	}
+	if got := depth(); got != "deep" {
+		t.Fatalf("default: %q", got)
+	}
+	put(http.StatusOK, "fast")
+	if got := depth(); got != "fast" {
+		t.Fatalf("saved: %q", got)
+	}
+	put(http.StatusBadRequest, "instant")
+	put(http.StatusOK, "")
+	if got := depth(); got != "deep" {
+		t.Fatalf("empty means deep: %q", got)
+	}
+}

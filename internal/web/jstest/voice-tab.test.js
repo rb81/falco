@@ -92,6 +92,15 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
   check(calls.some((c) => c.startsWith("POST /api/voice/plugins/s-none/download") && c.includes("models.example.com")), "approving sends the download with the hosts");
   check(w.document.querySelector("dialog") === null, "dialog closes");
 
+  // The reply depth is offered and saved with the other choices.
+  data = sample([plugin("only-stt", "stt", {})]);
+  const dep = w.document.createElement("div");
+  await w.voiceTab(dep);
+  check(/Reply depth/.test(text(dep)), "reply depth is offered");
+  calls.length = 0;
+  dep.querySelector("form.voice-choices").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick();
+  check(calls.some((c) => c.startsWith("PUT /api/voice ") && c.includes('"reply_depth":"deep"')), "saving sends the reply depth");
   // Empty states.
   data = sample([]);
   const empty = w.document.createElement("div");

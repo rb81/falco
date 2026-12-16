@@ -78,6 +78,7 @@ async function voiceTab(box) {
     const opts = (k) => [{ value: "", label: "None" }].concat(kinds(k).map((p) => ({ value: p.id, label: p.name })));
     const voicesOf = (id) => { const p = d.plugins.find((x) => x.id === id); return p ? p.voices.map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") })) : []; };
     const stt = select(opts("stt"), d.prefs.stt_plugin, () => sync(), "Speech recognition");
+    const depth = select([{ value: "deep", label: "Deeper answers (the model thinks as usual)" }, { value: "fast", label: "Faster answers (less thinking)" }], d.prefs.reply_depth || "deep", null, "Reply depth");
     const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, null, "Voice");
     const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Text to speech");
     const search = input("search", "", { placeholder: "Type a name, accent or style" });
@@ -195,13 +196,14 @@ async function voiceTab(box) {
         field("Speech recognition", stt.el, "Turns what you say into text."),
         field("Text to speech", tts.el, "Speaks the agent's short replies aloud."),
         searchField, field("Voice", voice.el), voiceNote,
-        field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
+        field("Speed", speed, "From 0.5 (slow) to 2 (fast)."),
+        field("Reply depth", depth.el, "In voice mode, \"faster\" asks the model to think less before it answers. Replies start sooner but may be less thorough. Models that cannot adjust their thinking ignore it.")),
       h("div", { class: "voice-actions" }, tryBtn, recBtn, benchBtn), say, benchOut],
       foot: save }));
     findVoices();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const prefs = { tts_plugin: tts.value, tts_voice: tts.value ? voice.value : "", stt_plugin: stt.value, speed: parseFloat(speed.value), overrides: latest.prefs.overrides };
+      const prefs = { tts_plugin: tts.value, tts_voice: tts.value ? voice.value : "", stt_plugin: stt.value, speed: parseFloat(speed.value), reply_depth: depth.value, overrides: latest.prefs.overrides };
       const r = await busy(save, "Saving…", () => api("PUT", "/api/voice", prefs));
       if (!r.ok) { failIn(out, errMsg(r)); return; }
       setSlot(out);

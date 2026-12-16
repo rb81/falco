@@ -54,6 +54,22 @@ func WithStream(ctx context.Context, fn func(Event)) context.Context {
 	return context.WithValue(ctx, streamKey{}, fn)
 }
 
+type effortKey struct{}
+
+// WithReasoningEffort returns a context whose conversation calls ask the model
+// to think at the given effort (low, medium or high) for that call only. It is
+// best effort: it is sent only when the plugin declares reasoning support and
+// the provider has not refused it, and a refusal never fails the call.
+func WithReasoningEffort(ctx context.Context, effort string) context.Context {
+	return context.WithValue(ctx, effortKey{}, effort)
+}
+
+// effortFrom returns the effort set by WithReasoningEffort, or "".
+func effortFrom(ctx context.Context) string {
+	e, _ := ctx.Value(effortKey{}).(string)
+	return e
+}
+
 // streamFrom returns the callback set by WithStream, or nil.
 func streamFrom(ctx context.Context) func(Event) {
 	fn, _ := ctx.Value(streamKey{}).(func(Event))

@@ -15,6 +15,7 @@ import (
 	"falco/internal/orchestrator"
 	"falco/internal/redact"
 	"falco/internal/runner"
+	"falco/internal/voice"
 	"falco/internal/web"
 	"falco/internal/workers"
 	"falco/internal/workertools"
@@ -59,6 +60,9 @@ func (m *chatModel) Next(ctx context.Context, req orchestrator.ConversationReque
 		if req.VoiceInstructions != "" && m.voice != nil {
 			tap = &voiceTap{hooks: m.voice, hub: m.hub, id: id, redactor: m.redactor}
 			s.tap = tap
+			if prefs, err := m.voice.prefs.Get(ctx); err == nil && prefs.ReplyDepth == voice.DepthFast {
+				ctx = inference.WithReasoningEffort(ctx, "low")
+			}
 		}
 		ctx = inference.WithStream(ctx, s.add)
 		defer s.finish()

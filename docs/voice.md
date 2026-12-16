@@ -60,6 +60,18 @@ and write the full answer. It cannot widen permissions; fixed policy wins.
 - **Bad block**: longer than 1 KiB, empty, repeated or unclosed means ordinary
   text; only the first block counts.
 
+## Reply depth
+
+Settings, Voice has a **Reply depth** choice. *Deeper* leaves the model alone.
+*Faster* asks it to think less (reasoning effort `low`) on voice-mode turns
+only, so replies start sooner. It is best effort: it is sent only if the
+inference plugin declares `reasoning`, and a provider that rejects it is
+retried once without it and not asked again until restart. It is stored in
+`voice_options` (schema 27).
+
+The speech recognition plugin that declares `recommended: true` is the default
+until you choose another.
+
 ## Plugins and the adapter
 
 The `voice` adapter owns the fixed operations (`prepare`), input and output

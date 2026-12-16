@@ -427,6 +427,30 @@ var refusedStructure sync.Map
 // keep the lenient reply parser, so a missing format costs nothing.
 func (c *Client) chatAdapted(ctx context.Context, cfg ModelConfig, req Request) (*Response, error) {
 	key := c.instanceID + "\x00" + cfg.Model
+	if effort := effortFrom(ctx); effort != "" && req.Reasoning == nil {
+		if _, refused := refusedEffort.Load(key); !refused {
+			if p, err := c.prepare(ctx); err == nil && hasDeclared(p.meta.Supports, "reasoning") {
+				asked := req
+				asked.Reasoning = &Reasoning{Effort: effort}
+				resp, err := c.chatStructured(ctx, cfg, key, asked)
+				var perr *Error
+				if err != nil && errors.As(err, &perr) && perr.Code == "invalid_request" {
+					refusedEffort.Store(key, true)
+					return c.chatStructured(ctx, cfg, key, req)
+				}
+				return resp, err
+			}
+		}
+	}
+	return c.chatStructured(ctx, cfg, key, req)
+}
+
+// refusedEffort remembers instance+model pairs whose provider turned down a
+// reasoning effort, so later calls skip it. It lives for the process only.
+var refusedEffort sync.Map
+
+// chatStructured is chatAdapted without the reasoning step.
+func (c *Client) chatStructured(ctx context.Context, cfg ModelConfig, key string, req Request) (*Response, error) {
 	if _, refused := refusedStructure.Load(key); refused {
 		return c.Chat(ctx, stripStructure(req, true, true))
 	}

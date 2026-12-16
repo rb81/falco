@@ -33,7 +33,17 @@ type Prefs struct {
 	STTPlugin string            `json:"stt_plugin"`
 	Speed     float64           `json:"speed"`
 	Overrides map[string]string `json:"overrides"`
+	// ReplyDepth is "deep" (the model thinks as it normally does) or "fast"
+	// (it is asked to think less, so spoken answers start sooner). Empty means
+	// deep.
+	ReplyDepth string `json:"reply_depth"`
 }
+
+// Reply depths.
+const (
+	DepthDeep = "deep"
+	DepthFast = "fast"
+)
 
 // PrefsStore reads and writes the preferences row.
 type PrefsStore struct{ db *sql.DB }
@@ -47,6 +57,10 @@ func (s *PrefsStore) Get(ctx context.Context) (Prefs, error) {
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT tts_plugin, tts_voice, stt_plugin, speed, overrides_json FROM voice_prefs WHERE id = 1`).
 		Scan(&p.TTSPlugin, &p.TTSVoice, &p.STTPlugin, &p.Speed, &raw)
+	p.ReplyDepth = DepthDeep
+	if depthErr := s.db.QueryRowContext(ctx, `SELECT reply_depth FROM voice_options WHERE id = 1`).Scan(&p.ReplyDepth); depthErr != nil && !errors.Is(depthErr, sql.ErrNoRows) {
+		return Prefs{}, fmt.Errorf("read voice preferences: %w", depthErr)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -69,6 +83,9 @@ func (p Prefs) Validate() error {
 	}
 	if p.TTSVoice != "" && !voiceIDShape.MatchString(p.TTSVoice) {
 		return errors.New("voice: invalid voice id")
+	}
+	if p.ReplyDepth != "" && p.ReplyDepth != DepthDeep && p.ReplyDepth != DepthFast {
+		return errors.New("voice: reply depth must be deep or fast")
 	}
 	if !(p.Speed >= MinSpeed && p.Speed <= MaxSpeed) {
 		return fmt.Errorf("voice: speed must be between %.1f and %.1f", MinSpeed, MaxSpeed)
@@ -112,6 +129,14 @@ func (s *PrefsStore) Save(ctx context.Context, p Prefs) error {
 	raw, err := json.Marshal(p.Overrides)
 	if err != nil || len(raw) > 4096 {
 		return errors.New("voice: overrides are too large")
+	}
+	depth := p.ReplyDepth
+	if depth == "" {
+		depth = DepthDeep
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO voice_options(id, reply_depth) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET reply_depth = excluded.reply_depth`, depth); err != nil {
+		return fmt.Errorf("save voice preferences: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO voice_prefs(id, tts_plugin, tts_voice, stt_plugin, speed, overrides_json)
 		VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET tts_plugin = excluded.tts_plugin,

@@ -400,3 +400,55 @@ func TestCatalogKeepsOlderCache(t *testing.T) {
 		t.Fatalf("CachedModels: %+v", got)
 	}
 }
+
+// TestReasoningEffortPerCall checks the per-call effort reaches the provider,
+// is not sent without being asked, and that a provider that rejects it is
+// retried once without it and not asked again.
+func TestReasoningEffortPerCall(t *testing.T) {
+	var bodies []map[string]any
+	reject := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b map[string]any
+		_ = json.Unmarshal(raw, &b)
+		bodies = append(bodies, b)
+		if _, asked := b["reasoning_effort"]; asked && reject {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"unknown parameter"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer srv.Close()
+	c := newEnv(t).compat(t, "p-effort", srv.URL, false)
+	m, err := NewConversationModel(c, ModelConfig{Model: "effort-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := func() map[string]any { return bodies[len(bodies)-1] }
+
+	if _, err := m.Next(context.Background(), conversationRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := last()["reasoning_effort"]; ok {
+		t.Fatal("effort sent without being asked")
+	}
+	ctx := WithReasoningEffort(context.Background(), "low")
+	if _, err := m.Next(ctx, conversationRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if last()["reasoning_effort"] != "low" {
+		t.Fatalf("effort not sent: %v", last())
+	}
+
+	reject = true
+	m2, _ := NewConversationModel(c, ModelConfig{Model: "no-effort-model"})
+	before := len(bodies)
+	if _, err := m2.Next(ctx, conversationRequest()); err != nil || len(bodies) != before+2 {
+		t.Fatalf("first refusal: %v, %d calls", err, len(bodies)-before)
+	}
+	before = len(bodies)
+	if _, err := m2.Next(ctx, conversationRequest()); err != nil || len(bodies) != before+1 {
+		t.Fatalf("asked again after refusal: %v, %d calls", err, len(bodies)-before)
+	}
+}
