@@ -144,3 +144,12 @@ func TestDownloadServeDelete(t *testing.T) {
 		t.Fatalf("overview %+v", info)
 	}
 }
+
+// TestPrefsKeepVoiceIDCase checks that an online voice id with capital letters,
+// as services hand them out, passes the shape check.
+func TestPrefsKeepVoiceIDCase(t *testing.T) {
+	p := Prefs{TTSPlugin: "p", TTSVoice: "cgSgspJ2msm6clMCkdW9", Speed: 1}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("mixed-case voice id rejected: %v", err)
+	}
+}

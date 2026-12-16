@@ -22,7 +22,7 @@ const (
 
 var (
 	idPattern    = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-	voiceIDShape = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	voiceIDShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 )
 
 // Prefs are the saved choices. Overrides maps a source id to a replacement

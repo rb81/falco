@@ -2,7 +2,7 @@
 ---
 id: tts-elevenlabs
 name: Text to speech (ElevenLabs, remote)
-version: 1.1.2
+version: 1.1.3
 adapter: voice
 purpose: Speak replies aloud with natural ElevenLabs voices that understand tone tags such as [laughs]. Only the short spoken text is sent to ElevenLabs; it needs your own ElevenLabs API key.
 permissions:
@@ -21,8 +21,8 @@ settings:
     help: Stored encrypted. Create a restricted key with Text to Speech (access) and Voices (read), so your voices can be listed.
     type: secret
   - name: model
-    label: Model
-    help: v4 Turbo is the fastest; the others sound richer or cover more languages. Free ElevenLabs plans may only allow some models; if one is refused, pick another.
+    label: Voice engine
+    help: The ElevenLabs engine that makes the speech. v4 Turbo is the fastest; the others sound richer or cover more languages. Free ElevenLabs plans may only allow some engines; if one is refused, pick another.
     type: enum
     options: [eleven_v4_turbo, eleven_v4, eleven_v3, eleven_flash_v2_5, eleven_multilingual_v2]
   - name: consent

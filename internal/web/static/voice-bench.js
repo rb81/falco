@@ -117,10 +117,13 @@ async function voiceBench(ids, opts, say) {
   report.idle_page = idle.page;
   let audio = null; // the first sentence as heard by the recogniser
   if (ids.tts) {
-    const frame = (() => { if (voiceFrames.has(ids.tts)) voiceFrames.get(ids.tts).destroy(); return voiceFrame(ids.tts, "tts"); })();
+    // An online voice has nothing to load; it is timed through the server.
+    const frame = opts.ttsRemote
+      ? { init: async (cb) => { cb({ stage: "in the page frame" }); }, speak: (text, voice, speed, onAudio) => speakRemote({ id: ids.tts }, text, voice, speed, onAudio) }
+      : (() => { if (voiceFrames.has(ids.tts)) voiceFrames.get(ids.tts).destroy(); return voiceFrame(ids.tts, "tts"); })();
     say("Loading the speech model…");
-    let tWhere = "";
-    const init = await benchStep(() => frame.init((p) => { if (/^in (a worker|the page frame)$/.test(p && p.stage)) tWhere = p.stage; }));
+    let tWhere = opts.ttsRemote ? "online" : "";
+    const init = await benchStep(() => frame.init((p) => { if (!opts.ttsRemote && /^in (a worker|the page frame)$/.test(p && p.stage)) tWhere = p.stage; }));
     report.tts = { plugin: ids.tts, runs: tWhere, load_ms: init.ms, load_error: init.error, load_page: init.page, sentences: [] };
     if (!init.error) {
       for (const [i, text] of BENCH_SENTENCES.entries()) {

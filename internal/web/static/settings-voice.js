@@ -161,7 +161,7 @@ async function voiceTab(box) {
       const status = benchOut.firstChild;
       const usable = (id) => { const x = latest.plugins.find((p) => p.id === id); return x && x.status.state === "ready" && x.module_ok ? id : ""; };
       try {
-        const rep = await voiceBench({ tts: usable(tts.value), stt: usable(stt.value) }, { voice: voice.value, speed: speedNow() }, (t) => { status.textContent = t; });
+        const rep = await voiceBench({ tts: usable(tts.value), stt: usable(stt.value) }, { voice: voice.value, speed: speedNow(), ttsRemote: !!(latest.plugins.find((x) => x.id === tts.value) || {}).remote }, (t) => { status.textContent = t; });
         const text = JSON.stringify(rep, null, 2);
         benchOut.replaceChildren(h("p", { class: "hint" }, "Done. Copy this result when comparing models or reporting a slowdown. It holds no audio or personal data."),
           h("pre", { class: "bench-result", tabindex: "0", "aria-label": "Speed test result" }, text),
