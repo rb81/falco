@@ -231,8 +231,7 @@ func (c *Client) Speak(ctx context.Context, pluginID, voice string, speed float6
 	call.Operation = "speak"
 	call.Request = map[string]any{"text": text, "voice": voice, "speed": speed, "settings": settings,
 		"configured_secrets": st.inst.ConfiguredSecrets}
-	call.Limits = pluginrt.Limits{Timeout: speakTimeout, MaxStreamEvents: maxSpeakEvents,
-		MaxStreamTotalBytes: maxSpeakBytes * 4 / 3 * 2, MaxStreamHTTPBytes: 48 << 20}
+	call.Limits = SpeakLimits()
 	call.State = pluginrt.NewMemoryStateStore()
 	total := 0
 	call.OnEmit = func(raw json.RawMessage) error {
@@ -302,4 +301,13 @@ func (c *Client) RemoteTags(ctx context.Context, pluginID string) []string {
 		return nil
 	}
 	return p.Meta.Voice.Tags
+}
+
+// SpeakLimits are the runtime ceilings for one speak call. Audio travels as
+// base64 (a third larger than the audio), and the runtime rejects a total
+// above 16 MiB, so the budget is the audio limit plus the base64 overhead and
+// a little room for the JSON around it.
+func SpeakLimits() pluginrt.Limits {
+	return pluginrt.Limits{Timeout: speakTimeout, MaxStreamEvents: maxSpeakEvents,
+		MaxStreamTotalBytes: maxSpeakBytes*4/3 + 1<<20, MaxStreamHTTPBytes: 48 << 20}
 }

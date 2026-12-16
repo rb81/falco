@@ -17,6 +17,7 @@ import (
 
 	"falco/internal/httpegress"
 	"falco/internal/pluginrt"
+	"falco/internal/voice"
 )
 
 // elTransport records the request and replies with a canned body in chunks.
@@ -61,7 +62,7 @@ func runEL(t *testing.T, tr *elTransport, settings map[string]any, secrets []str
 			Destinations:   []pluginrt.ApprovedDestination{{Scheme: "https", Hostname: "api.elevenlabs.io", Port: 443}},
 			SecretBindings: []pluginrt.SecretBinding{{Setting: "api_key", Scheme: "https", Hostname: "api.elevenlabs.io", Port: 443, Header: "xi-api-key"}}},
 		Secrets: map[string]string{"api_key": "sk_test_key"},
-		State:   pluginrt.NewMemoryStateStore(), HTTPClient: tr,
+		State:   pluginrt.NewMemoryStateStore(), HTTPClient: tr, Limits: voice.SpeakLimits(),
 		OnEmit: func(raw json.RawMessage) error {
 			var ev map[string]any
 			_ = json.Unmarshal(raw, &ev)
