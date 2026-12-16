@@ -81,7 +81,7 @@ async function voiceTab(box) {
     const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, null, "Voice");
     const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Text to speech");
     const search = input("search", "", { placeholder: "Type a name, accent or style" });
-    const searchField = field("Search voices", search, "Searches the voices in your account at the online service. Only the key and your search word are sent.");
+    const searchField = field("Search voices", search, "Filters your account's voices by name, accent or style (not models; the model is set on the card below). Only the key and your search word are sent.");
     const voiceNote = h("p", { class: "hint", "aria-live": "polite" });
     // accountVoices is the chosen online plugin when it can list the account's voices and is ready.
     const accountVoices = () => { const t = latest.plugins.find((x) => x.id === tts.value); return t && t.remote && t.remote.account_voices && t.status.state === "ready" ? t : null; };
@@ -100,10 +100,13 @@ async function voiceTab(box) {
       if (!accountVoices() || accountVoices().id !== t.id) { voiceNote.textContent = ""; return; }
       if (!r.ok) { voice.setOptions(keep ? [{ value: keep, label: "Current voice" }] : []); voiceNote.textContent = "Could not load your voices: " + errMsg(r); return; }
       const list = (r.data.voices || []).map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") }));
-      if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: (voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label });
+      const found = list.length;
+      if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: ((voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label) + " (saved choice)" });
       voice.setOptions(list);
       if (keep && list.some((o) => o.value === keep)) voice.value = keep;
-      voiceNote.textContent = list.length ? "" : "No voices matched.";
+      const q = search.value.trim();
+      voiceNote.textContent = found ? found + " voice" + (found === 1 ? "" : "s") + (q ? " match “" + q + "”." : " in your account.")
+        : (q ? "No voice in your account matches “" + q + "”. Clear the box to see them all." : "Your account has no voices yet.");
     }
     // The search runs as you type, after a short pause, and at once on Enter.
     let searchTimer = 0;
