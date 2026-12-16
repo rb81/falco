@@ -66,6 +66,9 @@ func fakeSMTP(conn net.Conn, cfg *tls.Config, rcptCode, endReply string, got *[]
 	}
 }
 
+// smtpReplyRef, when set by a test, is sent as the request's reply_ref.
+var smtpReplyRef string
+
 // runSMTPPlugin sends one message through the bundled plugin.
 func runSMTPPlugin(t *testing.T, subject, password, rcptCode, endReply string) ([]string, string, error) {
 	t.Helper()
@@ -98,6 +101,7 @@ func runSMTPPlugin(t *testing.T, subject, password, rcptCode, endReply string) (
 			"subject":         subject,
 			"body":            "Line one\n.\nlast",
 			"idempotency_key": "abc-123",
+			"reply_ref":       smtpReplyRef,
 			"settings":        map[string]any{"from_address": "me@example.com", "username": "me"},
 		},
 		Permissions: Permissions{
@@ -161,5 +165,25 @@ func TestSMTPPluginErrors(t *testing.T) {
 				t.Fatalf("want %s, got %v", c.want, err)
 			}
 		})
+	}
+}
+
+// TestSMTPPluginThreadsReplies checks a reply carries In-Reply-To and
+// References, and that junk in the reference is ignored rather than sent.
+func TestSMTPPluginThreadsReplies(t *testing.T) {
+	smtpReplyRef = "<a@x.org> <b@x.org> not-an-id <c@x.org>\r\nBcc: evil@example.org"
+	t.Cleanup(func() { smtpReplyRef = "" })
+	got, _, err := runSMTPPlugin(t, "Re: Hi", "secret", "250 ok", "250 ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(got, "\n")
+	for _, want := range []string{"In-Reply-To: <c@x.org>", "References: <a@x.org> <b@x.org> <c@x.org>"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "evil@example.org") {
+		t.Errorf("injected text reached the headers:\n%s", all)
 	}
 }

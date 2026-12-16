@@ -291,3 +291,82 @@ func TestReceiverLoop(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// replyPlugin is a mail channel that receives and can send replies.
+const replyPlugin = `/*
+---
+id: testmail
+name: Test mail
+version: 1.0.0
+adapter: channel
+purpose: Test channel.
+identifiers: [email]
+replies: true
+permissions:
+  helpers: [log]
+inbound:
+  scale: [malicious, undetermined, benign]
+  checks: [Phishing]
+  quarantine_at: undetermined
+  watch: true
+---
+*/
+throw new Error('not executed');`
+
+// TestReplyKeepsTheConversation checks that a reply hands the plugin the
+// stored reply reference, takes a default subject, survives being held, and
+// is refused for unknown, quarantined or never-received messages.
+func TestReplyKeepsTheConversation(t *testing.T) {
+	ctx := context.Background()
+	f := newFixtureWith(t, "send", replyPlugin, Options{Judge: &fakeJudge{}})
+	var sent []map[string]any
+	f.eng.reply = func(c pluginrt.Call) (json.RawMessage, error) {
+		switch c.Operation {
+		case "fetch":
+			return json.RawMessage(`{"cursor":"c","more":false,"messages":[` +
+				`{"id":"1","from":{"identifier":"eve@example.com"},"subject":"Lunch?","body":"hi","reply_ref":"<a@x> <b@x>"},` +
+				`{"id":"2","from":{"identifier":"bad@example.com"},"subject":"Bad","body":"verdict:malicious","reply_ref":"<q@x>"}]}`), nil
+		case "send":
+			sent = append(sent, c.Request.(map[string]any))
+			return json.RawMessage(`{"provider_ref":"ok"}`), nil
+		}
+		return nil, errors.New("unexpected " + c.Operation)
+	}
+	if n, err := f.client.Poll(ctx, "mail"); err != nil || n != 2 {
+		t.Fatalf("poll: %d %v", n, err)
+	}
+	f.approve(t, "eve@example.com")
+	to := `"recipients":[{"identifier":"eve@example.com"}],"body":"Noon works."`
+
+	out, err := f.exec(t, "send", `{`+to+`,"in_reply_to":1}`)
+	if err != nil || !strings.Contains(out, `"sent"`) || len(sent) != 1 {
+		t.Fatalf("reply: %v %s", err, out)
+	}
+	if sent[0]["reply_ref"] != "<a@x> <b@x>" || sent[0]["subject"] != "Re: Lunch?" {
+		t.Fatalf("plugin request: %v", sent[0])
+	}
+	if _, err := f.exec(t, "send", `{`+to+`}`); err != nil || sent[1]["reply_ref"] != nil {
+		t.Fatalf("plain send carried a reference: %v %v", err, sent)
+	}
+
+	// A held reply is delivered later with the same reference.
+	held, err := f.exec(t, "send", `{"recipients":[{"identifier":"new@example.com"}],"body":"Hello","in_reply_to":1}`)
+	if err != nil || !strings.Contains(held, `"held"`) {
+		t.Fatalf("held: %v %s", err, held)
+	}
+	f.approve(t, "new@example.com")
+	msgs, _ := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+	if len(msgs) != 1 || msgs[0].ReplyTo != 1 {
+		t.Fatalf("held message: %+v", msgs)
+	}
+	if err := f.client.Release(ctx, msgs[0].ID); err != nil || sent[len(sent)-1]["reply_ref"] != "<a@x> <b@x>" {
+		t.Fatalf("release: %v %v", err, sent)
+	}
+
+	// Quarantined, missing and outgoing messages cannot be replied to.
+	for _, id := range []string{"2", "99", "3"} {
+		if _, err := f.exec(t, "send", `{`+to+`,"in_reply_to":`+id+`}`); !errors.Is(err, ErrInvalidArguments) {
+			t.Fatalf("reply to %s: %v", id, err)
+		}
+	}
+}

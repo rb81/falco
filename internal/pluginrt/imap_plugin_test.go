@@ -222,7 +222,7 @@ func TestIMAPPluginFetch(t *testing.T) {
 	m := msgs[0].(map[string]any)
 	from := m["from"].(map[string]any)
 	if m["id"] != "7:4" || m["subject"] != "Hello world é" || from["name"] != "Renée Dupont" || from["identifier"] != "renee@example.org" ||
-		m["thread_id"] != "<m1@example.org>" || m["date"] != "2025-06-03T10:00:00.000Z" {
+		m["thread_id"] != "<m1@example.org>" || m["reply_ref"] != "<m1@example.org>" || m["date"] != "2025-06-03T10:00:00.000Z" {
 		t.Fatalf("headers: %v", m)
 	}
 	body := str(m["body"])
@@ -311,5 +311,25 @@ func TestIMAPPluginIdle(t *testing.T) {
 	out, err = callIMAP(t, f, "watch", map[string]any{"cursor": "7:3", "wait_seconds": 0})
 	if err != nil || out["changed"] != false {
 		t.Fatalf("zero wait: %v %v", out, err)
+	}
+}
+
+// TestIMAPReplyRefKeepsNewestIDs checks the reply reference is the References
+// chain plus the message's own id, and that a long chain drops the oldest ids.
+func TestIMAPReplyRefKeepsNewestIDs(t *testing.T) {
+	var refs []string
+	for i := 0; i < 60; i++ {
+		refs = append(refs, fmt.Sprintf("<%02d-%s@example.org>", i, strings.Repeat("x", 30)))
+	}
+	mail := "From: bob@example.org\r\nSubject: chain\r\nReferences: " + strings.Join(refs, " ") +
+		"\r\nMessage-ID: <own@example.org>\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+	f := &fakeIMAP{validity: 7, password: "secret", mails: map[int]string{3: "Subject: old\r\n\r\nold", 4: mail}}
+	out, err := callIMAP(t, f, "fetch", map[string]any{"cursor": "7:3", "max": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := str(out["messages"].([]any)[0].(map[string]any)["reply_ref"])
+	if len(ref) > 900 || !strings.HasSuffix(ref, " <own@example.org>") || !strings.Contains(ref, "<59-") || strings.Contains(ref, "<00-") {
+		t.Fatalf("reply_ref: %q", ref)
 	}
 }

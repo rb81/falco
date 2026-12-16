@@ -50,6 +50,9 @@ type Metadata struct {
 	Actions     []Action `yaml:"actions"`
 	// Inbound declares that a channel can receive messages; see channel.go.
 	Inbound *Inbound `yaml:"inbound"`
+	// Replies (channel only) says the send operation accepts a reply_ref, so a
+	// message can be sent as an answer in an existing conversation.
+	Replies bool `yaml:"replies"`
 	// PairGroup names a group of channel plugins that belong together (for
 	// example the sending and the receiving half of email); see channel.go.
 	PairGroup string `yaml:"pair_group"`

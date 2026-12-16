@@ -66,8 +66,8 @@ stopped process becomes `uncertain` at the next start.
 Operations receive `{settings, ...}` and throw errors with a prefix the adapter
 maps: `chan_auth:`, `chan_rejected:`, `chan_unsupported:`, `chan_malformed:`,
 `chan_rate_limited:`, `chan_server:`, `chan_uncertain:`, `chan_invalid:`.
-`send` receives `{recipients, subject, body, idempotency_key, settings}` and
-returns `{provider_ref}`. An action receives `{args, settings}`. An action marked
+`send` receives `{recipients, subject, body, idempotency_key, settings}` (plus
+`reply_ref` for a [reply](#replies)) and returns `{provider_ref}`. An action receives `{args, settings}`. An action marked
 `schedulable` may be run by a [timer](timers.md).
 
 ## Receiving
@@ -81,7 +81,7 @@ off up to five minutes.
 
 - `fetch` receives `{cursor, max, settings}` and returns
   `{cursor, messages: [{id, from: {name, identifier}, subject, body, thread_id,
-  date}], more}`. The cursor is stored only after the batch is saved.
+  reply_ref, date}], more}`. The cursor is stored only after the batch is saved.
 - `watch` receives `{cursor, wait_seconds, settings}` and returns `{changed}`.
   With `wait_seconds` 0 it only checks the login (the connection test).
 
@@ -101,13 +101,27 @@ Rules the adapter enforces, whatever the plugin says:
 
 Extra states: `quarantined` and `received`.
 
+## Replies
+
+A plugin that sets `replies: true` lets the agent answer in an existing
+conversation: `send` takes an optional `in_reply_to` (the id of a received
+message). A receiving plugin may report an opaque `reply_ref` with each message;
+the adapter stores it, never reads it, and hands it back to the sending plugin as
+`reply_ref`. The adapter checks that the message was received (not quarantined),
+belongs to this account or one in the same `pair_group`, and fills in `Re: ` and
+the original subject when the subject is empty. The link survives a hold for
+approval. Mail received before this existed has no reference, so replies to it
+fall back to the subject.
+
 ## The `smtp` plugin
 
 Optional; install it in Settings → Plugins. It sends plain-text email over SMTP
 with implicit TLS (port 465) or STARTTLS (587) and AUTH PLAIN. Plain connections
 are impossible. The password is written into the AUTH command by the core and is
 never visible to plugin code. Subject and names are encoded so they cannot add
-headers, and all bytes of the body are base64 encoded. A refused recipient stops
+headers, and all bytes of the body are base64 encoded. It declares `replies` and
+sets `In-Reply-To` and `References` from the reference (only well-formed message
+ids, at most ten). A refused recipient stops
 the whole message. If the connection fails after the end-of-message marker, the
 result is `uncertain`.
 
@@ -115,7 +129,8 @@ result is `uncertain`.
 
 Optional; install it in Settings → Plugins. It receives email from an IMAP server
 over TLS or STARTTLS and is receive only. It reads with EXAMINE and BODY.PEEK, so
-it never marks mail as read, moves or deletes it. The first run records where the
+it never marks mail as read, moves or deletes it. It reports each message's
+References chain plus its own id as `reply_ref`, keeping the newest ids. The first run records where the
 mailbox ends and only fetches newer mail; a change of the server's UIDVALIDITY
 starts over from there. It decodes common encodings, names attachments without
 including their content, and reads at most 256 KiB of each message. The password

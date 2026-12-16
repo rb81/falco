@@ -56,19 +56,21 @@ type Recipient struct {
 
 // Message is one entry of the message log.
 type Message struct {
-	ID             int64       `json:"id"`
-	PluginID       string      `json:"plugin_id"`
-	InstanceID     string      `json:"instance_id"`
-	Direction      string      `json:"direction"`
-	Status         string      `json:"status"`
-	Recipients     []Recipient `json:"recipients"`
-	Subject        string      `json:"subject"`
-	Body           string      `json:"body"`
-	ThreadID       string      `json:"thread_id,omitempty"`
-	ProviderRef    string      `json:"provider_ref,omitempty"`
-	IdempotencyKey string      `json:"-"`
-	Detail         string      `json:"detail,omitempty"`
-	Verdict        string      `json:"verdict,omitempty"`
+	ID          int64       `json:"id"`
+	PluginID    string      `json:"plugin_id"`
+	InstanceID  string      `json:"instance_id"`
+	Direction   string      `json:"direction"`
+	Status      string      `json:"status"`
+	Recipients  []Recipient `json:"recipients"`
+	Subject     string      `json:"subject"`
+	Body        string      `json:"body"`
+	ThreadID    string      `json:"thread_id,omitempty"`
+	ProviderRef string      `json:"provider_ref,omitempty"`
+	// ReplyTo is the id of the received message an outgoing message answers (0 for none).
+	ReplyTo        int64  `json:"reply_to,omitempty"`
+	IdempotencyKey string `json:"-"`
+	Detail         string `json:"detail,omitempty"`
+	Verdict        string `json:"verdict,omitempty"`
 	// ConversationID is the chat whose agent wrote the message, when known.
 	ConversationID string `json:"conversation_id,omitempty"`
 	CreatedAt      string `json:"created_at"`
@@ -94,12 +96,12 @@ func NewKey() string {
 	return hex.EncodeToString(b)
 }
 
-const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, created_at, updated_at`
+const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, created_at, updated_at`
 
 func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var rec string
-	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.CreatedAt, &m.UpdatedAt)
+	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.ReplyTo, &m.CreatedAt, &m.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -120,9 +122,9 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		return 0, err
 	}
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '', ?, ?, ?, ?, ?, ?)`,
-		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, ts, ts)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, ts, ts)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return 0, ErrDuplicate

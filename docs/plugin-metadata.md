@@ -147,6 +147,8 @@ A plugin with `adapter: channel` also declares:
 - `permissions.socket_secrets`: secret settings the core may write into a
   socket on the plugin's behalf, after TLS. The plugin never sees them.
 
+- `replies` (optional, channel only): `true` when `send` accepts a `reply_ref`; the
+  adapter then offers an `in_reply_to` field (see [channels](channels.md#replies)).
 - `inbound` (optional): lets the plugin receive messages. `scale` lists 2–5
   verdicts, most severe first (`malicious`, `undetermined`, `benign`). `checks`
   is a list of 1–16 short statements the [guardian](guardian.md) compares each

@@ -105,8 +105,8 @@ func validatePairing(m *Metadata) error {
 // validateChannel checks channel-only fields and the socket declarations,
 // which any adapter could in principle use. settings maps setting names to types.
 func validateChannel(m *Metadata, settings map[string]string) error {
-	if m.Adapter != "channel" && (m.Identifiers != nil || m.Actions != nil || m.Inbound != nil) {
-		return fmt.Errorf("identifiers, actions and inbound are only defined for channel plugins")
+	if m.Adapter != "channel" && (m.Identifiers != nil || m.Actions != nil || m.Inbound != nil || m.Replies) {
+		return fmt.Errorf("identifiers, actions, inbound and replies are only defined for channel plugins")
 	}
 	if err := validateSockets(m, settings); err != nil {
 		return err

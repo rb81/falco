@@ -31,6 +31,8 @@ const (
 	MaxSubject    = 500
 	MaxBody       = 100 << 10
 	MaxName       = 200
+	// MaxReplyRef bounds the opaque reply reference stored with a received message.
+	MaxReplyRef = 900
 )
 
 // Recipient roles.
@@ -42,8 +44,8 @@ const (
 
 // sendSchema describes the standard message shape for a plugin that
 // understands the given identifier types.
-func sendSchema(types []string) map[string]any {
-	return map[string]any{
+func sendSchema(types []string, replies bool) map[string]any {
+	s := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"recipients": map[string]any{
@@ -68,6 +70,11 @@ func sendSchema(types []string) map[string]any {
 		"required":             []string{"recipients", "body"},
 		"additionalProperties": false,
 	}
+	if replies {
+		s["properties"].(map[string]any)["in_reply_to"] = map[string]any{"type": "integer", "minimum": 1,
+			"description": "Id of a received message this answers, so it stays in that conversation. The subject defaults to Re: and the original subject."}
+	}
+	return s
 }
 
 // fieldSchema turns one declared action field into a JSON schema fragment.
@@ -162,7 +169,7 @@ func Tools(instanceID, instanceName, level string, meta pluginmeta.Metadata) ([]
 				"detail_id": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"person_id"}, "additionalProperties": false}},
 		{OpSend, pluginmeta.ClassSend,
 			"Send a message. Messages to approved contacts go out at once. A message to anyone else is held until the user approves it.",
-			sendSchema(types)},
+			sendSchema(types, meta.Replies)},
 	}
 	if meta.Inbound != nil {
 		if meta.Inbound.ReceiveOnly {

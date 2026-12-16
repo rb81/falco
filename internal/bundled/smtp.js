@@ -2,13 +2,14 @@
 ---
 id: smtp
 name: Email (SMTP)
-version: 1.1.2
+version: 1.2.0
 author: Falco
 published: "2026-12-16"
 licence: Apache-2.0
 adapter: channel
 purpose: Send email through any SMTP server with a user name and password, using a TLS connection only.
 identifiers: [email]
+replies: true
 pair_group: email
 permissions:
   helpers: [tcp, log, crypto, time]
@@ -78,6 +79,9 @@ skill: |
 // Operation (the request carries {settings, recipients, subject, body,
 // idempotency_key}):
 //   send -> {provider_ref}
+// A request may also carry reply_ref: the space separated <message ids> of the
+// conversation being answered. The last one becomes In-Reply-To and all of them
+// References, so mail programs keep the reply in the same thread.
 // The password never reaches this code. The core writes it into the AUTH
 // command itself, and only after TLS is active.
 //
@@ -221,6 +225,11 @@ function buildMessage(req, from, domain) {
   if (rec.some((r) => r.role === 'cc')) h.push('Cc: ' + list('cc'));
   h.push('Subject: ' + header(req.subject || ''));
   h.push('Message-ID: <' + key + '@' + domain + '>');
+  const ids = String(req.reply_ref || '').match(/<[^<>\s\x00-\x1f\x7f]{1,250}>/g) || [];
+  if (ids.length > 0) {
+    h.push('In-Reply-To: ' + ids[ids.length - 1]);
+    h.push('References: ' + ids.slice(-10).join(' '));
+  }
   h.push('MIME-Version: 1.0');
   h.push('Content-Type: text/plain; charset=utf-8');
   h.push('Content-Transfer-Encoding: base64');

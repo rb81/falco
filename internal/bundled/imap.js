@@ -2,7 +2,7 @@
 ---
 id: imap
 name: Email (IMAP)
-version: 1.1.2
+version: 1.2.0
 author: Falco
 published: "2026-12-16"
 licence: Apache-2.0
@@ -89,7 +89,7 @@ skill: |
 //
 // Operations:
 //   fetch {cursor, max, settings} -> {cursor, messages: [{id, from: {name,
-//     identifier}, subject, body, thread_id, date}], more}
+//     identifier}, subject, body, thread_id, reply_ref, date}], more}
 //   watch {cursor, wait_seconds, settings} -> {changed}
 //
 // The cursor is "<uidvalidity>:<last uid handled>". An empty cursor, or one
@@ -388,6 +388,20 @@ function threadOf(head, fallback) {
   return ref ? short(ref[0], 200) : fallback;
 }
 
+// replyRefOf builds the value a sender needs to answer inside this
+// conversation: the message's References chain followed by its own id, as
+// space separated <ids>. The newest ids are kept when it is too long. The
+// adapter stores it without reading it and hands it back with a reply.
+function replyRefOf(head) {
+  const ids = ((head['references'] || '') + ' ' + (head['message-id'] || '')).match(/<[^<>\s]+>/g) || [];
+  let ref = '';
+  for (let i = ids.length - 1; i >= 0 && ref.length + ids[i].length + 1 <= 900; i--) {
+    if (ids[i].length > 250) continue;
+    ref = ids[i] + (ref ? ' ' + ref : '');
+  }
+  return ref;
+}
+
 // isoDate converts a Date header to ISO 8601, or '' when it cannot be read.
 function isoDate(raw) {
   const d = new Date(String(raw || '').replace(/\s*\([^)]*\)\s*$/, ''));
@@ -409,6 +423,7 @@ function shapeMessage(id, headText, bodyText, truncated) {
     subject: short(decodeWords(head['subject'] || ''), 998),
     body: capBody(body),
     thread_id: threadOf(head, id),
+    reply_ref: replyRefOf(head),
     date: isoDate(head['date']),
   };
 }

@@ -246,11 +246,18 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 			Name           string `json:"name"`
 			Role           string `json:"role"`
 		} `json:"recipients"`
-		Subject string `json:"subject"`
-		Body    string `json:"body"`
+		Subject   string `json:"subject"`
+		Body      string `json:"body"`
+		InReplyTo int64  `json:"in_reply_to"`
 	}
 	if err := decodeStrict(args, &in); err != nil {
 		return Message{}, invalid("%v", err)
+	}
+	if in.InReplyTo < 0 {
+		return Message{}, invalid("in_reply_to must be a message number")
+	}
+	if in.InReplyTo > 0 && !p.Meta.Replies {
+		return Message{}, invalid("this channel cannot send replies")
 	}
 	if len(in.Recipients) == 0 || len(in.Recipients) > MaxRecipients {
 		return Message{}, invalid("give between 1 and %d recipients", MaxRecipients)
@@ -261,7 +268,7 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 	if err := checkText("body", in.Body, MaxBody, true); err != nil {
 		return Message{}, err
 	}
-	m := Message{PluginID: inst.PluginID, InstanceID: inst.ID, Direction: "out", Subject: in.Subject, Body: in.Body}
+	m := Message{PluginID: inst.PluginID, InstanceID: inst.ID, Direction: "out", Subject: in.Subject, Body: in.Body, ReplyTo: in.InReplyTo}
 	seen := map[string]bool{}
 	hasTo := false
 	for _, r := range in.Recipients {
@@ -332,6 +339,9 @@ func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plug
 	if err != nil {
 		return nil, err
 	}
+	if err := c.checkReply(ctx, p, &m); err != nil {
+		return nil, err
+	}
 	approved := true
 	for _, r := range m.Recipients {
 		ct, _, err := c.store.Contacts.Touch(ctx, inst.PluginID, inst.ID, r.IdentifierType, r.Identifier, r.Name, contacts.SourceOutbound)
@@ -374,6 +384,34 @@ func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plug
 	return c.deliver(ctx, inst, m)
 }
 
+// checkReply confirms that the message a reply answers is a received message
+// the agent may see, from the same account or its paired one, and fills in a
+// default subject. Anything else is refused, so a reply cannot be used to
+// reach into another account's mail.
+func (c *Client) checkReply(ctx context.Context, p plugins.Plugin, m *Message) error {
+	if m.ReplyTo == 0 {
+		return nil
+	}
+	parent, err := c.store.GetMessage(ctx, m.ReplyTo)
+	if err != nil || parent.Direction != "in" || parent.Status != MsgReceived {
+		return invalid("there is no received message with that id")
+	}
+	if parent.InstanceID != m.InstanceID {
+		_, pp, err := c.instance(ctx, parent.InstanceID)
+		if err != nil || p.Meta.PairGroup == "" || pp.Meta.PairGroup != p.Meta.PairGroup {
+			return invalid("there is no received message with that id")
+		}
+	}
+	if strings.TrimSpace(m.Subject) == "" && parent.Subject != "" {
+		m.Subject = parent.Subject
+		if !strings.HasPrefix(strings.ToLower(m.Subject), "re:") {
+			m.Subject = "Re: " + m.Subject
+		}
+		m.Subject = truncate(m.Subject, MaxSubject)
+	}
+	return nil
+}
+
 // Test sends a short test message to one address the user typed, to check an
 // account's settings. Only the user can reach it (through the web interface).
 // The user choosing the address is the approval, so no contact is created or
@@ -414,6 +452,11 @@ func (c *Client) Test(ctx context.Context, instanceID, identifier string) (any, 
 // uncertain and never retried automatically.
 func (c *Client) deliver(ctx context.Context, inst plugins.Instance, m Message) (any, error) {
 	req := map[string]any{"recipients": m.Recipients, "subject": m.Subject, "body": m.Body, "idempotency_key": m.IdempotencyKey}
+	if m.ReplyTo > 0 {
+		if parent, err := c.store.GetMessage(ctx, m.ReplyTo); err == nil && parent.ProviderRef != "" {
+			req["reply_ref"] = parent.ProviderRef
+		}
+	}
 	raw, err := c.invoke(ctx, inst, OpSend, req)
 	// The outcome is recorded even if the caller's context ended meanwhile.
 	rec := context.WithoutCancel(ctx)

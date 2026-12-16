@@ -62,6 +62,9 @@ type Incoming struct {
 	Subject  string `json:"subject"`
 	Body     string `json:"body"`
 	ThreadID string `json:"thread_id"`
+	// ReplyRef is an opaque value the plugin can use to answer in this
+	// conversation. The adapter stores it and hands it back, never reading it.
+	ReplyRef string `json:"reply_ref"`
 	Date     string `json:"date"`
 }
 
@@ -221,6 +224,7 @@ func (c *Client) receive(ctx context.Context, inst plugins.Instance, p plugins.P
 		Subject:        singleLine(in.Subject, MaxSubject),
 		Body:           strings.ToValidUTF8(truncate(in.Body, MaxBody), ""),
 		ThreadID:       singleLine(in.ThreadID, 900),
+		ProviderRef:    singleLine(in.ReplyRef, MaxReplyRef),
 		IdempotencyKey: "in-" + inst.ID + "-" + hex.EncodeToString(sum[:16]),
 		Status:         MsgDiscarded,
 	}
@@ -365,7 +369,7 @@ func (c *Client) getReceived(ctx context.Context, inst plugins.Instance, args []
 	if err != nil || m.Direction != "in" || m.Status != MsgReceived || m.InstanceID != inst.ID {
 		return nil, invalid("there is no received message with that id")
 	}
-	out := map[string]any{"id": m.ID, "subject": m.Subject, "body": m.Body, "thread_id": m.ThreadID, "received_at": m.CreatedAt}
+	out := map[string]any{"id": m.ID, "subject": m.Subject, "body": m.Body, "thread_id": m.ThreadID, "can_reply": m.ProviderRef != "", "received_at": m.CreatedAt}
 	if len(m.Recipients) > 0 {
 		out["from"], out["name"] = m.Recipients[0].Identifier, m.Recipients[0].Name
 	}
