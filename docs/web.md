@@ -60,7 +60,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   recorded per call in the `model_usage` table (created by the `usage` package,
   outside the main schema version). Background task model calls are not
   attributed to a conversation and are not included.
-- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
+- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab shows read-only), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
   `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
   `POST models/test`, `PUT roles/{orchestrator|worker|guardian}`,
   `PUT|DELETE worker-models/{name}`. Saving a role or worker model first runs a
@@ -163,7 +163,7 @@ the component kit `ui.js` (element builder, icons, toasts, API client),
 and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (the workspace groups at the top of the sidebar, alphabetical, and their dialogs), `chat-list.js` (sidebar
 list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one
 file per Settings tab, `settings-common.js` (shared helpers), `settings-agent.js`,
-`settings-models.js`, `settings-tools.js`, `settings-calendars.js` (also the
+`settings-models.js`, `settings-workers.js`, `settings-tools.js`, `settings-calendars.js` (also the
 account list the Channels tab reuses), `settings-channels.js`, `settings-plugins.js`,
 `settings-skills.js` and `settings-advanced.js`, then `settings.js` (the tab
 shell, last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
@@ -177,10 +177,10 @@ The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow
 ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
 retry from any message, edit and resend, rename, delete), Tasks, and Settings
-with vertical tabs (Agent, Models, Tools, Calendars, Channels, Plugins, Skills, Advanced). Channels shows one section per channel plugin, each with its own add button. Review, Contacts and Timers are core pages with their own sidebar entries beside Tasks and Settings; they work across all plugins. Adding an account whose plugin has a pair (such as SMTP and IMAP for email) continues straight into a second step with the shared login filled in; a receive-only account is checked as soon as it is added. When an enabled account can receive messages and no guardian model is set, the Channels tab offers **Use the chat model** or **Choose another** in place. Each account card has **Edit settings**, which changes any saved setting (server, port, security, secrets) through `PUT channels/{id}` or `PUT calendars/{id}`; an omitted secret keeps its stored value and an emptied optional field is removed. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
+with vertical tabs (Agent, Models, Workers, Tools, Calendars, Channels, Plugins, Skills, Advanced). Channels shows one section per channel plugin, each with its own add button. Review, Contacts and Timers are core pages with their own sidebar entries beside Tasks and Settings; they work across all plugins. Adding an account whose plugin has a pair (such as SMTP and IMAP for email) continues straight into a second step with the shared login filled in; a receive-only account is checked as soon as it is added. When an enabled account can receive messages and no guardian model is set, the Channels tab offers **Use the chat model** or **Choose another** in place. Each account card has **Edit settings**, which changes any saved setting (server, port, security, secrets) through `PUT channels/{id}` or `PUT calendars/{id}`; an omitted secret keeps its stored value and an emptied optional field is removed. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
 
 Everyday content comes first and technical data sits one click away.
-`subTabs` in `ui-components.js` builds the tab strip. Models, Tools and Skills have a
+`subTabs` in `ui-components.js` builds the tab strip. Models, Workers, Tools and Skills have a
 second **Technical** tab with the page's raw JSON (never API keys). A task
 opens at `#/tasks/<id>` with **Overview** (brief, result, add context, stop),
 **Activity** (plain-language steps) and **Technical** (IDs, limits, events, raw

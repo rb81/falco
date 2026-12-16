@@ -1,4 +1,4 @@
-// Node test that renders the Plugins tab and the Providers and Task model
+// Node test that renders the Plugins tab and the Providers and Worker
 // presets sections in jsdom and checks that each record is a card with its
 // facts and actions, not a table row. It needs the jsdom package; without it
 // the test prints "skipped" and passes (see voice-tab.test.js for FALCO_JSDOM).
@@ -17,7 +17,7 @@ const dir = path.join(__dirname, "..", "static");
 const dom = new JSDOM('<!doctype html><body><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { runScripts: "outside-only" });
 const w = dom.window;
 const ctx = dom.getInternalVMContext();
-for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-updates.js", "settings-models.js", "settings-plugins.js"]) {
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-updates.js", "settings-models.js", "settings-workers.js", "settings-plugins.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
 let n = 0;
@@ -35,7 +35,7 @@ const models = {
     { id: "p1", name: "Main", enabled: true, settings: { base_url: "https://api.example.com/v1" }, configured_secrets: ["key"], deletable: true, update: { version: "1.6.1", current: "1.3.0", adds: [] } },
     { id: "p2", name: "Local", enabled: false, settings: {}, configured_secrets: [], deletable: false },
   ],
-  worker_models: [{ name: "fast", model: "m-1", mode: "one-shot", capabilities: [], model_outputs: ["image"] }],
+  worker_models: [{ name: "general", mode: "agent", built_in: true, notes: "General-purpose worker." }, { name: "fast", model: "m-1", mode: "one-shot", capabilities: [], model_outputs: ["image"] }],
   roles: {},
 };
 w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? { plugins } : models });
@@ -90,8 +90,15 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   check(main && /Endpoint: api\.example\.com/.test(text(main)) && /Update available/.test(text(main)) && ["Turn off", "Update", "Change key", "Remove"].every((t) => btns(main).includes(t)), "provider card has endpoint, update pill and four actions");
   const local = cards.find((c) => /Local/.test(text(c)));
   check(local && /Endpoint: not set/.test(text(local)) && /No key/.test(text(local)) && !btns(local).includes("Remove"), "provider without key or endpoint");
-  const fast = cards.find((c) => /fast/.test(text(c)));
+  check(!cards.some((c) => /fast|general/.test(text(c))), "worker presets are not on the Models tab");
+  const wbox = w.document.createElement("div");
+  w.document.body.append(wbox);
+  await w.workersTab(wbox);
+  const wcards = [...wbox.querySelectorAll(".record")];
+  const fast = wcards.find((c) => /fast/.test(text(c)));
   check(fast && /Model: m-1/.test(text(fast)) && fast.querySelector(".notice.warn") && /images/.test(text(fast)), "preset card shows the model and the media warning");
+  const general = wcards.find((c) => /general/.test(text(c)));
+  check(general && /Built-in/.test(text(general)) && /chat model/.test(text(general)) && btns(general).length === 0, "built-in worker is shown without edit or remove");
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

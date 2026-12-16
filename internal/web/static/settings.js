@@ -1,5 +1,5 @@
 // Falco web UI: the settings screen. Settings are grouped into vertical tabs:
-// Agent, Models, Tools, Calendars, Channels, Plugins, Voice, Skills, Usage and Advanced. Everyday choices live in the first
+// Agent, Models, Workers, Tools, Calendars, Channels, Plugins, Voice, Skills, Usage and Advanced. Everyday choices live in the first
 // tabs; limits that rarely need changing are kept in Advanced. Pages that hold
 // technical data (Models, Tools, Skills) have a second "Technical" tab with the
 // raw JSON, so the first tab stays simple. Every group of settings is a card
@@ -14,6 +14,7 @@
 const SETTINGS_TABS = [
   { id: "agent", label: "Agent", icon: "bot", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
   { id: "models", label: "Models", icon: "chip", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
+  { id: "workers", label: "Workers", icon: "sliders", lede: "Workers do background tasks for the agent. The agent picks one by name when it hands over a task, so add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", build: workersTab, raw: "/api/models" },
   { id: "tools", label: "Tools", icon: "tool", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
   { id: "calendars", label: "Calendars", icon: "calendar", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
   { id: "channels", label: "Channels", icon: "mail", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Some services need two accounts, one to send and one to receive.", build: channelsTab, raw: "/api/channels" },

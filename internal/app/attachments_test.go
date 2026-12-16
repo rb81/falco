@@ -61,3 +61,23 @@ func TestAttachmentFlow(t *testing.T) {
 		t.Fatalf("picture survived its conversation: %d", res.StatusCode)
 	}
 }
+
+// TestBuiltInWorkerListed checks the models reply always includes the
+// built-in general worker, marked so the Workers tab can show it read-only.
+func TestBuiltInWorkerListed(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	var m struct {
+		Workers []struct {
+			Name    string `json:"name"`
+			BuiltIn bool   `json:"built_in"`
+		} `json:"worker_models"`
+	}
+	if err := json.Unmarshal([]byte(s.c.must(http.StatusOK, "GET", "/api/models", nil)), &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Workers) != 1 || m.Workers[0].Name != "general" || !m.Workers[0].BuiltIn {
+		t.Fatalf("worker list: %+v", m.Workers)
+	}
+}

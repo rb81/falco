@@ -1,5 +1,5 @@
 // Falco web UI: the Models tab of the settings screen (providers, model
-// picker, roles and connection tests).
+// picker, roles and connection tests). Worker presets are in settings-workers.js.
 "use strict";
 
 // hostOf returns the host part of a URL, or an empty string.
@@ -96,7 +96,7 @@ function failReport(r) {
   return [errorNote(errMsg(r)), r.data && r.data.hint ? h("p", { class: "hint" }, r.data.hint) : null, testReport(r.data && r.data.test)];
 }
 
-// modelsTab manages providers, the chat, background and guardian models and the worker presets.
+// modelsTab manages providers and the chat, background and guardian models.
 async function modelsTab(box) {
   let models = await loadOr(box, "/api/models");
   if (!models) return;
@@ -107,8 +107,7 @@ async function modelsTab(box) {
     box.replaceChildren(h("div", { class: "stack" }, providersCard(),
       roleCard("Chat model", "The model that talks with you and decides what to do. It must be able to call tools; saving runs a quick check.", "orchestrator"),
       roleCard("Background task model", "Used for background tasks. Leave it unset to use the chat model. A cheaper, faster model often works well here.", "worker"),
-      roleCard("Guardian model", "Checks incoming messages before the agent sees them, and holds suspicious ones for you. It only reads and answers, so any model that replies with text will do; a careful one is best. Without it, incoming messages are held for you.", "guardian"),
-      presetsCard()));
+      roleCard("Guardian model", "Checks incoming messages before the agent sees them, and holds suspicious ones for you. It only reads and answers, so any model that replies with text will do; a careful one is best. Without it, incoming messages are held for you.", "guardian")));
   };
 
   // providersCard lists connected providers, one card each with its actions.
@@ -163,141 +162,6 @@ async function modelsTab(box) {
     const r = await busy(btn, "Testing…", () => api("PUT", "/api/roles/" + role, v));
     if (r.ok) { toast("Saved. The model passed its checks and is in use now."); render(); return; }
     setSlot(out, failReport(r));
-  }
-
-  // missedMedia lists the media types (images, audio) a preset's model is known
-  // to make but the preset does not ask for.
-  function missedMedia(w) {
-    const caps = w.capabilities || [];
-    const out = [];
-    for (const [kind, word] of [["image", "images"], ["audio", "audio"]]) {
-      if ((w.model_outputs || []).includes(kind) && !caps.includes(kind)) out.push(word);
-    }
-    return out;
-  }
-
-  // presetsCard manages named worker model presets, one card each.
-  function presetsCard() {
-    const add = () => presetDialog(null);
-    const one = (w) => {
-      const missed = missedMedia(w);
-      return recordCard({ title: w.name,
-        pills: [pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : ""),
-          (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null,
-          (w.inputs || []).includes("image") ? pill("Reads images", "info") : null, (w.inputs || []).includes("audio") ? pill("Hears audio", "info") : null],
-        facts: ["Model: " + w.model],
-        status: missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null,
-        actions: [button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
-          button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] });
-    };
-    return h("section", { class: "section" },
-      sectionHead("Task model presets", "Named models the agent can choose for a particular task, for example “fast” for simple lookups and “deep” for hard problems. A built-in “general” worker, which uses the main agent’s model, is always available.", button("Add preset", add, "small")),
-      models.worker_models.length ? recordList(models.worker_models, one, SETTINGS_PAGE)
-        : emptyCard("sliders", "No presets yet", "Add one so the agent can pick a model by name for a task.", button("Add preset", add)));
-  }
-
-  // removePreset deletes a preset after asking.
-  async function removePreset(w) {
-    if (!await confirmDialog("Remove " + w.name + "?", "Tasks can no longer be given this model.", "Remove", true)) return;
-    const r = await api("DELETE", "/api/worker-models/" + encodeURIComponent(w.name));
-    if (!r.ok) toast(errMsg(r), "bad"); else render();
-  }
-
-  // presetDialog adds a preset, or edits one when cur is given (the name stays).
-  async function presetDialog(cur) {
-    if (!models.providers.some((p) => p.enabled)) { toast("Add a provider first.", "bad"); return; }
-    const outdated = models.providers.filter((p) => p.update);
-    const done = await openDialog(cur ? "Edit " + cur.name : "Add a worker model preset", (close) => {
-      const nm = input("text", cur ? cur.name : "", { maxlength: 64, placeholder: "fast" });
-      if (cur) nm.disabled = true;
-      // The mode follows the reference list's tool support until the user picks one.
-      let touched = false;
-      const mode = select([{ value: "agent", label: "Uses tools (searches, reads pages)" }, { value: "one-shot", label: "One-shot (a single reply, no tools)" }], cur ? (cur.mode || "agent") : "agent", () => { touched = true; }, "How it works");
-      if (cur) touched = true;
-      const structured = select([{ value: "auto", label: "Automatic (use what the model list says)" }, { value: "on", label: "Always ask for structured replies" }, { value: "off", label: "Never ask for structured replies" }],
-        cur ? (cur.structured || "auto") : "auto", null, "Structured replies");
-      // The output types the model makes. Images and audio need the one-shot mode.
-      const have = (cur && cur.capabilities && cur.capabilities.length) ? cur.capabilities : ["text"];
-      const outText = checkbox("Text", have.includes("text"));
-      const outImage = checkbox("Images", have.includes("image"));
-      const outAudio = checkbox("Audio", have.includes("audio"));
-      // What the model can take in. Text is always accepted.
-      const haveIn = (cur && cur.inputs) || [];
-      const inImage = checkbox("Images", haveIn.includes("image"));
-      const inAudio = checkbox("Audio", haveIn.includes("audio"));
-      const makesMedia = () => outImage.box.checked || outAudio.box.checked;
-      const syncMedia = () => {
-        if (makesMedia()) { mode.value = "one-shot"; touched = true; }
-      };
-      for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", syncMedia);
-      // The Images and Audio boxes follow the model list until the user touches them.
-      let capsTouched = !!cur;
-      for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", () => { capsTouched = true; });
-      const mediaNote = slotEl();
-      let made = [];
-      const boxes = { text: outText, image: outImage, audio: outAudio };
-      const words = { text: "text", image: "images", audio: "audio" };
-      const labels = { text: "Text", image: "Images", audio: "Audio" };
-      const list = (kinds, map) => kinds.map((k) => map[k]).join(" and ");
-      // showMediaNote compares every output the model reports with the ticked
-      // boxes. Providers can refuse a request that leaves one out (for example
-      // image only, for a model that makes text and images).
-      const showMediaNote = () => {
-        if (!made.some((k) => k !== "text")) { setSlot(mediaNote, null); return; }
-        const ticked = Object.keys(boxes).filter((k) => boxes[k].box.checked);
-        const missing = made.filter((k) => !ticked.includes(k));
-        const extra = ticked.filter((k) => !made.includes(k));
-        if (!missing.length && !extra.length) setSlot(mediaNote, h("p", { class: "notice info", role: "status" }, "This model makes " + list(made, words) + ", so the matching boxes are ticked."));
-        else if (!ticked.some((k) => k !== "text")) setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model can make " + list(made.filter((k) => k !== "text"), words) + " but the preset only asks for text. Tick " + list(missing, labels) + " below, or it may fail."));
-        else setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model reports " + list(made, words) + ", but the preset asks for " + list(ticked, words) + ". " + (missing.length ? "Tick " + list(missing, labels) + " below" : "Untick " + list(extra, labels) + " below") + ", or the provider may refuse the request."));
-      };
-      for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", showMediaNote);
-      const pk = modelPicker(models, cur, (info) => {
-        made = ["text", "image", "audio"].filter((k) => (info.outputs || []).includes(k));
-        if (made.some((k) => k !== "text") && !capsTouched) {
-          for (const k of Object.keys(boxes)) boxes[k].box.checked = made.includes(k);
-          syncMedia();
-        }
-        showMediaNote();
-        if (touched || !info.features) return;
-        mode.value = made.some((k) => k !== "text") ? "one-shot" : (info.features.tools ? "agent" : "one-shot");
-      });
-      const notes = textarea(cur ? (cur.notes || "") : "", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
-      const out = slotEl();
-      const label = () => (test.value ? (cur ? "Test and save changes" : "Test and save") : (cur ? "Save changes" : "Save"));
-      const test = switchEl("Test the model before saving", true, () => { save.textContent = label(); }, ["Off", "On"]);
-      const save = h("button", { type: "submit", class: "btn primary" }, label());
-      const anyway = button("Save without this check", () => submit(true));
-      anyway.hidden = true;
-      const staleNote = outdated.length ? h("p", { class: "notice warn", role: "status" }, "A provider is out of date (" + outdated.map((p) => p.name).join(", ") + "), which can stop images and audio working. Close this and press Update next to it under Providers first.") : null;
-      const f = h("form", { class: "dialog-body" }, staleNote, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el, mediaNote,
-        field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
-        field("What it takes in", h("div", { class: "check-row" }, inImage.el, inAudio.el), "Text is always accepted. Tick Images or Audio if this model can read them. The agent only hands a worker the images or audio it can take."),
-        field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them. Files are saved with the task result and shown in the chat and on the task page. These presets are always one-shot, and the model check is skipped because it would create a file and may cost money."),
-        field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
-        field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."),
-        settingRow("Test the model before saving", "The check sends two short requests. Turn it off for slow models, such as deep research, that cannot answer quickly.", test.el), out,
-        dialogFoot(button("Cancel", () => close(null), "ghost"), anyway, save));
-      // submit tests and saves; force skips a test the provider refused for billing reasons.
-      async function submit(force) {
-        const caps = [outText.box.checked && "text", outImage.box.checked && "image", outAudio.box.checked && "audio"].filter(Boolean);
-        if (!caps.length) { setSlot(out, errorNote("Choose at least one thing the model makes.")); return; }
-        const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value, capabilities: caps, inputs: [inImage.box.checked && "image", inAudio.box.checked && "audio"].filter(Boolean) });
-        if (makesMedia()) v.mode = "one-shot";
-        if (cur) v.sort_order = cur.sort_order || 0;
-        if (!nm.value.trim() || !v.model) { setSlot(out, errorNote("Enter a name and a model.")); return; }
-        if (force) v.force = true;
-        if (!test.value) v.skip_test = true;
-        const r = await busy(save, test.value ? "Testing…" : "Saving…", () => api("PUT", "/api/worker-models/" + encodeURIComponent(nm.value.trim()), v));
-        if (r.ok) { close(true); return; }
-        anyway.hidden = !(r.data && r.data.can_save_anyway);
-        setSlot(out, failReport(r));
-      }
-      f.addEventListener("submit", (e) => { e.preventDefault(); submit(false); });
-      syncMedia();
-      return f;
-    }, true);
-    if (done) { toast(cur ? "Preset updated." : "Preset saved."); render(); }
   }
 
   // changeKey sets or removes a provider's API key.
