@@ -54,11 +54,11 @@ func entries() []Entry {
 		{Source: CalDAV},
 		{Source: SMTP},
 		{Source: IMAP},
-		{Source: STTWhisper, Protected: true, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
-		{Source: TTSKokoro, Protected: true, Module: ttsKokoroModule, Seeds: []Seed{{InstanceID: "tts-kokoro", Name: "Text to speech"}}},
-		{Source: STTMoonshine, Protected: true, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-moonshine", Name: "Speech recognition (fast)"}}},
-		{Source: TTSElevenLabs, Protected: true, Seeds: []Seed{{InstanceID: "tts-elevenlabs", Name: "Text to speech (ElevenLabs)"}}},
-		{Source: TTSHeart, Protected: true, Module: ttsHeartModule, Seeds: []Seed{{InstanceID: "tts-heart", Name: "Text to speech (fast)"}}},
+		{Source: STTWhisper, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
+		{Source: TTSKokoro, Module: ttsKokoroModule, Seeds: []Seed{{InstanceID: "tts-kokoro", Name: "Text to speech"}}},
+		{Source: STTMoonshine, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-moonshine", Name: "Speech recognition (fast)"}}},
+		{Source: TTSElevenLabs, Seeds: []Seed{{InstanceID: "tts-elevenlabs", Name: "Text to speech (ElevenLabs)"}}},
+		{Source: TTSHeart, Module: ttsHeartModule, Seeds: []Seed{{InstanceID: "tts-heart", Name: "Text to speech (fast)"}}},
 	}
 }
 

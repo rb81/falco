@@ -9,13 +9,13 @@ async function pluginsTab(box) {
     const d = await loadOr(box, "/api/plugins");
     if (!d || gone) return;
     const one = (p) => recordCard({ title: p.name,
-      pills: [p.protected ? pill("Built in", "info") : p.installed ? pill("Installed", "ok") : pill("Not installed"),
+      pills: [p.protected ? pill("Required", "info") : p.installed ? pill("Installed", "ok") : pill("Not installed"),
         p.outdated ? pill(p.outdated + (p.outdated === 1 ? " account needs an update" : " accounts need updates"), "warn") : null],
       text: p.purpose, facts: ["Type: " + p.adapter, "version " + p.version],
       actions: [p.protected ? null : p.installed ? button("Uninstall", () => uninstall(p), "small ghost danger", { "aria-label": "Uninstall " + p.name })
         : button("Install", () => install(p), "small primary", { "aria-label": "Install " + p.name })] });
     fill(box, h("section", { class: "section" },
-      sectionHead("Available plugins", "Built-in plugins are always installed. Optional ones are added or removed here."),
+      sectionHead("Available plugins", "Required plugins are always installed. The others are added or removed here."),
       d.plugins.length ? recordList(d.plugins, one, SETTINGS_PAGE) : emptyCard("tool", "No plugins available", "Plugins that Falco ships with will appear here.")));
   };
 

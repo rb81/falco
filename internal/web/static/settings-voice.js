@@ -50,7 +50,7 @@ async function voiceTab(box) {
     modelsBox.replaceChildren(...(d.plugins.length ? [
       kindSection(d, "stt", "Speech recognition", "Turns what you say into text. Used by the microphone button in a chat."),
       kindSection(d, "tts", "Text to speech", "Speaks the agent's short replies aloud."),
-    ] : [emptyCard("wave", "No voice models yet", "Voice models are registered when Falco starts. Check again, or look under Plugins.", button("Check again", refresh))]));
+    ] : [emptyCard("wave", "No voice models yet", "Install a voice plugin under Settings → Plugins to speak and listen. Then check again.", button("Check again", refresh))]));
     sync();
   }
 

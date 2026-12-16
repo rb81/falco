@@ -59,6 +59,9 @@ func TestVoicePluginsRegisteredOnExistingDatabase(t *testing.T) {
 	defer s.stop(t)
 	c := s.c
 	c.login(false)
+	for _, id := range []string{"stt-whisper", "tts-kokoro", "stt-moonshine", "tts-heart", "tts-elevenlabs"} {
+		c.must(http.StatusNoContent, "POST", "/api/plugins/"+id+"/install", nil)
+	}
 	var st voiceState
 	decode(t, c.must(http.StatusOK, "GET", "/api/voice", nil), &st)
 	kinds := map[string]bool{}
