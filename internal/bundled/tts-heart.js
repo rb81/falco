@@ -2,7 +2,7 @@
 ---
 id: tts-heart
 name: Text to speech (Heart, tiny fast model)
-version: 1.0.1
+version: 1.0.2
 adapter: voice
 purpose: Speak replies aloud with a tiny open model (a few megabytes) that starts speaking within milliseconds and runs on this device after a one-time download. Text never leaves your browser.
 permissions:
