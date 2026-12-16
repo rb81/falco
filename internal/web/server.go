@@ -32,6 +32,7 @@ import (
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
 	"falco/internal/redact"
+	"falco/internal/refs"
 	"falco/internal/results"
 	"falco/internal/scheduler"
 	"falco/internal/skills"
@@ -95,6 +96,8 @@ type Deps struct {
 	Artifacts *artifacts.Store
 	// Attachments stores files attached to chat messages (optional; without it uploads are refused).
 	Attachments *attachments.Store
+	// Refs describes stored items as cards for the chat (optional; without it none are shown).
+	Refs *refs.Registry
 	// Usage is optional; without it the usage endpoint reports nothing.
 	Usage   *usage.Store
 	Workers *workers.Store
@@ -212,6 +215,7 @@ func (s *Server) routes() http.Handler {
 	s.taskRoutes(api)
 	s.artifactRoutes(api)
 	s.attachmentRoutes(api)
+	s.refRoutes(api)
 	s.usageRoutes(api)
 	s.notifyRoutes(api)
 	s.voiceRoutes(api)
@@ -229,7 +233,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

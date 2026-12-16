@@ -25,6 +25,9 @@ async function chatView(root, convId) {
   // art knows this chat's generated media; a reply's marker is drawn only for known IDs.
   const art = artifactBook(convId, () => redraw());
   const mediaFor = (id, alt) => { const a = art.find(id); return a ? artifactEl(a, alt) : null; };
+  // cards knows the stored items the agent pointed at (messages, files, contacts).
+  const cards = refBook(() => redraw());
+  const refFor = (type, id) => refEl(type, cards.find(type, id));
 
   // ---- structure ---------------------------------------------------------
   const heading = h("h1", { class: "sr-only" }); // the visible title is in the top bar
@@ -267,9 +270,9 @@ async function chatView(root, convId) {
     const next = all[i + 1];
     const closing = !next || next.kind === "user";
     const el = h("article", { class: "msg msg-assistant", "data-id": m.id },
-      renderMarkdown(m.content, mediaFor),
+      renderMarkdown(m.content, mediaFor, refFor),
       closing ? h("div", { class: "actions" }, copyBtn(m.content), listenBtn(m), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
-    return { el, sig: "a" + m.id + (closing ? "c" : "") + "m" + art.version };
+    return { el, sig: "a" + m.id + (closing ? "c" : "") + "m" + art.version + "r" + cards.version };
   }
 
   // noteMedia draws the media a finished task listed in its hand-off, for IDs the server knows.
@@ -286,7 +289,7 @@ async function chatView(root, convId) {
     const el = m.kind === "review"
       ? h("div", { class: "note" }, h("strong", {}, "Your review note: "), m.content)
       : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(pretty(m.content), 20000)), noteMedia(m.content));
-    return { el, sig: "n" + m.id + "m" + art.version };
+    return { el, sig: "n" + m.id + "m" + art.version + "r" + cards.version };
   }
 
   // stepsBlock draws a collapsed group of tool steps. The group updates in

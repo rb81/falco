@@ -115,6 +115,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   tool calls and estimated cost (`cost_usd` is null when no model had a known
   price), plus `total_cost_usd`. Workers are the newest 100 that used anything;
   `workers_total` says how many there are and the total covers only those shown.
+- Refs: `GET refs/{type}/{id}` returns a card for a message, file or contact (uniform 404; see `refs.md`).
 - Artifacts: `GET artifacts/{id}` (bytes with the stored type, nosniff and a strict
   CSP; 404 if unknown), `GET conversations/{id}/artifacts` (metadata of media made
   by that chat's workers); `workers/{id}` adds `artifacts`. A worker preset may

@@ -1,0 +1,64 @@
+// Falco web UI: reference cards. When the agent points at a stored item
+// (a message, a file, a contact) with "![label](ref:TYPE/ID)" alone on a line,
+// the chat draws a small card instead of the agent copying the item out. The
+// card opens in a dialog with the whole item. Cards come from
+// GET /api/refs/TYPE/ID and are drawn as plain text only. See docs/refs.md.
+"use strict";
+
+// refMarker matches "![label](ref:TYPE/ID)" alone on a line.
+const refMarker = /^!\[([^\]\n]*)\]\(ref:([a-z]{1,16})\/([A-Za-z0-9_-]{1,64})\)\s*$/;
+
+// REF_KINDS gives each item type its icon and the name shown in the dialog title.
+const REF_KINDS = { message: { icon: "mail", name: "Message" }, contact: { icon: "contacts", name: "Contact" }, file: { icon: "clip", name: "File" } };
+
+// refKind returns the icon and name for a type, with a plain fallback.
+function refKind(type) { return REF_KINDS[type] || { icon: "info", name: "Item" }; }
+
+// refBook remembers the cards of one chat, keyed by "type/id". find() returns
+// the card, false for an item that is gone, or undefined while it is loading
+// (it starts the request once and calls changed() when the answer arrives).
+function refBook(changed) {
+  const known = new Map();
+  const asked = new Set();
+  let version = 0;
+  return {
+    get version() { return version; },
+    find(type, id) {
+      const key = type + "/" + id;
+      if (!known.has(key) && !asked.has(key)) {
+        asked.add(key);
+        api("GET", "/api/refs/" + type + "/" + id).then((r) => { known.set(key, r.ok ? r.data : false); version++; changed(); });
+      }
+      return known.get(key);
+    },
+  };
+}
+
+// refEl draws one item in the thread: a card that opens the item, a quiet
+// "loading" line, or a quiet note when the item no longer exists.
+function refEl(type, card) {
+  const kind = refKind(type);
+  if (card === undefined) return h("div", { class: "ref-card ref-note" }, icon(kind.icon), h("span", {}, "Loading…"));
+  if (card === false) return h("div", { class: "ref-card ref-note" }, icon("info"), h("span", {}, kind.name + " no longer available"));
+  return h("button", { class: "ref-card", type: "button", onclick: () => refViewer(card), "aria-label": "Open " + kind.name.toLowerCase() + ": " + card.title },
+    h("span", { class: "ref-icon" }, icon(kind.icon)),
+    h("span", { class: "ref-text" },
+      h("span", { class: "ref-title" }, card.title),
+      card.subtitle ? h("span", { class: "ref-sub" }, card.subtitle) : null,
+      card.preview ? h("span", { class: "ref-preview" }, card.preview) : null));
+}
+
+// refViewer opens the whole item in a dialog. Every value is set as text, never
+// as markup, because messages and names come from outside.
+function refViewer(card) {
+  const kind = refKind(card.type);
+  return openDialog(kind.name, (done) => h("div", { class: "dialog-body ref-view" },
+    h("h3", { class: "ref-heading" }, card.title),
+    card.fields && card.fields.length ? h("dl", { class: "facts" }, card.fields.flatMap((f) => [h("dt", {}, f.label), h("dd", {}, f.value)])) : null,
+    card.media && card.media.kind === "image" ? h("img", { class: "artifact-large", src: card.media.url, alt: card.media.name }) : null,
+    card.body ? h("pre", { class: "msg-text ref-body" }, card.body) : null,
+    card.truncated ? h("p", { class: "hint" }, "Only the first part is shown.") : null,
+    dialogFoot(
+      card.media && card.media.kind === "image" ? h("a", { class: "btn", href: card.media.url, download: card.media.name }, icon("download"), h("span", {}, "Download")) : null,
+      button("Close", () => done(null), "primary"))), true);
+}

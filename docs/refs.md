@@ -1,0 +1,25 @@
+# Reference cards
+
+The agent can point at a stored item instead of writing it out. It puts this on a line of its own:
+
+```
+![label](ref:TYPE/ID)
+```
+
+The chat draws a small card (icon, title, subtitle, preview). Clicking it opens the whole item in a dialog.
+
+| Type | ID is | Shows |
+| --- | --- | --- |
+| `message` | a channel message id | subject, parties, body. Mail that was quarantined or discarded is never shown. |
+| `contact` | a person id | name, details, notes |
+| `file` | an attachment id | name, size, pages; images are shown inline |
+
+## How it works
+
+- `internal/refs` holds the neutral `Card` shape and a registry. A source turns an id into a card. Core code never names a plugin.
+- `GET /api/refs/{type}/{id}` returns the card with secrets redacted. Unknown types, bad ids and missing items all give the same 404.
+- Text is bounded (preview 160 characters, body 20000 bytes) and the browser draws everything as plain text, never HTML.
+- A card whose item was deleted shows "no longer available".
+- This is separate from generated media (`artifact:ID`, see `artifacts.md`).
+
+To add a type, register a source in `internal/app/refs.go` and an icon in `refs.js`.

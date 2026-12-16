@@ -72,7 +72,9 @@ function tableBlock(head, divider, rows) {
 // headings, lists, quotes, tables and code blocks; anything else shows as plain text.
 // media is optional: it maps an artifact marker ("![alt](artifact:ID)" alone on
 // a line) to an element, or null for an unknown ID, which then shows as text.
-function renderMarkdown(src, media) {
+// refs is optional too: it maps a reference marker ("![label](ref:TYPE/ID)" alone
+// on a line) to a card element.
+function renderMarkdown(src, media, refs) {
   const root = h("div", { class: "md" });
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   let i = 0, para = [];
@@ -92,6 +94,8 @@ function renderMarkdown(src, media) {
     const marker = media && line.match(artifactMarker);
     const shown = marker && media(marker[2], marker[1]);
     if (shown) { flush(); root.append(shown); i++; continue; }
+    const refMark = refs && line.match(refMarker);
+    if (refMark) { flush(); root.append(refs(refMark[2], refMark[3], refMark[1])); i++; continue; }
     const head = line.match(/^(#{1,4})\s+(.*)$/);
     if (head) { flush(); root.append(h("h" + Math.min(6, head[1].length + 2), {}, inlineMd(head[2]))); i++; continue; }
     if (/^\s*([-*]|\d+\.)\s+/.test(line)) {

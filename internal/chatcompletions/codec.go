@@ -86,6 +86,11 @@ const delegationPolicy = " Answer simple questions and quick lookups yourself. D
 	"If a worker hits a limit with real progress, use resume instead of starting over. " +
 	"Use read_result only when the completion output is cut or missing, and read each part once."
 
+// refPolicy tells the orchestrator to point at stored items instead of copying
+// them out. The chat draws each marker as a card the user can open.
+const refPolicy = " To show a stored item, put a line on its own: ![label](ref:TYPE/ID), with TYPE message " +
+	"(a message id), file (an attachment id) or contact (a person id). Use it instead of quoting the item at length."
+
 // briefPolicy tells the orchestrator how to name people in a worker brief. A
 // worker only knows what the brief says, so a vague "I" or "my" would be
 // read as the wrong person.
@@ -227,7 +232,7 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		return nil, requestError(ErrInvalidRequest, "voice instructions exceed their text limit")
 	}
 	body := chatRequest{Model: model}
-	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy+briefPolicy))
+	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy+refPolicy+briefPolicy))
 	if request.Context != "" {
 		body.Messages = append(body.Messages, textMessage("developer", "current_context", request.Context))
 	}
