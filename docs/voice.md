@@ -147,7 +147,11 @@ key, tick the agreement and save. Only the short spoken text (the audio
 block of a reply, a sample or a read-aloud passage, after redaction) is sent,
 together with the voice and speed. Your chat, files, history and other keys
 are not sent. The audio streams back and plays as it arrives. The key is stored
-encrypted and is never shown again; "Remove key" deletes it. Using an online
+encrypted and is never shown again; "Remove key" deletes it. With the ElevenLabs plugin, the Voice list on the same page shows the voices
+in your ElevenLabs account (the premade ones and any you added from their
+library); type a word and press Enter to search them. Free ElevenLabs plans
+cannot use library voices or some models through the API: Falco then says so,
+and you can pick another model or voice. Using an online
 voice may cost money with the provider. Writers of new providers: see
 [voice plugins](voice-plugins.md).
 

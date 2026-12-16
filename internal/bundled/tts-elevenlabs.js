@@ -22,15 +22,9 @@ settings:
     type: secret
   - name: model
     label: Model
-    help: v4 Turbo is the fastest; the others sound richer or cover more languages. Default is v4 Turbo.
+    help: v4 Turbo is the fastest; the others sound richer or cover more languages. Free ElevenLabs plans may only allow some models; if one is refused, pick another.
     type: enum
     options: [eleven_v4_turbo, eleven_v4, eleven_v3, eleven_flash_v2_5, eleven_multilingual_v2]
-  - name: voice_id
-    label: Custom voice id
-    help: Optional. A voice id from your ElevenLabs account; it replaces the voice chosen in Voice settings.
-    type: string
-    max_length: 40
-    pattern: "^[A-Za-z0-9]{10,40}$"
   - name: consent
     label: I understand what is sent
     help: Set by the Voice settings page when you agree to send the spoken text to ElevenLabs.
@@ -40,6 +34,7 @@ voice:
   runtime: remote
   version: 1.0.0
   prepare: true
+  account_voices: true
   sample_rate: 24000
   voices:
     - { id: rachel, label: Rachel (US - calm), gender: female, language: en-US }
@@ -91,6 +86,10 @@ const VOICES = {
   sam: "yoZ06aMxZJJ28mfd3POQ",
 };
 
+// PLAN_WORDS are the words ElevenLabs uses when a plan does not allow
+// something (a model, or a library voice used through the API).
+const PLAN_WORDS = /paid|plan|subscri|upgrade|free tier|free user|payment/i;
+
 // fail builds the error object the adapter expects.
 function fail(code, message, retryable) {
   return { error: { code: code, message: String(message).slice(0, MAX_ERROR), retryable: Boolean(retryable) } };
@@ -104,6 +103,9 @@ function httpError(status, body) {
     detail = typeof d === "string" ? d : d && d.message ? d.message : "";
   } catch (_) { /* not JSON */ }
   detail = String(detail).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  if (status === 402 || ((status === 400 || status === 403 || status === 422) && PLAN_WORDS.test(detail))) {
+    return fail("plan_required", "Your ElevenLabs plan does not allow this model or voice (free plans cannot use library voices or some models). Choose another model or voice, or upgrade your plan" + (detail ? ". ElevenLabs said: " + detail : ""), false);
+  }
   if (status === 401 || status === 403) return fail("unauthorized", "ElevenLabs refused the API key" + (detail ? ": " + detail : ""), false);
   if (status === 404) return fail("not_found", "ElevenLabs does not know that voice id", false);
   if (status === 422) return fail("invalid_request", "ElevenLabs rejected the request" + (detail ? ": " + detail : ""), false);
@@ -149,8 +151,8 @@ async function speak(input, ctx) {
   const settings = input.settings || {};
   if ((input.configured_secrets || []).indexOf("api_key") < 0) return fail("unauthorized", "add your ElevenLabs API key in Settings, Voice", false);
   if (settings.consent !== true) return fail("not_agreed", "agree to send the spoken text to ElevenLabs in Settings, Voice", false);
-  const voice = settings.voice_id || VOICES[input.voice];
-  if (!voice) return fail("invalid_request", "unknown voice", false);
+  const voice = VOICES[input.voice] || String(input.voice || "");
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(voice)) return fail("invalid_request", "unknown voice", false);
   const model = MODELS.indexOf(settings.model) >= 0 ? settings.model : MODELS[0];
   const speed = Math.min(1.2, Math.max(0.7, Number(input.speed) || 1));
   const body = JSON.stringify({ text: text, model_id: model, voice_settings: { speed: speed } });
@@ -241,4 +243,37 @@ function prepare(req) {
   return { chunks };
 }
 
-export default { prepare, speak };
+// voices lists the voices of the user's ElevenLabs account (the premade ones
+// and any the user added from the library), optionally filtered by a search
+// word. Only the key and the search word are sent.
+async function voices(input) {
+  if ((input.configured_secrets || []).indexOf("api_key") < 0) return fail("unauthorized", "add your ElevenLabs API key in Settings, Voice", false);
+  if ((input.settings || {}).consent !== true) return fail("not_agreed", "agree to use ElevenLabs in Settings, Voice", false);
+  const search = String(input.search || "").replace(/[^\p{L}\p{N} _-]/gu, "").trim().slice(0, 60);
+  const url = HOST + "/v2/voices?page_size=100&sort=name&sort_direction=asc&include_total_count=false" + (search ? "&search=" + encodeURIComponent(search) : "");
+  let res;
+  try {
+    res = await http.request({ method: "GET", url: url, headers: { "Accept": "application/json", "xi-api-key": { secret: "api_key", prefix: "" } } });
+  } catch (e) {
+    return fail("transport", "could not reach ElevenLabs: " + String(e && e.message ? e.message : e), true);
+  }
+  if (res.status !== 200) return httpError(res.status, String(res.body || ""));
+  let list;
+  try { list = JSON.parse(res.body).voices; } catch (_) { return fail("bad_response", "ElevenLabs sent a list that could not be read", true); }
+  if (!Array.isArray(list)) return fail("bad_response", "ElevenLabs sent a list that could not be read", true);
+  const out = [];
+  for (const v of list) {
+    if (!v || typeof v.voice_id !== "string") continue;
+    const labels = v.labels && typeof v.labels === "object" ? v.labels : {};
+    const detail = [labels.accent, labels.age, labels.descriptive || labels.use_case].filter((x) => typeof x === "string" && x).join(", ");
+    out.push({
+      id: v.voice_id,
+      label: String(v.name || v.voice_id).slice(0, 60) + (detail ? " (" + detail.slice(0, 40) + ")" : ""),
+      gender: typeof labels.gender === "string" ? labels.gender : "",
+      language: typeof labels.language === "string" ? labels.language : "",
+    });
+  }
+  return { voices: out };
+}
+
+export default { prepare, speak, voices };

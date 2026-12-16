@@ -25,6 +25,33 @@ var speakSlots = make(chan struct{}, 2)
 func (s *Server) remoteRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/voice/speak", s.speakVoice)
 	m.HandleFunc("PUT /api/voice/plugins/{id}/remote", s.putRemoteVoice)
+	m.HandleFunc("GET /api/voice/plugins/{id}/voices", s.listRemoteVoices)
+}
+
+// listRemoteVoices returns the voices of the user's account at an online
+// service, optionally filtered by ?search=. Only the key and that search word
+// leave this computer.
+func (s *Server) listRemoteVoices(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	list, err := s.d.Voice.Client.ListVoices(r.Context(), r.PathValue("id"), r.URL.Query().Get("search"))
+	var se *voice.SpeakError
+	switch {
+	case err == nil:
+		s.json(w, http.StatusOK, map[string]any{"voices": list})
+	case errors.Is(err, voice.ErrNotReady):
+		s.fail(w, http.StatusConflict, err.Error())
+	case errors.Is(err, voice.ErrNotRemote):
+		s.fail(w, http.StatusBadRequest, "that voice does not have an online voice list")
+	case errors.As(err, &se) && se.Code == "rate_limited":
+		s.fail(w, http.StatusTooManyRequests, se.Message)
+	case errors.As(err, &se):
+		s.fail(w, http.StatusBadGateway, se.Message)
+	default:
+		s.fail(w, http.StatusBadGateway, shortError(err))
+	}
 }
 
 // putRemoteVoice saves a remote plugin's settings, key and consent. A key or
@@ -103,11 +130,7 @@ func (s *Server) speakVoice(w http.ResponseWriter, r *http.Request) {
 	if in.Speed != 0 {
 		prefs.Speed = in.Speed
 	}
-	known := false
-	for _, v := range p.Meta.Voice.Voices {
-		known = known || v.ID == prefs.TTSVoice
-	}
-	if !known || !(prefs.Speed >= voice.MinSpeed && prefs.Speed <= voice.MaxSpeed) {
+	if !p.Meta.Voice.Allows(prefs.TTSVoice) || !(prefs.Speed >= voice.MinSpeed && prefs.Speed <= voice.MaxSpeed) {
 		s.fail(w, http.StatusBadRequest, "unknown voice or speed out of range")
 		return
 	}

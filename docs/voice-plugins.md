@@ -100,6 +100,7 @@ Metadata, on top of the usual `voice:` fields (`kind: tts`, `voices`):
 | `sample_rate` | 16000, 22050, 24000 or 44100. The audio is 16-bit mono. |
 | `tags` | Up to 24 expression tags such as `[laughs]`, offered to the model. |
 | `disclosure.sends` / `not_sent` | Plain text (600 bytes each) shown on the card. |
+| `account_voices` | Optional. The service has voices of its own to browse. The plugin adds a `voices` operation, and any voice id of 6 to 64 letters, digits, `-` or `_` is accepted besides the listed ones. |
 
 The plugin must use the `http` helper with a fixed `url` (not `from_setting`),
 declare `secret_bindings` for the key, and have the settings `api_key` (secret)
@@ -112,8 +113,15 @@ Operations: `prepare` (text to speakable chunks, as for browser voices) and
 characters of text). Errors use the codes `unauthorized`, `not_found`,
 `invalid_request`, `rate_limited` and `upstream`.
 
+`voices` takes `{search}` and returns `{voices: [{id, label, gender, language}]}` (at
+most 100; the core drops entries whose id has the wrong shape and cleans the
+texts). It runs only once the key and agreement are in place. Use the error
+code `plan_required` when the service says the user's plan does not allow a
+model or voice, so the page can say so plainly.
+
 Core code only knows `POST /api/voice/speak` (text, optional voice and speed;
 it re-redacts the text, allows two at a time and streams the audio) and
-`PUT /api/voice/plugins/{id}/remote` (settings, keys to clear, agreement). The
+`PUT /api/voice/plugins/{id}/remote` (settings, keys to clear, agreement) and
+`GET /api/voice/plugins/{id}/voices?search=` (the account's voices). The
 key is stored encrypted like other secrets and never sent to the browser. To
 add a provider, copy `internal/bundled/tts-elevenlabs.js` and its test.

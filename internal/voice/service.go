@@ -166,11 +166,7 @@ func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
 		if err != nil {
 			return ErrBadPrefs
 		}
-		known := false
-		for _, v := range tts.Meta.Voice.Voices {
-			known = known || v.ID == p.TTSVoice
-		}
-		if !known {
+		if !tts.Meta.Voice.Allows(p.TTSVoice) {
 			return ErrBadPrefs
 		}
 		if tts.Meta.Voice.Runtime == "remote" && !s.Client.RemoteReady(ctx, tts) {

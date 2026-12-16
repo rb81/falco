@@ -116,6 +116,29 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
   nc.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
   await tick();
   check(calls.some((c) => c.startsWith("PUT /api/voice/plugins/t-net/remote") && c.includes('"consent":true')), "saving sends the agreement");
+  // A ready online voice with account voices loads them into the voice list and searches on Enter.
+  online.status = { state: "ready", total: 0 };
+  online.remote.account_voices = true;
+  online.remote.consent = true;
+  data = Object.assign(sample([online]), { prefs: { tts_plugin: "t-net", tts_voice: "v1", stt_plugin: "", speed: 1, overrides: {} } });
+  const getApi = w.api;
+  const asked = [];
+  w.api = async (method, p, body) => {
+    if (p.startsWith("/api/voice/plugins/t-net/voices")) { asked.push(p); return { ok: true, status: 200, data: { voices: [{ id: "Abc123xyz9", label: "Maya (UK)", language: "en" }] } }; }
+    return getApi(method, p, body);
+  };
+  const acct = w.document.createElement("div");
+  await w.voiceTab(acct);
+  await tick();
+  check(asked.length === 1 && /search=$/.test(asked[0]), "account voices load when the online voice is chosen");
+  const box2 = [...acct.querySelectorAll("input[type=search]")][0];
+  check(box2 && !box2.closest(".field").hidden, "the voice search box is shown");
+  box2.value = "may";
+  box2.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await tick();
+  check(asked.length === 2 && /search=may$/.test(asked[1]), "Enter searches the account voices");
+  acct.querySelector("button[aria-label=Voice]").click();
+  check(/Maya \(UK\)/.test(text(acct.querySelector(".voice-choices"))), "listed voices are offered");
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

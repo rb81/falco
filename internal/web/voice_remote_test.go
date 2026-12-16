@@ -26,7 +26,7 @@ type rStore struct{ inst plugins.Instance }
 func rPlugin() plugins.Plugin {
 	return plugins.Plugin{ID: "r", Adapter: voice.Adapter, Meta: pluginmeta.Metadata{
 		Settings: []pluginmeta.Setting{{Name: "api_key", Type: "secret"}, {Name: "consent", Type: "boolean"}},
-		Voice:    &pluginmeta.Voice{Kind: "tts", Runtime: "remote", SampleRate: 24000, Voices: []pluginmeta.VoiceChoice{{ID: "v", Label: "V"}}}}}
+		Voice:    &pluginmeta.Voice{Kind: "tts", Runtime: "remote", AccountVoices: true, SampleRate: 24000, Voices: []pluginmeta.VoiceChoice{{ID: "v", Label: "V"}}}}}
 }
 func (s rStore) Latest(_ context.Context, id string) (plugins.Plugin, error) {
 	if id != "r" {
@@ -54,7 +54,9 @@ type rEngine struct {
 }
 
 func (e rEngine) Call(_ context.Context, c pluginrt.Call) (pluginrt.Response, error) {
-	*e.seen = c.Request.(map[string]any)["text"].(string)
+	if t, ok := c.Request.(map[string]any)["text"].(string); ok {
+		*e.seen = t
+	}
 	if e.out == "" {
 		_ = c.OnEmit(json.RawMessage(`{"type":"audio","pcm_b64":"` + base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4}) + `"}`))
 		return pluginrt.Response{Output: json.RawMessage(`{"rate":24000}`)}, nil
@@ -148,5 +150,27 @@ func TestPutRemoteVoice(t *testing.T) {
 	}
 	if c := do(mux, "PUT", "/api/voice/plugins/r/remote", `{"values":{"other":"x"}}`).Code; c != 400 {
 		t.Fatalf("undeclared setting: %d", c)
+	}
+}
+
+// TestListRemoteVoices checks that listed voices are cleaned, bad ids dropped,
+// the list needs a ready plugin, and an account voice id can be chosen.
+func TestListRemoteVoices(t *testing.T) {
+	var seen string
+	out := `{"voices":[{"id":"Good1234567","label":"Ann\u0007 (UK)","gender":"f","language":"en"},{"id":"../bad","label":"x"}]}`
+	mux := remoteServer(t, true, out, &seen)
+	rec := do(mux, "GET", "/api/voice/plugins/r/voices?search=an", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Good1234567") || strings.Contains(rec.Body.String(), "bad") || strings.Contains(rec.Body.String(), "\\u0007") {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	mux = remoteServer(t, true, "", &seen)
+	if c := do(mux, "POST", "/api/voice/speak", `{"text":"Hi.","plugin":"r","voice":"Good1234567"}`).Code; c != 200 {
+		t.Fatalf("account voice id refused: %d", c)
+	}
+	if c := do(mux, "POST", "/api/voice/speak", `{"text":"Hi.","plugin":"r","voice":"a/b"}`).Code; c != 400 {
+		t.Fatalf("odd voice id accepted: %d", c)
+	}
+	if c := do(remoteServer(t, false, out, &seen), "GET", "/api/voice/plugins/r/voices", "").Code; c != 409 {
+		t.Fatalf("not set up: %d", c)
 	}
 }

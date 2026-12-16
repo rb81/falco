@@ -68,14 +68,16 @@ type RemoteField struct {
 
 // RemoteInfo is the settings page's view of a remote plugin.
 type RemoteInfo struct {
-	InstanceID string        `json:"instance_id"`
-	Hosts      []string      `json:"hosts"`
-	Sends      string        `json:"sends"`
-	NotSent    string        `json:"not_sent"`
-	SampleRate int           `json:"sample_rate"`
-	Tags       []string      `json:"tags"`
-	Consent    bool          `json:"consent"`
-	Fields     []RemoteField `json:"fields"`
+	InstanceID string   `json:"instance_id"`
+	Hosts      []string `json:"hosts"`
+	Sends      string   `json:"sends"`
+	NotSent    string   `json:"not_sent"`
+	SampleRate int      `json:"sample_rate"`
+	Tags       []string `json:"tags"`
+	Consent    bool     `json:"consent"`
+	// AccountVoices says the plugin can list the user's own voices.
+	AccountVoices bool          `json:"account_voices"`
+	Fields        []RemoteField `json:"fields"`
 }
 
 // remoteState is what the core knows about one remote plugin's instance.
@@ -126,7 +128,7 @@ func (c *Client) RemoteInfo(ctx context.Context, p plugins.Plugin) *RemoteInfo {
 	}
 	info := &RemoteInfo{
 		Hosts: v.RemoteHosts(&p.Meta), Sends: v.Disclosure.Sends, NotSent: v.Disclosure.NotSent,
-		SampleRate: v.SampleRate, Tags: append([]string{}, v.Tags...), Fields: []RemoteField{},
+		AccountVoices: v.AccountVoices, SampleRate: v.SampleRate, Tags: append([]string{}, v.Tags...), Fields: []RemoteField{},
 	}
 	if info.Hosts == nil {
 		info.Hosts = []string{}
@@ -310,4 +312,72 @@ func (c *Client) RemoteTags(ctx context.Context, pluginID string) []string {
 func SpeakLimits() pluginrt.Limits {
 	return pluginrt.Limits{Timeout: speakTimeout, MaxStreamEvents: maxSpeakEvents,
 		MaxStreamTotalBytes: maxSpeakBytes*4/3 + 1<<20, MaxStreamHTTPBytes: 48 << 20}
+}
+
+// maxListedVoices bounds how many voices a plugin may list at once.
+const maxListedVoices = 100
+
+// ListVoices asks a remote plugin for the voices of the user's account. Only
+// the search word is sent besides the key. Every entry is checked: the id must
+// have the plain shape of a voice id and the texts are cut and cleaned, so
+// whatever the service sends cannot break the page.
+func (c *Client) ListVoices(ctx context.Context, pluginID, search string) ([]pluginmeta.VoiceChoice, error) {
+	p, err := c.Plugin(ctx, pluginID, "tts")
+	if err != nil {
+		return nil, err
+	}
+	if p.Meta.Voice.Runtime != "remote" || !p.Meta.Voice.AccountVoices {
+		return nil, ErrNotRemote
+	}
+	st, err := c.remoteInstance(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if !st.ready {
+		return nil, ErrNotReady
+	}
+	call, settings, err := c.plugins.RuntimeConfig(ctx, st.inst.ID)
+	if err != nil {
+		return nil, err
+	}
+	call.Operation = "voices"
+	call.Request = map[string]any{"search": cleanLine(search, 60), "settings": settings, "configured_secrets": st.inst.ConfiguredSecrets}
+	call.Limits = pluginrt.Limits{Timeout: 20 * time.Second}
+	call.State = pluginrt.NewMemoryStateStore()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	resp, err := c.engine.Call(ctx, call)
+	if err != nil {
+		return nil, fmt.Errorf("voice: the plugin failed: %w", scrub(err))
+	}
+	var out struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Voices []struct {
+			ID       string `json:"id"`
+			Label    string `json:"label"`
+			Gender   string `json:"gender"`
+			Language string `json:"language"`
+		} `json:"voices"`
+	}
+	if len(resp.Output) > 512<<10 || json.Unmarshal(resp.Output, &out) != nil {
+		return nil, errors.New("voice: the plugin answered in an unexpected way")
+	}
+	if out.Error != nil {
+		return nil, &SpeakError{Code: cleanLine(out.Error.Code, 40), Message: cleanLine(out.Error.Message, maxErrorChars)}
+	}
+	list := []pluginmeta.VoiceChoice{}
+	for _, v := range out.Voices {
+		if !pluginmeta.ValidVoiceID(v.ID) || len(list) >= maxListedVoices {
+			continue
+		}
+		label := cleanLine(v.Label, 100)
+		if label == "" {
+			label = v.ID
+		}
+		list = append(list, pluginmeta.VoiceChoice{ID: v.ID, Label: label, Gender: cleanLine(v.Gender, 20), Language: cleanLine(v.Language, 20)})
+	}
+	return list, nil
 }

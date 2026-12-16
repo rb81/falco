@@ -27,9 +27,11 @@ type elTransport struct {
 	req    httpegress.Request
 }
 
-// Do is not used by the plugin.
-func (t *elTransport) Do(context.Context, httpegress.Request) (*httpegress.Response, error) {
-	return nil, io.EOF
+// Do records the request and returns the canned chunks as one body (used by
+// the voice list, which is a plain request).
+func (t *elTransport) Do(_ context.Context, r httpegress.Request) (*httpegress.Response, error) {
+	t.req = r
+	return &httpegress.Response{StatusCode: t.status, Headers: http.Header{}, Body: []byte(strings.Join(t.chunks, ""))}, nil
 }
 
 // DoStream records the request and returns the canned chunks one after another.
@@ -47,7 +49,13 @@ var (
 
 // runEL calls the plugin's speak operation and returns the emitted events and the output.
 func runEL(t *testing.T, tr *elTransport, settings map[string]any, secrets []string) ([]map[string]any, map[string]any) {
+	return runELOp(t, "speak", map[string]any{"text": "Hello there [laughs].", "voice": "rachel", "speed": 1.0}, tr, settings, secrets)
+}
+
+// runELOp calls any operation of the plugin with the given request fields.
+func runELOp(t *testing.T, op string, req map[string]any, tr *elTransport, settings map[string]any, secrets []string) ([]map[string]any, map[string]any) {
 	t.Helper()
+	req["settings"], req["configured_secrets"] = settings, secrets
 	elEngineOnce.Do(func() {
 		elEngine, elEngineErr = pluginrt.NewWazeroEngine(context.Background(), pluginrt.WazeroConfig{})
 	})
@@ -56,8 +64,8 @@ func runEL(t *testing.T, tr *elTransport, settings map[string]any, secrets []str
 	}
 	var events []map[string]any
 	call := pluginrt.Call{
-		PluginID: "tts-elevenlabs", InstanceID: "i", Code: TTSElevenLabs, Operation: "speak",
-		Request: map[string]any{"text": "Hello there [laughs].", "voice": "rachel", "speed": 1.0, "settings": settings, "configured_secrets": secrets},
+		PluginID: "tts-elevenlabs", InstanceID: "i", Code: TTSElevenLabs, Operation: op,
+		Request: req,
 		Permissions: pluginrt.Permissions{Helpers: []string{"http", "log"},
 			Destinations:   []pluginrt.ApprovedDestination{{Scheme: "https", Hostname: "api.elevenlabs.io", Port: 443}},
 			SecretBindings: []pluginrt.SecretBinding{{Setting: "api_key", Scheme: "https", Hostname: "api.elevenlabs.io", Port: 443, Header: "xi-api-key"}}},
@@ -139,6 +147,52 @@ func TestElevenLabsFailures(t *testing.T) {
 				t.Fatal("error leaks the key")
 			}
 		})
+	}
+}
+
+// TestElevenLabsPlanAndCustomVoice checks that a plan restriction gets its own
+// error, and that a voice id from the account is used as given.
+func TestElevenLabsPlanAndCustomVoice(t *testing.T) {
+	set, key := map[string]any{"consent": true}, []string{"api_key"}
+	for _, c := range []struct {
+		status int
+		body   string
+	}{{402, `{"detail":{"status":"payment_required","message":"This voice needs a paid plan"}}`}, {403, `{"detail":{"message":"Free users cannot use library voices via the API. Upgrade your plan."}}`}} {
+		_, out := runEL(t, &elTransport{status: c.status, chunks: []string{c.body}}, set, key)
+		if e, _ := out["error"].(map[string]any); e == nil || e["code"] != "plan_required" {
+			t.Fatalf("status %d: %v", c.status, out)
+		}
+	}
+	tr := &elTransport{status: 200, chunks: []string{`{"audio_base64":"AAAA"}`}}
+	runELOp(t, "speak", map[string]any{"text": "Hi.", "voice": "Abc123_-xyZ", "speed": 1.0}, tr, set, key)
+	if !strings.Contains(tr.req.URL, "/text-to-speech/Abc123_-xyZ/") {
+		t.Fatalf("custom voice id not used: %s", tr.req.URL)
+	}
+	_, out := runELOp(t, "speak", map[string]any{"text": "Hi.", "voice": "../x", "speed": 1.0}, &elTransport{status: 200}, set, key)
+	if e, _ := out["error"].(map[string]any); e == nil || e["code"] != "invalid_request" {
+		t.Fatalf("odd voice id accepted: %v", out)
+	}
+}
+
+// TestElevenLabsVoices checks the voice list request and its cleaned result.
+func TestElevenLabsVoices(t *testing.T) {
+	set, key := map[string]any{"consent": true}, []string{"api_key"}
+	body := `{"voices":[{"voice_id":"Abc123xyz9","name":"Maya","labels":{"accent":"british","gender":"female","language":"en"}},{"name":"no id"}],"has_more":false}`
+	tr := &elTransport{status: 200, chunks: []string{body}}
+	_, out := runELOp(t, "voices", map[string]any{"search": "ma ya!?"}, tr, set, key)
+	vs, _ := out["voices"].([]any)
+	if len(vs) != 1 || vs[0].(map[string]any)["id"] != "Abc123xyz9" || !strings.Contains(vs[0].(map[string]any)["label"].(string), "Maya") {
+		t.Fatalf("voices: %v", out)
+	}
+	if !strings.HasPrefix(tr.req.URL, "https://api.elevenlabs.io/v2/voices?") || !strings.Contains(tr.req.URL, "search=ma+ya") && !strings.Contains(tr.req.URL, "search=ma%20ya") {
+		t.Fatalf("url: %s", tr.req.URL)
+	}
+	if tr.req.Headers.Get("xi-api-key") != "sk_test_key" || len(tr.req.Body) != 0 {
+		t.Fatalf("request: %v %q", tr.req.Headers, tr.req.Body)
+	}
+	_, out = runELOp(t, "voices", map[string]any{}, &elTransport{status: 200}, map[string]any{}, key)
+	if e, _ := out["error"].(map[string]any); e == nil || e["code"] != "not_agreed" {
+		t.Fatalf("listed without agreement: %v", out)
 	}
 }
 

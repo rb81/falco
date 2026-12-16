@@ -46,6 +46,29 @@ type Voice struct {
 	// Disclosure (remote only) tells the user, before they choose the plugin,
 	// what leaves this computer and what does not.
 	Disclosure VoiceDisclosure `yaml:"disclosure"`
+	// AccountVoices (remote only) says the service has voices of its own that
+	// the user can browse (a library, or the account's saved voices). The
+	// plugin then implements the "voices" operation, and any voice id of a
+	// plain shape is accepted besides the listed ones.
+	AccountVoices bool `yaml:"account_voices"`
+}
+
+// voiceIDPattern is the shape of a service voice id the core accepts: plain
+// letters, digits, dash and underscore only, so an id cannot change a URL.
+var voiceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
+
+// ValidVoiceID reports whether id has the shape of a service voice id.
+func ValidVoiceID(id string) bool { return voiceIDPattern.MatchString(id) }
+
+// Allows reports whether id may be used as this plugin's voice: one it lists,
+// or, for a plugin with account voices, any id of a valid shape.
+func (v *Voice) Allows(id string) bool {
+	for _, c := range v.Voices {
+		if c.ID == id {
+			return true
+		}
+	}
+	return v.AccountVoices && ValidVoiceID(id)
 }
 
 // VoiceDisclosure is the plain statement a remote voice plugin makes about the
@@ -142,8 +165,8 @@ func validateVoice(m *Metadata) error {
 	if v.Runtime == "remote" {
 		return validateRemoteVoice(m)
 	}
-	if v.SampleRate != 0 || len(v.Tags) > 0 || v.Disclosure != (VoiceDisclosure{}) {
-		return fmt.Errorf("sample_rate, tags and disclosure are only defined for remote voice plugins")
+	if v.SampleRate != 0 || len(v.Tags) > 0 || v.Disclosure != (VoiceDisclosure{}) || v.AccountVoices {
+		return fmt.Errorf("sample_rate, tags, disclosure and account_voices are only defined for remote voice plugins")
 	}
 	if err := validateVoiceFile(v.Module, false); err != nil || v.Module.Size > MaxVoiceModuleBytes {
 		return fmt.Errorf("voice module needs a sha256 and a size of at most %d bytes", MaxVoiceModuleBytes)

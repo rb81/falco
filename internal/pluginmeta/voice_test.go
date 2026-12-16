@@ -135,4 +135,21 @@ func TestRemoteVoiceMetadata(t *testing.T) {
 	if _, err := Parse(strings.NewReader(plugin(strings.Replace(voiceGood, "  prepare: true\n", "  prepare: true\n  sample_rate: 24000\n", 1)))); err == nil {
 		t.Fatal("sample_rate on a browser plugin must be refused")
 	}
+	if _, err := Parse(strings.NewReader(plugin(strings.Replace(voiceGood, "  prepare: true\n", "  prepare: true\n  account_voices: true\n", 1)))); err == nil {
+		t.Fatal("account_voices on a browser plugin must be refused")
+	}
+}
+
+// TestVoiceAllows checks which voice ids a plugin accepts.
+func TestVoiceAllows(t *testing.T) {
+	v := &Voice{Voices: []VoiceChoice{{ID: "rachel"}}}
+	if !v.Allows("rachel") || v.Allows("Abc123xyz9") {
+		t.Fatal("a plugin without account voices accepts only its listed voices")
+	}
+	v.AccountVoices = true
+	for id, want := range map[string]bool{"rachel": true, "Abc123xyz9": true, "a_b-c-1234": true, "short": false, "a/b/c/d/e": false, "": false, "../../etc": false} {
+		if v.Allows(id) != want {
+			t.Errorf("Allows(%q) = %v, want %v", id, !want, want)
+		}
+	}
 }

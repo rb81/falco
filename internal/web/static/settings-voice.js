@@ -79,7 +79,31 @@ async function voiceTab(box) {
     const voicesOf = (id) => { const p = d.plugins.find((x) => x.id === id); return p ? p.voices.map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") })) : []; };
     const stt = select(opts("stt"), d.prefs.stt_plugin, () => sync(), "Speech recognition");
     const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, null, "Voice");
-    const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); sync(); }, "Text to speech");
+    const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Text to speech");
+    const search = input("search", "", { placeholder: "Search voices, then press Enter" });
+    const searchField = field("Find a voice", search, "Searches the voices in your account at the online service. Only the key and your search word are sent.");
+    const voiceNote = h("p", { class: "hint", "aria-live": "polite" });
+    // accountVoices is the chosen online plugin when it can list the account's voices and is ready.
+    const accountVoices = () => { const t = latest.plugins.find((x) => x.id === tts.value); return t && t.remote && t.remote.account_voices && t.status.state === "ready" ? t : null; };
+    // findVoices loads the account's voices (matching the search word) into the voice list,
+    // keeping the voice that is chosen now so a search never drops it.
+    async function findVoices() {
+      const t = accountVoices();
+      searchField.hidden = !t;
+      voiceNote.textContent = "";
+      if (!t) return;
+      const keep = voice.value;
+      voiceNote.textContent = "Loading voices…";
+      const r = await api("GET", "/api/voice/plugins/" + encodeURIComponent(t.id) + "/voices?search=" + encodeURIComponent(search.value.trim()));
+      if (!accountVoices() || accountVoices().id !== t.id) return;
+      if (!r.ok) { voiceNote.textContent = errMsg(r); return; }
+      const list = (r.data.voices || []).map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") }));
+      if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: (voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label });
+      voice.setOptions(list.length ? list : voicesOf(t.id));
+      if (keep && list.some((o) => o.value === keep)) voice.value = keep;
+      voiceNote.textContent = list.length ? "" : "No voices matched.";
+    }
+    search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); findVoices(); } });
     const speed = input("number", d.prefs.speed, { min: "0.5", max: "2", step: "0.1", inputmode: "decimal" });
     const out = slotEl();
     const say = h("p", { class: "hint", "aria-live": "polite" });
@@ -162,10 +186,11 @@ async function voiceTab(box) {
       body: [out, h("div", { class: "form-grid" },
         field("Speech recognition", stt.el, "Turns what you say into text."),
         field("Text to speech", tts.el, "Speaks the agent's short replies aloud."),
-        field("Voice", voice.el),
+        field("Voice", voice.el), searchField, voiceNote,
         field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
       h("div", { class: "voice-actions" }, tryBtn, recBtn, benchBtn), say, benchOut],
       foot: save }));
+    findVoices();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const prefs = { tts_plugin: tts.value, tts_voice: tts.value ? voice.value : "", stt_plugin: stt.value, speed: parseFloat(speed.value), overrides: latest.prefs.overrides };
