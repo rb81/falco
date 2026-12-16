@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.6.3
+version: 1.7.0
 author: Falco
 published: "2026-12-16"
 licence: Apache-2.0
@@ -28,7 +28,7 @@ settings:
     label: API key
     help: Optional. Sent only to the Base URL as a Bearer token. Leave empty for servers without authentication.
     type: secret
-capabilities: [tools, streaming, image_output, audio_output]
+capabilities: [tools, streaming, vision, image_output, audio_output]
 reference_models: true
 presets:
   - id: openrouter
@@ -243,6 +243,12 @@ function buildBody(input) {
   const body = { model: input.model, messages: [] };
   for (const m of input.messages) {
     const out = { role: m.role, content: m.content };
+    if (m.images && m.images.length > 0) {
+      // Pictures go as data URLs next to the text, in the standard content-parts form.
+      out.content = [{ type: "text", text: m.content }].concat(m.images.map(function (img) {
+        return { type: "image_url", image_url: { url: "data:" + img.mime + ";base64," + img.data } };
+      }));
+    }
     if (m.name) out.name = m.name;
     if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
     if (m.tool_calls && m.tool_calls.length > 0) {

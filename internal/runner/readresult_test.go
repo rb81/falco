@@ -95,3 +95,44 @@ func TestReadResultNotForToollessWorker(t *testing.T) {
 		t.Fatalf("an unauthorized read_result call must fail the worker, got %s", got.Status)
 	}
 }
+
+// TestWorkerReadsHandedFile checks a tool-less worker given a file can read
+// that file's stored text, and cannot read the text of a file it was not given.
+func TestWorkerReadsHandedFile(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 100, MaxBytes: 4096})
+	mine, _ := rs.Save(ctx, results.Input{TaskID: "upload:att1", Tool: "pdf_text", Text: "the contract text"})
+	other, _ := rs.Save(ctx, results.Input{TaskID: "upload:att2", Tool: "pdf_text", Text: "someone else's file"})
+	w, err := ws.Create(ctx, workers.Definition{Goal: "g", Model: "m", MaxToolCalls: 4, MaxSeconds: 30, Attachments: []string{"att1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []string
+	step := 0
+	model := modelFunc(func(_ context.Context, req Request) (Turn, error) {
+		step++
+		if step > 1 {
+			replies = append(replies, req.Messages[len(req.Messages)-1].Text)
+		}
+		switch step {
+		case 1:
+			return Turn{Call: &ToolCall{Name: ReadResultTool, Arguments: []byte(`{"result_id":"` + mine.ID + `"}`)}}, nil
+		case 2:
+			return Turn{Call: &ToolCall{Name: ReadResultTool, Arguments: []byte(`{"result_id":"` + other.ID + `"}`)}}, nil
+		}
+		return Turn{Complete: &Completion{Output: "done", Summary: "done"}}, nil
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) { return "", nil })
+	r, err := New(ctx, ws, rs, model, tools, 1, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, runErr := r.RunNext(ctx)
+	got, _ := ws.Get(ctx, w.ID)
+	if got.Status != workers.Completed {
+		t.Fatalf("status %s (%v)", got.Status, runErr)
+	}
+	if !strings.Contains(replies[0], "the contract text") || !strings.Contains(replies[1], "not available") {
+		t.Fatalf("replies: %q", replies)
+	}
+}

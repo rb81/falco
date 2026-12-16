@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	maxMessageBytes = 8192
+	maxMessageBytes = 16384
 	maxPending      = 1000
 	maxPage         = 100
 )

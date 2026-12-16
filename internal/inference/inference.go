@@ -21,6 +21,11 @@ const (
 	MaxMessages = 4096
 	// MaxContentBytes bounds one message and one response text.
 	MaxContentBytes = 1 << 20
+	// MaxImagesPerRequest and MaxImageChars bound the pictures in one request.
+	// The provider call itself is limited to 1 MB, so the base64 text of all
+	// pictures together stays well below it.
+	MaxImagesPerRequest = 4
+	MaxImageChars       = 560000
 	// MaxToolCalls bounds the tool calls in one message.
 	MaxToolCalls = 16
 	// MaxTools bounds the tool definitions in one request.
@@ -137,11 +142,20 @@ type Features struct {
 // Message is one conversation message. Name labels the source of a user or
 // developer message and is optional.
 type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	// Images are pictures the user sent with this message (user messages
+	// only). A plugin gets them only if it declares the vision capability.
+	Images     []Image    `json:"images,omitempty"`
 	Name       string     `json:"name,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+}
+
+// Image is one picture in a message: its media type and base64 data.
+type Image struct {
+	MIME string `json:"mime"`
+	Data string `json:"data"`
 }
 
 // ToolCall is one function call requested by the model. Arguments is a JSON

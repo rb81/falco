@@ -29,7 +29,7 @@ type ToolDescriptor struct {
 }
 
 var internalTools = []ToolDescriptor{
-	{"spawn", "Queue a worker. Give a goal, a profile name from worker_profiles (omit for the default), the tool names it needs and optionally a short brief in instructions. One focused question per worker; split big jobs into several. Tools only work with a profile that can use tools. Limits come from the profile and settings.", json.RawMessage(`{"type":"object","properties":{"goal":{"type":"string"},"instructions":{"type":"string"},"profile":{"type":"string"},"tools":{"type":"array","items":{"type":"string"}}},"required":["goal"],"additionalProperties":false}`)},
+	{"spawn", "Queue a worker. Give a goal, a profile name from worker_profiles (omit for the default), the tool names it needs and optionally a short brief in instructions. One focused question per worker; split big jobs into several. Tools only work with a profile that can use tools. Pass attachment_ids from the user's message in attachments to give the worker those files (pictures need an image-capable profile). Limits come from the profile and settings.", json.RawMessage(`{"type":"object","properties":{"goal":{"type":"string"},"instructions":{"type":"string"},"profile":{"type":"string"},"tools":{"type":"array","items":{"type":"string"}},"attachments":{"type":"array","items":{"type":"string"}}},"required":["goal"],"additionalProperties":false}`)},
 	{"worker_profiles", "List the worker profiles you can give to spawn: name, what it can do, whether it can use tools, and the owner's advice on when to use it. The first one is the default.", json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)},
 	{"list", "List workers with a zero-based offset and a limit of 1 to 50.", json.RawMessage(`{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["limit"],"additionalProperties":false}`)},
 	{"inspect", "Inspect a worker: instructions, status, first lifecycle events and result metadata.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"}},"required":["worker_id"],"additionalProperties":false}`)},
@@ -233,6 +233,7 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 			Instructions string   `json:"instructions"`
 			Profile      string   `json:"profile"`
 			Tools        []string `json:"tools"`
+			Attachments  []string `json:"attachments"`
 		}
 		if err := decodeArgs(name, raw, &a); err != nil {
 			return "", false, err
@@ -242,7 +243,7 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 		}
 		mutating = true
 		value, err = l.gateway.spawn(ctx, workers.Definition{
-			Goal: a.Goal, Instructions: a.Instructions, Model: a.Profile, Tools: a.Tools,
+			Goal: a.Goal, Instructions: a.Instructions, Model: a.Profile, Tools: a.Tools, Attachments: a.Attachments,
 		}, conversationID)
 		if errors.Is(err, errRejected) {
 			mutating = false

@@ -48,7 +48,7 @@ func (chatModel) Next(_ context.Context, req orchestrator.ConversationRequest) (
 		return orchestrator.ConversationTurn{Answer: "worker started"}, nil
 	}
 	return orchestrator.ConversationTurn{Call: &orchestrator.ConversationCall{
-		Name: "spawn", Arguments: []byte(`{"goal":"research","model":"test"}`)}}, nil
+		Name: "spawn", Arguments: []byte(`{"goal":"research","profile":"test"}`)}}, nil
 }
 
 // TestUserMessageToCompletionWake runs the whole background flow.

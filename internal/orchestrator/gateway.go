@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"falco/internal/appconfig"
+	"falco/internal/attachments"
 	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/runner"
@@ -56,6 +57,7 @@ type Gateway struct {
 	notify       func()
 	redactor     func() *redact.Redactor
 	usage        WorkerUsageSource
+	files        *attachments.Store
 }
 
 // WorkerUsageSource reports a worker's model-call and token totals.
@@ -244,6 +246,9 @@ func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conv
 			return workers.Worker{}, fmt.Errorf("%w: worker model %q is one-shot and cannot use tools; leave tools empty and put everything it needs in the instructions", errRejected, model.Name)
 		}
 		definition.Model = model.Name
+		if err := g.checkFiles(ctx, definition, model, conversationID); err != nil {
+			return workers.Worker{}, err
+		}
 	} else if definition.Model == "" {
 		return workers.Worker{}, fmt.Errorf("%w: worker model is required", errRejected)
 	}
@@ -257,6 +262,31 @@ func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conv
 		g.notify()
 	}
 	return worker, err
+}
+
+// checkFiles makes sure every file handed to a worker belongs to the
+// conversation and that the worker can use it: pictures need a model that
+// reads images, and PDFs need a worker that can call read_result (not one-shot).
+func (g *Gateway) checkFiles(ctx context.Context, def workers.Definition, model appconfig.WorkerModel, conversationID string) error {
+	if len(def.Attachments) == 0 {
+		return nil
+	}
+	if g.files == nil {
+		return fmt.Errorf("%w: attachments are not available", errRejected)
+	}
+	files, err := g.files.InConversation(ctx, conversationID, def.Attachments)
+	if err != nil {
+		return fmt.Errorf("%w: unknown attachment id; use the attachment_id from the message", errRejected)
+	}
+	for _, f := range files {
+		switch {
+		case f.Kind == attachments.Image && !slices.Contains(model.Inputs, "image"):
+			return fmt.Errorf("%w: profile %q cannot read images; pick a profile that lists image input", errRejected, model.Name)
+		case f.Kind == attachments.PDF && model.Mode == appconfig.ModeOneShot:
+			return fmt.Errorf("%w: profile %q is one-shot and cannot read PDFs; pick a profile that can use tools", errRejected, model.Name)
+		}
+	}
+	return nil
 }
 
 // Resume puts a worker that hit a limit (or was cut short by a restart) back in

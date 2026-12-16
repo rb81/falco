@@ -246,3 +246,7 @@ If the provider refuses the test for spending or credit reasons (for example a k
 ## Skipping the model test
 
 A worker preset can be saved without the capability check (`skip_test: true`; the dialog's "Test the model before saving" box). Use it for slow models, such as deep research, that cannot answer a quick check within the test timeout.
+
+## Attachments
+
+The composer has a paperclip and accepts dropped files. Files upload one at a time and show as chips; see [attachments](attachments.md) for the endpoints and limits. The paperclip is hidden in voice mode.

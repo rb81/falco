@@ -3,6 +3,7 @@ package orchestrator
 
 import (
 	"context"
+	"falco/internal/attachments"
 	"falco/internal/ctxprune"
 	"falco/internal/timers"
 
@@ -30,6 +31,11 @@ type GatewayOption func(*Gateway)
 // is stored in the worker definition.
 func WithWorkerModels(catalog WorkerModelCatalog) GatewayOption {
 	return func(g *Gateway) { g.models = catalog }
+}
+
+// WithWorkerFiles lets spawn hand a conversation's attached files to a worker.
+func WithWorkerFiles(store *attachments.Store) GatewayOption {
+	return func(g *Gateway) { g.files = store }
 }
 
 // WithLimitsSource re-reads worker limits on every spawn so settings changes apply.
@@ -88,6 +94,12 @@ var (
 	_ WorkerModelCatalog = (*appconfig.Store)(nil)
 	_ SettingsReader     = (*appconfig.Store)(nil)
 )
+
+// WithAttachments lets the agent see the pictures of the newest user message
+// that has any. The store also checks files handed to workers.
+func WithAttachments(store *attachments.Store) LoopOption {
+	return func(l *Loop) { l.attachments = store }
+}
 
 // WithTimers enables the timer_create, timer_list and timer_cancel tools.
 func WithTimers(service *timers.Service) LoopOption {

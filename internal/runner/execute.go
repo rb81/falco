@@ -25,6 +25,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	historyBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
 	var calls, repeats int
 	var previous string
+	// A worker handed files can read their stored text even without other tools.
+	fileIDs, _ := r.workers.AttachmentIDs(ctx, worker.ID)
+	canRead := len(worker.Definition.Tools) > 0 || len(fileIDs) > 0
 	toolFailures := 0
 	for {
 		guidanceIDs, stopped, err := r.loadGuidance(ctx, worker.ID, &messages, &historyBytes)
@@ -63,7 +66,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			}
 		}
 		// A worker that can call tools can also read back its own stored results.
-		if len(worker.Definition.Tools) > 0 {
+		if canRead {
 			if allowed(def.Tools, ReadResultTool) {
 				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: errors.New("worker scope uses reserved core tool")}
 			}
@@ -170,7 +173,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		args, err := canonicalArgs(call.Arguments)
 		internalLoad := r.skills != nil && len(*r.assoc()) > 0 && call.Name == LoadSkillTool
-		internalRead := call.Name == ReadResultTool && len(worker.Definition.Tools) > 0
+		internalRead := call.Name == ReadResultTool && canRead
 		if err != nil || (!internalLoad && !internalRead && !allowed(worker.Definition.Tools, call.Name)) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
 		}

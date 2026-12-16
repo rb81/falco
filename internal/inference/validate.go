@@ -81,6 +81,9 @@ func validateRequest(req *Request, meta *pluginmeta.Metadata) error {
 	if err := validateTools(req.Tools); err != nil {
 		return err
 	}
+	if requestHasImages(req) && !hasDeclared(meta.Capabilities, "vision") {
+		return unsupported("the vision capability")
+	}
 	if len(req.Tools) > 0 && !hasDeclared(meta.Capabilities, "tools") {
 		return unsupported("the tools capability")
 	}
@@ -139,7 +142,11 @@ func validateMessages(messages []Message) error {
 	if len(messages) == 0 || len(messages) > MaxMessages {
 		return invalidRequest("messages must contain 1 to %d entries", MaxMessages)
 	}
+	var imageCount, imageChars int
 	for i, m := range messages {
+		if err := validateImages(m, i, &imageCount, &imageChars); err != nil {
+			return err
+		}
 		switch m.Role {
 		case RoleSystem, RoleDeveloper, RoleUser, RoleAssistant, RoleTool:
 		default:
@@ -170,6 +177,44 @@ func validateMessages(messages []Message) error {
 				return invalidRequest("message %d has an invalid tool call", i)
 			}
 		}
+	}
+	return nil
+}
+
+// requestHasImages reports whether any message carries a picture.
+func requestHasImages(req *Request) bool {
+	for _, m := range req.Messages {
+		if len(m.Images) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// validateImages checks the pictures of one message and adds their size to
+// the request total. Only user messages may carry pictures, and only common
+// image types are allowed.
+func validateImages(m Message, index int, count, chars *int) error {
+	if len(m.Images) == 0 {
+		return nil
+	}
+	if m.Role != RoleUser {
+		return invalidRequest("message %d: only user messages carry images", index)
+	}
+	for _, img := range m.Images {
+		switch img.MIME {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+		default:
+			return invalidRequest("message %d has an image of an unsupported type", index)
+		}
+		if _, err := base64.StdEncoding.DecodeString(img.Data); err != nil || img.Data == "" {
+			return invalidRequest("message %d has an image that is not valid base64", index)
+		}
+		*count++
+		*chars += len(img.Data)
+	}
+	if *count > MaxImagesPerRequest || *chars > MaxImageChars {
+		return invalidRequest("too many or too large images (up to %d, %d bytes of text)", MaxImagesPerRequest, MaxImageChars)
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/attachments"
 	"falco/internal/instructions"
 	"falco/internal/orchestrator"
 	"falco/internal/runner"
@@ -973,5 +974,24 @@ func TestMediaWorkerUsesPlainMessageShape(t *testing.T) {
 	}
 	if !strings.Contains(string(plain), `"role":"developer"`) || !strings.Contains(string(plain), `"name":"worker_goal"`) {
 		t.Fatalf("ordinary calls must keep developer roles and names: %s", plain)
+	}
+}
+
+// TestChatMessageImageParts checks a message with pictures is written as a
+// text part plus one data-URL part per picture, and one without stays a string.
+func TestChatMessageImageParts(t *testing.T) {
+	text := "look"
+	plain, err := json.Marshal(chatMessage{Role: "user", Content: &text})
+	if err != nil || !strings.Contains(string(plain), `"content":"look"`) {
+		t.Fatalf("plain: %s %v", plain, err)
+	}
+	with, err := json.Marshal(chatMessage{Role: "user", Content: &text, Images: []attachments.Picture{{MIME: "image/png", Data: []byte("ABC")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"type":"text"`, `"text":"look"`, `"url":"data:image/png;base64,QUJD"`} {
+		if !strings.Contains(string(with), want) {
+			t.Errorf("missing %s in %s", want, with)
+		}
 	}
 }

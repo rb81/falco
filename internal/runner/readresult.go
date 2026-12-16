@@ -47,7 +47,7 @@ func (r *Runner) readResult(ctx context.Context, workerID string, args []byte) (
 		return "", fmt.Errorf("start must be 1 or more and count between 1 and %d", maxReadChunks)
 	}
 	info, err := r.results.Info(ctx, in.ResultID)
-	if err != nil || info.TaskID != workerID {
+	if err != nil || !r.mayRead(ctx, workerID, info.TaskID) {
 		return "", errors.New("that result is not available to you")
 	}
 	if in.Start > info.ChunkCount {
@@ -58,6 +58,16 @@ func (r *Runner) readResult(ctx context.Context, workerID string, args []byte) (
 		return "", errors.New("could not read that result")
 	}
 	return formatChunks(info, chunks), nil
+}
+
+// mayRead says whether a worker may read a result: its own, or the stored
+// text of a file the agent handed to it (stored under "upload:<attachment id>").
+func (r *Runner) mayRead(ctx context.Context, workerID, taskID string) bool {
+	if taskID == workerID {
+		return true
+	}
+	id, ok := strings.CutPrefix(taskID, "upload:")
+	return ok && r.workers.HasAttachment(ctx, workerID, id)
 }
 
 // formatChunks joins chunks up to maxReadBytes, always keeping at least the

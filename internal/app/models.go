@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"falco/internal/attachments"
 	"falco/internal/inference"
 	"falco/internal/orchestrator"
 	"falco/internal/redact"
@@ -145,6 +146,8 @@ type workerModel struct {
 	tools *workertools.Tools
 	// workers finds the chat a worker belongs to, for usage accounting.
 	workers *workers.Store
+	// files describes and loads the files handed to a worker.
+	files *attachments.Store
 }
 
 // Next appends the tool reference to the worker's instructions and calls the model.
@@ -154,6 +157,7 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 			req.Definition.Instructions += m.tools.Describe(ctx, req.Definition.Tools, room)
 		}
 	}
+	req = m.withFiles(ctx, req)
 	if req.WorkerID != "" {
 		ctx = context.WithValue(ctx, workerKey{}, req.WorkerID)
 		if m.workers != nil {
@@ -163,6 +167,30 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 		}
 	}
 	return m.inner.Next(ctx, req)
+}
+
+// withFiles tells a worker which files it was given and, for pictures, passes
+// the image bytes along. The inference layer drops them if the model cannot see.
+func (m *workerModel) withFiles(ctx context.Context, req runner.Request) runner.Request {
+	if m.files == nil || m.workers == nil || req.WorkerID == "" {
+		return req
+	}
+	ids, err := m.workers.AttachmentIDs(ctx, req.WorkerID)
+	if err != nil || len(ids) == 0 {
+		return req
+	}
+	var files []attachments.Attachment
+	for _, id := range ids {
+		if a, err := m.files.Meta(ctx, id); err == nil {
+			files = append(files, a)
+		}
+	}
+	if len(files) == 0 {
+		return req
+	}
+	req.Definition.Instructions = strings.TrimSpace(req.Definition.Instructions + "\n\n" + attachments.WorkerNote(files))
+	req.Images = m.files.Pictures(ctx, files, 2, 400<<10)
+	return req
 }
 
 // errorText shortens and redacts an error for display. If redaction is

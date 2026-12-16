@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"falco/internal/attachments"
 	"falco/internal/ctxprune"
 	"fmt"
 	"strings"
@@ -56,6 +57,10 @@ type ConversationRequest struct {
 	VoiceInstructions string
 	Messages          []ConversationMessage
 	Tools             []ToolDescriptor
+	// Images holds pictures to show with user messages, by inbox message ID.
+	// Only the newest picture-bearing message is filled in, and only when the
+	// model can read images (the model layer drops them otherwise).
+	Images map[int64][]attachments.Picture
 }
 
 // ConversationCall names an internal operation and its JSON object arguments.
@@ -98,6 +103,7 @@ type Loop struct {
 	workspaces   *workspaces.Store
 	config       LoopConfig
 	skills       *skills.Store
+	attachments  *attachments.Store
 	skillTools   map[string]string
 	summarizer   ctxprune.Summarizer
 	summaries    ctxprune.SummaryStore
@@ -238,7 +244,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 		turn, err := l.model.Next(runCtx, ConversationRequest{
 			UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText,
-			Messages: messages, Tools: tools,
+			Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 		})
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
@@ -403,4 +409,37 @@ func recoverableOperationError(err error) (string, bool) {
 	}
 	out, _ := json.Marshal(map[string]string{"error": msg})
 	return string(out), true
+}
+
+// Limits on the pictures shown to the agent in one request. The provider call
+// is capped near 1 MB, so only a few small pictures fit.
+const (
+	maxShownImages     = 2
+	maxShownImageBytes = 400 << 10
+)
+
+// newestImages loads the pictures of the newest user message that has
+// attachments, within the limits above. Older pictures stay named in their
+// message note, so the agent can still hand them to a worker. A read failure
+// only means no picture is shown.
+func (l *Loop) newestImages(ctx context.Context, messages []ConversationMessage) map[int64][]attachments.Picture {
+	if l.attachments == nil {
+		return nil
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := messages[i]
+		if m.Kind != "user" || m.InboxID < 1 || !strings.Contains(m.Content, attachments.NoteMarker) {
+			continue
+		}
+		found, err := l.attachments.ForInbox(ctx, []int64{m.InboxID})
+		if err != nil {
+			return nil
+		}
+		shown := l.attachments.Pictures(ctx, found[m.InboxID], maxShownImages, maxShownImageBytes)
+		if len(shown) == 0 {
+			return nil
+		}
+		return map[int64][]attachments.Picture{m.InboxID: shown}
+	}
+	return nil
 }

@@ -50,7 +50,7 @@ Adapters currently recognized are `inference`, `mcp`, `calendar` and `channel`. 
 may define access levels for its instances (see [calendar](calendar.md)). Only inference accepts
 `supports`, `capabilities`, and `options`. The current supported declarations
 are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
-`tools`, `streaming`, `vision`, `image_output`, `audio_output`. An `options` schema requires `options` in
+`tools`, `streaming`, `vision` (the plugin can send pictures to the model), `image_output`, `audio_output`. An `options` schema requires `options` in
 `supports`; it uses the same list format as settings. These lists are initial
 metadata conventions, not implemented adapter contracts.
 

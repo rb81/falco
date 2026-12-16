@@ -56,6 +56,7 @@ func (r *Resolver) build(instanceID, model string, stream bool, options json.Raw
 		cfg.Options = options
 	}
 	cfg.Features = r.features(instanceID, model)
+	cfg.SeesImages = r.readsImages(instanceID, model)
 	return client, cfg, nil
 }
 
@@ -73,6 +74,52 @@ func (r *Resolver) features(instanceID, model string) Features {
 		StrictTools:    match.Model.Has("strict_tool_schemas"),
 		ResponseFormat: match.Model.Has("structured_outputs") || match.Model.Has("response_format"),
 	}
+}
+
+// readsImages reports whether the model lists images among its inputs, in the
+// provider's own list or the cached public one. Unknown models count as "no".
+func (r *Resolver) readsImages(instanceID, model string) bool {
+	ctx := context.Background()
+	match, ok := Lookup(ProviderModels(ctx, r.config, instanceID), CachedModels(ctx, r.config), model)
+	return ok && match.Exact && slices.Contains(match.Model.Inputs, "image")
+}
+
+// WorkerCatalog returns the worker presets the agent can pick from. It is the
+// saved list, except that the built-in general worker takes in images exactly
+// when the main agent's model does, since it runs on that model.
+func (r *Resolver) WorkerCatalog() orchestrator.WorkerModelCatalog { return resolverCatalog{r} }
+
+// resolverCatalog implements orchestrator.WorkerModelCatalog over a Resolver.
+type resolverCatalog struct{ r *Resolver }
+
+// AvailableWorkerModels lists presets with inherited inputs filled in.
+func (c resolverCatalog) AvailableWorkerModels(ctx context.Context) ([]appconfig.WorkerModel, error) {
+	list, err := c.r.config.AvailableWorkerModels(ctx)
+	for i := range list {
+		list[i] = c.r.withInherited(ctx, list[i])
+	}
+	return list, err
+}
+
+// ResolveWorkerModel finds one preset with inherited inputs filled in.
+func (c resolverCatalog) ResolveWorkerModel(ctx context.Context, name string) (appconfig.WorkerModel, error) {
+	wm, err := c.r.config.ResolveWorkerModel(ctx, name)
+	if err != nil {
+		return wm, err
+	}
+	return c.r.withInherited(ctx, wm), nil
+}
+
+// withInherited adds "image" to an inheriting preset when the main model reads images.
+func (r *Resolver) withInherited(ctx context.Context, wm appconfig.WorkerModel) appconfig.WorkerModel {
+	if !wm.Inherit {
+		return wm
+	}
+	role, err := r.config.GetRole(ctx, appconfig.RoleOrchestrator)
+	if err == nil && r.readsImages(role.InstanceID, role.Model) {
+		wm.Inputs = append(append([]string{}, wm.Inputs...), "image")
+	}
+	return wm
 }
 
 // ConversationModel returns the orchestrator's model. The role is read again on each turn.

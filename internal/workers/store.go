@@ -73,6 +73,9 @@ type Definition struct {
 	Tools        []string
 	MaxToolCalls int
 	MaxSeconds   int
+	// Attachments are IDs of the user's files handed to this worker. They are
+	// stored when the worker is created and read back with AttachmentIDs.
+	Attachments []string
 }
 
 // Worker is the stored definition and current lifecycle state.
@@ -141,6 +144,14 @@ func validateDefinition(def Definition) error {
 		def.MaxSeconds < 1 || def.MaxSeconds > MaxRunSeconds || len(def.Tools) > maxTools {
 		return errors.New("invalid worker definition")
 	}
+	if len(def.Attachments) > maxAttachments {
+		return errors.New("too many worker attachments")
+	}
+	for _, id := range def.Attachments {
+		if !validText(id, 64, true) {
+			return errors.New("invalid worker attachment")
+		}
+	}
 	seen := make(map[string]bool, len(def.Tools))
 	for _, tool := range def.Tools {
 		if !validText(tool, maxToolBytes, true) || seen[tool] {
@@ -149,6 +160,35 @@ func validateDefinition(def Definition) error {
 		seen[tool] = true
 	}
 	return nil
+}
+
+// maxAttachments is the most files one worker can be given.
+const maxAttachments = 8
+
+// AttachmentIDs returns the files handed to a worker, in a stable order.
+func (s *Store) AttachmentIDs(ctx context.Context, workerID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT attachment_id FROM worker_attachments WHERE worker_id = ? ORDER BY attachment_id`, workerID)
+	if err != nil {
+		return nil, fmt.Errorf("read worker attachments: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan worker attachment: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// HasAttachment reports whether a file was handed to a worker.
+func (s *Store) HasAttachment(ctx context.Context, workerID, attachmentID string) bool {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_attachments WHERE worker_id = ? AND attachment_id = ?)`,
+		workerID, attachmentID).Scan(&found)
+	return err == nil && found
 }
 
 // nowText provides a consistent UTC timestamp for stored events.
@@ -195,6 +235,11 @@ func (s *Store) create(ctx context.Context, def Definition, conversationID strin
 		def.Model, string(tools), def.MaxToolCalls, def.MaxSeconds, Queued, now, now)
 	if err != nil {
 		return Worker{}, fmt.Errorf("create worker: %w", err)
+	}
+	for _, id := range def.Attachments {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO worker_attachments(worker_id, attachment_id) VALUES (?, ?)`, workerID, id); err != nil {
+			return Worker{}, fmt.Errorf("bind worker attachment: %w", err)
+		}
 	}
 	if conversationID != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_origins(worker_id, conversation_id) VALUES (?, ?)`, workerID, conversationID); err != nil {

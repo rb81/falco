@@ -194,3 +194,7 @@ Context size, prices and features come from two sources, in this order:
 the first provider whose list names the model exactly. The reference list is
 core data, independent of every inference plugin; provider presets and
 addresses live in plugin `presets`, never here.
+
+## Picture input
+
+A message may carry `images` (MIME type and base64). Only user messages may, at most 4 images and `MaxImageChars` base64 characters per request, types png, jpeg, gif or webp. A request with images needs the plugin `vision` capability. The codec writes them as `image_url` data-URL content parts. The conversation model drops them unless the model facts show the model reads images. See [attachments](attachments.md).

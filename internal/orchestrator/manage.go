@@ -71,6 +71,8 @@ func (l *Loop) Delete(ctx context.Context, id string) error {
 		for _, q := range []string{
 			`DELETE FROM worker_handoffs WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
 			`DELETE FROM artifacts WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
+			`DELETE FROM results WHERE task_id IN (SELECT 'upload:' || id FROM attachments WHERE conversation_id = ?)`,
+			`DELETE FROM attachments WHERE conversation_id = ?`,
 			`DELETE FROM worker_origins WHERE conversation_id = ?`,
 			`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?`,
 			`DELETE FROM conversation_turns WHERE conversation_id = ?`,

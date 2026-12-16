@@ -4,6 +4,7 @@ package chatcompletions
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"falco/internal/attachments"
 	"falco/internal/instructions"
 	"falco/internal/orchestrator"
 	"falco/internal/runner"
@@ -22,9 +24,12 @@ import (
 )
 
 const (
-	maxRequestBytes              = 4 << 20
-	maxConversationContextBytes  = 512 << 10
-	maxConversationMessages      = 4096
+	maxRequestBytes             = 4 << 20
+	maxConversationContextBytes = 512 << 10
+	maxConversationMessages     = 4096
+	// maxUserMessageBytes is the longest stored user message: the text the
+	// user typed plus the note that names attached files.
+	maxUserMessageBytes          = 16384
 	maxConversationArgument      = 32 << 10
 	maxConversationAnswer        = 64 << 10
 	maxConversationToolOutput    = 448 << 10
@@ -129,6 +134,35 @@ type chatMessage struct {
 	Name       string         `json:"name,omitempty"`
 	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
+	// Images are sent with the text as content parts. Only user messages use them.
+	Images []attachments.Picture `json:"-"`
+}
+
+// MarshalJSON writes a message. With images, content becomes a list of one
+// text part followed by one image part per picture (base64 data URLs).
+func (m chatMessage) MarshalJSON() ([]byte, error) {
+	type plain chatMessage
+	if len(m.Images) == 0 {
+		return json.Marshal(plain(m))
+	}
+	type part struct {
+		Type     string            `json:"type"`
+		Text     *string           `json:"text,omitempty"`
+		ImageURL map[string]string `json:"image_url,omitempty"`
+	}
+	text := ""
+	if m.Content != nil {
+		text = *m.Content
+	}
+	parts := []part{{Type: "text", Text: &text}}
+	for _, img := range m.Images {
+		parts = append(parts, part{Type: "image_url", ImageURL: map[string]string{
+			"url": "data:" + img.MIME + ";base64," + base64.StdEncoding.EncodeToString(img.Data)}})
+	}
+	return json.Marshal(struct {
+		plain
+		Content []part `json:"content"`
+	}{plain(m), parts})
 }
 
 type chatTool struct {
@@ -239,7 +273,7 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		switch message.Kind {
 		case "user":
 			if pendingCallID != "" || (message.Name != "" && message.Name != "worker_completion") ||
-				len(message.Content) > 8192 || strings.TrimSpace(message.Content) == "" ||
+				len(message.Content) > maxUserMessageBytes || strings.TrimSpace(message.Content) == "" ||
 				(message.Name == "worker_completion" && message.InboxID < 1) {
 				return nil, requestError(ErrInvalidRequest, "unexpected user message")
 			}
@@ -247,7 +281,11 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 			if message.Name == "worker_completion" {
 				roleName = "worker_completion"
 			}
-			body.Messages = append(body.Messages, textMessage("user", roleName, message.Content))
+			userMessage := textMessage("user", roleName, message.Content)
+			if message.InboxID > 0 {
+				userMessage.Images = request.Images[message.InboxID]
+			}
+			body.Messages = append(body.Messages, userMessage)
 		case "worker_completion":
 			if pendingCallID != "" || message.InboxID < 1 ||
 				(message.Name != "" && message.Name != "worker_completion") ||
@@ -447,8 +485,9 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 	if request.Context != "" {
 		body.Messages = append(body.Messages, mk("developer", "current_context", request.Context))
 	}
-	body.Messages = append(body.Messages,
-		mk("user", "worker_goal", definition.Goal),
+	goal := mk("user", "worker_goal", definition.Goal)
+	goal.Images = request.Images
+	body.Messages = append(body.Messages, goal,
 		mk("user", "worker_instructions", definition.Instructions))
 	totalBytes := len(definition.Goal) + len(definition.Instructions)
 	if !request.CoreSkillLoading && (len(request.Skills) > 0 || len(request.SkillIndex) > 0 ||

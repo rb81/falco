@@ -18,6 +18,7 @@ import (
 
 	"falco/internal/appconfig"
 	"falco/internal/artifacts"
+	"falco/internal/attachments"
 	"falco/internal/auth"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
@@ -63,16 +64,17 @@ type Options struct {
 
 // App owns every long-lived component.
 type App struct {
-	Server    *web.Server
-	DB        *sql.DB
-	Workers   *workers.Store
-	Results   *results.Store
-	Loop      *LiveLoop
-	Waker     *scheduler.Waker
-	Scheduler *scheduler.Scheduler
-	Plugins   *plugins.Store
-	Config    *appconfig.Store
-	Hub       *web.Hub
+	attachments *attachments.Store
+	Server      *web.Server
+	DB          *sql.DB
+	Workers     *workers.Store
+	Results     *results.Store
+	Loop        *LiveLoop
+	Waker       *scheduler.Waker
+	Scheduler   *scheduler.Scheduler
+	Plugins     *plugins.Store
+	Config      *appconfig.Store
+	Hub         *web.Hub
 
 	timers     *timers.Service
 	channel    *channel.Client
@@ -283,7 +285,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, fmt.Errorf("prepare tool skills: %w", err)
 	}
 	a.tools, a.skills = rt, skillStore
-	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools, workers: ws},
+	attStore := attachments.NewStore(db, rs)
+	a.attachments = attStore
+	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools, workers: ws, files: attStore},
 		rt.disp, skillStore, rt.associations(), 64, settings.LoopThreshold, runner.WithRedactorSource(redactor))
 	if err != nil {
 		return nil, fmt.Errorf("build runner: %w", err)
@@ -310,7 +314,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 				sched.Notify()
 			}
 		}),
-		orchestrator.WithWorkerModels(cfg),
+		orchestrator.WithWorkerModels(resolver.WorkerCatalog()),
+		orchestrator.WithWorkerFiles(attStore),
 		orchestrator.WithLogRedactor(redactor),
 		orchestrator.WithWorkerUsage(func(c context.Context, id string) (calls, in, out int64, err error) {
 			sum, err := usageStore.Worker(c, id)
@@ -371,7 +376,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
+		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

@@ -45,12 +45,19 @@ async function chatView(root, convId) {
   // voice adds the speech controls (voice-chat.js); in voice mode the text box and send button are hidden.
   const voice = voiceUI({
     send: (text) => sendText(text, true), problem: (t) => problem(t), running: () => S.run.state === "running",
-    setTextHidden: (hide) => { box.hidden = hide; sendBtn.hidden = hide; },
+    setTextHidden: (hide) => { box.hidden = hide; sendBtn.hidden = hide; attachBtn.hidden = hide; },
     setHint: (text) => { hint.textContent = text || TEXT_HINT; },
   });
   const hint = h("p", { class: "hint composer-hint" }, TEXT_HINT);
-  const form = h("form", { class: "dock-inner" }, notice,
-    h("div", { class: "composer-box" }, box, voice.bar, stopBtn, voice.toggle, sendBtn), hint);
+  // Files waiting to be sent with the next message. draftId is a chat created
+  // early so a file can be uploaded before the first message of a new chat.
+  const files = [];
+  let uploading = 0, draftId = null;
+  const fileInput = h("input", { type: "file", multiple: true, hidden: true, accept: "image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf" });
+  const attachBtn = h("button", { type: "button", class: "icon-btn", title: "Attach images or PDFs", "aria-label": "Attach files", onclick: () => fileInput.click() }, icon("clip"));
+  const chipsEl = h("div", { class: "files composer-files", hidden: true });
+  const form = h("form", { class: "dock-inner" }, notice, chipsEl,
+    h("div", { class: "composer-box" }, attachBtn, fileInput, box, voice.bar, stopBtn, voice.toggle, sendBtn), hint);
   root.replaceChildren(h("div", { class: "chat" }, heading, thread, jump, h("div", { class: "dock" }, form)));
   inner.append(emptyEl, tailEl);
 
@@ -246,11 +253,12 @@ async function chatView(root, convId) {
       later(() => ta.focus());
     } else {
       el.append(h("div", { class: "bubble" }, renderMarkdown(m.content)),
+        (m.attachments || []).length ? h("div", { class: "files" }, m.attachments.map((f) => fileChip(f))) : null,
         h("div", { class: "actions" }, copyBtn(m.content),
           iconButton("edit", "Edit and resend", () => { S.editing = m.id; redraw(); }),
           iconButton("retry", "Retry from this message", () => retry(m.id))));
     }
-    return { el, sig: "u" + m.id + (S.editing === m.id ? "e" : "") };
+    return { el, sig: "u" + m.id + ((m.attachments || []).length ? "f" : "") + (S.editing === m.id ? "e" : "") };
   }
 
   // assistantBlock draws a reply. Only the closing reply of a turn gets buttons.
@@ -418,11 +426,12 @@ async function chatView(root, convId) {
   // drawPending shows your messages that the agent has not read yet.
   let pendSig = "";
   function drawPending() {
-    const sig = S.pending.map((p) => p.id + ":" + p.content.length).join(",");
+    const sig = S.pending.map((p) => p.id + ":" + p.content.length + ":" + (p.attachments || []).length).join(",");
     if (sig === pendSig) return;
     pendSig = sig;
     fill(pendEl, S.pending.map((p) => h("article", { class: "msg msg-user pending" },
       h("div", { class: "bubble" }, renderMarkdown(p.content || "(resending)")),
+      (p.attachments || []).length ? h("div", { class: "files" }, p.attachments.map((f) => fileChip(f))) : null,
       h("div", { class: "pending-note" }, "Waiting to be read"))));
   }
 
@@ -609,28 +618,82 @@ async function chatView(root, convId) {
     }
   }
 
+  // ---- attachments ---------------------------------------------------------
+  // fileChip draws one attached file: a small preview for an image, or the
+  // page count for a PDF. Sent files have no remove button.
+  function fileChip(f, onRemove) {
+    const label = f.kind === "pdf" ? f.name + (f.pages ? " · " + f.pages + (f.pages === 1 ? " page" : " pages") : "") : f.name;
+    return h("span", { class: "file-chip" },
+      f.kind === "image" ? h("img", { src: "/api/attachments/" + f.id, alt: "", width: 24, height: 24 }) : icon("clip"),
+      h("span", { class: "file-name" }, label),
+      onRemove ? iconButton("x", "Remove " + f.name, onRemove, "mini") : null);
+  }
+
+  // drawFiles shows the files waiting for the next message.
+  function drawFiles() {
+    chipsEl.hidden = !files.length && !uploading;
+    fill(chipsEl, files.map((f) => fileChip(f, () => removeFile(f))).concat(uploading ? [h("span", { class: "file-chip", role: "status" }, "Reading " + uploading + (uploading === 1 ? " file…" : " files…"))] : []));
+  }
+
+  // removeFile drops a file that was not sent and deletes it on the server.
+  async function removeFile(f) {
+    files.splice(files.indexOf(f), 1);
+    drawFiles();
+    const cid = S.id || draftId;
+    if (cid) await api("DELETE", "/api/conversations/" + cid + "/attachments/" + f.id);
+  }
+
+  // ensureChat returns the chat to upload into, creating one early for a new chat.
+  async function ensureChat() {
+    if (S.id) return S.id;
+    if (draftId) return draftId;
+    const wid = Workspaces.next;
+    const c = await api("POST", "/api/conversations", wid ? { workspace_id: wid } : undefined);
+    if (!c.ok) { problem(errMsg(c)); return null; }
+    draftId = c.data.id;
+    Workspaces.takeNext();
+    return draftId;
+  }
+
+  // addFiles uploads the chosen files one at a time. Each failure shows as a notice.
+  async function addFiles(list) {
+    const picked = Array.from(list);
+    if (!picked.length) return;
+    if (files.length + picked.length > 8) { problem("You can attach up to 8 files to one message."); return; }
+    const cid = await ensureChat();
+    if (!cid) return;
+    for (const file of picked) {
+      if (file.size > 20 * 1024 * 1024) { problem(file.name + " is over 20 MiB."); continue; }
+      uploading++; drawFiles();
+      const r = await api("POST", "/api/conversations/" + cid + "/attachments?name=" + encodeURIComponent(file.name), file, "application/octet-stream");
+      uploading--;
+      if (r.ok) files.push(r.data); else problem(errMsg(r));
+      drawFiles();
+    }
+  }
+  fileInput.addEventListener("change", () => { addFiles(fileInput.files); fileInput.value = ""; });
+  form.addEventListener("dragover", (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) e.preventDefault(); });
+  form.addEventListener("drop", (e) => { if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files); } });
+
   // ---- sending and stopping ------------------------------------------------
   // sendText sends a message (creating the chat on the first one). spoken marks a
   // message that came from voice mode, which asks the agent for a spoken reply. A failure
   // shows as a notice above the composer and keeps the typed text.
   async function sendText(text, spoken) {
-    if (!text.trim()) return false;
+    if (!text.trim() && !files.length) return false;
+    if (uploading) { problem("Wait for the files to finish reading."); return false; }
     if (!S.hasModel) { location.hash = "#/settings/models"; return false; }
-    let id = S.id;
-    if (!id) {
-      const wid = Workspaces.next;
-      const c = await api("POST", "/api/conversations", wid ? { workspace_id: wid } : undefined);
-      if (!c.ok) { problem(errMsg(c)); return false; }
-      id = c.data.id;
-      Workspaces.takeNext();
-    }
+    const id = await ensureChat();
+    if (!id) return false;
+    const sent = files.slice();
     sendBtn.disabled = true;
-    const r = await api("POST", "/api/conversations/" + id + "/messages", { content: text, voice: !!spoken || voice.active() });
+    const r = await api("POST", "/api/conversations/" + id + "/messages", { content: text, voice: !!spoken || voice.active(), attachments: sent.map((f) => f.id) });
     sendBtn.disabled = false;
     if (!r.ok) { problem(errMsg(r)); return false; }
+    files.length = 0; draftId = null; drawFiles();
     S.alert = "";
     if (!S.id) { await Convs.load(); location.hash = "#/chat/" + id; return true; }
-    S.pending.push({ id: r.data.id, content: text, opt: true });
+    S.pending.push({ id: r.data.id, content: text, opt: true, attachments: sent });
     S.run = { state: "running", outcome: "", error: "" };
     S.stick = true;
     redraw();

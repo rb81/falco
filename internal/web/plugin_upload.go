@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"falco/internal/attachments"
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
 )
@@ -38,6 +39,9 @@ func (s *Server) uploadRoutes(m *http.ServeMux) {
 func uploadBodyLimit(path string) int64 {
 	if path == "/api/plugins/upload" {
 		return pluginpkg.MaxZipBytes
+	}
+	if strings.HasPrefix(path, "/api/conversations/") && strings.HasSuffix(path, "/attachments") {
+		return attachments.MaxBytes + 1
 	}
 	return 0
 }

@@ -57,6 +57,7 @@ Version 23 adds `workspaces` (see [workspaces](workspaces.md)) and a nullable
 Version 24 adds `artifacts` (generated images and audio kept as blobs, deleted with
 their result; see [artifacts](artifacts.md)).
 Version 28 adds `inputs_json` (the input types a preset takes) to `worker_model_extras`.
+Version 29 adds `attachments` (uploaded files; see [attachments](attachments.md)) and `worker_attachments` (the files handed to a worker).
 Version 20 lets `model_roles` hold a `guardian` role, adds the message states
 `quarantined` and `received` and a `verdict` column to `channel_messages`, and
 adds `channel_cursors` (one saved fetch position per instance, deleted with it).

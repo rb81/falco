@@ -6,6 +6,7 @@
 package inference
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,9 @@ type ModelConfig struct {
 	// OneShot makes a worker model send one request with no tools and use the
 	// whole reply as its result (for models that cannot call tools).
 	OneShot bool
+	// SeesImages says the model is known to read pictures. Pictures offered to
+	// a model that is not known to read them are left out of the request.
+	SeesImages bool
 	// OutputModalities lists what the model produces: text, image, audio. A
 	// list with image or audio makes the worker a media worker (one-shot, no
 	// tools) whose generated files are returned with its text.
@@ -62,9 +66,9 @@ type ModelConfig struct {
 type wireRequest struct {
 	Model    string `json:"model"`
 	Messages []struct {
-		Role      string  `json:"role"`
-		Content   *string `json:"content"`
-		Name      string  `json:"name"`
+		Role      string          `json:"role"`
+		Content   json.RawMessage `json:"content"`
+		Name      string          `json:"name"`
 		ToolCalls []struct {
 			ID       string `json:"id"`
 			Type     string `json:"type"`
@@ -96,6 +100,47 @@ type wireRequest struct {
 	} `json:"response_format"`
 }
 
+// readContent fills a neutral message from codec content, which is either a
+// string or a list of text and image parts.
+func readContent(raw json.RawMessage, msg *Message) error {
+	trimmed := bytes.TrimSpace(raw)
+	switch {
+	case len(trimmed) == 0 || string(trimmed) == "null":
+		return nil
+	case trimmed[0] == '"':
+		return json.Unmarshal(trimmed, &msg.Content)
+	case trimmed[0] != '[':
+		return invalidRequest("message content has an unexpected shape")
+	}
+	var parts []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		ImageURL struct {
+			URL string `json:"url"`
+		} `json:"image_url"`
+	}
+	if err := decodeStrict(trimmed, &parts); err != nil {
+		return invalidRequest("message content parts have an unexpected shape")
+	}
+	var text []string
+	for _, p := range parts {
+		switch p.Type {
+		case "text":
+			text = append(text, p.Text)
+		case "image_url":
+			mime, data, ok := strings.Cut(strings.TrimPrefix(p.ImageURL.URL, "data:"), ";base64,")
+			if !strings.HasPrefix(p.ImageURL.URL, "data:") || !ok {
+				return invalidRequest("an image must be sent as a base64 data URL")
+			}
+			msg.Images = append(msg.Images, Image{MIME: mime, Data: data})
+		default:
+			return invalidRequest("message content part %q is not supported", p.Type)
+		}
+	}
+	msg.Content = strings.Join(text, "\n\n")
+	return nil
+}
+
 // toNeutral converts codec request JSON into a neutral Request. Settings the
 // neutral contract cannot express are rejected rather than dropped.
 func toNeutral(data []byte, cfg ModelConfig) (Request, error) {
@@ -113,8 +158,8 @@ func toNeutral(data []byte, cfg ModelConfig) (Request, error) {
 	req := Request{Model: cfg.Model, MaxOutputTokens: max, Stream: cfg.Stream, Options: cfg.Options, Reasoning: cfg.Reasoning, OutputModalities: cfg.OutputModalities}
 	for _, m := range w.Messages {
 		msg := Message{Role: m.Role, Name: m.Name, ToolCallID: m.ToolCallID}
-		if m.Content != nil {
-			msg.Content = *m.Content
+		if err := readContent(m.Content, &msg); err != nil {
+			return Request{}, err
 		}
 		for _, c := range m.ToolCalls {
 			if c.Type != "function" {
@@ -403,6 +448,9 @@ func NewConversationModel(c *Client, cfg ModelConfig) (orchestrator.Conversation
 func (m *conversationModel) Next(ctx context.Context, request orchestrator.ConversationRequest) (orchestrator.ConversationTurn, error) {
 	if m.cfg.Context != nil {
 		request.Context = m.cfg.Context(ctx)
+	}
+	if len(request.Images) > 0 && !(m.cfg.SeesImages && m.client.HasVision(ctx)) {
+		request.Images = nil
 	}
 	encoded, err := chatcompletions.EncodeConversation(m.cfg.Model, request)
 	if err != nil {

@@ -443,6 +443,12 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .send { width: 36px; background: var(--ink); color: var(--on-ink); }
 .send:disabled { background: var(--raised); color: var(--muted); cursor: default; }
 .stop { padding: 0 var(--s4); background: var(--raised); color: var(--text); font-weight: 500; border: 1px solid var(--control); }
+.files { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.composer-files { padding: 0 0 var(--s2); }
+.msg-user .files { justify-content: flex-end; margin-top: var(--s2); }
+.file-chip { display: inline-flex; align-items: center; gap: var(--s2); max-width: 100%; padding: var(--s1) var(--s2); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); font-size: var(--t-sm); }
+.file-chip img { border-radius: var(--r-1); object-fit: cover; }
+.file-chip .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-hint { text-align: center; margin: var(--s2) 0 0; font-size: var(--t-xs); }
 
 /* ---- conversation status icons ---- */

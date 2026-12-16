@@ -103,7 +103,7 @@ side effect.
 
 ## Reading saved results
 
-Any worker that has tools also gets a reserved `read_result` tool. Long tool
+Any worker that has tools, or was handed files, also gets a reserved `read_result` tool. A worker may read its own results and the extracted text of the files it was handed, and nothing else. Long tool
 output is saved, and only the start is shown inline. The worker calls
 `read_result` with `result_id`, `start` (default 1) and `count` (default 1,
 at most 5 parts, 24 KiB) to read the rest in parts. Each reply says which

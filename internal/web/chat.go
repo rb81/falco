@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
+	"falco/internal/attachments"
 	"falco/internal/inbox"
 	"falco/internal/orchestrator"
 )
@@ -55,12 +57,15 @@ type messageJSON struct {
 	Name      string `json:"name,omitempty"`
 	Content   string `json:"content"`
 	Untrusted bool   `json:"untrusted,omitempty"`
+	// Attachments are the files sent with a user message.
+	Attachments []attachmentJSON `json:"attachments,omitempty"`
 }
 
 // pendingJSON is a message the user sent that the orchestrator has not read yet.
 type pendingJSON struct {
-	ID      int64  `json:"id"`
-	Content string `json:"content"`
+	ID          int64            `json:"id"`
+	Content     string           `json:"content"`
+	Attachments []attachmentJSON `json:"attachments,omitempty"`
 }
 
 // convID validates the path id and checks the conversation exists.
@@ -81,21 +86,75 @@ func (s *Server) convID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return id, true
 }
 
-// toMessages converts and redacts stored messages.
-func (s *Server) toMessages(in []orchestrator.ConversationMessage) []messageJSON {
+// linkFiles ties uploaded files to the message that carries them.
+func (s *Server) linkFiles(ctx context.Context, conversationID string, ids []string, msgID int64) error {
+	tx, err := s.d.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := attachments.Link(ctx, tx, conversationID, ids, msgID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// filesFor looks up the attachments of the given inbox messages. A lookup
+// failure only hides the file chips; the messages themselves still show.
+func (s *Server) filesFor(ctx context.Context, ids []int64) map[int64][]attachmentJSON {
+	out := map[int64][]attachmentJSON{}
+	if s.d.Attachments == nil || len(ids) == 0 {
+		return out
+	}
+	found, err := s.d.Attachments.ForInbox(ctx, ids)
+	if err != nil {
+		return out
+	}
+	for id, list := range found {
+		for _, a := range list {
+			out[id] = append(out[id], s.toAttachmentJSON(a))
+		}
+	}
+	return out
+}
+
+// toMessages converts and redacts stored messages. The note that tells the
+// agent about attached files is hidden; the files show as chips instead.
+func (s *Server) toMessages(ctx context.Context, in []orchestrator.ConversationMessage) []messageJSON {
+	var ids []int64
+	for _, m := range in {
+		if m.InboxID != 0 && m.Kind == "user" {
+			ids = append(ids, m.InboxID)
+		}
+	}
+	files := s.filesFor(ctx, ids)
 	out := make([]messageJSON, 0, len(in))
 	for _, m := range in {
-		out = append(out, messageJSON{ID: m.ID, Kind: m.Kind, Name: m.Name, Content: s.redact(m.Content),
+		content := m.Content
+		var list []attachmentJSON
+		if m.Kind == "user" && m.InboxID != 0 && len(files[m.InboxID]) > 0 {
+			content, list = attachments.StripNote(content), files[m.InboxID]
+		}
+		out = append(out, messageJSON{ID: m.ID, Kind: m.Kind, Name: m.Name, Content: s.redact(content), Attachments: list,
 			Untrusted: m.Kind == "worker_completion" || m.Kind == "tool"})
 	}
 	return out
 }
 
 // toPending converts and redacts waiting messages.
-func (s *Server) toPending(in []inbox.Message) []pendingJSON {
+func (s *Server) toPending(ctx context.Context, in []inbox.Message) []pendingJSON {
+	ids := make([]int64, 0, len(in))
+	for _, m := range in {
+		ids = append(ids, m.ID)
+	}
+	files := s.filesFor(ctx, ids)
 	out := make([]pendingJSON, 0, len(in))
 	for _, m := range in {
-		out = append(out, pendingJSON{ID: m.ID, Content: s.redact(m.Content)})
+		content := m.Content
+		if len(files[m.ID]) > 0 {
+			content = attachments.StripNote(content)
+		}
+		out = append(out, pendingJSON{ID: m.ID, Content: s.redact(content), Attachments: files[m.ID]})
 	}
 	return out
 }
@@ -237,7 +296,7 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	st, _ := s.d.Loop.Status(r.Context(), id)
 	s.json(w, http.StatusOK, map[string]any{
-		"messages": s.toMessages(msgs), "pending": s.toPending(pending),
+		"messages": s.toMessages(r.Context(), msgs), "pending": s.toPending(r.Context(), pending),
 		"state": st.State, "outcome": st.Outcome, "error": s.d.Hub.LastError(id), "more": len(msgs) == historyPage,
 	})
 }
@@ -254,19 +313,37 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		Content string `json:"content"`
 		// Voice says the user is in voice mode for this message.
 		Voice bool `json:"voice"`
+		// Attachments are IDs of files uploaded for this conversation.
+		Attachments []string `json:"attachments"`
 	}
 	if !s.readJSON(w, r, &in) {
 		return
 	}
 	text, good := cleanText(in.Content, maxMessageBytes)
+	if !good && len(in.Attachments) > 0 && strings.TrimSpace(in.Content) == "" {
+		text, good = "(see attached files)", true
+	}
 	if !good {
 		s.fail(w, http.StatusBadRequest, "write a message of up to 8192 bytes")
 		return
 	}
+	var files []attachments.Attachment
+	if len(in.Attachments) > 0 {
+		if s.d.Attachments == nil {
+			s.fail(w, http.StatusBadRequest, "attachments are not available")
+			return
+		}
+		var err error
+		if files, err = s.d.Attachments.Describe(r.Context(), id, in.Attachments); err != nil {
+			s.fail(w, http.StatusBadRequest, "an attached file is missing, already sent or listed twice (up to 8 files)")
+			return
+		}
+	}
+	sent := text + attachments.Note(files)
 	if s.d.Voice != nil {
 		s.d.Voice.Modes.Set(id, in.Voice)
 	}
-	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), text)
+	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), sent)
 	if err != nil {
 		if errors.Is(err, inbox.ErrConflict) {
 			s.fail(w, http.StatusTooManyRequests, "too many unread messages; wait for the assistant to catch up")
@@ -274,6 +351,12 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusInternalServerError, "could not send the message")
 		}
 		return
+	}
+	if len(files) > 0 {
+		if err := s.linkFiles(r.Context(), id, in.Attachments, msgID); err != nil {
+			s.fail(w, http.StatusInternalServerError, "the message was sent but its files could not be linked")
+			return
+		}
 	}
 	s.d.Hub.ClearError(id)
 	s.autoTitle(r.Context(), id, text)
@@ -372,7 +455,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if len(msgs) > 0 {
-				if err := sse(rc, w, "messages", s.toMessages(msgs)); err != nil {
+				if err := sse(rc, w, "messages", s.toMessages(r.Context(), msgs)); err != nil {
 					return err
 				}
 				after = msgs[len(msgs)-1].ID
@@ -382,7 +465,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if p, err := inbox.Pending(r.Context(), s.d.DB, inbox.Conversation(id), 0, 50); err == nil {
-			enc, _ := json.Marshal(s.toPending(p))
+			enc, _ := json.Marshal(s.toPending(r.Context(), p))
 			if string(enc) != lastPending {
 				lastPending = string(enc)
 				if err := sse(rc, w, "pending", json.RawMessage(enc)); err != nil {

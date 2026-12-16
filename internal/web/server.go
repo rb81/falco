@@ -20,6 +20,7 @@ import (
 
 	"falco/internal/appconfig"
 	"falco/internal/artifacts"
+	"falco/internal/attachments"
 	"falco/internal/auth"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
@@ -92,6 +93,8 @@ type Deps struct {
 	Results *results.Store
 	// Artifacts serves generated images and audio (optional; without it none are served).
 	Artifacts *artifacts.Store
+	// Attachments stores files attached to chat messages (optional; without it uploads are refused).
+	Attachments *attachments.Store
 	// Usage is optional; without it the usage endpoint reports nothing.
 	Usage   *usage.Store
 	Workers *workers.Store
@@ -207,6 +210,7 @@ func (s *Server) routes() http.Handler {
 	s.workspaceRoutes(api)
 	s.taskRoutes(api)
 	s.artifactRoutes(api)
+	s.attachmentRoutes(api)
 	s.usageRoutes(api)
 	s.notifyRoutes(api)
 	s.voiceRoutes(api)
@@ -283,7 +287,7 @@ func (s *Server) sameOriginAPI(next http.Handler) http.Handler {
 // this one read-only path the browser's own Fetch Metadata header stands in
 // for it: it must say the request came from this same origin.
 func (s *Server) mediaFetch(r *http.Request) bool {
-	return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/artifacts/") &&
+	return r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/artifacts/") || strings.HasPrefix(r.URL.Path, "/api/attachments/")) &&
 		r.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 

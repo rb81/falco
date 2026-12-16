@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"falco/internal/artifacts"
+	"falco/internal/attachments"
 	"falco/internal/ctxprune"
 	"falco/internal/redact"
 	"falco/internal/results"
@@ -64,6 +65,9 @@ type Request struct {
 	Context string
 	// WorkerID identifies the worker making the call, for usage accounting.
 	WorkerID string
+	// Images are pictures the main agent handed to this worker. They are
+	// added by the model layer and sent with the goal; they are user data.
+	Images []attachments.Picture
 }
 
 // Message carries guidance or a tool call and its stored result.

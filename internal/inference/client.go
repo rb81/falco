@@ -185,6 +185,13 @@ func (c *Client) LacksMediaOutput(ctx context.Context) bool {
 	return !hasDeclared(p.meta.Capabilities, "image_output") && !hasDeclared(p.meta.Capabilities, "audio_output")
 }
 
+// HasVision reports whether the instance's pinned plugin declares the vision
+// capability. Errors count as "no".
+func (c *Client) HasVision(ctx context.Context) bool {
+	p, err := c.prepare(ctx)
+	return err == nil && hasDeclared(p.meta.Capabilities, "vision")
+}
+
 // pluginInput is what the plugin receives: the neutral request plus the
 // non-secret settings and the names (never values) of configured secrets.
 type pluginInput struct {

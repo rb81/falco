@@ -93,7 +93,7 @@ func TestInboxRejectsInvalidOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := inbox.Conversation(id)
-	for _, text := range []string{" ", string([]byte{0xff}), strings.Repeat("x", 8193)} {
+	for _, text := range []string{" ", string([]byte{0xff}), strings.Repeat("x", 16385)} {
 		if _, err := inbox.Send(ctx, db, r, text); err == nil {
 			t.Fatal("invalid message accepted")
 		}
