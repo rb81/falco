@@ -8,6 +8,20 @@ it is full and is retried by the conversation loop. Direct inbox consumers
 must coordinate ownership and must not acknowledge messages intended for
 that loop. See [worker storage](workers.md).
 
+## Events
+
+`inbox.SendEvent` queues an *event*: something that happened (for example a
+message arrived on a channel), not something the user typed. The inbox row has
+`event = 1`. When imported, the turn is named `event` and the model sees it as an
+untrusted `event` message, like `worker_completion`. The agent policy says: handle
+it with tools, and write to the user only if something was done that they should
+know about or a decision is needed; otherwise answer exactly `NO_REPLY`.
+
+In the web interface an event shows as a collapsed note, a `NO_REPLY` answer is
+never shown, and a chat started by an event stays out of the chat list until the
+agent says something real or the run needs attention (uncertain, failed or out of
+limits). Events cannot be rewound or retried as user messages.
+
 The internal inbox stores user messages and worker notifications for
 conversations, and guidance for workers, using the same ordered queue. It does
 not connect a model or provide a user interface.

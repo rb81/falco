@@ -130,16 +130,26 @@ func (s *Server) toMessages(ctx context.Context, in []orchestrator.ConversationM
 	files := s.filesFor(ctx, ids)
 	out := make([]messageJSON, 0, len(in))
 	for _, m := range in {
+		if m.Kind == "assistant" && quietReply(m.Content) {
+			continue
+		}
 		content := m.Content
 		var list []attachmentJSON
 		if m.Kind == "user" && m.InboxID != 0 && len(files[m.InboxID]) > 0 {
 			content, list = attachments.StripNote(content), files[m.InboxID]
 		}
 		out = append(out, messageJSON{ID: m.ID, Kind: m.Kind, Name: m.Name, Content: s.redact(content), Attachments: list,
-			Untrusted: m.Kind == "worker_completion" || m.Kind == "tool"})
+			Untrusted: m.Kind == "worker_completion" || m.Kind == "event" || m.Kind == "tool"})
 	}
 	return out
 }
+
+// quietReply reports whether an assistant reply is the agreed sentinel for
+// "nothing to tell the user", which is never shown.
+func quietReply(content string) bool { return strings.TrimSpace(content) == noReply }
+
+// noReply is what the agent answers to an event that needs no message to the user.
+const noReply = "NO_REPLY"
 
 // toPending converts and redacts waiting messages.
 func (s *Server) toPending(ctx context.Context, in []inbox.Message) []pendingJSON {
@@ -174,13 +184,18 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	// The title is the one the user chose, or else the start of the first message.
 	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT c.id, c.created_at, c.title,
 		COALESCE((SELECT substr(t.content, 1, 80) FROM conversation_turns t WHERE t.conversation_id = c.id
-			AND t.kind = 'user' AND t.name <> 'worker_completion' ORDER BY t.id LIMIT 1), ''),
+			AND t.kind = 'user' AND t.name = '' ORDER BY t.id LIMIT 1), ''),
 		COALESCE(r.state, 'idle'), COALESCE(r.outcome, ''),
 		COALESCE((SELECT max(t.created_at) FROM conversation_turns t WHERE t.conversation_id = c.id), c.created_at),
-		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant'), 0),
+		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY'), 0),
 		COALESCE(sn.turn_id, 0), c.workspace_id
 		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
 		LEFT JOIN conversation_seen sn ON sn.conversation_id = c.id
+		WHERE NOT (
+			EXISTS (SELECT 1 FROM inbox_messages e WHERE e.conversation_id = c.id AND e.event = 1)
+			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
+			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY')
+			AND COALESCE(r.state, 'idle') <> 'uncertain' AND COALESCE(r.outcome, '') NOT IN ('failed', 'limit_reached', 'error'))
 		ORDER BY 7 DESC, c.id LIMIT ?`, maxConversations)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list conversations")

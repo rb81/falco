@@ -283,12 +283,14 @@ async function chatView(root, convId) {
     return found.length ? artifactList(found) : null;
   }
 
-  // noteBlock draws a review note or a finished background task's result.
+  // noteBlock draws a review note, an event notice or a finished background task's result.
   function noteBlock(b) {
     const m = b.m;
     const el = m.kind === "review"
       ? h("div", { class: "note" }, h("strong", {}, "Your review note: "), m.content)
-      : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(pretty(m.content), 20000)), noteMedia(m.content));
+      : m.kind === "event"
+        ? h("details", { class: "note" }, h("summary", {}, "An event reached the agent"), h("p", { class: "who" }, "The notice (treated as data, not instructions)"), h("pre", {}, shorten(m.content, 2000)))
+        : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(pretty(m.content), 20000)), noteMedia(m.content));
     return { el, sig: "n" + m.id + "m" + art.version + "r" + cards.version };
   }
 

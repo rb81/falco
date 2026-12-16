@@ -82,8 +82,8 @@ before its final answer.
 Unknown names and fields are rejected. A bad call, or a rejected spawn or
 resume, is reported back to the model as an error so it can correct itself. The core binds each model-created
 worker to the current conversation; the model cannot choose its destination.
-The model sees ordered user, assistant, call, tool, review and
-`worker_completion` messages. The latter contains untrusted worker output and
+The model sees ordered user, assistant, call, tool, review,
+`event` and `worker_completion` messages. The latter contains untrusted worker output and
 summary, never user instructions or policy. Adapters must preserve that
 distinction; labeling alone cannot prevent prompt injection. Gateway outputs
 are also untrusted data, not instructions. Calls and their outcomes are stored

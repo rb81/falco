@@ -995,3 +995,17 @@ func TestChatMessageImageParts(t *testing.T) {
 		}
 	}
 }
+
+// TestEncodeEventMessage checks an event is sent as its own untrusted message
+// kind and is refused without a stored inbox id.
+func TestEncodeEventMessage(t *testing.T) {
+	ok := orchestrator.ConversationRequest{Messages: []orchestrator.ConversationMessage{{ID: 1, Kind: "event", Name: "event", InboxID: 3, Content: "A message arrived."}}}
+	raw, err := EncodeConversation("m", ok)
+	if err != nil || !strings.Contains(string(raw), `"name":"event"`) {
+		t.Fatalf("encode: %v %s", err, raw)
+	}
+	bad := orchestrator.ConversationRequest{Messages: []orchestrator.ConversationMessage{{ID: 1, Kind: "event", Name: "event", Content: "x"}}}
+	if _, err := EncodeConversation("m", bad); err == nil {
+		t.Fatal("an event without an inbox id was accepted")
+	}
+}

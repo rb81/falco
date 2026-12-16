@@ -63,7 +63,7 @@ func (s *Server) workerErr(w http.ResponseWriter, err error) {
 // chatNameSQL is the name shown for a chat (alias c): its title, or else the
 // start of its first message.
 const chatNameSQL = `COALESCE(NULLIF(c.title, ''), (SELECT substr(t.content, 1, 80) FROM conversation_turns t
-	WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name <> 'worker_completion' ORDER BY t.id LIMIT 1), '')`
+	WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '' ORDER BY t.id LIMIT 1), '')`
 
 // taskGroups maps the status filter of the Tasks page to the statuses it covers.
 var taskGroups = map[string][]string{

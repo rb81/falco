@@ -28,7 +28,7 @@ var ErrUncertain = errors.New("conversation has an uncertain operation")
 // errInterrupted asks the loop to reload the inbox before using a model response.
 var errInterrupted = errors.New("conversation has pending messages")
 
-// ConversationMessage is a durable message; worker_completion content is untrusted.
+// ConversationMessage is a durable message; worker_completion and event content is untrusted.
 type ConversationMessage struct {
 	ID         int64
 	Kind       string
@@ -71,8 +71,8 @@ func (l *Loop) History(ctx context.Context, id string, after int64, limit int) (
 	if !exists {
 		return nil, ErrConversationNotFound
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT id, CASE WHEN name = 'worker_completion' AND inbox_id IS NOT NULL
-		THEN 'worker_completion' ELSE kind END, content, name, COALESCE(inbox_id, 0), tool_call_id
+	rows, err := l.db.QueryContext(ctx, `SELECT id, CASE WHEN name IN ('worker_completion', 'event') AND inbox_id IS NOT NULL
+		THEN name ELSE kind END, content, name, COALESCE(inbox_id, 0), tool_call_id
 		FROM conversation_turns WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?`, id, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read conversation history: %w", err)
@@ -174,7 +174,7 @@ func (l *Loop) importInboxWithBudget(ctx context.Context, id string, budget, fix
 		return 0, fmt.Errorf("measure inbox: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, inbox_id, created_at)
-		SELECT m.conversation_id, 'user', CASE WHEN h.id IS NULL THEN '' ELSE 'worker_completion' END,
+		SELECT m.conversation_id, 'user', CASE WHEN m.event = 1 THEN 'event' WHEN h.id IS NULL THEN '' ELSE 'worker_completion' END,
 			m.content, m.id, m.created_at FROM inbox_messages m
 		LEFT JOIN worker_handoffs h ON h.inbox_id = m.id
 		WHERE m.conversation_id = ? AND m.delivered = 0 ORDER BY m.id`, id); err != nil {

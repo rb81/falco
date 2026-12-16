@@ -95,7 +95,7 @@ func (l *Loop) Rewind(ctx context.Context, id string, turn int64) (string, error
 	var text string
 	err := l.withSlot(ctx, id, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT content FROM conversation_turns
-			WHERE id = ? AND conversation_id = ? AND kind = 'user' AND name <> 'worker_completion'`, turn, id).Scan(&text)
+			WHERE id = ? AND conversation_id = ? AND kind = 'user' AND name = ''`, turn, id).Scan(&text)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotRewindable
 		}

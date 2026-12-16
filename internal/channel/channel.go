@@ -75,9 +75,9 @@ type Options struct {
 	// Judge checks inbound messages. Without it every inbound message is
 	// quarantined, because nothing could vouch for it.
 	Judge Judge
-	// Notify tells the agent side that a message arrived (it must not carry
-	// the sender's text). It may be nil.
-	Notify func(ctx context.Context, text string) error
+	// Notify tells the agent side that a message arrived, with a short title
+	// for the chat. Neither may carry sender-chosen text. It may be nil.
+	Notify func(ctx context.Context, title, text string) error
 }
 
 // Client runs channel operations for stored plugin instances. It implements

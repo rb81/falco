@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"falco/internal/channel"
+	"falco/internal/inbox"
 	"falco/internal/storage"
 )
 
@@ -67,4 +69,47 @@ func TestRefCards(t *testing.T) {
 	}
 	c.must(http.StatusOK, "GET", "/api/refs/message/"+strconv.FormatInt(sent, 10), nil)
 	c.must(http.StatusNotFound, "GET", "/api/refs/message/"+strconv.FormatInt(quarantined, 10), nil)
+}
+
+// TestQuietEventsStayOutOfTheList checks a chat started by an event is hidden
+// until the agent says something, and that the NO_REPLY sentinel never counts.
+func TestQuietEventsStayOutOfTheList(t *testing.T) {
+	ctx := context.Background()
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	db := s.app.db
+	id, err := inbox.CreateConversation(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.SendEvent(ctx, db, id, "A new message arrived."); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() bool { return strings.Contains(c.must(http.StatusOK, "GET", "/api/conversations", nil), id) }
+	if listed() {
+		t.Fatal("an event chat with no reply was listed")
+	}
+	turn := func(content string) {
+		if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, content, created_at) VALUES (?, 'assistant', ?, '2026-01-01T00:00:00Z')`, id, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn("NO_REPLY")
+	if listed() {
+		t.Fatal("a NO_REPLY chat was listed")
+	}
+	turn("Ann asked about lunch; I replied.")
+	if !listed() {
+		t.Fatal("a chat with a real reply was hidden")
+	}
+	// An ordinary new chat is never hidden.
+	var conv struct {
+		ID string `json:"id"`
+	}
+	decode(t, c.must(http.StatusCreated, "POST", "/api/conversations", nil), &conv)
+	if !strings.Contains(c.must(http.StatusOK, "GET", "/api/conversations", nil), conv.ID) {
+		t.Fatal("a new chat was hidden")
+	}
 }

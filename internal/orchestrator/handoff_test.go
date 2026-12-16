@@ -368,3 +368,32 @@ func TestResumeLimitedWorker(t *testing.T) {
 		t.Fatalf("resume: %#v %v", got, err)
 	}
 }
+
+// TestEventIsMarkedAndNotRewindable checks an event reaches the model as an
+// "event" message (not a user message), stays marked in the history, and can
+// never be rewound or retried as if the user had typed it.
+func TestEventIsMarkedAndNotRewindable(t *testing.T) {
+	ctx := context.Background()
+	var seen ConversationMessage
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		seen = req.Messages[len(req.Messages)-1]
+		return ConversationTurn{Answer: "NO_REPLY"}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	if _, err := inbox.SendEvent(ctx, db, id, "A new message arrived."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Kind != "event" || seen.InboxID < 1 {
+		t.Fatalf("the model saw %#v", seen)
+	}
+	history, err := loop.History(ctx, id, 0, 10)
+	if err != nil || len(history) < 2 || history[0].Kind != "event" || history[1].Kind != "assistant" {
+		t.Fatalf("history: %#v %v", history, err)
+	}
+	if _, err := loop.Rewind(ctx, id, history[0].ID); !errors.Is(err, ErrNotRewindable) {
+		t.Fatalf("rewinding an event: %v", err)
+	}
+}

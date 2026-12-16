@@ -43,14 +43,18 @@ func (g *guardianSource) Guardian(ctx context.Context) (guardian.Model, appconfi
 	return client, role, nil
 }
 
-// notifyInbound opens a new chat holding the notice and wakes the agent to
-// handle it. The waker is read at call time because it is created later.
-func (a *App) notifyInbound(ctx context.Context, text string) error {
+// notifyInbound opens a new chat holding the notice as an event and wakes the
+// agent to handle it. The user sees the chat only if the agent has something
+// to say (see web/chat.go). The waker is read at call time because it is created later.
+func (a *App) notifyInbound(ctx context.Context, title, text string) error {
 	id, err := inbox.CreateConversation(ctx, a.db)
 	if err != nil {
 		return err
 	}
-	if _, err := inbox.Send(ctx, a.db, inbox.Conversation(id), text); err != nil {
+	if _, err := a.db.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, title, id); err != nil {
+		return err
+	}
+	if _, err := inbox.SendEvent(ctx, a.db, id, text); err != nil {
 		return err
 	}
 	if a.Waker != nil {
