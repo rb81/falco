@@ -82,7 +82,8 @@ const delegationPolicy = " After you start a worker, tell the user in a sentence
 const briefPolicy = " A worker knows only what its brief says. Write briefs in the third person: say " +
 	"\"the user\" (and their name, if you know it) for the person you serve, and name yourself as the " +
 	"assistant. Never write \"I\" or \"my\". When a worker writes a message to someone, say who it is " +
-	"addressed to and who signs it."
+	"addressed to and who signs it. Keep briefs short: the question, the tools to use, and any dates in " +
+	"ISO form with the user's time zone. Do not script every step or the layout of the report."
 
 // workerRolePolicy is added for workers. It fixes who is who.
 const workerRolePolicy = " You are a helper working for an assistant on behalf of a user. The brief comes " +
