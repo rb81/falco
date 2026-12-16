@@ -2,7 +2,10 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.6.2
+version: 1.6.3
+author: Falco
+published: "2026-12-16"
+licence: Apache-2.0
 adapter: inference
 purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:

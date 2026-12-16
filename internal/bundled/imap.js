@@ -2,7 +2,10 @@
 ---
 id: imap
 name: Email (IMAP)
-version: 1.1.1
+version: 1.1.2
+author: Falco
+published: "2026-12-16"
+licence: Apache-2.0
 adapter: channel
 purpose: Receive email from any IMAP server with a user name and password, using a TLS connection only. Receive only; it never sends, marks as read or deletes mail.
 identifiers: [email]

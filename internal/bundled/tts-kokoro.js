@@ -2,7 +2,10 @@
 ---
 id: tts-kokoro
 name: Text to speech (small open model)
-version: 1.0.1
+version: 1.0.2
+author: Falco
+published: "2026-12-16"
+licence: Apache-2.0
 adapter: voice
 purpose: Speak replies aloud with a small open model that runs on this device after a one-time download. Text never leaves your browser.
 permissions:

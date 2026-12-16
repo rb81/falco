@@ -71,6 +71,9 @@ type Offer struct {
 	Purpose   string
 	Protected bool
 	Installed bool
+	Author    string
+	Published string
+	Licence   string
 }
 
 // Catalog installs, upgrades and offers the bundled plugins in a store.
@@ -155,7 +158,8 @@ func (c *Catalog) Offers(ctx context.Context) ([]Offer, error) {
 			return nil, err
 		}
 		out = append(out, Offer{ID: m.ID, Name: m.Name, Version: m.Version, Adapter: m.Adapter,
-			Purpose: m.Purpose, Protected: e.Protected, Installed: err == nil})
+			Purpose: m.Purpose, Protected: e.Protected, Installed: err == nil,
+			Author: m.Author, Published: m.Published, Licence: m.Licence})
 	}
 	return out, nil
 }

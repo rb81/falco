@@ -2,7 +2,10 @@
 ---
 id: mcp
 name: MCP server
-version: 1.0.0
+version: 1.0.1
+author: Falco
+published: "2026-12-16"
+licence: Apache-2.0
 adapter: mcp
 purpose: Discover and call tools on a remote MCP server over Streamable HTTP.
 permissions:

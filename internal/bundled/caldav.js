@@ -2,7 +2,10 @@
 ---
 id: caldav
 name: CalDAV calendar
-version: 1.0.1
+version: 1.0.2
+author: Falco
+published: "2026-12-16"
+licence: Apache-2.0
 adapter: calendar
 purpose: Read and manage events in any CalDAV calendar account using a user name and password.
 permissions:

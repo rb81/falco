@@ -2,7 +2,10 @@
 ---
 id: stt-whisper
 name: Speech recognition (small English model)
-version: 1.0.3
+version: 1.0.4
+author: Falco
+published: "2026-12-16"
+licence: Apache-2.0
 adapter: voice
 purpose: Turn your speech into text with a small open model that runs on this device after a one-time download. Audio never leaves your browser.
 permissions:

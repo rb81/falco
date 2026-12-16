@@ -36,3 +36,14 @@ func newCatalogMeta(t *testing.T, i int) string {
 	cat, _ := newCatalog(t)
 	return cat.metas[i].ID
 }
+
+// TestOfficialPluginsNameTheirMaker checks every shipped plugin gives the
+// provenance a user would see in a review.
+func TestOfficialPluginsNameTheirMaker(t *testing.T) {
+	cat, _ := newCatalog(t)
+	for _, m := range cat.metas {
+		if m.Author == "" || m.Published == "" || m.Licence == "" {
+			t.Errorf("%s: missing author, published or licence", m.ID)
+		}
+	}
+}

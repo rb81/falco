@@ -260,7 +260,7 @@ func (s *Server) getPlugins(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, o := range offers {
 			if !o.Installed {
-				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Settings: []settingView{}, Presets: []presetView{}})
+				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Author: o.Author, Published: o.Published, Licence: o.Licence, Settings: []settingView{}, Presets: []presetView{}})
 			}
 		}
 	}

@@ -2,7 +2,10 @@
 ---
 id: tts-elevenlabs
 name: Text to speech (ElevenLabs, remote)
-version: 1.1.3
+version: 1.1.4
+author: Falco
+published: "2026-12-16"
+licence: Apache-2.0
 adapter: voice
 purpose: Speak replies aloud with natural ElevenLabs voices that understand tone tags such as [laughs]. Only the short spoken text is sent to ElevenLabs; it needs your own ElevenLabs API key.
 permissions:
