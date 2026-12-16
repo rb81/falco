@@ -2,7 +2,7 @@
 ---
 id: tts-elevenlabs
 name: Text to speech (ElevenLabs, remote)
-version: 1.1.0
+version: 1.1.1
 adapter: voice
 purpose: Speak replies aloud with natural ElevenLabs voices that understand tone tags such as [laughs]. Only the short spoken text is sent to ElevenLabs; it needs your own ElevenLabs API key.
 permissions:
@@ -104,7 +104,7 @@ function httpError(status, body) {
   } catch (_) { /* not JSON */ }
   detail = String(detail).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   if (status === 402 || ((status === 400 || status === 403 || status === 422) && PLAN_WORDS.test(detail))) {
-    return fail("plan_required", "Your ElevenLabs plan does not allow this model or voice (free plans cannot use library voices or some models). Choose another model or voice, or upgrade your plan" + (detail ? ". ElevenLabs said: " + detail : ""), false);
+    return fail("plan_required", "Your ElevenLabs plan does not allow this model or voice. Pick another, or upgrade" + (detail ? ". ElevenLabs said: " + detail : ""), false);
   }
   if (status === 401 || status === 403) return fail("unauthorized", "ElevenLabs refused the API key" + (detail ? ": " + detail : ""), false);
   if (status === 404) return fail("not_found", "ElevenLabs does not know that voice id", false);

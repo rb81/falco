@@ -80,8 +80,8 @@ async function voiceTab(box) {
     const stt = select(opts("stt"), d.prefs.stt_plugin, () => sync(), "Speech recognition");
     const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, null, "Voice");
     const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Text to speech");
-    const search = input("search", "", { placeholder: "Search voices, then press Enter" });
-    const searchField = field("Find a voice", search, "Searches the voices in your account at the online service. Only the key and your search word are sent.");
+    const search = input("search", "", { placeholder: "Type a name, accent or style" });
+    const searchField = field("Search voices", search, "Searches the voices in your account at the online service. Only the key and your search word are sent.");
     const voiceNote = h("p", { class: "hint", "aria-live": "polite" });
     // accountVoices is the chosen online plugin when it can list the account's voices and is ready.
     const accountVoices = () => { const t = latest.plugins.find((x) => x.id === tts.value); return t && t.remote && t.remote.account_voices && t.status.state === "ready" ? t : null; };
@@ -99,11 +99,14 @@ async function voiceTab(box) {
       if (!r.ok) { voiceNote.textContent = errMsg(r); return; }
       const list = (r.data.voices || []).map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") }));
       if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: (voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label });
-      voice.setOptions(list.length ? list : voicesOf(t.id));
+      voice.setOptions(list);
       if (keep && list.some((o) => o.value === keep)) voice.value = keep;
       voiceNote.textContent = list.length ? "" : "No voices matched.";
     }
-    search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); findVoices(); } });
+    // The search runs as you type, after a short pause, and at once on Enter.
+    let searchTimer = 0;
+    search.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(findVoices, 400); });
+    search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(searchTimer); findVoices(); } });
     const speed = input("number", d.prefs.speed, { min: "0.5", max: "2", step: "0.1", inputmode: "decimal" });
     const out = slotEl();
     const say = h("p", { class: "hint", "aria-live": "polite" });
@@ -186,7 +189,7 @@ async function voiceTab(box) {
       body: [out, h("div", { class: "form-grid" },
         field("Speech recognition", stt.el, "Turns what you say into text."),
         field("Text to speech", tts.el, "Speaks the agent's short replies aloud."),
-        field("Voice", voice.el), searchField, voiceNote,
+        searchField, field("Voice", voice.el), voiceNote,
         field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
       h("div", { class: "voice-actions" }, tryBtn, recBtn, benchBtn), say, benchOut],
       foot: save }));

@@ -30,7 +30,7 @@ const (
 	maxSpeakBytes   = 8 << 20
 	maxSpeakEvents  = 2048
 	maxSpeakChars   = 1000
-	maxErrorChars   = 240
+	maxErrorChars   = 600
 	consentSetting  = "consent"
 	maxSettingBytes = 256
 )
