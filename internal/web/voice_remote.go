@@ -7,8 +7,8 @@
 package web
 
 import (
-	"log"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
