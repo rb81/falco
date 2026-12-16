@@ -310,8 +310,6 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .table .col-main a { color: var(--text); text-decoration: none; }
 .table .col-main a:hover { text-decoration: underline; }
 .table .col-text { max-width: 0; width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-.name-cell { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
-.name-cell .hint { flex-basis: 100%; font-weight: 400; }
 .table .col-muted { color: var(--muted); }
 .table .col-num { font-variant-numeric: tabular-nums; color: var(--muted); }
 .table th.col-actions, .table td.col-actions { text-align: right; width: 1%; }

@@ -60,7 +60,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   recorded per call in the `model_usage` table (created by the `usage` package,
   outside the main schema version). Background task model calls are not
   attributed to a conversation and are not included.
-- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab shows read-only in a table; the first row is the default), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
+- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab shows read-only as a card; the first card is the default), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
   `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
   `POST models/test`, `PUT roles/{orchestrator|worker|guardian}`,
   `PUT|DELETE worker-models/{name}`. Saving a role or worker model first runs a

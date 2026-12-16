@@ -26,34 +26,32 @@ async function workersTab(box) {
     return out;
   }
 
-  // presetsCard lists the workers in one table. The first row is the default,
-  // the worker the agent gets when it does not name one; the built-in worker
-  // has no Edit or Remove because it has no model of its own.
+  // presetsCard lists the workers, one card each with its details in an
+  // aligned block. The first card is the default, the worker the agent gets
+  // when it does not name one. The built-in worker has no Edit or Remove
+  // because it has no model of its own.
   function presetsCard() {
     const add = () => presetDialog(null);
     const words = { image: "images", audio: "audio", text: "text" };
     const list = (kinds) => (kinds && kinds.length ? kinds : ["text"]).map((k) => words[k] || k).join(", ");
-    const nameCell = (w) => {
+    const one = (w) => {
       const missed = w.built_in ? [] : missedMedia(w);
-      return h("div", { class: "name-cell" },
-        h("span", {}, w.name),
-        w.built_in ? pill("Built-in", "ok") : null,
-        models.worker_models[0] === w ? pill("Default", "info") : null,
-        missed.length ? h("span", { class: "hint" }, "Can also make " + missed.join(" and ") + "; edit to allow.") : null);
+      const rows = [
+        ["Model", w.built_in ? "The chat model" : w.model],
+        ["Works as", w.mode === "one-shot" ? "One reply, no tools" : "Uses tools"],
+        ["Takes in", list(w.inputs) + (w.built_in ? " (images if the chat model reads them)" : "")],
+        ["Makes", list(w.capabilities)],
+      ];
+      return recordCard({ title: w.name, stacked: true, text: w.built_in ? w.notes || "" : "",
+        pills: [w.built_in ? pill("Built-in", "ok") : null, models.worker_models[0] === w ? pill("Default", "info") : null],
+        table: settingsFacts(rows),
+        status: missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null,
+        actions: w.built_in ? [] : [button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
+          button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] });
     };
-    const columns = [
-      { label: "Name", cls: "main", cell: nameCell },
-      { label: "Model", cls: "muted", cell: (w) => (w.built_in ? "Chat model" : w.model) },
-      { label: "Works as", cell: (w) => (w.mode === "one-shot" ? "One reply, no tools" : "Uses tools") },
-      { label: "Takes in", cell: (w) => list(w.inputs) + (w.built_in ? " (images if the chat model reads them)" : "") },
-      { label: "Makes", cell: (w) => list(w.capabilities) },
-      { label: "Actions", cls: "actions", cell: (w) => (w.built_in ? null : [
-        button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
-        button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })]) },
-    ];
     return h("section", { class: "section" },
-      sectionHead("Worker presets", "Named workers the agent can pick for a task, for example “fast” for simple lookups and “deep” for hard problems. The agent only chooses a name; the model and limits are yours to set. The top row is the default. A preset named “general” replaces the built-in worker.", button("Add preset", add, "small")),
-      dataTable(columns, models.worker_models, { caption: "Worker presets", pageSize: SETTINGS_PAGE }));
+      sectionHead("Worker presets", "Named workers the agent can pick for a task, for example “fast” for simple lookups and “deep” for hard problems. The agent only chooses a name; the model and limits are yours to set. The first card is the default. A preset named “general” replaces the built-in worker.", button("Add preset", add, "small")),
+      recordList(models.worker_models, one, SETTINGS_PAGE));
   }
 
   // removePreset deletes a preset after asking.
