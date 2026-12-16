@@ -13,7 +13,7 @@ function voiceRemoteCard(p, ctx) {
   const host = r.hosts.join(", ");
   const rows = [["Sent to", host], ["What is sent", r.sends], ["What is not sent", r.not_sent]];
   if (r.tags.length) rows.push(["Expression tags", r.tags.join(" ")]);
-  if (p.voices.length) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
+  if (p.voices.length && !r.account_voices) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
 
   const out = slotEl();
   const controls = r.fields.map((f) => {

@@ -98,7 +98,7 @@ async function voiceTab(box) {
       const r = await api("GET", "/api/voice/plugins/" + encodeURIComponent(t.id) + "/voices?search=" + encodeURIComponent(search.value.trim()));
       if (mine !== searchSeq) return;
       if (!accountVoices() || accountVoices().id !== t.id) { voiceNote.textContent = ""; return; }
-      if (!r.ok) { voiceNote.textContent = errMsg(r); return; }
+      if (!r.ok) { voice.setOptions(keep ? [{ value: keep, label: "Current voice" }] : []); voiceNote.textContent = "Could not load your voices: " + errMsg(r); return; }
       const list = (r.data.voices || []).map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") }));
       if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: (voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label });
       voice.setOptions(list);

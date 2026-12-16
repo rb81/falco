@@ -2,7 +2,7 @@
 ---
 id: tts-elevenlabs
 name: Text to speech (ElevenLabs, remote)
-version: 1.1.1
+version: 1.1.2
 adapter: voice
 purpose: Speak replies aloud with natural ElevenLabs voices that understand tone tags such as [laughs]. Only the short spoken text is sent to ElevenLabs; it needs your own ElevenLabs API key.
 permissions:
@@ -18,7 +18,7 @@ permissions:
 settings:
   - name: api_key
     label: ElevenLabs API key
-    help: Stored encrypted. Create a key with the Text to Speech permission only.
+    help: Stored encrypted. Create a restricted key with Text to Speech (access) and Voices (read), so your voices can be listed.
     type: secret
   - name: model
     label: Model
@@ -106,7 +106,7 @@ function httpError(status, body) {
   if (status === 402 || ((status === 400 || status === 403 || status === 422) && PLAN_WORDS.test(detail))) {
     return fail("plan_required", "Your ElevenLabs plan does not allow this model or voice. Pick another, or upgrade" + (detail ? ". ElevenLabs said: " + detail : ""), false);
   }
-  if (status === 401 || status === 403) return fail("unauthorized", "ElevenLabs refused the API key" + (detail ? ": " + detail : ""), false);
+  if (status === 401 || status === 403) return fail("unauthorized", "ElevenLabs refused the API key (it needs the Text to Speech and Voices read permissions)" + (detail ? ": " + detail : ""), false);
   if (status === 404) return fail("not_found", "ElevenLabs does not know that voice id", false);
   if (status === 422) return fail("invalid_request", "ElevenLabs rejected the request" + (detail ? ": " + detail : ""), false);
   if (status === 429) return fail("rate_limited", "ElevenLabs says too many requests or your quota is used up" + (detail ? ": " + detail : ""), true);
