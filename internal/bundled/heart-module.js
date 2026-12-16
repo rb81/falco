@@ -49,6 +49,9 @@
     return players.get(model);
   }
 
+  // known remembers words already checked, so repeats cost nothing.
+  const known = new Set();
+
   // spellWord reads a word letter by letter, with spaces so it sounds out.
   function spellWord(w) {
     return w.replace(/[^A-Za-z0-9]/g, "").split("").join(" ");
@@ -60,21 +63,19 @@
   async function spellUnknown(tts, text) {
     const out = [];
     for (const w of text.split(/\s+/)) {
-      try { await tts.plan(w); out.push(w); } catch (e) { out.push(spellWord(w) || " "); }
+      if (!known.has(w)) {
+        try { await tts.plan(w); known.add(w); } catch (e) { out.push(spellWord(w) || " "); continue; }
+      }
+      out.push(w);
     }
     return out.join(" ");
   }
 
-  // pieces yields audio chunks for the text, retrying once with unknown words
-  // spelled out. A chunk already played is never repeated.
+  // pieces yields audio chunks for the text. Words the dictionary cannot say
+  // are spelled out first, so a later sentence never fails after sound has
+  // already started.
   async function* pieces(tts, text, speed) {
-    let sent = false;
-    try {
-      for await (const c of tts.stream(text, { speed })) { sent = true; yield c; }
-    } catch (e) {
-      if (sent) throw e;
-      for await (const c of tts.stream(await spellUnknown(tts, text), { speed })) yield c;
-    }
+    yield* tts.stream(await spellUnknown(tts, text), { speed });
   }
 
   FalcoVoice.register({

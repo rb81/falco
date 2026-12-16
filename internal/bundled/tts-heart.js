@@ -15,7 +15,7 @@ voice:
   voices:
     - { id: heart, label: Heart (US - fastest), gender: female, language: en-US }
     - { id: heart_hq, label: Heart (US - higher quality), gender: female, language: en-US }
-  module: { sha256: c0d29f13639a8001d169004e6cc1509186c99d3fcb4140768dbec3b1b53f4a57, size: 4044 }
+  module: { sha256: a4d4d5f48cba73b6ffdb7cc9806d20d25ba2a6a6129dd47f0d6e497b8a4f6712, size: 4055 }
   requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 256 }
   sources:
     - id: engine

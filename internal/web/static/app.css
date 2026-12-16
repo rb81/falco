@@ -584,3 +584,5 @@ progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }
   .record-actions { justify-content: flex-start; margin-left: 0; }
   .record-actions .btn { flex: 1 1 auto; }
 }
+.icon-btn .wave { gap: 2px; overflow: hidden; }
+.icon-btn .wave-bar { width: 2px; }

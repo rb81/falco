@@ -96,7 +96,7 @@ function cacheUse(self) {
   const pcs = [];
   await h.mod.speak({ text: "Hi Xzyqor ok", voice: "heart", speed: 1, signal: { aborted: false }, emit: (p, r) => pcs.push([p.length, r]) });
   check(pcs.length === 2 && pcs[0][1] === 24000, "heart emits each piece");
-  check(spoken[1] === "Hi X z y q o r ok", "heart spells out unknown words");
+  check(spoken.length === 1 && spoken[0] === "Hi X z y q o r ok", "heart spells out unknown words");
   await h.self.fetch("https://falco.test/voice/model/tts-heart-1/models/v2g.pdn");
   check(h.fetched.pop() === "https://falco.test/voice/model/tts-heart-1/models/v2g.pdn", "heart allows its own absolute addresses");
   let hb = false;
