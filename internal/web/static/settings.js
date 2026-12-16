@@ -1,40 +1,86 @@
-// Falco web UI: the settings screen. Settings are grouped into vertical tabs:
-// Agent, Models, Workers, Tools, Calendars, Channels, Plugins, Voice, Skills, Usage and Advanced. Everyday choices live in the first
-// tabs; limits that rarely need changing are kept in Advanced. Pages that hold
-// technical data (Models, Tools, Skills) have a second "Technical" tab with the
-// raw JSON, so the first tab stays simple. Every group of settings is a card
-// and follows docs/design-language.md: spacing comes from the containers,
-// buttons live in the card foot (right, primary last, Remove far left), on/off
-// settings are setting rows, and lists of simple records are tables. Each tab
-// is built in its own settings-*.js file, loaded before this one because
-// SETTINGS_TABS refers to the builders when it is created.
+// Falco web UI: the settings screen. Settings are grouped into vertical tabs in
+// three groups. "Agent" holds the core choices (agent, models, workers, skills).
+// "Connections" holds one tab for each adapter that has an installed plugin; the
+// server lists them in GET /api/adapters and the browser draws each by its
+// layout, so removing the last plugin of a kind removes its tab (the rules are
+// in docs/adapters.md). "System" holds plugins, usage and advanced limits.
+// Pages that hold technical data have a second "Technical" tab with the raw
+// JSON. Every group of settings is a card and follows docs/design-language.md.
+// Each tab is built in its own settings-*.js file, loaded before this one
+// because the layout table refers to the builders when it is created.
 
 "use strict";
 
-const SETTINGS_TABS = [
+// The core tabs. They do not depend on any plugin being installed.
+const AGENT_TABS = [
   { id: "agent", label: "Agent", icon: "bot", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
-  { id: "models", label: "Models", icon: "chip", lede: "Models are the AI engines behind your agent. Connect a provider, then choose which model chats with you and which one does background work.", build: modelsTab, raw: "/api/models" },
+  { id: "models", label: "Models", icon: "chip", lede: "Choose which model chats with you, which one does background work and which one guards incoming messages. The models come from the providers you have connected.", build: modelsTab, raw: "/api/models" },
   { id: "workers", label: "Workers", icon: "sliders", lede: "Workers do background tasks for the agent. The agent picks one by name when it hands over a task, so add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", build: workersTab, raw: "/api/models" },
-  { id: "tools", label: "Tools", icon: "tool", lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed.", build: toolsTab, raw: "/api/mcp" },
-  { id: "calendars", label: "Calendars", icon: "calendar", lede: "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them.", build: calendarsTab, raw: "/api/calendars" },
-  { id: "channels", label: "Channels", icon: "mail", lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Some services need two accounts, one to send and one to receive.", build: channelsTab, raw: "/api/channels" },
-  { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it, or add a third-party plugin from a zip file after reviewing it. Removing a plugin deletes its accounts, secrets and skill from Falco. Required plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
-  { id: "voice", label: "Voice", icon: "wave", lede: "Talk to your agent and hear it answer. Speech recognition and voices are small models that run on this device after a one-time download. Your audio never leaves your browser.", build: voiceTab, raw: "/api/voice" },
   { id: "skills", label: "Skills", icon: "book", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
+];
+const SYSTEM_TABS = [
+  { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it, or add a third-party plugin from a zip file after reviewing it. Removing a plugin deletes its accounts, secrets and skill from Falco, and its settings page goes with it when it was the last of its kind. Required plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
   { id: "usage", label: "Usage", icon: "chart", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
   { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
 ];
 
+// The drawing routine for each page layout an adapter can ask for. "accounts"
+// is generic: its forms come from the settings each plugin declares.
+const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab };
+
+// adapterTab turns a page the server describes into a tab. Its notices show at
+// the top (the accounts layout also keeps them current as accounts change).
+function adapterTab(page) {
+  const build = async (box) => {
+    if (page.layout === "accounts") {
+      return accountsTab(box, { id: page.id, url: "/api/" + page.id, list: page.id, noun: page.noun, article: /^[aeiou]/.test(page.noun) ? "an" : "a",
+        title: page.heading, hint: page.hint, empty: page.empty, removeNote: page.remove_note, group: page.grouped, testPrompt: page.check_by_message, notices: page.notices });
+    }
+    const draw = PAGE_LAYOUTS[page.layout];
+    if (!draw) { box.replaceChildren(errorNote("This page cannot be shown by this version of Falco.")); return; }
+    const body = h("div", {});
+    box.replaceChildren(page.notices.length ? h("div", { class: "stack-lg" }, noticeEls(page.notices), body) : body);
+    return draw(body);
+  };
+  return { id: page.id, label: page.title, icon: page.icon, lede: page.lede, build, raw: page.raw };
+}
+
+// settingsTabs lists the tabs in order, with the group each belongs to.
+function settingsTabs(pages) {
+  const tag = (list, group) => list.map((t) => Object.assign({ group }, t));
+  return [].concat(tag(AGENT_TABS, "Agent"), tag(pages.map(adapterTab), "Connections"), tag(SYSTEM_TABS, "System"));
+}
+
+// settingsRefreshTabs redraws the sidebar after plugins were installed or
+// removed. The settings screen sets it while it is open.
+let settingsRefreshTabs = async () => {};
+
 // settingsView builds the tabbed settings screen into root. tabId picks the open tab.
 async function settingsView(root, tabId) {
-  const tab = SETTINGS_TABS.find((t) => t.id === tabId) || SETTINGS_TABS[0];
+  const pagesReply = await api("GET", "/api/adapters");
+  let tabs = settingsTabs(pagesReply.ok ? pagesReply.data.adapters || [] : []);
+  const tab = tabs.find((t) => t.id === tabId) || tabs[0];
   const list = h("div", { class: "tabs", role: "tablist", "aria-orientation": "vertical", "aria-label": "Settings sections" });
   const panel = h("div", { class: "tabpanel panel", role: "tabpanel", id: "tabpanel", "aria-labelledby": "tab-" + tab.id, tabindex: "-1" });
-  const buttons = SETTINGS_TABS.map((t) => h("a", {
-    role: "tab", id: "tab-" + t.id, class: "tab" + (t === tab ? " current" : ""), href: "#/settings/" + t.id,
-    "aria-selected": String(t === tab), "aria-controls": "tabpanel", tabindex: t === tab ? "0" : "-1",
-  }, icon(t.icon), h("span", { class: "tab-text" }, h("span", { class: "tab-name" }, t.label))));
-  list.append(...buttons);
+  let buttons = [];
+  // drawTabs fills the sidebar: a small heading for each group, then its tabs.
+  const drawTabs = () => {
+    buttons = tabs.map((t) => h("a", {
+      role: "tab", id: "tab-" + t.id, class: "tab" + (t.id === tab.id ? " current" : ""), href: "#/settings/" + t.id,
+      "aria-selected": String(t.id === tab.id), "aria-controls": "tabpanel", tabindex: t.id === tab.id ? "0" : "-1",
+    }, icon(t.icon), h("span", { class: "tab-text" }, h("span", { class: "tab-name" }, t.label))));
+    const items = [];
+    tabs.forEach((t, i) => {
+      if (i === 0 || t.group !== tabs[i - 1].group) items.push(h("div", { class: "tab-group", role: "presentation" }, t.group));
+      items.push(buttons[i]);
+    });
+    list.replaceChildren(...items);
+  };
+  drawTabs();
+  settingsRefreshTabs = async () => {
+    const r = await api("GET", "/api/adapters");
+    if (r.ok) { tabs = settingsTabs(r.data.adapters || []); drawTabs(); }
+  };
   // Arrow keys move between tabs, as in the ARIA tabs pattern.
   list.addEventListener("keydown", (e) => {
     const keys = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 };
@@ -66,5 +112,5 @@ async function settingsView(root, tabId) {
       ], tab.label + " sections"));
     }
   } catch (e) { body.replaceChildren(errorNote("Could not load this page. " + (e && e.message || ""))); }
-  return () => { if (typeof cleanup === "function") cleanup(); };
+  return () => { settingsRefreshTabs = async () => {}; if (typeof cleanup === "function") cleanup(); };
 }

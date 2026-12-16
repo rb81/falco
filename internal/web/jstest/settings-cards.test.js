@@ -17,7 +17,7 @@ const dir = path.join(__dirname, "..", "static");
 const dom = new JSDOM('<!doctype html><body><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { runScripts: "outside-only" });
 const w = dom.window;
 const ctx = dom.getInternalVMContext();
-for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-updates.js", "settings-models.js", "settings-workers.js", "settings-plugins.js"]) {
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-updates.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-plugins.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
 let n = 0;
@@ -84,13 +84,16 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
 
   const mbox = w.document.createElement("div");
   w.document.body.append(mbox);
-  await w.modelsTab(mbox);
+  await w.providersTab(mbox);
   const cards = [...mbox.querySelectorAll(".record")];
   const main = cards.find((c) => /Main/.test(text(c)));
   check(main && /Endpoint: api\.example\.com/.test(text(main)) && /Update available/.test(text(main)) && ["Turn off", "Update", "Change key", "Remove"].every((t) => btns(main).includes(t)), "provider card has endpoint, update pill and four actions");
   const local = cards.find((c) => /Local/.test(text(c)));
   check(local && /Endpoint: not set/.test(text(local)) && /No key/.test(text(local)) && !btns(local).includes("Remove"), "provider without key or endpoint");
-  check(!cards.some((c) => /fast|general/.test(text(c))), "worker presets are not on the Models tab");
+  check(!cards.some((c) => /fast|general/.test(text(c))), "worker presets are not on the Providers page");
+  const notes = w.document.createElement("div");
+  notes.append(...w.noticeEls([{ id: "a", level: "warn", title: "T", text: "<b>x</b>", link: { label: "Go", href: "#/settings/models" } }, { id: "b", level: "info", title: "U", text: "u", link: { label: "Out", href: "https://example.org" } }]));
+  check(notes.querySelectorAll(".notice").length === 2 && !notes.querySelector("b") && notes.querySelectorAll("a").length === 1, "notices are plain text and link only inside the app");
   const wbox = w.document.createElement("div");
   w.document.body.append(wbox);
   await w.workersTab(wbox);

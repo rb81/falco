@@ -21,7 +21,7 @@ async function pluginsTab(box) {
     file.addEventListener("change", async () => {
       const f = file.files[0];
       file.value = "";
-      if (f && await reviewUpload(f)) draw();
+      if (f && await reviewUpload(f)) { draw(); settingsRefreshTabs(); }
     });
     fill(box, h("section", { class: "section" },
       sectionHead("Available plugins", "Required plugins are always installed. The others are added or removed here.",
@@ -32,20 +32,20 @@ async function pluginsTab(box) {
   async function install(p) {
     const r = await api("POST", "/api/plugins/" + encodeURIComponent(p.id) + "/install");
     if (!r.ok) toast(errMsg(r), "bad"); else toast(p.name + " installed.");
-    draw();
+    draw(); settingsRefreshTabs();
   }
   async function uninstall(p) {
     const what = p.instances ? " Its " + p.instances + " account(s), their secrets, tool approvals and skill are deleted." : " Its skill is deleted.";
     if (!await confirmDialog("Uninstall " + p.name + "?", "The plugin is removed from Falco." + what + " Past conversations keep their history.", "Uninstall", true)) return;
     const r = await api("DELETE", "/api/plugins/" + encodeURIComponent(p.id));
     if (!r.ok) toast(errMsg(r), "bad"); else toast(p.name + " uninstalled.");
-    draw();
+    draw(); settingsRefreshTabs();
   }
   async function remove(p) {
     if (!await confirmDialog("Delete " + p.name + "?", "This removes the plugin and its settings and accounts from Falco. Logs and audit history are kept.", "Delete", true)) return;
     const r = await api("DELETE", "/api/plugins/" + encodeURIComponent(p.id));
     if (!r.ok) toast(errMsg(r), "bad"); else toast(p.name + " deleted.");
-    draw();
+    draw(); settingsRefreshTabs();
   }
   await draw();
   return () => { gone = true; };

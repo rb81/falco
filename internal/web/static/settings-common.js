@@ -42,6 +42,23 @@ function settingsFacts(rows) {
   return h("dl", { class: "facts" }, rows.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 }
 
+// noticeEls draws the notices an adapter put on its page. The text comes from
+// the adapter (the server), never from a plugin, and goes in as plain text. A
+// link only points inside the app.
+function noticeEls(list) {
+  return (list || []).map((n) => h("div", { class: "notice " + (n.level === "warn" ? "warn" : "info"), role: "status" },
+    h("div", {}, h("strong", {}, n.title), h("p", {}, n.text)),
+    n.link && /^#\//.test(n.link.href) ? h("div", { class: "row" }, h("a", { class: "btn", href: n.link.href }, n.link.label)) : null));
+}
+
+// adapterNotices fetches the current notices of one adapter page, or none if
+// the page cannot be loaded.
+async function adapterNotices(id) {
+  const r = await api("GET", "/api/adapters");
+  const page = r.ok ? (r.data.adapters || []).find((a) => a.id === id) : null;
+  return page ? page.notices || [] : [];
+}
+
 // privateHost says whether a host name is on the local machine or a private network.
 function privateHost(host) {
   return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");

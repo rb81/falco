@@ -145,7 +145,7 @@ func TestAgentProfile(t *testing.T) {
 func TestStaticFiles(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
-	for _, p := range []string{"/", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/chat-list.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-workers.js", "/settings-tools.js", "/settings-calendars.js", "/settings-channels.js", "/settings-plugins.js", "/settings-skills.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js"} {
+	for _, p := range []string{"/", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/chat-list.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-advanced.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js"} {
 		if code, _ := s.c.do("GET", p, nil); code != http.StatusOK {
 			t.Errorf("%s: %d", p, code)
 		}

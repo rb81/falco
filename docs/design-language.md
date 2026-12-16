@@ -66,6 +66,14 @@ Radii: `--r-1` 4 (tiny chips), `--r-2` 6 (buttons, inputs, menus), `--r-3` 10
 3. **Section**: an optional section head (`--t-md` title, hint, action right)
    followed by a card or table.
 
+## Settings navigation
+
+The settings sidebar has three labelled groups: **Agent**, **Connections** (one
+tab for each adapter with an installed plugin) and **System**. Group labels are
+`--t-sm`, muted, 600, and are hidden when the tabs become a row on narrow
+screens. Notices an adapter adds to its page use the standard `.notice` with a
+title, one sentence and at most one link button.
+
 ## Cards
 
 `card({ title, hint, status, actions, body, foot })` is the only card. Its parts

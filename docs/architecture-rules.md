@@ -29,3 +29,9 @@ The failure shows the file, line and word.
 
 To add an exception, add it to `allowedFiles` in the test, with the reason.
 Prefer a generic wording or plugin-declared metadata instead.
+
+## Adapters name pages, not plugins
+
+Settings pages follow adapters: web code may name an adapter (it is core
+vocabulary) but never a plugin. A page exists only while a plugin of its adapter
+is installed. See [adapters](adapters.md).

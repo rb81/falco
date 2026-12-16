@@ -1,8 +1,10 @@
-// Falco web UI: the Calendars tab of the settings screen. accountsTab is the
-// generic account list that the Channels tab (settings-channels.js) also uses.
+// Falco web UI: the account list page. Any adapter whose page layout is
+// "accounts" (calendars and channels today) is drawn here, from the page the
+// server describes in GET /api/adapters and the settings each plugin declares.
+// No adapter or plugin is named in this file.
 "use strict";
 
-// accountsTab lists accounts of one adapter (calendars or channels). Each account has an access level (set by
+// accountsTab lists accounts of one adapter. Each account has an access level (set by
 // you) that decides what the agent may do with it; choosing the level is the
 // approval, so there is no per-tool review here. The account form is built from
 // the settings the chosen plugin declares, so no provider is hard-coded here.
@@ -10,8 +12,13 @@ async function accountsTab(box, cfg) {
   let data = await loadOr(box, cfg.url);
   if (!data) return;
   let gone = false;
+  let notes = cfg.notices || [];
 
-  const refresh = async () => { const d = await loadOr(box, cfg.url); if (d && !gone) { data = d; render(); if (cfg.onChange) cfg.onChange(); } };
+  // refresh reloads the accounts and the adapter's notices, which may change with them.
+  const refresh = async () => {
+    const [d, n] = await Promise.all([loadOr(box, cfg.url), adapterNotices(cfg.id)]);
+    if (d && !gone) { data = d; notes = n; render(); }
+  };
   const levelOptions = () => data.access_levels.map((l) => ({ value: l.name, label: l.label }));
   const levelText = (name) => (data.access_levels.find((l) => l.name === name) || {}).description || "";
   const pluginOf = (id) => data.plugins.find((p) => p.id === id);
@@ -40,20 +47,21 @@ async function accountsTab(box, cfg) {
     if (!data.plugins.length) { fill(box, noPlugin()); return; }
     const add = () => addAccount();
     const accounts = data[cfg.list];
-    fill(box, h("section", { class: "section" },
+    fill(box, h("div", { class: "stack-lg" }, noticeEls(notes), h("section", { class: "section" },
       sectionHead(cfg.title, cfg.hint, button("Add " + cfg.article + " " + cfg.noun, add)),
       accounts.length ? h("div", { class: "stack" }, accounts.map(accountCard))
-        : emptyCard("tasks", "No " + cfg.noun + "s yet", cfg.empty, button("Add " + cfg.article + " " + cfg.noun, add))));
+        : emptyCard("tasks", "No " + cfg.noun + "s yet", cfg.empty, button("Add " + cfg.article + " " + cfg.noun, add)))));
   };
   // renderGroups shows one section per installed plugin: its own accounts and
   // its own "Add" button, so each service is set up on its own.
   const renderGroups = () => {
     if (!data.plugins.length) { fill(box, noPlugin()); return; }
-    fill(box, h("div", { class: "stack-lg" }, data.plugins.map((p) => {
+    fill(box, h("div", { class: "stack-lg" }, noticeEls(notes.filter((n) => !n.plugin)), data.plugins.map((p) => {
       const mine = data[cfg.list].filter((c) => c.plugin_id === p.id);
       const add = () => addAccount({ plugin_id: p.id, name: p.name });
       return h("section", { class: "section", "aria-label": p.name },
         sectionHead(p.name, p.purpose, button("Add " + p.name + " account", add)),
+        noticeEls(notes.filter((n) => n.plugin === p.id)),
         mine.length ? h("div", { class: "stack" }, mine.map(accountCard))
           : emptyCard("mail", "No " + p.name + " account yet", "Add one to let the agent use this service.", button("Add " + p.name + " account", add)));
     })));
@@ -291,18 +299,5 @@ async function accountsTab(box, cfg) {
   }
 
   render();
-  const extra = cfg.extras ? cfg.extras(box, () => gone) : null;
-  return () => { gone = true; if (extra) extra(); };
+  return () => { gone = true; };
 }
-
-// calendarsTab shows the calendar accounts.
-function calendarsTab(box) {
-  return accountsTab(box, { url: "/api/calendars", list: "calendars", noun: "calendar", article: "a",
-    title: "Calendar accounts", hint: "Each account has its own access level.",
-    empty: "Add an account to let the agent read, and optionally change, your events.",
-    removeNote: "Your calendar itself is not touched." });
-}
-
-// channelsTab shows messaging accounts. Above them it asks for a guardian
-// model when mail can arrive without one, and reminds the user to mark which
-// contact is them while no one is marked.

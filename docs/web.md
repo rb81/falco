@@ -60,6 +60,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   recorded per call in the `model_usage` table (created by the `usage` package,
   outside the main schema version). Background task model calls are not
   attributed to a conversation and are not included.
+- Adapter pages: `GET adapters` lists the settings pages that exist now, one for each adapter with an installed plugin, with the adapter's own notices (see [adapters](adapters.md)). Removing the last plugin of a kind removes its page.
 - Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab shows read-only as a card; the first card is the default), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
   `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
   `POST models/test`, `PUT roles/{orchestrator|worker|guardian}`,
@@ -164,10 +165,10 @@ the component kit `ui.js` (element builder, icons, toasts, API client),
 and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (the workspace groups at the top of the sidebar, alphabetical, and their dialogs), `chat-list.js` (sidebar
 list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one
 file per Settings tab, `settings-common.js` (shared helpers), `settings-agent.js`,
-`settings-models.js`, `settings-workers.js`, `settings-tools.js`, `settings-calendars.js` (also the
-account list the Channels tab reuses), `settings-channels.js`, `settings-plugins.js`,
+`settings-models.js`, `settings-providers.js`, `settings-workers.js`, `settings-tools.js`, `settings-accounts.js` (the generic account list that
+every "accounts" page uses), `settings-plugins.js`,
 `settings-skills.js` and `settings-advanced.js`, then `settings.js` (the tab
-shell, last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
+shell: the sidebar is built from the core tabs and `GET adapters`, see [adapters](adapters.md); last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
 are in `app.css` (tokens first; toasts, notices and the feedback rules are described in the design language); the rules they follow are in [design-language](design-language.md). A message waiting for approval (a send to someone not yet approved) opens an **Approval needed** dialog over whatever page is showing, with **Approve and send**, **Discard** and **Decide later**. The app checks `review` in `GET status` every few seconds and, when a message is held, fetches `GET channel-messages?status=held` and offers each request once; it never stacks on another open dialog. Anything not decided stays on the Review page, and the Review link in the sidebar shows a count of waiting messages. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both

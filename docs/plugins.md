@@ -13,6 +13,8 @@ find plugins by the `adapter:` field in their metadata, never by id. A feature
 only one plugin has is declared by that plugin (name, input schema, risk class)
 and passed through the adapter generically. `internal/arch` fails the build if
 production code outside `internal/bundled` names a bundled plugin or a vendor.
+Who owns which rule, and how settings pages follow the installed plugins, is in
+[adapters](adapters.md).
 
 ## Installation and trust
 

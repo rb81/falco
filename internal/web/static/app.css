@@ -326,6 +326,8 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .settings-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--s6); align-items: start; }
 .tabs { display: flex; flex-direction: column; gap: 2px; position: sticky; top: var(--s5); }
 .tab { display: flex; gap: var(--s3); align-items: center; min-height: 32px; padding: var(--s1) var(--s3); border-radius: var(--r-2); text-decoration: none; color: var(--text); font-weight: 500; }
+.tab-group { padding: var(--s3) var(--s3) var(--s1); font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+.tab-group:first-child { padding-top: 0; }
 .tab:hover { background: var(--hover); }
 .tab.current { background: var(--accent-soft); color: var(--accent); }
 .tab-text { display: flex; flex-direction: column; min-width: 0; }
@@ -503,6 +505,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
   .settings-body { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
   .tabs { position: static; flex-direction: row; overflow-x: auto; gap: var(--s1); }
   .tab { flex: none; }
+  .tab-group { display: none; }
   .page, .settings { padding-left: var(--s4); padding-right: var(--s4); }
   .jump { bottom: 140px; }
 }
