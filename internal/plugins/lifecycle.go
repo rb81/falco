@@ -95,7 +95,7 @@ func (s *Store) InstancesOf(ctx context.Context, pluginID string) ([]Instance, e
 	return out, nil
 }
 
-// Uninstall removes a plugin: every version of its code, every instance with
+// Uninstall removes a plugin: every version of its code and extra files, every instance with
 // its settings, secrets, access level and health record, and its skill. It is
 // refused for protected plugins and while a model role still uses one of the
 // plugin's instances; nothing changes in either case. The plugin rows are
@@ -109,7 +109,8 @@ func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
 		return ErrProtected
 	}
 	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM plugins WHERE id = ?`, pluginID).Scan(&count); err != nil {
+	var builtIn bool
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(built_in), 1) FROM plugins WHERE id = ?`, pluginID).Scan(&count, &builtIn); err != nil {
 		return fmt.Errorf("find plugin: %w", err)
 	}
 	if count == 0 {
@@ -147,12 +148,16 @@ func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
 		}
 		for _, stmt := range []string{
 			`INSERT INTO plugin_removal(plugin_id) VALUES (?)`,
+			`DELETE FROM plugin_files WHERE plugin_id = ?`,
 			`DELETE FROM plugins WHERE id = ?`,
 			`DELETE FROM plugin_removal WHERE plugin_id = ?`,
 		} {
 			if _, err := tx.ExecContext(ctx, stmt, pluginID); err != nil {
 				return fmt.Errorf("remove plugin: %w", err)
 			}
+		}
+		if err := recordEvent(ctx, tx, pluginID, "", nil, "removed", builtIn); err != nil {
+			return err
 		}
 		for _, ref := range refs {
 			if err := sec.Delete(ctx, ref.Scope, ref.Name); err != nil && !errors.Is(err, secrets.ErrNotFound) {

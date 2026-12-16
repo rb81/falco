@@ -1,0 +1,38 @@
+// This file checks that the plugin scanner does not block the plugins that
+// ship with Falco, so its rules are not stricter than real plugin code.
+package bundled
+
+import (
+	"testing"
+
+	"falco/internal/pluginpkg"
+)
+
+// TestScannerAcceptsOfficialPlugins scans every bundled plugin and module.
+func TestScannerAcceptsOfficialPlugins(t *testing.T) {
+	for i, e := range entries() {
+		id := newCatalogMeta(t, i)
+		for _, f := range pluginpkg.ScanSource(e.Source, false, nil) {
+			if f.Severity == pluginpkg.Block {
+				t.Errorf("%s: %s", id, f.Text)
+			} else {
+				t.Logf("%s: %s: %s", id, f.Severity, f.Text)
+			}
+		}
+		if len(e.Module) > 0 {
+			for _, f := range pluginpkg.ScanSource(string(e.Module), true, nil) {
+				if f.Severity == pluginpkg.Block {
+					t.Errorf("%s module: %s", id, f.Text)
+				}
+				t.Logf("%s module: %s: %s", id, f.Severity, f.Text)
+			}
+		}
+	}
+}
+
+// newCatalogMeta returns the id of bundled entry i.
+func newCatalogMeta(t *testing.T, i int) string {
+	t.Helper()
+	cat, _ := newCatalog(t)
+	return cat.metas[i].ID
+}

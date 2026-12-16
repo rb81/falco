@@ -318,6 +318,8 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .table tr.clickable:hover { background: var(--hover); }
 .table .sub { display: block; font-weight: 400; color: var(--muted); font-size: var(--t-sm); }
 .table-empty { padding: 0; }
+.dialog .table td { white-space: normal; }
+.table tr.risk-high td { background: var(--bad-soft); }
 
 /* ---- navigation: settings tabs, sub tabs ---- */
 .settings { width: 100%; max-width: var(--page-w); margin: 0 auto; padding: var(--s5) var(--s5) var(--s6); }

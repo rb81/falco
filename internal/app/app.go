@@ -320,7 +320,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	downloads := voice.NewDownloader(files, voice.EgressFetcher{})
 	a.closers = append(a.closers, func() error { downloads.Close(); return nil })
 	a.voice = &voice.Service{Client: voice.NewClient(engine, pluginStore), Files: files, Downloads: downloads,
-		Prefs: voice.NewPrefsStore(db), Modules: bundledPlugins, Modes: voice.NewModes()}
+		Prefs: voice.NewPrefsStore(db), Modules: moduleSource{official: bundledPlugins, store: pluginStore}, Modes: voice.NewModes()}
 	a.chat.voice = &voiceHooks{client: a.voice.Client, prefs: a.voice.Prefs}
 	a.Loop = &LiveLoop{}
 	if err := a.applyLimits(ctx); err != nil {
@@ -362,7 +362,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, Results: rs, Artifacts: artifacts.NewStore(db), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
+		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

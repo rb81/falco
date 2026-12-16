@@ -92,6 +92,13 @@ permission enforcement exists here. Actual secret handling, destination
 matching, redirects, DNS and network restrictions must be enforced by future
 code before a plugin is run.
 
+## Provenance
+
+Plugins added by the user must also give `author` (text, up to 100 characters)
+and `published` (a quoted `"YYYY-MM-DD"` date). `repo` (an https URL, no
+credentials) and `licence` are optional. They are shown in the review the user
+approves.
+
 ## Upgrades
 
 `upgrades` is an optional list of steps that tell the core how an instance's

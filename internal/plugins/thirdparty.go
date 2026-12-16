@@ -1,0 +1,114 @@
+// This file lets the store hold plugins that users add themselves. These
+// plugins are stored in the database like official ones, together with any
+// extra files (a voice plugin's browser module), and every install and removal
+// is written to an append-only event log. The package checks and the user's
+// approval happen before this code runs; see the pluginpkg package.
+package plugins
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+
+	"falco/internal/pluginmeta"
+)
+
+// ThirdPartyInput is a plugin the user added: its main source and any extra
+// files, already reviewed and approved.
+type ThirdPartyInput struct {
+	Source string
+	// Files maps a file name to its bytes. Names use lowercase letters,
+	// digits, dots, dashes and underscores.
+	Files map[string][]byte
+}
+
+// filePattern limits the names of extra plugin files; maxPluginFileBytes
+// mirrors the database check.
+var filePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+const maxPluginFileBytes = 4 << 20
+
+// InstallThirdParty stores a plugin the user added and approved. It never
+// takes the id of an official plugin, and it only accepts a newer version of a
+// third-party plugin that is already installed.
+func (s *Store) InstallThirdParty(ctx context.Context, in ThirdPartyInput) (Plugin, error) {
+	for name, b := range in.Files {
+		if !filePattern.MatchString(name) || len(b) > maxPluginFileBytes {
+			return Plugin{}, fmt.Errorf("%w: file %q is not allowed", ErrInvalid, name)
+		}
+	}
+	return s.install(ctx, in.Source, false, in.Files)
+}
+
+// File returns an extra file of the newest installed version of a plugin.
+func (s *Store) File(ctx context.Context, pluginID, name string) ([]byte, bool, error) {
+	p, err := s.Latest(ctx, pluginID)
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var b []byte
+	err = s.db.QueryRowContext(ctx, `SELECT content FROM plugin_files WHERE plugin_id = ? AND version = ? AND name = ?`,
+		pluginID, p.Version, name).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read plugin file: %w", err)
+	}
+	return b, true, nil
+}
+
+// execer is the part of a database or transaction that recordEvent needs.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// recordEvent appends to the plugin event log, which is never edited or
+// erased. Callers run it inside the transaction that changes the plugin, so a
+// change and its record succeed or fail together.
+func recordEvent(ctx context.Context, ex execer, id, version string, digest []byte, action string, builtIn bool) error {
+	origin := "third_party"
+	if builtIn {
+		origin = "official"
+	}
+	var d any
+	if len(digest) == 32 {
+		d = digest
+	}
+	_, err := ex.ExecContext(ctx, `INSERT INTO plugin_events(at, plugin_id, version, digest, action, origin) VALUES (?, ?, ?, ?, ?, ?)`,
+		time.Now().UTC().Format(time.RFC3339Nano), id, version, d, action, origin)
+	if err != nil {
+		return fmt.Errorf("record plugin event: %w", err)
+	}
+	return nil
+}
+
+// checkOrigin keeps official and user-added plugins apart. A user-added plugin
+// may not take the id of an official one and may only move an installed one to
+// a newer version; an official plugin may not replace one the user added. The
+// caller holds the store lock.
+func (s *Store) checkOrigin(ctx context.Context, meta *pluginmeta.Metadata, builtIn bool) error {
+	var version string
+	var existingBuiltIn bool
+	err := s.db.QueryRowContext(ctx, `SELECT version, built_in FROM plugins WHERE id = ?
+		ORDER BY created_at DESC, version DESC LIMIT 1`, meta.ID).Scan(&version, &existingBuiltIn)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check existing plugin: %w", err)
+	}
+	if existingBuiltIn != builtIn {
+		return fmt.Errorf("%w: a plugin with the id %q is already installed from another source", ErrConflict, meta.ID)
+	}
+	if !builtIn && pluginmeta.CompareVersions(meta.Version, version) < 0 {
+		return fmt.Errorf("%w: version %s is older than the installed version %s", ErrConflict, meta.Version, version)
+	}
+	return nil
+}

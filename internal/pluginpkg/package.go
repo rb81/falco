@@ -1,0 +1,182 @@
+// Package pluginpkg reads, checks and stages plugin packages that users add
+// through the web page. A package is a small zip file holding plugin.js (the
+// plugin, starting with its metadata comment) and, for a voice plugin that
+// runs in the browser, module.js.
+//
+// Nothing here installs anything. Open reads a zip without writing to disk and
+// without running any code; Inspect builds the review the user sees (who made
+// it, what it asks for, what looks risky) and decides whether it may be
+// installed at all; Staging holds a reviewed package in memory until the user
+// approves or rejects it. A rejected or expired package simply vanishes.
+package pluginpkg
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"strings"
+
+	"falco/internal/pluginmeta"
+)
+
+const (
+	// MaxZipBytes bounds the uploaded zip.
+	MaxZipBytes = 8 << 20
+	// PluginFile and ModuleFile are the only names a package may contain.
+	PluginFile = "plugin.js"
+	ModuleFile = "module.js"
+	maxEntries = 16
+)
+
+// ErrPackage means the upload is not a usable plugin package. Its text is
+// meant for the user and never repeats file contents.
+var ErrPackage = errors.New("plugin package")
+
+// Package is a parsed upload. It has not been installed or approved.
+type Package struct {
+	// Source is plugin.js.
+	Source string
+	// Module is module.js, or nil.
+	Module []byte
+	// Meta is the parsed metadata of plugin.js.
+	Meta *pluginmeta.Metadata
+	// Digest is the SHA-256 of plugin.js, the same digest the store records.
+	Digest [sha256.Size]byte
+	// ZipSize is the size of the uploaded zip.
+	ZipSize int
+}
+
+// bad builds a user-facing package error.
+func bad(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrPackage, fmt.Sprintf(format, args...))
+}
+
+// Open reads a zip held in memory. It accepts plugin.js and module.js, either
+// at the top or inside one folder that holds everything. It refuses anything
+// else: other files, nested folders, links, duplicate names, unsafe names and
+// files that expand beyond their limits. The metadata must parse; the checks
+// that need the rest of the system happen in Inspect.
+func Open(data []byte) (*Package, error) {
+	if len(data) > MaxZipBytes {
+		return nil, bad("the file is larger than %d MiB", MaxZipBytes>>20)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, bad("this is not a zip file")
+	}
+	if len(zr.File) == 0 || len(zr.File) > maxEntries {
+		return nil, bad("the zip must hold plugin.js (and optionally module.js)")
+	}
+	prefix, err := commonFolder(zr.File)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || junk(strings.TrimSuffix(f.Name, "/")) {
+			continue
+		}
+		name := strings.TrimPrefix(f.Name, prefix)
+		limit := int64(pluginmeta.MaxPluginBytes)
+		switch name {
+		case PluginFile:
+		case ModuleFile:
+			limit = pluginmeta.MaxVoiceModuleBytes
+		default:
+			return nil, bad("the zip holds an unexpected file; only %s and %s are allowed", PluginFile, ModuleFile)
+		}
+		if !f.Mode().IsRegular() {
+			return nil, bad("%s is not a regular file", name)
+		}
+		if _, dup := files[name]; dup {
+			return nil, bad("%s appears twice", name)
+		}
+		b, err := readLimited(f, limit)
+		if err != nil {
+			return nil, err
+		}
+		files[name] = b
+	}
+	src, ok := files[PluginFile]
+	if !ok {
+		return nil, bad("the zip has no %s", PluginFile)
+	}
+	if bytes.IndexByte(src, 0) >= 0 {
+		return nil, bad("%s is not a text file", PluginFile)
+	}
+	meta, err := pluginmeta.Parse(bytes.NewReader(src))
+	if err != nil {
+		return nil, bad("%s: %v", PluginFile, strings.TrimPrefix(err.Error(), "plugin: "))
+	}
+	p := &Package{Source: string(src), Module: files[ModuleFile], Meta: meta, Digest: sha256.Sum256(src), ZipSize: len(data)}
+	return p, nil
+}
+
+// commonFolder returns "dir/" when every file lives inside the same single
+// folder (a common result of zipping a folder) and "" when every file is at the
+// top. Unsafe names, nested folders and mixed layouts are refused.
+func commonFolder(files []*zip.File) (string, error) {
+	prefix, seen := "", false
+	for _, f := range files {
+		n := f.Name
+		if n == "" || strings.ContainsAny(n, "\\\x00:") || strings.HasPrefix(n, "/") {
+			return "", bad("the zip holds an unsafe file name")
+		}
+		clean := strings.TrimSuffix(n, "/")
+		parts := strings.Split(clean, "/")
+		for _, p := range parts {
+			if p == "" || p == "." || p == ".." {
+				return "", bad("the zip holds an unsafe file name")
+			}
+		}
+		dirs := parts[:len(parts)-1]
+		if f.FileInfo().IsDir() {
+			dirs = parts
+		}
+		if len(dirs) > 1 && !junk(clean) {
+			return "", bad("the zip holds nested folders")
+		}
+		if f.FileInfo().IsDir() || junk(clean) {
+			continue
+		}
+		dir := ""
+		if len(dirs) == 1 {
+			dir = dirs[0] + "/"
+		}
+		if seen && dir != prefix {
+			return "", bad("the zip mixes files at the top with files in a folder")
+		}
+		prefix, seen = dir, true
+	}
+	return prefix, nil
+}
+
+// junk reports the files macOS adds to a zip, which carry no plugin data.
+func junk(name string) bool {
+	return strings.HasPrefix(name, "__MACOSX/") || path.Base(name) == ".DS_Store"
+}
+
+// readLimited reads one zip entry, refusing it when it is larger than limit
+// either as declared or as actually inflated, so a zip bomb never grows.
+func readLimited(f *zip.File, limit int64) ([]byte, error) {
+	if f.UncompressedSize64 > uint64(limit) {
+		return nil, bad("%s is larger than %d KiB", path.Base(f.Name), limit>>10)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, bad("%s cannot be read", path.Base(f.Name))
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, bad("%s cannot be read", path.Base(f.Name))
+	}
+	if int64(len(b)) > limit || uint64(len(b)) != f.UncompressedSize64 {
+		return nil, bad("%s does not match its declared size", path.Base(f.Name))
+	}
+	return b, nil
+}

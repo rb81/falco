@@ -1,0 +1,411 @@
+// This file tests reading, reviewing and staging plugin packages, including
+// hostile zips and plugin code written to look harmless.
+package pluginpkg
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// header is a valid plugin header; tests add or replace lines of it.
+const header = `id: mine
+name: My plugin
+version: 1.0.0
+adapter: inference
+purpose: Talk to a service.
+author: Example Maker
+repo: https://github.com/example/mine
+published: "2026-01-31"
+licence: MIT
+permissions:
+  helpers: [http, log]
+  destinations:
+    - url: https://api.example.com/
+  secret_bindings:
+    - setting: api_key
+      destination:
+        url: https://api.example.com/
+      header: Authorization
+settings:
+  - name: api_key
+    label: API key
+    type: secret
+`
+
+// source wraps a header and code the way a plugin file is laid out.
+func source(head, code string) string { return "/*\n---\n" + head + "---\n*/\n" + code }
+
+// makeZip builds a zip from name/content pairs in order.
+func makeZip(t *testing.T, files ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i := 0; i < len(files); i += 2 {
+		w, err := zw.Create(files[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(files[i+1]))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// open opens a one-file package with the given header and code.
+func open(t *testing.T, head, code string) *Package {
+	t.Helper()
+	p, err := Open(makeZip(t, "plugin.js", source(head, code)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestOpen checks the accepted layouts and every refusal.
+func TestOpen(t *testing.T) {
+	src := source(header, "export async function run() {}")
+	good := map[string][]string{
+		"flat":          {"plugin.js", src},
+		"folder":        {"mine/", "", "mine/plugin.js", src, "mine/module.js", "x"},
+		"macos junk":    {"plugin.js", src, "__MACOSX/._plugin.js", "junk", ".DS_Store", "junk"},
+		"with a module": {"plugin.js", src, "module.js", "export {}"},
+	}
+	for name, f := range good {
+		if _, err := Open(makeZip(t, f...)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	bomb := strings.Repeat("a", 5<<20)
+	badZips := map[string][]byte{
+		"not a zip":         []byte("hello"),
+		"empty":             makeZip(t),
+		"no plugin":         makeZip(t, "module.js", "x"),
+		"extra file":        makeZip(t, "plugin.js", src, "README.md", "x"),
+		"nested":            makeZip(t, "a/b/plugin.js", src),
+		"two folders":       makeZip(t, "a/plugin.js", src, "b/module.js", "x"),
+		"top and folder":    makeZip(t, "plugin.js", src, "a/module.js", "x"),
+		"traversal":         makeZip(t, "../plugin.js", src),
+		"absolute":          makeZip(t, "/plugin.js", src),
+		"backslash":         makeZip(t, `..\plugin.js`, src),
+		"duplicate":         makeZip(t, "plugin.js", src, "plugin.js", src),
+		"binary":            makeZip(t, "plugin.js", "\x00"+src),
+		"bad metadata":      makeZip(t, "plugin.js", source("id: Bad\n", "")),
+		"huge plugin":       makeZip(t, "plugin.js", src+bomb),
+		"huge module":       makeZip(t, "plugin.js", src, "module.js", strings.Repeat("a", 5<<20)),
+		"too many entries":  manyEntries(t, src),
+		"no front matter":   makeZip(t, "plugin.js", "export {}"),
+		"oversized archive": append(makeZip(t, "plugin.js", src), make([]byte, MaxZipBytes)...),
+	}
+	for name, z := range badZips {
+		if _, err := Open(z); !errors.Is(err, ErrPackage) {
+			t.Errorf("%s: got %v, want ErrPackage", name, err)
+		}
+	}
+}
+
+// manyEntries builds a zip with more entries than a package may have.
+func manyEntries(t *testing.T, src string) []byte {
+	files := []string{"plugin.js", src}
+	for i := 0; i < maxEntries; i++ {
+		files = append(files, fmt.Sprintf("f%d.txt", i), "x")
+	}
+	return makeZip(t, files...)
+}
+
+// inspect reviews a package with no installed plugins and a loader that accepts everything.
+func inspect(t *testing.T, p *Package, mod func(*Env)) *Review {
+	t.Helper()
+	env := Env{Load: func(context.Context, string) error { return nil },
+		Lookup: func(context.Context, string) (Existing, error) { return Existing{}, nil },
+		Now:    time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
+	if mod != nil {
+		mod(&env)
+	}
+	r, err := Inspect(context.Background(), p, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// has reports whether a review has a finding of the severity containing text.
+func has(r *Review, sev, text string) bool {
+	for _, f := range r.Findings {
+		if f.Severity == sev && strings.Contains(f.Text, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestInspectCleanPlugin checks a well-formed plugin is allowed and its rows read well.
+func TestInspectCleanPlugin(t *testing.T) {
+	r := inspect(t, open(t, header, "export async function run() { return 1 }"), nil)
+	if r.Blocked {
+		t.Fatalf("blocked: %+v", r.Findings)
+	}
+	if r.Author != "Example Maker" || r.Digest == "" || len(r.Files) != 1 {
+		t.Fatalf("review: %+v", r)
+	}
+	var kinds []string
+	for _, row := range r.Permissions {
+		kinds = append(kinds, row.Kind+":"+row.Risk)
+	}
+	if got := strings.Join(kinds, ","); got != "network:low,secret:low,helper:low" {
+		t.Fatalf("rows: %s", got)
+	}
+}
+
+// TestInspectMetadataRules checks required provenance and the other metadata policy.
+func TestInspectMetadataRules(t *testing.T) {
+	cases := map[string]struct{ head, text string }{
+		"no author":     {strings.Replace(header, "author: Example Maker\n", "", 1), "who made"},
+		"no date":       {strings.Replace(header, "published: \"2026-01-31\"\n", "", 1), "publishing date"},
+		"http":          {strings.ReplaceAll(header, "https://api.example.com/", "http://api.example.com/"), "https is required"},
+		"localhost":     {strings.ReplaceAll(header, "api.example.com", "localhost"), "local network"},
+		"internal name": {strings.ReplaceAll(header, "api.example.com", "db.corp.internal"), "local network"},
+		"raw ip":        {strings.ReplaceAll(header, "api.example.com", "169.254.169.254"), "raw IP"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			p, err := Open(makeZip(t, "plugin.js", source(c.head, "")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := inspect(t, p, nil)
+			if !r.Blocked || !has(r, Block, c.text) {
+				t.Fatalf("want a block mentioning %q: %+v", c.text, r.Findings)
+			}
+		})
+	}
+	future := strings.Replace(header, "2026-01-31", "2027-01-31", 1)
+	if r := inspect(t, open(t, future, ""), nil); r.Blocked || !has(r, Warn, "future") {
+		t.Fatalf("future date: %+v", r.Findings)
+	}
+	raw := strings.Replace(header, "settings:", "  raw_secrets: [api_key]\nsettings:", 1)
+	raw = strings.Replace(raw, "  secret_bindings:\n    - setting: api_key\n      destination:\n        url: https://api.example.com/\n      header: Authorization\n", "", 1)
+	r := inspect(t, open(t, raw, ""), nil)
+	var high bool
+	for _, row := range r.Permissions {
+		high = high || row.Kind == "raw_secret" && row.Risk == "high"
+	}
+	if !high {
+		t.Fatalf("a raw secret must be marked high risk: %+v", r.Permissions)
+	}
+}
+
+// TestInspectInstalled checks the rules against what is already installed.
+func TestInspectInstalled(t *testing.T) {
+	p := open(t, header, "")
+	look := func(e Existing) func(*Env) {
+		return func(env *Env) {
+			env.Lookup = func(context.Context, string) (Existing, error) { return e, nil }
+		}
+	}
+	cases := map[string]struct {
+		e       Existing
+		blocked bool
+		text    string
+	}{
+		"official":  {Existing{Found: true, Official: true, Version: "0.1.0"}, true, "official"},
+		"same":      {Existing{Found: true, Version: "1.0.0", Digest: p.Digest}, true, "already installed"},
+		"same ver":  {Existing{Found: true, Version: "1.0.0"}, true, "different code"},
+		"older":     {Existing{Found: true, Version: "2.0.0"}, true, "older"},
+		"update":    {Existing{Found: true, Version: "0.9.0"}, false, "updates"},
+		"not found": {Existing{}, false, ""},
+	}
+	for name, c := range cases {
+		r := inspect(t, p, look(c.e))
+		if r.Blocked != c.blocked || c.text != "" && !has(r, Block, c.text) && !has(r, Info, c.text) {
+			t.Errorf("%s: blocked=%v findings=%+v", name, r.Blocked, r.Findings)
+		}
+	}
+	r := inspect(t, p, look(Existing{Found: true, Version: "0.9.0"}))
+	if r.Replaces != "0.9.0" {
+		t.Fatalf("replaces: %q", r.Replaces)
+	}
+}
+
+// TestInspectLoadFailure checks that code that does not load is blocked.
+func TestInspectLoadFailure(t *testing.T) {
+	r := inspect(t, open(t, header, "export const = ;"), func(e *Env) {
+		e.Load = func(context.Context, string) error {
+			return errors.New("pluginrt: the plugin does not load: SyntaxError: unexpected token")
+		}
+	})
+	if !r.Blocked || !has(r, Block, "SyntaxError") {
+		t.Fatalf("%+v", r.Findings)
+	}
+}
+
+// voiceHeader is a browser voice plugin pinning module.
+func voiceHeader(module string) string {
+	sum := sha256.Sum256([]byte(module))
+	return fmt.Sprintf(`id: voice
+name: Voice
+version: 1.0.0
+adapter: voice
+purpose: Speak.
+author: Maker
+published: "2026-01-31"
+permissions:
+  helpers: [log]
+voice:
+  kind: tts
+  runtime: browser
+  version: 1.0.0
+  voices:
+    - { id: one, label: One, gender: female, language: en-US }
+  module: { sha256: %x, size: %d }
+  requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 512 }
+  sources:
+    - id: hub
+      base_url: https://models.example.com/v1/
+      licence: MIT
+      version: "1"
+      files:
+        - { path: model.bin, sha256: %x, size: 10 }
+`, sum, len(module), sum)
+}
+
+// TestInspectVoiceModule checks the module pin and where a module is allowed.
+func TestInspectVoiceModule(t *testing.T) {
+	mod := "export const x = 1;"
+	zipWith := func(head string, module bool) *Package {
+		files := []string{"plugin.js", source(head, "")}
+		if module {
+			files = append(files, "module.js", mod)
+		}
+		p, err := Open(makeZip(t, files...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if r := inspect(t, zipWith(voiceHeader(mod), true), nil); r.Blocked {
+		t.Fatalf("a matching module must pass: %+v", r.Findings)
+	}
+	if r := inspect(t, zipWith(voiceHeader(mod), false), nil); !has(r, Block, "needs a module.js") {
+		t.Fatalf("missing module: %+v", r.Findings)
+	}
+	if r := inspect(t, zipWith(voiceHeader("export const x = 2;"), true), nil); !has(r, Block, "does not match") {
+		t.Fatalf("pin mismatch: %+v", r.Findings)
+	}
+	if r := inspect(t, zipWith(header, true), nil); !has(r, Block, "Only a browser voice plugin") {
+		t.Fatalf("module on a non-voice plugin: %+v", r.Findings)
+	}
+	r := inspect(t, zipWith(voiceHeader(mod), true), nil)
+	var download bool
+	for _, row := range r.Permissions {
+		download = download || row.Kind == "download" && strings.Contains(row.Detail, "models.example.com")
+	}
+	if !download {
+		t.Fatalf("the download host must be listed: %+v", r.Permissions)
+	}
+}
+
+// TestScanFindsDangerousCode checks each blocking pattern and its warnings.
+func TestScanFindsDangerousCode(t *testing.T) {
+	blocks := map[string]string{
+		"eval":          `eval("1")`,
+		"Function":      `const f = new Function("return 1")`,
+		"Function()":    `Function("x")()`,
+		"dynamic":       `await import("https://x.example/a.js")`,
+		"static":        "import x from 'y';\n",
+		"wasm":          `WebAssembly.instantiate(b)`,
+		"constructor":   `(() => {}).constructor.constructor("return 1")`,
+		"in a template": "`${eval('1')}`",
+		"after regex":   `const r = /a/; eval("1")`,
+	}
+	for name, code := range blocks {
+		if f := ScanSource(code, false, nil); len(f) == 0 || f[0].Severity != Block {
+			t.Errorf("%s: want a block, got %+v", name, f)
+		}
+	}
+	warns := map[string]string{
+		"fetch":    `fetch("x")`,
+		"global":   `globalThis.x = 1`,
+		"proto":    `a.__proto__ = {}`,
+		"atob":     `atob("AAAA")`,
+		"blob":     `const s = "` + strings.Repeat("QUJD", 80) + `"`,
+		"escapes":  `const s = "` + strings.Repeat(`\x41`, 25) + `"`,
+		"indirect": `const k = "constructor"`,
+		"host":     `const u = "https://evil.example.org/x"`,
+	}
+	for name, code := range warns {
+		f := ScanSource(code, false, nil)
+		if len(f) == 0 || f[0].Severity != Warn {
+			t.Errorf("%s: want a warning, got %+v", name, f)
+		}
+	}
+	if f := ScanSource(`const u = "https://api.example.com/x"`, false, func(h string) bool { return h == "api.example.com" }); len(f) != 0 {
+		t.Errorf("a declared host must not be reported: %+v", f)
+	}
+}
+
+// TestScanIgnoresHarmlessText checks that words in comments, strings and
+// regular expressions do not trigger findings.
+func TestScanIgnoresHarmlessText(t *testing.T) {
+	code := "// never call eval(x) or import(y)\n" +
+		"/* new Function('x') */\n" +
+		"const msg = 'do not use eval( or Function( here';\n" +
+		"const t = `template with eval( inside ${1 + 1} text`;\n" +
+		"const r = /eval\\(/g; const q = a / b / c;\n" +
+		"const o = { fetchCount: 1, selfish: 2, imported: 3 };\n"
+	if f := ScanSource(code, false, nil); len(f) != 0 {
+		t.Fatalf("unexpected findings: %+v", f)
+	}
+}
+
+// TestScanModuleOnlyWarns checks browser-module findings never block.
+func TestScanModuleOnlyWarns(t *testing.T) {
+	f := ScanSource(`eval("1"); new Function("x"); document.cookie`, true, nil)
+	if len(f) == 0 {
+		t.Fatal("expected warnings")
+	}
+	for _, x := range f {
+		if x.Severity == Block || !strings.HasPrefix(x.Text, "module.js: ") {
+			t.Fatalf("unexpected finding: %+v", x)
+		}
+	}
+}
+
+// TestStaging checks single use, expiry and the limit on waiting uploads.
+func TestStaging(t *testing.T) {
+	s := NewStaging(time.Minute, 2)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	p, r := &Package{}, &Review{}
+	a, _, err := s.Put(p, r)
+	if err != nil || len(a) != 32 {
+		t.Fatal(a, err)
+	}
+	b, _, _ := s.Put(p, r)
+	if _, _, err := s.Put(p, r); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("third upload: %v", err)
+	}
+	if _, ok := s.Take(a); !ok {
+		t.Fatal("take")
+	}
+	if _, ok := s.Take(a); ok {
+		t.Fatal("a token must work once")
+	}
+	s.Drop(b)
+	if _, ok := s.Take(b); ok {
+		t.Fatal("dropped package still there")
+	}
+	c, _, _ := s.Put(p, r)
+	now = now.Add(2 * time.Minute)
+	if _, ok := s.Take(c); ok {
+		t.Fatal("expired package still there")
+	}
+}

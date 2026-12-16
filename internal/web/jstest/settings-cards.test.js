@@ -26,8 +26,8 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
 const btns = (c) => [...c.querySelectorAll("button")].map((b) => b.textContent);
 
 const plugins = [
-  { id: "a", name: "Alpha", adapter: "voice", version: "1.0.0", protected: true, installed: true, purpose: "A long purpose sentence that a table cell would have cut off, shown in full here.", outdated: 2 },
-  { id: "b", name: "Beta", adapter: "calendar", version: "2.0.0", protected: false, installed: false, purpose: "Beta purpose." },
+  { id: "a", name: "Alpha", adapter: "voice", version: "1.0.0", protected: true, official: true, installed: true, purpose: "A long purpose sentence that a table cell would have cut off, shown in full here.", outdated: 2 },
+  { id: "b", name: "Beta", adapter: "calendar", version: "2.0.0", protected: false, official: true, installed: false, purpose: "Beta purpose." },
   { id: "c", name: "Gamma", adapter: "mcp", version: "1.1.0", protected: false, installed: true, purpose: "Gamma purpose." },
 ];
 const models = {
@@ -47,7 +47,40 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   check(!box.querySelector("table") && box.querySelectorAll(".record").length === 3, "plugins are cards");
   const alpha = box.querySelectorAll(".record")[0];
   check(/long purpose sentence .* shown in full/.test(text(alpha)) && /2 accounts need updates/.test(text(alpha)) && btns(alpha).length === 0, "built-in plugin shows its full purpose and no install action");
-  check(btns(box.querySelectorAll(".record")[1]).join() === "Install" && btns(box.querySelectorAll(".record")[2]).join() === "Uninstall", "install and uninstall actions");
+  check(btns(box.querySelectorAll(".record")[1]).join() === "Install", "install action");
+
+  check(/Third party/.test(text(box.querySelectorAll(".record")[2])) && /Official/.test(text(box.querySelectorAll(".record")[0])), "origin pills");
+  check(btns(box.querySelectorAll(".record")[2]).join() === "Delete", "third-party card offers Delete");
+
+  // Upload review: blocked packages offer only Close; others install or discard.
+  w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  const calls = [];
+  const review = { name: "Zed", version: "1.0.0", author: "Zoe", repo: "javascript:alert(1)", published: "2026-01-01", licence: "MIT", digest: "sha256:abcdef0123456789", replaces: "0.9.0",
+    permissions: [{ kind: "Network", detail: "api.example.com", risk: "high" }, { kind: "Storage", detail: "own data", risk: "low" }],
+    findings: [{ severity: "warn", text: "Warn text" }, { severity: "block", text: "Block text" }], blocked: false };
+  w.api = async (m, p, b, t) => { calls.push([m, p, t]); return p === "/api/plugins/upload" ? { ok: true, status: 200, data: { token: "tok", review } } : { ok: true, status: m === "DELETE" ? 204 : 200, data: {} }; };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  let done = w.reviewUpload({ name: "z.zip" });
+  await tick();
+  const dlg = w.document.querySelector("dialog");
+  check(dlg && /Zoe/.test(text(dlg)) && /MIT/.test(text(dlg)) && /replaces the installed version 0\.9\.0/.test(text(dlg)) && /abcdef012345/.test(text(dlg)) && !/abcdef0123456/.test(text(dlg)), "review shows facts");
+  check(!dlg.querySelector("a") && /Not a valid https link/.test(text(dlg)), "non-https repo is not linked");
+  check(dlg.querySelector("table") && dlg.querySelectorAll("tr.risk-high").length === 1 && /Blocked/.test(text(dlg)) && /Warnings/.test(text(dlg)), "permissions table and findings");
+  check(calls[0][2] === "application/zip", "upload is sent as a zip");
+  [...dlg.querySelectorAll("button")].find((b) => b.textContent === "Install").click();
+  check(await done === true && calls.some((c) => c[1] === "/api/plugins/upload/tok/confirm") && !calls.some((c) => c[0] === "DELETE"), "install confirms and does not discard");
+  done = w.reviewUpload({ name: "z.zip" });
+  await tick();
+  [...w.document.querySelector("dialog").querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
+  check(await done === false && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/plugins/upload/tok"), "cancel discards the staged upload");
+  review.blocked = true;
+  done = w.reviewUpload({ name: "z.zip" });
+  await tick();
+  check(btns(w.document.querySelector("dialog")).filter((t) => t === "Install").length === 0, "blocked review has no Install");
+  w.document.querySelector("dialog button").click();
+  await done;
+  w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? { plugins } : models });
 
   const mbox = w.document.createElement("div");
   w.document.body.append(mbox);

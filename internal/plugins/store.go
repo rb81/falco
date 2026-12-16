@@ -33,8 +33,6 @@ var (
 	ErrConflict = errors.New("plugins: conflict")
 	// ErrInvalid means plugin input, settings, or permissions failed validation.
 	ErrInvalid = errors.New("plugins: invalid input")
-	// ErrThirdPartyDisabled means installing unbundled third-party plugins is currently disabled.
-	ErrThirdPartyDisabled = errors.New("plugins: third-party plugin installation is disabled")
 	// ErrUnapproved means the instance is disabled or its plugin digest is unapproved.
 	ErrUnapproved = errors.New("plugins: instance is disabled or unapproved")
 	// ErrRedactionLimit means storing a secret would exceed fail-closed redactor limits.
@@ -196,19 +194,11 @@ func (s *Store) commitWithRedactor(ctx context.Context, write func(tx *sql.Tx, s
 
 // InstallBuiltIn validates front matter without running JS and records an immutable built-in plugin.
 func (s *Store) InstallBuiltIn(ctx context.Context, source string) (Plugin, error) {
-	return s.install(ctx, source, true)
-}
-
-// InstallThirdParty rejects unbundled third-party plugins until the containment gate is lifted.
-func (s *Store) InstallThirdParty(ctx context.Context, source string) (Plugin, error) {
-	return Plugin{}, ErrThirdPartyDisabled
+	return s.install(ctx, source, true, nil)
 }
 
 // install parses front matter without running JS and stores an immutable plugin record.
-func (s *Store) install(ctx context.Context, source string, builtIn bool) (Plugin, error) {
-	if !builtIn {
-		return Plugin{}, ErrThirdPartyDisabled
-	}
+func (s *Store) install(ctx context.Context, source string, builtIn bool, files map[string][]byte) (Plugin, error) {
 	meta, err := pluginmeta.Parse(strings.NewReader(source))
 	if err != nil {
 		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -224,6 +214,9 @@ func (s *Store) install(ctx context.Context, source string, builtIn bool) (Plugi
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.checkOrigin(ctx, meta, builtIn); err != nil {
+		return Plugin{}, err
+	}
 	var existingDigest []byte
 	var existingCreated string
 	err = s.db.QueryRowContext(ctx, `SELECT digest, created_at FROM plugins WHERE id = ? AND version = ?`,
@@ -245,9 +238,27 @@ func (s *Store) install(ctx context.Context, source string, builtIn bool) (Plugi
 		return Plugin{}, fmt.Errorf("check existing plugin: %w", err)
 	}
 
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Plugin{}, fmt.Errorf("store plugin: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		meta.ID, meta.Version, meta.Adapter, digest[:], source, string(metaJSON), builtIn, nowStr); err != nil {
+		return Plugin{}, fmt.Errorf("store plugin: %w", err)
+	}
+	for name, b := range files {
+		sum := sha256.Sum256(b)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_files(plugin_id, version, name, sha256, content) VALUES (?, ?, ?, ?, ?)`,
+			meta.ID, meta.Version, name, sum[:], b); err != nil {
+			return Plugin{}, fmt.Errorf("store plugin file: %w", err)
+		}
+	}
+	if err := recordEvent(ctx, tx, meta.ID, meta.Version, digest[:], "installed", builtIn); err != nil {
+		return Plugin{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Plugin{}, fmt.Errorf("store plugin: %w", err)
 	}
 	if err := s.seedPluginSkill(ctx, meta); err != nil {

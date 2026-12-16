@@ -80,10 +80,6 @@ func TestPluginInstallAndSkillSeeding(t *testing.T) {
 	ctx := context.Background()
 	store, skillStore := newPluginFixture(t)
 
-	if _, err := store.InstallThirdParty(ctx, testInferencePlugin); !errors.Is(err, ErrThirdPartyDisabled) {
-		t.Fatalf("third-party install must be disabled: got %v", err)
-	}
-
 	p, err := store.InstallBuiltIn(ctx, testInferencePlugin)
 	if err != nil {
 		t.Fatal(err)

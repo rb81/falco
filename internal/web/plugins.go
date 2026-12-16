@@ -21,6 +21,7 @@ func (s *Server) pluginRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/plugins/{id}", s.uninstallPlugin)
 	m.HandleFunc("POST /api/instances/{id}/upgrade", s.upgradeInstance)
 	m.HandleFunc("GET /api/updates", s.getUpdates)
+	s.uploadRoutes(m)
 }
 
 // upgradeInstance moves any instance, whatever its adapter, to its newer
@@ -179,7 +180,14 @@ type pluginView struct {
 	Adapter   string `json:"adapter"`
 	Purpose   string `json:"purpose"`
 	Installed bool   `json:"installed"`
-	Protected bool   `json:"protected"`
+	// Protected plugins are required: installed on every start and not removable.
+	Protected bool `json:"protected"`
+	// Official plugins ship with Falco. Others were added by the user.
+	Official  bool   `json:"official"`
+	Author    string `json:"author,omitempty"`
+	Repo      string `json:"repo,omitempty"`
+	Published string `json:"published,omitempty"`
+	Licence   string `json:"licence,omitempty"`
 	Instances int    `json:"instances"`
 	// Outdated counts the instances pinned to an older version than this one.
 	Outdated int           `json:"outdated"`
@@ -229,7 +237,8 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 			}
 		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose, Outdated: outdated,
-			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
+			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn,
+			Author: p.Meta.Author, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
 			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup})
 	}
 	return out, nil
@@ -251,7 +260,7 @@ func (s *Server) getPlugins(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, o := range offers {
 			if !o.Installed {
-				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Settings: []settingView{}, Presets: []presetView{}})
+				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Settings: []settingView{}, Presets: []presetView{}})
 			}
 		}
 	}

@@ -28,6 +28,7 @@ import (
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
 	"falco/internal/orchestrator"
+	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
 	"falco/internal/redact"
 	"falco/internal/results"
@@ -108,6 +109,9 @@ type Deps struct {
 	// Reload is optional. It applies saved model, limit, skill and tool settings
 	// to the running components, so no restart is needed.
 	Reload func(ctx context.Context)
+	// PluginCheck is optional. It loads plugin code in the sandbox without
+	// running it, to vet a plugin the user is adding.
+	PluginCheck func(ctx context.Context, code string) error
 }
 
 // ChatLoop is what the chat endpoints need from the orchestrator. The
@@ -137,6 +141,8 @@ type Server struct {
 	handler     http.Handler
 	streams     chan struct{}
 	tests       chan struct{}
+	// staging holds reviewed plugin uploads until the user decides.
+	staging *pluginpkg.Staging
 }
 
 // New validates the configuration and builds the server.
@@ -158,6 +164,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 		cfg: cfg, d: d, origin: u.Scheme + "://" + u.Host, secure: u.Scheme == "https",
 		hosts: map[string]bool{}, authHandler: ah,
 		streams: make(chan struct{}, maxStreams), tests: make(chan struct{}, maxConcurrentTests),
+		staging: pluginpkg.NewStaging(uploadTTL, uploadMax),
 	}
 	if err := initUIState(context.Background(), d.DB); err != nil {
 		return nil, fmt.Errorf("web: prepare notifications: %w", err)
@@ -325,7 +332,11 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 				return
 			}
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+		limit := s.cfg.MaxBodyBytes
+		if l := uploadBodyLimit(r.URL.Path); l > 0 && r.Method == http.MethodPost {
+			limit = l
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && s.d.Reload != nil && configPath(r.URL.Path) {
 			w = &reloadWriter{ResponseWriter: w, reload: func() { s.d.Reload(r.Context()) }}
 		}

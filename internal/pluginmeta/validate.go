@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -46,6 +48,9 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	}
 	if !IsAdapter(m.Adapter) {
 		return fmt.Errorf("unknown adapter %q", m.Adapter)
+	}
+	if err := m.validateProvenance(); err != nil {
+		return err
 	}
 	if !hasField(root, "permissions") {
 		return fmt.Errorf("permissions is required")
@@ -361,6 +366,29 @@ func validatePresets(m *Metadata) error {
 			if err := validateValue(s, value); err != nil {
 				return fmt.Errorf("preset %q setting %q: %w", p.ID, name, err)
 			}
+		}
+	}
+	return nil
+}
+
+// validateProvenance checks the optional author, repo, published and licence
+// fields. They are shown to the user before a plugin is installed, so they are
+// kept short and plain.
+func (m *Metadata) validateProvenance() error {
+	for name, v := range map[string]string{"author": m.Author, "licence": m.Licence} {
+		if utf8.RuneCountInString(v) > 100 || strings.ContainsFunc(v, unicode.IsControl) {
+			return fmt.Errorf("%s must be plain text of at most 100 characters", name)
+		}
+	}
+	if m.Repo != "" {
+		u, err := url.Parse(m.Repo)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || len(m.Repo) > 200 {
+			return fmt.Errorf("repo must be an https URL without credentials, of at most 200 characters")
+		}
+	}
+	if m.Published != "" {
+		if _, err := time.Parse("2006-01-02", m.Published); err != nil {
+			return fmt.Errorf("published must be a date written as \"YYYY-MM-DD\" (in quotes)")
 		}
 	}
 	return nil

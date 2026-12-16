@@ -22,8 +22,14 @@ production code outside `internal/bundled` names a bundled plugin or a vendor.
   [skills](skills.md) while preserving existing user preferences.
 - Re-installing the same `(id, version)` with a different digest returns
   `ErrConflict`.
-- `InstallThirdParty` returns `ErrThirdPartyDisabled`; unbundled third-party
-  plugins remain unavailable.
+- `InstallThirdParty` stores a plugin the user added from a zip (see
+  [plugin packages](plugin-packages.md)). A third-party plugin cannot take an
+  official id, and an official plugin cannot replace a third-party one.
+- Only the OpenAI-compatible and MCP plugins are required: they install on
+  every start. Every other official plugin is offered and installed on request.
+- Uninstalling removes the plugin, its instances and its stored files. Logs and
+  audit records are kept, and `plugin_events` (append-only) records every
+  install and removal.
 
 ## Instances, secrets, and redaction
 

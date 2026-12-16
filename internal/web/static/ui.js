@@ -174,13 +174,14 @@ function slugify(name) {
 
 // api calls the server and returns {ok, status, data}. Non-JSON error bodies
 // are wrapped as {error}. A 401 outside the auth routes sends the user to log in.
-async function api(method, path, body) {
+// With rawType set, body is sent as is (for example a zip file) with that Content-Type.
+async function api(method, path, body, rawType) {
   const headers = { "X-Falco-Request": "1" };
   if (csrf) headers["X-Falco-CSRF"] = csrf;
   const opts = { method, headers, credentials: "same-origin" };
   if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(body);
+    headers["Content-Type"] = rawType || "application/json";
+    opts.body = rawType ? body : JSON.stringify(body);
   }
   let res;
   try {

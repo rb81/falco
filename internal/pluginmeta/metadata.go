@@ -22,11 +22,18 @@ const (
 
 // Metadata describes a plugin and its declared settings and permissions.
 type Metadata struct {
-	ID           string      `yaml:"id"`
-	Name         string      `yaml:"name"`
-	Version      string      `yaml:"version"`
-	Adapter      string      `yaml:"adapter"`
-	Purpose      string      `yaml:"purpose"`
+	ID      string `yaml:"id"`
+	Name    string `yaml:"name"`
+	Version string `yaml:"version"`
+	Adapter string `yaml:"adapter"`
+	Purpose string `yaml:"purpose"`
+	// Author, Repo, Published and Licence say who made the plugin and where its
+	// code can be read. They are optional here; a plugin added by the user
+	// must state author and published (see the pluginpkg package).
+	Author       string      `yaml:"author"`
+	Repo         string      `yaml:"repo"`
+	Published    string      `yaml:"published"`
+	Licence      string      `yaml:"licence"`
 	Permissions  Permissions `yaml:"permissions"`
 	Settings     []Setting   `yaml:"settings"`
 	Skill        string      `yaml:"skill"`

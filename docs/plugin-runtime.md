@@ -72,9 +72,9 @@ reused, or mismatched completions return `ErrRequestID`.
 This package is the isolated execution foundation only. It does not parse YAML
 front matter (see [plugin metadata](plugin-metadata.md)), store plugins or
 encrypted secrets in SQLite, implement domain adapters, or authorize UI user
-actions. Containing first-party plugins in WASM does not make third-party
-untrusted plugins safe to install without persistence, approval UI, and
-domain-adapter validation.
+actions. WASM containment limits what a plugin can do, but the user still
+decides which third-party plugins to install: see
+[plugin packages](plugin-packages.md) for the review they approve first.
 
 The JavaScript engine's memory counter (in `qjs/quickjs.c`) can drift on
 wasm32 because the size the allocator reports for a live block can change. It

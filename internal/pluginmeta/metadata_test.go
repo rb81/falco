@@ -306,3 +306,26 @@ func TestCompareVersionsAndAdditions(t *testing.T) {
 		t.Fatalf("narrower permissions reported as additions: %v", got)
 	}
 }
+
+// TestProvenance checks the optional author, repo, published and licence fields.
+func TestProvenance(t *testing.T) {
+	good := example + "author: Example Maker\nrepo: https://github.com/example/plugin\npublished: \"2026-01-31\"\nlicence: MIT\n"
+	m, err := Parse(strings.NewReader(plugin(good)))
+	if err != nil || m.Author != "Example Maker" || m.Repo != "https://github.com/example/plugin" || m.Published != "2026-01-31" || m.Licence != "MIT" {
+		t.Fatalf("got %+v, %v", m, err)
+	}
+	for name, extra := range map[string]string{
+		"http repo":        "repo: http://github.com/example/plugin\n",
+		"repo credentials": "repo: https://user:pw@github.com/example/plugin\n",
+		"repo fragment":    "repo: https://github.com/example/plugin#x\n",
+		"bad date":         "published: \"31/01/2026\"\n",
+		"impossible date":  "published: \"2026-02-31\"\n",
+		"long author":      "author: " + strings.Repeat("a", 101) + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(plugin(example + extra))); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
