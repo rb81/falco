@@ -272,6 +272,14 @@ func (c *Client) receive(ctx context.Context, inst plugins.Instance, p plugins.P
 	if verdict.Quarantine {
 		m.Status = MsgQuarantined
 	}
+	// The guardian judges content, not identity, so it cannot tell a real
+	// sender from someone using a known name. Only approved senders reach the
+	// agent; anyone else waits for the user, who can release the message and
+	// approve the sender.
+	if ct.Status != StatusApproved {
+		m.Status = MsgQuarantined
+		m.Detail = "sender not approved yet; " + m.Detail
+	}
 	return c.finish(ctx, m)
 }
 

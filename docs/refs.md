@@ -6,7 +6,7 @@ The agent can point at a stored item instead of writing it out. It puts this on 
 ![label](ref:TYPE/ID)
 ```
 
-The chat draws a small card (icon, title, subtitle, preview). Clicking it opens the whole item in a dialog.
+The chat draws a full-width card: item type on top, then title, subtitle and a two-line preview, and a gray footer with an Open button that shows the whole item in a dialog. Every type looks the same.
 
 | Type | ID is | Shows |
 | --- | --- | --- |

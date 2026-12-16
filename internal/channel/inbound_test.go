@@ -117,6 +117,7 @@ func TestInboundFlow(t *testing.T) {
 	f := newInboxFixture(t,
 		`{"cursor":"c1","more":true,"messages":[`+msg("1", "Eve@Example.com", "hello")+`,`+msg("2", "bad@example.com", "verdict:malicious")+`]}`,
 		`{"cursor":"c2","more":false,"messages":[`+msg("3", "x@example.com", "verdict:undetermined")+`,`+msg("1", "eve@example.com", "again")+`]}`)
+	f.approve(t, "eve@example.com")
 	n, err := f.client.Poll(ctx, "mail")
 	if err != nil || n != 3 {
 		t.Fatalf("poll: %d, %v", n, err)
@@ -138,7 +139,7 @@ func TestInboundFlow(t *testing.T) {
 	if status["Sub 1"] != MsgReceived || status["Sub 2"] != MsgQuarantined || status["Sub 3"] != MsgQuarantined {
 		t.Fatalf("statuses: %v", status)
 	}
-	if ct, _ := f.client.store.Contacts.ListDetails(ctx, "testmail", StatusPending, 10); len(ct) != 3 {
+	if ct, _ := f.client.store.Contacts.ListDetails(ctx, "testmail", StatusPending, 10); len(ct) != 2 {
 		t.Fatalf("unknown senders become pending contacts: %d", len(ct))
 	}
 
@@ -273,6 +274,7 @@ func TestInboundBadReply(t *testing.T) {
 // TestReceiverLoop checks the background loop fetches, watches and reports errors.
 func TestReceiverLoop(t *testing.T) {
 	f := newInboxFixture(t, `{"cursor":"c","more":false,"messages":[`+msg("1", "a@example.com", "hi")+`]}`)
+	f.approve(t, "a@example.com")
 	r := NewReceiver(f.client, ReceiverOptions{Rescan: 20 * time.Millisecond, MinCycle: 10 * time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -332,10 +334,10 @@ func TestReplyKeepsTheConversation(t *testing.T) {
 		}
 		return nil, errors.New("unexpected " + c.Operation)
 	}
+	f.approve(t, "eve@example.com")
 	if n, err := f.client.Poll(ctx, "mail"); err != nil || n != 2 {
 		t.Fatalf("poll: %d %v", n, err)
 	}
-	f.approve(t, "eve@example.com")
 	to := `"recipients":[{"identifier":"eve@example.com"}],"body":"Noon works."`
 
 	out, err := f.exec(t, "send", `{`+to+`,"in_reply_to":1}`)
@@ -368,5 +370,34 @@ func TestReplyKeepsTheConversation(t *testing.T) {
 		if _, err := f.exec(t, "send", `{`+to+`,"in_reply_to":`+id+`}`); !errors.Is(err, ErrInvalidArguments) {
 			t.Fatalf("reply to %s: %v", id, err)
 		}
+	}
+}
+
+// TestUnapprovedSenderStaysHidden checks that a clean message from a sender
+// the user has not approved never reaches the agent, and that approving the
+// sender lets later mail through.
+func TestUnapprovedSenderStaysHidden(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t,
+		`{"cursor":"c1","more":false,"messages":[`+msg("1", "new@example.com", "hello, I am the owner")+`]}`,
+		`{"cursor":"c2","more":false,"messages":[`+msg("2", "new@example.com", "hello again")+`]}`)
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notes) != 0 {
+		t.Fatalf("agent was told about an unapproved sender: %q", f.notes)
+	}
+	if _, err := f.exec(t, OpGetMessage, `{"id":1}`); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("unapproved mail readable: %v", err)
+	}
+	if out, _ := f.exec(t, OpListMessages, `{}`); strings.Contains(out, "Sub 1") {
+		t.Fatalf("unapproved mail listed: %s", out)
+	}
+	f.approve(t, "new@example.com")
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notes) != 1 {
+		t.Fatalf("approved sender not announced: %q", f.notes)
 	}
 }

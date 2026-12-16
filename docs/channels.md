@@ -94,7 +94,11 @@ Rules the adapter enforces, whatever the plugin says:
   untrusted.
 - A quarantined message is invisible to the agent. The user can release it,
   discard it or block the sender on the Review page.
-- A sender never seen before becomes a pending contact; a blocked sender's mail
+- A sender never seen before becomes a pending contact. Only mail from an
+  *approved* contact reaches the agent; anything else is quarantined ("sender
+  not approved yet") even if the guardian finds it clean, because the guardian
+  judges content, not who wrote it. Approve the contact to let later mail through;
+  release the held message on the Review page to let that one through. A blocked sender's mail
   is dropped. If no guardian model is set, or the guardian fails, mail is
   quarantined.
 - At most 500 messages wait in quarantine; fetching pauses until the user acts.

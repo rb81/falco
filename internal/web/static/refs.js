@@ -34,18 +34,24 @@ function refBook(changed) {
   };
 }
 
-// refEl draws one item in the thread: a card that opens the item, a quiet
-// "loading" line, or a quiet note when the item no longer exists.
+// refEl draws one item in the thread as a full-width card: the item type on
+// top, then title, sender or detail and a short preview, and a footer that
+// opens the item. While loading, or if the item is gone, it shows a quiet
+// card of the same shape so the thread does not jump.
 function refEl(type, card) {
   const kind = refKind(type);
-  if (card === undefined) return h("div", { class: "ref-card ref-note" }, icon(kind.icon), h("span", {}, "Loading…"));
-  if (card === false) return h("div", { class: "ref-card ref-note" }, icon("info"), h("span", {}, kind.name + " no longer available"));
-  return h("button", { class: "ref-card", type: "button", onclick: () => refViewer(card), "aria-label": "Open " + kind.name.toLowerCase() + ": " + card.title },
-    h("span", { class: "ref-icon" }, icon(kind.icon)),
-    h("span", { class: "ref-text" },
+  const head = h("div", { class: "ref-head" }, h("span", { class: "ref-icon" }, icon(kind.icon)), h("span", {}, kind.name));
+  if (card === undefined || card === false) {
+    return h("div", { class: "ref-card" }, head,
+      h("div", { class: "ref-main" }, h("span", { class: "ref-sub" }, card === false ? kind.name + " no longer available" : "Loading…")));
+  }
+  return h("div", { class: "ref-card" }, head,
+    h("div", { class: "ref-main" },
       h("span", { class: "ref-title" }, card.title),
       card.subtitle ? h("span", { class: "ref-sub" }, card.subtitle) : null,
-      card.preview ? h("span", { class: "ref-preview" }, card.preview) : null));
+      card.preview ? h("span", { class: "ref-preview" }, card.preview) : null),
+    h("div", { class: "ref-foot" },
+      h("button", { class: "btn small", type: "button", onclick: () => refViewer(card), "aria-label": "Open " + kind.name.toLowerCase() + ": " + card.title }, "Open")));
 }
 
 // refViewer opens the whole item in a dialog. Every value is set as text, never
