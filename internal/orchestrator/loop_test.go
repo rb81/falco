@@ -86,7 +86,7 @@ func TestLoopInterruptionAndRestart(t *testing.T) {
 			if len(req.Messages) != 3 || req.Messages[1].Content != "second" || req.Messages[2].Content != "third" {
 				t.Fatalf("interrupted context: %#v", req.Messages)
 			}
-			return ConversationTurn{Call: &ConversationCall{Name: "spawn", Arguments: []byte(`{"goal":"research","model":"test","tools":[],"max_tool_calls":1,"max_seconds":2}`)}}, nil
+			return ConversationTurn{Call: &ConversationCall{Name: "spawn", Arguments: []byte(`{"goal":"research","profile":"test","tools":[]}`)}}, nil
 		case 3:
 			if len(req.Messages) != 5 || req.Messages[3].Kind != "call" || req.Messages[4].Kind != "tool" {
 				t.Fatalf("operation context: %#v", req.Messages)
@@ -254,7 +254,7 @@ func TestConversationRejectsRepeatedProviderIDBeforeDispatch(t *testing.T) {
 		return ConversationTurn{Call: &ConversationCall{
 			ToolCallID: "same-provider-id",
 			Name:       "spawn",
-			Arguments:  []byte(fmt.Sprintf(`{"goal":"worker-%d","model":"test","tools":[],"max_tool_calls":1,"max_seconds":2}`, turns)),
+			Arguments:  []byte(fmt.Sprintf(`{"goal":"worker-%d","profile":"test","tools":[]}`, turns)),
 		}}, nil
 	})
 	loop, _, id := loopFixture(t, model, loopConfig())
@@ -285,7 +285,7 @@ func TestConversationRejectsProviderIDMatchingLegacyFallback(t *testing.T) {
 		return ConversationTurn{Call: &ConversationCall{
 			ToolCallID: fallback,
 			Name:       "spawn",
-			Arguments:  []byte(`{"goal":"new worker","model":"test","tools":[],"max_tool_calls":1,"max_seconds":2}`),
+			Arguments:  []byte(`{"goal":"new worker","profile":"test","tools":[]}`),
 		}}, nil
 	})
 	loop, db, id := loopFixture(t, model, loopConfig())
@@ -353,7 +353,7 @@ func TestLoopDeliversDuringOperation(t *testing.T) {
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
 		if calls == 1 {
-			return ConversationTurn{Call: &ConversationCall{Name: "spawn", Arguments: []byte(`{"goal":"research","model":"test","max_tool_calls":1,"max_seconds":2}`)}}, nil
+			return ConversationTurn{Call: &ConversationCall{Name: "spawn", Arguments: []byte(`{"goal":"research","profile":"test"}`)}}, nil
 		}
 		if len(req.Messages) != 3 || req.Messages[0].Kind != "call" ||
 			req.Messages[1].Kind != "tool" || req.Messages[2].Content != "interrupt" {
@@ -469,7 +469,7 @@ func TestLoopDoesNotDispatchAfterOwnershipLoss(t *testing.T) {
 	ctx := context.Background()
 	loop, db, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
 		return ConversationTurn{Call: &ConversationCall{Name: "spawn",
-			Arguments: []byte(`{"goal":"research","model":"test","max_tool_calls":1,"max_seconds":2}`)}}, nil
+			Arguments: []byte(`{"goal":"research","profile":"test"}`)}}, nil
 	}), loopConfig())
 	_, err := db.ExecContext(ctx, `CREATE TRIGGER test_lose_owner AFTER INSERT ON conversation_turns
 		WHEN NEW.kind = 'call' BEGIN

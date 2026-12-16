@@ -55,6 +55,25 @@ type Gateway struct {
 	models       WorkerModelCatalog
 	notify       func()
 	redactor     func() *redact.Redactor
+	usage        WorkerUsageSource
+}
+
+// WorkerUsageSource reports a worker's model-call and token totals.
+type WorkerUsageSource func(ctx context.Context, workerID string) (calls, input, output int64, err error)
+
+// WorkerStats is a small live summary of a worker: how much of its budget it
+// has used and what it did last. It lets the agent supervise without reading
+// every log entry. Model-call and token counts stay zero when no usage source
+// is configured.
+type WorkerStats struct {
+	ToolCalls      int
+	MaxToolCalls   int
+	ModelCalls     int64
+	InputTokens    int64
+	OutputTokens   int64
+	ElapsedSeconds int
+	MaxSeconds     int
+	LastToolCall   string
 }
 
 // ResultView describes a result and includes small complete text inline.
@@ -67,6 +86,7 @@ type ResultView struct {
 // WorkerView combines worker state, its first lifecycle events and its result when available.
 type WorkerView struct {
 	Worker     workers.Worker
+	Stats      WorkerStats
 	Events     []workers.Event
 	EventsMore bool
 	Result     *ResultView
@@ -361,6 +381,9 @@ func (g *Gateway) Inspect(ctx context.Context, workerID string) (WorkerView, err
 		return WorkerView{}, err
 	}
 	view := WorkerView{Worker: worker}
+	if view.Stats, err = g.stats(ctx, worker); err != nil {
+		return WorkerView{}, err
+	}
 	events, err := g.workers.Events(ctx, workerID, 0, maxInspectEvents+1)
 	if err != nil {
 		return WorkerView{}, fmt.Errorf("read worker events: %w", err)
@@ -398,6 +421,27 @@ func (g *Gateway) Inspect(ctx context.Context, workerID string) (WorkerView, err
 	}
 	view.Result = result
 	return view, nil
+}
+
+// stats gathers the live summary for one worker. A finished worker reports the
+// time between its start and its last update, not the time since.
+func (g *Gateway) stats(ctx context.Context, worker workers.Worker) (WorkerStats, error) {
+	st := WorkerStats{MaxToolCalls: worker.Definition.MaxToolCalls, MaxSeconds: worker.Definition.MaxSeconds}
+	var err error
+	if st.ToolCalls, st.LastToolCall, err = g.workers.CallStats(ctx, worker.ID); err != nil {
+		return st, err
+	}
+	if g.usage != nil {
+		if st.ModelCalls, st.InputTokens, st.OutputTokens, err = g.usage(ctx, worker.ID); err != nil {
+			return st, fmt.Errorf("read worker usage: %w", err)
+		}
+	}
+	end := time.Now()
+	if worker.Status != workers.Running && worker.Status != workers.Queued {
+		end = worker.UpdatedAt
+	}
+	st.ElapsedSeconds = max(0, int(end.Sub(worker.CreatedAt).Seconds()))
+	return st, nil
 }
 
 // Events returns a page of worker lifecycle events after an event ID.

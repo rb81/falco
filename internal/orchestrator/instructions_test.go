@@ -45,7 +45,7 @@ func TestLoopPassesInstructionsSeparately(t *testing.T) {
 // TestLoopDoesNotDispatchCallOutsideInstructionBudget checks response admission.
 func TestLoopDoesNotDispatchCallOutsideInstructionBudget(t *testing.T) {
 	ctx := context.Background()
-	args := `{"goal":"r","model":"m","tools":[],"max_tool_calls":1,"max_seconds":1}`
+	args := `{"goal":"` + strings.Repeat("r", 40) + `","profile":"m","tools":[]}`
 	calls := 0
 	model := conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
 		calls++

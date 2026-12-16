@@ -101,6 +101,10 @@ func TestWorkerFlow(t *testing.T) {
 	if err != nil || queued.Worker.Status != workers.Queued || queued.Result != nil {
 		t.Fatalf("queued worker: %#v, %v", queued, err)
 	}
+	if queued.Stats.MaxToolCalls != worker.Definition.MaxToolCalls || queued.Stats.ToolCalls != 0 ||
+		queued.Stats.MaxSeconds != worker.Definition.MaxSeconds || queued.Stats.LastToolCall != "" {
+		t.Fatalf("queued stats: %#v", queued.Stats)
+	}
 	if _, err := gateway.Guide(ctx, worker.ID, "Focus on evidence"); err != nil {
 		t.Fatal(err)
 	}

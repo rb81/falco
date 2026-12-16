@@ -116,13 +116,13 @@ func (s *script) serve(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(body, `\"Status\"`) {
 				reply("stop", map[string]any{"content": "Worker started."})
 			} else {
-				call("spawn", `{"goal":"wait for release","model":"w1"}`)
+				call("spawn", `{"goal":"wait for release","profile":"w1"}`)
 			}
 		case strings.Contains(body, "SCENARIO:oneshot"):
 			if strings.Contains(body, `\"Status\"`) {
 				reply("stop", map[string]any{"content": "Worker started."})
 			} else {
-				call("spawn", `{"goal":"look it up","model":"os"}`)
+				call("spawn", `{"goal":"look it up","profile":"os"}`)
 			}
 		case strings.Contains(body, "SCENARIO:skill"):
 			if strings.Contains(body, "PREF-MARKER-42") {

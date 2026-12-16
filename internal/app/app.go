@@ -309,7 +309,14 @@ func New(ctx context.Context, o Options) (*App, error) {
 			}
 		}),
 		orchestrator.WithWorkerModels(cfg),
-		orchestrator.WithLogRedactor(redactor))
+		orchestrator.WithLogRedactor(redactor),
+		orchestrator.WithWorkerUsage(func(c context.Context, id string) (calls, in, out int64, err error) {
+			sum, err := usageStore.Worker(c, id)
+			for _, m := range sum.Models {
+				calls, in, out = calls+m.Calls, in+m.Input, out+m.Output
+			}
+			return calls, in, out, err
+		}))
 	if err != nil {
 		return nil, fmt.Errorf("build gateway: %w", err)
 	}

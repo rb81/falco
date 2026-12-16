@@ -3,6 +3,7 @@ package workers
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -81,6 +82,24 @@ func (s *Store) CallLogs(ctx context.Context, workerID string, afterID int64, li
 		return nil, fmt.Errorf("iterate worker call logs: %w", err)
 	}
 	return logs, nil
+}
+
+// CallStats counts a worker's tool calls and names the latest one, for a
+// quick look at how far a running worker has got.
+func (s *Store) CallStats(ctx context.Context, workerID string) (calls int, last string, err error) {
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM worker_call_logs WHERE worker_id = ? AND kind = ?`,
+		workerID, LogToolCall).Scan(&calls); err != nil {
+		return 0, "", fmt.Errorf("count worker tool calls: %w", err)
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT name FROM worker_call_logs WHERE worker_id = ? AND kind = ? ORDER BY id DESC LIMIT 1`,
+		workerID, LogToolCall).Scan(&last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return calls, "", nil
+	}
+	if err != nil {
+		return 0, "", fmt.Errorf("read last worker tool call: %w", err)
+	}
+	return calls, last, nil
 }
 
 // validLogKind checks whether kind is a recognized worker call-log classification.

@@ -83,7 +83,7 @@ func fakeProvider(t *testing.T, calls *atomic.Int64) *httptest.Server {
 			case strings.Contains(body, "spawn"+"ed") || strings.Contains(body, `\"task_id\"`):
 				reply("stop", map[string]any{"content": "Worker started."})
 			default:
-				call("c2", "spawn", `{"goal":"look something up","model":"w1"}`)
+				call("c2", "spawn", `{"goal":"look something up","profile":"w1"}`)
 			}
 		case strings.Contains(body, "single word OK"):
 			reply("stop", map[string]any{"content": "OK"})

@@ -220,21 +220,25 @@ func TestLoopToolsAndSkills(t *testing.T) {
 	if _, err := loop.Run(ctx, id); err == nil {
 		t.Fatal("external skill was loaded")
 	}
-	var spawnDesc, skillDesc string
-	var haveLogs bool
+	var skillDesc string
+	var haveLogs, haveProfiles bool
 	for _, tool := range seen {
 		switch tool.Name {
-		case "spawn":
-			spawnDesc = tool.Description
+		case "worker_profiles":
+			haveProfiles = true
 		case "load_skill":
 			skillDesc = tool.Description
 		case "logs":
 			haveLogs = true
 		}
 	}
-	if !strings.Contains(spawnDesc, "fast (text)") || !strings.Contains(skillDesc, "workers") ||
+	if !haveProfiles || !strings.Contains(skillDesc, "workers") ||
 		strings.Contains(skillDesc, "exa-search") || !haveLogs {
-		t.Fatalf("descriptors: %q / %q logs=%v", spawnDesc, skillDesc, haveLogs)
+		t.Fatalf("descriptors: profiles=%v / %q logs=%v", haveProfiles, skillDesc, haveLogs)
+	}
+	profiles, _, err := loop.dispatch(ctx, "worker_profiles", []byte(`{}`))
+	if err != nil || !strings.Contains(profiles, "fast") || !strings.Contains(profiles, "text") {
+		t.Fatalf("worker_profiles: %s %v", profiles, err)
 	}
 	out, _, err := loop.dispatch(ctx, "load_skill", []byte(`{"skill_id":"workers"}`))
 	if err != nil || !strings.Contains(out, "Use spawn for slow work.") || !strings.Contains(out, "Be brief.") {

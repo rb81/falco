@@ -61,7 +61,8 @@ before its final answer.
 
 | Name | JSON fields |
 |---|---|
-| `spawn` | `goal` (required); `instructions`, `model`, `tools`, `max_tool_calls`, `max_seconds` |
+| `worker_profiles` | none |
+| `spawn` | `goal` (required); `instructions`, `profile`, `tools` |
 | `list` | `offset`, `limit` |
 | `inspect`, `stop` | `worker_id` |
 | `events` | `worker_id`, `after_id`, `limit` |
@@ -226,28 +227,29 @@ limits do not delete stored content.
 
 `New` accepts trusted options: `WithWorkerModels` (a list of named worker
 models; `appconfig.Store` fits), `WithLimitsSource` / `SettingsLimits` (limits
-re-read from saved runtime settings on each spawn), `WithSpawnNotify` (called
+re-read from saved runtime settings on each spawn), `WithWorkerUsage` (model-call and token totals for `inspect`), `WithSpawnNotify` (called
 after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
 
-- `spawn` needs only `goal`. Omitted `max_tool_calls` and `max_seconds` use the
-  configured defaults (20 calls and 10 minutes at first). The configured
-  default is a floor: a lower requested `max_tool_calls` is raised to it so a
-  worker is not starved. A request may go higher, but never past the
-  configured maximums; a settings change
-  applies to the next spawn.
-- `model` is a worker model **name**. If it is omitted the first configured
-  model is used. An unknown name, or a model without the `text` capability,
-  is refused with a clear error and nothing is stored. The resolved name is
-  saved in the worker definition and is what the runner's model adapter
-  receives. The `spawn` description lists the configured names and
-  capabilities. Only text workers run for now. Without a configured list,
-  `model` must be given.
+- `worker_profiles` lists the configured worker models (name, capabilities,
+  default, one-shot, notes). The agent picks one by name and cannot change its
+  model, capabilities or limits.
+- `spawn` needs only `goal`. Limits always come from the runtime settings
+  (20 calls and 10 minutes at first); a settings change applies to the next
+  spawn.
+- `profile` is a worker model **name**. If omitted the default is used. An
+  unknown name, a model without the `text` capability, or a one-shot profile
+  given `tools` is refused with a clear error and nothing is stored. The
+  resolved name is saved in the worker definition.
 - A refused spawn is a plain failure, not an "uncertain" outcome.
 
 ## Worker logs
 
-`inspect` returns the worker (including instructions), its first 20
-lifecycle events and result metadata. `logs` pages the worker's call log:
+`inspect` returns the worker (including instructions), live `Stats` (tool
+calls used and allowed, model calls, tokens, elapsed and allowed seconds, last
+tool; model calls and tokens need `WithWorkerUsage`), its first 20
+lifecycle events and result metadata. `guide` text is read before the
+worker's next model call, so the agent can steer between tool calls; `stop`
+cancels a running worker. `logs` pages the worker's call log:
 tool calls, tool errors, model errors and reasoning. Each entry is cut to
 1 KiB and, when `WithLogRedactor` is set, redacted again with the current
 secrets. Redaction only catches known values, so logs are still untrusted

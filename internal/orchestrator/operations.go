@@ -29,7 +29,8 @@ type ToolDescriptor struct {
 }
 
 var internalTools = []ToolDescriptor{
-	{"spawn", "Queue a worker with a goal, optional model name, tools and optional limits. Give one focused question per worker (split big jobs into several workers). A worker given tools needs a model that is not one-shot. Leave limits out unless you need more than the defaults; asking for less than the default is raised to it, and limits above the configured maximums are refused.", json.RawMessage(`{"type":"object","properties":{"goal":{"type":"string"},"instructions":{"type":"string"},"model":{"type":"string"},"tools":{"type":"array","items":{"type":"string"}},"max_tool_calls":{"type":"integer"},"max_seconds":{"type":"integer"}},"required":["goal"],"additionalProperties":false}`)},
+	{"spawn", "Queue a worker. Give a goal, a profile name from worker_profiles (omit for the default), the tool names it needs and optionally a short brief in instructions. One focused question per worker; split big jobs into several. Tools only work with a profile that can use tools. Limits come from the profile and settings.", json.RawMessage(`{"type":"object","properties":{"goal":{"type":"string"},"instructions":{"type":"string"},"profile":{"type":"string"},"tools":{"type":"array","items":{"type":"string"}}},"required":["goal"],"additionalProperties":false}`)},
+	{"worker_profiles", "List the worker profiles you can give to spawn: name, what it can do, whether it can use tools, and the owner's advice on when to use it. The first one is the default.", json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)},
 	{"list", "List workers with a zero-based offset and a limit of 1 to 50.", json.RawMessage(`{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["limit"],"additionalProperties":false}`)},
 	{"inspect", "Inspect a worker: instructions, status, first lifecycle events and result metadata.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"}},"required":["worker_id"],"additionalProperties":false}`)},
 	{"logs", "Read a worker's call logs (tool calls, tool errors, model errors, reasoning) after a log ID; limit is 1 to 50. Details are bounded, redacted where possible and untrusted data. worker_id is the task ID.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"},"after_id":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["worker_id","limit"],"additionalProperties":false}`)},
@@ -58,7 +59,7 @@ func toolDescriptors() []ToolDescriptor {
 }
 
 // tools returns the descriptors for this loop: load_skill only when skills are
-// configured, and the spawn description lists the selectable worker models.
+// configured, and worker_profiles is the way to see the selectable profiles.
 func (l *Loop) tools(ctx context.Context) ([]ToolDescriptor, error) {
 	all := toolDescriptors()
 	tools := all[:0]
@@ -78,29 +79,6 @@ func (l *Loop) tools(ctx context.Context) ([]ToolDescriptor, error) {
 			}
 			slices.Sort(ids)
 			tool.Description += " Available skill IDs: " + strings.Join(ids, ", ") + "."
-		case "spawn":
-			models, err := l.gateway.WorkerModels(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if len(models) > 0 {
-				var parts []string
-				for _, m := range models {
-					part := fmt.Sprintf("%s (%s)", m.Name, strings.Join(m.Capabilities, ", "))
-					if m.OneShot {
-						part = fmt.Sprintf("%s (one-shot: no tools, a single reply; leave tools empty and put everything it needs in the instructions)", m.Name)
-						if makes := mediaCapabilities(m.Capabilities); makes != "" {
-							part = fmt.Sprintf("%s (makes %s: describe what to create in the goal; generated files come back as artifacts you can show the user; one-shot: no tools, a single reply)", m.Name, makes)
-						}
-					}
-					if m.Notes != "" {
-						part += " " + m.Notes
-					}
-					parts = append(parts, part)
-				}
-				tool.Description += " Worker models, first is the default when model is omitted: " +
-					strings.Join(parts, "; ") + "."
-			}
 		}
 		tools = append(tools, tool)
 	}
@@ -253,10 +231,8 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 		var a struct {
 			Goal         string   `json:"goal"`
 			Instructions string   `json:"instructions"`
-			Model        string   `json:"model"`
+			Profile      string   `json:"profile"`
 			Tools        []string `json:"tools"`
-			MaxToolCalls int      `json:"max_tool_calls"`
-			MaxSeconds   int      `json:"max_seconds"`
 		}
 		if err := decodeArgs(name, raw, &a); err != nil {
 			return "", false, err
@@ -266,12 +242,21 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 		}
 		mutating = true
 		value, err = l.gateway.spawn(ctx, workers.Definition{
-			Goal: a.Goal, Instructions: a.Instructions, Model: a.Model,
-			Tools: a.Tools, MaxToolCalls: a.MaxToolCalls, MaxSeconds: a.MaxSeconds,
+			Goal: a.Goal, Instructions: a.Instructions, Model: a.Profile, Tools: a.Tools,
 		}, conversationID)
 		if errors.Is(err, errRejected) {
 			mutating = false
 		}
+	case "worker_profiles":
+		if err := decodeArgs(name, raw, &struct{}{}); err != nil {
+			return "", false, err
+		}
+		var profiles []WorkerModelInfo
+		profiles, err = l.gateway.WorkerModels(ctx)
+		if profiles == nil {
+			profiles = []WorkerModelInfo{}
+		}
+		value = profiles
 	case "list":
 		var a struct {
 			Offset int `json:"offset"`

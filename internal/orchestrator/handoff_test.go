@@ -24,7 +24,7 @@ func TestWorkerHandoffBindsAndDelivers(t *testing.T) {
 		calls++
 		switch calls {
 		case 1:
-			return ConversationTurn{Call: &ConversationCall{Name: "spawn", Arguments: []byte(`{"goal":"research","model":"test","max_tool_calls":1,"max_seconds":2}`)}}, nil
+			return ConversationTurn{Call: &ConversationCall{Name: "spawn", Arguments: []byte(`{"goal":"research","profile":"test"}`)}}, nil
 		case 2:
 			return ConversationTurn{Answer: "Queued."}, nil
 		default:
@@ -92,7 +92,7 @@ func TestWorkerHandoffBindsAndDelivers(t *testing.T) {
 		t.Fatalf("inbox history: %#v %v", history, err)
 	}
 	if _, _, err := loop.dispatchForConversation(ctx, id, "spawn", []byte(fmt.Sprintf(
-		`{"goal":"x","model":"x","max_tool_calls":1,"max_seconds":1,"conversation_id":%q}`, other))); err == nil {
+		`{"goal":"x","profile":"x","conversation_id":%q}`, other))); err == nil {
 		t.Fatal("model supplied a conversation ID")
 	}
 }

@@ -43,6 +43,13 @@ func TestWorkerCallLogs(t *testing.T) {
 		t.Fatalf("unexpected page2: %+v (%v)", page2, err)
 	}
 
+	if n, last, err := store.CallStats(ctx, w.ID); err != nil || n != 1 || last != "search" {
+		t.Fatalf("call stats: %d %q %v", n, last, err)
+	}
+	if n, last, err := store.CallStats(ctx, "none"); err != nil || n != 0 || last != "" {
+		t.Fatalf("empty call stats: %d %q %v", n, last, err)
+	}
+
 	if err := store.AppendCallLog(ctx, "missing", LogModelError, "", "oops"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}

@@ -62,6 +62,11 @@ func WithLogRedactor(source func() *redact.Redactor) GatewayOption {
 	return func(g *Gateway) { g.redactor = source }
 }
 
+// WithWorkerUsage gives inspect each worker's model-call and token counts.
+func WithWorkerUsage(source WorkerUsageSource) GatewayOption {
+	return func(g *Gateway) { g.usage = source }
+}
+
 // LoopOption is trusted application configuration, never model input.
 type LoopOption func(*Loop)
 
