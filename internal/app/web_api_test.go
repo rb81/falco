@@ -76,12 +76,13 @@ func TestTasksAPI(t *testing.T) {
 			Number int64  `json:"number"`
 			Status string `json:"status"`
 		} `json:"workers"`
-		More bool `json:"more"`
+		More  bool `json:"more"`
+		Total int  `json:"total"`
 	}
 	var first, second page
 	decode(t, c.must(http.StatusOK, "GET", "/api/workers?limit=1", nil), &first)
 	decode(t, c.must(http.StatusOK, "GET", "/api/workers?limit=1&offset=1", nil), &second)
-	if len(first.Workers) != 1 || !first.More || len(second.Workers) != 1 || second.More {
+	if len(first.Workers) != 1 || !first.More || len(second.Workers) != 1 || second.More || first.Total != 2 || second.Total != 2 {
 		t.Fatalf("paging: %+v %+v", first, second)
 	}
 	if first.Workers[0].Number <= second.Workers[0].Number {

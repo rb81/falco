@@ -60,7 +60,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   recorded per call in the `model_usage` table (created by the `usage` package,
   outside the main schema version). Background task model calls are not
   attributed to a conversation and are not included.
-- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab shows read-only), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
+- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab shows read-only in a table; the first row is the default), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
   `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
   `POST models/test`, `PUT roles/{orchestrator|worker|guardian}`,
   `PUT|DELETE worker-models/{name}`. Saving a role or worker model first runs a
@@ -158,6 +158,7 @@ are woken.
 Plain scripts in `internal/web/static`, loaded in this order:
 the component kit `ui.js` (element builder, icons, toasts, API client),
 `ui-components.js` (cards, rows, tables, fields, switches, status lights, sub-tabs),
+`pagerBar` in `ui-components.js` is the shared Previous/Next bar. Lists never grow in place: the Tasks list pages by offset (`GET workers` returns `workers`, `more` and `total`), and the activity and call logs page by cursor (`next_after`), keeping the cursors already seen so Previous works.
 `ui-records.js` (`recordCard` and `recordList`: one card per record, with a pager, for records a table row cannot hold),
 `ui-listbox.js` (drop-downs), `ui-format.js` (token and cost text), `ui-dialogs.js`
 and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (the workspace groups at the top of the sidebar, alphabetical, and their dialogs), `chat-list.js` (sidebar

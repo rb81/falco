@@ -26,34 +26,34 @@ async function workersTab(box) {
     return out;
   }
 
-  // presetsCard manages named worker model presets, one card each.
+  // presetsCard lists the workers in one table. The first row is the default,
+  // the worker the agent gets when it does not name one; the built-in worker
+  // has no Edit or Remove because it has no model of its own.
   function presetsCard() {
     const add = () => presetDialog(null);
-    const one = (w) => {
-      if (w.built_in) return builtInCard(w);
-      const missed = missedMedia(w);
-      return recordCard({ title: w.name,
-        pills: [pill(w.mode === "one-shot" ? "One-shot" : "Uses tools", w.mode === "one-shot" ? "info" : ""),
-          (w.capabilities || []).includes("image") ? pill("Images", "info") : null, (w.capabilities || []).includes("audio") ? pill("Audio", "info") : null,
-          (w.inputs || []).includes("image") ? pill("Reads images", "info") : null, (w.inputs || []).includes("audio") ? pill("Hears audio", "info") : null],
-        facts: ["Model: " + w.model],
-        status: missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null,
-        actions: [button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
-          button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })] });
+    const words = { image: "images", audio: "audio", text: "text" };
+    const list = (kinds) => (kinds && kinds.length ? kinds : ["text"]).map((k) => words[k] || k).join(", ");
+    const nameCell = (w) => {
+      const missed = w.built_in ? [] : missedMedia(w);
+      return h("div", { class: "name-cell" },
+        h("span", {}, w.name),
+        w.built_in ? pill("Built-in", "ok") : null,
+        models.worker_models[0] === w ? pill("Default", "info") : null,
+        missed.length ? h("span", { class: "hint" }, "Can also make " + missed.join(" and ") + "; edit to allow.") : null);
     };
+    const columns = [
+      { label: "Name", cls: "main", cell: nameCell },
+      { label: "Model", cls: "muted", cell: (w) => (w.built_in ? "Chat model" : w.model) },
+      { label: "Works as", cell: (w) => (w.mode === "one-shot" ? "One reply, no tools" : "Uses tools") },
+      { label: "Takes in", cell: (w) => list(w.inputs) + (w.built_in ? " (images if the chat model reads them)" : "") },
+      { label: "Makes", cell: (w) => list(w.capabilities) },
+      { label: "Actions", cls: "actions", cell: (w) => (w.built_in ? null : [
+        button("Edit", () => presetDialog(w), "small ghost", { "aria-label": "Edit " + w.name }),
+        button("Remove", () => removePreset(w), "small ghost danger", { "aria-label": "Remove " + w.name })]) },
+    ];
     return h("section", { class: "section" },
-      sectionHead("Worker presets", "Named workers the agent can pick for a task, for example “fast” for simple lookups and “deep” for hard problems. The agent only chooses a name; the model and limits are yours to set.", button("Add preset", add, "small")),
-      recordList(models.worker_models, one, SETTINGS_PAGE));
-  }
-
-  // builtInCard shows the always-available worker. It has no model of its own,
-  // so it cannot be edited or removed; a preset with the same name replaces it.
-  function builtInCard(w) {
-    return recordCard({ title: w.name,
-      pills: [pill("Built-in", "ok"), pill("Uses tools", ""), pill("Reads images when the chat model does", "info")],
-      text: w.notes || "",
-      facts: ["Model: the chat model"],
-      actions: [] });
+      sectionHead("Worker presets", "Named workers the agent can pick for a task, for example “fast” for simple lookups and “deep” for hard problems. The agent only chooses a name; the model and limits are yours to set. The top row is the default. A preset named “general” replaces the built-in worker.", button("Add preset", add, "small")),
+      dataTable(columns, models.worker_models, { caption: "Worker presets", pageSize: SETTINGS_PAGE }));
   }
 
   // removePreset deletes a preset after asking.

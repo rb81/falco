@@ -53,6 +53,9 @@ function showCardError(el, text) {
   if (text) body.prepend(h("p", { class: "notice bad", role: "alert" }, text));
 }
 
+// TASK_PAGE is how many tasks one page of the task list shows.
+const TASK_PAGE = 20;
+
 // tasksView shows the task list, or one task when id is given.
 async function tasksView(root, id) {
   return id ? taskDetail(root, id) : taskList(root);
@@ -65,9 +68,9 @@ async function taskList(root) {
   const box = h("div", {});
   let status = "";
   let shown = ""; // what the table currently shows, so an unchanged refresh leaves it alone
-  let extra = []; // tasks added by "Load more", kept until the search or filter changes
+  let page = 0; // the page shown; a new search or filter goes back to the first
   let lastQuery = "";
-  let extraMore = false; // whether the server has still more after the extra pages
+  const pages = pagerBar((n) => { page = n; shown = ""; load(); });
   const q = input("search", "", { maxlength: 100, placeholder: "Search by chat, brief or task number" });
   const filter = select([
     { value: "", label: "All tasks" }, { value: "active", label: "Working or waiting" },
@@ -82,16 +85,16 @@ async function taskList(root) {
     bar, box,
     searchCard()));
 
-  // load fetches the matching tasks and redraws the table when something changed.
+  // load fetches one page of the matching tasks and redraws the table when
+  // something changed. A page past the end (tasks were removed) steps back.
   async function load() {
     const words = q.value.trim();
-    if (words + "|" + status !== lastQuery) { extra = []; lastQuery = words + "|" + status; }
-    const r = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status));
+    if (words + "|" + status !== lastQuery) { page = 0; lastQuery = words + "|" + status; }
+    const r = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status) + "&limit=" + TASK_PAGE + "&offset=" + page * TASK_PAGE);
     if (!r.ok) { shown = ""; box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
-    const first = r.data.workers;
-    const list = first.concat(extra.filter((t) => !first.some((f) => f.id === t.id)));
-    const more = extra.length ? extraMore : !!r.data.more;
-    const sig = JSON.stringify([words, status, more, list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at])]);
+    const list = r.data.workers, total = r.data.total || 0;
+    if (!list.length && page > 0) { page = Math.max(Math.ceil(total / TASK_PAGE) - 1, 0); shown = ""; return load(); }
+    const sig = JSON.stringify([words, status, page, total, list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at])]);
     if (sig === shown) return;
     shown = sig;
     if (!list.length) {
@@ -108,16 +111,10 @@ async function taskList(root) {
       { label: "Status", cell: (t) => taskStatus(t.status, t.stop_requested) },
       { label: "Started", cls: "muted", cell: (t) => startedAt(t.created_at) },
     ], list, { onOpen: (t) => { location.hash = "#/tasks/" + t.id; }, caption: "Tasks" });
-    const btn = h("button", { type: "button", class: "btn", hidden: !more }, "Load more");
-    btn.addEventListener("click", () => busy(btn, "Loading…", async () => {
-      const n = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status) + "&offset=" + list.length);
-      if (!n.ok) { toast(errMsg(n), "bad"); return; }
-      extra = list.slice(first.length).concat(n.data.workers);
-      extraMore = !!n.data.more;
-      shown = "";
-      await load();
-    }));
-    box.replaceChildren(table, h("div", { class: "toolbar" }, btn));
+    const from = page * TASK_PAGE;
+    pages.set(page, (from + 1) + "–" + (from + list.length) + " of " + total, from + list.length < total);
+    table.append(pages.el);
+    box.replaceChildren(table);
   }
   // Typing searches after a short pause, so each key press does not hit the server.
   let pause = null;
@@ -266,30 +263,32 @@ function contextCard(id) {
 function activityTab(box, id, active) {
   const list = h("ol", { class: "activity" });
   const none = h("p", { class: "hint" }, active ? "Nothing yet. The worker is just getting started." : "No steps were recorded.");
-  const more = button("Show more", () => load(), "small");
-  more.hidden = true;
-  let after = 0;
+  const cursors = [0]; // where each page starts in the log
+  const pages = pagerBar((n) => load(n));
   const el = card({
     title: "What the worker did", hint: "A short log of its steps. The raw data is in the Technical tab.",
-    body: [list, none],
-    foot: [more, button("Refresh", () => load(), "small")],
+    body: [list, none, pages.el],
+    foot: [button("Refresh", () => load(current), "small")],
   });
+  let current = 0;
   box.append(el);
 
-  // load fetches the next page of log entries and adds the friendly ones.
-  async function load() {
-    const l = await api("GET", "/api/workers/" + id + "/logs?after=" + after + "&limit=50");
+  // load shows one page of log entries, keeping only the friendly ones.
+  async function load(n) {
+    const l = await api("GET", "/api/workers/" + id + "/logs?after=" + cursors[n] + "&limit=50");
     if (!l.ok) { showCardError(el, errMsg(l)); return; }
     showCardError(el, "");
+    current = n;
+    cursors[n + 1] = l.data.next_after || cursors[n];
+    list.replaceChildren();
     for (const e of l.data.entries) {
       const line = activityLine(e);
       if (line) list.append(h("li", { class: "activity-row" }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", {}, line)));
     }
-    after = l.data.next_after || after;
-    more.hidden = !l.data.more;
+    pages.set(n, "Page " + (n + 1), !!l.data.more);
     none.hidden = list.children.length > 0;
   }
-  load();
+  load(0);
 }
 
 // activityLine turns one log entry into a friendly sentence, or null to skip
@@ -318,22 +317,21 @@ function technicalTab(box, w, id) {
   const none = h("p", { class: "hint" }, w.one_shot
     ? "Nothing to show. A one-shot worker makes no tool calls, so there are no steps to log. Its answer is in the stored result and the task summary."
     : "Nothing recorded yet. Steps appear here as the worker makes tool calls.");
-  const more = button("Load more", () => loadLogs(), "small");
-  const rawCard = card({ title: "Raw call log", hint: "Every request and result, exactly as recorded.", body: [logs, none], foot: more });
-  const foot = rawCard.querySelector(".card-foot");
-  foot.hidden = true;
-  let after = 0;
-  // loadLogs adds the next page of raw log entries.
-  async function loadLogs() {
-    const l = await api("GET", "/api/workers/" + id + "/logs?after=" + after);
+  const cursors = [0]; // where each page starts in the log
+  const pages = pagerBar((n) => loadLogs(n));
+  const rawCard = card({ title: "Raw call log", hint: "Every request and result, exactly as recorded.", body: [logs, none, pages.el] });
+  // loadLogs shows one page of raw log entries.
+  async function loadLogs(n) {
+    const l = await api("GET", "/api/workers/" + id + "/logs?after=" + cursors[n]);
     if (!l.ok) { showCardError(rawCard, errMsg(l)); return; }
     showCardError(rawCard, "");
+    cursors[n + 1] = l.data.next_after || cursors[n];
+    logs.replaceChildren();
     for (const e of l.data.entries) {
       const text = pretty(e.detail) + (e.truncated ? " […]" : "");
       logs.append(h("li", { class: "log-row" }, h("div", { class: "who" }, e.kind + (e.name ? " · " + e.name : "")), codeBlock(text, /^\s*[{[]/.test(text) ? "json" : "text")));
     }
-    after = l.data.next_after || after;
-    foot.hidden = !l.data.more;
+    pages.set(n, "Page " + (n + 1), !!l.data.more);
     none.hidden = logs.children.length > 0;
   }
   cards.push(rawCard);
@@ -342,7 +340,7 @@ function technicalTab(box, w, id) {
     cards.push(card({ title: "Stored result", body: codeBlock(text, /^\s*[{[]/.test(text) ? "json" : "text") }));
   }
   box.append(h("div", { class: "stack" }, cards));
-  loadLogs();
+  loadLogs(0);
 }
 
 // chunkReader pages through a large result a few parts at a time.

@@ -108,6 +108,13 @@ func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
 			args = append(args, st)
 		}
 	}
+	var total int
+	if err := s.d.DB.QueryRowContext(r.Context(), `SELECT COUNT(*)
+		FROM workers w LEFT JOIN worker_origins o ON o.worker_id = w.id LEFT JOIN conversations c ON c.id = o.conversation_id
+		WHERE `+strings.Join(where, " AND "), args...).Scan(&total); err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not list tasks")
+		return
+	}
 	limit := intParam(r, "limit", 50, 1, 50)
 	// One extra row tells whether another page exists.
 	args = append(args, limit+1, intParam(r, "offset", 0, 0, 1<<20))
@@ -153,7 +160,7 @@ func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
 	if more {
 		out = out[:limit]
 	}
-	s.json(w, http.StatusOK, map[string]any{"workers": out, "more": more})
+	s.json(w, http.StatusOK, map[string]any{"workers": out, "more": more, "total": total})
 }
 
 // taskMeta finds a task's number and the chat it belongs to.

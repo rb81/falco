@@ -94,6 +94,31 @@ function dataTable(columns, items, opts) {
   return wrap;
 }
 
+// pagerBar builds the Previous and Next buttons and a status line for lists
+// that fetch one page at a time. go(n) is called with the page to show; after
+// loading it, the caller reports the result with set(page, text, hasNext).
+// The bar hides itself while there is only one page. Pages replace each other,
+// so the page never grows and the bar never moves.
+function pagerBar(go) {
+  let current = 0;
+  const status = h("span", { class: "pager-status", "aria-live": "polite" });
+  const prev = button("Previous", () => go(current - 1), "small ghost", { "aria-label": "Previous page" });
+  const next = button("Next", () => go(current + 1), "small ghost", { "aria-label": "Next page" });
+  const el = h("div", { class: "pager", hidden: true }, status, h("div", { class: "pager-buttons" }, prev, next));
+  return {
+    el,
+    set(page, text, hasNext) {
+      current = page;
+      status.textContent = text;
+      prev.disabled = page === 0;
+      next.disabled = !hasNext;
+      el.hidden = page === 0 && !hasNext;
+      // A button that has just been disabled loses focus; hand it to its partner.
+      if (document.activeElement === document.body || document.activeElement.disabled) (next.disabled ? prev : next).focus();
+    },
+  };
+}
+
 // ---- form pieces -----------------------------------------------------------
 
 // field wraps a control with a visible label and an optional hint. The label
