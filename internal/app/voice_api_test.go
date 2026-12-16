@@ -188,3 +188,24 @@ func TestOutdatedInstanceIsReported(t *testing.T) {
 		t.Fatalf("still outdated after the update: %+v", up)
 	}
 }
+
+// TestUninstallClearsVoiceChoice checks removing the chosen speech plugin
+// empties the saved choice instead of leaving it pointing at nothing.
+func TestUninstallClearsVoiceChoice(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-moonshine/install", nil)
+	c.must(http.StatusOK, "PUT", "/api/voice", map[string]any{"stt_plugin": "stt-moonshine", "tts_plugin": "", "tts_voice": "", "speed": 1.0, "overrides": map[string]string{}})
+	c.must(http.StatusNoContent, "DELETE", "/api/plugins/stt-moonshine", nil)
+	var cur struct {
+		Prefs struct {
+			STT string `json:"stt_plugin"`
+		} `json:"prefs"`
+	}
+	decode(t, c.must(http.StatusOK, "GET", "/api/voice", nil), &cur)
+	if cur.Prefs.STT != "" {
+		t.Fatalf("choice kept: %q", cur.Prefs.STT)
+	}
+}

@@ -122,3 +122,16 @@ func (s *PrefsStore) Save(ctx context.Context, p Prefs) error {
 	}
 	return nil
 }
+
+// ClearPlugin forgets a removed plugin: if it was the chosen speech or
+// recognition plugin, that choice is emptied (and the voice with it), so the
+// settings never point at something that is gone.
+func (s *PrefsStore) ClearPlugin(ctx context.Context, pluginID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE voice_prefs SET tts_plugin = '', tts_voice = '' WHERE id = 1 AND tts_plugin = ?`, pluginID); err != nil {
+		return fmt.Errorf("clear voice preferences: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE voice_prefs SET stt_plugin = '' WHERE id = 1 AND stt_plugin = ?`, pluginID); err != nil {
+		return fmt.Errorf("clear voice preferences: %w", err)
+	}
+	return nil
+}

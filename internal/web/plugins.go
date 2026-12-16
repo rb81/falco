@@ -307,6 +307,12 @@ func (s *Server) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
+	if s.d.Voice != nil {
+		if err := s.d.Voice.Prefs.ClearPlugin(ctx, id); err != nil {
+			s.fail(w, http.StatusInternalServerError, "the plugin was removed but the voice settings could not be cleared")
+			return
+		}
+	}
 	var revokeErr error
 	for _, in := range ins {
 		if _, err := s.d.Policy.RevokeServer(ctx, in.ID); err != nil {
