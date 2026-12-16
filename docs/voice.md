@@ -73,6 +73,21 @@ server-side local runtime (`runtime: server`) for models that need more than a
 browser offers, also useful later for embeddings. It would use the same
 metadata, download manager and adapter operations.
 
+## Bundled models and the speed test
+
+| Plugin | Role | Size | Notes |
+|---|---|---|---|
+| Whisper tiny (English) | speech to text | about 40 MB | Pads every clip to 30 s. |
+| Moonshine tiny (English) | speech to text | about 32 MB | Made for live speech; no padding, so short clips are much faster. |
+| Kokoro 82M | text to speech | about 95 MB | Natural; slow on one WebAssembly thread. |
+| Heart | text to speech | about 5 MB (two voices) | Tiny distilled model; streams audio within milliseconds. A word missing from its dictionary is spelled out. |
+
+Choose the engines in Settings, Voice, then press **Run speed test**. It loads
+the chosen models fresh and reports load time, time to first audio, speed
+against real time, a speech round-trip word error rate and how smooth the page
+stayed. The result is plain text you can copy; it holds timings and the browser
+version, no audio or text of yours.
+
 ## Isolation and security
 
 - A plugin's browser module runs **only** in an iframe with
@@ -121,7 +136,7 @@ Storage: one row in `voice_prefs` (migration 25).
 ## Not verified here
 
 Real browsers, audio devices and model downloads were not available during
-development. The Whisper and Kokoro runtime configuration (library options, ONNX
+development. The Whisper, Moonshine, Kokoro and Heart runtime configuration (library options, ONNX
 WebAssembly paths, the phonemiser under the CSP) follows the libraries'
 documentation and is covered by tests only with tiny fake modules. Treat the
 first run on real hardware as the test.

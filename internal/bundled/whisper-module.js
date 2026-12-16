@@ -1,8 +1,9 @@
-// Browser module of the speech-to-text voice plugin. It runs only inside the
+// Browser module of the speech-to-text voice plugins. It runs only inside the
 // plugin's sandboxed frame (see docs/voice-plugins.md). It loads a small English
-// Whisper model with the Transformers.js runtime and ONNX Runtime WebAssembly
-// files, all served by Falco from the hash-checked downloads, and turns 16 kHz
-// audio into text. It uses one thread, so it needs no cross-origin isolation.
+// model (Whisper or Moonshine) with the Transformers.js runtime and ONNX Runtime
+// WebAssembly files, all served by Falco from the hash-checked downloads, and
+// turns 16 kHz audio into text. The model is the one in the plugin's own download
+// folder. It uses one thread, so it needs no cross-origin isolation.
 "use strict";
 
 (() => {
@@ -41,9 +42,12 @@
       });
     },
 
-    // transcribe returns the recognised text of mono 16 kHz samples.
+    // transcribe returns the recognised text of mono 16 kHz samples. Whisper
+    // hears 30 seconds at a time, so longer audio is cut into windows; other
+    // models (Moonshine) take the whole clip.
     async transcribe({ audio }) {
-      const out = await asr(audio, { chunk_length_s: 30 });
+      const whisper = !!(asr.model && asr.model.config && asr.model.config.model_type === "whisper");
+      const out = await asr(audio, whisper ? { chunk_length_s: 30 } : {});
       return Array.isArray(out) ? out.map((o) => o.text).join(" ") : out.text;
     },
   });

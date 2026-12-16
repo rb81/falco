@@ -287,6 +287,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .fold[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: var(--s4); }
 .fold[open] { padding-bottom: var(--s5); }
 .fold pre { max-height: 360px; overflow: auto; }
+.bench-result { max-height: 360px; overflow: auto; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-2); }
 .tech > summary { cursor: pointer; color: var(--muted); }
 .empty-state { display: flex; flex-direction: column; align-items: center; gap: var(--s2); padding: var(--s6) var(--s4); text-align: center; color: var(--muted); }
 .empty-state .icon { width: 24px; height: 24px; }

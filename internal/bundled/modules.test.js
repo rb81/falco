@@ -1,4 +1,4 @@
-// Node test for the two bundled voice browser modules, run with stub runtimes
+// Node test for the bundled voice browser modules, run with stub runtimes
 // instead of the real libraries. The stubs fail the way the real runtime does
 // when the Cache API is missing, and the Whisper stub also fails when its
 // browser cache is left on. It also checks that the Kokoro module answers the
@@ -71,6 +71,35 @@ function cacheUse(self) {
   check(w.mod.kind === "stt", "whisper registers as stt");
   await w.mod.init({ base: "/voice/model/stt-test/", progress: () => {} });
   check(await w.mod.transcribe({ audio: new Float32Array(10) }) === "hello", "whisper transcribes");
+
+  // Heart streams pieces, and spells out a word the dictionary cannot say.
+  const spoken = [];
+  const h = load("heart-module.js", async (u) => {
+    check(u === "/voice/model/tts-heart-1/paradee.mjs", "heart engine comes from the plugin folder");
+    return {
+      loadParadee: async (o) => {
+        check(o.lexicon === "full" && typeof o.espeak === "function", "heart switches the eSpeak fallback off");
+        return {
+          sampleRate: 24000,
+          plan: async (w) => { if (w === "Xzyqor") throw new Error("no fallback"); return []; },
+          stream: async function* (t) {
+            spoken.push(t);
+            if (t.includes("Xzyqor")) throw new Error("no fallback");
+            yield new Float32Array(3); yield new Float32Array(2);
+          },
+        };
+      },
+    };
+  });
+  check(h.mod.kind === "tts", "heart registers as tts");
+  await h.mod.init({ base: "/voice/model/tts-heart-1/", progress: () => {} });
+  const pcs = [];
+  await h.mod.speak({ text: "Hi Xzyqor ok", voice: "heart", speed: 1, signal: { aborted: false }, emit: (p, r) => pcs.push([p.length, r]) });
+  check(pcs.length === 2 && pcs[0][1] === 24000, "heart emits each piece");
+  check(spoken[1] === "Hi X z y q o r ok", "heart spells out unknown words");
+  let hb = false;
+  await h.self.fetch("https://evil.example/x").catch(() => { hb = true; });
+  check(hb, "heart blocks other addresses");
 
   // The stubs themselves must fail without the fix, or the checks prove nothing.
   const bare = {};

@@ -56,6 +56,8 @@ func entries() []Entry {
 		{Source: IMAP},
 		{Source: STTWhisper, Protected: true, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
 		{Source: TTSKokoro, Protected: true, Module: ttsKokoroModule, Seeds: []Seed{{InstanceID: "tts-kokoro", Name: "Text to speech"}}},
+		{Source: STTMoonshine, Protected: true, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-moonshine", Name: "Speech recognition (fast)"}}},
+		{Source: TTSHeart, Protected: true, Module: ttsHeartModule, Seeds: []Seed{{InstanceID: "tts-heart", Name: "Text to speech (fast)"}}},
 	}
 }
 

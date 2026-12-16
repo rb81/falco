@@ -2,7 +2,7 @@
 ---
 id: stt-whisper
 name: Speech recognition (small English model)
-version: 1.0.1
+version: 1.0.2
 adapter: voice
 purpose: Turn your speech into text with a small open model that runs on this device after a one-time download. Audio never leaves your browser.
 permissions:
@@ -12,7 +12,7 @@ voice:
   runtime: browser
   version: 1.0.0
   prepare: false
-  module: { sha256: 2be6127c9bb79abc0be74de95721504f74843981f15230fc861fb678ffc51a09, size: 2398 }
+  module: { sha256: b5ccd0acbf8aaea4e3fed8c82bde9c486fea8c1938dc94a49c56e64b7acc2acb, size: 2725 }
   requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 1024 }
   sources:
     - id: runtime

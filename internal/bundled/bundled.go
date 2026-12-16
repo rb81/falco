@@ -38,11 +38,25 @@ var STTWhisper string
 //go:embed tts-kokoro.js
 var TTSKokoro string
 
-// The browser modules of the two voice plugins. The host serves them only if
+// STTMoonshine is a second speech-to-text voice plugin, built for fast live
+// speech (runs in the browser; it shares the Whisper plugin's module).
+//
+//go:embed stt-moonshine.js
+var STTMoonshine string
+
+// TTSHeart is a second text-to-speech voice plugin: a tiny, very fast model
+// (runs in the browser).
+//
+//go:embed tts-heart.js
+var TTSHeart string
+
+// The browser modules of the voice plugins. The host serves them only if
 // they match the hash in the plugin's metadata.
 var (
 	//go:embed whisper-module.js
 	sttWhisperModule []byte
 	//go:embed kokoro-module.js
 	ttsKokoroModule []byte
+	//go:embed heart-module.js
+	ttsHeartModule []byte
 )

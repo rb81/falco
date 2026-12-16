@@ -84,6 +84,8 @@ async function voiceTab(box) {
     const say = h("p", { class: "hint", "aria-live": "polite" });
     const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
     const tryBtn = button("Try this voice", () => tryVoice());
+    const benchBtn = button("Run speed test", () => runBench());
+    const benchOut = h("div", { class: "stack" });
     const recBtn = button("Download recommended", () => voiceDialog(latest, recommended(), true, refresh));
     const speedNow = () => { const v = parseFloat(speed.value); return v >= 0.5 && v <= 2 ? v : 1; };
     let previewing = false;
@@ -101,6 +103,8 @@ async function voiceTab(box) {
       const t = latest.plugins.find((p) => p.id === tts.value);
       const ready = !!t && t.status.state === "ready";
       tryBtn.disabled = !ready && !previewing;
+      const readyId = (id) => { const x = latest.plugins.find((p) => p.id === id); return !!x && x.status.state === "ready" && x.module_ok; };
+      benchBtn.disabled = !(readyId(tts.value) || readyId(stt.value));
       if (!previewing) say.textContent = ready || !tts.value ? "" : "Download the text to speech model below to try its voice.";
       const rec = recommended();
       recBtn.disabled = rec.length === 0;
@@ -115,6 +119,25 @@ async function voiceTab(box) {
       if (!previewing && say.textContent === "Speaking…") say.textContent = "";
       sync();
     });
+    // runBench times the chosen (downloaded) models on this device and shows a
+    // result that can be copied into a comparison or bug report.
+    async function runBench() {
+      Speaker.stop();
+      benchBtn.disabled = true;
+      benchOut.replaceChildren(h("p", { class: "hint", role: "status" }, "Starting the speed test…"));
+      const status = benchOut.firstChild;
+      const usable = (id) => { const x = latest.plugins.find((p) => p.id === id); return x && x.status.state === "ready" && x.module_ok ? id : ""; };
+      try {
+        const rep = await voiceBench({ tts: usable(tts.value), stt: usable(stt.value) }, { voice: voice.value, speed: speedNow() }, (t) => { status.textContent = t; });
+        const text = JSON.stringify(rep, null, 2);
+        benchOut.replaceChildren(h("p", { class: "hint" }, "Done. Copy this result when comparing models or reporting a slowdown. It holds no audio or personal data."),
+          h("pre", { class: "bench-result", tabindex: "0", "aria-label": "Speed test result" }, text),
+          button("Copy result", async () => { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch (e) { toast("Copying is not available in this browser.", "bad"); } }));
+      } catch (e) {
+        benchOut.replaceChildren(h("p", { class: "notice bad", role: "alert" }, "The speed test failed: " + e.message));
+      }
+      sync();
+    }
     async function tryVoice() {
       if (previewing) { Speaker.stop(); return; }
       previewing = true;
@@ -140,7 +163,7 @@ async function voiceTab(box) {
         field("Text to speech", tts.el, "Speaks the agent's short replies aloud."),
         field("Voice", voice.el),
         field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
-      h("div", { class: "voice-actions" }, tryBtn, recBtn), say],
+      h("div", { class: "voice-actions" }, tryBtn, recBtn, benchBtn), say, benchOut],
       foot: save }));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();

@@ -20,7 +20,7 @@ import (
 )
 
 // vendors are service and product names that belong inside plugins only.
-var vendors = []string{"openrouter", "openai", "anthropic", "ollama", "exa", "zoho", "fastmail", "gmail", "google", "outlook", "icloud", "telegram", "whisper", "kokoro"}
+var vendors = []string{"openrouter", "openai", "anthropic", "ollama", "exa", "zoho", "fastmail", "gmail", "google", "outlook", "icloud", "telegram", "whisper", "kokoro", "moonshine", "paradee", "mesm"}
 
 // allowedFiles are the only non-plugin places where a vendor word may appear
 // because it names a wire protocol, not a plugin.
@@ -33,7 +33,7 @@ var allowedFiles = map[string]string{
 func pluginWords(t *testing.T) []string {
 	t.Helper()
 	var words []string
-	for _, src := range []string{bundled.OpenAICompatible, bundled.MCP, bundled.CalDAV, bundled.SMTP, bundled.IMAP, bundled.STTWhisper, bundled.TTSKokoro} {
+	for _, src := range []string{bundled.OpenAICompatible, bundled.MCP, bundled.CalDAV, bundled.SMTP, bundled.IMAP, bundled.STTWhisper, bundled.TTSKokoro, bundled.STTMoonshine, bundled.TTSHeart} {
 		m, err := pluginmeta.Parse(strings.NewReader(src))
 		if err != nil {
 			t.Fatal(err)

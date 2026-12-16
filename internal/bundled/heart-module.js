@@ -1,0 +1,97 @@
+// Browser module of the small, fast text-to-speech voice plugin. It runs only
+// inside the plugin's sandboxed frame (see docs/voice-plugins.md). It loads a
+// tiny speech engine (a 40 kB WebAssembly file plus a 2 to 4 MB voice file) from
+// the plugin's hash-checked download folder and streams audio as soon as the
+// first sounds are ready. Nothing is fetched from anywhere else: the engine's
+// optional eSpeak fallback is switched off, so a word missing from its
+// dictionary is spelled out instead (see spellUnknown).
+"use strict";
+
+(() => {
+  // Each voice id names a bundled voice file: the fast one and the higher
+  // quality one. Voices load on first use so the default stays light.
+  const MODELS = { heart: "v2g", heart_hq: "v2f" };
+  const players = new Map();
+  let lib = null;
+  let base = "";
+
+  // lockFetch lets the frame fetch only files from the plugin's own folder.
+  function lockFetch() {
+    const real = self.fetch.bind(self);
+    self.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : (input && input.url) || String(input);
+      if (url.startsWith(base) && !url.includes("..")) return real(url, init);
+      return Promise.reject(new TypeError("blocked request"));
+    };
+  }
+
+  // load returns the engine for a voice, loading its model file the first time.
+  function load(voice) {
+    const model = MODELS[voice] || MODELS.heart;
+    if (!players.has(model)) {
+      const p = lib.loadParadee({
+        base,
+        model,
+        lexicon: "full",
+        // The default fallback needs a GPL-licensed phonemiser that is not
+        // shipped; refuse it so the engine reports unknown words instead.
+        espeak: async () => { throw new Error("no fallback phonemiser"); },
+      });
+      p.catch(() => players.delete(model));
+      players.set(model, p);
+    }
+    return players.get(model);
+  }
+
+  // spellWord reads a word letter by letter, with spaces so it sounds out.
+  function spellWord(w) {
+    return w.replace(/[^A-Za-z0-9]/g, "").split("").join(" ");
+  }
+
+  // spellUnknown replaces every word the dictionary cannot say with its
+  // letters, so one odd name never makes a whole reply fail. It only runs after
+  // the plain attempt failed, so normal text pays nothing.
+  async function spellUnknown(tts, text) {
+    const out = [];
+    for (const w of text.split(/\s+/)) {
+      try { await tts.plan(w); out.push(w); } catch (e) { out.push(spellWord(w) || " "); }
+    }
+    return out.join(" ");
+  }
+
+  // pieces yields audio chunks for the text, retrying once with unknown words
+  // spelled out. A chunk already played is never repeated.
+  async function* pieces(tts, text, speed) {
+    let sent = false;
+    try {
+      for await (const c of tts.stream(text, { speed })) { sent = true; yield c; }
+    } catch (e) {
+      if (sent) throw e;
+      for await (const c of tts.stream(await spellUnknown(tts, text), { speed })) yield c;
+    }
+  }
+
+  FalcoVoice.register({
+    kind: "tts",
+
+    // init loads the engine code and the default voice.
+    async init({ base: b, progress }) {
+      base = b;
+      lockFetch();
+      progress("loading", 0, 1);
+      lib = await import(base + "paradee.mjs");
+      await load("heart");
+      progress("ready", 1, 1);
+    },
+
+    // speak streams the text as small audio pieces, so sound starts after the
+    // first few milliseconds of work instead of after the whole sentence.
+    async speak({ text, voice, speed, signal, emit }) {
+      const tts = await load(voice);
+      for await (const c of pieces(tts, text, speed || 1)) {
+        if (signal.aborted) return;
+        emit(c, tts.sampleRate || 24000);
+      }
+    },
+  });
+})();
