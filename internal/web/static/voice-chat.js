@@ -22,6 +22,7 @@ function voiceUI(env) {
   let cfg = null; // {prefs, stt, tts} from /api/voice
   let rec = null;
   let pressAt = 0;
+  let down = false; // the talk button or key is being held, so silence must not end the recording
   const wave = speakerWave();
 
   const status = h("span", { class: "voice-status", role: "status", "aria-live": "polite" });
@@ -35,7 +36,7 @@ function voiceUI(env) {
   const toggle = iconButton("mic", "Talk instead of typing", () => (on ? leave() : enter()), "voice-toggle");
 
   const LABELS = {
-    loading: ["busy", "Loading the voice models…"], idle: ["ok", "Ready. Press Talk."], listening: ["bad", "Listening… release or press again to send."],
+    loading: ["busy", "Loading the voice models…"], idle: ["ok", "Ready. Press Talk."], listening: ["bad", "Listening… stop talking, release or press again to send."],
     transcribing: ["busy", "Turning your speech into text…"], thinking: ["busy", "Thinking…"], speaking: ["ok", "Speaking…"],
   };
 
@@ -109,6 +110,7 @@ function voiceUI(env) {
     on = false;
     sessionStorage.removeItem("falco.voice");
     cancelSpeech();
+    Speaker.release();
     if (rec) { rec.cancel(); rec = null; }
     setPhase("off");
     bar.hidden = true;
@@ -123,7 +125,7 @@ function voiceUI(env) {
     if (!on || rec || phase === "loading" || phase === "transcribing") return;
     cancelSpeech();
     try {
-      rec = await startRecording();
+      rec = await startRecording(() => { if (phase === "listening" && !down) end(); });
     } catch (e) {
       setPhase("idle");
       env.problem(e && e.name === "NotAllowedError" ? "The browser blocked the microphone. Allow it for this site and try again." : "Could not use the microphone: " + (e.message || e));
@@ -155,10 +157,11 @@ function voiceUI(env) {
   // pressStart and pressEnd implement hold-to-talk with a tap-to-toggle fallback.
   function pressStart() { if (phase === "listening") end(); else begin(); }
   function pressEnd() { if (phase === "listening" && Date.now() - pressAt >= VOICE_HOLD_MS) end(); }
-  talk.addEventListener("pointerdown", (e) => { if (e.button === 0) { e.preventDefault(); talk.focus(); pressStart(); } });
-  talk.addEventListener("pointerup", pressEnd);
-  talk.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); pressStart(); } });
-  talk.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") pressEnd(); });
+  talk.addEventListener("pointerdown", (e) => { if (e.button === 0) { e.preventDefault(); down = true; talk.focus(); pressStart(); } });
+  talk.addEventListener("pointerup", () => { down = false; pressEnd(); });
+  talk.addEventListener("pointercancel", () => { down = false; });
+  talk.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); down = true; pressStart(); } });
+  talk.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { down = false; pressEnd(); } });
   // A click with no pointer or key behind it comes from assistive technology.
   talk.addEventListener("click", (e) => { if (e.detail === 0 && !e.pointerType) { if (phase === "listening") end(); else begin(); } });
 

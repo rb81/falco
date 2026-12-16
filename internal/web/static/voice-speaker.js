@@ -50,6 +50,8 @@ function speakerPlayer(onIdle) {
       next = 0;
     },
     busy: () => live.size > 0,
+    // close frees the audio context (and its buffers); the next push opens a new one.
+    close() { this.stop(); if (ctx) { ctx.close(); ctx = null; analyser = null; } },
     // levels returns SPEAKER_BANDS integers from 0 (quiet) to 4 (loud).
     levels() {
       const out = new Array(SPEAKER_BANDS).fill(0);
@@ -239,6 +241,8 @@ const Speaker = (() => {
     use, load, say, add,
     // stop silences everything and goes idle.
     stop() { cancel(); set("idle", ""); },
+    // release also frees the audio output; used when voice mode is turned off.
+    release() { cancel(); set("idle", ""); player.close(); },
     get state() { return state; },
     get key() { return key; },
     busy: () => state !== "idle",

@@ -12,11 +12,13 @@ const t0 = Date.now();
 let synthMs = 0;
 let audioSamples = 0;
 class AC {
-  constructor() { this.currentTime = 0; this.state = "running"; this.destination = {}; }
+  constructor() { this.currentTime = 0; this.state = "running"; this.destination = {}; AC.made++; }
+  close() { AC.closed++; }
   createAnalyser() { return { connect() {}, getByteFrequencyData() {}, frequencyBinCount: 16 }; }
   createBuffer(n, len, rate) { return { duration: len / rate, copyToChannel() {} }; }
   createBufferSource() { const s = { connect() {}, start() { pushed.push([Date.now() - t0, s.buffer.duration]); }, stop() {} }; return s; }
 }
+AC.made = 0; AC.closed = 0;
 const sent = [];
 const frames = new Map();
 const sandbox = {
@@ -79,6 +81,13 @@ const chunks = ["a".repeat(100), "b".repeat(100), "c".repeat(100)];
   check(JSON.stringify(Object.keys(sent[0][1]).sort()) === '["plugin","speed","text","voice"]', "online request holds only text, voice and speed");
   check(sent[0][2]["X-Falco-CSRF"] === "tok", "online request carries the CSRF token");
   check(pushed.length === 1 && Math.abs(pushed[0][1] - 3 / 24000) < 1e-9, "three samples arrive intact across a split byte");
+  // release frees the audio output; the next sound opens a new one.
+  Speaker.release();
+  check(AC.closed === 1 && Speaker.state === "idle", "release closes the audio context");
+  pushed.length = 0;
+  await Speaker.say(["Again."], "k");
+  await wait(60);
+  check(AC.made === 2 && pushed.length === 1, "speaking after release opens a fresh audio context");
   Speaker.stop();
   console.log("ok");
 })();

@@ -7,6 +7,8 @@
 
 const VOICE_TIMEOUT = { init: 600000, speak: 60000, transcribe: 120000, hello: 15000 };
 const VOICE_MAX_RECORD_MS = 60000;
+const VOICE_HANGOVER_MS = 1500; // quiet this long after speech ends the recording
+const VOICE_NO_SPEECH_MS = 10000; // nothing heard this long ends the recording
 const voiceFrames = new Map(); // plugin id -> voiceFrame, kept while the page is open
 
 // voiceFrame returns the (cached) sandboxed frame of a voice plugin. The frame
@@ -103,10 +105,38 @@ async function resample16k(audio) {
   return (await off.startRendering()).getChannelData(0).slice();
 }
 
-// startRecording opens the microphone and records until stop() is called (or
-// one minute passes). stop() resolves to 16 kHz mono samples; cancel() drops
-// the recording. The microphone is released in both cases.
-async function startRecording() {
+// silenceGate decides when the speaker has finished. It is fed the loudness
+// (0 to 1) every so often with the time in milliseconds, learns the room noise
+// from the first 300 ms, and counts anything clearly above it as speech.
+// push() returns true once speech was heard and then stayed quiet for the
+// hangover time, or when no speech came at all for the no-speech time. It is
+// deliberately simple: a fixed margin over the noise, no model.
+function silenceGate(hangoverMs = VOICE_HANGOVER_MS, noSpeechMs = VOICE_NO_SPEECH_MS) {
+  let start = -1;
+  let calSum = 0;
+  let calN = 0;
+  let threshold = 0.02;
+  let speechMs = 0;
+  let lastLoud = 0;
+  let last = 0;
+  return {
+    push(level, now) {
+      if (start < 0) { start = now; last = now; }
+      if (now - start < 300) { calSum += level; calN++; return false; }
+      if (calN) { threshold = Math.max(0.02, 3 * calSum / calN); calN = 0; }
+      if (level > threshold) { speechMs += now - last; lastLoud = now; }
+      last = now;
+      if (speechMs >= 250) return now - lastLoud >= hangoverMs;
+      return now - start >= noSpeechMs;
+    },
+  };
+}
+
+// startRecording opens the microphone and records until stop() is called, the
+// silence gate fires (onSilence runs, so the caller can stop and send) or one
+// minute passes. stop() resolves to 16 kHz mono samples; cancel() drops the
+// recording. The microphone is released in both cases.
+async function startRecording(onSilence) {
   if (!navigator.mediaDevices || !window.MediaRecorder) throw new Error("this browser cannot record audio");
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
   const rec = new MediaRecorder(stream);
@@ -115,7 +145,29 @@ async function startRecording() {
   const stopped = new Promise((r) => { rec.onstop = r; });
   rec.start();
   const limit = setTimeout(() => { if (rec.state === "recording") rec.stop(); }, VOICE_MAX_RECORD_MS);
-  const release = () => { clearTimeout(limit); stream.getTracks().forEach((t) => t.stop()); };
+  let meter = 0;
+  let listenCtx = null;
+  const AC0 = window.AudioContext || window.webkitAudioContext;
+  if (onSilence && AC0) {
+    listenCtx = new AC0();
+    const analyser = listenCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    listenCtx.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    const gate = silenceGate();
+    meter = setInterval(() => {
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      if (gate.push(Math.sqrt(sum / buf.length), Date.now())) { clearInterval(meter); meter = 0; onSilence(); }
+    }, 100);
+  }
+  const release = () => {
+    clearTimeout(limit);
+    clearInterval(meter);
+    if (listenCtx) listenCtx.close();
+    stream.getTracks().forEach((t) => t.stop());
+  };
   return {
     async stop() {
       if (rec.state === "recording") rec.stop();
