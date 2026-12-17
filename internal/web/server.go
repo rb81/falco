@@ -362,7 +362,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 
 // configPath reports whether a path changes settings that running components use.
 func configPath(p string) bool {
-	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp", "/api/calendars", "/api/channels"} {
+	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/models/context-window", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp", "/api/calendars", "/api/channels"} {
 		if strings.HasPrefix(p, prefix) {
 			return true
 		}

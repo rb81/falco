@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -161,20 +162,50 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		orchestrator.WithAutopilot(a.autopilotOn, autopilot.Instruction))
 }
 
-// catalogLength returns the context length the cached model catalog reports
-// for a model, or zero when it is unknown. It never uses the network.
-func (a *App) catalogLength(ctx context.Context, model string) int64 {
-	for _, m := range inference.CachedModels(ctx, a.Config) {
-		if m.ID == model {
-			return m.ContextLength
-		}
-	}
-	return 0
+// seenSet remembers which names were already reported, so a warning is shown once.
+type seenSet struct {
+	mu   sync.Mutex
+	seen map[string]bool
 }
 
-// window resolves one model's context window in tokens.
-func (a *App) window(ctx context.Context, model string, options json.RawMessage) int {
-	return ctxprune.ResolveWindow(options, a.catalogLength(ctx, model))
+// Add records a name and reports whether it was new.
+func (s *seenSet) Add(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	fresh := !s.seen[name]
+	s.seen[name] = true
+	return fresh
+}
+
+// window resolves one model's context window in tokens: the user's own value,
+// then the provider's list, then the public reference list. When none of them
+// can say, it uses the small default and warns once per model, because a window
+// that is too small makes the agent prune and re-read its own results.
+func (a *App) window(ctx context.Context, instanceID, model string, options json.RawMessage) int {
+	override, _ := a.Config.GetContextWindow(ctx, instanceID, model)
+	w := inference.ResolveWindow(inference.ProviderModels(ctx, a.Config, instanceID), inference.CachedModels(ctx, a.Config), model, override, options)
+	if w.Source != inference.WindowUnknown {
+		return ctxprune.ResolveWindow(nil, w.Tokens)
+	}
+	a.warnWindow(model, len(w.Candidates) > 0)
+	return ctxprune.DefaultWindowTokens
+}
+
+// warnWindow tells the user, once per model, that its context size is unknown.
+func (a *App) warnWindow(model string, ambiguous bool) {
+	if a.Hub == nil || !a.warnedWindows.Add(model) {
+		return
+	}
+	text := fmt.Sprintf("Falco could not find the context size of %q, so it assumes %d tokens. ", model, ctxprune.DefaultWindowTokens)
+	if ambiguous {
+		text += "Several similar models are listed with different sizes. Open Settings, Models and pick yours."
+	} else {
+		text += "Open Settings, Models and enter it."
+	}
+	a.Hub.SetError("", text)
 }
 
 // orchestratorWindow is the window of the orchestrator's model.
@@ -183,7 +214,7 @@ func (a *App) orchestratorWindow(ctx context.Context) int {
 	if err != nil {
 		return ctxprune.DefaultWindowTokens
 	}
-	return a.window(ctx, role.Model, role.Options)
+	return a.window(ctx, role.InstanceID, role.Model, role.Options)
 }
 
 // workerWindow is the smallest window among all models a worker may use, so
@@ -191,14 +222,17 @@ func (a *App) orchestratorWindow(ctx context.Context) int {
 func (a *App) workerWindow(ctx context.Context) int {
 	var windows []int
 	if role, err := a.Config.GetRole(ctx, appconfig.RoleWorker); err == nil {
-		windows = append(windows, a.window(ctx, role.Model, role.Options))
+		windows = append(windows, a.window(ctx, role.InstanceID, role.Model, role.Options))
 	}
 	if role, err := a.Config.GetRole(ctx, appconfig.RoleOrchestrator); err == nil {
-		windows = append(windows, a.window(ctx, role.Model, role.Options))
+		windows = append(windows, a.window(ctx, role.InstanceID, role.Model, role.Options))
 	}
 	if list, err := a.Config.ListWorkerModels(ctx); err == nil {
 		for _, wm := range list {
-			windows = append(windows, a.window(ctx, wm.Model, wm.Options))
+			if wm.Inherit {
+				continue
+			}
+			windows = append(windows, a.window(ctx, wm.InstanceID, wm.Model, wm.Options))
 		}
 	}
 	if len(windows) == 0 {

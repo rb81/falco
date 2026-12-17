@@ -11,9 +11,10 @@ Convert messages to `ctxprune.Message`, call `Prune(ctx, messages, Config)`,
 convert back. `Policy` has the window (tokens) and the trigger and target
 percentages. `PolicyFor(appconfig.RuntimeSettings, window)` builds it from the
 saved `prune_trigger_percent` (default 80) and `prune_target_percent` (default
-60). `ResolveWindow(modelOptionsJSON, catalogContextLength)` finds the model's
-window from `context_window`/`context_length` in its options, then the catalog
-length, then a conservative 8192.
+60). `ResolveWindow(modelOptionsJSON, catalogContextLength)` clamps a known size and
+falls back to a conservative 8192. The size itself is found per provider and
+model by `inference.ResolveWindow` (see [inference.md](inference.md)): the
+user's saved value, the provider's list, then the public list.
 
 Nothing happens until the estimate passes the trigger. Then steps run, oldest
 message first, until the estimate reaches the target:

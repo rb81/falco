@@ -22,6 +22,7 @@ const catalogTimeout = 20 * time.Second
 // usageRoutes registers the model information endpoints.
 func (s *Server) usageRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/model-info", s.modelInfo)
+	m.HandleFunc("PUT /api/models/context-window", s.putContextWindow)
 	m.HandleFunc("GET /api/conversations/{id}/usage", s.conversationUsage)
 	m.HandleFunc("GET /api/workers/{id}/usage", s.workerUsage)
 	m.HandleFunc("GET /api/usage", s.usageOverview)
@@ -44,6 +45,10 @@ type info struct {
 	Features *features `json:"features,omitempty"`
 	// Outputs are the kinds of output the model makes (text, image, audio), when the list says.
 	Outputs []string `json:"outputs,omitempty"`
+	// Window says how large the context window is taken to be, where that came
+	// from, and (when the sources disagree) the models the user can choose from.
+	// It is set only when a provider is named.
+	Window *inference.Window `json:"window,omitempty"`
 	// Unavailable is true when the list could not be loaded at all, so "no
 	// match" would be a wrong thing to tell the user.
 	Unavailable bool `json:"unavailable,omitempty"`
@@ -110,6 +115,11 @@ func (s *Server) modelInfo(w http.ResponseWriter, r *http.Request) {
 		own = inference.ProviderModels(r.Context(), s.d.Config, id)
 	}
 	out := describe(own, list, name)
+	if id := r.URL.Query().Get("provider"); id != "" {
+		override, _ := s.d.Config.GetContextWindow(r.Context(), id, name)
+		w := inference.ResolveWindow(own, list, name, override, nil)
+		out.Window = &w
+	}
 	out.Unavailable = len(list) == 0
 	out.NeedsUpdate = errors.Is(lerr, inference.ErrNoReferenceSource)
 	s.json(w, http.StatusOK, out)
@@ -185,4 +195,27 @@ func (s *Server) allProviderModels(ctx context.Context) []inference.Model {
 		out = append(out, inference.ProviderModels(ctx, s.d.Config, in.ID)...)
 	}
 	return out
+}
+
+// putContextWindow saves the context size the user chose for one model on one
+// provider, or clears it when tokens is zero. It changes only this metadata,
+// never the provider or model in use.
+func (s *Server) putContextWindow(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		InstanceID string `json:"instance_id"`
+		Model      string `json:"model"`
+		Tokens     int64  `json:"tokens"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if in.Tokens < 0 || in.Tokens > 10_000_000 || (in.Tokens > 0 && in.Tokens < 1024) {
+		s.fail(w, http.StatusBadRequest, "the context size must be between 1,024 and 10,000,000 tokens, or 0 to look it up again")
+		return
+	}
+	if err := s.d.Config.SetContextWindow(r.Context(), in.InstanceID, strings.TrimSpace(in.Model), in.Tokens); err != nil {
+		s.fail(w, http.StatusBadRequest, "could not save the context size; check the provider and model")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"saved": true})
 }

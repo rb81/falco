@@ -63,6 +63,15 @@ func TestManageConversation(t *testing.T) {
 	}
 	c.must(http.StatusBadRequest, "GET", "/api/model-info", nil)
 
+	// A chosen context size is saved for a model and reported as the window;
+	// a bad size or unknown provider is refused.
+	c.must(http.StatusBadRequest, "PUT", "/api/models/context-window", map[string]any{"instance_id": "p1", "model": "good", "tokens": 12})
+	c.must(http.StatusBadRequest, "PUT", "/api/models/context-window", map[string]any{"instance_id": "missing", "model": "good", "tokens": 50000})
+	c.must(http.StatusOK, "PUT", "/api/models/context-window", map[string]any{"instance_id": "p1", "model": "good", "tokens": 50000})
+	if got := c.must(http.StatusOK, "GET", "/api/model-info?provider=p1&model=good", nil); !strings.Contains(got, `"source":"override"`) || !strings.Contains(got, `"tokens":50000`) {
+		t.Fatalf("window not reported: %s", got)
+	}
+
 	// The list shows the first message as the title until a name is set.
 	if got := c.must(http.StatusOK, "GET", "/api/conversations", nil); !strings.Contains(got, "please look something up") {
 		t.Fatalf("automatic title missing: %s", got)

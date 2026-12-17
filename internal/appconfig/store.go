@@ -608,3 +608,35 @@ func (s *Store) GetInstanceModels(ctx context.Context, instanceID string) (json.
 	}
 	return json.RawMessage(models), nil
 }
+
+// SetContextWindow saves the context size (in tokens) the user chose for a
+// model on one provider. A value of zero or less removes the choice, so the
+// size is looked up again.
+func (s *Store) SetContextWindow(ctx context.Context, instanceID, model string, tokens int64) error {
+	if !validText(instanceID, 128) || !validText(model, 256) || tokens > 10_000_000 {
+		return ErrInvalid
+	}
+	if tokens <= 0 {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM model_context_windows WHERE instance_id = ? AND model = ?`, instanceID, model)
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO model_context_windows(instance_id, model, tokens) VALUES (?, ?, ?)
+		ON CONFLICT(instance_id, model) DO UPDATE SET tokens = excluded.tokens`, instanceID, model, tokens); err != nil {
+		return fmt.Errorf("save context window: %w", err)
+	}
+	return nil
+}
+
+// GetContextWindow returns the context size the user chose for a model, or
+// zero when there is none.
+func (s *Store) GetContextWindow(ctx context.Context, instanceID, model string) (int64, error) {
+	var tokens int64
+	err := s.db.QueryRowContext(ctx, `SELECT tokens FROM model_context_windows WHERE instance_id = ? AND model = ?`, instanceID, model).Scan(&tokens)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read context window: %w", err)
+	}
+	return tokens, nil
+}

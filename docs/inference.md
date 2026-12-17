@@ -195,6 +195,17 @@ the first provider whose list names the model exactly. The reference list is
 core data, independent of every inference plugin; provider presets and
 addresses live in plugin `presets`, never here.
 
+### Context window
+
+`ResolveWindow` (`window.go`) decides the context size that pruning and result
+reads depend on. Order: the size the user saved for that provider and model
+(`model_context_windows`, set on Settings > Models; it never changes the
+provider or model in use), then the provider's list, then the reference list
+(both on a full-word match). If neither has an exact entry, near matches are
+used only when they all report the same size. Otherwise the source is
+`unknown`: Falco assumes 8,192 tokens, warns once, and the Models page lists the
+similar models with their sizes so the user can pick one or type a size.
+
 ## Picture input
 
 A message may carry `images` (MIME type and base64). Only user messages may, at most 4 images and `MaxImageChars` base64 characters per request, types png, jpeg, gif or webp. A request with images needs the plugin `vision` capability. The codec writes them as `image_url` data-URL content parts. The conversation model drops them unless the model facts show the model reads images. See [attachments](attachments.md).

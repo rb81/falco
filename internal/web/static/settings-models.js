@@ -13,7 +13,8 @@ function modelFactRows(i) {
     : "Could not load the model list just now, so they are unknown."]];
   if (!i || !i.matched) return [["Size and price", "Nothing found for this model."]];
   const rows = [];
-  if (i.context_length) rows.push(["Context", fmtTokens(i.context_length) + " tokens"]);
+  if (i.window && i.window.tokens) rows.push(["Context", fmtTokens(i.window.tokens) + " tokens" + (i.window.source === "override" ? " (set by you)" : "")]);
+  else if (i.context_length) rows.push(["Context", fmtTokens(i.context_length) + " tokens"]);
   rows.push(["Price", (i.input_per_million || i.output_per_million)
     ? "$" + (i.input_per_million || 0).toFixed(2) + " in / $" + (i.output_per_million || 0).toFixed(2) + " out per million tokens" : "Not listed, or free"]);
   if (i.features) rows.push(["Tools", i.features.tools ? "Can use tools" + (i.features.structured_output ? " · structured answers" : "") : "No tool support listed"]);
@@ -21,6 +22,29 @@ function modelFactRows(i) {
   if (!i.from_provider) rows.push(["Source", "A public list, so figures are approximate"]);
   if (i.needs_update) rows.push(["Model list", "Saved copy. Update your provider under Providers to refresh it."]);
   return rows;
+}
+
+// contextWindowBox lets the user fix a model's context size. It shows nothing
+// when the provider or the public list gave an exact answer. When the size is
+// unknown it warns, offers the similar models that were found (each with its
+// size) and a box to type one. Only the size is saved; the provider and model
+// in use never change. Typing 0 or pressing Reset looks the size up again.
+function contextWindowBox(i, instanceID, model, refresh) {
+  const w = i && i.window;
+  if (!w || (w.source !== "unknown" && w.source !== "guess" && w.source !== "override")) return null;
+  const save = async (tokens) => {
+    const r = await api("PUT", "/api/models/context-window", { instance_id: instanceID, model, tokens });
+    if (r.ok) { toast("Saved the context size."); refresh(); } else toast(errMsg(r));
+  };
+  const size = input("number", w.source === "override" ? w.tokens : "", { min: "1024", max: "10000000", placeholder: "Tokens, for example 131072" });
+  const row = h("div", { class: "row" }, field("Context size in tokens", size), button("Save", () => save(parseInt(size.value, 10) || 0), "primary"),
+    w.source === "override" ? button("Reset", () => save(0)) : null);
+  const picks = (w.candidates || []).map((c) => button(fmtTokens(c.context_length) + " tokens: " + c.id, () => save(c.context_length)));
+  const lead = w.source === "unknown"
+    ? "Falco could not find this model's context size, so it assumes " + fmtTokens(8192) + " tokens. That is small and makes the agent re-read its own results. " +
+      (picks.length ? "Several similar models are listed with different sizes. Pick yours, or type the size." : "Type the size, or leave it and keep the small default.")
+    : w.source === "guess" ? "The size comes from the closest listed model (" + w.matched_id + "). Type a size if that is wrong." : null;
+  return h("div", { class: "stack" }, lead ? h("p", { class: "notice warn", role: "status" }, lead) : null, picks.length ? h("div", { class: "row" }, picks) : null, row);
 }
 
 // modelPicker builds a provider drop-down plus a model box that fills itself in
@@ -54,7 +78,7 @@ function modelPicker(models, current, onInfo) {
       if (!r.ok) { setSlot(facts); return; }
       if (onInfo) onInfo(r.data);
       const noTools = r.data.features && !r.data.features.tools;
-      setSlot(facts, settingsFacts(modelFactRows(r.data)),
+      setSlot(facts, settingsFacts(modelFactRows(r.data)), contextWindowBox(r.data, prov.value, name, showFacts),
         noTools ? h("p", { class: "notice warn", role: "status" }, "Falco needs a model that can use tools, so this one may be refused when you save.") : null);
     }, 500);
   }

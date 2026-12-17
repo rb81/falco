@@ -102,6 +102,7 @@ type App struct {
 	loopSummaries memorySummaries
 	reloadMu      sync.Mutex
 	applied       loopSettings
+	warnedWindows seenSet
 
 	voice   *voice.Service
 	engine  *pluginrt.WazeroEngine

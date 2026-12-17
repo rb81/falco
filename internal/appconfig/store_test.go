@@ -270,3 +270,44 @@ func TestWorkerInputsAndGeneralWorker(t *testing.T) {
 		t.Fatal("a configured preset should replace the built-in general worker")
 	}
 }
+
+// TestContextWindow checks that a chosen context size is saved per provider and
+// model, replaced, cleared with zero, and refused when out of range.
+func TestContextWindow(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	digest := sha256.Sum256([]byte("js"))
+	if _, err := db.Exec(`INSERT INTO plugins VALUES('openai', '1.0.0', 'inference', ?, '//', '{}', 1, '2026-01-01T00:00:00Z');
+		INSERT INTO plugin_instances VALUES('prov-1', 'openai', '1.0.0', 'Provider 1', 1, 1, '{}', ?, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');`, digest[:], digest[:]); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(db)
+	if got, _ := store.GetContextWindow(ctx, "prov-1", "m"); got != 0 {
+		t.Fatalf("unset = %d", got)
+	}
+	if err := store.SetContextWindow(ctx, "prov-1", "m", 131072); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetContextWindow(ctx, "prov-1", "m", 65536); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetContextWindow(ctx, "prov-1", "m"); got != 65536 {
+		t.Fatalf("replaced = %d", got)
+	}
+	if err := store.SetContextWindow(ctx, "prov-1", "m", 20_000_000); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("too large: %v", err)
+	}
+	if err := store.SetContextWindow(ctx, "nope", "m", 5000); err == nil {
+		t.Fatal("an unknown provider must be refused")
+	}
+	if err := store.SetContextWindow(ctx, "prov-1", "m", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetContextWindow(ctx, "prov-1", "m"); got != 0 {
+		t.Fatalf("cleared = %d", got)
+	}
+}

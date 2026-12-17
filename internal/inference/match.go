@@ -6,6 +6,7 @@
 package inference
 
 import (
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -55,6 +56,31 @@ func similarity(a, b []string) float64 {
 		}
 	}
 	return 2 * float64(shared) / float64(len(a)+len(b))
+}
+
+// Candidates returns every list entry that scores at least MinMatchScore for
+// name, best first (ties: plain over variant, then shorter id). It is what the
+// screen offers when a name has no exact entry and several near ones.
+func Candidates(list []Model, name string) []Match {
+	want := tokens(name)
+	var out []Match
+	for _, m := range list {
+		if score := similarity(want, tokens(m.ID)); score >= MinMatchScore {
+			out = append(out, Match{Model: m, Score: score, Exact: score == 1})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		av, bv := strings.Contains(a.Model.ID, ":"), strings.Contains(b.Model.ID, ":")
+		if av != bv {
+			return bv
+		}
+		return len(a.Model.ID) < len(b.Model.ID)
+	})
+	return out
 }
 
 // BestMatch finds the list entry closest to name. Ties go to the plain model
