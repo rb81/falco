@@ -168,6 +168,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; margin-bottom: var(--s4); }
 .toolbar .grow { flex: 1 1 240px; }
 .toolbar .select { min-width: 200px; }
+.card-body > .toolbar { margin-bottom: 0; }
+.table .select { min-width: 160px; }
 input[type=text], input[type=password], input[type=url], input[type=number], input[type=search], textarea, .select-btn {
   width: 100%; min-height: 36px; padding: 0 var(--s3); border: 1px solid var(--control); border-radius: var(--r-2); background: var(--surface); }
 textarea { padding: var(--s2) var(--s3); resize: vertical; line-height: 1.5; }
@@ -612,6 +614,7 @@ progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }
 /* Library: the drop area above the file list and one search hit. */
 .dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); padding: var(--s4) var(--s5); border: 1px dashed var(--control); border-radius: var(--r-3); background: var(--surface); }
 .dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
+.dropzone-side { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); }
 .dropzone-text { flex: 1 1 240px; display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
 .dropzone-text p { margin: 0; }
 .hit { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
