@@ -1,0 +1,193 @@
+// This file is search over content: keyword and meaning together. A question is
+// turned into a vector and compared with the stored vectors (a plain scan, fine
+// up to about 100,000 chunks); the same question also runs as a keyword search;
+// the two ranked lists are merged by reciprocal rank, so a chunk that ranks well
+// in either list, and best in both, comes first. If embeddings are off, not
+// ready, or fail, the answer is the keyword result alone and says so. Scope
+// rules come from content.ScopeFilter, the single place that defines them.
+package embed
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"falco/internal/content"
+)
+
+// Hit is one found chunk. Via says how it was found: "keyword", "meaning" or
+// "both". Score is only for ordering; bigger is better.
+type Hit struct {
+	ItemID int64
+	Item   content.Item
+	Number int
+	Text   string
+	Via    string
+	Score  float64
+}
+
+// Page is a page of hits and how they were found.
+type Page struct {
+	Hits []Hit
+	// More is true when later pages exist.
+	More bool
+	// Mode is "hybrid" when meaning was used and "keyword" when it was not.
+	Mode string
+	// Note says why meaning was not used, when that is not simply "off".
+	Note string
+}
+
+// unavailable is the note given when meaning search fails. It carries no engine
+// output; the details are in the status.
+const unavailable = "meaning search is unavailable right now; showing keyword results"
+
+// rrfK is the usual smoothing constant of reciprocal rank fusion.
+const rrfK = 60
+
+// Search finds chunks for a question. kinds limits the sources; offset and
+// limit page the merged list (limit at most content.MaxPage).
+func (s *Service) Search(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int) (Page, error) {
+	if offset < 0 || limit < 1 || limit > content.MaxPage || offset+limit+1 > 4*content.MaxPage {
+		return Page{}, fmt.Errorf("%w: page", content.ErrInvalid)
+	}
+	depth := min(content.MaxPage, max(50, offset+limit+1))
+	kw, err := s.content.Search(ctx, query, scope, kinds, 0, depth)
+	if err != nil {
+		return Page{}, err
+	}
+	vec, note := s.meaning(ctx, query, scope, kinds, depth)
+
+	type key struct {
+		item int64
+		num  int
+	}
+	merged := map[key]*Hit{}
+	add := func(h Hit, rank int, via string) {
+		k := key{h.ItemID, h.Number}
+		if cur, ok := merged[k]; ok {
+			cur.Score += 1 / float64(rrfK+rank)
+			cur.Via = "both"
+			return
+		}
+		h.Via, h.Score = via, 1/float64(rrfK+rank)
+		merged[k] = &h
+	}
+	for i, h := range kw {
+		add(Hit{ItemID: h.ItemID, Item: h.Item, Number: h.Number, Text: h.Text}, i+1, "keyword")
+	}
+	for i, h := range vec {
+		add(h, i+1, "meaning")
+	}
+	all := make([]Hit, 0, len(merged))
+	for _, h := range merged {
+		all = append(all, *h)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Score != all[j].Score {
+			return all[i].Score > all[j].Score
+		}
+		if all[i].ItemID != all[j].ItemID {
+			return all[i].ItemID < all[j].ItemID
+		}
+		return all[i].Number < all[j].Number
+	})
+	page := Page{Mode: "keyword", Note: note}
+	if vec != nil {
+		page.Mode = "hybrid"
+	}
+	if offset < len(all) {
+		page.Hits = all[offset:min(len(all), offset+limit)]
+	}
+	page.More = len(all) > offset+limit
+	return page, nil
+}
+
+// meaning returns the best chunks by vector similarity, or nil and a note when
+// meaning search cannot be used right now. It never fails the whole search.
+func (s *Service) meaning(ctx context.Context, query string, scope content.Scope, kinds []string, depth int) ([]Hit, string) {
+	st, err := readSettings(ctx, s.db)
+	if err != nil || !st.Enabled {
+		return nil, ""
+	}
+	model, ok := Lookup(st.Model)
+	if !ok || !s.FileState(model).Present {
+		return nil, "the embedding model is not installed"
+	}
+	filter, fargs, err := content.ScopeFilter(scope, kinds)
+	if err != nil {
+		return nil, ""
+	}
+	where := append([]string{"v.model = ?", "v.dims = ?"}, filter...)
+	args := append([]any{st.Model, st.Dims}, fargs...)
+	var have int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
+		JOIN content_items i ON i.id = c.item_id WHERE `+strings.Join(where, " AND ")+` LIMIT 1)`, args...).Scan(&have); err != nil || have == 0 {
+		return nil, ""
+	}
+	s.engine.SetThreads(st.Threads)
+	s.engine.SetModel(s.ModelPath(model), model.SHA256)
+	raw, err := s.engine.Embed(ctx, []string{model.Prepare(Query, "", query)})
+	if err != nil || len(raw) != 1 {
+		return nil, unavailable
+	}
+	q, err := Shorten(raw[0], st.Dims)
+	if err != nil {
+		return nil, unavailable
+	}
+	type scored struct {
+		id    int64
+		score float32
+	}
+	var top []scored
+	rows, err := s.db.QueryContext(ctx, `SELECT v.chunk_id, v.vec FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
+		JOIN content_items i ON i.id = c.item_id WHERE `+strings.Join(where, " AND "), args...)
+	if err != nil {
+		return nil, unavailable
+	}
+	for rows.Next() {
+		var id int64
+		var blob []byte
+		if err := rows.Scan(&id, &blob); err != nil {
+			rows.Close()
+			return nil, unavailable
+		}
+		v, err := Unpack(blob)
+		if err != nil || len(v) != len(q) {
+			continue
+		}
+		top = append(top, scored{id, Dot(q, v)})
+		// Keep memory bounded on a big index: trim to the best few hundred now and then.
+		if len(top) >= 4*depth+1024 {
+			sort.Slice(top, func(i, j int) bool { return top[i].score > top[j].score })
+			top = top[:depth]
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, unavailable
+	}
+	sort.Slice(top, func(i, j int) bool {
+		if top[i].score != top[j].score {
+			return top[i].score > top[j].score
+		}
+		return top[i].id < top[j].id
+	})
+	top = top[:min(len(top), depth)]
+	ids := make([]int64, len(top))
+	for i, t := range top {
+		ids[i] = t.id
+	}
+	chunks, err := s.content.ChunksByID(ctx, ids)
+	if err != nil {
+		return nil, unavailable
+	}
+	out := []Hit{}
+	for _, t := range top {
+		if h, ok := chunks[t.id]; ok {
+			out = append(out, Hit{ItemID: h.ItemID, Item: h.Item, Number: h.Number, Text: h.Text})
+		}
+	}
+	return out, ""
+}

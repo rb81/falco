@@ -21,6 +21,7 @@ const AGENT_TABS = [
 const SYSTEM_TABS = [
   { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it, or add a third-party plugin from a zip file after reviewing it. Removing a plugin deletes its accounts, secrets and skill from Falco, and its settings page goes with it when it was the last of its kind. Required plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
   { id: "usage", label: "Usage", icon: "chart", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
+  { id: "search", label: "Search index", icon: "layers", lede: "How Falco finds things in everything it stores. Search by meaning runs on this computer with a model you download once; your text is never sent to another service.", build: searchTab, raw: "/api/embeddings" },
   { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
 ];
 

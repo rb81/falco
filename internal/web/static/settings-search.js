@@ -1,0 +1,153 @@
+// Falco web UI: the Search index tab of the settings screen. Falco cuts all
+// stored text into pieces, and can also turn each piece into numbers (an
+// embedding) so a search finds passages by meaning. That happens on this
+// computer with a model it downloads once; no text is sent to any service.
+// This page shows and controls it: on or off, which model, progress, and the
+// actions to download, clear, rebuild and retry. See docs/embeddings.md.
+"use strict";
+
+// searchSize formats a byte count for people.
+function searchSize(n) {
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + " GB";
+  return Math.max(1, Math.round(n / (1 << 20))) + " MB";
+}
+
+// searchEta says in words how long indexing will take at the current speed.
+function searchEta(seconds) {
+  if (!seconds) return "";
+  if (seconds < 90) return "about a minute left";
+  if (seconds < 5400) return "about " + Math.round(seconds / 60) + " minutes left";
+  return "about " + Math.round(seconds / 3600) + " hours left";
+}
+
+// searchTab draws the page. It refreshes itself while work is going on and
+// stops when the tab is left.
+async function searchTab(box) {
+  const first = await loadOr(box, "/api/embeddings");
+  if (!first) return;
+  let d = first;
+  let timer = 0;
+  const holder = h("div", { class: "stack-lg" });
+
+  // act sends one change or action and redraws with the reply.
+  async function act(btn, label, method, path, body, done) {
+    const r = await busy(btn, label, () => api(method, path, body));
+    if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+    d = r.data;
+    draw();
+    if (done) toast(done);
+    return true;
+  }
+
+  async function refresh() {
+    clearTimeout(timer);
+    const r = await api("GET", "/api/embeddings");
+    if (!holder.isConnected) return;
+    if (r.ok) { d = r.data; draw(); }
+  }
+
+  const model = () => d.models.find((m) => m.id === d.model) || d.models[0];
+  const working = () => d.enabled && (d.pending > 0 || d.reindexing) && d.engine !== "error";
+  const downloading = () => d.download && !d.download.finished;
+
+  // switchCard holds the on/off switch, the model choice and the privacy line.
+  function switchCard() {
+    const m = model();
+    const sw = switchEl("Search by meaning", d.enabled, (on) => act(h("span"), "…", "PUT", "/api/embeddings", { enabled: on }, on ? "Search by meaning is on." : "Search by meaning is off. Keyword search still works."));
+    const pick = select(d.models.map((x) => ({ value: x.id, label: x.name })), d.model, async (id) => {
+      if (id === d.model) return;
+      const ok = await confirmDialog("Change the model?", "Changing the model clears every stored embedding and builds them again. Search falls back to keywords until that has finished.", "Clear and re-index", true);
+      if (ok) await act(h("span"), "…", "PUT", "/api/embeddings", { model: id, dims: (d.models.find((x) => x.id === id).dims || [])[0] }, "Re-indexing started.");
+      else pick.value = d.model;
+    }, "Embedding model");
+    const dimsPick = select(m.dims.map((n) => ({ value: String(n), label: n + " numbers" })), String(d.dims), async (v) => {
+      if (Number(v) === d.dims) return;
+      const ok = await confirmDialog("Change the vector size?", "A different size clears every stored embedding and builds them again. Smaller vectors use less space and search faster, with slightly less accurate matches.", "Clear and re-index", true);
+      if (ok) await act(h("span"), "…", "PUT", "/api/embeddings", { dims: Number(v) }, "Re-indexing started.");
+      else dimsPick.value = String(d.dims);
+    }, "Vector size");
+    return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
+      body: [
+        settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
+        h("div", { class: "form-grid" }, field("Model", pick.el, m.name + ", " + searchSize(m.bytes) + ", " + m.licence + "."), field("Vector size", dimsPick.el, "The default suits most people.")),
+        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Only content that agents and workers may search is embedded; secrets and plugin settings are not.")] });
+  }
+
+  // modelCard shows whether the model file is on disk and downloads it.
+  function modelCard() {
+    const m = model();
+    let status, foot;
+    if (downloading()) {
+      const dl = d.download, pct = dl.total ? Math.floor(100 * dl.done / dl.total) : 0;
+      status = [h("div", { class: "status-line" }, pill("Downloading", "info"), h("span", { class: "hint" }, pct + "% · " + searchSize(dl.done) + " of " + searchSize(dl.total))),
+        h("progress", { max: dl.total || 1, value: dl.done, "aria-label": "Download progress" })];
+      foot = button("Cancel download", (e) => act(e.currentTarget, "Cancelling…", "DELETE", "/api/embeddings/download"), "");
+    } else if (m.present) {
+      status = h("div", { class: "status-line" }, pill("Ready", "ok"), h("span", { class: "hint" }, "Downloaded and checked."));
+    } else {
+      status = [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Until it is downloaded, search uses keywords only.")),
+        d.download && d.download.finished && d.download.error ? h("p", { class: "notice bad", role: "alert" }, "The last download failed: " + d.download.error) : null];
+      foot = button("Download (" + searchSize(m.bytes) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
+    }
+    return card({ title: "Model file", hint: "Fetched once from " + m.host + " and checked against a fixed hash. Nothing is fetched until you press Download.",
+      body: [status, settingsFacts([["Size", searchSize(m.bytes)], ["Memory while running", "about " + m.memory_mb + " MB"], ["Licence", m.licence]])], foot });
+  }
+
+  // indexCard shows progress and the actions on the stored embeddings.
+  function indexCard() {
+    const done = d.done, total = Math.max(0, d.total - d.skipped);
+    const bits = [];
+    if (d.enabled && d.rate > 0) bits.push(d.rate.toFixed(1) + " pieces per second");
+    if (working() && d.eta_seconds) bits.push(searchEta(d.eta_seconds));
+    let pillEl;
+    if (!d.enabled) pillEl = pill("Off");
+    else if (d.engine === "error") pillEl = pill("Problem", "bad");
+    else if (d.reindexing) pillEl = pill("Re-indexing", "info");
+    else if (d.pending > 0) pillEl = pill("Indexing", "info");
+    else pillEl = pill("Up to date", "ok");
+    const body = [
+      h("div", { class: "status-line" }, pillEl, h("span", { class: "hint" }, done + " of " + total + " pieces embedded" + (bits.length ? " · " + bits.join(" · ") : ""))),
+      d.enabled && total ? h("progress", { max: total, value: done, "aria-label": "Indexing progress" }) : null,
+      d.engine === "error" ? h("p", { class: "notice bad", role: "alert" }, "The embedding engine could not run: " + (d.detail || d.last_error || "unknown reason") + ". Search uses keywords until it works.") : null,
+      d.enabled && d.engine !== "error" && d.last_error ? h("p", { class: "notice warn", role: "status" }, d.last_error) : null,
+      d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + " pieces could not be embedded. They are still found by keyword. " + Object.entries(d.failures || {}).map(([k, n]) => n + "× " + k).join("; ")) : null,
+      settingsFacts([["Pieces stored", String(d.total)], ["Embedded", String(d.done)], ["Waiting", String(d.pending)], ["Empty, skipped", String(d.skipped)], ["Failed", String(d.failed)]])];
+    const clear = button("Clear embeddings", async (e) => {
+      if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and turns search by meaning off. Your content is not touched, and keyword search keeps working. Turn it on again to rebuild.", "Clear", true)) {
+        await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared.");
+      }
+    }, "ghost danger");
+    const foot = [clear,
+      d.failed ? button("Retry failed", (e) => act(e.currentTarget, "…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null,
+      button("Re-index", async (e) => {
+        if (await confirmDialog("Re-index everything?", "Every embedding is deleted and made again. Search falls back to keywords until it has finished.", "Re-index")) {
+          await act(e.currentTarget, "…", "POST", "/api/embeddings/reindex", null, "Re-indexing started.");
+        }
+      }, "primary")];
+    return card({ title: "Index", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
+  }
+
+  // speedCard sets how many processor threads indexing may use.
+  function speedCard() {
+    const normal = input("number", d.threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
+    const rebuild = input("number", d.reindex_threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
+    const save = h("button", { type: "submit", class: "btn primary" }, "Save");
+    const form = h("form", {}, card({ title: "Speed", hint: "Threads are processor cores. More is faster and uses more of the computer.",
+      body: h("div", { class: "form-grid" }, field("Threads while working normally", normal, "Used for new content and for search questions."), field("Threads while re-indexing", rebuild, "Used after a model change or a rebuild.")),
+      foot: save }));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      act(save, "Saving…", "PUT", "/api/embeddings", { threads: parseInt(normal.value, 10), reindex_threads: parseInt(rebuild.value, 10) }, "Saved.");
+    });
+    return form;
+  }
+
+  // draw rebuilds the page from the latest state and schedules the next poll.
+  function draw() {
+    clearTimeout(timer);
+    holder.replaceChildren(switchCard(), modelCard(), indexCard(), speedCard());
+    if (downloading() || working()) timer = setTimeout(refresh, 2000);
+  }
+  box.replaceChildren(holder);
+  draw();
+}

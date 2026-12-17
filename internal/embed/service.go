@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"falco/internal/content"
 )
 
 const (
@@ -40,12 +42,13 @@ type Engine interface {
 
 // Service owns the embedding queue.
 type Service struct {
-	db     *sql.DB
-	dir    string
-	engine Engine
-	client *http.Client // nil means the default download client
-	wake   chan struct{}
-	dl     downloads
+	db      *sql.DB
+	content *content.Store
+	dir     string
+	engine  Engine
+	client  *http.Client // nil means the default download client
+	wake    chan struct{}
+	dl      downloads
 
 	mu      sync.Mutex // guards the fields below
 	lastErr string
@@ -54,7 +57,7 @@ type Service struct {
 
 // New returns a service. dir is the folder that holds model files.
 func New(db *sql.DB, dir string, engine Engine) *Service {
-	return &Service{db: db, dir: dir, engine: engine, wake: make(chan struct{}, 1)}
+	return &Service{db: db, content: content.New(db), dir: dir, engine: engine, wake: make(chan struct{}, 1)}
 }
 
 // wakeUp tells an idle worker to look for work now.

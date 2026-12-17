@@ -33,7 +33,8 @@ time; until a source moves, it keeps its own tables.
 Every item carries a workspace (empty means global) and an optional thread.
 `Search` enforces the scope in the query: a workspace sees its own items plus
 global items. Only `Everywhere` widens that. This is tested, so one workspace
-cannot read another's content by accident.
+cannot read another's content by accident. The rule lives in `ScopeFilter`, which
+the vector search in `docs/embeddings.md` uses too, so both paths agree.
 
 ## Limits
 

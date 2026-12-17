@@ -1,0 +1,104 @@
+// This file tests hybrid search: meaning finds what words miss, keywords still
+// work, scope is enforced for vectors too, and every failure falls back to
+// keyword search with a note.
+package embed
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"falco/internal/content"
+)
+
+// searchFixture saves three notes in two workspaces, embeds them with a
+// topic-based stand-in and returns the service.
+func searchFixture(t *testing.T) (*Service, *stubEngine) {
+	t.Helper()
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	eng.topics = map[string]int{"invoice": 1, "pay": 1, "bill": 1, "hiking": 2, "trail": 2, "password": 3}
+	for _, it := range []struct{ ref, ws, text string }{
+		{"a", "", "The invoice is due on 14 January."},
+		{"b", "alpha", "The hiking trail is twelve kilometres."},
+		{"c", "beta", "Reset the password in settings; the invoice for beta is separate."},
+	} {
+		if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: it.ref, Workspace: it.ws}, it.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain(t, s)
+	return s, eng
+}
+
+// refs lists the item refs of a page, in order.
+func refs(p Page) []string {
+	var out []string
+	for _, h := range p.Hits {
+		out = append(out, h.Item.Ref)
+	}
+	return out
+}
+
+// TestSearchFindsByMeaning checks a question with no word in common with the
+// passage still finds it, and that a keyword match is marked as both.
+func TestSearchFindsByMeaning(t *testing.T) {
+	ctx := context.Background()
+	s, _ := searchFixture(t)
+	p, err := s.Search(ctx, "when do I pay the bill", content.Scope{}, nil, 0, 5)
+	if err != nil || p.Mode != "hybrid" || len(p.Hits) == 0 || p.Hits[0].Item.Ref != "a" || p.Hits[0].Via != "meaning" {
+		t.Fatalf("meaning: %+v, %v", p, err)
+	}
+	p, err = s.Search(ctx, "invoice", content.Scope{}, nil, 0, 5)
+	if err != nil || len(p.Hits) == 0 || p.Hits[0].Item.Ref != "a" || p.Hits[0].Via != "both" {
+		t.Fatalf("both: %+v, %v", p, err)
+	}
+}
+
+// TestSearchScope checks that vectors obey the same scope as keywords.
+func TestSearchScope(t *testing.T) {
+	ctx := context.Background()
+	s, _ := searchFixture(t)
+	p, _ := s.Search(ctx, "walk the hiking trail", content.Scope{}, nil, 0, 5)
+	for _, h := range p.Hits {
+		if h.Item.Workspace != "" {
+			t.Fatalf("a workspace item leaked into global scope: %v", refs(p))
+		}
+	}
+	p, _ = s.Search(ctx, "walk the hiking trail", content.Scope{Workspace: "alpha"}, nil, 0, 5)
+	if len(p.Hits) == 0 || p.Hits[0].Item.Ref != "b" {
+		t.Fatalf("alpha: %v", refs(p))
+	}
+	for _, h := range p.Hits {
+		if h.Item.Workspace == "beta" {
+			t.Fatal("beta leaked into alpha")
+		}
+	}
+	p, _ = s.Search(ctx, "pay the bill", content.Scope{Everywhere: true}, []string{"note"}, 0, 5)
+	if len(p.Hits) != 3 || p.Hits[2].Item.Ref != "b" {
+		t.Fatalf("everywhere: %v", refs(p))
+	}
+}
+
+// TestSearchFallsBack checks keyword results and a note when the engine fails,
+// no note when embeddings are off, and that paging works.
+func TestSearchFallsBack(t *testing.T) {
+	ctx := context.Background()
+	s, eng := searchFixture(t)
+	eng.fail = errors.New("engine down: /secret/path")
+	p, err := s.Search(ctx, "invoice", content.Scope{Everywhere: true}, nil, 0, 5)
+	if err != nil || p.Mode != "keyword" || p.Note != unavailable || len(p.Hits) != 2 {
+		t.Fatalf("engine down: %+v, %v", p, err)
+	}
+	eng.fail = nil
+	if _, err := s.Configure(ctx, Update{Enabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.Search(ctx, "invoice", content.Scope{Everywhere: true}, nil, 0, 1)
+	if err != nil || p.Mode != "keyword" || p.Note != "" || len(p.Hits) != 1 || !p.More {
+		t.Fatalf("off: %+v, %v", p, err)
+	}
+	if _, err := s.Search(ctx, "invoice", content.Scope{}, nil, 0, 0); !errors.Is(err, content.ErrInvalid) {
+		t.Fatalf("bad page: %v", err)
+	}
+}

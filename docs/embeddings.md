@@ -106,7 +106,34 @@ content is embedded newest first.
 needs no model. To run against the real engine and model:
 `FALCO_TEST_LLAMA=/path/to/llama-server FALCO_TEST_MODEL=/path/to/model.gguf go test ./internal/embed -run TestRealEngine`.
 
+## Search
+
+`embed.Service.Search` is the one search entry point. It always runs the keyword
+search. If embeddings are on, the model file is present and the engine answers,
+it also embeds the question and compares it with the stored vectors (a plain
+scan, fine up to about 100,000 pieces). The two ranked lists are merged by
+reciprocal rank, so a piece that ranks well in either list, and best in both,
+comes first. Each hit says how it was found: `keyword`, `meaning` or `both`.
+
+If embeddings are off, no vectors exist yet, or the engine fails, the answer is
+the keyword result alone, `Mode` is `keyword`, and a short `Note` says why when
+it is a fault (never raw engine output). Vectors obey the same scope rules as
+keywords: both build their filter with `content.ScopeFilter`.
+
+The agent's `search_results` tool uses it (results only for now) and reports the
+`Mode`. The settings page and the changes that start a re-index are described
+below.
+
+## The settings page
+
+Settings > System > Search index (`GET/PUT /api/embeddings`) shows the on/off
+switch, the model and vector size, the model file with a Download button (the
+host is shown first; nothing is fetched until it is pressed), the progress,
+rate and time left, failures, and the actions Clear, Re-index and Retry failed.
+Changing the model or vector size asks for confirmation, because it clears the
+vectors and rebuilds them. The page is part of the core and is not reachable by
+plugins.
+
 ## Not here yet
 
-Hybrid search, the agent and worker search tools, the settings page and the
-plugin record store (content versus private data fields) are the next steps.
+The plugin record store (content versus private data fields) is the next step.

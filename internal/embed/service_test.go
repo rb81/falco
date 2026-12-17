@@ -28,7 +28,10 @@ type stubEngine struct {
 	fail     error
 	onEmbed  func()
 	rejected string
-	stopped  bool
+	// topics, when set, makes vectors from topic words: a text gets weight on
+	// the dimension of every topic word it contains, so related texts match.
+	topics  map[string]int
+	stopped bool
 }
 
 // Embed answers one vector of 768 values per input.
@@ -49,6 +52,16 @@ func (e *stubEngine) Embed(_ context.Context, in []string) ([][]float32, error) 
 			return nil, ErrRejected
 		}
 		v := make([]float32, 768)
+		if e.topics != nil {
+			for word, dim := range e.topics {
+				if strings.Contains(strings.ToLower(text), word) {
+					v[dim] = 1
+				}
+			}
+			v[767] = 0.01
+			out[i] = v
+			continue
+		}
 		for j := range v {
 			v[j] = 0.1
 		}

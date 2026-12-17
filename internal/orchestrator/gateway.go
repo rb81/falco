@@ -11,6 +11,7 @@ import (
 
 	"falco/internal/appconfig"
 	"falco/internal/attachments"
+	"falco/internal/content"
 	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/runner"
@@ -58,6 +59,7 @@ type Gateway struct {
 	redactor     func() *redact.Redactor
 	usage        WorkerUsageSource
 	files        *attachments.Store
+	search       Searcher
 }
 
 // WorkerUsageSource reports a worker's model-call and token totals.
@@ -151,6 +153,10 @@ type SearchPage struct {
 	Hits       []SearchHit
 	NextOffset int
 	More       bool
+	// Mode is "hybrid" when meaning was used, else "keyword".
+	Mode string `json:",omitempty"`
+	// Note explains why meaning search was not used, when it matters.
+	Note string `json:",omitempty"`
 }
 
 // ChunkPage contains bounded result text and a continuation when needed.
@@ -591,25 +597,38 @@ func (g *Gateway) ReadResult(ctx context.Context, resultID string, start, count 
 	return page, nil
 }
 
-// SearchResults returns bounded keyword excerpts and a continuation offset.
+// SearchResults returns bounded excerpts (by meaning and keyword when the search layer is set) and a continuation offset.
 func (g *Gateway) SearchResults(ctx context.Context, query string, offset, limit int) (SearchPage, error) {
 	if offset < 0 || limit < 1 || limit > maxSearchHits {
 		return SearchPage{}, errors.New("invalid search page")
 	}
-	chunks, err := g.results.Search(ctx, query, offset, limit+1)
-	if err != nil {
-		return SearchPage{}, err
-	}
-	page := SearchPage{More: len(chunks) > limit}
-	if page.More {
-		chunks = chunks[:limit]
-	}
-	for _, chunk := range chunks {
-		text, truncated := excerpt(chunk.Text, maxSnippetBytes)
-		page.Hits = append(page.Hits, SearchHit{
-			ResultID: chunk.ResultID, ChunkNumber: chunk.Number,
-			Excerpt: text, ExcerptTruncated: truncated,
-		})
+	var page SearchPage
+	if g.search != nil {
+		found, err := g.search.Search(ctx, query, content.Scope{Everywhere: true}, []string{results.Kind}, offset, limit)
+		if err != nil {
+			return SearchPage{}, err
+		}
+		page = SearchPage{More: found.More, Mode: found.Mode, Note: found.Note}
+		for _, h := range found.Hits {
+			text, truncated := excerpt(h.Text, maxSnippetBytes)
+			page.Hits = append(page.Hits, SearchHit{ResultID: h.Item.Ref, ChunkNumber: h.Number, Excerpt: text, ExcerptTruncated: truncated})
+		}
+	} else {
+		chunks, err := g.results.Search(ctx, query, offset, limit+1)
+		if err != nil {
+			return SearchPage{}, err
+		}
+		page = SearchPage{More: len(chunks) > limit, Mode: "keyword"}
+		if page.More {
+			chunks = chunks[:limit]
+		}
+		for _, chunk := range chunks {
+			text, truncated := excerpt(chunk.Text, maxSnippetBytes)
+			page.Hits = append(page.Hits, SearchHit{
+				ResultID: chunk.ResultID, ChunkNumber: chunk.Number,
+				Excerpt: text, ExcerptTruncated: truncated,
+			})
+		}
 	}
 	if page.More {
 		page.NextOffset = offset + len(page.Hits)

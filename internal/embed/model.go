@@ -8,6 +8,7 @@ package embed
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -113,4 +114,14 @@ func cutUTF8(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// Host is the one host the model file is downloaded from, shown to the user
+// before they approve the download.
+func (m Model) Host() string {
+	u, err := url.Parse(m.URL)
+	if err != nil {
+		return ""
+	}
+	return u.Host
 }

@@ -4,7 +4,9 @@ package orchestrator
 import (
 	"context"
 	"falco/internal/attachments"
+	"falco/internal/content"
 	"falco/internal/ctxprune"
+	"falco/internal/embed"
 	"falco/internal/timers"
 
 	"falco/internal/appconfig"
@@ -133,4 +135,14 @@ func WithVoiceTextFunc(f func(ctx context.Context) string) LoopOption {
 // in the context budget. Workers never receive it.
 func WithAutopilot(active func(conversationID string) bool, text string) LoopOption {
 	return func(l *Loop) { l.autopilot, l.autopilotText = active, text }
+}
+
+// Searcher finds content by meaning and keyword. The embedding service is one.
+type Searcher interface {
+	Search(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int) (embed.Page, error)
+}
+
+// WithSearch makes result search use meaning as well as keywords.
+func WithSearch(s Searcher) GatewayOption {
+	return func(g *Gateway) { g.search = s }
 }

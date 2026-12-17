@@ -46,27 +46,12 @@ func (s *Store) Search(ctx context.Context, query string, scope Scope, kinds []s
 	for i, w := range words {
 		words[i] = `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
 	}
-	where := []string{"content_chunks_fts MATCH ?"}
-	args := []any{strings.Join(words, " AND ")}
-	if !scope.Everywhere {
-		where = append(where, "(i.workspace = ? OR i.workspace = '')")
-		args = append(args, scope.Workspace)
+	filter, fargs, err := ScopeFilter(scope, kinds)
+	if err != nil {
+		return nil, err
 	}
-	if scope.Thread != "" {
-		where = append(where, "i.thread = ?")
-		args = append(args, scope.Thread)
-	}
-	if len(kinds) > 0 {
-		marks := make([]string, len(kinds))
-		for i, k := range kinds {
-			if !kindPattern.MatchString(k) {
-				return nil, fmt.Errorf("%w: kind", ErrInvalid)
-			}
-			marks[i] = "?"
-			args = append(args, k)
-		}
-		where = append(where, "i.kind IN ("+strings.Join(marks, ",")+")")
-	}
+	where := append([]string{"content_chunks_fts MATCH ?"}, filter...)
+	args := append([]any{strings.Join(words, " AND ")}, fargs...)
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.kind, i.ref, i.workspace, i.thread, i.title, c.number, c.text, bm25(content_chunks_fts)
 		FROM content_chunks_fts f JOIN content_chunks c ON c.id = f.rowid JOIN content_items i ON i.id = c.item_id
@@ -87,4 +72,71 @@ func (s *Store) Search(ctx context.Context, query string, scope Scope, kinds []s
 		return nil, fmt.Errorf("iterate hits: %w", err)
 	}
 	return hits, nil
+}
+
+// ScopeFilter returns SQL conditions (on the items table, aliased "i") and their
+// arguments that restrict a query to what a scope and a list of kinds allow.
+// Every reader of content, keyword or vector, must build its WHERE clause from
+// it so the scope rules exist in one place.
+func ScopeFilter(scope Scope, kinds []string) ([]string, []any, error) {
+	if len(kinds) > MaxKinds || len(scope.Workspace) > 128 || len(scope.Thread) > 128 {
+		return nil, nil, fmt.Errorf("%w: scope", ErrInvalid)
+	}
+	var where []string
+	var args []any
+	if !scope.Everywhere {
+		where = append(where, "(i.workspace = ? OR i.workspace = '')")
+		args = append(args, scope.Workspace)
+	}
+	if scope.Thread != "" {
+		where = append(where, "i.thread = ?")
+		args = append(args, scope.Thread)
+	}
+	if len(kinds) > 0 {
+		marks := make([]string, len(kinds))
+		for i, k := range kinds {
+			if !kindPattern.MatchString(k) {
+				return nil, nil, fmt.Errorf("%w: kind", ErrInvalid)
+			}
+			marks[i] = "?"
+			args = append(args, k)
+		}
+		where = append(where, "i.kind IN ("+strings.Join(marks, ",")+")")
+	}
+	return where, args, nil
+}
+
+// ChunksByID loads chunks (with their items) by chunk id, for callers that found
+// them some other way, such as a vector scan. Ids that no longer exist are
+// left out. It applies no scope: the caller must have found the ids with one.
+func (s *Store) ChunksByID(ctx context.Context, ids []int64) (map[int64]Hit, error) {
+	out := make(map[int64]Hit, len(ids))
+	for start := 0; start < len(ids); start += 200 {
+		part := ids[start:min(start+200, len(ids))]
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT c.id, i.id, i.kind, i.ref, i.workspace, i.thread, i.title, c.number, c.text
+			FROM content_chunks c JOIN content_items i ON i.id = c.item_id WHERE c.id IN (`+marks+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("load chunks: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			var h Hit
+			if err := rows.Scan(&id, &h.ItemID, &h.Item.Kind, &h.Item.Ref, &h.Item.Workspace, &h.Item.Thread, &h.Item.Title, &h.Number, &h.Text); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan chunk: %w", err)
+			}
+			out[id] = h
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("iterate chunks: %w", err)
+		}
+	}
+	return out, nil
 }
