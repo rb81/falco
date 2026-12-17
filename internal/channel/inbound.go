@@ -277,10 +277,49 @@ func (c *Client) receive(ctx context.Context, inst plugins.Instance, p plugins.P
 	// agent; anyone else waits for the user, who can release the message and
 	// approve the sender.
 	if ct.Status != StatusApproved {
+		if !verdict.Quarantine {
+			m.Detail = HeldForSender + "; " + m.Detail
+		}
 		m.Status = MsgQuarantined
-		m.Detail = "sender not approved yet; " + m.Detail
 	}
 	return c.finish(ctx, m)
+}
+
+// HeldForSender starts the detail of a message held only because its sender is
+// not approved. Messages the guardian itself flagged do not carry it, so
+// approving a sender never releases them.
+const HeldForSender = "sender not approved yet"
+
+// HeldFrom returns the messages held only because this sender was not approved.
+func (c *Client) HeldFrom(ctx context.Context, identifierType, identifier string) ([]Message, error) {
+	all, err := c.store.ListMessages(ctx, "", MsgQuarantined, MaxQuarantined)
+	if err != nil {
+		return nil, err
+	}
+	out := []Message{}
+	for _, m := range all {
+		if m.Direction == "in" && strings.HasPrefix(m.Detail, HeldForSender) && len(m.Recipients) > 0 &&
+			m.Recipients[0].Identifier == identifier && m.Recipients[0].IdentifierType == identifierType {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// ReleaseFrom releases every message HeldFrom reports and returns how many
+// reached the agent side. Used when the user approves the sender.
+func (c *Client) ReleaseFrom(ctx context.Context, identifierType, identifier string) (int, error) {
+	held, err := c.HeldFrom(ctx, identifierType, identifier)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, m := range held {
+		if err := c.admit(ctx, m); err == nil {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // finish stores a processed message and, if it is visible, tells the agent

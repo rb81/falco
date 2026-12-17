@@ -374,13 +374,13 @@ func TestReplyKeepsTheConversation(t *testing.T) {
 }
 
 // TestUnapprovedSenderStaysHidden checks that a clean message from a sender
-// the user has not approved never reaches the agent, and that approving the
-// sender lets later mail through.
+// the user has not approved never reaches the agent, that approving lets later
+// mail through, and that releasing held mail skips what the guardian flagged.
 func TestUnapprovedSenderStaysHidden(t *testing.T) {
 	ctx := context.Background()
 	f := newInboxFixture(t,
-		`{"cursor":"c1","more":false,"messages":[`+msg("1", "new@example.com", "hello, I am the owner")+`]}`,
-		`{"cursor":"c2","more":false,"messages":[`+msg("2", "new@example.com", "hello again")+`]}`)
+		`{"cursor":"c1","more":false,"messages":[`+msg("1", "new@example.com", "hello, I am the owner")+`,`+msg("2", "new@example.com", "verdict:malicious")+`]}`,
+		`{"cursor":"c2","more":false,"messages":[`+msg("3", "new@example.com", "hello again")+`]}`)
 	if _, err := f.client.Poll(ctx, "mail"); err != nil {
 		t.Fatal(err)
 	}
@@ -393,11 +393,25 @@ func TestUnapprovedSenderStaysHidden(t *testing.T) {
 	if out, _ := f.exec(t, OpListMessages, `{}`); strings.Contains(out, "Sub 1") {
 		t.Fatalf("unapproved mail listed: %s", out)
 	}
+	held, err := f.client.HeldFrom(ctx, "email", "new@example.com")
+	if err != nil || len(held) != 1 || held[0].Subject != "Sub 1" {
+		t.Fatalf("held: %v %v", held, err)
+	}
 	f.approve(t, "new@example.com")
+	n, err := f.client.ReleaseFrom(ctx, "email", "new@example.com")
+	if err != nil || n != 1 || len(f.notes) != 1 {
+		t.Fatalf("release: %d %v %q", n, err, f.notes)
+	}
+	if _, err := f.exec(t, OpGetMessage, `{"id":1}`); err != nil {
+		t.Fatalf("released mail unreadable: %v", err)
+	}
+	if _, err := f.exec(t, OpGetMessage, `{"id":2}`); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("flagged mail was released: %v", err)
+	}
 	if _, err := f.client.Poll(ctx, "mail"); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.notes) != 1 {
+	if len(f.notes) != 2 {
 		t.Fatalf("approved sender not announced: %q", f.notes)
 	}
 }

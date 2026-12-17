@@ -318,7 +318,7 @@ function coreSections(box, which, actions) {
         { label: "Status", cell: (d) => stateIcon(dIcon[d.status] || "info", dLabel[d.status] || d.status, dKind[d.status]) },
         { label: "Approver", cell: (d) => d.is_approver ? stateIcon("review", "Approver: can approve messages for the agent", "info") : h("span", { class: "sr-only" }, "Not an approver") },
         { label: "Actions", cls: "actions", cell: (d) => [
-          d.status !== "approved" ? iconButton("check", "Approve " + d.identifier, () => act(api("PUT", "/api/details/" + d.id, { status: "approved" }), "Approved " + d.identifier + ".")) : null,
+          d.status !== "approved" ? iconButton("check", "Approve " + d.identifier, () => approveDetail(d, act)) : null,
           d.status === "approved" ? iconButton(d.is_approver ? "userminus" : "userplus", (d.is_approver ? "Remove approver: " : "Make approver: ") + d.identifier, () => act(api("PUT", "/api/details/" + d.id, { is_approver: !d.is_approver }), d.is_approver ? "Approver removed." : "Approver added.")) : null,
           d.status !== "blocked" ? iconButton("hand", "Block " + d.identifier, () => act(api("PUT", "/api/details/" + d.id, { status: "blocked" }), "Blocked " + d.identifier + ".")) : null,
           iconButton("edit", "Edit label of " + d.identifier, () => editLabel(d)),
@@ -443,4 +443,21 @@ function coreSections(box, which, actions) {
   // The approval dialog can decide a request while this page is showing.
   document.addEventListener("review-changed", draw);
   return () => { gone = true; document.removeEventListener("review-changed", draw); wrap.remove(); };
+}
+
+// approveDetail approves an address. If received mail is waiting only for that
+// approval, it first asks whether to release it too, so the user decides in
+// one step. Cancelling changes nothing.
+async function approveDetail(d, act) {
+  const held = await api("GET", "/api/details/" + d.id + "/held");
+  const n = held.ok ? held.data.count : 0;
+  let release = false;
+  if (n > 0) {
+    const choice = await openDialog("Approve " + d.identifier, (done) => h("div", { class: "dialog-body" },
+      h("p", {}, n + (n === 1 ? " message from this address is" : " messages from this address are") + " waiting. Release " + (n === 1 ? "it" : "them") + " to the agent now?"),
+      dialogFoot(button("Cancel", () => done(null), "ghost"), button("Approve only", () => done("only"), "ghost"), button("Approve and release", () => done("release"), "primary", { autofocus: true }))));
+    if (!choice) return;
+    release = choice === "release";
+  }
+  act(api("PUT", "/api/details/" + d.id, { status: "approved", release_held: release }), release ? "Approved " + d.identifier + "; mail released." : "Approved " + d.identifier + ".");
 }

@@ -97,8 +97,10 @@ Rules the adapter enforces, whatever the plugin says:
 - A sender never seen before becomes a pending contact. Only mail from an
   *approved* contact reaches the agent; anything else is quarantined ("sender
   not approved yet") even if the guardian finds it clean, because the guardian
-  judges content, not who wrote it. Approve the contact to let later mail through;
-  release the held message on the Review page to let that one through. A blocked sender's mail
+  judges content, not who wrote it. Approving the contact lets later mail through. If mail is waiting
+  only for that approval, the Contacts page offers to release it with the approval
+  (`GET /api/details/{id}/held`, then `PUT /api/details/{id}` with `release_held`).
+  Mail the guardian flagged is never released this way; use the Review page. A blocked sender's mail
   is dropped. If no guardian model is set, or the guardian fails, mail is
   quarantined.
 - At most 500 messages wait in quarantine; fetching pauses until the user acts.

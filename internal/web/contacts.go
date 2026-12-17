@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 
+	"falco/internal/channel"
 	"falco/internal/contacts"
 )
 
@@ -20,6 +21,7 @@ func (s *Server) contactRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/people/{id}/details", s.addDetail)
 	m.HandleFunc("PUT /api/details/{id}", s.updateDetail)
 	m.HandleFunc("DELETE /api/details/{id}", s.deleteDetail)
+	m.HandleFunc("GET /api/details/{id}/held", s.heldMail)
 	m.HandleFunc("GET /api/contact-changes", s.getContactChanges)
 	m.HandleFunc("POST /api/contact-changes/{id}/approve", s.approveContactChange)
 	m.HandleFunc("POST /api/contact-changes/{id}/reject", s.rejectContactChange)
@@ -199,6 +201,9 @@ type detailUpdate struct {
 	Label      *string `json:"label"`
 	Status     *string `json:"status"`
 	IsApprover *bool   `json:"is_approver"`
+	// ReleaseHeld, together with approving, also releases mail that waited
+	// only because this sender was not approved.
+	ReleaseHeld bool `json:"release_held"`
 }
 
 // updateDetail changes a detail's label, approval status or approver flag.
@@ -227,6 +232,12 @@ func (s *Server) updateDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.ReleaseHeld && in.Status != nil && *in.Status == channel.StatusApproved {
+		if _, err := s.d.Channel.ReleaseFrom(r.Context(), d.IdentifierType, d.Identifier); err != nil {
+			s.fail(w, http.StatusInternalServerError, "approved, but the held mail could not be released")
+			return
+		}
+	}
 	if in.Label != nil {
 		if err := st.SetLabel(r.Context(), id, *in.Label); err != nil {
 			s.contactFail(w, err)
@@ -235,6 +246,27 @@ func (s *Server) updateDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	got, _ := st.GetDetail(r.Context(), id)
 	s.json(w, http.StatusOK, got)
+}
+
+// heldMail says how many received messages wait only for this address to be
+// approved, so the page can offer to release them together with the approval.
+func (s *Server) heldMail(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	d, err := s.d.Channel.Records().Contacts.GetDetail(r.Context(), id)
+	if err != nil {
+		s.contactFail(w, err)
+		return
+	}
+	held, err := s.d.Channel.HeldFrom(r.Context(), d.IdentifierType, d.Identifier)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not check held mail")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]int{"count": len(held)})
 }
 
 // deleteDetail removes one detail.
