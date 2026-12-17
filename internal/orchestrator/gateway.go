@@ -12,6 +12,7 @@ import (
 	"falco/internal/appconfig"
 	"falco/internal/attachments"
 	"falco/internal/content"
+	"falco/internal/embed"
 	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/runner"
@@ -595,6 +596,17 @@ func (g *Gateway) ReadResult(ctx context.Context, resultID string, start, count 
 		return ChunkPage{}, errors.New("result chunk is missing")
 	}
 	return page, nil
+}
+
+// meaningStatus reports the embedding status when the search layer can tell,
+// and nil otherwise, so the agent is never given a guess.
+func (g *Gateway) meaningStatus(ctx context.Context) *embed.MeaningStatus {
+	r, ok := g.search.(MeaningReporter)
+	if !ok {
+		return nil
+	}
+	status := r.MeaningStatus(ctx)
+	return &status
 }
 
 // SearchResults searches with the default mode (see SearchResultsMode).

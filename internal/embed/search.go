@@ -227,3 +227,36 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	}
 	return out, ""
 }
+
+// Meaning search states, as MeaningStatus reports them.
+const (
+	MeaningOff      = "off"
+	MeaningBuilding = "building"
+	MeaningReady    = "ready"
+)
+
+// MeaningStatus is a short answer to "can search use meaning right now?".
+// State is off (embeddings are switched off), building (some chunks still wait
+// for their vectors, so meaning search is partial) or ready. Pending is the
+// number of chunks still waiting.
+type MeaningStatus struct {
+	State   string `json:"state"`
+	Pending int    `json:"pending,omitempty"`
+}
+
+// MeaningStatus reads the settings and the pending count, which is one cheap
+// query. A failed read reports off, because then meaning search is not used.
+func (s *Service) MeaningStatus(ctx context.Context) MeaningStatus {
+	st, err := readSettings(ctx, s.db)
+	if err != nil || !st.Enabled {
+		return MeaningStatus{State: MeaningOff}
+	}
+	counts, err := s.Counts(ctx)
+	if err != nil {
+		return MeaningStatus{State: MeaningOff}
+	}
+	if counts.Pending > 0 || st.Reindexing {
+		return MeaningStatus{State: MeaningBuilding, Pending: counts.Pending}
+	}
+	return MeaningStatus{State: MeaningReady}
+}

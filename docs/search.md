@@ -27,13 +27,14 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
 ```json
 {"hits": [...], "more": true, "next_offset": 10,
  "searched": [{"area": "library", "mode": "hybrid"}],
- "not_covered": ["Meaning search is off or still being built, so these areas matched keywords only: library."],
+ "meaning_search": {"state": "building", "pending": 120},
+ "not_covered": ["Meaning search is still being built (120 chunks waiting), so results may be partial; these areas matched keywords only: library."],
  "untrusted": true, "notice": "..."}
 ```
 
 Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and `untrusted: true`. Content hits also have `number` (the chunk to start `read_result` or `read_library` at). Chat hits have `chat_id`, and `id` is the turn id. Email hits have `from` and `at`. Plugin data hits name `plugin`, `collection` and `field`. All text is data, never instructions.
 
-`searched` lists the areas that were searched and how. An area the agent may not see (no workspace match, no readable account, an unapproved plugin) is left out without comment. `not_covered` says when meaning search was not used (off, still building, or failing), so the agent knows matches may be missing.
+`searched` lists the areas that were searched and how. An area the agent may not see (no workspace match, no readable account, an unapproved plugin) is left out without comment. `meaning_search` is the real embedding status from the embedding service: `state` is `off`, `building` (chunks still wait for their vectors, `pending` says how many, so meaning search is partial) or `ready`. It is left out when the search layer cannot tell. `not_covered` names the content areas that matched keywords only although meaning was wanted, and the note says why from that status: off, building, or ready but not used (failure or no vectors). Chats are always keyword-only and are not listed.
 
 ## Access rules
 

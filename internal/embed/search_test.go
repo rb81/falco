@@ -127,3 +127,27 @@ func TestSearchModes(t *testing.T) {
 		t.Fatalf("bad mode: %v", err)
 	}
 }
+
+// TestMeaningStatus checks the three states: building while chunks wait, ready
+// once the queue is empty, and off when embeddings are switched off.
+func TestMeaningStatus(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := fixture(t)
+	store := s.content
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "x"}, "a waiting note"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.MeaningStatus(ctx); got.State != MeaningBuilding || got.Pending != 1 {
+		t.Fatalf("building: %+v", got)
+	}
+	drain(t, s)
+	if got := s.MeaningStatus(ctx); got.State != MeaningReady || got.Pending != 0 {
+		t.Fatalf("ready: %+v", got)
+	}
+	if _, err := s.Configure(ctx, Update{Enabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.MeaningStatus(ctx); got.State != MeaningOff {
+		t.Fatalf("off: %+v", got)
+	}
+}

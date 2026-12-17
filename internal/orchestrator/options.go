@@ -186,6 +186,14 @@ type Searcher interface {
 	SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (embed.Page, error)
 }
 
+// MeaningReporter is an optional part of a Searcher: it says whether meaning
+// search can be used now. The embedding service is one.
+type MeaningReporter interface {
+	MeaningStatus(ctx context.Context) embed.MeaningStatus
+}
+
+var _ MeaningReporter = (*embed.Service)(nil)
+
 // WithSearch makes result search use meaning as well as keywords.
 func WithSearch(s Searcher) GatewayOption {
 	return func(g *Gateway) { g.search = s }

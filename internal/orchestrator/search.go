@@ -75,9 +75,12 @@ type SearchOutput struct {
 	More       bool            `json:"more"`
 	NextOffset int             `json:"next_offset,omitempty"`
 	Searched   []SearchedArea  `json:"searched"`
-	NotCovered []string        `json:"not_covered,omitempty"`
-	Untrusted  bool            `json:"untrusted"`
-	Notice     string          `json:"notice"`
+	// MeaningSearch is the embedding status (off, building or ready, with the
+	// number of chunks still waiting), present when the loop can tell.
+	MeaningSearch *embed.MeaningStatus `json:"meaning_search,omitempty"`
+	NotCovered    []string             `json:"not_covered,omitempty"`
+	Untrusted     bool                 `json:"untrusted"`
+	Notice        string               `json:"notice"`
 }
 
 // areaHits is what one area gave: its best hits in rank order.
@@ -258,15 +261,16 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 		}
 		add(area, areaHits{hits, more, embed.ModeKeyword, ""})
 	}
-	return mergeAreas(found, order, a.Areas, a.Mode, a.Offset, a.Limit), nil
+	out := mergeAreas(found, order, a.Areas, a.Mode, a.Offset, a.Limit, l.gateway.meaningStatus(ctx))
+	return out, nil
 }
 
 // mergeAreas interleaves the areas' lists round-robin in the fixed area order:
 // every area's best hit, then every area's second best, and so on. Scores of
 // different areas cannot be compared, so rank within an area is what counts,
 // and the order never depends on timing. Chats arrive newest first.
-func mergeAreas(found map[string]areaHits, order, named []string, requested string, offset, limit int) SearchOutput {
-	out := SearchOutput{Hits: []SearchAreaHit{}, Searched: []SearchedArea{}, Untrusted: true, Notice: searchNotice}
+func mergeAreas(found map[string]areaHits, order, named []string, requested string, offset, limit int, meaning *embed.MeaningStatus) SearchOutput {
+	out := SearchOutput{Hits: []SearchAreaHit{}, Searched: []SearchedArea{}, MeaningSearch: meaning, Untrusted: true, Notice: searchNotice}
 	slices.SortFunc(order, func(x, y string) int { return slices.Index(searchAreas, x) - slices.Index(searchAreas, y) })
 	var merged []SearchAreaHit
 	anyMore := false
@@ -300,7 +304,7 @@ func mergeAreas(found map[string]areaHits, order, named []string, requested stri
 		}
 	}
 	if len(notReady) > 0 {
-		out.NotCovered = append(out.NotCovered, "Meaning search is off or still being built, so these areas matched keywords only: "+strings.Join(notReady, ", ")+".")
+		out.NotCovered = append(out.NotCovered, keywordOnlyNote(meaning)+strings.Join(notReady, ", ")+".")
 	}
 	out.NotCovered = append(out.NotCovered, notes...)
 	if offset < len(merged) {
@@ -314,6 +318,21 @@ func mergeAreas(found map[string]areaHits, order, named []string, requested stri
 		out.NextOffset = offset + len(out.Hits)
 	}
 	return out
+}
+
+// keywordOnlyNote explains why content areas matched keywords only, from the
+// embedding status when it is known.
+func keywordOnlyNote(meaning *embed.MeaningStatus) string {
+	const tail = " so these areas matched keywords only: "
+	switch {
+	case meaning == nil:
+		return "Meaning search was not used," + tail
+	case meaning.State == embed.MeaningOff:
+		return "Meaning search is off," + tail
+	case meaning.State == embed.MeaningBuilding:
+		return "Meaning search is still being built (" + strconv.Itoa(meaning.Pending) + " chunks waiting), so results may be partial;" + tail
+	}
+	return "Meaning search is ready but was not used (it failed or found no vectors)," + tail
 }
 
 // searchStoredResults searches the result store once and splits its hits by

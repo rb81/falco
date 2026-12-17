@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"falco/internal/attachments"
+	"falco/internal/content"
+	"falco/internal/embed"
 	"falco/internal/inbox"
 	"falco/internal/library"
 	"falco/internal/mailindex"
@@ -391,5 +393,149 @@ func TestReadChat(t *testing.T) {
 	// A turn id of this chat paired with another chat id does not leak either.
 	if _, err := read(other, hit.ID, 0, 0); err == nil {
 		t.Error("read a turn under the wrong chat")
+	}
+}
+
+// TestContextPrunesSearchOutput checks old `search` answers lose the excerpts
+// that can be read again (stored results, library files, chat turns), keep
+// those that cannot (mail, plugin data), and that the stored history is
+// untouched.
+func TestContextPrunesSearchOutput(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	loop, db, id := f.loop, f.loop.db, f.conv
+	// A long chat turn gives pruning something worth replacing.
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "needle "+strings.Repeat("padding ", 120)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.importInbox(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := loop.claim(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := `{"query":"needle","limit":10}`
+	call, err := loop.saveResponse(ctx, id, owner, "call", "search", args, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := loop.dispatchForConversation(ctx, id, "search", []byte(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.saveResult(ctx, id, owner, call, "search", raw, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.saveResponse(ctx, id, owner, "assistant", "", "old answer", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := loop.release(ctx, id, owner, "completed", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "a later question"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.importInbox(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	history, err := loop.History(ctx, id, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := loopConfig()
+	config.MaxContextBytes = historyBytes(history) - 200
+	config.PruneTriggerPercent, config.PruneTargetPercent = 100, 50
+	pruned, err := NewLoop(ctx, db, loop.gateway, loop.model, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := pruned.contextMessages(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out SearchOutput
+	for _, m := range messages {
+		if m.Kind == "tool" && m.Name == "search" {
+			if err := json.Unmarshal([]byte(m.Content), &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, h := range out.Hits {
+		seen[h.Area] = true
+		switch h.Area {
+		case "email", "plugin_data":
+			if !strings.Contains(h.Excerpt, "needle") || h.ExcerptTruncated {
+				t.Fatalf("%s excerpt must stay: %#v", h.Area, h)
+			}
+		default:
+			if !strings.HasPrefix(h.Excerpt, "Excerpt omitted") || !h.ExcerptTruncated || h.ID == "" {
+				t.Fatalf("%s excerpt not pruned: %#v", h.Area, h)
+			}
+		}
+	}
+	if len(seen) < 6 {
+		t.Fatalf("hits lost: %#v", out)
+	}
+	after, err := loop.History(ctx, id, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range after {
+		if m.Kind == "tool" && m.Name == "search" && m.Content != raw {
+			t.Fatal("stored search answer was changed")
+		}
+	}
+}
+
+// statusSearcher is a result search that finds nothing and reports a fixed
+// embedding status; plainSearcher is the same without a status.
+type statusSearcher struct {
+	plainSearcher
+	status embed.MeaningStatus
+}
+
+func (s statusSearcher) MeaningStatus(context.Context) embed.MeaningStatus { return s.status }
+
+type plainSearcher struct{}
+
+func (plainSearcher) SearchMode(context.Context, string, content.Scope, []string, int, int, string) (embed.Page, error) {
+	return embed.Page{Mode: embed.ModeKeyword}, nil
+}
+
+// TestSearchReportsMeaningStatus checks the embedding status is surfaced as
+// meaning_search and drives the not_covered note: off, building with the
+// pending count, ready, and absent when the search layer cannot tell.
+func TestSearchReportsMeaningStatus(t *testing.T) {
+	f := newSearchFixture(t)
+	args := `{"query":"needle","areas":["research"],"limit":5}`
+	for _, c := range []struct {
+		status embed.MeaningStatus
+		note   string
+	}{
+		{embed.MeaningStatus{State: embed.MeaningOff}, "Meaning search is off"},
+		{embed.MeaningStatus{State: embed.MeaningBuilding, Pending: 42}, "still being built (42 chunks waiting)"},
+		{embed.MeaningStatus{State: embed.MeaningReady}, "ready but was not used"},
+	} {
+		f.loop.gateway.search = statusSearcher{status: c.status}
+		out := f.search(t, args)
+		if out.MeaningSearch == nil || *out.MeaningSearch != c.status {
+			t.Fatalf("%s: meaning_search %#v", c.status.State, out.MeaningSearch)
+		}
+		if len(out.NotCovered) != 1 || !strings.Contains(out.NotCovered[0], c.note) || !strings.Contains(out.NotCovered[0], "research") {
+			t.Fatalf("%s: not_covered %v", c.status.State, out.NotCovered)
+		}
+	}
+	f.loop.gateway.search = plainSearcher{}
+	out := f.search(t, args)
+	if out.MeaningSearch != nil || len(out.NotCovered) != 1 || !strings.Contains(out.NotCovered[0], "was not used,") {
+		t.Fatalf("no status: %#v %v", out.MeaningSearch, out.NotCovered)
+	}
+	f.loop.gateway.search = statusSearcher{status: embed.MeaningStatus{State: embed.MeaningReady}}
+	raw, _ := json.Marshal(f.search(t, `{"query":"needle","areas":["this_chat"],"limit":5}`))
+	if !strings.Contains(string(raw), `"meaning_search"`) {
+		t.Fatalf("status missing from the answer: %s", raw)
 	}
 }

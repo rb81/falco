@@ -240,6 +240,15 @@ and codes), `meaning`, or `hybrid` (both, merged by reciprocal rank; what
 token cost is the excerpts returned. The settings page and the changes that start a re-index are described
 below.
 
+### Meaning status
+
+`Service.MeaningStatus` answers "can search use meaning right now?" with one
+cheap query: `off` (embeddings are switched off), `building` (chunks are still
+`pending`, or a re-index is running, so meaning search is partial; `pending`
+is the count) or `ready`. The agent's `search` tool shows it as
+`meaning_search` and uses it to explain `not_covered` ([search](search.md)). A
+failed read counts as `off`.
+
 ## The settings page
 
 Settings > System > Search index (`GET/PUT /api/embeddings`) shows the on/off
