@@ -34,7 +34,7 @@ func embedServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	s := &Server{d: Deps{Embed: embed.New(db, t.TempDir(), idleEngine{})}}
+	s := &Server{d: Deps{DB: db, Embed: embed.New(db, t.TempDir(), idleEngine{})}}
 	return s
 }
 

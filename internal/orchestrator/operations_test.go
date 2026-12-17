@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"falco/internal/mailindex"
 	"falco/internal/recordsearch"
 	"fmt"
 	"strings"
@@ -270,7 +271,7 @@ func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
-		if len(req.Tools) != len(internalTools)-5 || req.Tools[0].Name != "spawn" ||
+		if len(req.Tools) != len(internalTools)-6 || req.Tools[0].Name != "spawn" ||
 			!json.Valid(req.Tools[0].InputSchema) || req.Tools[0].Description == "" {
 			t.Fatalf("model tools: %#v", req.Tools)
 		}
@@ -449,5 +450,47 @@ func TestSearchRecordsTool(t *testing.T) {
 		if _, _, err := loop.dispatch(ctx, "search_records", []byte(bad)); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
+	}
+}
+
+// fakeMailSearch returns one fixed page and says whether any mail is searchable.
+type fakeMailSearch struct{ available bool }
+
+func (f *fakeMailSearch) MailSearchAvailable(context.Context) bool { return f.available }
+func (f *fakeMailSearch) SearchMail(context.Context, string, int, int, string) (mailindex.Page, error) {
+	return mailindex.Page{Hits: []mailindex.Hit{{MessageID: 7, Excerpt: "text"}}, Untrusted: true, Notice: mailindex.Notice}, nil
+}
+
+// TestSearchMessagesTool checks the tool is offered only when some account's
+// mail can be searched and that its page is marked untrusted.
+func TestSearchMessagesTool(t *testing.T) {
+	ctx := context.Background()
+	loop, _, _ := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{}, nil
+	}), loopConfig())
+	has := func() bool {
+		tools, _ := loop.tools(ctx)
+		for _, tool := range tools {
+			if tool.Name == "search_messages" {
+				return true
+			}
+		}
+		return false
+	}
+	if has() || loop.toolAllowed("search_messages") {
+		t.Fatal("tool offered without a mail search")
+	}
+	fake := &fakeMailSearch{}
+	loop.mailSearch = fake
+	if has() {
+		t.Fatal("tool offered with nothing to search")
+	}
+	fake.available = true
+	out, _, err := loop.dispatch(ctx, "search_messages", []byte(`{"query":"x","limit":5}`))
+	if !has() || err != nil || !strings.Contains(out, `"untrusted":true`) || !strings.Contains(out, `"message_id":7`) {
+		t.Fatalf("dispatch: %q %v", out, err)
+	}
+	if _, _, err := loop.dispatch(ctx, "search_messages", []byte(`{"query":"x","limit":99}`)); err == nil {
+		t.Fatal("accepted a bad limit")
 	}
 }

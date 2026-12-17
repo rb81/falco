@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"falco/internal/mailindex"
 )
 
 // Touch returns the detail for an address, creating a person and a detail when
@@ -129,14 +131,29 @@ func (s *Store) SetDetail(ctx context.Context, id int64, status string, approver
 	if approver {
 		flag = 1
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE contact_details SET status = ?, is_approver = ?, updated_at = ? WHERE id = ?`, status, flag, now(), id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE contact_details SET status = ?, is_approver = ?, updated_at = ? WHERE id = ?`, status, flag, now(), id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// Blocking a sender removes their mail from the search index at once.
+	if status == Blocked {
+		var typ, ident string
+		if err := tx.QueryRowContext(ctx, `SELECT identifier_type, identifier FROM contact_details WHERE id = ?`, id).Scan(&typ, &ident); err != nil {
+			return err
+		}
+		if err := mailindex.PurgeSenderTx(ctx, tx, typ, ident); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SetLabel changes the label of a detail, such as "work" or "personal".

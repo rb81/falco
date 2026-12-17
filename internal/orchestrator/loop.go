@@ -138,6 +138,7 @@ type Loop struct {
 	summaries    ctxprune.SummaryStore
 	timers       *timers.Service
 	recordSearch RecordSearcher
+	mailSearch   MailSearcher
 	// voice reports whether voice mode is on for a conversation; voiceText is
 	// the fixed instruction used then. Both are set by trusted configuration.
 	voice     func(conversationID string) bool

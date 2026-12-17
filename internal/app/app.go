@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"falco/internal/mailindex"
 	"falco/internal/records"
 	"falco/internal/recordsearch"
 	"fmt"
@@ -231,6 +232,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	chn := channel.New(engine, pluginStore, policy, chanRecords, channel.Options{
 		Judge:  guardian.New(guardSrc),
 		Notify: a.notifyInbound,
+		Search: a.Embed,
 	})
 	a.receiver = channel.NewReceiver(chn, channel.ReceiverOptions{})
 	// Calendar tools follow each instance's stored access level; do this
@@ -446,8 +448,10 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(5)
+	wg.Add(6)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
+	// Index mail received before search existed; later mail is indexed as it arrives.
+	go func() { defer wg.Done(); mailindex.Run(ctx, a.DB, time.Second) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()

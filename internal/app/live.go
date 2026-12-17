@@ -156,6 +156,7 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 	},
 		orchestrator.WithTimers(a.timers),
 		orchestrator.WithRecordSearch(a.recordSearch),
+		orchestrator.WithMailSearch(a.channel),
 		orchestrator.WithAttachments(a.attachments),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
 		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),

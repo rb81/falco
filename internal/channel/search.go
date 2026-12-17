@@ -1,0 +1,135 @@
+// This file lets the agent search received mail. It is the adapter's door to
+// the mail index (internal/mailindex): the index holds only accepted mail, and
+// this file decides, on every search, whose mail the agent may see. An account
+// is searched only if it could be read with the read-only get_message tool:
+// enabled, approved at its current version, a channel that receives mail, and
+// an access level that allows reading, with that tool approved. Every hit is
+// checked again against the message log, so a message that was rejected or
+// whose sender was blocked since indexing is never returned. Nothing here
+// names a provider. Mail text is untrusted data and the page says so.
+package channel
+
+import (
+	"context"
+	"strings"
+	"unicode/utf8"
+
+	"falco/internal/contacts"
+	"falco/internal/content"
+	"falco/internal/embed"
+	"falco/internal/mailindex"
+	"falco/internal/plugins"
+)
+
+// MailSearcher is the content search the adapter relies on; the embedding
+// service is one.
+type MailSearcher interface {
+	SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (embed.Page, error)
+}
+
+// searchableAccounts lists the accounts whose mail the agent may search, by
+// instance id, with their display names.
+func (c *Client) searchableAccounts(ctx context.Context) (map[string]string, error) {
+	insts, err := c.plugins.ListInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, inst := range insts {
+		if !inst.Enabled || inst.ApprovedDigest != inst.PluginDigest {
+			continue
+		}
+		_, p, err := c.instance(ctx, inst.ID)
+		if err != nil || p.Meta.Inbound == nil {
+			continue
+		}
+		if !c.mayReadMail(ctx, inst, p) {
+			continue
+		}
+		out[inst.ID] = inst.Name
+	}
+	return out, nil
+}
+
+// mayReadMail applies the same gate as the get_message tool: the access level
+// must offer it and its stored approval must be current.
+func (c *Client) mayReadMail(ctx context.Context, inst plugins.Instance, p plugins.Plugin) bool {
+	tools, err := Tools(inst.ID, inst.Name, inst.Access, p.Meta)
+	if err != nil {
+		return false
+	}
+	for _, t := range tools {
+		if t.Name == OpGetMessage {
+			return c.checkApproved(ctx, inst, p, t) == nil
+		}
+	}
+	return false
+}
+
+// MailSearchAvailable reports whether any account's mail could be searched, so
+// the agent only gets the tool when it can do something.
+func (c *Client) MailSearchAvailable(ctx context.Context) bool {
+	if c == nil || c.opts.Search == nil {
+		return false
+	}
+	a, err := c.searchableAccounts(ctx)
+	return err == nil && len(a) > 0
+}
+
+// SearchMail looks for text in received mail the agent may read.
+func (c *Client) SearchMail(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error) {
+	page := mailindex.Page{Hits: []mailindex.Hit{}, Untrusted: true, Notice: mailindex.Notice, Mode: "keyword"}
+	if c == nil || c.opts.Search == nil {
+		return page, nil
+	}
+	accounts, err := c.searchableAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return page, err
+	}
+	var prefixes []string
+	for id := range accounts {
+		if len(prefixes) == content.MaxRefPrefixes {
+			break
+		}
+		prefixes = append(prefixes, mailindex.RefPrefix(id))
+	}
+	// Mail belongs to no workspace, so it is searched as global content.
+	found, err := c.opts.Search.SearchMode(ctx, query, content.Scope{Everywhere: true, RefPrefixes: prefixes}, []string{mailindex.Kind}, offset, limit, mode)
+	if err != nil {
+		return mailindex.Page{}, err
+	}
+	page.More, page.Mode, page.Note = found.More, found.Mode, found.Note
+	for _, h := range found.Hits {
+		instance, id, ok := mailindex.ParseRef(h.Item.Ref)
+		name, known := accounts[instance]
+		if !ok || !known {
+			continue
+		}
+		m, err := c.store.GetMessage(ctx, id)
+		if err != nil || m.Direction != "in" || m.Status != MsgReceived || m.InstanceID != instance {
+			continue
+		}
+		hit := mailindex.Hit{MessageID: id, Account: name, InstanceID: instance, Subject: m.Subject, ReceivedAt: m.CreatedAt, Role: c.senderRole(ctx, m)}
+		if len(m.Recipients) > 0 {
+			r := m.Recipients[0]
+			if d, err := c.store.Contacts.FindDetail(ctx, r.IdentifierType, r.Identifier); err == nil && d.Status == contacts.Blocked {
+				continue
+			}
+			hit.From, hit.Name = r.Identifier, r.Name
+		}
+		text := h.Text
+		if hit.ExcerptTruncated = len(text) > mailindex.MaxSnippetBytes; hit.ExcerptTruncated {
+			end := mailindex.MaxSnippetBytes
+			for end > 0 && !utf8.RuneStart(text[end]) {
+				end--
+			}
+			text = text[:end]
+		}
+		hit.Excerpt = strings.ToValidUTF8(text, "")
+		page.Hits = append(page.Hits, hit)
+	}
+	if page.More {
+		page.NextOffset = offset + len(found.Hits)
+	}
+	return page, nil
+}

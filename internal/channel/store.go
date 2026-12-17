@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"falco/internal/contacts"
+	"falco/internal/mailindex"
 )
 
 // Contact and message states.
@@ -116,7 +117,8 @@ func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	return m, nil
 }
 
-// CreateMessage stores a new message and returns its id. A repeated
+// CreateMessage stores a new message and returns its id; a received message is
+// indexed for search in the same transaction. A repeated
 // idempotency key returns ErrDuplicate, so a retried timer cannot send twice.
 func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 	rec, err := json.Marshal(m.Recipients)
@@ -124,7 +126,12 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		return 0, err
 	}
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, m.Auth, ts, ts)
 	if err != nil {
@@ -133,7 +140,15 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		}
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	// Accepted mail is indexed in the same transaction as the row.
+	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 // GetMessage loads one message.
@@ -177,14 +192,23 @@ func (s *Store) SetMessage(ctx context.Context, id int64, from []string, status,
 	for _, f := range from {
 		args = append(args, f)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE channel_messages SET status = ?, provider_ref = ?, detail = ?, updated_at = ? WHERE id = ? AND status IN (`+marks+`)`, args...)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE channel_messages SET status = ?, provider_ref = ?, detail = ?, updated_at = ? WHERE id = ? AND status IN (`+marks+`)`, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// Releasing a quarantined message indexes it; rejecting one removes it, at once.
+	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RecoverSending marks messages left in "sending" (the app stopped mid-send) as

@@ -92,6 +92,7 @@ Rules the adapter enforces, whatever the plugin says:
   its id and the sender's address, never the subject or body. The agent reads
   accepted mail with `list_messages` and `get_message`; the result is marked as
   untrusted.
+- Accepted mail is also searchable with `search_messages` ([mail-search.md](mail-search.md)), under the same access rules.
 - A quarantined message is invisible to the agent. The user can release it,
   discard it or block the sender on the Review page.
 - A sender never seen before becomes a pending contact. Only mail from an

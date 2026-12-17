@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"falco/internal/embed"
+	"falco/internal/mailindex"
 )
 
 // embedModelJSON describes one model that can be chosen.
@@ -56,6 +57,10 @@ type embedStateJSON struct {
 	ETASeconds      int              `json:"eta_seconds"`
 	LastError       string           `json:"last_error"`
 	Download        *embedDownload   `json:"download"`
+	// MailIndexed and MailTotal count accepted received mail that is searchable
+	// and that exists; the gap is what the background backfill still has to do.
+	MailIndexed int `json:"mail_indexed"`
+	MailTotal   int `json:"mail_total"`
 }
 
 // embedDownload is the progress of the model download, if one ran lately.
@@ -112,6 +117,9 @@ func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	if rt, ok := s.d.Embed.Runtime(); ok {
 		out.EngineBytes, out.EngineHost, out.EngineManaged = rt.Bytes, rt.Host(), s.d.Embed.ManagesEngine()
+	}
+	if s.d.DB != nil {
+		out.MailIndexed, out.MailTotal, _ = mailindex.Counts(r.Context(), s.d.DB)
 	}
 	if d := st.Download; d != nil {
 		out.Download = &embedDownload{Model: d.Model, Done: d.Done, Total: d.Total, Error: d.Err, Finished: d.Finished}

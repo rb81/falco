@@ -73,7 +73,9 @@ before its final answer.
 | `result_info` | `result_id` |
 | `read_result` | `result_id`, `start`, `count` |
 | `search_results` | `query`, `offset`, `limit`, optional `mode` (`auto`, `keyword`, `meaning`, `hybrid`) |
-| `search_conversation` | `conversation_id` (optional, defaults to this chat), `query`, `after_id`, `limit` |
+| `search_conversation` | `conversation_id` (optional: this chat by default, `others` for the user's other chats, or a chat id), `query`, `after_id`, `limit` |
+| `search_records` | `query`, `limit` (only when a plugin account stores searchable records; see [plugin records](plugin-records.md)) |
+| `search_messages` | `query`, `mode`, `offset`, `limit` (only when an account's mail may be read; see [mail search](mail-search.md)) |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `timer_list` | `limit` |
 | `timer_cancel` | `id` |

@@ -7,6 +7,7 @@ import (
 	"falco/internal/content"
 	"falco/internal/ctxprune"
 	"falco/internal/embed"
+	"falco/internal/mailindex"
 	"falco/internal/recordsearch"
 	"falco/internal/timers"
 
@@ -148,6 +149,19 @@ type RecordSearcher interface {
 // WithRecordSearch enables the search_records tool for the chat agent.
 func WithRecordSearch(r RecordSearcher) LoopOption {
 	return func(l *Loop) { l.recordSearch = r }
+}
+
+// MailSearcher searches received mail for the agent. The channel adapter is
+// the implementation; it decides which accounts the agent may read.
+type MailSearcher interface {
+	// MailSearchAvailable reports whether any account's mail can be searched.
+	MailSearchAvailable(ctx context.Context) bool
+	SearchMail(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error)
+}
+
+// WithMailSearch enables the search_messages tool for the chat agent.
+func WithMailSearch(m MailSearcher) LoopOption {
+	return func(l *Loop) { l.mailSearch = m }
 }
 
 // Searcher finds content by meaning and keyword. The embedding service is one.

@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/mailindex"
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginrt"
 	"falco/internal/records"
@@ -840,6 +841,9 @@ func (s *Store) DeleteInstance(ctx context.Context, instanceID string) error {
 			return fmt.Errorf("%w: instance %q is still in use: %v", ErrConflict, instanceID, err)
 		}
 		if _, err := records.PurgeTx(ctx, tx, instanceID); err != nil {
+			return err
+		}
+		if err := mailindex.PurgeInstanceTx(ctx, tx, instanceID); err != nil {
 			return err
 		}
 		for _, ref := range refs {

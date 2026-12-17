@@ -70,7 +70,7 @@ async function searchTab(box) {
       body: [
         settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
         h("div", { class: "form-grid" }, field("Model", pick.el, m.name + ", " + searchSize(m.bytes) + ", " + m.licence + "."), field("Vector size", dimsPick.el, "The default suits most people.")),
-        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Only content that agents and workers may search is embedded; secrets and plugin settings are not.")] });
+        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Only content that agents and workers may search is embedded, including the sender, subject and text of mail you have accepted (never held or rejected mail); secrets and plugin settings are not.")] });
   }
 
   // modelCard shows whether the engine and the model file are on disk and
@@ -121,7 +121,8 @@ async function searchTab(box) {
       d.engine === "error" ? h("p", { class: "notice bad", role: "alert" }, "The embedding engine could not run: " + (d.detail || d.last_error || "unknown reason") + ". Search uses keywords until it works.") : null,
       d.enabled && d.engine !== "error" && d.last_error ? h("p", { class: "notice warn", role: "status" }, d.last_error) : null,
       d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + " pieces could not be embedded. They are still found by keyword. " + Object.entries(d.failures || {}).map(([k, n]) => n + "× " + k).join("; ")) : null,
-      settingsFacts([["Pieces stored", String(d.total)], ["Embedded", String(d.done)], ["Waiting", String(d.pending)], ["Empty, skipped", String(d.skipped)], ["Failed", String(d.failed)]])];
+      settingsFacts([["Pieces stored", String(d.total)], ["Embedded", String(d.done)], ["Waiting", String(d.pending)], ["Empty, skipped", String(d.skipped)], ["Failed", String(d.failed)],
+        ["Received mail indexed", d.mail_indexed + " of " + d.mail_total]])];
     const clear = button("Clear embeddings", async (e) => {
       if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
         await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared. Rebuilding.");

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"falco/internal/mailindex"
 	"falco/internal/records"
 	"falco/internal/secrets"
 )
@@ -149,6 +150,9 @@ func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
 		}
 		for _, id := range instanceIDs {
 			if _, err := records.PurgeTx(ctx, tx, id); err != nil {
+				return err
+			}
+			if err := mailindex.PurgeInstanceTx(ctx, tx, id); err != nil {
 				return err
 			}
 		}
