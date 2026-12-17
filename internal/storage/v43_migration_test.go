@@ -23,6 +23,9 @@ func TestUpgradeToV43MovesLibraryTags(t *testing.T) {
 	}
 	for _, stmt := range []string{
 		`DROP TABLE library_file_workspaces`,
+		// Put the version 42 column back so the old shape can be loaded.
+		`ALTER TABLE library_files ADD COLUMN workspace_id TEXT CHECK(workspace_id IS NULL OR length(CAST(workspace_id AS BLOB)) BETWEEN 1 AND 128)`,
+		`CREATE INDEX library_files_workspace ON library_files(workspace_id)`,
 		`INSERT INTO workspaces(id, name, name_key, created_at, updated_at) VALUES ('w1', 'Work', 'work', 'now', 'now')`,
 		`PRAGMA foreign_keys = OFF`,
 		`INSERT INTO library_files(id, name, size, hash, workspace_id, status, data, created_at, updated_at) VALUES
@@ -56,8 +59,8 @@ func TestUpgradeToV43MovesLibraryTags(t *testing.T) {
 	if got := rows(`SELECT count(*) FROM library_files`); got != "3" {
 		t.Fatalf("files kept = %s", got)
 	}
-	if got := rows(`SELECT count(*) FROM library_files WHERE workspace_id IS NOT NULL`); got != "0" {
-		t.Fatalf("old column still used: %s", got)
+	if got := rows(`SELECT count(*) FROM pragma_table_info('library_files') WHERE name = 'workspace_id'`); got != "0" {
+		t.Fatalf("old column still present: %s", got)
 	}
 	if got := rows(`SELECT workspace FROM content_items WHERE kind = 'library'`); got != "" {
 		t.Fatalf("library text still tagged %q", got)

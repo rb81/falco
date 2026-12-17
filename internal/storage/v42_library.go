@@ -37,7 +37,6 @@ func migrateV42(ctx context.Context, tx *sql.Tx, version int) error {
  updated_at TEXT NOT NULL
 )`,
 		`CREATE INDEX IF NOT EXISTS library_files_status ON library_files(status, created_at)`,
-		`CREATE INDEX IF NOT EXISTS library_files_workspace ON library_files(workspace_id)`,
 		"PRAGMA user_version = 42",
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
