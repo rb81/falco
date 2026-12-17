@@ -136,6 +136,8 @@ per card.
 
 ## Lists and tables
 
+**Tag chips** (`.tag-chips` with `.tag-chip`, and `.global` for the Global one) show which scopes an object belongs to, inside a table cell. They are static, use only tokens and never carry meaning by colour alone. Changing them opens a dialog with a labelled `fieldset` of checkboxes.
+
 A collection of simple records is a **table** (`dataTable(columns, items,
 opts)`), the same one used by Tasks. One record per row, one line per row,
 each fact in its own column: name first (600), then status pill, then plain

@@ -5,7 +5,7 @@ A workspace groups chats and gives the chat agent extra instructions in them.
 
 - A chat is in no workspace or in one. New chats, and chats from channels, start
   in none. A chat can be moved to another workspace or out of one at any time.
-- Deleting a workspace never deletes chats; they move to "no workspace". If it has Library files, the user must choose to delete them or keep them as global files (see [library](library.md)).
+- Deleting a workspace never deletes chats; they move to "no workspace". If it has Library files that belong only to it, the user must choose to delete them or keep them as global files; files shared with other workspaces just lose this tag (see [library](library.md)).
 - Name: one line, up to 80 bytes, unique ignoring case. Instructions: up to
   16 KiB of valid UTF-8 without NUL bytes; empty is allowed; never truncated.
   At most 200 workspaces.
