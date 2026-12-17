@@ -23,7 +23,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	var skillState skillContext
 	var progress strings.Builder
 	historyBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
-	var calls, repeats int
+	var calls, repeats, seq int
 	var previous string
 	// A worker handed files can read their stored text even without other tools.
 	fileIDs, _ := r.workers.AttachmentIDs(ctx, worker.ID)
@@ -72,7 +72,18 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			}
 			def.Tools = append(def.Tools, ReadResultTool)
 		}
-		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, len(worker.Definition.Goal)+len(worker.Definition.Instructions))
+		stampRefs(worker.ID, messages, &seq)
+		fixedBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
+		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, fixedBytes)
+		if err == nil {
+			// Keep the compacted history, so the next call starts from it and
+			// a long run never reaches the history ceiling.
+			messages = viewMessages
+			historyBytes = fixedBytes
+			for _, m := range messages {
+				historyBytes += messageSize(m)
+			}
+		}
 		if err != nil {
 			if errors.Is(err, ErrLimited) {
 				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: err}
@@ -284,7 +295,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		// cut, and the note says how to read the rest.
 		message.Text = inlineText(text, saved.ID)
 		size := len(message.Text) + len(message.Tool) + 2*len(message.ToolCallID) + len(message.Arguments) + len(message.ResultID)
-		if historyBytes+size > maxHistoryBytes || len(messages) >= maxMessages {
+		if historyBytes+size > r.historyCeiling() || len(messages) >= maxMessages {
 			return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: ErrLimited}
 		}
 		historyBytes += size
@@ -418,7 +429,7 @@ func (r *Runner) loadGuidance(ctx context.Context, id string, messages *[]Messag
 			return ids, false, nil
 		}
 		for _, item := range guidance {
-			if *size+len(item.Content) > maxHistoryBytes || len(*messages) >= maxMessages {
+			if *size+len(item.Content) > r.historyCeiling() || len(*messages) >= maxMessages {
 				return nil, false, ErrLimited
 			}
 			*messages = append(*messages, Message{Kind: "guidance", Text: item.Content})

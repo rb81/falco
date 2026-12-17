@@ -151,7 +151,7 @@ func (r *Runner) activate(ctx context.Context, id string, state *skillContext, b
 		strings.TrimSpace(skill.Core.Text) == "" || strings.TrimSpace(skill.Core.Version) == "" {
 		return skills.ErrInvalid
 	}
-	if baseBytes+skillBytes(skill) > maxHistoryBytes {
+	if baseBytes+skillBytes(skill) > r.historyCeiling() {
 		return ErrLimited
 	}
 	next := skillContext{
@@ -213,8 +213,9 @@ func (state *skillContext) evictable(keep string) int {
 // Fixed worker 80/60 thresholds are interim, not configurable central pruning.
 func (r *Runner) pruneSkills(state *skillContext, baseBytes int, keep string) error {
 	size := state.contextBytes(baseBytes)
-	if size > maxHistoryBytes*80/100 {
-		for len(state.active) > 0 && size > maxHistoryBytes*60/100 {
+	ceiling := r.historyCeiling()
+	if size > ceiling*80/100 {
+		for len(state.active) > 0 && size > ceiling*60/100 {
 			position := state.evictable(keep)
 			if position < 0 {
 				break
@@ -223,7 +224,7 @@ func (r *Runner) pruneSkills(state *skillContext, baseBytes int, keep string) er
 			size = state.contextBytes(baseBytes)
 		}
 	}
-	for len(state.active) > 0 && size > maxHistoryBytes {
+	for len(state.active) > 0 && size > ceiling {
 		position := state.evictable("")
 		if position < 0 {
 			break
@@ -231,7 +232,7 @@ func (r *Runner) pruneSkills(state *skillContext, baseBytes int, keep string) er
 		state.evict(position)
 		size = state.contextBytes(baseBytes)
 	}
-	if size > maxHistoryBytes || len(state.evicted) > skills.MaxBundleSkills {
+	if size > ceiling || len(state.evicted) > skills.MaxBundleSkills {
 		return ErrLimited
 	}
 	return nil

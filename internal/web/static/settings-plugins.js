@@ -90,7 +90,8 @@ async function reviewUpload(file) {
   const token = up.data.token || "";
   const blocked = !!rv.blocked || !token;
   const repo = rv.repo ? safeRepo(rv.repo) : null;
-  const rows = [["Maker", rv.author || "Unknown"], ["Published", rv.published || "Unknown"], ["Licence", rv.licence || "Not stated"],
+  const maker = rv.author_url ? safeRepo(rv.author_url) : null;
+  const rows = [["Maker", maker ? h("a", { href: maker, target: "_blank", rel: "noopener noreferrer" }, rv.author || maker) : rv.author || "Unknown"], ["Published", rv.published || "Unknown"], ["Licence", rv.licence || "Not stated"],
     ["Source", repo ? h("a", { href: repo, target: "_blank", rel: "noopener noreferrer" }, repo) : rv.repo ? "Not a valid https link" : "Not stated"],
     ["Fingerprint", h("code", {}, String(rv.digest || "").replace(/^sha256:/, "").slice(0, 12))]];
   const result = await openDialog("Add " + (rv.name || "a plugin") + (rv.version ? " " + rv.version : ""), (done) => {

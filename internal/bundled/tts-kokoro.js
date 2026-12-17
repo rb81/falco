@@ -2,8 +2,9 @@
 ---
 id: tts-kokoro
 name: Text to speech (small open model)
-version: 1.0.2
-author: Falco
+version: 1.0.3
+author: Rakan Brahedni
+author_url: https://github.com/rb81
 published: "2026-12-16"
 licence: Apache-2.0
 adapter: voice

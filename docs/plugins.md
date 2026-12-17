@@ -60,7 +60,8 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
 
 ## Upgrading instances
 
-When a newer built-in version is installed, `UpgradeInstances` moves each
+When a newer version of a plugin is installed (bundled, or a newer zip the user
+added and reviewed), `UpgradeInstances` moves each
 instance and migrates its settings with the plugin's `upgrades` rules (see
 `plugin-metadata.md`). It moves an instance by itself only when the new version
 asks for no permission beyond the old one; the approval is then pinned to the
@@ -72,9 +73,12 @@ all show an **Update** button (`POST /api/instances/{id}/upgrade`), because they
 build their rows with `viewOf` (a test enforces this). An instance never
 upgrades if the new version drops one of its secrets or the migrated settings
 are invalid; `PendingUpgrade.Blocked` then says why and the page shows it, so
-nothing stays behind silently. Only built-in plugins upgrade. A newer version
-with no automatic path (for example a non-built-in row) is also listed, as
-blocked, rather than hidden.
+nothing stays behind silently. Every plugin upgrades, but only within its own
+origin: an official plugin never moves to a user-added one or the reverse. A
+newer version with no automatic path is listed as blocked, rather than hidden.
+For a user-added plugin the review the user approved when adding the new zip
+stands in for the per-instance approval, so unchanged permissions move on
+their own and added ones wait.
 
 Updates are shown in four places: an **Update available** pill and an **Update**
 button on every instance row, a count pill per plugin in Settings, Plugins, a

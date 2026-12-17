@@ -2,8 +2,9 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.7.0
-author: Falco
+version: 1.7.1
+author: Rakan Brahedni
+author_url: https://github.com/rb81
 published: "2026-12-16"
 licence: Apache-2.0
 adapter: inference

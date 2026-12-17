@@ -1,8 +1,9 @@
 # Context pruning (`internal/ctxprune`)
 
 One shared strategy keeps model context inside the model's window for both the
-orchestrator and workers. Pruning changes only what the model sees; stored
-messages, results and logs are never changed.
+orchestrator and workers. Stored messages, results and logs are never changed. The
+orchestrator prunes only what the model sees; a worker also keeps the pruned
+form as its in-memory history, so a long run never hits a fixed size ceiling.
 
 ## Use
 

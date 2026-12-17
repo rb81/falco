@@ -383,3 +383,39 @@ func TestResumeOnlyLimitedOrInterrupted(t *testing.T) {
 		t.Fatalf("missing worker: %v", err)
 	}
 }
+
+// TestResumeNoteIncludesLatestSummary checks that a resumed worker is given its
+// own latest context summary, which covers work the recent-call lists cannot.
+func TestResumeNoteIncludesLatestSummary(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "workers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	w, err := store.Create(ctx, definition("Search"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `CREATE TABLE context_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for i, text := range []string{"older notes", "newest notes"} {
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO context_summaries(key, scope, text, created_at) VALUES (?, ?, ?, 'x')`, fmt.Sprint(i), "worker:"+w.ID, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Finish(ctx, w.ID, LimitReached, ToolLimit, "ran out", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Resume(ctx, w.ID, 40, 300); err != nil {
+		t.Fatal(err)
+	}
+	note, _ := store.PendingGuidance(ctx, w.ID, 10)
+	if len(note) != 1 || !strings.Contains(note[0].Content, "newest notes") || strings.Contains(note[0].Content, "older notes") {
+		t.Fatalf("progress note: %#v", note)
+	}
+}

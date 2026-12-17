@@ -48,6 +48,7 @@ type Review struct {
 	Adapter     string        `json:"adapter"`
 	Purpose     string        `json:"purpose"`
 	Author      string        `json:"author"`
+	AuthorURL   string        `json:"author_url,omitempty"`
 	Repo        string        `json:"repo,omitempty"`
 	Published   string        `json:"published"`
 	Licence     string        `json:"licence,omitempty"`
@@ -85,7 +86,7 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 	m := p.Meta
 	r := &Review{
 		ID: m.ID, Name: m.Name, Version: m.Version, Adapter: m.Adapter, Purpose: m.Purpose,
-		Author: m.Author, Repo: m.Repo, Published: m.Published, Licence: m.Licence,
+		Author: m.Author, AuthorURL: m.AuthorURL, Repo: m.Repo, Published: m.Published, Licence: m.Licence,
 		Digest: hex.EncodeToString(p.Digest[:]),
 		Files:  []FileInfo{{PluginFile, len(p.Source)}},
 	}
@@ -311,6 +312,7 @@ func declaredHosts(m *pluginmeta.Metadata) func(string) bool {
 		}
 	}
 	addURL(m.Repo)
+	addURL(m.AuthorURL)
 	for _, s := range m.Settings {
 		if s.Default.Kind != 0 && s.Type == "url" {
 			var v string

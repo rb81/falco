@@ -21,6 +21,9 @@ const (
 	progressResults = 6
 	// progressExcerpt is the most text quoted from one earlier tool result.
 	progressExcerpt = 500
+	// maxProgressSummary is the most text quoted from the worker's latest
+	// context summary, which covers the work the recent lists below do not.
+	maxProgressSummary = 3000
 )
 
 // cutText shortens text to at most size bytes without splitting a character.
@@ -34,11 +37,32 @@ func cutText(text string, size int) string {
 	return text[:size] + "…"
 }
 
+// latestSummary returns the newest context summary of a worker, or "". The
+// summary tables are created on demand, so a missing table means no summary.
+func latestSummary(ctx context.Context, tx *sql.Tx, id string) (string, error) {
+	var text string
+	err := tx.QueryRowContext(ctx, `SELECT text FROM context_summaries WHERE scope = ? ORDER BY id DESC LIMIT 1`, "worker:"+id).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) || (err != nil && strings.Contains(err.Error(), "no such table")) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read worker summary: %w", err)
+	}
+	return text, nil
+}
+
 // progressNote describes what a worker already did, from its logs and results.
 func progressNote(ctx context.Context, tx *sql.Tx, id, why string) (string, error) {
 	var b strings.Builder
 	b.WriteString(why + " Carry on from your earlier progress instead of starting again. ")
 	b.WriteString("You no longer see your earlier messages, so here is what you did.\n")
+	summary, err := latestSummary(ctx, tx, id)
+	if err != nil {
+		return "", err
+	}
+	if summary != "" {
+		b.WriteString("Your own notes on the work before that:\n" + cutText(summary, maxProgressSummary) + "\n")
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT kind, name, detail FROM (
 		SELECT id, kind, name, detail FROM worker_call_logs
 		WHERE worker_id = ? AND kind IN ('tool_call', 'tool_error') ORDER BY id DESC LIMIT ?) ORDER BY id`, id, progressCalls)

@@ -2,8 +2,9 @@
 ---
 id: imap
 name: Email (IMAP)
-version: 1.3.0
-author: Falco
+version: 1.3.1
+author: Rakan Brahedni
+author_url: https://github.com/rb81
 published: "2026-12-16"
 licence: Apache-2.0
 adapter: channel

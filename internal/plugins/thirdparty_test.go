@@ -102,3 +102,28 @@ func TestThirdPartyFilesAndRemoval(t *testing.T) {
 		t.Fatal("the event log must not be editable")
 	}
 }
+
+// TestThirdPartyInstancesUpgrade checks that an instance of a user-added
+// plugin moves to a newer version of the same plugin, like an official one.
+func TestThirdPartyInstancesUpgrade(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newPluginFixture(t)
+	if _, err := s.InstallThirdParty(ctx, ThirdPartyInput{Source: userPlugin("mine", "1.0.0")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateInstance(ctx, CreateInstanceInput{
+		ID: "m1", PluginID: "mine", PluginVersion: "1.0.0", Name: "mine",
+		Settings: map[string]any{"base_url": "https://example.com", "api_key": "secret-value-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InstallThirdParty(ctx, ThirdPartyInput{Source: userPlugin("mine", "1.1.0")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpgradeInstances(ctx, "mine", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	if inst, err := s.GetInstance(ctx, "m1"); err != nil || inst.PluginVersion != "1.1.0" {
+		t.Fatalf("instance did not move: %+v %v", inst, err)
+	}
+}

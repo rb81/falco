@@ -46,7 +46,8 @@ guaranteed.
 At startup, `Recover` requeues workers that were running, plus workers that
 failed as `interrupted` in the last 24 hours (a graceful shutdown ends the
 running worker that way). Each gets a progress note built from its last tool
-calls and results, so the next run knows what was already done, and a handoff
+calls and results, plus the worker's latest context summary (its own notes on
+older work), so the next run knows what was already done, and a handoff
 so the conversation's agent is told. Queued workers and unacknowledged
 guidance remain stored.
 Call it only after establishing exclusive ownership of the application:

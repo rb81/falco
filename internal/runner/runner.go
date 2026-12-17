@@ -22,11 +22,14 @@ import (
 const (
 	maxConcurrency  = 64
 	maxHistoryBytes = 512 << 10
-	maxMessages     = 4096
-	maxOutputBytes  = 16 << 20
-	maxSummaryBytes = 32768
-	maxArgsBytes    = 32768
-	persistTimeout  = 10 * time.Second
+	// maxWindowHistoryBytes bounds the in-memory history of a worker whose
+	// model has a large window; compaction keeps it far below this in practice.
+	maxWindowHistoryBytes = 8 << 20
+	maxMessages           = 4096
+	maxOutputBytes        = 16 << 20
+	maxSummaryBytes       = 32768
+	maxArgsBytes          = 32768
+	persistTimeout        = 10 * time.Second
 )
 
 // ErrLimited reports that an execution reached a configured or safety limit.
@@ -82,6 +85,11 @@ type Message struct {
 	ChunkCount int
 	Incomplete bool
 	Truncated  bool
+	// Ref names the message for summary sources. It stays the same when
+	// earlier messages are compacted away, so a summary can always be traced.
+	Ref string
+	// Summary marks a stored summary that replaced older messages.
+	Summary bool
 }
 
 // ToolCall is one named operation with a JSON object as arguments.

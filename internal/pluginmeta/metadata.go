@@ -27,10 +27,11 @@ type Metadata struct {
 	Version string `yaml:"version"`
 	Adapter string `yaml:"adapter"`
 	Purpose string `yaml:"purpose"`
-	// Author, Repo, Published and Licence say who made the plugin and where its
-	// code can be read. They are optional here; a plugin added by the user
-	// must state author and published (see the pluginpkg package).
+	// Author, AuthorURL, Repo, Published and Licence say who made the plugin
+	// and where its code can be read. They are optional here; a plugin added
+	// by the user must state author and published (see the pluginpkg package).
 	Author       string      `yaml:"author"`
+	AuthorURL    string      `yaml:"author_url"`
 	Repo         string      `yaml:"repo"`
 	Published    string      `yaml:"published"`
 	Licence      string      `yaml:"licence"`

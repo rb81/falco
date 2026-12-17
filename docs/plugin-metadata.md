@@ -95,8 +95,10 @@ code before a plugin is run.
 ## Provenance
 
 Plugins added by the user must also give `author` (text, up to 100 characters)
-and `published` (a quoted `"YYYY-MM-DD"` date). `repo` (an https URL, no
-credentials) and `licence` are optional. They are shown in the review the user
+and `published` (a quoted `"YYYY-MM-DD"` date). `author_url` (a link to the
+author), `repo` (the code) and `licence` are optional; both URLs must be https
+with no credentials. Bundled plugins name Rakan Brahedni and
+`https://github.com/rb81`. They are shown in the review the user
 approves.
 
 ## Upgrades

@@ -1,7 +1,9 @@
 // This file connects the runner to the shared context pruning in internal/ctxprune.
 //
-// Pruning only changes the messages sent to the model for one call. The
-// runner's own history, call log and stored results are never modified, so the
+// Pruning compacts the worker's in-memory history: shortened tool results
+// become placeholders and the oldest messages can become a stored summary.
+// This keeps a long run inside the model window without hitting a fixed
+// history ceiling. The call log and stored results are never modified, so the
 // full output stays available by result ID.
 package runner
 
@@ -38,8 +40,39 @@ func (r *Runner) pruningConfig() *ctxprune.Config {
 	return &cfg
 }
 
-// pruneMessages returns the messages to send for one model call. fixedBytes is
-// the size of the goal and instructions that are sent in addition to messages.
+// historyCeiling is the most history, in bytes, a worker may hold. Without
+// pruning it is a fixed 512 KiB. With pruning it follows the model window, so a
+// worker on a large-window model is not cut short before pruning has acted.
+func (r *Runner) historyCeiling() int {
+	cfg := r.pruningConfig()
+	if cfg == nil {
+		return maxHistoryBytes
+	}
+	return min(max(maxHistoryBytes, cfg.Policy.WindowTokens*3), maxWindowHistoryBytes)
+}
+
+// messageSize is the size a history message counts against the ceiling.
+func messageSize(m Message) int {
+	if m.Kind != "tool" {
+		return len(m.Text)
+	}
+	return len(m.Text) + len(m.Tool) + 2*len(m.ToolCallID) + len(m.Arguments) + len(m.ResultID)
+}
+
+// stampRefs gives every message without one a stable reference. seq counts the
+// messages of this run, so references stay unique after compaction.
+func stampRefs(workerID string, messages []Message, seq *int) {
+	for i := range messages {
+		if messages[i].Ref == "" {
+			*seq++
+			messages[i].Ref = messageRef(workerID, *seq)
+		}
+	}
+}
+
+// pruneMessages returns the compacted history, to be used for the next model
+// call and kept as the new history. fixedBytes is the size of the goal and
+// instructions that are sent in addition to messages.
 func (r *Runner) pruneMessages(ctx context.Context, workerID string, messages []Message, fixedBytes int) ([]Message, error) {
 	cfg := r.pruningConfig()
 	if cfg == nil {
@@ -72,8 +105,15 @@ func toNeutral(workerID string, messages []Message) ([]ctxprune.Message, map[str
 	byRef := make(map[string]Message, len(messages))
 	out := make([]ctxprune.Message, 0, 2*len(messages))
 	for i, m := range messages {
-		ref := messageRef(workerID, i)
+		ref := m.Ref
+		if ref == "" {
+			ref = messageRef(workerID, i)
+		}
 		byRef[ref] = m
+		if m.Summary {
+			out = append(out, ctxprune.Message{Ref: ref, Role: ctxprune.User, Content: m.Text, Summary: true})
+			continue
+		}
 		if m.Kind != "tool" {
 			out = append(out, ctxprune.Message{Ref: ref, Role: ctxprune.User, Content: m.Text})
 			continue
@@ -105,7 +145,7 @@ func fromNeutral(pruned []ctxprune.Message, byRef map[string]Message) []Message 
 		p := pruned[i]
 		switch {
 		case p.Summary:
-			out = append(out, Message{Kind: "guidance", Text: p.Content})
+			out = append(out, Message{Kind: "guidance", Text: p.Content, Ref: p.Ref, Summary: true})
 		case p.Role == ctxprune.Assistant:
 			// A call is always followed by its result; the result carries the reference.
 			i++

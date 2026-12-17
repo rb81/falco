@@ -628,7 +628,7 @@ func (s *Store) ApproveInstance(ctx context.Context, instanceID string, httpInse
 	return nil
 }
 
-// UpgradeInstances moves instances of a built-in plugin from older versions to
+// UpgradeInstances moves instances of a plugin from older versions to
 // the given version. The plugin's upgrade rules migrate the saved settings. An
 // instance moves by itself only when the new version asks for no permission
 // beyond the old one, so the user's earlier approval still covers it; the
@@ -674,7 +674,7 @@ func (s *Store) UpgradeInstances(ctx context.Context, pluginID, version string) 
 	return nil
 }
 
-// errNoUpgradePath means the instance has no newer built-in version to move to.
+// errNoUpgradePath means the instance has no newer version of the same origin to move to.
 var errNoUpgradePath = fmt.Errorf("%w: no upgrade path", ErrConflict)
 
 // upgradePlan is what an upgrade would do: the migrated settings and the new
@@ -685,14 +685,15 @@ type upgradePlan struct {
 }
 
 // planUpgrade checks that inst can move to target and works out the result.
-// Only built-in plugins upgrade, secrets must keep their names (rules cannot
-// touch them), and the migrated settings must be valid for the new version.
+// Official and user-added plugins both upgrade, but only within their own
+// origin; secrets must keep their names (rules cannot touch them), and the
+// migrated settings must be valid for the new version.
 func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (upgradePlan, error) {
 	old, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
 	if err != nil {
 		return upgradePlan{}, err
 	}
-	if !old.BuiltIn || !target.BuiltIn || target.ID != old.ID || pluginmeta.CompareVersions(target.Version, old.Version) <= 0 {
+	if old.BuiltIn != target.BuiltIn || target.ID != old.ID || pluginmeta.CompareVersions(target.Version, old.Version) <= 0 {
 		return upgradePlan{}, errNoUpgradePath
 	}
 	newSecrets := secretSettingNames(target.Meta)
@@ -727,7 +728,7 @@ func (s *Store) moveInstance(ctx context.Context, inst Instance, target Plugin, 
 	return nil
 }
 
-// PendingUpgrade describes a newer built-in version that an instance has not
+// PendingUpgrade describes a newer version that an instance has not
 // moved to yet because it asks for more permissions.
 type PendingUpgrade struct {
 	Version   string
@@ -767,7 +768,7 @@ func (s *Store) PendingUpgrade(ctx context.Context, instanceID string) (*Pending
 	return &PendingUpgrade{Version: target.Version, Current: inst.PluginVersion, Additions: plan.additions}, nil
 }
 
-// ApplyUpgrade moves an instance to the latest built-in version after the user
+// ApplyUpgrade moves an instance to the latest version after the user
 // accepted what it adds. The caller must have shown PendingUpgrade first; the
 // approval is pinned to the new digest.
 func (s *Store) ApplyUpgrade(ctx context.Context, instanceID string) error {

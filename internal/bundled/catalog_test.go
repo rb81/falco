@@ -127,3 +127,14 @@ func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
 		t.Fatal("a plugin without a module must have none")
 	}
 }
+
+// TestBundledPluginsNameTheirAuthor checks that every shipped plugin says who
+// made it and links to the author.
+func TestBundledPluginsNameTheirAuthor(t *testing.T) {
+	cat, _ := newCatalog(t)
+	for _, m := range cat.metas {
+		if m.Author != "Rakan Brahedni" || m.AuthorURL != "https://github.com/rb81" {
+			t.Errorf("%s: author %q, url %q", m.ID, m.Author, m.AuthorURL)
+		}
+	}
+}

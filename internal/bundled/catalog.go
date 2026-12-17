@@ -72,6 +72,7 @@ type Offer struct {
 	Protected bool
 	Installed bool
 	Author    string
+	AuthorURL string
 	Published string
 	Licence   string
 }
@@ -159,7 +160,7 @@ func (c *Catalog) Offers(ctx context.Context) ([]Offer, error) {
 		}
 		out = append(out, Offer{ID: m.ID, Name: m.Name, Version: m.Version, Adapter: m.Adapter,
 			Purpose: m.Purpose, Protected: e.Protected, Installed: err == nil,
-			Author: m.Author, Published: m.Published, Licence: m.Licence})
+			Author: m.Author, AuthorURL: m.AuthorURL, Published: m.Published, Licence: m.Licence})
 	}
 	return out, nil
 }

@@ -31,10 +31,12 @@ bypass them.
 
 Tool arguments must be JSON objects. The runner normalizes them before dispatch
 and detects repeated identical calls. It enforces each worker's tool-call and
-time limits, plus a 512 KiB and 4,096-message history ceiling. The byte limit
-covers the worker goal, task instructions, guidance, tool history and both
-serialized copies of each call ID. This is a safety ceiling, not model-aware
-token counting or context pruning. Tool outputs are
+time limits, plus a 4,096-message history ceiling and a byte ceiling: 512 KiB,
+or with pruning on, three bytes per token of the model window (at most 8 MiB).
+The byte limit covers the worker goal, task instructions, guidance, tool history
+and both serialized copies of each call ID. It is a safety ceiling: with pruning
+on, the history is compacted well before it (see below), so it does not end a
+long run. Tool outputs are
 stored as results. The worker model sees the output text itself, up to 40 KiB
 per result; a longer one is cut with a note. The whole result stays stored for
 the orchestrator. (A worker has no tool to page stored results, so showing only
@@ -72,12 +74,17 @@ eviction of skill text is separate from the shared message pruning below. See [s
 for setup, reload and revocation semantics.
 
 `SetPruning(ctxprune.Config)` turns on the shared, model-aware pruning
-described in [ctxprune](ctxprune.md). Before each model call the runner sends a
-pruned copy of its history: old tool results with a result ID become reload
+described in [ctxprune](ctxprune.md). Before each model call the runner prunes its
+history and keeps the result as its new history, so memory and cost stay bounded
+however long the run lasts: old tool results with a result ID become reload
 placeholders, `load_skill` results say to call it again, and old arguments are
 shortened. With a summarizer and store set, the oldest messages become a stored
-summary sent as a guidance message. Messages and call IDs stay paired. The
-runner's own history, call log and stored results are not changed. The goal and
+summary kept as a guidance message. Each message has a stable `Ref`, so a
+summary of earlier messages and of earlier summaries can always be traced. The
+compaction is the same every time and runs only above the trigger, so the start
+of the history stays stable between prunes (good for prompt caching). Messages
+and call IDs stay paired. The call log and stored results are not changed; a
+placeholder says how to read the full result again. The goal and
 instructions are subtracted from the window; loaded skill text is not. Without
 `SetPruning`, behavior is unchanged.
 

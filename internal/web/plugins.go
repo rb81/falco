@@ -185,6 +185,7 @@ type pluginView struct {
 	// Official plugins ship with Falco. Others were added by the user.
 	Official  bool   `json:"official"`
 	Author    string `json:"author,omitempty"`
+	AuthorURL string `json:"author_url,omitempty"`
 	Repo      string `json:"repo,omitempty"`
 	Published string `json:"published,omitempty"`
 	Licence   string `json:"licence,omitempty"`
@@ -238,7 +239,7 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose, Outdated: outdated,
 			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn,
-			Author: p.Meta.Author, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
+			Author: p.Meta.Author, AuthorURL: p.Meta.AuthorURL, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
 			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup})
 	}
 	return out, nil
@@ -260,7 +261,7 @@ func (s *Server) getPlugins(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, o := range offers {
 			if !o.Installed {
-				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Author: o.Author, Published: o.Published, Licence: o.Licence, Settings: []settingView{}, Presets: []presetView{}})
+				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Author: o.Author, AuthorURL: o.AuthorURL, Published: o.Published, Licence: o.Licence, Settings: []settingView{}, Presets: []presetView{}})
 			}
 		}
 	}

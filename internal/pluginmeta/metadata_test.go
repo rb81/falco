@@ -309,9 +309,9 @@ func TestCompareVersionsAndAdditions(t *testing.T) {
 
 // TestProvenance checks the optional author, repo, published and licence fields.
 func TestProvenance(t *testing.T) {
-	good := example + "author: Example Maker\nrepo: https://github.com/example/plugin\npublished: \"2026-01-31\"\nlicence: MIT\n"
+	good := example + "author: Example Maker\nauthor_url: https://github.com/example\nrepo: https://github.com/example/plugin\npublished: \"2026-01-31\"\nlicence: MIT\n"
 	m, err := Parse(strings.NewReader(plugin(good)))
-	if err != nil || m.Author != "Example Maker" || m.Repo != "https://github.com/example/plugin" || m.Published != "2026-01-31" || m.Licence != "MIT" {
+	if err != nil || m.Author != "Example Maker" || m.AuthorURL != "https://github.com/example" || m.Repo != "https://github.com/example/plugin" || m.Published != "2026-01-31" || m.Licence != "MIT" {
 		t.Fatalf("got %+v, %v", m, err)
 	}
 	for name, extra := range map[string]string{
@@ -320,6 +320,7 @@ func TestProvenance(t *testing.T) {
 		"repo fragment":    "repo: https://github.com/example/plugin#x\n",
 		"bad date":         "published: \"31/01/2026\"\n",
 		"impossible date":  "published: \"2026-02-31\"\n",
+		"http author url":  "author_url: http://github.com/example\n",
 		"long author":      "author: " + strings.Repeat("a", 101) + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
