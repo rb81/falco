@@ -144,8 +144,8 @@ func TestWorkspaceInstructionsReachOnlyTheChatAgent(t *testing.T) {
 	eventually(t, "both chats and workers seen", func() bool {
 		seen := map[string]bool{}
 		for _, body := range sc.bodies() {
-			seen["in workspace"] = seen["in workspace"] || strings.Contains(body, "in workspace")
-			seen["outside"] = seen["outside"] || strings.Contains(body, "outside")
+			seen["in workspace"] = seen["in workspace"] || strings.Contains(body, "block in workspace")
+			seen["outside"] = seen["outside"] || strings.Contains(body, "block outside")
 		}
 		return seen["in workspace"] && seen["outside"] && len(sc.workerBodies()) >= 2
 	})
@@ -153,9 +153,9 @@ func TestWorkspaceInstructionsReachOnlyTheChatAgent(t *testing.T) {
 	var withMarker, without int
 	for _, body := range sc.bodies() {
 		switch {
-		case strings.Contains(body, "in workspace") && strings.Contains(body, "WORKSPACE-MARKER"):
+		case strings.Contains(body, "block in workspace") && strings.Contains(body, "WORKSPACE-MARKER"):
 			withMarker++
-		case strings.Contains(body, "outside") && !strings.Contains(body, "WORKSPACE-MARKER"):
+		case strings.Contains(body, "block outside") && !strings.Contains(body, "WORKSPACE-MARKER"):
 			without++
 		case strings.Contains(body, "WORKSPACE-MARKER"):
 			t.Fatalf("workspace text sent to a chat outside the workspace (%s)", outsider)
