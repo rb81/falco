@@ -148,12 +148,35 @@ Other setups:
   Falco release moves them, and the page then offers the engine download
   again. Until it is downloaded, search uses keywords only.
 
-## Speed
+## Cost
 
-Measured with this model on one host: about 1.7 chunks per second on 2 cores and
-3.3 on 4 (1000-character chunks), roughly linear in cores. 10,000 chunks take
-about 1.6 hours on 2 cores. Plan for the first full index to take time; new
-content is embedded newest first.
+Figures say where they come from. Nothing here is a promise for other hardware.
+
+| What | Figure | Source |
+| --- | --- | --- |
+| Embedding speed, local engine | about 1.7 chunks/s on 2 cores, 3.3 on 4 (1000-character chunks), roughly linear in cores; 10,000 chunks take about 1.6 hours on 2 cores | measured once on one host during development |
+| Memory while the engine is loaded | about 480 MB; unloaded after five idle minutes | same measurement |
+| Model and engine on disk | about 310 MB and 24 to 29 MB | pinned file sizes |
+| Storage per vector | 4 bytes times the size: 3,072 bytes at 768, 1,024 at 256 | by construction |
+| Database growth per chunk with a vector, text excluded | about 4.2 KB at 768 and 1.5 KB at 256 (includes the chunk row and indexes) | `BenchmarkVectorStorage`, 5,000 chunks, one run |
+| Meaning-search scan over 10,000 vectors | about 46 ms at 768 and 20 ms at 256 (read, unpack, compare) | `BenchmarkScan`, 12th Gen Intel i7-12700, one search at a time |
+| Remote provider | latency, vector size and an estimate of time and cost for the current chunks | the Test button, measured live against your provider |
+
+Run the benchmarks with
+`go test ./internal/embed -run xxx -bench . -benchtime 1x`. They need no model
+and do not measure the embedding engine itself; no CPU or latency figure for
+the engine was re-measured on a 2-core container, so none is claimed beyond
+the one above. The live speed, time left and counts are on the Search index
+page (`Status`).
+
+Backups: vectors live in the same SQLite database as everything else, so they
+enlarge it and any backup of it. At 768 numbers, 100,000 chunks add roughly
+420 MB to the database; 256 numbers add roughly 150 MB. They are a cache. To
+shrink a backup, choose a smaller vector size or press **Clear** and back up
+while the index is empty (search then uses keywords until it is rebuilt, which
+takes the time above). Restoring a backup that includes vectors works at once;
+one without them only needs the rebuild. Remote-provider vectors are stored the
+same way, and the API key is not part of the vectors.
 
 ## GPU
 
