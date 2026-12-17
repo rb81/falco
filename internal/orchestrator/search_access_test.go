@@ -191,3 +191,57 @@ func TestSearchUnavailableAreaIsNotReported(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchSharedLibraryFile checks a Library file tagged with two workspaces
+// reaches chats in both and no one else, that its scope is reported without
+// naming other workspaces, and that list_library and read_library agree.
+func TestSearchSharedLibraryFile(t *testing.T) {
+	ctx := context.Background()
+	f := newRealFixture(t)
+	other, err := f.ws.Create(ctx, "Other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := f.ws.Create(ctx, "Third", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := library.New(f.loop.db)
+	file, _, err := lib.Add(ctx, "shared.txt", []byte("zebrafinch in shared.txt"), f.w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.SetWorkspaces(ctx, file.ID, []string{f.w.ID, other.ID}); err != nil {
+		t.Fatal(err)
+	}
+	find := func() SearchOutput { return f.search(t, `{"query":"zebrafinch","areas":["library"],"limit":10}`) }
+	if out := find(); len(out.Hits) != 0 {
+		t.Fatalf("a chat with no workspace must not see it: %#v", out.Hits)
+	}
+	if err := f.ws.SetConversation(ctx, f.conv, f.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	out := find()
+	if len(out.Hits) != 1 || out.Hits[0].Scope != "workspace" || len(out.Hits[0].Workspaces) != 1 || out.Hits[0].Workspaces[0].ID != f.w.ID || out.Hits[0].OtherWorkspaces != 1 {
+		t.Fatalf("member chat: %#v", out.Hits)
+	}
+	raw, _, err := f.loop.dispatchForConversation(ctx, f.conv, "list_library", []byte(`{"limit":10}`))
+	if err != nil || !strings.Contains(raw, `"scope":"workspace"`) || strings.Contains(raw, "Other") {
+		t.Fatalf("list_library: %s %v", raw, err)
+	}
+	if _, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_library", []byte(`{"file_id":"`+file.ID+`","start":1,"count":1}`)); err != nil {
+		t.Fatalf("read as member: %v", err)
+	}
+	if err := f.ws.SetConversation(ctx, f.conv, third.ID); err != nil {
+		t.Fatal(err)
+	}
+	if out := find(); len(out.Hits) != 0 {
+		t.Fatalf("non-member chat: %#v", out.Hits)
+	}
+	if _, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_library", []byte(`{"file_id":"`+file.ID+`","start":1,"count":1}`)); err == nil {
+		t.Fatal("non-member read must fail")
+	}
+}

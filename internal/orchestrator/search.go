@@ -18,6 +18,7 @@ import (
 	"falco/internal/attachments"
 	"falco/internal/embed"
 	"falco/internal/inbox"
+	"falco/internal/library"
 )
 
 // The areas the agent can name. They are the only values `areas` accepts.
@@ -61,6 +62,12 @@ type SearchAreaHit struct {
 	Plugin           string `json:"plugin,omitempty"`
 	Collection       string `json:"collection,omitempty"`
 	Field            string `json:"field,omitempty"`
+	// Scope, Workspaces and OtherWorkspaces are set on library hits: who can
+	// use the file ("global" or "workspace"), this chat's workspace when the
+	// file is tagged with it, and how many other workspaces share the file.
+	Scope           string                 `json:"scope,omitempty"`
+	Workspaces      []library.WorkspaceRef `json:"workspaces,omitempty"`
+	OtherWorkspaces int                    `json:"other_workspaces,omitempty"`
 }
 
 // SearchedArea says an area was searched and how.
@@ -169,7 +176,8 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 			mode, note = page.Mode, page.Note
 			out := make([]SearchAreaHit, len(page.Hits))
 			for i, h := range page.Hits {
-				out[i] = SearchAreaHit{Area: areaLibrary, ID: h.FileID, Title: h.Name, Number: h.Chunk, Excerpt: h.Excerpt, ExcerptTruncated: h.ExcerptTruncated}
+				out[i] = SearchAreaHit{Area: areaLibrary, ID: h.FileID, Title: h.Name, Number: h.Chunk, Excerpt: h.Excerpt, ExcerptTruncated: h.ExcerptTruncated,
+					Scope: h.Scope, Workspaces: h.Workspaces, OtherWorkspaces: h.OtherWorkspaces}
 			}
 			return out, page.More, page.NextOffset, nil
 		})

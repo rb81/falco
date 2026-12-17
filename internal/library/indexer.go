@@ -84,15 +84,15 @@ func (s *Store) finish(ctx context.Context, id string, res docconv.Result) error
 	}
 	defer tx.Rollback()
 	var name string
-	var workspace sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT name, workspace_id FROM library_files WHERE id = ? AND status = 'converting'`, id).Scan(&name, &workspace)
+	err = tx.QueryRowContext(ctx, `SELECT name FROM library_files WHERE id = ? AND status = 'converting'`, id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	info, err := content.SaveTx(ctx, tx, content.Item{Kind: Kind, Ref: id, Workspace: workspace.String, Title: name}, res.Text, content.Options{})
+	// The text is saved untagged: scope comes from the file's tag rows.
+	info, err := content.SaveTx(ctx, tx, content.Item{Kind: Kind, Ref: id, Title: name}, res.Text, content.Options{})
 	if err != nil {
 		return err
 	}

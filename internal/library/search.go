@@ -1,6 +1,6 @@
 // This file is how the agent and the Library page find and read file text.
-// Every call takes the visibility of the asker: the chat agent sees its
-// workspace's files and global files, the Library page sees all. Text is
+// Every call takes the visibility of the asker: the chat agent sees the files
+// tagged with its workspace and the global ones, the Library page sees all. Text is
 // returned only inside results that carry an "untrusted" mark and a notice,
 // and only when asked for; nothing is pushed to an agent.
 package library
@@ -47,6 +47,11 @@ type Hit struct {
 	Excerpt          string `json:"excerpt"`
 	ExcerptTruncated bool   `json:"excerpt_truncated,omitempty"`
 	Via              string `json:"via,omitempty"`
+	// Scope and Workspaces say who can use the file, as in Entry.
+	Scope      string         `json:"scope"`
+	Workspaces []WorkspaceRef `json:"workspaces,omitempty"`
+	// OtherWorkspaces counts further workspaces the file is shared with.
+	OtherWorkspaces int `json:"other_workspaces,omitempty"`
 }
 
 // Page is one page of search hits.
@@ -111,14 +116,72 @@ func (s *Store) Search(ctx context.Context, v Visible, query string, offset, lim
 			}
 		}
 	}
+	scopes, err := s.scopes(ctx, v, hitFiles(hits))
+	if err != nil {
+		return Page{}, err
+	}
 	for _, h := range hits {
 		text, truncated := cut(h.Text, MaxSnippetBytes)
-		page.Hits = append(page.Hits, Hit{FileID: h.Item.Ref, Name: h.Item.Title, Chunk: h.Number, Excerpt: text, ExcerptTruncated: truncated, Via: h.Via})
+		sc := scopes[h.Item.Ref]
+		page.Hits = append(page.Hits, Hit{FileID: h.Item.Ref, Name: h.Item.Title, Chunk: h.Number, Excerpt: text, ExcerptTruncated: truncated, Via: h.Via,
+			Scope: sc.Scope, Workspaces: sc.Workspaces, OtherWorkspaces: sc.Others})
 	}
 	if page.More {
 		page.NextOffset = offset + len(hits)
 	}
 	return page, nil
+}
+
+// hitFiles lists the file ids of some hits.
+func hitFiles(hits []embed.Hit) []string {
+	ids := make([]string, len(hits))
+	for i, h := range hits {
+		ids[i] = h.Item.Ref
+	}
+	return ids
+}
+
+// scopeInfo says who can use a file, as shown to the agent.
+type scopeInfo struct {
+	Scope      string
+	Workspaces []WorkspaceRef
+	Others     int
+}
+
+// scopes describes the scope of files for an asker: "global", or "workspace"
+// with the workspaces named. A chat sees only its own workspace named, plus
+// how many other workspaces share the file, so one workspace's name is not
+// shown in another's chats; the Library page (All) sees every tag.
+func (s *Store) scopes(ctx context.Context, v Visible, ids []string) (map[string]scopeInfo, error) {
+	files := make([]File, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			files = append(files, File{ID: id})
+		}
+	}
+	refs, err := s.attachTags(ctx, files)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]scopeInfo, len(files))
+	for _, f := range files {
+		tags := refs[f.ID]
+		info := scopeInfo{Scope: "global"}
+		if len(tags) > 0 {
+			info.Scope = "workspace"
+			for _, t := range tags {
+				if v.All || t.ID == v.Workspace {
+					info.Workspaces = append(info.Workspaces, t)
+				} else {
+					info.Others++
+				}
+			}
+		}
+		out[f.ID] = info
+	}
+	return out, nil
 }
 
 // Chunk is one numbered piece of a file's text.
@@ -145,7 +208,7 @@ func (s *Store) visible(ctx context.Context, v Visible, id string) (File, error)
 	if err != nil {
 		return File{}, err
 	}
-	if !v.All && f.Workspace != "" && f.Workspace != v.Workspace {
+	if !v.allows(f.Workspaces) {
 		return File{}, ErrNotFound
 	}
 	return f, nil
@@ -188,9 +251,13 @@ type Entry struct {
 	Name   string `json:"name"`
 	Format string `json:"format"`
 	Status string `json:"status"`
-	// Scope says whether the file is global or belongs to this chat's workspace.
-	Scope  string `json:"scope"`
-	Chunks int    `json:"chunks"`
+	// Scope says whether the file is global or belongs to workspaces. For a
+	// workspace file, Workspaces names this chat's workspace and
+	// OtherWorkspaces counts the others that share it.
+	Scope           string         `json:"scope"`
+	Workspaces      []WorkspaceRef `json:"workspaces,omitempty"`
+	OtherWorkspaces int            `json:"other_workspaces,omitempty"`
+	Chunks          int            `json:"chunks"`
 	// Units is the page, sheet or slide count when the format has one.
 	Units int `json:"units,omitempty"`
 }
@@ -218,12 +285,18 @@ func (s *Store) ListForAgent(ctx context.Context, v Visible, offset, limit int) 
 	if page.More {
 		files = files[:limit]
 	}
+	ids := make([]string, len(files))
+	for i, f := range files {
+		ids[i] = f.ID
+	}
+	scopes, err := s.scopes(ctx, v, ids)
+	if err != nil {
+		return ListPage{}, err
+	}
 	for _, f := range files {
-		scope := "global"
-		if f.Workspace != "" {
-			scope = "workspace"
-		}
-		page.Files = append(page.Files, Entry{FileID: f.ID, Name: f.Name, Format: f.Format, Status: f.Status, Scope: scope, Chunks: f.Chunks, Units: f.Units})
+		sc := scopes[f.ID]
+		page.Files = append(page.Files, Entry{FileID: f.ID, Name: f.Name, Format: f.Format, Status: f.Status, Scope: sc.Scope,
+			Workspaces: sc.Workspaces, OtherWorkspaces: sc.Others, Chunks: f.Chunks, Units: f.Units})
 	}
 	if page.More {
 		page.NextOffset = offset + len(files)

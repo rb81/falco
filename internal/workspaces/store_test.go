@@ -219,7 +219,7 @@ func TestDeleteLibraryChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := lib.Get(ctx, f)
-	if err != nil || got.Workspace != "" || got.Status != library.StatusReady {
+	if err != nil || len(got.Workspaces) != 0 || got.Status != library.StatusReady {
 		t.Fatalf("promoted: %+v %v", got, err)
 	}
 	if p, _ := lib.Search(ctx, library.Visible{}, "keepers", 0, 5, "keyword"); len(p.Hits) != 1 {
@@ -243,5 +243,38 @@ func TestDeleteLibraryChoice(t *testing.T) {
 	empty, _ := s.Create(ctx, "empty", "")
 	if err := s.Delete(ctx, empty.ID, LibraryUnset); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestDeleteSharedLibraryFile checks a file tagged with another workspace too
+// needs no choice and keeps living, while the deleted workspace's own files
+// still do.
+func TestDeleteSharedLibraryFile(t *testing.T) {
+	s, ctx, _ := open(t)
+	lib := library.New(s.db)
+	a, _ := s.Create(ctx, "a", "")
+	b, _ := s.Create(ctx, "b", "")
+	shared, _, err := lib.Add(ctx, "shared.txt", []byte("shared notes"), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.SetWorkspaces(ctx, shared.ID, []string{a.ID, b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.LibraryFiles(ctx, a.ID); err != nil || n != 0 {
+		t.Fatalf("shared files are not counted: %d %v", n, err)
+	}
+	if err := s.Delete(ctx, a.ID, LibraryUnset); err != nil {
+		t.Fatalf("no choice needed: %v", err)
+	}
+	got, err := lib.Get(ctx, shared.ID)
+	if err != nil || len(got.Workspaces) != 1 || got.Workspaces[0] != b.ID {
+		t.Fatalf("shared file: %+v %v", got, err)
+	}
+	if n, _ := s.LibraryFiles(ctx, b.ID); n != 1 {
+		t.Fatalf("now b alone holds it: %d", n)
+	}
+	if err := s.Delete(ctx, b.ID, LibraryUnset); !errors.Is(err, ErrLibraryChoice) {
+		t.Fatalf("last owner needs a choice: %v", err)
 	}
 }

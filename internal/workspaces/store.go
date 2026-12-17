@@ -190,6 +190,8 @@ func (s *Store) Update(ctx context.Context, id, name, instructions string) (Work
 // The move is explicit, so it does not depend on the foreign-key setting. If
 // the workspace has library files, files must say to delete them or keep them
 // as global files; otherwise nothing is changed and ErrLibraryChoice is returned.
+// Only files tagged with this workspace alone need the choice: a file that has
+// other workspaces just loses this tag.
 func (s *Store) Delete(ctx context.Context, id string, files LibraryChoice) error {
 	if files != LibraryUnset && files != LibraryDelete && files != LibraryPromote {
 		return ErrInvalid
@@ -209,6 +211,16 @@ func (s *Store) Delete(ctx context.Context, id string, files LibraryChoice) erro
 	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?`, id); err != nil {
 		return fmt.Errorf("delete workspace: %w", err)
 	}
+	// Library files go first, while their tag rows still say which files this
+	// workspace alone owns; deleting the workspace row would drop the tags.
+	if files == LibraryPromote {
+		err = library.PromoteWorkspaceTx(ctx, tx, id)
+	} else {
+		err = library.PurgeWorkspaceTx(ctx, tx, id)
+	}
+	if err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete workspace: %w", err)
@@ -221,19 +233,12 @@ func (s *Store) Delete(ctx context.Context, id string, files LibraryChoice) erro
 	if err := records.PurgeWorkspaceTx(ctx, tx, id); err != nil {
 		return err
 	}
-	if files == LibraryPromote {
-		err = library.PromoteWorkspaceTx(ctx, tx, id)
-	} else {
-		err = library.PurgeWorkspaceTx(ctx, tx, id)
-	}
-	if err != nil {
-		return err
-	}
 	return tx.Commit()
 }
 
-// LibraryFiles counts the library files tagged with a workspace, so the user
-// can be asked what to do with them before deleting it.
+// LibraryFiles counts the library files only this workspace holds, the ones
+// the user must decide about before deleting it. Files shared with other
+// workspaces are not counted.
 func (s *Store) LibraryFiles(ctx context.Context, id string) (int, error) {
 	return library.CountWorkspace(ctx, s.db, id)
 }

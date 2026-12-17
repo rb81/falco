@@ -19,6 +19,12 @@ import (
 
 // libraryHarness returns a request helper over a real store.
 func libraryHarness(t *testing.T) (func(method, path, body string) (int, map[string]any), *library.Store, string) {
+	do, lib, _, w := libraryHarnessWS(t)
+	return do, lib, w
+}
+
+// libraryHarnessWS is libraryHarness that also returns the workspace store.
+func libraryHarnessWS(t *testing.T) (func(method, path, body string) (int, map[string]any), *library.Store, *workspaces.Store, string) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
@@ -49,7 +55,7 @@ func libraryHarness(t *testing.T) (func(method, path, body string) (int, map[str
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
-	}, lib, w.ID
+	}, lib, ws, w.ID
 }
 
 // TestLibraryAPI follows a file through every endpoint.
@@ -94,10 +100,10 @@ func TestLibraryAPI(t *testing.T) {
 		t.Fatalf("empty search: %d", code)
 	}
 
-	if code, out = do("PUT", "/api/library/"+id, `{"workspace_id":"`+wid+`"}`); code != 200 || out["workspace_id"] != wid {
+	if code, out = do("PUT", "/api/library/"+id, `{"workspaces":["`+wid+`"]}`); code != 200 || fileOf(out)["global"] != false || fileOf(out)["workspaces"].([]any)[0] != wid {
 		t.Fatalf("tag: %d %v", code, out)
 	}
-	if code, _ = do("PUT", "/api/library/"+id, `{"workspace_id":"missing"}`); code != 404 {
+	if code, _ = do("PUT", "/api/library/"+id, `{"workspaces":["missing"]}`); code != 404 {
 		t.Fatalf("tag unknown workspace: %d", code)
 	}
 	if code, out = do("POST", "/api/library/"+id+"/reindex", ""); code != 200 || out["status"] != "queued" {
@@ -158,16 +164,96 @@ func TestLibraryListFilter(t *testing.T) {
 	// Moving the global file into the workspace and back.
 	_, out := do("GET", "/api/library?workspace=global", "")
 	id := out["files"].([]any)[0].(map[string]any)["id"].(string)
-	if code, _ := do("PUT", "/api/library/"+id, `{"workspace_id":"`+wid+`"}`); code != 200 {
+	if code, _ := do("PUT", "/api/library/"+id, `{"workspaces":["`+wid+`"]}`); code != 200 {
 		t.Fatal("move into workspace failed")
 	}
 	if got, _, _ := names("?workspace=" + wid); !strings.Contains(got, "global.txt") {
 		t.Fatalf("moved file missing from workspace: %q", got)
 	}
-	if code, _ := do("PUT", "/api/library/"+id, `{"workspace_id":""}`); code != 200 {
+	if code, _ := do("PUT", "/api/library/"+id, `{"global":true}`); code != 200 {
 		t.Fatal("move to global failed")
 	}
 	if got, _, _ := names("?workspace=global"); got != "global.txt" {
 		t.Fatalf("file did not become global: %q", got)
+	}
+}
+
+// fileOf returns the "file" object of a tag or upload answer.
+func fileOf(out map[string]any) map[string]any {
+	f, _ := out["file"].(map[string]any)
+	return f
+}
+
+// TestLibraryMultiWorkspaceAPI checks tags on several workspaces: a duplicate
+// upload adds a tag and reports it, the global rule, removing one tag, the
+// last-tag choice (409, then delete or global), bad bodies, and that the file
+// is listed under each of its workspaces while the space is counted once.
+func TestLibraryMultiWorkspaceAPI(t *testing.T) {
+	do, lib, ws, w1 := libraryHarnessWS(t)
+	ctx := context.Background()
+	second, err := ws.Create(ctx, "Second", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2 := second.ID
+	code, out := do("POST", "/api/library?name=a.txt&workspace="+w1, "one file shared widely")
+	if code != 201 || out["tags_changed"] != false {
+		t.Fatalf("first upload: %d %v", code, out)
+	}
+	id := fileOf(out)["id"].(string)
+	// The same bytes with another workspace add a tag and use no space.
+	code, out = do("POST", "/api/library?name=copy.txt&workspace="+w2, "one file shared widely")
+	if code != 200 || out["duplicate"] != true || out["tags_changed"] != true || len(fileOf(out)["workspaces"].([]any)) != 2 {
+		t.Fatalf("duplicate with new workspace: %d %v", code, out)
+	}
+	if code, out = do("POST", "/api/library?name=copy.txt&workspace="+w2, "one file shared widely"); out["tags_changed"] != false {
+		t.Fatalf("same workspace again: %d %v", code, out)
+	}
+	if u, _ := lib.Usage(ctx); u.Files != 1 || u.Bytes != int64(len("one file shared widely")) {
+		t.Fatalf("space counted once: %+v", u)
+	}
+	count := func(query string) float64 {
+		_, o := do("GET", "/api/library"+query, "")
+		return o["files_matching"].(float64)
+	}
+	if count("?workspace="+w1) != 1 || count("?workspace="+w2) != 1 || count("?workspace=global") != 0 {
+		t.Fatal("a file must be listed under each of its workspaces")
+	}
+	// A global request makes it global, and a later workspace request leaves it so.
+	if _, out = do("POST", "/api/library?name=g.txt", "one file shared widely"); out["tags_changed"] != true || fileOf(out)["global"] != true {
+		t.Fatalf("global upload: %v", out)
+	}
+	if _, out = do("POST", "/api/library?name=g.txt&workspace="+w1, "one file shared widely"); out["tags_changed"] != false || fileOf(out)["global"] != true {
+		t.Fatalf("workspace upload of a global file: %v", out)
+	}
+	do("PUT", "/api/library/"+id, `{"workspaces":["`+w1+`","`+w2+`"]}`)
+	// Removing one tag keeps the file; removing the last needs a choice.
+	if code, out = do("PUT", "/api/library/"+id, `{"remove_workspace":"`+w1+`"}`); code != 200 || len(fileOf(out)["workspaces"].([]any)) != 1 {
+		t.Fatalf("remove one: %d %v", code, out)
+	}
+	if code, out = do("PUT", "/api/library/"+id, `{"remove_workspace":"`+w2+`"}`); code != 409 || !strings.Contains(out["error"].(string), "when_last") {
+		t.Fatalf("last tag without choice: %d %v", code, out)
+	}
+	if f, err := lib.Get(ctx, id); err != nil || len(f.Workspaces) != 1 {
+		t.Fatalf("refused removal must change nothing: %+v %v", f, err)
+	}
+	if code, _ = do("PUT", "/api/library/"+id, `{"remove_workspace":"`+w2+`","when_last":"maybe"}`); code != 400 {
+		t.Fatalf("bad choice: %d", code)
+	}
+	if code, out = do("PUT", "/api/library/"+id, `{"remove_workspace":"`+w2+`","when_last":"global"}`); code != 200 || fileOf(out)["global"] != true {
+		t.Fatalf("last tag to global: %d %v", code, out)
+	}
+	do("PUT", "/api/library/"+id, `{"workspaces":["`+w1+`"]}`)
+	if code, out = do("PUT", "/api/library/"+id, `{"remove_workspace":"`+w1+`","when_last":"delete"}`); code != 200 || out["deleted"] != true {
+		t.Fatalf("last tag delete: %d %v", code, out)
+	}
+	if _, err := lib.Get(ctx, id); err == nil {
+		t.Fatal("file should be deleted")
+	}
+	// Body checks.
+	for _, body := range []string{`{}`, `{"global":true,"workspaces":[]}`, `{"workspaces":[],"when_last":"delete"}`} {
+		if code, _ = do("PUT", "/api/library/"+id, body); code != 400 {
+			t.Fatalf("body %s: %d", body, code)
+		}
 	}
 }

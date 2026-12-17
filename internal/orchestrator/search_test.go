@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -263,7 +264,7 @@ func TestSearchPagingIsStable(t *testing.T) {
 	}
 	joined := append(first.Hits, second.Hits...)
 	for i := range full.Hits {
-		if joined[i] != full.Hits[i] {
+		if !reflect.DeepEqual(joined[i], full.Hits[i]) {
 			t.Fatalf("hit %d differs: %#v vs %#v", i, joined[i], full.Hits[i])
 		}
 	}

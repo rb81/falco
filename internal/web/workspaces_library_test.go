@@ -64,11 +64,34 @@ func TestWorkspaceDeleteLibraryChoice(t *testing.T) {
 	if u, _ := lib.Usage(ctx); u.Files != 1 {
 		t.Fatalf("promoted file missing: %+v", u)
 	}
+	// A file shared with another workspace is not counted and needs no choice.
+	id = make1("shared")
+	other, err := ws.Create(ctx, "other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _ := lib.List(ctx, library.Visible{Only: true, Workspace: id}, 0, 10)
+	if err := lib.SetWorkspaces(ctx, files[0].ID, []string{id, other.ID}); err != nil {
+		t.Fatal(err)
+	}
+	rec = do("GET", "/api/workspaces/"+id)
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.LibraryFiles == nil || *got.LibraryFiles != 0 {
+		t.Fatalf("shared count: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do("DELETE", "/api/workspaces/"+id); rec.Code != 204 {
+		t.Fatalf("shared delete: %d", rec.Code)
+	}
+	if got, err := lib.Get(ctx, files[0].ID); err != nil || len(got.Workspaces) != 1 || got.Workspaces[0] != other.ID {
+		t.Fatalf("shared file after delete: %+v %v", got, err)
+	}
+	if u, _ := lib.Usage(ctx); u.Files != 2 {
+		t.Fatalf("files before the delete choice: %+v", u)
+	}
 	id = make1("beta")
 	if rec := do("DELETE", "/api/workspaces/"+id+"?library=delete"); rec.Code != 204 {
 		t.Fatalf("delete: %d", rec.Code)
 	}
-	if u, _ := lib.Usage(ctx); u.Files != 1 {
+	if u, _ := lib.Usage(ctx); u.Files != 2 {
 		t.Fatalf("files after delete choice: %+v", u)
 	}
 }

@@ -1,6 +1,7 @@
 // This file serves the Library API: adding, listing, searching, re-indexing,
-// retagging and deleting the user's reference files. The body of an upload is
-// the raw file; its name and optional workspace travel in the query. There is
+// retagging and deleting the user's reference files. A file is global or
+// tagged with one or more workspaces. The body of an upload is the raw file;
+// its name and optional workspace travel in the query. There is
 // no endpoint that returns an original file. See docs/library.md.
 package web
 
@@ -27,24 +28,27 @@ func (s *Server) libraryRoutes(m *http.ServeMux) {
 
 // libraryFileJSON is the public description of one file (no bytes, no text).
 type libraryFileJSON struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Format      string    `json:"format"`
-	Size        int64     `json:"size"`
-	WorkspaceID string    `json:"workspace_id"`
-	Status      string    `json:"status"`
-	Reason      string    `json:"reason,omitempty"`
-	Units       int       `json:"units,omitempty"`
-	TextBytes   int       `json:"text_bytes"`
-	Truncated   bool      `json:"truncated,omitempty"`
-	Chunks      int       `json:"chunks"`
-	Embedded    int       `json:"embedded"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Format string `json:"format"`
+	Size   int64  `json:"size"`
+	// Global is true when the file has no workspace tags; Workspaces lists the
+	// tagged workspace ids otherwise.
+	Global     bool      `json:"global"`
+	Workspaces []string  `json:"workspaces"`
+	Status     string    `json:"status"`
+	Reason     string    `json:"reason,omitempty"`
+	Units      int       `json:"units,omitempty"`
+	TextBytes  int       `json:"text_bytes"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	Chunks     int       `json:"chunks"`
+	Embedded   int       `json:"embedded"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // toLibraryJSON converts a stored file; the name is redacted like any shown text.
 func (s *Server) toLibraryJSON(f library.File) libraryFileJSON {
-	return libraryFileJSON{ID: f.ID, Name: s.redact(f.Name), Format: f.Format, Size: f.Size, WorkspaceID: f.Workspace,
+	return libraryFileJSON{ID: f.ID, Name: s.redact(f.Name), Format: f.Format, Size: f.Size, Global: len(f.Workspaces) == 0, Workspaces: append([]string{}, f.Workspaces...),
 		Status: f.Status, Reason: f.Reason, Units: f.Units, TextBytes: f.TextBytes, Truncated: f.Truncated,
 		Chunks: f.Chunks, Embedded: f.Embedded, CreatedAt: f.CreatedAt}
 }
@@ -54,6 +58,8 @@ func (s *Server) libraryFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, library.ErrNotFound):
 		s.fail(w, http.StatusNotFound, "file not found")
+	case errors.Is(err, library.ErrLastTag):
+		s.fail(w, http.StatusConflict, "that is the file's last workspace: choose whether to delete the file or make it global (when_last)")
 	case errors.Is(err, library.ErrWorkspace):
 		s.fail(w, http.StatusNotFound, "workspace not found")
 	case errors.Is(err, library.ErrTooLarge):
@@ -75,7 +81,8 @@ func (s *Server) libraryFailure(w http.ResponseWriter, err error) {
 
 // listLibrary returns files newest first, with usage against the quota. By
 // default it lists every file; ?workspace=<id> lists only that workspace's files
-// and ?workspace=global only the global ones. "files_matching" counts the
+// and ?workspace=global only the global ones. A file tagged with several
+// workspaces is listed for each of them. "files_matching" counts the
 // files the filter selects, "files_total" all files held.
 func (s *Server) listLibrary(w http.ResponseWriter, r *http.Request) {
 	offset, limit := 0, 200
@@ -119,7 +126,9 @@ func (s *Server) listLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 // addLibraryFile stores one uploaded file. A file already held (same bytes) is
-// answered with the existing one and duplicate set.
+// answered with the existing one and duplicate set; the requested workspace is
+// added to its tags (a global request makes it global) and tags_changed says
+// whether that changed anything. No extra space is used.
 func (s *Server) addLibraryFile(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -131,16 +140,16 @@ func (s *Server) addLibraryFile(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	f, duplicate, err := s.d.Library.Add(r.Context(), r.URL.Query().Get("name"), data, r.URL.Query().Get("workspace"))
+	up, err := s.d.Library.Upload(r.Context(), r.URL.Query().Get("name"), data, r.URL.Query().Get("workspace"))
 	if err != nil {
 		s.libraryFailure(w, err)
 		return
 	}
 	status := http.StatusCreated
-	if duplicate {
+	if up.Duplicate {
 		status = http.StatusOK
 	}
-	s.json(w, status, map[string]any{"file": s.toLibraryJSON(f), "duplicate": duplicate})
+	s.json(w, status, map[string]any{"file": s.toLibraryJSON(up.File), "duplicate": up.Duplicate, "tags_changed": up.TagsChanged})
 }
 
 // searchLibrary searches all files by keyword, meaning or both. The page sees
@@ -171,25 +180,59 @@ func (s *Server) searchLibrary(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, page)
 }
 
-// tagLibraryFile sets or clears a file's workspace tag. An empty
-// workspace_id makes the file global.
+// tagLibraryFile changes who can use a file. The body holds exactly one of:
+//   - "workspaces": [ids]  replace the tags (an empty list makes it global);
+//   - "global": true       make the file global (clears all tags);
+//   - "remove_workspace": id  take one tag off. If it is the file's last tag,
+//     "when_last" must be "delete" or "global"; without it the answer is 409
+//     and nothing changes.
+//
+// The answer is {"file": ..., "deleted": bool}; file is null once deleted.
 func (s *Server) tagLibraryFile(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		WorkspaceID string `json:"workspace_id"`
+		Workspaces      *[]string `json:"workspaces"`
+		Global          bool      `json:"global"`
+		RemoveWorkspace string    `json:"remove_workspace"`
+		WhenLast        string    `json:"when_last"`
 	}
 	if !s.readJSON(w, r, &in) {
 		return
 	}
-	if err := s.d.Library.SetWorkspace(r.Context(), r.PathValue("id"), in.WorkspaceID); err != nil {
-		s.libraryFailure(w, err)
+	modes := 0
+	for _, set := range []bool{in.Workspaces != nil, in.Global, in.RemoveWorkspace != ""} {
+		if set {
+			modes++
+		}
+	}
+	if modes != 1 || (in.WhenLast != "" && in.RemoveWorkspace == "") {
+		s.fail(w, http.StatusBadRequest, "give exactly one of workspaces, global or remove_workspace")
 		return
 	}
-	f, err := s.d.Library.Get(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	var deleted bool
+	var err error
+	switch {
+	case in.Workspaces != nil:
+		err = s.d.Library.SetWorkspaces(r.Context(), id, *in.Workspaces)
+	case in.Global:
+		err = s.d.Library.SetWorkspaces(r.Context(), id, nil)
+	default:
+		deleted, err = s.d.Library.RemoveWorkspace(r.Context(), id, in.RemoveWorkspace, library.LastTag(in.WhenLast))
+	}
 	if err != nil {
 		s.libraryFailure(w, err)
 		return
 	}
-	s.json(w, http.StatusOK, s.toLibraryJSON(f))
+	if deleted {
+		s.json(w, http.StatusOK, map[string]any{"file": nil, "deleted": true})
+		return
+	}
+	f, err := s.d.Library.Get(r.Context(), id)
+	if err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"file": s.toLibraryJSON(f), "deleted": false})
 }
 
 // deleteLibraryFile removes a file with its text, chunks and vectors.

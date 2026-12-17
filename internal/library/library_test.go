@@ -102,7 +102,7 @@ func TestLimitsDedupeAndTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, dup, err := s.Add(ctx, "copy.txt", bytes.Repeat([]byte("a"), 60), "w1")
-	if err != nil || !dup || b.ID != a.ID || b.Workspace != "" {
+	if err != nil || !dup || b.ID != a.ID || len(b.Workspaces) != 0 {
 		t.Fatalf("duplicate: %+v %v %v", b, dup, err)
 	}
 	if _, _, err := s.Add(ctx, "b.txt", bytes.Repeat([]byte("b"), 60), ""); !errors.Is(err, ErrQuota) {
@@ -227,14 +227,14 @@ func TestScope(t *testing.T) {
 		t.Fatalf("read global: %v", err)
 	}
 
-	// Retagging moves the indexed text with the file.
-	if err := s.SetWorkspace(ctx, w2.ID, ""); err != nil {
+	// Retagging applies to search at once.
+	if err := s.SetWorkspaces(ctx, w2.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := names(Visible{}); got != "global.txt,two.txt" {
 		t.Errorf("after untag, no workspace sees %q", got)
 	}
-	if err := s.SetWorkspace(ctx, w2.ID, "nope"); !errors.Is(err, ErrWorkspace) {
+	if err := s.SetWorkspaces(ctx, w2.ID, []string{"nope"}); !errors.Is(err, ErrWorkspace) {
 		t.Fatalf("retag to unknown: %v", err)
 	}
 }

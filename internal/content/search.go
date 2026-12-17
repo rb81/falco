@@ -106,6 +106,14 @@ func ScopeFilter(scope Scope, kinds []string) ([]string, []any, error) {
 	if !scope.Everywhere {
 		where = append(where, "(i.workspace = ? OR i.workspace = '')")
 		args = append(args, scope.Workspace)
+		// Library text is untagged: a file may belong to several workspaces, kept
+		// in library_file_workspaces. A file is in scope when it has no tag
+		// (global) or a tag for the workspace. This is the one place the content
+		// store knows another package's table, so tag changes apply to search at
+		// once without rewriting any item.
+		where = append(where, `(i.kind <> 'library' OR NOT EXISTS (SELECT 1 FROM library_file_workspaces t WHERE t.file_id = i.ref)
+ OR EXISTS (SELECT 1 FROM library_file_workspaces t WHERE t.file_id = i.ref AND t.workspace_id = ?))`)
+		args = append(args, scope.Workspace)
 	}
 	if scope.Thread != "" {
 		where = append(where, "i.thread = ?")
