@@ -59,6 +59,8 @@ type Metadata struct {
 	PairGroup string `yaml:"pair_group"`
 	// Voice is the declaration of a voice plugin; see voice.go.
 	Voice *Voice `yaml:"voice"`
+	// Records declares the collections the plugin keeps in the record store; see records.go.
+	Records Records `yaml:"records"`
 	// Upgrades says how saved settings move from older versions; see upgrade.go.
 	Upgrades []Upgrade `yaml:"upgrades"`
 }

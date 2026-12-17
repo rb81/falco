@@ -167,3 +167,9 @@ A plugin with `adapter: channel` also declares:
   core never treats a group specially: it only drives this offer.
 
 See [channels](channels.md).
+
+## Records
+
+`records` (optional, channel and calendar only) declares the collections a plugin
+keeps in the record store, and for each field whether it is `content` (searchable by
+the agent) or `data` (private, the default). See [plugin records](plugin-records.md).

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -67,6 +68,8 @@ type Existing struct {
 	Version  string
 	Official bool
 	Digest   [sha256.Size]byte
+	// Records is the record declaration of the installed version.
+	Records pluginmeta.Records
 }
 
 // Env gives Inspect what it needs from the rest of the system.
@@ -129,6 +132,7 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 			add(Block, "Version %s is already installed with different code. Raise the version number.", m.Version)
 		case ex.Found:
 			r.Replaces = ex.Version
+			recordUpgradeFindings(ex.Records, m.Records, add)
 			add(Info, "This updates the installed version %s. Your accounts stay; any that need more permission wait for your approval.", ex.Version)
 		}
 	}
@@ -140,6 +144,7 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 	}
 
 	r.Permissions = append(r.Permissions, permissionRows(m, add)...)
+	r.Permissions = append(r.Permissions, recordRows(m.Records)...)
 	checkVoice(ctx, p, r, add, env)
 	r.Settings = settingInfos(m)
 
@@ -353,3 +358,46 @@ func declaredHosts(m *pluginmeta.Metadata) func(string) bool {
 
 // ErrBlocked is returned when a package with blocking findings is installed.
 var ErrBlocked = errors.New("plugin package: blocked by the review")
+
+// recordRows describes, in plain words, the records a plugin keeps: for each
+// collection, which fields the agent can search and which stay private. A
+// collection with searchable fields is a medium risk because the agent reads
+// that text; a private-only one is low.
+func recordRows(records pluginmeta.Records) []Row {
+	var rows []Row
+	for _, name := range records.Collections() {
+		var content, data []string
+		for fname, f := range records[name].Fields {
+			if f.Class == pluginmeta.ClassContentField {
+				content = append(content, fname)
+			} else {
+				data = append(data, fname)
+			}
+		}
+		sort.Strings(content)
+		sort.Strings(data)
+		detail, risk := "Keeps “"+name+"” records on this device.", "low"
+		if len(content) > 0 {
+			detail += " The agent can search these fields: " + strings.Join(content, ", ") + "."
+			risk = "medium"
+		}
+		if len(data) > 0 {
+			detail += " Kept private (never searched, embedded or shown to the agent): " + strings.Join(data, ", ") + "."
+		}
+		rows = append(rows, Row{"records", detail, risk})
+	}
+	return rows
+}
+
+// recordUpgradeFindings tells the user how an update changes what the agent
+// can search. Newly searchable fields need approval before they are indexed, so
+// accounts that already exist wait for it, as they do for new permissions.
+func recordUpgradeFindings(old, next pluginmeta.Records, add func(string, string, ...any)) {
+	added, removed := pluginmeta.RecordChanges(old, next)
+	if len(added) > 0 {
+		add(Warn, "This update makes more of your plugin data searchable by the agent: %s. Existing accounts wait for your approval before those fields are indexed.", pluginmeta.JoinFields(added))
+	}
+	if len(removed) > 0 {
+		add(Info, "These fields stop being searchable and their search entries are deleted: %s.", pluginmeta.JoinFields(removed))
+	}
+}

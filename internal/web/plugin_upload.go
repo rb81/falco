@@ -58,7 +58,7 @@ func (s *Server) reviewEnv() pluginpkg.Env {
 			if err != nil {
 				return pluginpkg.Existing{}, err
 			}
-			return pluginpkg.Existing{Found: true, Version: p.Version, Official: p.BuiltIn, Digest: p.Digest}, nil
+			return pluginpkg.Existing{Found: true, Version: p.Version, Official: p.BuiltIn, Digest: p.Digest, Records: p.Meta.Records}, nil
 		},
 	}
 	if s.d.PluginCheck != nil {

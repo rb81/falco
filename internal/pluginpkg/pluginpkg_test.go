@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"falco/internal/pluginmeta"
 )
 
 // header is a valid plugin header; tests add or replace lines of it.
@@ -408,4 +410,43 @@ func TestStaging(t *testing.T) {
 	if _, ok := s.Take(c); ok {
 		t.Fatal("expired package still there")
 	}
+}
+
+// TestInspectRecords checks the review text for records: which fields the agent
+// can search, which stay private, and what an update changes.
+func TestInspectRecords(t *testing.T) {
+	head := strings.Replace(header, "adapter: inference", "adapter: channel\nidentifiers: [email]", 1) +
+		"records:\n  notes:\n    fields:\n      body: { class: content, type: string }\n      owner: { type: string }\n"
+	p := open(t, head, "")
+	r := inspect(t, p, nil)
+	var row *Row
+	for i := range r.Permissions {
+		if r.Permissions[i].Kind == "records" {
+			row = &r.Permissions[i]
+		}
+	}
+	if row == nil || row.Risk != "medium" || !strings.Contains(row.Detail, "can search these fields: body") ||
+		!strings.Contains(row.Detail, "private") || !strings.Contains(row.Detail, "owner") {
+		t.Fatalf("records row: %+v", r.Permissions)
+	}
+
+	// An update that exposes a previously private field warns; one that hides a field says so.
+	old := pluginmetaRecords("notes", map[string]string{"body": "data", "owner": "content"})
+	up := inspect(t, p, func(e *Env) {
+		e.Lookup = func(context.Context, string) (Existing, error) {
+			return Existing{Found: true, Version: "0.9.0", Records: old}, nil
+		}
+	})
+	if !has(up, Warn, "notes.body") || !has(up, Info, "notes.owner") {
+		t.Fatalf("upgrade findings: %+v", up.Findings)
+	}
+}
+
+// pluginmetaRecords builds a one-collection declaration of string fields.
+func pluginmetaRecords(collection string, classes map[string]string) pluginmeta.Records {
+	f := map[string]pluginmeta.RecordField{}
+	for name, class := range classes {
+		f[name] = pluginmeta.RecordField{Class: class, Type: pluginmeta.TypeString}
+	}
+	return pluginmeta.Records{collection: {Fields: f}}
 }
