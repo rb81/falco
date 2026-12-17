@@ -29,3 +29,5 @@ discarded. `Result.Artifacts` lists the stored metadata (never the bytes).
 
 Invalid UTF-8, an empty task ID, more than 8192 chunks or a bad range are
 rejected with an error. An unknown result returns `ErrNotFound`.
+
+Results will move onto the [content store](content.md) in a later step; until then they keep their own tables.

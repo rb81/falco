@@ -1,0 +1,90 @@
+// This file is keyword search over content chunks. Words are matched literally
+// and all must appear, as in the older results search. Scope is enforced here,
+// in the query, so no caller can read another workspace's content by mistake.
+package content
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// Scope says which content a search may see.
+type Scope struct {
+	// Workspace limits the search to this workspace plus global content
+	// (items saved with no workspace). Empty means global content only.
+	Workspace string
+	// Everywhere widens the search to every workspace.
+	Everywhere bool
+	// Thread, when set, limits the search to one thread.
+	Thread string
+}
+
+// Hit is one matching chunk with where it came from.
+type Hit struct {
+	ItemID int64
+	Item   Item
+	Number int
+	Text   string
+	// Score is the keyword rank; lower is a better match.
+	Score float64
+}
+
+// Search finds chunks that contain every word of the query, best match first.
+// kinds, when given, limits the search to those sources. offset and limit page
+// the results.
+func (s *Store) Search(ctx context.Context, query string, scope Scope, kinds []string, offset, limit int) ([]Hit, error) {
+	if !utf8.ValidString(query) || len(query) > MaxQueryBytes || offset < 0 || limit < 1 || limit > MaxPage ||
+		len(kinds) > MaxKinds || len(scope.Workspace) > 128 || len(scope.Thread) > 128 {
+		return nil, fmt.Errorf("%w: search", ErrInvalid)
+	}
+	words := strings.Fields(query)
+	if len(words) == 0 {
+		return nil, fmt.Errorf("%w: search query is empty", ErrInvalid)
+	}
+	for i, w := range words {
+		words[i] = `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
+	}
+	where := []string{"content_chunks_fts MATCH ?"}
+	args := []any{strings.Join(words, " AND ")}
+	if !scope.Everywhere {
+		where = append(where, "(i.workspace = ? OR i.workspace = '')")
+		args = append(args, scope.Workspace)
+	}
+	if scope.Thread != "" {
+		where = append(where, "i.thread = ?")
+		args = append(args, scope.Thread)
+	}
+	if len(kinds) > 0 {
+		marks := make([]string, len(kinds))
+		for i, k := range kinds {
+			if !kindPattern.MatchString(k) {
+				return nil, fmt.Errorf("%w: kind", ErrInvalid)
+			}
+			marks[i] = "?"
+			args = append(args, k)
+		}
+		where = append(where, "i.kind IN ("+strings.Join(marks, ",")+")")
+	}
+	args = append(args, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.kind, i.ref, i.workspace, i.thread, i.title, c.number, c.text, bm25(content_chunks_fts)
+		FROM content_chunks_fts f JOIN content_chunks c ON c.id = f.rowid JOIN content_items i ON i.id = c.item_id
+		WHERE `+strings.Join(where, " AND ")+` ORDER BY bm25(content_chunks_fts), c.id LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search content: %w", err)
+	}
+	defer rows.Close()
+	var hits []Hit
+	for rows.Next() {
+		var h Hit
+		if err := rows.Scan(&h.ItemID, &h.Item.Kind, &h.Item.Ref, &h.Item.Workspace, &h.Item.Thread, &h.Item.Title, &h.Number, &h.Text, &h.Score); err != nil {
+			return nil, fmt.Errorf("scan hit: %w", err)
+		}
+		hits = append(hits, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate hits: %w", err)
+	}
+	return hits, nil
+}

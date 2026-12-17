@@ -1,0 +1,56 @@
+<!-- Describes the content store: how searchable text is saved, chunked, searched and read. -->
+# Content
+
+`internal/content` is the one place for text the agent may search or read later:
+worker results, messages, library files, memories and plugin records that are
+declared as content. Callers save, search, read and delete. They never deal with
+chunks or vectors. Moving the existing sources onto it is done one source at a
+time; until a source moves, it keeps its own tables.
+
+## How it works
+
+- **Items.** One piece of text from one source. An item has a `kind` (the source,
+  such as `result`), a `ref` (which text within that source), an optional
+  workspace and thread, and a short title. Saving the same `kind` and `ref` again
+  replaces the old item, its chunks and (later) its vectors.
+- **Chunks.** Saving cuts the text into chunks of at most 1000 bytes in the same
+  transaction. Cuts prefer a blank line, then a line end, a sentence end and a
+  space, and never split a UTF-8 character. Chunks do not overlap, so reading
+  them in order gives back the exact text. Chunking always happens, with or
+  without embeddings.
+- **Keyword search.** SQLite FTS5 over the chunks. Each word is matched literally
+  and all must appear, best match first (BM25). Query syntax is never
+  interpreted.
+- **Read.** `Info` gives metadata. `Read` returns up to 100 chunks from a chunk
+  number; paging from chunk 1 reads a whole item.
+- **Delete.** Removes the item, its chunks and its search entries together.
+- **Embedding queue.** Each chunk has an `embed_state` (`pending`, `done`,
+  `skipped`, `failed`) and a reason. The embedding layer is a later step; keyword
+  search never waits for it.
+
+## Scope
+
+Every item carries a workspace (empty means global) and an optional thread.
+`Search` enforces the scope in the query: a workspace sees its own items plus
+global items. Only `Everywhere` widens that. This is tested, so one workspace
+cannot read another's content by accident.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Item size | 4 MiB; longer text is cut and marked `truncated` |
+| Chunk size | 1000 bytes |
+| Page size | 100 chunks |
+| Query size | 1024 bytes |
+| Kinds per search | 16 |
+
+Item and chunk ids are never reused (`AUTOINCREMENT`), so an id held by a caller
+cannot later point at different content. Invalid UTF-8, empty or malformed kinds
+and refs, and out-of-range pages are refused with `ErrInvalid`. Stored text is
+untrusted data: whatever shows it to a model must say so.
+
+## Not here yet
+
+Vectors, the background embedding worker, hybrid search, the settings page and
+the plugin record store come in the next steps of the embeddings work.
