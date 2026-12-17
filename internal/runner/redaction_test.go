@@ -70,7 +70,7 @@ func persistedText(t *testing.T, rs *results.Store) (string, int) {
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM results").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := db.QueryContext(ctx, "SELECT content FROM result_chunks ORDER BY id")
+	rows, err := db.QueryContext(ctx, "SELECT text FROM content_chunks ORDER BY id")
 	if err != nil {
 		t.Fatal(err)
 	}

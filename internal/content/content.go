@@ -27,6 +27,13 @@ const (
 	ChunkBytes = 1000
 	// MaxItemBytes limits one item; longer text is cut and marked truncated.
 	MaxItemBytes = 4 << 20
+	// HardMaxBytes is the most a caller may ask MaxBytes to allow.
+	HardMaxBytes = 16 << 20
+	// MinChunkBytes and MaxChunkBytes bound a caller's chunk size.
+	MinChunkBytes = 4
+	MaxChunkBytes = 64 << 10
+	// MaxChunks limits the chunks of one item.
+	MaxChunks = 8192
 	// MaxPage limits the chunks returned by one read or search.
 	MaxPage = 100
 	// MaxQueryBytes limits a search query.
@@ -96,32 +103,65 @@ func (it Item) check() error {
 	return nil
 }
 
-// Save stores text as an item and its chunks in one transaction. An existing
-// item with the same kind and reference is replaced, with all its chunks and
-// vectors, so a caller can simply save again after the source changes. Empty
-// text is stored as an item with no chunks.
+// Options tunes one save. Zero values mean the package defaults.
+type Options struct {
+	// ChunkBytes is the largest chunk. Smaller chunks suit search, larger ones
+	// suit reading; it is the user's chunk-size setting for worker results.
+	ChunkBytes int
+	// MaxBytes is where longer text is cut. It cannot exceed HardMaxBytes.
+	MaxBytes int
+}
+
+// Save stores an item's text as chunks, replacing any item with the same kind
+// and ref, in one transaction.
 func (s *Store) Save(ctx context.Context, it Item, text string) (Info, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Info{}, fmt.Errorf("begin save: %w", err)
+	}
+	defer tx.Rollback()
+	info, err := SaveTx(ctx, tx, it, text, Options{})
+	if err != nil {
+		return Info{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Info{}, fmt.Errorf("commit save: %w", err)
+	}
+	return info, nil
+}
+
+// SaveTx does the work of Save inside a transaction the caller owns, so a
+// source can save its own rows and its content together or not at all.
+func SaveTx(ctx context.Context, tx *sql.Tx, it Item, text string, opt Options) (Info, error) {
 	if err := it.check(); err != nil {
 		return Info{}, err
 	}
 	if !utf8.ValidString(text) {
 		return Info{}, fmt.Errorf("%w: text is not valid UTF-8", ErrInvalid)
 	}
-	truncated := len(text) > MaxItemBytes
+	size, limit := opt.ChunkBytes, opt.MaxBytes
+	if size == 0 {
+		size = ChunkBytes
+	}
+	if limit == 0 {
+		limit = MaxItemBytes
+	}
+	if size < MinChunkBytes || size > MaxChunkBytes || limit < 1 || limit > HardMaxBytes {
+		return Info{}, fmt.Errorf("%w: options", ErrInvalid)
+	}
+	truncated := len(text) > limit
 	if truncated {
-		end := MaxItemBytes
+		end := limit
 		for end > 0 && !utf8.RuneStart(text[end]) {
 			end--
 		}
 		text = text[:end]
 	}
-	chunks := Split(text, ChunkBytes)
-	now := time.Now().UTC()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Info{}, fmt.Errorf("begin save: %w", err)
+	chunks := Split(text, size)
+	if len(chunks) > MaxChunks {
+		return Info{}, fmt.Errorf("%w: text needs more than %d chunks", ErrInvalid, MaxChunks)
 	}
-	defer tx.Rollback()
+	now := time.Now().UTC()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM content_items WHERE kind = ? AND ref = ?`, it.Kind, it.Ref); err != nil {
 		return Info{}, fmt.Errorf("replace item: %w", err)
 	}
@@ -140,9 +180,6 @@ func (s *Store) Save(ctx context.Context, it Item, text string) (Info, error) {
 			id, i+1, chunk, hex.EncodeToString(sum[:])); err != nil {
 			return Info{}, fmt.Errorf("save chunk: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return Info{}, fmt.Errorf("commit save: %w", err)
 	}
 	return Info{ID: id, Item: it, Bytes: len(text), ChunkCount: len(chunks), Truncated: truncated, CreatedAt: now}, nil
 }

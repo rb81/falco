@@ -13,7 +13,7 @@ time; until a source moves, it keeps its own tables.
   such as `result`), a `ref` (which text within that source), an optional
   workspace and thread, and a short title. Saving the same `kind` and `ref` again
   replaces the old item, its chunks and (later) its vectors.
-- **Chunks.** Saving cuts the text into chunks of at most 1000 bytes in the same
+- **Chunks.** Saving cuts the text into chunks (1000 bytes by default; worker results use the user's chunk-size setting) in the same
   transaction. Cuts prefer a blank line, then a line end, a sentence end and a
   space, and never split a UTF-8 character. Chunks do not overlap, so reading
   them in order gives back the exact text. Chunking always happens, with or

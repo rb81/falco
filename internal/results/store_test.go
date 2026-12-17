@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"falco/internal/artifacts"
+	"falco/internal/content"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -165,7 +166,7 @@ func TestChunkCeilingRejectsTheWholeResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if _, err := store.Save(ctx, Input{TaskID: "task", Text: strings.Repeat("a", (maxChunks+1)*4)}); err == nil {
+	if _, err := store.Save(ctx, Input{TaskID: "task", Text: strings.Repeat("a", (content.MaxChunks+1)*4)}); err == nil {
 		t.Fatal("too many chunks accepted")
 	}
 	found, err := store.Search(ctx, "aaaa", 0, 1)

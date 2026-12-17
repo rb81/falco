@@ -88,7 +88,9 @@ func progressNote(ctx context.Context, tx *sql.Tx, id, why string) (string, erro
 	}
 	rows.Close()
 	rows, err = tx.QueryContext(ctx, `SELECT tool, content FROM (
-		SELECT r.rowid AS id, r.tool, c.content FROM results r JOIN result_chunks c ON c.result_id = r.id AND c.number = 1
+		SELECT r.rowid AS id, r.tool, c.text AS content FROM results r
+		JOIN content_items i ON i.kind = 'result' AND i.ref = r.id
+		JOIN content_chunks c ON c.item_id = i.id AND c.number = 1
 		WHERE r.task_id = ? ORDER BY r.rowid DESC LIMIT ?) ORDER BY id`, id, progressResults)
 	if err != nil {
 		return "", fmt.Errorf("read worker results: %w", err)

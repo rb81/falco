@@ -89,7 +89,8 @@ func recordHandoff(ctx context.Context, tx *sql.Tx, id, now string) error {
 		if h.Chunks <= 1 && h.Bytes <= 8192 {
 			text := ""
 			if h.Chunks == 1 {
-				if err := tx.QueryRowContext(ctx, `SELECT content FROM result_chunks WHERE result_id = ? AND number = 1`, h.ResultID).Scan(&text); err != nil {
+				if err := tx.QueryRowContext(ctx, `SELECT c.text FROM content_chunks c JOIN content_items i ON i.id = c.item_id
+					WHERE i.kind = 'result' AND i.ref = ? AND c.number = 1`, h.ResultID).Scan(&text); err != nil {
 					return fmt.Errorf("read handoff output: %w", err)
 				}
 			}

@@ -91,4 +91,4 @@ and [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3).
 
 `storage.Open` starts every transaction by taking the write lock (`_txlock=immediate`), so concurrent writers wait (up to the busy timeout) instead of failing with "database is locked" after reading first.
 
-Schema v32 adds the content store tables (`content_items`, `content_chunks`, `content_chunks_fts`); see [content.md](content.md).
+Schema v32 adds the content store tables (`content_items`, `content_chunks`, `content_chunks_fts`); see [content.md](content.md). Schema v33 moves result chunks into them (copied one for one, so chunk numbers stay valid) and drops `result_chunks`.

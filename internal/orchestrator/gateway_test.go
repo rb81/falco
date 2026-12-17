@@ -205,7 +205,7 @@ func TestLargeResultPagingAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.ExecContext(ctx, "DELETE FROM result_chunks WHERE result_id = ? AND number = 1", output.ID); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM content_chunks WHERE number = 1 AND item_id IN (SELECT id FROM content_items WHERE kind = 'result' AND ref = ?)`, output.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gateway.ReadResult(ctx, output.ID, 1, 16); err == nil {

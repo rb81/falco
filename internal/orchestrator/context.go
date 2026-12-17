@@ -456,8 +456,8 @@ func resultStillAvailable(ctx context.Context, db contextReader, name, content s
 		}
 		for _, chunk := range page.Chunks {
 			var matches bool
-			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM result_chunks
-				WHERE result_id = ? AND number = ? AND content = ?)`, chunk.ResultID, chunk.Number, chunk.Text).Scan(&matches)
+			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM content_chunks c JOIN content_items i ON i.id = c.item_id
+				WHERE i.kind = 'result' AND i.ref = ? AND c.number = ? AND c.text = ?)`, chunk.ResultID, chunk.Number, chunk.Text).Scan(&matches)
 			if err != nil || !matches {
 				return false, err
 			}
@@ -473,7 +473,8 @@ func resultStillAvailable(ctx context.Context, db contextReader, name, content s
 		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM results r WHERE r.id = ?
 			AND r.task_id = ? AND r.bytes = ? AND r.chunk_count = ? AND r.incomplete = ? AND r.truncated = ?
 			AND ((r.chunk_count = 0 AND ? = '') OR (r.chunk_count = 1 AND EXISTS
-				(SELECT 1 FROM result_chunks c WHERE c.result_id = r.id AND c.number = 1 AND c.content = ?))))`,
+				(SELECT 1 FROM content_chunks c JOIN content_items i ON i.id = c.item_id
+					WHERE i.kind = 'result' AND i.ref = r.id AND c.number = 1 AND c.text = ?))))`,
 			info.ID, info.TaskID, info.Bytes, info.ChunkCount, info.Incomplete, info.Truncated,
 			*view.Result.Inline, *view.Result.Inline).Scan(&matches)
 		return matches, err
@@ -484,8 +485,8 @@ func resultStillAvailable(ctx context.Context, db contextReader, name, content s
 		}
 		for _, hit := range page.Hits {
 			var text string
-			err := db.QueryRowContext(ctx, `SELECT content FROM result_chunks
-				WHERE result_id = ? AND number = ? AND length(CAST(content AS BLOB)) <= ?`,
+			err := db.QueryRowContext(ctx, `SELECT c.text FROM content_chunks c JOIN content_items i ON i.id = c.item_id
+				WHERE i.kind = 'result' AND i.ref = ? AND c.number = ? AND length(CAST(c.text AS BLOB)) <= ?`,
 				hit.ResultID, hit.ChunkNumber, maxReadBytes).Scan(&text)
 			if errors.Is(err, sql.ErrNoRows) {
 				return false, nil

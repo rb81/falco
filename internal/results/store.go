@@ -1,4 +1,6 @@
-// Package results stores bounded worker output and makes its chunks searchable.
+// Package results stores bounded worker output. The text itself lives in the
+// content store (internal/content), which chunks and searches it; this package
+// keeps the result's own facts: its task, tool and whether it is complete.
 package results
 
 import (
@@ -14,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"falco/internal/artifacts"
+	"falco/internal/content"
 	"falco/internal/storage"
 )
 
@@ -24,10 +27,12 @@ const (
 	DefaultMaxBytes = 4 << 20
 	maxResultBytes  = 16 << 20
 	maxChunkBytes   = 64 << 10
-	maxChunks       = 8192
 	maxSearchBytes  = 1024
 	maxPageSize     = 100
 )
+
+// Kind is the content kind under which result text is stored.
+const Kind = "result"
 
 // ErrNotFound means the requested result does not exist.
 var ErrNotFound = errors.New("result not found")
@@ -40,9 +45,10 @@ type Limits struct {
 
 // Store manages one SQLite database and its result index.
 type Store struct {
-	db     *sql.DB
-	mu     sync.RWMutex // guards limits, which can change while the app runs
-	limits Limits
+	db      *sql.DB
+	content *content.Store
+	mu      sync.RWMutex // guards limits, which can change while the app runs
+	limits  Limits
 }
 
 // SetChunkBytes changes the chunk size used for results saved from now on.
@@ -106,7 +112,7 @@ func Open(ctx context.Context, path string, limits Limits) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open results database: %w", err)
 	}
-	return &Store{db: db, limits: limits}, nil
+	return &Store{db: db, content: content.New(db), limits: limits}, nil
 }
 
 // Close releases the database connection.
@@ -144,13 +150,9 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	if len(media) > 0 {
 		text += mediaNote(media)
 	}
-	chunks, err := split(text, limits.ChunkBytes)
-	if err != nil {
-		return Result{}, err
-	}
 	result := Result{
 		ID: hex.EncodeToString(idBytes), TaskID: in.TaskID, Tool: in.Tool,
-		CreatedAt: time.Now().UTC(), Bytes: len(text), ChunkCount: len(chunks),
+		CreatedAt: time.Now().UTC(), Bytes: len(text),
 		Incomplete: in.Incomplete || truncated, Truncated: truncated,
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -158,6 +160,14 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("begin save: %w", err)
 	}
 	defer tx.Rollback()
+	// The text goes to the content store first: its chunk count is part of the
+	// result row, and a text that needs too many chunks is refused here.
+	stored, err := content.SaveTx(ctx, tx, content.Item{Kind: Kind, Ref: result.ID, Title: shortTitle(in.Tool)}, text,
+		content.Options{ChunkBytes: limits.ChunkBytes, MaxBytes: content.HardMaxBytes})
+	if err != nil {
+		return Result{}, fmt.Errorf("save result text: %w", err)
+	}
+	result.ChunkCount = stored.ChunkCount
 	_, err = tx.ExecContext(ctx, `INSERT INTO results
 		(id, task_id, tool, created_at, bytes, chunk_count, incomplete, truncated)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, result.ID, result.TaskID, result.Tool,
@@ -168,11 +178,6 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	if err := artifacts.Insert(ctx, tx, in.TaskID, result.ID, media); err != nil {
 		return Result{}, err
 	}
-	for i, chunk := range chunks {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO result_chunks(result_id, number, content) VALUES (?, ?, ?)", result.ID, i+1, chunk); err != nil {
-			return Result{}, fmt.Errorf("save result chunk: %w", err)
-		}
-	}
 	if err := tx.Commit(); err != nil {
 		return Result{}, fmt.Errorf("commit result: %w", err)
 	}
@@ -180,6 +185,20 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 		result.Artifacts = append(result.Artifacts, m.Meta)
 	}
 	return result, nil
+}
+
+// shortTitle cuts a tool name to the content title limit without splitting a
+// UTF-8 character; the full name stays in the result row.
+func shortTitle(tool string) string {
+	const limit = 512
+	if len(tool) <= limit {
+		return tool
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(tool[end]) {
+		end--
+	}
+	return tool[:end]
 }
 
 // mediaNote lists the stored media at the end of a result's text. It names
@@ -192,28 +211,6 @@ func mediaNote(media []artifacts.Prepared) string {
 		b.WriteString("\n- " + artifacts.Reference(m.Meta))
 	}
 	return b.String()
-}
-
-// split prefers line boundaries while keeping UTF-8 characters intact.
-func split(text string, size int) ([]string, error) {
-	var chunks []string
-	for len(text) > 0 {
-		if len(chunks) == maxChunks {
-			return nil, errors.New("result exceeds chunk count limit")
-		}
-		end := min(len(text), size)
-		for end < len(text) && !utf8.RuneStart(text[end]) {
-			end--
-		}
-		if end < len(text) {
-			if line := strings.LastIndexByte(text[:end], '\n'); line >= end/2 {
-				end = line + 1
-			}
-		}
-		chunks = append(chunks, text[:end])
-		text = text[end:]
-	}
-	return chunks, nil
 }
 
 // Info returns metadata without exposing the full stored output.
@@ -241,52 +238,40 @@ func (s *Store) Read(ctx context.Context, id string, start, count int) ([]Chunk,
 	if start < 1 || count < 1 || count > maxPageSize {
 		return nil, errors.New("invalid chunk range")
 	}
-	if _, err := s.Info(ctx, id); err != nil {
-		return nil, err
+	item, err := s.content.Find(ctx, Kind, id)
+	if errors.Is(err, content.ErrNotFound) {
+		return nil, ErrNotFound
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT result_id, number, content FROM result_chunks
-		WHERE result_id = ? AND number >= ? ORDER BY number LIMIT ?`, id, start, count)
+	if err != nil {
+		return nil, fmt.Errorf("read result: %w", err)
+	}
+	chunks, err := s.content.Read(ctx, item.ID, start, count)
 	if err != nil {
 		return nil, fmt.Errorf("read chunks: %w", err)
 	}
-	defer rows.Close()
-	return scanChunks(rows)
+	out := make([]Chunk, len(chunks))
+	for i, c := range chunks {
+		out[i] = Chunk{ResultID: id, Number: c.Number, Text: c.Text}
+	}
+	return out, nil
 }
 
-// Search treats words as literal FTS terms and returns a bounded page of chunks.
+// Search treats words as literal terms and returns a bounded page of chunks
+// from every result, best match first.
 func (s *Store) Search(ctx context.Context, query string, offset, limit int) ([]Chunk, error) {
 	if !utf8.ValidString(query) || len(query) > maxSearchBytes || offset < 0 || limit < 1 || limit > maxPageSize {
 		return nil, errors.New("invalid search query or limit")
 	}
-	words := strings.Fields(query)
-	if len(words) == 0 {
+	if len(strings.Fields(query)) == 0 {
 		return nil, errors.New("search query is empty")
 	}
-	for i, word := range words {
-		words[i] = `"` + strings.ReplaceAll(word, `"`, `""`) + `"`
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT c.result_id, c.number, c.content
-		FROM result_chunks_fts f JOIN result_chunks c ON c.id = f.rowid
-		WHERE result_chunks_fts MATCH ? ORDER BY c.id LIMIT ? OFFSET ?`, strings.Join(words, " AND "), limit, offset)
+	hits, err := s.content.Search(ctx, query, content.Scope{Everywhere: true}, []string{Kind}, offset, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search chunks: %w", err)
 	}
-	defer rows.Close()
-	return scanChunks(rows)
-}
-
-// scanChunks collects rows and reports both scan and iteration errors.
-func scanChunks(rows *sql.Rows) ([]Chunk, error) {
-	var chunks []Chunk
-	for rows.Next() {
-		var chunk Chunk
-		if err := rows.Scan(&chunk.ResultID, &chunk.Number, &chunk.Text); err != nil {
-			return nil, fmt.Errorf("scan chunk: %w", err)
-		}
-		chunks = append(chunks, chunk)
+	out := make([]Chunk, len(hits))
+	for i, h := range hits {
+		out[i] = Chunk{ResultID: h.Item.Ref, Number: h.Number, Text: h.Text}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate chunks: %w", err)
-	}
-	return chunks, nil
+	return out, nil
 }

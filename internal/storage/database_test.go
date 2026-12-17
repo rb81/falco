@@ -34,9 +34,16 @@ func TestMigrationKeepsVersionOneResults(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	var content string
-	if err := db.QueryRow(`SELECT c.content FROM result_chunks_fts f
-		JOIN result_chunks c ON c.id = f.rowid WHERE result_chunks_fts MATCH 'hello'`).Scan(&content); err != nil || content != "hello world" {
+	if err := db.QueryRow(`SELECT c.text FROM content_chunks_fts f
+		JOIN content_chunks c ON c.id = f.rowid WHERE content_chunks_fts MATCH 'hello'`).Scan(&content); err != nil || content != "hello world" {
 		t.Fatalf("migrated search: %q, %v", content, err)
+	}
+	if _, err := db.Exec(`DELETE FROM results WHERE id = 'result'`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := db.QueryRow(`SELECT count(*) FROM content_items`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("content left after result delete: %d, %v", left, err)
 	}
 	var version, foreignKeys int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != CurrentSchemaVersion {

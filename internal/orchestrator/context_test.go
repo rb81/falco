@@ -234,9 +234,9 @@ func TestContextDoesNotPruneMissingOrAlteredChunks(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mutation == "delete" {
-				_, err = db.ExecContext(ctx, `DELETE FROM result_chunks WHERE result_id = ? AND number = 1`, result.ID)
+				_, err = db.ExecContext(ctx, `DELETE FROM content_chunks WHERE number = 1 AND item_id IN (SELECT id FROM content_items WHERE kind = 'result' AND ref = ?)`, result.ID)
 			} else {
-				_, err = db.ExecContext(ctx, `UPDATE result_chunks SET content = 'changed' WHERE result_id = ? AND number = 1`, result.ID)
+				_, err = db.ExecContext(ctx, `UPDATE content_chunks SET text = 'changed' WHERE number = 1 AND item_id IN (SELECT id FROM content_items WHERE kind = 'result' AND ref = ?)`, result.ID)
 			}
 			if err != nil {
 				t.Fatal(err)
