@@ -47,3 +47,36 @@ func TestUpgradeToV30(t *testing.T) {
 		db.Close()
 	}
 }
+
+// TestUpgradeToV31 removes the sender checks column, then opens the database
+// again so the real migration adds it back with an empty value for old rows.
+func TestUpgradeToV31(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "falco.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE channel_messages DROP COLUMN auth`,
+		`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, created_at, updated_at)
+		 VALUES ('p', 'i', 'in', 'received', '[]', 's', 'b', '[]', '', '', 'k', '', '', '', 0, 'x', 'x')`,
+		`PRAGMA user_version = 30`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db.Close()
+	for i := 0; i < 2; i++ {
+		db, err = Open(ctx, path)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		var auth string
+		if err := db.QueryRow(`SELECT auth FROM channel_messages WHERE idempotency_key = 'k'`).Scan(&auth); err != nil || auth != "" {
+			t.Fatalf("auth column: %q %v", auth, err)
+		}
+		db.Close()
+	}
+}

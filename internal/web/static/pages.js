@@ -227,7 +227,7 @@ function coreSections(box, which, actions) {
       title: m.subject || "(no subject)",
       status: pill("Verdict: " + (m.verdict || "unchecked"), "warn"),
       body: [
-        h("dl", { class: "facts" }, h("dt", {}, "From"), h("dd", {}, personLabel(from)), h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
+        h("dl", { class: "facts" }, h("dt", {}, "From"), h("dd", {}, personLabel(from)), h("dt", {}, "Sender checks"), h("dd", {}, m.auth ? m.auth.toUpperCase().replace(/ /g, ", ") : "Unknown"), h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
         m.detail ? h("p", { class: "hint" }, m.detail) : null,
         h("pre", { class: "msg-text" }, m.body),
         trust ? trust.el : null,

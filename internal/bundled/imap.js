@@ -2,7 +2,7 @@
 ---
 id: imap
 name: Email (IMAP)
-version: 1.2.0
+version: 1.3.0
 author: Falco
 published: "2026-12-16"
 licence: Apache-2.0
@@ -89,7 +89,8 @@ skill: |
 //
 // Operations:
 //   fetch {cursor, max, settings} -> {cursor, messages: [{id, from: {name,
-//     identifier}, subject, body, thread_id, reply_ref, date}], more}
+//     identifier}, subject, body, thread_id, reply_ref, auth: {spf, dkim,
+//     dmarc}, date}], more}
 //   watch {cursor, wait_seconds, settings} -> {changed}
 //
 // The cursor is "<uidvalidity>:<last uid handled>". An empty cursor, or one
@@ -121,7 +122,7 @@ const MAX_UNTAGGED = 500;
 const MAX_LITERAL = 1 << 20;
 const MAX_MIME_DEPTH = 5;
 const MAX_MIME_PARTS = 50;
-const WANTED_HEADERS = 'FROM SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING CONTENT-DISPOSITION';
+const WANTED_HEADERS = 'FROM SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING CONTENT-DISPOSITION AUTHENTICATION-RESULTS';
 
 // fail throws an error with a stable, machine readable prefix.
 function fail(kind, msg) {
@@ -402,6 +403,27 @@ function replyRefOf(head) {
   return ref;
 }
 
+// authOf reads the server's own Authentication-Results header (RFC 8601) into
+// {spf, dkim, dmarc}, each "pass", "fail" or "none". The topmost header is the
+// one the receiving server added, so only the first is read. A provider that
+// adds no such header gives "none" everywhere, and a header supplied by the
+// sender cannot be told apart then, which is why the core treats these as
+// signals, not proof.
+function authOf(head) {
+  const v = String(head['authentication-results'] || '').replace(/\([^)]*\)/g, ' ');
+  const out = {};
+  for (const k of ['spf', 'dkim', 'dmarc']) {
+    const found = [];
+    const re = new RegExp('(?:^|[;\\s])' + k + '\\s*=\\s*([a-z]+)', 'gi');
+    let m;
+    while ((m = re.exec(v)) !== null) found.push(m[1].toLowerCase());
+    if (found.includes('pass')) out[k] = 'pass';
+    else if (found.some((r) => r === 'fail' || r === 'softfail' || r === 'permerror')) out[k] = 'fail';
+    else out[k] = 'none';
+  }
+  return out;
+}
+
 // isoDate converts a Date header to ISO 8601, or '' when it cannot be read.
 function isoDate(raw) {
   const d = new Date(String(raw || '').replace(/\s*\([^)]*\)\s*$/, ''));
@@ -424,6 +446,7 @@ function shapeMessage(id, headText, bodyText, truncated) {
     body: capBody(body),
     thread_id: threadOf(head, id),
     reply_ref: replyRefOf(head),
+    auth: authOf(head),
     date: isoDate(head['date']),
   };
 }

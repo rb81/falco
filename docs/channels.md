@@ -113,8 +113,17 @@ Rules the adapter enforces, whatever the plugin says:
   approver. For a plain contact it may answer a simple question without sharing
   anything private; for an unapproved sender it does not reply or act, and tells
   the user. Replies to people who are not approved are also held by the send
-  rules. This is guidance to the model plus the send gate, not a hard guarantee:
-  the sender address is read from the message and is not proven by the core.
+  rules. This is guidance to the model plus the send gate, not a hard guarantee.
+- A plugin may report `auth: {spf, dkim, dmarc}` (each `pass`, `fail` or `none`)
+  with a fetched message. The core reads it as: *verified* when DMARC passes, or
+  both SPF and DKIM pass; *failed* when DMARC fails, or both SPF and DKIM fail;
+  otherwise unknown. Failed mail is quarantined even from an approved contact
+  and is never released by approving the sender. An approver's address that is
+  not verified (including a plugin that reports nothing) gets the role
+  `approver_unverified` and is treated as a plain contact. The result is shown to
+  the guardian, the agent (`sender_checks`) and on the Review page. These are the
+  provider's checks; they are only as good as the provider and cannot prove who
+  typed the message.
 
 On the Review page a quarantined message has **Approve**, **Reject** and **Block
 sender**. For a pending sender, "Add to trusted contacts" approves the contact
@@ -151,7 +160,9 @@ result is `uncertain`.
 
 Optional; install it in Settings → Plugins. It receives email from an IMAP server
 over TLS or STARTTLS and is receive only. It reads with EXAMINE and BODY.PEEK, so
-it never marks mail as read, moves or deletes it. It reports each message's
+it never marks mail as read, moves or deletes it. It reports each message's sender checks from the server's own
+`Authentication-Results` header (the topmost one; if your provider adds none, every
+check is `none`) and its
 References chain plus its own id as `reply_ref`, keeping the newest ids. The first run records where the
 mailbox ends and only fetches newer mail; a change of the server's UIDVALIDITY
 starts over from there. It decodes common encodings, names attachments without

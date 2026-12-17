@@ -57,6 +57,8 @@ Version 23 adds `workspaces` (see [workspaces](workspaces.md)) and a nullable
 Version 24 adds `artifacts` (generated images and audio kept as blobs, deleted with
 their result; see [artifacts](artifacts.md)).
 Version 28 adds `inputs_json` (the input types a preset takes) to `worker_model_extras`.
+Version 31 adds `channel_messages.auth` (the sender checks a plugin reported; empty when unknown).
+
 Version 30 adds `channel_messages.reply_to` (the received message a reply answers) and `inbox_messages.event` (1 for an event; see [inbox](inbox.md)).
 
 Version 29 adds `attachments` (uploaded files; see [attachments](attachments.md)) and `worker_attachments` (the files handed to a worker).

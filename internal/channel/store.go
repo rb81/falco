@@ -67,7 +67,9 @@ type Message struct {
 	ThreadID    string      `json:"thread_id,omitempty"`
 	ProviderRef string      `json:"provider_ref,omitempty"`
 	// ReplyTo is the id of the received message an outgoing message answers (0 for none).
-	ReplyTo        int64  `json:"reply_to,omitempty"`
+	ReplyTo int64 `json:"reply_to,omitempty"`
+	// Auth is the sender check line for received mail (see auth.go); empty when unknown.
+	Auth           string `json:"auth,omitempty"`
 	IdempotencyKey string `json:"-"`
 	Detail         string `json:"detail,omitempty"`
 	Verdict        string `json:"verdict,omitempty"`
@@ -96,12 +98,12 @@ func NewKey() string {
 	return hex.EncodeToString(b)
 }
 
-const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, created_at, updated_at`
+const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at`
 
 func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var rec string
-	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.ReplyTo, &m.CreatedAt, &m.UpdatedAt)
+	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.ReplyTo, &m.Auth, &m.CreatedAt, &m.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -122,9 +124,9 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		return 0, err
 	}
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, ts, ts)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, m.Auth, ts, ts)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return 0, ErrDuplicate

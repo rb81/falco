@@ -333,3 +333,25 @@ func TestIMAPReplyRefKeepsNewestIDs(t *testing.T) {
 		t.Fatalf("reply_ref: %q", ref)
 	}
 }
+
+// TestIMAPPluginAuthResults checks that only the topmost (server added)
+// Authentication-Results header is read, and that comments are ignored.
+func TestIMAPPluginAuthResults(t *testing.T) {
+	f := &fakeIMAP{validity: 7, password: "secret", mails: map[int]string{1: "Subject: old\r\n\r\nold"}}
+	f.mails[2] = "Authentication-Results: mx.example.com; spf=pass (sender ok) smtp.mailfrom=a@example.org;\r\n dkim=fail header.d=example.org; dmarc=fail (p=none) header.from=example.org\r\n" +
+		"Authentication-Results: forged.example.net; dmarc=pass\r\nFrom: a@example.org\r\nSubject: x\r\n\r\nbody"
+	f.mails[3] = "From: b@example.org\r\nSubject: y\r\n\r\nbody"
+	out, err := callIMAP(t, f, "fetch", map[string]any{"cursor": "7:1", "max": 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := out["messages"].([]any)
+	got := msgs[0].(map[string]any)["auth"].(map[string]any)
+	if got["spf"] != "pass" || got["dkim"] != "fail" || got["dmarc"] != "fail" {
+		t.Fatalf("auth: %v", got)
+	}
+	none := msgs[1].(map[string]any)["auth"].(map[string]any)
+	if none["spf"] != "none" || none["dkim"] != "none" || none["dmarc"] != "none" {
+		t.Fatalf("missing header: %v", none)
+	}
+}

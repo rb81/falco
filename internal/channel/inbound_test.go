@@ -420,7 +420,7 @@ func TestUnapprovedSenderStaysHidden(t *testing.T) {
 // whether the sender is an approver, a plain contact or neither.
 func TestSenderRoleReachesTheAgent(t *testing.T) {
 	ctx := context.Background()
-	f := newInboxFixture(t, `{"cursor":"c","more":false,"messages":[`+msg("1", "boss@example.com", "hi")+`,`+msg("2", "pal@example.com", "hi")+`]}`)
+	f := newInboxFixture(t, `{"cursor":"c","more":false,"messages":[`+withAuth(msg("1", "boss@example.com", "hi"), "pass", "pass", "pass")+`,`+msg("2", "pal@example.com", "hi")+`]}`)
 	f.approve(t, "boss@example.com")
 	f.approve(t, "pal@example.com")
 	ct, _, _ := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", "boss@example.com", "", "outbound")
@@ -440,5 +440,49 @@ func TestSenderRoleReachesTheAgent(t *testing.T) {
 	// Mail the user released from an unapproved sender is marked as such.
 	if roleNote(RoleUnapproved) == roleNote(RoleContact) || !strings.Contains(roleNote(RoleUnapproved), "do not reply") {
 		t.Fatal("unapproved rule missing")
+	}
+}
+
+// withAuth adds the provider's sender checks to a fetched message.
+func withAuth(m, spf, dkim, dmarc string) string {
+	return strings.TrimSuffix(m, "}") + `,"auth":{"spf":"` + spf + `","dkim":"` + dkim + `","dmarc":"` + dmarc + `"}}`
+}
+
+// TestSenderChecks checks that an approver without passing checks is not
+// treated as an approver, and that failed checks hold the mail even from an
+// approved contact.
+func TestSenderChecks(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t, `{"cursor":"c","more":false,"messages":[`+
+		msg("1", "boss@example.com", "no checks")+`,`+
+		withAuth(msg("2", "boss@example.com", "forged"), "fail", "none", "fail")+`,`+
+		withAuth(msg("3", "boss@example.com", "half"), "pass", "none", "none")+`]}`)
+	f.approve(t, "boss@example.com")
+	ct, _, _ := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", "boss@example.com", "", "outbound")
+	if err := f.client.store.Contacts.SetDetail(ctx, ct.ID, StatusApproved, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notes) != 2 || !strings.Contains(f.notes[0], "could not be verified") || !strings.Contains(f.notes[1], "could not be verified") {
+		t.Fatalf("notes: %q", f.notes)
+	}
+	if _, err := f.exec(t, OpGetMessage, `{"id":2}`); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("mail that failed its checks is readable: %v", err)
+	}
+	held, _ := f.client.store.GetMessage(ctx, 2)
+	if held.Status != MsgQuarantined || !strings.Contains(held.Detail, "failed sender checks") {
+		t.Fatalf("held: %s %q", held.Status, held.Detail)
+	}
+	if n, _ := f.client.HeldFrom(ctx, "email", "boss@example.com"); len(n) != 0 {
+		t.Fatalf("failed mail must not be released with an approval: %d", len(n))
+	}
+	out, _ := f.exec(t, OpGetMessage, `{"id":3}`)
+	if !strings.Contains(out, `"sender_checks":"spf=pass dkim=none dmarc=none"`) || !strings.Contains(out, `"approver_unverified"`) {
+		t.Fatalf("get: %s", out)
+	}
+	if v, f := authVerdict("spf=pass dkim=pass dmarc=none"); !v || f {
+		t.Fatal("spf and dkim pass should verify")
 	}
 }
