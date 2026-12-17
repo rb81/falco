@@ -144,7 +144,7 @@ Arguments are limited to 32 KiB and answers and most serialized gateway outputs
 to 64 KiB. `read_result` permits up to 448 KiB of serialized JSON so a 64 KiB
 chunk and its metadata still fit after worst-case escaping. The configured
 context must have enough space for the serialized page, user instructions and
-existing history. Reaching a bound returns `ErrLoopLimit`; malformed responses
+existing history. Reaching a bound returns `ErrLoopLimit` (model, tool and time limits also match `ErrRunSpent`, which [autopilot](autopilot.md) uses to restart); malformed responses
 and gateway failures return errors. A read-only operation the model got wrong
 (unknown conversation, worker or result id, or invalid arguments) does not end
 the run: a short JSON error is stored as the tool result so the model can retry.

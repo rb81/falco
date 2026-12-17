@@ -119,3 +119,15 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM model_usage WHERE conversation_id = ?`, id)
 	return err
 }
+
+// ConversationTokens returns the input and output tokens the conversation, its
+// agent and its workers have used in total.
+func (s *Store) ConversationTokens(ctx context.Context, id string) (int64, error) {
+	var total int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(input_tokens + output_tokens), 0)
+		FROM model_usage WHERE conversation_id = ?`, id).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("read usage: %w", err)
+	}
+	return total, nil
+}

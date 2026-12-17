@@ -739,6 +739,45 @@ func TestLongToolRunSummarizesInsteadOfFailing(t *testing.T) {
 	}
 }
 
+// TestLongConversationKeepsRunningPastMessageLimit stores far more turns than
+// the message limit and checks that the model still gets a bounded view that
+// starts with the horizon note and never splits a call from its result, while
+// every stored turn stays in the database.
+func TestLongConversationKeepsRunningPastMessageLimit(t *testing.T) {
+	ctx := context.Background()
+	config := loopConfig()
+	config.MaxMessages = 20
+	loop, db, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{Answer: "ok"}, nil
+	}), config)
+	for i := 0; i < 100; i++ {
+		if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
+			VALUES (?, 'call', 'list', '{}', 'date'), (?, 'tool', 'list', 'result', 'date')`, id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for extra := 0; extra < 6; extra++ {
+		messages, err := loop.contextMessages(ctx, id)
+		if err != nil {
+			t.Fatalf("a long conversation must stay usable: %v", err)
+		}
+		if len(messages) > config.MaxMessages || messages[0].Kind != "review" || messages[0].Content != horizonNote {
+			t.Fatalf("expected a bounded view starting with the note: %d messages, first %+v", len(messages), messages[0])
+		}
+		if messages[1].Kind != "call" || messages[len(messages)-1].Kind != "tool" {
+			t.Fatalf("a call must not be split from its result: %+v", messages[1])
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
+			VALUES (?, 'call', 'list', '{}', 'date'), (?, 'tool', 'list', 'result', 'date')`, id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stored int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM conversation_turns WHERE conversation_id = ?`, id).Scan(&stored); err != nil || stored != 212 {
+		t.Fatalf("pruning must not delete stored turns: %d, %v", stored, err)
+	}
+}
+
 // TestNarrationBesideCallIsKept stores the text a model writes before a call,
 // in order, so it can be shown and is sent back to the model.
 func TestNarrationBesideCallIsKept(t *testing.T) {

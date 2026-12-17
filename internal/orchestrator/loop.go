@@ -36,6 +36,29 @@ const (
 // ErrLoopLimit means a run reached a configured or hard safety limit.
 var ErrLoopLimit = errors.New("orchestrator reached a limit")
 
+// ErrRunSpent is the kind of ErrLoopLimit that only means one run used up its
+// model calls, tool calls or time. The conversation is healthy, so a new run
+// can carry on from where this one stopped. Other limits (a repeated call, a
+// context that cannot fit) are not like this and a new run would fail the same way.
+var ErrRunSpent = errors.New("run budget used")
+
+// ErrRepeated is the kind of ErrLoopLimit raised when the model repeats one call.
+var ErrRepeated = errors.New("repeated tool call")
+
+// limitError is an ErrLoopLimit that also matches one more kind of limit.
+type limitError struct {
+	what string
+	kind error
+}
+
+func (e limitError) Error() string { return ErrLoopLimit.Error() + ": " + e.what }
+
+// Is makes the error match both ErrLoopLimit and its kind.
+func (e limitError) Is(target error) bool { return target == ErrLoopLimit || target == e.kind }
+
+// spentError builds the limit error of a run that used up its budget.
+func spentError(what string) error { return limitError{what, ErrRunSpent} }
+
 // ConversationModel produces one internal call or one final answer.
 type ConversationModel interface {
 	Next(context.Context, ConversationRequest) (ConversationTurn, error)
@@ -55,8 +78,11 @@ type ConversationRequest struct {
 	// for the conversation, empty otherwise. Like UserInstructions it goes to
 	// the chat agent only, never to workers.
 	VoiceInstructions string
-	Messages          []ConversationMessage
-	Tools             []ToolDescriptor
+	// AutopilotInstructions is the fixed core text added while autopilot is on
+	// for the conversation, empty otherwise. Chat agent only, never workers.
+	AutopilotInstructions string
+	Messages              []ConversationMessage
+	Tools                 []ToolDescriptor
 	// Images holds pictures to show with user messages, by inbox message ID.
 	// Only the newest picture-bearing message is filled in, and only when the
 	// model can read images (the model layer drops them otherwise).
@@ -115,6 +141,10 @@ type Loop struct {
 	// voiceTextFor, when set, builds the instruction for each turn (it adds
 	// what the chosen voice can do); an empty answer keeps voiceText.
 	voiceTextFor func(ctx context.Context) string
+	// autopilot reports whether autopilot is on for a conversation;
+	// autopilotText is the fixed instruction used then.
+	autopilot     func(conversationID string) bool
+	autopilotText string
 }
 
 // NewLoop validates limits and ensures the inbox and gateway share one file.
@@ -180,7 +210,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 	defer func() {
 		if runErr != nil && !errors.Is(runErr, ErrUncertain) &&
 			errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-			runErr = errors.Join(ErrLoopLimit, runErr)
+			runErr = errors.Join(spentError("time"), runErr)
 		}
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
@@ -222,7 +252,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				}
 			}
 		}
-		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) + len(workspaceText) + len(voiceText)
+		autopilotText := ""
+		if l.autopilot != nil && l.autopilot(id) {
+			autopilotText = l.autopilotText
+		}
+		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) + len(workspaceText) + len(voiceText) + len(autopilotText)
 		messageBudget := l.config.MaxContextBytes - instructionBytes
 		if messageBudget < 1 {
 			return "", fmt.Errorf("%w: user instructions exceed conversation context", ErrLoopLimit)
@@ -235,7 +269,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", err
 		}
 		if modelCalls >= l.config.MaxModelCalls {
-			return "", fmt.Errorf("%w: model calls", ErrLoopLimit)
+			return "", spentError("model calls")
 		}
 		modelCalls++
 		tools, err := l.tools(runCtx)
@@ -243,18 +277,18 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			return "", err
 		}
 		turn, err := l.model.Next(runCtx, ConversationRequest{
-			UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText,
+			UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText,
 			Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 		})
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-				return "", fmt.Errorf("%w: time", ErrLoopLimit)
+				return "", spentError("time")
 			}
 			return "", fmt.Errorf("model call failed: %w", err)
 		}
 		if err := runCtx.Err(); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return "", fmt.Errorf("%w: time", ErrLoopLimit)
+				return "", spentError("time")
 			}
 			return "", err
 		}
@@ -286,7 +320,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 			if precondition == nil {
 				if toolCalls >= l.config.MaxToolCalls {
-					precondition = fmt.Errorf("%w: tool calls", ErrLoopLimit)
+					precondition = spentError("tool calls")
 				}
 				key := name + "\x00" + content
 				nextRepeats = 1
@@ -294,7 +328,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 					nextRepeats = repeats + 1
 				}
 				if nextRepeats >= l.config.LoopThreshold {
-					precondition = fmt.Errorf("%w: repeated tool call", ErrLoopLimit)
+					precondition = limitError{"repeated tool call", ErrRepeated}
 				}
 			}
 		}

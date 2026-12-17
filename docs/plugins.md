@@ -83,8 +83,8 @@ warning notice at the top of Settings listing every outdated instance
 version. The update dialog states the version change and the destinations or
 permissions it adds before the user approves.
 
-The voice plugins are protected: `Sync` installs them at every start, on new and
-existing databases, with their default instances.
+Only the OpenAI-compatible inference and MCP plugins are protected: `Sync`
+installs them at every start. Every other bundled plugin can be uninstalled.
 
 ## Life cycle: install and uninstall
 

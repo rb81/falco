@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"falco/internal/attachments"
+	"falco/internal/autopilot"
 	"falco/internal/inbox"
 	"falco/internal/orchestrator"
 )
@@ -44,6 +45,8 @@ func (s *Server) chatRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/conversations/{id}/resolve", s.resolve)
 	m.HandleFunc("GET /api/conversations/{id}/stream", s.stream)
 	m.HandleFunc("POST /api/conversations/{id}/stop", s.stopRun)
+	m.HandleFunc("GET /api/conversations/{id}/autopilot", s.getAutopilot)
+	m.HandleFunc("PUT /api/conversations/{id}/autopilot", s.putAutopilot)
 	m.HandleFunc("PUT /api/conversations/{id}", s.renameConversation)
 	m.HandleFunc("DELETE /api/conversations/{id}", s.deleteConversation)
 	m.HandleFunc("POST /api/conversations/{id}/rewind", s.rewind)
@@ -531,6 +534,10 @@ func (s *Server) stopRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Stopping also turns autopilot off, or it would start the run again.
+	if s.d.Autopilot != nil {
+		_ = s.d.Autopilot.Disable(r.Context(), id, autopilot.ReasonStopped)
+	}
 	s.json(w, http.StatusOK, map[string]bool{"stopped": s.d.Loop.Stop(id)})
 }
 
@@ -593,6 +600,9 @@ func (s *Server) deleteConversation(w http.ResponseWriter, r *http.Request) {
 		s.d.Hub.ClearError(id)
 		if s.d.Usage != nil {
 			_ = s.d.Usage.Delete(r.Context(), id)
+		}
+		if s.d.Autopilot != nil {
+			_ = s.d.Autopilot.Delete(r.Context(), id)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

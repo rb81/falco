@@ -4,6 +4,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -270,5 +271,54 @@ func TestLoopAddsVoiceInstructionsOnlyWhileActive(t *testing.T) {
 	}
 	if _, err := tight.Run(ctx, voiceID); !errors.Is(err, ErrLoopLimit) {
 		t.Fatalf("voice text must count against the budget: %v", err)
+	}
+}
+
+// TestLoopLimitKindsAndAutopilotText checks that a run which used its budget is
+// told apart from a repeated call, and that the autopilot text is sent only
+// while autopilot is on.
+func TestLoopLimitKindsAndAutopilotText(t *testing.T) {
+	ctx := context.Background()
+	var texts []string
+	repeat := false
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		texts = append(texts, req.AutopilotInstructions)
+		offset := len(texts)
+		if repeat {
+			offset = 0
+		}
+		return ConversationTurn{Call: &ConversationCall{Name: "list", Arguments: []byte(fmt.Sprintf(`{"limit":1,"offset":%d}`, offset))}}, nil
+	})
+	config := loopConfig()
+	config.MaxToolCalls, config.MaxModelCalls, config.LoopThreshold = 2, 10, 3
+	base, db, id := loopFixture(t, model, config)
+	on := true
+	loop, err := NewLoop(ctx, db, base.gateway, model, config, WithAutopilot(func(string) bool { return on }, "AUTO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, id); !errors.Is(err, ErrRunSpent) || !errors.Is(err, ErrLoopLimit) || errors.Is(err, ErrRepeated) {
+		t.Fatalf("a spent run must match ErrRunSpent: %v", err)
+	}
+	if texts[0] != "AUTO" {
+		t.Fatalf("autopilot text missing: %q", texts)
+	}
+	repeat, on, texts = true, false, nil
+	config.MaxToolCalls = 50
+	again, err := NewLoop(ctx, db, base.gateway, model, config, WithAutopilot(func(string) bool { return on }, "AUTO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.Run(ctx, id); !errors.Is(err, ErrRepeated) || errors.Is(err, ErrRunSpent) {
+		t.Fatalf("a repeated call must match ErrRepeated only: %v", err)
+	}
+	if texts[0] != "" {
+		t.Fatalf("autopilot text must not be sent while off: %q", texts)
 	}
 }

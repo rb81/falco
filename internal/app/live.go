@@ -10,8 +10,10 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	"falco/internal/appconfig"
+	"falco/internal/autopilot"
 	"falco/internal/ctxprune"
 	"falco/internal/inference"
 	"falco/internal/orchestrator"
@@ -155,7 +157,8 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		orchestrator.WithAttachments(a.attachments),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
 		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),
-		orchestrator.WithVoiceTextFunc(a.voiceInstruction))
+		orchestrator.WithVoiceTextFunc(a.voiceInstruction),
+		orchestrator.WithAutopilot(a.autopilotOn, autopilot.Instruction))
 }
 
 // catalogLength returns the context length the cached model catalog reports
@@ -263,4 +266,16 @@ func (a *App) voiceInstruction(ctx context.Context) string {
 		return ""
 	}
 	return voice.InstructionFor(a.voice.Client.RemoteTags(ctx, prefs.TTSPlugin))
+}
+
+// autopilotOn reports whether autopilot is on for a conversation. It is read
+// for every model call, so switching it applies at once.
+func (a *App) autopilotOn(id string) bool {
+	if a.autopilot == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := a.autopilot.Get(ctx, id)
+	return err == nil && st.Enabled
 }

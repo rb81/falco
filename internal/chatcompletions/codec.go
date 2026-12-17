@@ -239,6 +239,9 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if !validText(request.VoiceInstructions, maxVoiceInstructions) || strings.ContainsRune(request.VoiceInstructions, '\x00') {
 		return nil, requestError(ErrInvalidRequest, "voice instructions exceed their text limit")
 	}
+	if !validText(request.AutopilotInstructions, maxVoiceInstructions) || strings.ContainsRune(request.AutopilotInstructions, '\x00') {
+		return nil, requestError(ErrInvalidRequest, "autopilot instructions exceed their text limit")
+	}
 	body := chatRequest{Model: model}
 	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+delegationPolicy+refPolicy+eventPolicy+briefPolicy))
 	if request.Context != "" {
@@ -259,8 +262,11 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.VoiceInstructions != "" {
 		body.Messages = append(body.Messages, textMessage("developer", "voice_mode", request.VoiceInstructions))
 	}
+	if request.AutopilotInstructions != "" {
+		body.Messages = append(body.Messages, textMessage("developer", "autopilot", request.AutopilotInstructions))
+	}
 	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
-		len(request.WorkspaceInstructions) + len(request.VoiceInstructions)
+		len(request.WorkspaceInstructions) + len(request.VoiceInstructions) + len(request.AutopilotInstructions)
 	if len(request.Messages) > maxConversationMessages {
 		return nil, requestError(ErrInvalidRequest, "too many conversation messages")
 	}

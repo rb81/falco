@@ -65,5 +65,16 @@ returned with it. It occurs only when the latest user message, tool calls and mi
 
 ## Limits
 
-Estimates are not exact. The summarizer is caller-supplied; no model-backed one
-is included yet. Oversized single messages are not split or truncated.
+Estimates are not exact. The summarizer is caller-supplied. The app has a
+model-backed one, but the chat loop uses the extractive one, because a model
+call inside a database transaction would block the single connection.
+Oversized single messages are not split or truncated.
+
+## Very long chats
+
+Everything stays stored, but the chat loop does not load it all. Once a chat
+passes the loop's message limit (or 8 MiB of raw text), only the newest turns
+are loaded, cut so a tool result never loses its call. The cut moves in large
+steps so the start of the context stays stable for prompt caching. The agent is
+told earlier turns exist and can find them with `search_conversation`. Chats
+therefore never become too long to continue.

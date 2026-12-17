@@ -22,6 +22,7 @@ import (
 	"falco/internal/artifacts"
 	"falco/internal/attachments"
 	"falco/internal/auth"
+	"falco/internal/autopilot"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
 	"falco/internal/channel"
@@ -99,8 +100,10 @@ type Deps struct {
 	// Refs describes stored items as cards for the chat (optional; without it none are shown).
 	Refs *refs.Registry
 	// Usage is optional; without it the usage endpoint reports nothing.
-	Usage   *usage.Store
-	Workers *workers.Store
+	Usage *usage.Store
+	// Autopilot is optional; without it the chat has no autopilot switch.
+	Autopilot *autopilot.Store
+	Workers   *workers.Store
 	// Workspaces groups conversations and holds their instructions.
 	Workspaces *workspaces.Store
 	Waker      *scheduler.Waker

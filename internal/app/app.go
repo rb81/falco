@@ -20,6 +20,7 @@ import (
 	"falco/internal/artifacts"
 	"falco/internal/attachments"
 	"falco/internal/auth"
+	"falco/internal/autopilot"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
 	"falco/internal/channel"
@@ -87,6 +88,7 @@ type App struct {
 	tools      *toolRuntime
 	skills     *skills.Store
 	summarizer *modelSummarizer
+	autopilot  *autopilot.Store
 	titles     *titler
 	summaries  *ctxprune.SQLStore
 	// loopSummaries serves the orchestrator, which prunes inside a transaction.
@@ -349,8 +351,23 @@ func New(ctx context.Context, o Options) (*App, error) {
 		}
 		hub.SetError(id, errorText(err, redactor))
 	}
+	a.autopilot, err = autopilot.New(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	// The controller wraps the loop so a run that only used up its limits is
+	// restarted for chats with autopilot on. It needs the waker, created next.
+	pilot := &autopilot.Controller{
+		Store: a.autopilot, Inner: loop,
+		Tokens: usageStore.ConversationTokens,
+		Wake: func(id string) {
+			if a.Waker != nil {
+				a.Waker.Wake(id)
+			}
+		},
+	}
 	a.Waker, err = scheduler.NewWaker(scheduler.WakerConfig{
-		Conversations: loop, Origin: ws.Origin, OnError: report,
+		Conversations: pilot, Origin: ws.Origin, OnError: report,
 	})
 	if err != nil {
 		return nil, err
@@ -376,7 +393,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
+		Usage: usageStore, Autopilot: a.autopilot, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

@@ -75,7 +75,9 @@ async function chatView(root, convId) {
     const ws = Workspaces.nameOf(S.id ? (Convs.list.find((c) => c.id === S.id) || {}).workspace_id : Workspaces.next);
     const meter = usageSummary(S.use);
     const bg = Activity.byChat[S.id] || 0;
-    const sig = title + "|" + ws + "|" + S.run.state + "|" + bg + "|" + (meter ? meter.label : "");
+    if (S.id && (S.pilotFor !== S.id || S.pilotState !== S.run.state)) { S.pilotFor = S.id; S.pilotState = S.run.state; loadPilot(); }
+    const pilotOn = !!(S.pilot && S.pilot.enabled);
+    const sig = title + "|" + ws + "|" + S.run.state + "|" + bg + "|" + (meter ? meter.label : "") + "|" + pilotOn + "|" + (S.pilot ? S.pilot.reason : "");
     if (sig === topSig) return;
     topSig = sig;
     heading.textContent = title;
@@ -83,8 +85,49 @@ async function chatView(root, convId) {
     setTop(title, actions,
       h("div", { class: "top-state-row" },
         ws ? pill(ws) : null,
+        S.id ? button(pilotOn ? "Autopilot: on" : "Autopilot", showPilot, "small ghost", { "aria-haspopup": "dialog" }) : null,
         S.run.state === "running" ? statusLight("busy", "Working") : bg ? statusLight("busy", bg === 1 ? "Worker busy" : bg + " workers busy") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
         meter ? usageMeter(meter) : null));
+  }
+
+  // loadPilot fetches this chat's autopilot settings and redraws the top bar.
+  async function loadPilot() {
+    const id = S.id;
+    const r = await api("GET", "/api/conversations/" + id + "/autopilot");
+    if (S.closed || id !== S.id || !r.ok) return;
+    S.pilot = r.data;
+    drawTop();
+  }
+
+  // showPilot opens the autopilot dialog: a switch, two optional budgets (empty
+  // means no limit) and what has happened so far. Autopilot only keeps the
+  // agent working; approvals and review gates stay with the user.
+  function showPilot() {
+    const p = S.pilot || {};
+    const tokens = input("number", p.max_tokens || "", { min: "1", step: "1000", placeholder: "No limit" });
+    const hours = input("number", p.max_hours || "", { min: "0.1", step: "0.5", placeholder: "No limit" });
+    const sw = switchEl("Autopilot", !!p.enabled, null, ["Off", "On"]);
+    const msg = h("div", { class: "notice-slot" });
+    const save = async () => {
+      const body = { enabled: sw.value };
+      if (tokens.value) body.max_tokens = Math.round(Number(tokens.value));
+      if (hours.value) body.max_hours = Number(hours.value);
+      const r = await api("PUT", "/api/conversations/" + S.id + "/autopilot", body);
+      if (!r.ok) { msg.replaceChildren(h("div", { class: "notice bad", role: "alert" }, (r.data && r.data.error) || "Could not save.")); return false; }
+      S.pilot = r.data;
+      topSig = "";
+      drawTop();
+      return true;
+    };
+    openDialog("Autopilot", (done) => h("div", { class: "dialog-body" },
+      h("p", {}, "When the agent reaches a run limit, autopilot starts it again so a long task keeps going until it finishes, you press Stop, or a budget below is used up. It never approves anything for you."),
+      settingRow("Keep working automatically", "Held mail, contact changes and tool approvals still wait for you.", sw.el),
+      field("Token budget", tokens, "Stop after this many tokens, counting the agent and its workers from now. Empty for no limit."),
+      field("Time budget (hours)", hours, "Stop after this long. Empty for no limit."),
+      p.enabled ? h("p", { class: "hint" }, "Runs so far: " + (p.runs || 0) + ". Tokens used since it was turned on: " + fmtTokens(p.used_tokens || 0) + ".") : null,
+      !p.enabled && p.reason ? h("div", { class: "notice info" }, h("span", {}, "Autopilot paused: " + p.reason)) : null,
+      msg,
+      dialogFoot(button("Cancel", () => done(null), "ghost"), button("Save", async () => { if (await save()) done(true); }, "primary"))));
   }
 
   // usageMeter is the small context-and-cost readout. It opens a plain

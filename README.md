@@ -91,6 +91,13 @@ There is no email recovery, so keep it safe.
   - **Advanced**: limits and how long chats are shortened. The defaults suit
     most people.
 
+## Long tasks
+
+Open **Autopilot** in the chat's top bar to let the agent keep going past its
+per-run limits until the task is done or you press **Stop**. You can set an
+optional token budget and time budget; by default there is no limit. Autopilot
+never approves anything for you. See [autopilot](docs/autopilot.md).
+
 ## Options
 
 | Flag | Meaning |
@@ -109,7 +116,7 @@ go vet ./...
 Technical notes for each part of the code are in [docs](docs). Start with
 [Web server and application](docs/web.md).
 
-Smaller modules: [artifacts](docs/artifacts.md), [results](docs/results.md), [usage](docs/usage.md),
+Smaller modules: [autopilot](docs/autopilot.md), [artifacts](docs/artifacts.md), [results](docs/results.md), [usage](docs/usage.md),
 [worker tools](docs/worker-tools.md), [tool-call IDs](docs/tool-call-ids.md),
 [now context](docs/now-context.md) and
 [architecture rules](docs/architecture-rules.md).

@@ -127,3 +127,10 @@ func WithVoiceMode(active func(conversationID string) bool, text string) LoopOpt
 func WithVoiceTextFunc(f func(ctx context.Context) string) LoopOption {
 	return func(l *Loop) { l.voiceTextFor = f }
 }
+
+// WithAutopilot adds text (the core's fixed autopilot instruction) to the
+// request of the chat agent while active(conversationID) is true, and counts it
+// in the context budget. Workers never receive it.
+func WithAutopilot(active func(conversationID string) bool, text string) LoopOption {
+	return func(l *Loop) { l.autopilot, l.autopilotText = active, text }
+}

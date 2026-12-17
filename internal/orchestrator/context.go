@@ -82,26 +82,93 @@ func fitsBudget(messages []ConversationMessage, budget, maxMessages int) error {
 	return nil
 }
 
-// assembleContext reads the stored turns, checks their pairing and replaces
-// old reloadable results by short placeholders. It does not summarize.
-func (l *Loop) assembleContext(ctx context.Context, db contextReader, id string, budget, fixedBytes int) ([]ConversationMessage, error) {
+// horizonNote replaces the turns that are older than the context horizon. It
+// has no counts in it, so it stays identical between model calls.
+const horizonNote = "Earlier turns of this conversation are stored but not shown here. " +
+	"Use search_conversation to find details from them."
+
+// contextHorizon returns the id of the oldest stored turn the model may be
+// shown, or 0 when the whole conversation fits. A long-running conversation
+// keeps every turn in the database, but only its newest part is loaded, so it
+// never becomes too long to continue. The start moves in steps of half the
+// message limit, so the beginning of the context (and any provider prompt
+// cache built on it) stays the same for many turns in a row.
+func (l *Loop) contextHorizon(ctx context.Context, db contextReader, id string) (int64, error) {
 	var count int
 	var size int64
 	err := db.QueryRowContext(ctx, `SELECT count(*),
 		COALESCE(sum(length(CAST(content AS BLOB)) + length(CAST(name AS BLOB))), 0)
 		FROM conversation_turns WHERE conversation_id = ?`, id).Scan(&count, &size)
 	if err != nil {
-		return nil, fmt.Errorf("measure conversation: %w", err)
+		return 0, fmt.Errorf("measure conversation: %w", err)
 	}
-	if count > maxLoopMessages {
-		return nil, fmt.Errorf("%w: conversation message count", ErrLoopLimit)
+	limit := min(l.config.MaxMessages, maxLoopMessages)
+	if count <= limit && size <= maxRawContext {
+		return 0, nil
+	}
+	var cutoff int64
+	if count > limit {
+		step := max(limit/2, 1)
+		skip := (count - step) / step * step
+		if err := db.QueryRowContext(ctx, `SELECT id FROM conversation_turns WHERE conversation_id = ?
+			ORDER BY id LIMIT 1 OFFSET ?`, id, skip).Scan(&cutoff); err != nil {
+			return 0, fmt.Errorf("find context horizon: %w", err)
+		}
+	}
+	var keptBytes int64
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(sum(length(CAST(content AS BLOB)) + length(CAST(name AS BLOB))), 0)
+		FROM conversation_turns WHERE conversation_id = ? AND id >= ?`, id, cutoff).Scan(&keptBytes); err != nil {
+		return 0, fmt.Errorf("measure context horizon: %w", err)
+	}
+	if keptBytes > maxRawContext {
+		// Keep the newest turns that fit in half the raw limit.
+		err := db.QueryRowContext(ctx, `SELECT min(id) FROM (
+			SELECT id, sum(length(CAST(content AS BLOB)) + length(CAST(name AS BLOB)))
+				OVER (ORDER BY id DESC) AS running
+			FROM conversation_turns WHERE conversation_id = ? AND id >= ?) WHERE running <= ?`,
+			id, cutoff, maxRawContext/2).Scan(&cutoff)
+		if err != nil {
+			return 0, fmt.Errorf("find context horizon: %w", err)
+		}
+	}
+	// A result whose call is cut off cannot be shown, so start after it.
+	var kind string
+	if err := db.QueryRowContext(ctx, `SELECT kind FROM conversation_turns WHERE id = ?`, cutoff).Scan(&kind); err != nil {
+		return 0, fmt.Errorf("find context horizon: %w", err)
+	}
+	if kind == "tool" {
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(min(id), ?) FROM conversation_turns
+			WHERE conversation_id = ? AND id > ?`, cutoff+1, id, cutoff).Scan(&cutoff); err != nil {
+			return 0, fmt.Errorf("find context horizon: %w", err)
+		}
+	}
+	return cutoff, nil
+}
+
+// assembleContext reads the stored turns, checks their pairing and replaces
+// old reloadable results by short placeholders. It does not summarize. Turns
+// older than the context horizon are left out and replaced by one note.
+func (l *Loop) assembleContext(ctx context.Context, db contextReader, id string, budget, fixedBytes int) ([]ConversationMessage, error) {
+	cutoff, err := l.contextHorizon(ctx, db, id)
+	if err != nil {
+		return nil, err
+	}
+	var count int
+	var size int64
+	err = db.QueryRowContext(ctx, `SELECT count(*),
+		COALESCE(sum(length(CAST(content AS BLOB)) + length(CAST(name AS BLOB))), 0)
+		FROM conversation_turns WHERE conversation_id = ? AND id >= ?`, id, cutoff).Scan(&count, &size)
+	if err != nil {
+		return nil, fmt.Errorf("measure conversation: %w", err)
 	}
 	effectiveCallIDs, _, err := conversationCallIDs(ctx, db, id)
 	if err != nil {
 		return nil, err
 	}
-	for _, callID := range effectiveCallIDs {
-		size += int64(len(callID))
+	for turnID, callID := range effectiveCallIDs {
+		if turnID >= cutoff {
+			size += int64(len(callID))
+		}
 	}
 	replacements := make(map[int64]string)
 	trigger := int64(l.config.MaxContextBytes*l.config.PruneTriggerPercent/100 - fixedBytes)
@@ -115,7 +182,7 @@ func (l *Loop) assembleContext(ctx context.Context, db contextReader, id string,
 	if size > trigger {
 		// Results before the latest user turn, or older than the newest eight turns, may become short reload hints.
 		var replacementBytes int
-		var after int64
+		after := max(cutoff-1, 0)
 		for {
 			var turnID int64
 			var name, content, arguments string
@@ -158,14 +225,18 @@ func (l *Loop) assembleContext(ctx context.Context, db contextReader, id string,
 		CASE WHEN length(CAST(content AS BLOB)) <= ? THEN content ELSE '' END,
 		CASE WHEN length(CAST(name AS BLOB)) <= ? THEN name ELSE '' END,
 		COALESCE(inbox_id, 0), length(CAST(content AS BLOB)), length(CAST(name AS BLOB))
-		FROM conversation_turns WHERE conversation_id = ? ORDER BY id LIMIT ?`,
-		maxReadOutput, maxLoopArgument, id, maxLoopMessages+1)
+		FROM conversation_turns WHERE conversation_id = ? AND id >= ? ORDER BY id LIMIT ?`,
+		maxReadOutput, maxLoopArgument, id, cutoff, maxLoopMessages+1)
 	if err != nil {
 		return nil, fmt.Errorf("read conversation: %w", err)
 	}
 	defer rows.Close()
-	messages := make([]ConversationMessage, 0, count)
+	messages := make([]ConversationMessage, 0, count+1)
 	var actualSize int
+	if cutoff > 0 {
+		messages = append(messages, ConversationMessage{Kind: "review", Content: horizonNote})
+		actualSize += len(horizonNote)
+	}
 	for rows.Next() {
 		var m ConversationMessage
 		var contentBytes, nameBytes int
