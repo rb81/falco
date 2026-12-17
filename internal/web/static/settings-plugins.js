@@ -13,7 +13,7 @@ async function pluginsTab(box) {
       pills: [p.protected ? pill("Required", "info") : p.installed ? pill("Installed", "ok") : pill("Not installed"),
         p.official ? pill("Official", "ok") : p.protected ? null : pill("Third party", "warn"),
         p.outdated ? pill(p.outdated + (p.outdated === 1 ? " account needs an update" : " accounts need updates"), "warn") : null],
-      text: p.purpose, facts: ["Type: " + p.adapter, "version " + p.version].concat(p.author ? ["by " + p.author] : []),
+      text: p.purpose, facts: ["Type: " + p.adapter, "version " + p.version].concat(p.author ? [byline(p)] : []),
       actions: [p.protected ? null : p.installed ? (p.official ? button("Uninstall", () => uninstall(p), "small ghost danger", { "aria-label": "Uninstall " + p.name })
           : button("Delete", () => remove(p), "small ghost danger", { "aria-label": "Delete " + p.name }))
         : button("Install", () => install(p), "small primary", { "aria-label": "Install " + p.name })] });
@@ -49,6 +49,13 @@ async function pluginsTab(box) {
   }
   await draw();
   return () => { gone = true; };
+}
+
+// byline shows "by Author" on a plugin card; the name links to the author's
+// page when the plugin gives a safe https address for it.
+function byline(p) {
+  const url = p.author_url ? safeRepo(p.author_url) : null;
+  return url ? h("span", {}, "by ", h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, p.author)) : "by " + p.author;
 }
 
 // safeRepo returns a repository address only when it is a valid https link, so
