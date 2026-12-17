@@ -26,25 +26,30 @@ type embedModelJSON struct {
 
 // embedStateJSON is everything the page shows.
 type embedStateJSON struct {
-	Enabled        bool             `json:"enabled"`
-	Model          string           `json:"model"`
-	Dims           int              `json:"dims"`
-	Threads        int              `json:"threads"`
-	ReindexThreads int              `json:"reindex_threads"`
-	Reindexing     bool             `json:"reindexing"`
-	Models         []embedModelJSON `json:"models"`
-	Total          int              `json:"total"`
-	Done           int              `json:"done"`
-	Pending        int              `json:"pending"`
-	Skipped        int              `json:"skipped"`
-	Failed         int              `json:"failed"`
-	Failures       map[string]int   `json:"failures"`
-	Engine         string           `json:"engine"`
-	Detail         string           `json:"detail"`
-	Rate           float64          `json:"rate"`
-	ETASeconds     int              `json:"eta_seconds"`
-	LastError      string           `json:"last_error"`
-	Download       *embedDownload   `json:"download"`
+	Enabled         bool             `json:"enabled"`
+	Model           string           `json:"model"`
+	Dims            int              `json:"dims"`
+	Threads         int              `json:"threads"`
+	ReindexThreads  int              `json:"reindex_threads"`
+	Reindexing      bool             `json:"reindexing"`
+	Models          []embedModelJSON `json:"models"`
+	Total           int              `json:"total"`
+	Done            int              `json:"done"`
+	Pending         int              `json:"pending"`
+	Skipped         int              `json:"skipped"`
+	Failed          int              `json:"failed"`
+	Failures        map[string]int   `json:"failures"`
+	Engine          string           `json:"engine"`
+	EngineReady     bool             `json:"engine_ready"`
+	EngineBytes     int64            `json:"engine_bytes"`
+	EngineHost      string           `json:"engine_host"`
+	EngineManaged   bool             `json:"engine_managed"`
+	EngineSupported bool             `json:"engine_supported"`
+	Detail          string           `json:"detail"`
+	Rate            float64          `json:"rate"`
+	ETASeconds      int              `json:"eta_seconds"`
+	LastError       string           `json:"last_error"`
+	Download        *embedDownload   `json:"download"`
 }
 
 // embedDownload is the progress of the model download, if one ran lately.
@@ -92,12 +97,15 @@ func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 		Enabled: st.Settings.Enabled, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
 		ReindexThreads: st.Settings.ReindexThreads, Reindexing: st.Settings.Reindexing,
 		Total: st.Counts.Total, Done: st.Counts.Done, Pending: st.Counts.Pending, Skipped: st.Counts.Skipped, Failed: st.Counts.Failed,
-		Failures: failures, Engine: st.Engine, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
+		Failures: failures, Engine: st.Engine, EngineReady: st.EngineReady, EngineSupported: st.EngineSupported, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
 		Models: []embedModelJSON{},
 	}
 	for _, m := range embed.Models() {
 		out.Models = append(out.Models, embedModelJSON{ID: m.ID, Name: m.Name, Licence: m.Licence, Bytes: m.Bytes, Dims: m.Dims,
 			MemoryMB: m.MemoryMB, Host: m.Host(), Present: s.d.Embed.FileState(m).Present})
+	}
+	if rt, ok := s.d.Embed.Runtime(); ok {
+		out.EngineBytes, out.EngineHost, out.EngineManaged = rt.Bytes, rt.Host(), s.d.Embed.ManagesEngine()
 	}
 	if d := st.Download; d != nil {
 		out.Download = &embedDownload{Model: d.Model, Done: d.Done, Total: d.Total, Error: d.Err, Finished: d.Finished}

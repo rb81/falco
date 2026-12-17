@@ -335,7 +335,7 @@ func TestDownloadChecksHash(t *testing.T) {
 		t.Fatalf("leftover files: %v", entries)
 	}
 	plain := good
-	plain.URL = strings.Replace(srv.URL, "https", "http", 1)
+	plain.File, plain.URL = "plain.gguf", strings.Replace(srv.URL, "https", "http", 1)
 	if err := s.fetch(context.Background(), plain); err == nil {
 		t.Fatal("plain http accepted")
 	}

@@ -47,8 +47,10 @@ type Service struct {
 	dir     string
 	engine  Engine
 	client  *http.Client // nil means the default download client
-	wake    chan struct{}
-	dl      downloads
+	// rtRoot is where the engine is installed; rtOverride is an operator's own binary.
+	rtRoot, rtOverride string
+	wake               chan struct{}
+	dl                 downloads
 
 	mu      sync.Mutex // guards the fields below
 	lastErr string
@@ -124,6 +126,9 @@ func (s *Service) step(ctx context.Context) (bool, error) {
 	}
 	if !s.FileState(model).Present {
 		return false, errors.New("the model file is missing; download it or place it in the model folder")
+	}
+	if !s.EngineReady() {
+		return false, errors.New("the embedding engine is not installed; download it on the Search index page")
 	}
 	threads := st.Threads
 	if st.Reindexing {
@@ -286,7 +291,10 @@ type Status struct {
 	// Engine is "off", "starting", "ready" or "error"; Detail explains an error.
 	Engine, Detail string
 	ModelReady     bool
-	Download       *Download
+	// EngineReady is true when the engine binary is in place; EngineSupported
+	// when this machine can have one (a prebuilt release or an operator binary).
+	EngineReady, EngineSupported bool
+	Download                     *Download
 	// Rate is chunks per second over the last two minutes; ETASeconds is the
 	// time left at that speed, or 0 when it cannot be told.
 	Rate       float64
@@ -307,6 +315,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	}
 	out := Status{Settings: st, Counts: counts, Download: s.Downloading()}
 	out.Engine, out.Detail = s.engine.State()
+	out.EngineReady, out.EngineSupported = s.EngineReady(), s.EngineSupported()
 	if m, ok := Lookup(st.Model); ok {
 		out.ModelReady = s.FileState(m).Present
 	}

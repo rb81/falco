@@ -118,10 +118,16 @@ func cutUTF8(s string, n int) string {
 
 // Host is the one host the model file is downloaded from, shown to the user
 // before they approve the download.
-func (m Model) Host() string {
-	u, err := url.Parse(m.URL)
+func (m Model) Host() string { return hostOf(m.URL) }
+
+// hostOf returns the host of an address, or "" when it cannot be read.
+func hostOf(address string) string {
+	u, err := url.Parse(address)
 	if err != nil {
 		return ""
 	}
 	return u.Host
 }
+
+// Host is the host the engine archive is downloaded from.
+func (r Runtime) Host() string { return hostOf(r.URL) }

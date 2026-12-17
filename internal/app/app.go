@@ -199,10 +199,16 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Results = rs
 	a.closers = append(a.closers, rs.Close)
 	model, _ := embed.Lookup("embeddinggemma-2-q8")
-	embedEngine := embed.NewServer(embed.ServerConfig{Binary: o.EmbedServer, BinarySHA256: o.EmbedServerSHA256,
+	engineRoot := filepath.Join(o.DataDir, "runtime")
+	engineBinary := o.EmbedServer
+	if engineBinary == "" {
+		engineBinary = embed.InstalledBinary(engineRoot)
+	}
+	embedEngine := embed.NewServer(embed.ServerConfig{Binary: engineBinary, BinarySHA256: o.EmbedServerSHA256,
 		ModelPath: filepath.Join(o.DataDir, "models", "embeddings", model.File), ModelSHA256: model.SHA256,
 		Threads: 2, Idle: 5 * time.Minute})
 	a.Embed = embed.New(db, filepath.Join(o.DataDir, "models", "embeddings"), embedEngine)
+	a.Embed.ConfigureRuntime(engineRoot, o.EmbedServer)
 
 	policy := toolpolicy.NewStore(db)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})

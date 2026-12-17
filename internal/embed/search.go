@@ -111,8 +111,8 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 		return nil, ""
 	}
 	model, ok := Lookup(st.Model)
-	if !ok || !s.FileState(model).Present {
-		return nil, "the embedding model is not installed"
+	if !ok || !s.FileState(model).Present || !s.EngineReady() {
+		return nil, "the embedding model or engine is not installed"
 	}
 	filter, fargs, err := content.ScopeFilter(scope, kinds)
 	if err != nil {

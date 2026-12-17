@@ -73,24 +73,33 @@ async function searchTab(box) {
         h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Only content that agents and workers may search is embedded; secrets and plugin settings are not.")] });
   }
 
-  // modelCard shows whether the model file is on disk and downloads it.
+  // modelCard shows whether the engine and the model file are on disk and
+  // downloads what is missing. Both come from fixed public addresses and are
+  // checked against pinned hashes; only file requests are made.
   function modelCard() {
     const m = model();
+    const needEngine = d.engine_managed && !d.engine_ready;
+    const size = (needEngine ? d.engine_bytes : 0) + (m.present ? 0 : m.bytes);
+    const hosts = [...new Set([needEngine ? d.engine_host : "", m.present ? "" : m.host].filter(Boolean))];
     let status, foot;
     if (downloading()) {
       const dl = d.download, pct = dl.total ? Math.floor(100 * dl.done / dl.total) : 0;
       status = [h("div", { class: "status-line" }, pill("Downloading", "info"), h("span", { class: "hint" }, pct + "% · " + searchSize(dl.done) + " of " + searchSize(dl.total))),
         h("progress", { max: dl.total || 1, value: dl.done, "aria-label": "Download progress" })];
       foot = button("Cancel download", (e) => act(e.currentTarget, "Cancelling…", "DELETE", "/api/embeddings/download"), "");
-    } else if (m.present) {
-      status = h("div", { class: "status-line" }, pill("Ready", "ok"), h("span", { class: "hint" }, "Downloaded and checked."));
+    } else if (!d.engine_supported) {
+      status = h("p", { class: "notice warn", role: "status" }, "This machine has no prebuilt engine. Start Falco with the -embed-server option pointing at a llama-server binary, or leave search by meaning off.");
+    } else if (size === 0) {
+      status = h("div", { class: "status-line" }, pill("Ready", "ok"), h("span", { class: "hint" }, "Engine and model are downloaded and checked."));
     } else {
-      status = [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Until it is downloaded, search uses keywords only.")),
+      status = [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Until then, search uses keywords only.")),
         d.download && d.download.finished && d.download.error ? h("p", { class: "notice bad", role: "alert" }, "The last download failed: " + d.download.error) : null];
-      foot = button("Download (" + searchSize(m.bytes) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
+      foot = button("Download (" + searchSize(size) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
     }
-    return card({ title: "Model file", hint: "Fetched once from " + m.host + " and checked against a fixed hash. Nothing is fetched until you press Download.",
-      body: [status, settingsFacts([["Size", searchSize(m.bytes)], ["Memory while running", "about " + m.memory_mb + " MB"], ["Licence", m.licence]])], foot });
+    const rows = [["Engine", d.engine_ready ? "Installed" : d.engine_managed ? "Not downloaded (" + searchSize(d.engine_bytes) + ")" : "Not found"],
+      ["Model", m.present ? "Downloaded" : "Not downloaded (" + searchSize(m.bytes) + ")"], ["Memory while running", "about " + m.memory_mb + " MB"], ["Model licence", m.licence]];
+    return card({ title: "Engine and model", hint: hosts.length ? "Fetched once from " + hosts.join(" and ") + " and checked against fixed hashes. Nothing is fetched until you press Download." : "Both are on this computer. Nothing more is fetched.",
+      body: [status, settingsFacts(rows)], foot });
   }
 
   // indexCard shows progress and the actions on the stored embeddings.

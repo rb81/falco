@@ -59,7 +59,8 @@ work, and unloads it after five idle minutes. It is started with `--embeddings
 the chosen thread count. What is enforced:
 
 - the model file must match its pinned SHA-256 (checked at every start), and the
-  binary must match `-embed-server-sha256` when that is given;
+  engine archive matched its pinned hash when it was downloaded (an own binary is
+  checked against `-embed-server-sha256` when that is given);
 - the server listens on `127.0.0.1` and needs a random key, which is passed in a
   private file (mode 0600) in a temporary folder, not on the command line;
 - the child gets a minimal environment, so no Falco secret reaches it;
@@ -71,18 +72,32 @@ depend on the container Falco runs in. Expect about 480 MB of memory while loade
 
 ### Setting up
 
-1. Build `llama-server` from llama.cpp tag `v1.2.0` (commit `7b923e60`):
-   `cmake -B build -DLLAMA_CURL=OFF -DGGML_NATIVE=ON && cmake --build build --target llama-server -j`.
-   Build it in the container image, so `GGML_NATIVE` matches the host CPU.
-2. Start Falco with `-embed-server /path/to/llama-server` (and, to pin it,
-   `-embed-server-sha256 <hash of that binary>`).
-3. Get the model file `embeddinggemma-2-Q8_0.gguf` (about 310 MB, Apache-2.0)
-   either by downloading it from the settings page, or by copying it into
-   `<data>/models/embeddings/`. Either way its SHA-256 must be
-   `2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135`.
+Nothing needs building. Open Settings > System > Search index and press
+Download. Falco fetches two things, once, over https, and checks each against a
+pinned size and SHA-256 before using it (a mismatch deletes the file):
 
-A download uses https only, is size-limited, is written to a temporary file and
-moved into place only when size and hash match; a mismatch deletes it.
+| Part | From | Size | Kept in |
+| --- | --- | --- | --- |
+| Engine: the official prebuilt llama.cpp CPU release `b13368` (built from commit `7b923e60`) for Linux x86-64 or ARM64 | `github.com/ggml-org/llama.cpp` releases | 20 to 25 MB | `<data>/runtime/b13368/` |
+| Model `embeddinggemma-2-Q8_0.gguf` (Apache-2.0), SHA-256 `2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135` | `huggingface.co` | about 310 MB | `<data>/models/embeddings/` |
+
+From the engine archive Falco unpacks only `llama-server`, its licence and its
+shared libraries (an allow-list of names; nothing else is written, and links
+that leave the folder are ignored). The release picks the best CPU code at run
+time, so one download suits any processor of that architecture. The engine
+needs the usual system libraries (libstdc++, libgomp, OpenSSL, zlib), which
+standard Linux images have; a very small image may need `libgomp`.
+
+Other setups:
+
+- **Offline or other platforms:** copy the model into `<data>/models/embeddings/`
+  and start Falco with `-embed-server /path/to/llama-server` (optionally
+  `-embed-server-sha256 <hash of that binary>`). An own binary replaces the
+  engine download. It can be built from llama.cpp with
+  `cmake -B build -DLLAMA_CURL=OFF && cmake --build build --target llama-server -j`.
+- **Updating the engine:** the pinned tag and hashes live in `runtime.go`; a new
+  Falco release moves them, and the page then offers the engine download
+  again. Until it is downloaded, search uses keywords only.
 
 ## Speed
 

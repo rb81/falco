@@ -1,4 +1,5 @@
-// This file manages the model files on disk. A model is ready only when its file
+// This file manages the model files on disk and the downloads (the engine, see
+// runtime.go, comes first when it is needed). A model is ready only when its file
 // is present with the pinned size; the full hash is checked every time the
 // engine starts (see server.go). A model can be downloaded on request from its
 // fixed public address (only the model file is fetched, no user text is sent)
@@ -83,7 +84,16 @@ func (s *Service) StartDownload(modelID string) error {
 		return errors.New("a download is already running")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.dl.cur, s.dl.cancel = &Download{Model: m.ID, Total: m.Bytes}, cancel
+	total := int64(0)
+	if !s.FileState(m).Present {
+		total = m.Bytes
+	}
+	if s.NeedsEngine() {
+		if rt, ok := s.Runtime(); ok {
+			total += rt.Bytes
+		}
+	}
+	s.dl.cur, s.dl.cancel = &Download{Model: m.ID, Total: total}, cancel
 	go func() {
 		err := s.fetch(ctx, m)
 		s.dl.mu.Lock()
@@ -106,26 +116,52 @@ func (s *Service) CancelDownload() {
 	}
 }
 
-// fetch downloads, checks and installs one model file.
+// fetch installs everything a model needs: first the engine, when Falco manages
+// it and it is missing, then the model file.
 func (s *Service) fetch(ctx context.Context, m Model) error {
+	if s.NeedsEngine() {
+		if err := s.installRuntime(ctx); err != nil {
+			return err
+		}
+	}
+	if s.FileState(m).Present {
+		return nil
+	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("create model folder: %w", err)
 	}
-	u, err := url.Parse(m.URL)
-	if err != nil || u.Scheme != "https" {
-		return errors.New("model address must be https")
-	}
-	part, err := os.CreateTemp(s.dir, ".download-*")
+	part, err := s.download(ctx, m.URL, m.Bytes, m.SHA256, s.dir)
 	if err != nil {
-		return fmt.Errorf("create download file: %w", err)
+		return fmt.Errorf("download model: %w", err)
 	}
-	defer os.Remove(part.Name())
-	defer part.Close()
+	defer os.Remove(part)
+	return os.Rename(part, s.ModelPath(m))
+}
+
+// download fetches one https address into a temporary file inside dir and
+// returns its path. The file must have exactly the pinned size and SHA-256 or
+// it is deleted and an error is returned.
+func (s *Service) download(ctx context.Context, address string, size int64, sum, dir string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" {
+		return "", errors.New("address must be https")
+	}
+	part, err := os.CreateTemp(dir, ".download-*")
+	if err != nil {
+		return "", fmt.Errorf("create download file: %w", err)
+	}
+	ok := false
+	defer func() {
+		part.Close()
+		if !ok {
+			os.Remove(part.Name())
+		}
+	}()
 	client := s.client
 	if client == nil {
 		client = &http.Client{
 			Timeout: 2 * time.Hour,
-			// Every redirect (the host serves files from a CDN) must stay on https.
+			// Every redirect (hosts serve files from a CDN) must stay on https.
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if req.URL.Scheme != "https" || len(via) > 5 {
 					return errors.New("redirect refused")
@@ -134,32 +170,32 @@ func (s *Service) fetch(ctx context.Context, m Model) error {
 			},
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("download model: %w", err)
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download model: status %d", resp.StatusCode)
+		return "", fmt.Errorf("status %d", resp.StatusCode)
 	}
 	h := sha256.New()
 	// One byte more than pinned, so a file that is too big is seen as too big.
-	body := io.LimitReader(resp.Body, m.Bytes+1)
-	n, err := io.Copy(io.MultiWriter(part, h, &progress{s: s}), body)
+	n, err := io.Copy(io.MultiWriter(part, h, &progress{s: s}), io.LimitReader(resp.Body, size+1))
 	if err != nil {
-		return fmt.Errorf("download model: %w", err)
+		return "", err
 	}
-	if n != m.Bytes || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), m.SHA256) {
-		return errors.New("downloaded file does not match the pinned size and hash; it was deleted")
+	if n != size || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), sum) {
+		return "", errors.New("the file does not match the pinned size and hash; it was deleted")
 	}
 	if err := part.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(part.Name(), s.ModelPath(m))
+	ok = true
+	return part.Name(), nil
 }
 
 // progress counts bytes written into the download status.
