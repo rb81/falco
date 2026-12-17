@@ -46,25 +46,27 @@ const Workspaces = {
   // toggle opens or closes one group and keeps focus on its button.
   toggle(id) {
     if (this.shut.has(id)) this.shut.delete(id); else this.shut.add(id);
+    // A hidden chat must never stay picked in select mode.
+    if (this.shut.has(id) && Convs.mode) for (const c of Convs.list) if (c.workspace_id === id) Convs.picked.delete(c.id);
     this.remember();
     Convs.sig = "";
     Convs.draw();
     Convs.box.querySelector('[data-ws="' + id + '"] .grp-toggle')?.focus();
   },
 
-  // groups draws the "Workspaces" heading (the top section of the sidebar,
-  // listed alphabetically) with its tools (the Select button) and new button, then one
-  // collapsible group per workspace holding that workspace's chats.
-  groups(chats, link, tools) {
+  // groups draws the "Workspaces" heading with its new button, then one
+  // collapsible group per workspace holding that workspace's chats. pick(w, chats)
+  // may return a checkbox for the group's heading (select mode).
+  groups(chats, link, pick) {
     const head = h("div", { class: "side-head-row" }, h("h2", { class: "side-label" }, "Workspaces"),
-      h("span", { class: "side-head-tools" }, tools || null, iconButton("plus", "New workspace", () => this.create(), "mini")));
+      iconButton("plus", "New workspace", () => this.create(), "mini"));
     if (!this.list.length) return [head, h("p", { class: "conv-empty" }, "Group chats and give them shared instructions.")];
-    return [head, this.list.map((w) => this.group(w, chats.filter((c) => c.workspace_id === w.id), link))];
+    return [head, this.list.map((w) => this.group(w, chats.filter((c) => c.workspace_id === w.id), link, pick))];
   },
 
   // group draws one workspace: a toggle button (aria-expanded), a button for a
   // new chat inside it, a settings button, and its chats.
-  group(w, chats, link) {
+  group(w, chats, link, pick) {
     const open = !this.shut.has(w.id);
     const listId = "grp-" + w.id;
     const toggle = h("button", { type: "button", class: "grp-toggle", "aria-expanded": String(open), "aria-controls": listId, onclick: () => this.toggle(w.id) },
@@ -75,7 +77,7 @@ const Workspaces = {
       : h("p", { class: "conv-empty", id: listId }, "No chats yet.");
     body.hidden = !open;
     return h("div", { class: "grp", "data-ws": w.id },
-      h("div", { class: "grp-head" }, toggle,
+      h("div", { class: "grp-head" }, pick ? pick(w, chats) : null, toggle,
         iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
         iconButton("gear", "Settings for " + w.name, () => this.settings(w.id), "mini")),
       body);
@@ -320,21 +322,31 @@ const Workspaces = {
   // true when they moved.
   async moveMany(ids) {
     const noun = ids.length === 1 ? "1 chat" : ids.length + " chats";
-    const options = [{ value: "choose", label: "Choose a workspace" }, { value: "", label: "No workspace" }].concat(this.list.map((w) => ({ value: w.id, label: w.name })));
+    const dests = [{ value: "", label: "No workspace", icon: "chat" }].concat(this.list.map((w) => ({ value: w.id, label: w.name, icon: "folder" })));
     const picked = await openDialog("Move " + noun, (done) => {
       const slot = h("div", {});
       const go = h("button", { type: "submit", class: "btn primary" }, "Move");
       go.disabled = true;
-      const sel = select(options, "choose", (v) => { go.disabled = v === "choose"; }, "Workspace");
-      sel.btn.id = nextId("f");
+      let chosen = null;
+      const name = nextId("dest");
+      const rows = dests.map((d) => {
+        const radio = h("input", { type: "radio", name, value: d.value });
+        const row = h("label", { class: "dest" }, radio, icon(d.icon), h("span", { class: "dest-name" }, d.label));
+        radio.addEventListener("change", () => {
+          chosen = d.value;
+          go.disabled = false;
+          rows.forEach((r) => r.classList.toggle("on", r === row));
+        });
+        return row;
+      });
       const form = h("form", { class: "dialog-body" }, slot,
-        h("div", { class: "field" }, h("label", { for: sel.btn.id }, "Move to"), sel.el,
+        h("fieldset", { class: "dest-set" }, h("legend", {}, "Move to"), h("div", { class: "dest-list" }, rows),
           h("p", { class: "hint" }, "Each chat uses the workspace's instructions from its next reply.")),
         dialogFoot(button("Cancel", () => done(null), "ghost"), go));
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
-        if (sel.value === "choose") return;
-        const r = await busy(go, "Moving…", () => api("POST", "/api/conversations/bulk/move", { ids, workspace_id: sel.value || null }));
+        if (chosen === null) return;
+        const r = await busy(go, "Moving…", () => api("POST", "/api/conversations/bulk/move", { ids, workspace_id: chosen || null }));
         if (!r.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
         done(true);
       });

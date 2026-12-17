@@ -1,7 +1,8 @@
 // Falco web UI: the chat list in the sidebar, the "seen" marker and the
 // helpers the chat screen shares with it. The list also has a select mode: a
-// Select button shows a checkbox on every chat (Shift-click picks a range) and a
-// bar to move the picked chats to a workspace or delete them in one go.
+// Select button shows a checkbox on every chat (Shift-click picks a range) and
+// on every workspace heading (picks that workspace's chats), with a bar to move
+// the picked chats to a workspace or delete them in one go.
 "use strict";
 
 let agentName = "Falco"; // display name of the assistant; updated from settings
@@ -80,22 +81,39 @@ const Convs = {
     if (sig === this.sig) return;
     this.sig = sig;
     const focused = document.activeElement;
-    const keep = focused && this.box.contains(focused) ? (focused.getAttribute("data-conv") || focused.getAttribute("href")) : null;
+    const keyOf = (el) => el.getAttribute("data-conv") || el.getAttribute("data-group") || el.getAttribute("href");
+    const keep = focused && this.box.contains(focused) ? keyOf(focused) : null;
     const chats = this.recent();
     const loose = chats.filter((c) => !c.workspace_id || !Workspaces.nameOf(c.workspace_id));
     this.order = Workspaces.list.filter((w) => !Workspaces.shut.has(w.id)).flatMap((w) => chats.filter((c) => c.workspace_id === w.id)).concat(loose).map((c) => c.id);
-    fill(this.box, this.mode ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), this.selectButton()),
+    const looseBox = this.groupBox("chats outside any workspace", loose, "");
+    fill(this.box, this.toolbar(), this.mode ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), (w, list) => this.groupBox(w.name, list, w.id)),
+      loose.length && Workspaces.list.length ? h("div", { class: "side-head-row loose-head" }, looseBox, h("h2", { class: "side-label" }, "No workspace")) : null,
       loose.length ? h("ul", { class: "conv-list", "aria-label": "Chats outside any workspace" }, loose.map((c) => h("li", {}, this.link(c))))
         : (this.list.length ? null : h("p", { class: "conv-empty" }, "Your chats will appear here.")));
-    if (keep) [...this.box.querySelectorAll("a, input")].find((a) => (a.getAttribute("data-conv") || a.getAttribute("href")) === keep)?.focus();
+    if (keep) [...this.box.querySelectorAll("a, input")].find((a) => keyOf(a) === keep)?.focus();
   },
 
-  // selectButton is the Select toggle beside the Workspaces heading. It stays
-  // pressed while select mode is on.
-  selectButton() {
-    const b = iconButton("checks", this.mode ? "Leave select mode" : "Select chats", () => this.setMode(!this.mode), "mini");
+  // toolbar is the "Chats" row at the top of the list. Its Select button (a
+  // word, not an icon) starts select mode and, while it is on, ends it.
+  toolbar() {
+    const b = button(this.mode ? "Done" : "Select", () => this.setMode(!this.mode), "small ghost");
     b.setAttribute("aria-pressed", String(this.mode));
-    return b;
+    b.setAttribute("aria-label", this.mode ? "Done selecting chats" : "Select chats to move or delete");
+    return h("div", { class: "side-head-row chats-head" }, h("h2", { class: "side-label" }, "Chats"), b);
+  },
+
+  // groupBox is the checkbox that picks or clears every chat of one workspace
+  // (or of the chats with no workspace) in select mode. It is half-ticked while
+  // only some of them are picked. It is null outside select mode or for an empty group.
+  groupBox(name, chats, wsId) {
+    if (!this.mode || !chats.length) return null;
+    const n = chats.filter((c) => this.picked.has(c.id)).length;
+    const box = h("input", { type: "checkbox", class: "conv-check group-check", "data-group": wsId || "none", "aria-label": "Select all " + (chats.length === 1 ? "1 chat" : chats.length + " chats") + " in " + name });
+    box.checked = n === chats.length;
+    box.indeterminate = n > 0 && n < chats.length;
+    box.addEventListener("click", () => this.chooseGroup(chats, box.checked, wsId));
+    return box;
   },
 
   // setMode turns select mode on or off. Leaving it forgets the picks.
@@ -105,8 +123,8 @@ const Convs = {
     this.anchor = "";
     this.sig = "";
     this.draw();
-    if (on) this.box.querySelector(".bulk-bar button")?.focus();
-    else this.box.querySelector(".side-head-row .icon-btn[aria-pressed]")?.focus();
+    if (on) this.box.querySelector(".bulk-bar")?.focus();
+    else this.box.querySelector(".chats-head [aria-pressed]")?.focus();
   },
 
   // choose picks or clears one chat. With Shift held it applies the same choice
@@ -120,26 +138,26 @@ const Convs = {
     this.draw();
   },
 
-  // selectAll picks every chat in the open groups, or clears the picks when
-  // they are all picked already.
-  selectAll() {
-    const all = this.order.length > 0 && this.order.every((id) => this.picked.has(id));
-    this.picked = new Set(all ? [] : this.order);
+  // chooseGroup picks or clears every chat of one group. A collapsed group is
+  // opened first so what was picked can be seen.
+  chooseGroup(chats, on, wsId) {
+    for (const c of chats) { if (on) this.picked.add(c.id); else this.picked.delete(c.id); }
+    this.anchor = "";
+    if (on && wsId && Workspaces.shut.has(wsId)) { Workspaces.shut.delete(wsId); Workspaces.remember(); }
     this.draw();
   },
 
-  // bar is the action bar shown in select mode: how many are picked, Select
-  // all, Move to workspace, Delete and Done.
+  // bar is the action bar shown in select mode: how many are picked, with
+  // Clear, Move to workspace and Delete. Picking many at once is done with the
+  // checkbox on each workspace heading.
   bar() {
     const n = this.picked.size;
-    const all = this.order.length > 0 && this.order.every((id) => this.picked.has(id));
-    const move = button("Move to workspace", () => this.bulkMove(), "small");
+    const move = button("Move", () => this.bulkMove(), "small");
     const del = button("Delete", () => this.bulkDelete(), "small danger");
     move.disabled = del.disabled = n === 0;
-    return h("div", { class: "bulk-bar", role: "group", "aria-label": "Manage chats" },
-      h("p", { class: "bulk-count" }, n === 0 ? "Choose chats" : n === 1 ? "1 chat selected" : n + " chats selected"),
-      button(all ? "Clear" : "Select all", () => this.selectAll(), "small ghost", { "aria-label": all ? "Clear the selection" : "Select all chats in view" }),
-      move, del, button("Done", () => this.setMode(false), "small ghost"));
+    return h("div", { class: "bulk-bar", role: "group", "aria-label": "Manage chats", tabindex: "-1" },
+      h("p", { class: "bulk-count", "aria-live": "polite" }, n === 0 ? "Pick chats, or a whole workspace" : n === 1 ? "1 chat selected" : n + " chats selected"),
+      h("div", { class: "bulk-actions" }, move, del, n ? button("Clear", () => { this.picked = new Set(); this.anchor = ""; this.draw(); this.box.querySelector(".bulk-bar")?.focus(); }, "small ghost") : null));
   },
 
   // bulkMove asks for a workspace and moves every picked chat there.

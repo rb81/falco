@@ -89,10 +89,15 @@ off and green when on, so it never needs a text label.
 
 ## Select mode (sidebar)
 
-A pressed icon toggle ("Select chats") puts checkboxes on the chat list and a
-sticky bar above it: the count, Select all, Move to workspace, Delete and Done.
-Destructive actions confirm with the count in the dialog title and button.
-Focus moves to the bar when the mode starts and back to the toggle when it ends.
+The Chats row at the top of the list has a text button, **Select**, that
+becomes **Done** while the mode is on (a word, not an icon). Checkboxes appear
+on the chats and, one per group, on each workspace heading and the "No
+workspace" heading; a group checkbox picks that group only and is half-ticked
+for a partial pick. There is deliberately no global "select all". A bar
+above the list shows the count with Move, Delete and Clear. Move opens a
+dialog with a radio list of places (`.dest` rows, never a dropdown). Destructive
+actions confirm with the count in the dialog title and button. Focus moves to
+the bar when the mode starts and back to the Select button when it ends.
 
 ## Settings navigation
 

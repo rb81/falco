@@ -99,8 +99,22 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-head-row { display: flex; align-items: center; justify-content: space-between; padding-right: var(--s1); }
 .side-head-tools { display: flex; align-items: center; gap: var(--s1); }
-.bulk-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3); margin-bottom: var(--s2); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-2); }
-.bulk-count { flex: 1 1 100%; margin: 0; font-size: var(--t-sm); font-weight: 600; }
+.bulk-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3); margin: 0 var(--s2) var(--s2); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-2); }
+.bulk-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.chats-head .btn { margin-right: var(--s1); }
+.loose-head { justify-content: flex-start; gap: var(--s2); padding-left: var(--s2); }
+.loose-head .side-label { padding-left: 0; }
+.grp-head .group-check { margin-left: var(--s2); }
+.dest-set { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--s3); }
+.dest-set > legend { padding: 0; font-weight: 600; margin-bottom: var(--s2); }
+.dest-list { display: flex; flex-direction: column; gap: var(--s2); max-height: 50vh; overflow-y: auto; }
+.dest { display: flex; align-items: center; gap: var(--s3); min-height: 40px; padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface); cursor: pointer; }
+.dest:hover { background: var(--hover); }
+.dest.on { border-color: var(--accent); background: var(--accent-soft); }
+.dest:focus-within { outline: 2px solid var(--focus); }
+.dest input { flex: none; margin: 0; accent-color: var(--accent); }
+.dest-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.bulk-count { margin: 0; font-size: var(--t-sm); font-weight: 600; }
 .conv.pick { cursor: pointer; }
 .conv.picked { background: var(--accent-soft); }
 .conv-check { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
