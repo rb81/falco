@@ -21,6 +21,7 @@ import (
 
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginrt"
+	"falco/internal/records"
 	"falco/internal/redact"
 	"falco/internal/secrets"
 	"falco/internal/skills"
@@ -110,6 +111,8 @@ type Store struct {
 	skills   *skills.Store
 	redactor *LiveRedactor
 	mu       sync.Mutex
+	// records is the record store; nil in tests that do not use records.
+	records *records.Store
 	// protected holds the ids of plugins that cannot be uninstalled.
 	protected map[string]bool
 }
@@ -124,6 +127,10 @@ func NewStore(db *sql.DB, secretsStore *secrets.Store, skillsStore *skills.Store
 		redactor: &LiveRedactor{},
 	}
 }
+
+// SetRecords gives the store the record store it binds to each plugin call.
+// Without it, plugins that declare records get no ctx.records helper.
+func (s *Store) SetRecords(r *records.Store) { s.records = r }
 
 // Redactor returns the live atomic redactor holder maintained by this store.
 func (s *Store) Redactor() *LiveRedactor {
@@ -706,7 +713,14 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 	if err := target.Meta.ValidateStoredSettings(settings); err != nil {
 		return upgradePlan{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	return upgradePlan{settings: settings, additions: pluginmeta.PermissionAdditions(old.Meta.Permissions, target.Meta.Permissions)}, nil
+	additions := pluginmeta.PermissionAdditions(old.Meta.Permissions, target.Meta.Permissions)
+	// Letting the agent search a field that was private before is a new
+	// permission, so it waits for the user's approval like any other.
+	newly, _ := pluginmeta.RecordChanges(old.Meta.Records, target.Meta.Records)
+	for _, f := range newly {
+		additions = append(additions, "let the agent search "+string(f))
+	}
+	return upgradePlan{settings: settings, additions: additions}, nil
 }
 
 // moveInstance saves the new version and settings. When approve is true the
@@ -721,11 +735,25 @@ func (s *Store) moveInstance(ctx context.Context, inst Instance, target Plugin, 
 	if approve {
 		digest = target.Digest[:]
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE plugin_instances SET plugin_version = ?, settings_json = ?, approved_digest = ?, updated_at = ? WHERE id = ?`,
+	old, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return err
+	}
+	// The version change and the record clean-up commit together, so records
+	// never stay behind under a schema that no longer describes them.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("upgrade instance: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE plugin_instances SET plugin_version = ?, settings_json = ?, approved_digest = ?, updated_at = ? WHERE id = ?`,
 		target.Version, string(settingsJSON), digest, time.Now().UTC().Format(time.RFC3339Nano), inst.ID); err != nil {
 		return fmt.Errorf("upgrade instance: %w", err)
 	}
-	return nil
+	if err := records.ReconcileTx(ctx, tx, inst.ID, old.Meta.Records, target.Meta.Records); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // PendingUpgrade describes a newer version that an instance has not
@@ -810,6 +838,9 @@ func (s *Store) DeleteInstance(ctx context.Context, instanceID string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_instances WHERE id = ?`, instanceID); err != nil {
 			// A model role or worker model still references the instance.
 			return fmt.Errorf("%w: instance %q is still in use: %v", ErrConflict, instanceID, err)
+		}
+		if _, err := records.PurgeTx(ctx, tx, instanceID); err != nil {
+			return err
 		}
 		for _, ref := range refs {
 			if err := sec.Delete(ctx, ref.Scope, ref.Name); err != nil && !errors.Is(err, secrets.ErrNotFound) {
@@ -1022,7 +1053,17 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 		return pluginrt.Call{}, nil, err
 	}
 
+	var recordStore pluginrt.RecordStore
+	if s.records != nil && len(plugin.Meta.Records) > 0 {
+		// The workspace comes from the calling context; none means global.
+		b, err := s.records.Bind(inst.ID, records.WorkspaceFrom(ctx), plugin.Meta.Records)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		recordStore = b
+	}
 	call := pluginrt.Call{
+		Records:    recordStore,
 		PluginID:   plugin.ID,
 		InstanceID: inst.ID,
 		Code:       plugin.Source,

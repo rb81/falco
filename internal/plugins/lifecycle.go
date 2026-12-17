@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"falco/internal/records"
 	"falco/internal/secrets"
 )
 
@@ -145,6 +146,11 @@ func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
 	err = s.commitWithRedactor(ctx, func(tx *sql.Tx, sec *secrets.Store) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_instances WHERE plugin_id = ?`, pluginID); err != nil {
 			return fmt.Errorf("%w: an instance is still in use: %v", ErrConflict, err)
+		}
+		for _, id := range instanceIDs {
+			if _, err := records.PurgeTx(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		for _, stmt := range []string{
 			`INSERT INTO plugin_removal(plugin_id) VALUES (?)`,

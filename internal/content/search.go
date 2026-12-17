@@ -19,7 +19,14 @@ type Scope struct {
 	Everywhere bool
 	// Thread, when set, limits the search to one thread.
 	Thread string
+	// RefPrefixes, when set, limits the search to items whose ref starts with
+	// one of them. A source uses it to keep to the items it owns (for example
+	// one plugin instance's records). An empty list means no limit.
+	RefPrefixes []string
 }
+
+// MaxRefPrefixes limits how many prefixes one scope may name.
+const MaxRefPrefixes = 64
 
 // Hit is one matching chunk with where it came from.
 type Hit struct {
@@ -79,11 +86,23 @@ func (s *Store) Search(ctx context.Context, query string, scope Scope, kinds []s
 // Every reader of content, keyword or vector, must build its WHERE clause from
 // it so the scope rules exist in one place.
 func ScopeFilter(scope Scope, kinds []string) ([]string, []any, error) {
-	if len(kinds) > MaxKinds || len(scope.Workspace) > 128 || len(scope.Thread) > 128 {
+	if len(kinds) > MaxKinds || len(scope.Workspace) > 128 || len(scope.Thread) > 128 || len(scope.RefPrefixes) > MaxRefPrefixes {
 		return nil, nil, fmt.Errorf("%w: scope", ErrInvalid)
 	}
 	var where []string
 	var args []any
+	if len(scope.RefPrefixes) > 0 {
+		// A prefix match is written as a range so the (kind, ref) index serves it.
+		ranges := make([]string, len(scope.RefPrefixes))
+		for i, p := range scope.RefPrefixes {
+			if p == "" || len(p) > 1024 || !utf8.ValidString(p) || p[len(p)-1] >= 0x7f {
+				return nil, nil, fmt.Errorf("%w: ref prefix", ErrInvalid)
+			}
+			ranges[i] = "(i.ref >= ? AND i.ref < ?)"
+			args = append(args, p, p[:len(p)-1]+string([]byte{p[len(p)-1] + 1}))
+		}
+		where = append(where, "("+strings.Join(ranges, " OR ")+")")
+	}
 	if !scope.Everywhere {
 		where = append(where, "(i.workspace = ? OR i.workspace = '')")
 		args = append(args, scope.Workspace)

@@ -355,6 +355,15 @@ func (d *callDispatcher) dispatch(op string, payload []byte) (out []byte, catcha
 			return nil, err.Error(), nil
 		}
 		return res, "", nil
+	case "ctx.records.put", "ctx.records.get", "ctx.records.delete", "ctx.records.list":
+		if d.call.Records == nil {
+			return nil, ErrPermissionDenied.Error(), nil
+		}
+		res, err := d.handleRecords(op, payload)
+		if err != nil {
+			return nil, err.Error(), nil
+		}
+		return res, "", nil
 	default:
 		return nil, ErrPermissionDenied.Error(), nil
 	}

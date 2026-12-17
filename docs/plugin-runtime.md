@@ -60,6 +60,10 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
 - `ctx.deadline`, `ctx.cancelled()`, `ctx.emit(event)`, and `ctx.state`:
   Per-instance state (`MemoryStateStore`) is bounded to 64 keys, 16 KiB per
   value, and 64 KiB total in memory (lost on restart).
+- `ctx.records.put(collection, id, fields)`, `.get`, `.delete` and
+  `.list(collection, {after, limit})`: persistent records, only for plugins
+  that declare `records:` (otherwise the helper is denied). See
+  [plugin-records.md](plugin-records.md).
 
 ## Request correlation IDs
 

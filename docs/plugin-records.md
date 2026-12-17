@@ -36,3 +36,61 @@ which stay private. An update that makes a field newly searchable shows a
 warning, and accounts that already exist wait for the user's approval before
 that field is indexed (the same wait as for new permissions). An update that
 hides a field deletes its search entries.
+
+## Using records from a plugin
+
+```js
+export default {
+  async run(req, ctx) {
+    ctx.records.put("notes", "n1", { body: "Call the dentist", owner: "sam" });
+    const one = ctx.records.get("notes", "n1");   // the fields, or null
+    const page = ctx.records.list("notes", { after: "", limit: 50 }); // [{id, fields}]
+    ctx.records.delete("notes", "n1");            // true if it existed
+  }
+};
+```
+
+- A put replaces the whole record. Leave a field out (or set it to `null`) to
+  clear it. Ids are text, up to 256 bytes, without `/` or control characters.
+- Only declared collections and fields work, with the declared types. Anything
+  else throws an error that names the field but never shows a value.
+- `list` returns records in id order, at most 100 (about 512 KiB) per page. Pass
+  the last id as `after` to continue.
+- The plugin always sees all of its own fields, data and content.
+
+## Isolation and workspaces
+
+- Each plugin instance has its own records; no call can reach another instance.
+- Every record belongs to one workspace, taken from the conversation the call
+  runs for, or to none ("global") when no workspace applies. Timers, pollers and
+  other calls not made for a conversation write global records.
+- Plugin calls see **only** their own scope: a call in workspace W reads and
+  writes W's records; a call without a workspace reads and writes global ones.
+  The same id can exist once per scope.
+- Deleting a workspace deletes its records. Removing a plugin or an instance
+  deletes all of its records and their search entries.
+
+## Storage
+
+Table `plugin_records` (storage version 40) holds every record as JSON, one row
+per instance, collection, id and workspace. Content fields are also saved to the
+content store ([content.md](content.md)) as kind `record`, in the same
+transaction, with the ref `instance/collection/workspace/id/field`. That copy is
+only a search index: `data` fields never enter it, so they are never chunked,
+embedded or searchable. Record values are not logged, and error messages carry
+names, not values.
+
+## Quota
+
+Each instance may store 100 MiB, counting its record rows, the indexed text and
+the embedding vectors. A put that would go over fails with `records: plugin data
+quota exceeded` and changes nothing; puts that shrink usage, and deletes, always
+work. Vectors are added in the background, so usage can rise a little after a put.
+
+## Upgrades
+
+When a new version of a plugin is applied, records are brought in line with it:
+removed collections and fields are deleted, a field whose type changed is
+cleared, a `content` field turned into `data` loses its search entries at once,
+and a `data` field turned into `content` is indexed only after the user approves
+the upgrade ("let the agent search notes.body").

@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"errors"
+	"falco/internal/records"
 	"fmt"
 
 	"falco/internal/plugins"
@@ -20,6 +21,9 @@ type routedExecutor struct {
 	mcp      tooldispatch.Executor
 	calendar tooldispatch.Executor
 	channel  tooldispatch.Executor
+	// workspaceOf names the workspace of the conversation a worker serves;
+	// plugin records written during the call belong to it. May be nil.
+	workspaceOf func(ctx context.Context, workerID string) string
 }
 
 // Execute looks up the instance behind the tool and forwards the call to its
@@ -32,6 +36,9 @@ func (r *routedExecutor) Execute(ctx context.Context, workerID string, tool tool
 	p, err := r.plugins.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
 	if err != nil {
 		return "", err
+	}
+	if r.workspaceOf != nil {
+		ctx = records.WithWorkspace(ctx, r.workspaceOf(ctx, workerID))
 	}
 	switch p.Adapter {
 	case "mcp":

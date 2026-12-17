@@ -143,6 +143,22 @@ type StateStore interface {
 	Keys() ([]string, error)
 }
 
+// RecordStore is the plugin's own record collection, already bound to one
+// plugin instance (and workspace) and its declared schema. The runtime only
+// passes calls through; the store owns every rule.
+type RecordStore interface {
+	Put(ctx context.Context, collection, id string, fields map[string]any) error
+	Get(ctx context.Context, collection, id string) (map[string]any, bool, error)
+	Delete(ctx context.Context, collection, id string) (bool, error)
+	List(ctx context.Context, collection, after string, limit int) ([]RecordEntry, error)
+}
+
+// RecordEntry is one record returned by a list call.
+type RecordEntry struct {
+	ID     string         `json:"id"`
+	Fields map[string]any `json:"fields"`
+}
+
 // HTTPTransport executes validated outbound HTTP requests and streams.
 type HTTPTransport interface {
 	Do(ctx context.Context, req httpegress.Request) (*httpegress.Response, error)
@@ -160,10 +176,12 @@ type Call struct {
 	Secrets     map[string]string
 	Limits      Limits
 	State       StateStore
-	Logger      Logger
-	Redactor    *redact.Redactor
-	OnEmit      func(json.RawMessage) error
-	HTTPClient  HTTPTransport
+	// Records is nil when the plugin declares no records; the helper is then denied.
+	Records    RecordStore
+	Logger     Logger
+	Redactor   *redact.Redactor
+	OnEmit     func(json.RawMessage) error
+	HTTPClient HTTPTransport
 	// Dialer overrides the socket dialer (tests only); nil builds the default.
 	Dialer   SocketDialer
 	Registry *RequestRegistry

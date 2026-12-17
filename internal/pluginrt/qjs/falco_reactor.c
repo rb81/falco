@@ -392,6 +392,12 @@ static const char *falco_bootstrap_js =
 "    delete(k) { return callSync('ctx.state.delete', { key: String(k) }).deleted; },\n"
 "    keys() { return callSync('ctx.state.keys').keys; },\n"
 "  });\n"
+"  const records = Object.freeze({\n"
+"    put(c, id, fields) { callSync('ctx.records.put', { collection: String(c), id: String(id), fields }); },\n"
+"    get(c, id) { return callSync('ctx.records.get', { collection: String(c), id: String(id) }).fields; },\n"
+"    delete(c, id) { return callSync('ctx.records.delete', { collection: String(c), id: String(id) }).deleted; },\n"
+"    list(c, opts) { return callSync('ctx.records.list', { collection: String(c), after: opts && opts.after !== undefined ? String(opts.after) : '', limit: opts && opts.limit ? Number(opts.limit) : 0 }).records; },\n"
+"  });\n"
 "  const disabledCtor = function() { throw new EvalError('dynamic code evaluation is disabled'); };\n"
 "  Object.defineProperty(globalThis, 'eval', { value: undefined, writable: false, configurable: false });\n"
 "  Object.defineProperty(globalThis, 'Function', { value: disabledCtor, writable: false, configurable: false });\n"
@@ -406,6 +412,7 @@ static const char *falco_bootstrap_js =
 "    cancelled() { return Boolean(callSync('ctx.cancelled').cancelled); },\n"
 "    emit(ev) { callSync('ctx.emit', ev === undefined ? null : ev); },\n"
 "    state,\n"
+"    records,\n"
 "  });\n"
 "})";
 

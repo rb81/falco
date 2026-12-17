@@ -135,3 +135,48 @@ func TestLimit(t *testing.T) {
 		t.Fatalf("limit: %v", err)
 	}
 }
+
+// TestDeleteRemovesWorkspaceRecords checks that deleting a
+// workspace removes the plugin records made in it (and their search copy) and
+// leaves other workspaces and global records alone.
+func TestDeleteRemovesWorkspaceRecords(t *testing.T) {
+	s, ctx, newConv := open(t)
+	digest := strings.Repeat("d", 32)
+	for _, q := range []string{
+		`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at) VALUES ('p', '1', 'channel', CAST('` + digest + `' AS BLOB), 's', '{}', 0, 'now')`,
+		`INSERT INTO plugin_instances(id, plugin_id, plugin_version, name, enabled, deletable, settings_json, approved_digest, created_at, updated_at) VALUES ('i', 'p', '1', 'i', 1, 1, '{}', CAST('` + digest + `' AS BLOB), 'now', 'now')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, _ := s.Create(ctx, "Work", "")
+	other, _ := s.Create(ctx, "Other", "")
+	for _, ws := range []any{w.ID, other.ID, nil} {
+		if _, err := s.db.Exec(`INSERT INTO plugin_records(instance_id, collection, id, workspace_id, data, bytes, updated_at) VALUES ('i', 'c', 'r', ?, '{}', 2, 'now')`, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO content_items(kind, ref, workspace, thread, title, bytes, chunk_count, truncated, created_at) VALUES ('record', 'i/c/x/r/f', ?, '', 't', 1, 0, 0, 'now')`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	var rows, items int
+	s.db.QueryRow(`SELECT count(*) FROM plugin_records`).Scan(&rows)
+	s.db.QueryRow(`SELECT count(*) FROM content_items`).Scan(&items)
+	if rows != 2 || items != 0 {
+		t.Fatalf("records %d (want 2), items %d (want 0)", rows, items)
+	}
+	conv := newConv()
+	if err := s.SetConversation(ctx, conv, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.WorkspaceOf(ctx, conv); err != nil || got != other.ID {
+		t.Fatalf("WorkspaceOf: %q %v", got, err)
+	}
+	if got, _ := s.WorkspaceOf(ctx, "missing"); got != "" {
+		t.Fatalf("missing conversation: %q", got)
+	}
+}

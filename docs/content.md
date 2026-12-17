@@ -36,6 +36,10 @@ global items. Only `Everywhere` widens that. This is tested, so one workspace
 cannot read another's content by accident. The rule lives in `ScopeFilter`, which
 the vector search in `docs/embeddings.md` uses too, so both paths agree.
 
+`RefPrefixes` narrows a search to items whose ref starts with one of up to 64
+prefixes (matched as plain text, not a pattern). A source uses it to stay inside
+what it owns; plugin records use it to search only eligible plugin instances.
+
 ## Limits
 
 | Limit | Value |
@@ -53,4 +57,4 @@ untrusted data: whatever shows it to a model must say so.
 
 ## Not here yet
 
-Vectors and the background embedding worker are in [embeddings.md](embeddings.md). Hybrid search, the settings page and the plugin record store come next.
+Vectors and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)). Hybrid search and the settings page come next.

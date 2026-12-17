@@ -208,3 +208,40 @@ func TestSearchIsLiteralAndBounded(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchRefPrefixes checks that a scope can keep a search to the items one
+// source owns, with the prefix matched as a plain string and not as a pattern.
+func TestSearchRefPrefixes(t *testing.T) {
+	s, ctx := newStore(t), context.Background()
+	for _, ref := range []string{"a/x", "a/y", "ab/x", "a%/x", "b/x"} {
+		if _, err := s.Save(ctx, Item{Kind: "note", Ref: ref}, "tax return"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(prefixes ...string) string {
+		hits, err := s.Search(ctx, "tax", Scope{Everywhere: true, RefPrefixes: prefixes}, nil, 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, h := range hits {
+			out = append(out, h.Item.Ref)
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+	if got := find("a/"); got != "a/x,a/y" {
+		t.Fatalf("a/: %q", got)
+	}
+	if got := find("a/", "b/"); got != "a/x,a/y,b/x" {
+		t.Fatalf("a/ and b/: %q", got)
+	}
+	if got := find("a%"); got != "a%/x" {
+		t.Fatalf("percent is literal: %q", got)
+	}
+	for _, bad := range []string{"", "a\xff", "a\x80"} {
+		if _, err := s.Search(ctx, "tax", Scope{Everywhere: true, RefPrefixes: []string{bad}}, nil, 0, 10); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("prefix %q: %v", bad, err)
+		}
+	}
+}

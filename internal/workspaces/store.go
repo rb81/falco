@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"falco/internal/records"
 	"fmt"
 	"strings"
 	"time"
@@ -185,6 +186,11 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	// Plugin records made in the workspace go with it, so they cannot
+	// resurface under a new workspace or linger without an owner.
+	if err := records.PurgeWorkspaceTx(ctx, tx, id); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -230,6 +236,20 @@ func (s *Store) InstructionsFor(ctx context.Context, conversationID string) (str
 		return "", fmt.Errorf("read workspace instructions: %w", err)
 	}
 	return text, nil
+}
+
+// WorkspaceOf returns the id of the conversation's workspace, or empty when it
+// has none or does not exist.
+func (s *Store) WorkspaceOf(ctx context.Context, conversationID string) (string, error) {
+	var id sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT workspace_id FROM conversations WHERE id = ?`, conversationID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read conversation workspace: %w", err)
+	}
+	return id.String, nil
 }
 
 // nameKey is the form of a name used to compare names ignoring case.
