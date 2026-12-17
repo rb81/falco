@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"falco/internal/inbox"
+	"falco/internal/library"
 	"falco/internal/storage"
 )
 
@@ -100,10 +101,10 @@ func TestMoveAndDelete(t *testing.T) {
 	if err := s.SetConversation(ctx, "unknown", w.ID); !errors.Is(err, ErrConversationNotFound) {
 		t.Fatalf("unknown conversation: %v", err)
 	}
-	if err := s.Delete(ctx, w.ID); err != nil {
+	if err := s.Delete(ctx, w.ID, LibraryUnset); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Delete(ctx, w.ID); !errors.Is(err, ErrNotFound) {
+	if err := s.Delete(ctx, w.ID, LibraryUnset); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second delete: %v", err)
 	}
 	if got, err := s.InstructionsFor(ctx, in); err != nil || got != "" {
@@ -160,7 +161,7 @@ func TestDeleteRemovesWorkspaceRecords(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO content_items(kind, ref, workspace, thread, title, bytes, chunk_count, truncated, created_at) VALUES ('record', 'i/c/x/r/f', ?, '', 't', 1, 0, 0, 'now')`, w.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Delete(ctx, w.ID); err != nil {
+	if err := s.Delete(ctx, w.ID, LibraryUnset); err != nil {
 		t.Fatal(err)
 	}
 	var rows, items int
@@ -178,5 +179,69 @@ func TestDeleteRemovesWorkspaceRecords(t *testing.T) {
 	}
 	if got, _ := s.WorkspaceOf(ctx, "missing"); got != "" {
 		t.Fatalf("missing conversation: %q", got)
+	}
+}
+
+// TestDeleteLibraryChoice checks that a workspace with library files is only
+// deleted after an explicit choice, and that each choice does what it says.
+func TestDeleteLibraryChoice(t *testing.T) {
+	s, ctx, _ := open(t)
+	lib := library.New(s.db)
+	setup := func(name string) (string, string) {
+		w, err := s.Create(ctx, name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, _, err := lib.Add(ctx, name+".txt", []byte("notes for "+name), w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lib.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return w.ID, f.ID
+	}
+
+	w, f := setup("keepers")
+	if n, err := s.LibraryFiles(ctx, w); err != nil || n != 1 {
+		t.Fatalf("count %d %v", n, err)
+	}
+	if err := s.Delete(ctx, w, LibraryUnset); !errors.Is(err, ErrLibraryChoice) {
+		t.Fatalf("no choice: %v", err)
+	}
+	if err := s.Delete(ctx, w, LibraryChoice("maybe")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad choice: %v", err)
+	}
+	if _, err := s.Get(ctx, w); err != nil {
+		t.Fatalf("workspace must survive a refused delete: %v", err)
+	}
+	if err := s.Delete(ctx, w, LibraryPromote); err != nil {
+		t.Fatal(err)
+	}
+	got, err := lib.Get(ctx, f)
+	if err != nil || got.Workspace != "" || got.Status != library.StatusReady {
+		t.Fatalf("promoted: %+v %v", got, err)
+	}
+	if p, _ := lib.Search(ctx, library.Visible{}, "keepers", 0, 5, "keyword"); len(p.Hits) != 1 {
+		t.Fatalf("promoted file must be global: %+v", p)
+	}
+
+	w, f = setup("goners")
+	if err := s.Delete(ctx, w, LibraryDelete); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.Get(ctx, f); !errors.Is(err, library.ErrNotFound) {
+		t.Fatalf("deleted file remains: %v", err)
+	}
+	var items int
+	s.db.QueryRow(`SELECT count(*) FROM content_items WHERE kind = 'library' AND workspace = ?`, w).Scan(&items)
+	if items != 0 {
+		t.Fatalf("%d items remain", items)
+	}
+
+	// A workspace without files needs no choice.
+	empty, _ := s.Create(ctx, "empty", "")
+	if err := s.Delete(ctx, empty.ID, LibraryUnset); err != nil {
+		t.Fatal(err)
 	}
 }

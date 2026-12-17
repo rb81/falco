@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"falco/internal/library"
 	"falco/internal/mailindex"
 	"falco/internal/records"
 	"falco/internal/recordsearch"
@@ -90,6 +91,8 @@ type App struct {
 	timers *timers.Service
 	// recordSearch lets the agent search plugin record text.
 	recordSearch *recordsearch.Service
+	// Library holds the user's documents and indexes them in the background.
+	Library *library.Store
 	// Records is the plugin record store, shared with the settings page.
 	Records    *records.Store
 	channel    *channel.Client
@@ -222,6 +225,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Embed.ConfigureRuntime(engineRoot, o.EmbedServer)
 	a.Embed.SetKeys(sec)
 	a.recordSearch = recordsearch.New(pluginStore, a.Embed)
+	a.Library = library.New(db)
+	a.Library.SetSearcher(a.Embed)
 
 	policy := toolpolicy.NewStore(db)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})
@@ -449,8 +454,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(6)
+	wg.Add(7)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
+	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	// Index mail received before search existed; later mail is indexed as it arrives.
 	go func() { defer wg.Done(); mailindex.Run(ctx, a.DB, time.Second) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()

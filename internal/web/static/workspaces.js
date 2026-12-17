@@ -121,8 +121,13 @@ const Workspaces = {
       text.addEventListener("input", update);
       update();
       const del = button("Delete workspace", async () => {
-        if (!await confirmDialog("Delete this workspace?", "The chats in it are kept and move to no workspace. Its instructions are deleted.", "Delete workspace", true)) return;
-        const d = await api("DELETE", "/api/workspaces/" + id);
+        const files = w.library_files || 0;
+        let choice = "";
+        if (files > 0) {
+          choice = await this.libraryChoice(files);
+          if (!choice) return;
+        } else if (!await confirmDialog("Delete this workspace?", "The chats in it are kept and move to no workspace. Its instructions are deleted.", "Delete workspace", true)) return;
+        const d = await api("DELETE", "/api/workspaces/" + id + (choice ? "?library=" + choice : ""));
         if (!d.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(d))); return; }
         done("deleted");
       }, "ghost danger");
@@ -142,6 +147,18 @@ const Workspaces = {
     if (!saved) return;
     await Convs.load();
     toast(saved === "deleted" ? "Workspace deleted. Its chats were kept." : "Workspace saved.");
+  },
+
+  // libraryChoice asks what happens to the workspace's Library files. There is
+  // no default: it resolves "delete", "promote" or null when cancelled.
+  libraryChoice(count) {
+    const noun = count === 1 ? "1 Library file belongs" : count.toLocaleString() + " Library files belong";
+    return openDialog("Delete this workspace?", (done) => h("div", { class: "dialog-body" },
+      h("p", {}, noun + " to this workspace. The chats in it are kept and move to no workspace. Choose what happens to the files."),
+      h("div", { class: "row end" },
+        button("Cancel", () => done(null), "ghost"),
+        button("Keep files as global", () => done("promote"), "primary"),
+        button("Delete files too", () => done("delete"), "danger"))));
   },
 
   // move opens a dialog to put a chat in a workspace or take it out of one.

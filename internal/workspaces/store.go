@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"falco/internal/library"
 	"falco/internal/records"
 	"fmt"
 	"strings"
@@ -40,6 +41,23 @@ var (
 	ErrConversationNotFound = errors.New("conversation not found")
 	// ErrLimit means the maximum number of workspaces is reached.
 	ErrLimit = errors.New("too many workspaces")
+	// ErrLibraryChoice means the workspace has library files and the caller did
+	// not say what to do with them. Deleting a user's files is never a default.
+	ErrLibraryChoice = errors.New("choose what happens to the workspace's library files")
+)
+
+// LibraryChoice says what workspace deletion does with the library files that
+// are tagged with the workspace.
+type LibraryChoice string
+
+const (
+	// LibraryUnset is for callers that did not choose. It works only when the
+	// workspace has no library files.
+	LibraryUnset LibraryChoice = ""
+	// LibraryDelete deletes the files with their text and vectors.
+	LibraryDelete LibraryChoice = "delete"
+	// LibraryPromote keeps the files and makes them global.
+	LibraryPromote LibraryChoice = "promote"
 )
 
 // Workspace is one group of conversations with its instructions.
@@ -169,13 +187,25 @@ func (s *Store) Update(ctx context.Context, id, name, instructions string) (Work
 }
 
 // Delete removes a workspace. Its conversations are kept and move to none.
-// The move is explicit, so it does not depend on the foreign-key setting.
-func (s *Store) Delete(ctx context.Context, id string) error {
+// The move is explicit, so it does not depend on the foreign-key setting. If
+// the workspace has library files, files must say to delete them or keep them
+// as global files; otherwise nothing is changed and ErrLibraryChoice is returned.
+func (s *Store) Delete(ctx context.Context, id string, files LibraryChoice) error {
+	if files != LibraryUnset && files != LibraryDelete && files != LibraryPromote {
+		return ErrInvalid
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("delete workspace: %w", err)
 	}
 	defer tx.Rollback()
+	owned, err := library.CountWorkspace(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if owned > 0 && files == LibraryUnset {
+		return ErrLibraryChoice
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?`, id); err != nil {
 		return fmt.Errorf("delete workspace: %w", err)
 	}
@@ -191,7 +221,21 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if err := records.PurgeWorkspaceTx(ctx, tx, id); err != nil {
 		return err
 	}
+	if files == LibraryPromote {
+		err = library.PromoteWorkspaceTx(ctx, tx, id)
+	} else {
+		err = library.PurgeWorkspaceTx(ctx, tx, id)
+	}
+	if err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// LibraryFiles counts the library files tagged with a workspace, so the user
+// can be asked what to do with them before deleting it.
+func (s *Store) LibraryFiles(ctx context.Context, id string) (int, error) {
+	return library.CountWorkspace(ctx, s.db, id)
 }
 
 // SetConversation moves a conversation into a workspace, or out of any

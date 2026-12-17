@@ -22,3 +22,22 @@ Safety caps (fixed, not set by the file): 50 MiB input, 2 MiB of text out, 500 p
 Errors: `ErrUnsupported`, `ErrLegacy`, `ErrEncrypted`, `ErrNoText`, `ErrBad`, `ErrTooComplex`. Their text is safe to show.
 
 Chat attachments use the same PDF reader (`attachments.ExtractPDF`).
+
+## Storage and indexing (`internal/library`)
+
+Table `library_files` (migration 42) keeps the original bytes, so a file can be re-indexed without uploading it again. There is no endpoint that returns the original.
+
+- **Limits:** 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per file. Usage against the quota is shown to the user. Names are labels only (folders and control characters are removed); they are never used as paths.
+- **Type** is decided by the bytes. Unsupported and legacy files are refused on upload.
+- **Duplicates:** the same bytes (SHA-256) are stored once. A second upload returns the existing file unchanged, even if a different workspace was asked for.
+- **Statuses:** `queued` → `converting` → `ready`, or `failed` with a readable reason. A background loop converts one file at a time; a file left `converting` by a restart is queued again. Once `ready`, the text is saved as a content item (kind `library`), and the existing embedding queue makes it searchable by meaning; keyword search works at once. The page shows meaning coverage (embedded chunks of all chunks) instead of a separate status.
+- **Re-index** queues the file again and replaces its text, chunks and vectors.
+- **Delete** removes the original, text, chunks and vectors in one transaction. A conversion that finishes after a delete is dropped.
+
+### Scope
+
+A file has an optional workspace tag; no tag means global. A chat in workspace W sees W and global files. A chat in no workspace sees global files only. The Library page itself shows everything.
+
+### Deleting a workspace
+
+The user must choose what happens to the workspace's files: delete them, or keep them as global files. The API refuses the delete with 409 until `?library=delete` or `?library=promote` is given (only needed when the workspace has files; `GET /api/workspaces/{id}` reports `library_files`).

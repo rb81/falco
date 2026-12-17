@@ -33,8 +33,11 @@ type workspaceJSON struct {
 	Name         string  `json:"name"`
 	Instructions *string `json:"instructions,omitempty"`
 	Bytes        int     `json:"instructions_bytes"`
-	Created      string  `json:"created_at"`
-	Updated      string  `json:"updated_at"`
+	// LibraryFiles is how many library files are tagged with the workspace; it is
+	// set when one workspace is read, so the delete dialog can ask what to do.
+	LibraryFiles *int   `json:"library_files,omitempty"`
+	Created      string `json:"created_at"`
+	Updated      string `json:"updated_at"`
 }
 
 // toWorkspace converts a stored workspace; withText includes its instructions.
@@ -55,6 +58,8 @@ func (s *Server) workspaceFailure(w http.ResponseWriter, err error) {
 		s.fail(w, http.StatusBadRequest, "the name must be one line of up to 80 bytes, and the instructions up to 16384 bytes of text")
 	case errors.Is(err, workspaces.ErrExists):
 		s.fail(w, http.StatusConflict, "a workspace with that name already exists")
+	case errors.Is(err, workspaces.ErrLibraryChoice):
+		s.fail(w, http.StatusConflict, "this workspace has library files; choose to delete them or keep them as global files")
 	case errors.Is(err, workspaces.ErrLimit):
 		s.fail(w, http.StatusConflict, "too many workspaces; delete one first")
 	default:
@@ -94,7 +99,14 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 // getWorkspace returns one workspace with its instructions.
 func (s *Server) getWorkspace(w http.ResponseWriter, r *http.Request) {
 	if ws, ok := s.workspaceFromPath(w, r); ok {
-		s.json(w, http.StatusOK, toWorkspace(ws, true))
+		out := toWorkspace(ws, true)
+		n, err := s.d.Workspaces.LibraryFiles(r.Context(), ws.ID)
+		if err != nil {
+			s.workspaceFailure(w, err)
+			return
+		}
+		out.LibraryFiles = &n
+		s.json(w, http.StatusOK, out)
 	}
 }
 
@@ -147,13 +159,21 @@ func (s *Server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, toWorkspace(ws, true))
 }
 
-// deleteWorkspace removes a workspace; its conversations are kept with no workspace.
+// deleteWorkspace removes a workspace; its conversations are kept with no
+// workspace. If the workspace has library files, the query must say
+// library=delete (delete them) or library=promote (keep them as global files);
+// without it the request is refused with 409 and nothing is changed.
 func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	ws, ok := s.workspaceFromPath(w, r)
 	if !ok {
 		return
 	}
-	if err := s.d.Workspaces.Delete(r.Context(), ws.ID); err != nil {
+	choice := workspaces.LibraryChoice(r.URL.Query().Get("library"))
+	if choice != workspaces.LibraryUnset && choice != workspaces.LibraryDelete && choice != workspaces.LibraryPromote {
+		s.fail(w, http.StatusBadRequest, "library must be delete or promote")
+		return
+	}
+	if err := s.d.Workspaces.Delete(r.Context(), ws.ID, choice); err != nil {
 		s.workspaceFailure(w, err)
 		return
 	}
