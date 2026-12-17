@@ -35,7 +35,7 @@ type stubEngine struct {
 }
 
 // Embed answers one vector of 768 values per input.
-func (e *stubEngine) Embed(_ context.Context, in []string) ([][]float32, error) {
+func (e *stubEngine) Embed(ctx context.Context, in []string) ([][]float32, error) {
 	e.mu.Lock()
 	e.calls++
 	fail, hook := e.fail, e.onEmbed
@@ -45,6 +45,9 @@ func (e *stubEngine) Embed(_ context.Context, in []string) ([][]float32, error) 
 	}
 	if fail != nil {
 		return nil, fail
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	out := make([][]float32, len(in))
 	for i, text := range in {
@@ -232,6 +235,37 @@ func TestChangeDuringBatchIsDiscarded(t *testing.T) {
 		t.Fatalf("stale vector stored: %d, %v", n, err)
 	}
 	if c, _ := s.Counts(ctx); c.Pending != 1 {
+		t.Fatalf("counts %+v", c)
+	}
+}
+
+// TestPauseStopsWorkAndResumes checks that pausing cancels the batch in flight
+// without an error, keeps the chunks queued, idles the worker, and that
+// resuming finishes the work.
+func TestPauseStopsWorkAndResumes(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
+		t.Fatal(err)
+	}
+	eng.onEmbed = func() { _, _ = s.Configure(ctx, Update{Paused: ptr(true)}) }
+	if busy, err := s.step(ctx); err != nil || busy {
+		t.Fatalf("cancelled batch: busy %v, err %v", busy, err)
+	}
+	eng.onEmbed = nil
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM content_vectors`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("vector stored while paused: %d, %v", n, err)
+	}
+	calls := eng.calls
+	if busy, err := s.step(ctx); err != nil || busy || eng.calls != calls || !eng.stopped {
+		t.Fatalf("paused step did work: busy %v, err %v, calls %d", busy, err, eng.calls)
+	}
+	if _, err := s.Configure(ctx, Update{Paused: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, s)
+	if c, _ := s.Counts(ctx); c.Done != 1 || c.Pending != 0 {
 		t.Fatalf("counts %+v", c)
 	}
 }

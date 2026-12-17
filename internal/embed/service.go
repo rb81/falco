@@ -54,7 +54,18 @@ type Service struct {
 
 	mu      sync.Mutex // guards the fields below
 	lastErr string
-	done    []time.Time // when recent chunks finished, for the speed figure
+	done    []time.Time        // when recent chunks finished, for the speed figure
+	cancel  context.CancelFunc // stops the batch in flight, if any
+}
+
+// interrupt cancels the batch being embedded right now, so a pause takes
+// effect at once instead of after the batch. The chunks stay queued.
+func (s *Service) interrupt() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 // New returns a service. dir is the folder that holds model files.
@@ -116,7 +127,7 @@ func (s *Service) step(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !st.Enabled {
+	if !st.Enabled || st.Paused {
 		s.engine.Stop()
 		return false, nil
 	}
@@ -147,7 +158,21 @@ func (s *Service) step(ctx context.Context) (bool, error) {
 		}
 		return false, err
 	}
-	return true, s.embedBatch(ctx, st, model, batch)
+	bctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.cancel = cancel
+	s.mu.Unlock()
+	err = s.embedBatch(bctx, st, model, batch)
+	s.mu.Lock()
+	s.cancel = nil
+	s.mu.Unlock()
+	// A cancelled batch is a pause, not a failure; its chunks are still queued.
+	interrupted := bctx.Err() != nil && ctx.Err() == nil
+	cancel()
+	if err != nil && interrupted {
+		return false, nil
+	}
+	return true, err
 }
 
 // claim reads the next pending chunks, newest first so recent content becomes

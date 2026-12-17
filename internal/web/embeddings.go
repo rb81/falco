@@ -27,6 +27,7 @@ type embedModelJSON struct {
 // embedStateJSON is everything the page shows.
 type embedStateJSON struct {
 	Enabled         bool             `json:"enabled"`
+	Paused          bool             `json:"paused"`
 	Model           string           `json:"model"`
 	Dims            int              `json:"dims"`
 	Threads         int              `json:"threads"`
@@ -94,7 +95,7 @@ func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 		failures = nil
 	}
 	out := embedStateJSON{
-		Enabled: st.Settings.Enabled, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
+		Enabled: st.Settings.Enabled, Paused: st.Settings.Paused, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
 		ReindexThreads: st.Settings.ReindexThreads, Reindexing: st.Settings.Reindexing,
 		Total: st.Counts.Total, Done: st.Counts.Done, Pending: st.Counts.Pending, Skipped: st.Counts.Skipped, Failed: st.Counts.Failed,
 		Failures: failures, Engine: st.Engine, EngineReady: st.EngineReady, EngineSupported: st.EngineSupported, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
@@ -123,6 +124,7 @@ func (s *Server) putEmbeddings(w http.ResponseWriter, r *http.Request) {
 	var in embed.Update
 	var body struct {
 		Enabled        *bool   `json:"enabled"`
+		Paused         *bool   `json:"paused"`
 		Model          *string `json:"model"`
 		Dims           *int    `json:"dims"`
 		Threads        *int    `json:"threads"`
@@ -131,7 +133,7 @@ func (s *Server) putEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &body) {
 		return
 	}
-	in = embed.Update{Enabled: body.Enabled, Model: body.Model, Dims: body.Dims, Threads: body.Threads, ReindexThreads: body.ReindexThreads}
+	in = embed.Update{Enabled: body.Enabled, Paused: body.Paused, Model: body.Model, Dims: body.Dims, Threads: body.Threads, ReindexThreads: body.ReindexThreads}
 	if _, err := s.d.Embed.Configure(r.Context(), in); err != nil {
 		if errors.Is(err, embed.ErrInvalid) {
 			s.fail(w, http.StatusBadRequest, "unknown model, vector size or thread count")

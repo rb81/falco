@@ -34,6 +34,7 @@ cache: clearing them loses nothing.
 | Setting | Default | Notes |
 | --- | --- | --- |
 | Enabled | on | Off stops the queue and unloads the engine; vectors stay. |
+| Paused | off | **Pause** stops indexing at once (the batch in flight is cancelled, its chunks stay queued) and unloads the engine. Search keeps using the vectors already stored. **Resume** carries on. |
 | Model | EmbeddingGemma 2 (Q8) | The catalogue is in `model.go`. |
 | Vector size | 768 | 768, 512, 256 or 128. Smaller is cheaper to store and search. |
 | Threads | 4 | CPU cores for day-to-day indexing. |

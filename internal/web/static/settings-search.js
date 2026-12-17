@@ -47,7 +47,7 @@ async function searchTab(box) {
   }
 
   const model = () => d.models.find((m) => m.id === d.model) || d.models[0];
-  const working = () => d.enabled && (d.pending > 0 || d.reindexing) && d.engine !== "error";
+  const working = () => d.enabled && !d.paused && (d.pending > 0 || d.reindexing) && d.engine !== "error";
   const downloading = () => d.download && !d.download.finished;
 
   // switchCard holds the on/off switch, the model choice and the privacy line.
@@ -106,10 +106,11 @@ async function searchTab(box) {
   function indexCard() {
     const done = d.done, total = Math.max(0, d.total - d.skipped);
     const bits = [];
-    if (d.enabled && d.rate > 0) bits.push(d.rate.toFixed(1) + " pieces per second");
+    if (d.enabled && !d.paused && d.rate > 0) bits.push(d.rate.toFixed(1) + " pieces per second");
     if (working() && d.eta_seconds) bits.push(searchEta(d.eta_seconds));
     let pillEl;
     if (!d.enabled) pillEl = pill("Off");
+    else if (d.paused) pillEl = pill("Paused", "warn");
     else if (d.engine === "error") pillEl = pill("Problem", "bad");
     else if (d.reindexing) pillEl = pill("Re-indexing", "info");
     else if (d.pending > 0) pillEl = pill("Indexing", "info");
@@ -126,7 +127,10 @@ async function searchTab(box) {
         await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared.");
       }
     }, "ghost danger");
-    const foot = [clear,
+    const pause = d.enabled && (d.pending > 0 || d.reindexing || d.paused)
+      ? button(d.paused ? "Resume" : "Pause", (e) => act(e.currentTarget, "…", "PUT", "/api/embeddings", { paused: !d.paused }, d.paused ? "Indexing resumed." : "Indexing paused. Search keeps using what is already embedded."), "")
+      : null;
+    const foot = [clear, pause,
       d.failed ? button("Retry failed", (e) => act(e.currentTarget, "…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null,
       button("Re-index", async (e) => {
         if (await confirmDialog("Re-index everything?", "Every embedding is deleted and made again. Search falls back to keywords until it has finished.", "Re-index")) {

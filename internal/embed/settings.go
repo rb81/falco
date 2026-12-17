@@ -20,8 +20,11 @@ type Settings struct {
 	// Enabled turns the background queue on. Off stops the work and unloads the
 	// engine; vectors already stored stay until they are cleared.
 	Enabled bool
-	Model   string
-	Dims    int
+	// Paused stops indexing without turning anything off: vectors already
+	// stored keep working for search, and the queue waits to be resumed.
+	Paused bool
+	Model  string
+	Dims   int
 	// Threads is the number of CPU cores used day to day.
 	Threads int
 	// ReindexThreads is used instead while a full rebuild is running.
@@ -35,6 +38,7 @@ type Settings struct {
 // Update is a change to the settings; nil fields stay as they are.
 type Update struct {
 	Enabled        *bool
+	Paused         *bool
 	Model          *string
 	Dims           *int
 	Threads        *int
@@ -59,8 +63,8 @@ type queryer interface {
 // readSettings reads the one settings row.
 func readSettings(ctx context.Context, q queryer) (Settings, error) {
 	var st Settings
-	err := q.QueryRowContext(ctx, `SELECT enabled, model, dims, threads, reindex_threads, generation, reindexing
-		FROM embed_settings WHERE id = 1`).Scan(&st.Enabled, &st.Model, &st.Dims, &st.Threads, &st.ReindexThreads, &st.Generation, &st.Reindexing)
+	err := q.QueryRowContext(ctx, `SELECT enabled, paused, model, dims, threads, reindex_threads, generation, reindexing
+		FROM embed_settings WHERE id = 1`).Scan(&st.Enabled, &st.Paused, &st.Model, &st.Dims, &st.Threads, &st.ReindexThreads, &st.Generation, &st.Reindexing)
 	if err != nil {
 		return Settings{}, fmt.Errorf("read embedding settings: %w", err)
 	}
@@ -82,6 +86,9 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 	old := st
 	if u.Enabled != nil {
 		st.Enabled = *u.Enabled
+	}
+	if u.Paused != nil {
+		st.Paused = *u.Paused
 	}
 	if u.Model != nil {
 		st.Model = *u.Model
@@ -105,12 +112,15 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 		}
 		st.Generation, st.Reindexing = old.Generation+1, true
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE embed_settings SET enabled = ?, model = ?, dims = ?, threads = ?, reindex_threads = ?,
-		generation = ?, reindexing = ? WHERE id = 1`, st.Enabled, st.Model, st.Dims, st.Threads, st.ReindexThreads, st.Generation, st.Reindexing); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE embed_settings SET enabled = ?, paused = ?, model = ?, dims = ?, threads = ?, reindex_threads = ?,
+		generation = ?, reindexing = ? WHERE id = 1`, st.Enabled, st.Paused, st.Model, st.Dims, st.Threads, st.ReindexThreads, st.Generation, st.Reindexing); err != nil {
 		return Settings{}, fmt.Errorf("save embedding settings: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return Settings{}, fmt.Errorf("commit settings change: %w", err)
+	}
+	if st.Paused || !st.Enabled {
+		s.interrupt()
 	}
 	s.wakeUp()
 	return st, nil
