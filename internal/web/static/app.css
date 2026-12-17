@@ -110,9 +110,12 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .rail-link.current { background: var(--accent-soft); color: var(--accent); }
 .rail-out { color: var(--muted); }
 .topbar { display: flex; align-items: center; gap: var(--s3); min-height: 52px; padding: var(--s2) var(--s4); flex: none; border-bottom: 1px solid var(--line); background: var(--surface); }
-.view-title { font-size: var(--t-base); font-weight: 600; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.top-state { flex: 1; min-width: 0; }
-.top-state-row { display: flex; align-items: center; justify-content: flex-end; gap: var(--s3); flex-wrap: wrap; }
+.view-title { font-size: var(--t-base); font-weight: 600; flex: 0 1 auto; max-width: 50%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The state area takes what the title leaves and never wraps. Its padding and
+   matching negative margin leave room for the focus ring inside the clip. */
+.top-state { flex: 1 1 0; min-width: 0; }
+.top-state-row { display: flex; align-items: center; justify-content: flex-end; gap: var(--s3); flex-wrap: nowrap; min-width: 0; overflow: hidden; padding: var(--s1); margin: calc(var(--s1) * -1); }
+.top-state-row > * { flex: none; }
 .meter { display: inline-flex; align-items: center; gap: var(--s2); min-height: 28px; padding: 0 var(--s3); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--muted); font-size: var(--t-sm); cursor: pointer; font-variant-numeric: tabular-nums; }
 .meter:hover { background: var(--hover); }
 .meter-bar { width: 44px; height: 6px; border-radius: var(--r-pill); background: var(--raised); overflow: hidden; flex: none; }
@@ -120,7 +123,13 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .meter-warn .meter-bar > span { background: var(--warn-solid); }
 .meter-bad .meter-bar > span { background: var(--bad); }
 .meter-bad { color: var(--bad); border-color: var(--bad); }
-.top-actions { display: flex; gap: var(--s1); }
+.top-actions { display: flex; gap: var(--s1); flex: none; }
+.top-inline { display: flex; gap: var(--s1); }
+.top-menu { display: none; }
+.icon-btn.pilot { position: relative; }
+.icon-btn.pilot.on { color: var(--ok); }
+.pilot-dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--muted); background: var(--surface); box-sizing: border-box; }
+.icon-btn.pilot.on .pilot-dot { background: var(--ok-solid); border-color: var(--ok-solid); }
 .main { flex: 1; min-height: 0; overflow-y: auto; outline: none; display: flex; flex-direction: column; }
 .main.view-chat { overflow: hidden; }
 .scrim { display: none; }
@@ -187,13 +196,22 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .select, .combo { position: relative; }
 .select-btn { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); text-align: left; cursor: pointer; }
 .select-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lb { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + var(--s1)); max-height: 280px; overflow-y: auto; margin: 0; padding: var(--s1); list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-3); box-shadow: var(--shadow-2); }
+/* The popup list is fixed to the screen; ui-listbox.js sets its left, top or
+   bottom, width and max-height from the trigger so no dialog can clip it. */
+.lb { position: fixed; z-index: 70; inset: auto; height: auto; max-height: 280px; overflow-x: hidden; overflow-y: auto; margin: 0; padding: var(--s1); list-style: none; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-3); box-shadow: var(--shadow-2); }
 .opt { display: flex; flex-direction: column; padding: var(--s2) var(--s3); border-radius: var(--r-2); cursor: pointer; }
 .opt.active, .opt:hover { background: var(--hover); }
 .opt[aria-selected=true] .opt-main { font-weight: 600; }
 .opt-detail { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
 .opt-empty { padding: var(--s3); color: var(--muted); font-size: var(--t-sm); }
 .combo-note { font-size: var(--t-sm); color: var(--muted); padding-top: var(--s1); }
+
+/* Action menu: the small floating list behind an icon button (see menuButton). */
+.menu-wrap { display: inline-flex; }
+.menu { position: fixed; z-index: 70; inset: auto; height: auto; width: max-content; min-width: 200px; max-height: 280px; overflow-y: auto; margin: 0; padding: var(--s1); display: flex; flex-direction: column; gap: 2px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-3); box-shadow: var(--shadow-2); }
+.menu-item { display: flex; align-items: center; gap: var(--s3); min-height: 36px; padding: 0 var(--s3); border: 0; border-radius: var(--r-2); background: none; color: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--hover); }
+.menu-item.danger { color: var(--bad); }
 
 /* ---- status: lights, badges, pills, counts ---- */
 .light { display: inline-flex; align-items: center; gap: var(--s2); }
@@ -511,6 +529,10 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
   .jump { bottom: 140px; }
 }
 @media (max-width: 679px) {
+  .top-inline { display: none; }
+  .top-menu { display: inline-flex; }
+  .top-state-row .meter-bar + .meter-text { display: none; }
+  .top-state-row .pill { display: none; }
   .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .table, .table tbody, .table tr, .table td { display: block; }
   .table tr { padding: var(--s3) var(--s4); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--s1); }
@@ -524,6 +546,9 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
   .card-foot .btn { width: 100%; }
   .card-foot .spacer { display: none; }
   .setting { align-items: flex-start; }
+}
+@media (max-width: 479px) {
+  .top-state-row .light-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 @media (max-width: 400px) {
   .card-head { padding: var(--s4) var(--s4) 0; }

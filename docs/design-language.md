@@ -66,6 +66,27 @@ Radii: `--r-1` 4 (tiny chips), `--r-2` 6 (buttons, inputs, menus), `--r-3` 10
 3. **Section**: an optional section head (`--t-md` title, hint, action right)
    followed by a card or table.
 
+## Popups and menus
+
+Drop-downs (`select`, `combo`) and action menus (`menuButton`) never sit inside
+their parent's layout. The popup is a manual popover in the top layer, so no
+dialog, card or scroll area can clip it. It is placed with fixed coordinates
+taken from its trigger (`placePopup` in `ui-listbox.js`): below when it fits,
+above when there is more room there, never wider than the screen. It follows
+the trigger on scroll and resize and closes if the trigger leaves the screen.
+Keyboard: arrows move, Enter chooses, Escape and Tab close, and focus returns to
+the trigger. A click elsewhere closes it. Use `menuButton` for secondary actions
+that do not fit at narrow widths.
+
+## Top bar
+
+The top bar is one non-wrapping row: title, then page state (workspace tag,
+status light, usage meter), then actions. At 680 px and below the chat's actions
+collapse into one "Chat options" menu and the workspace tag and meter text are
+hidden; below 480 px the status light keeps only its dot (its text stays for
+screen readers). Per-chat autopilot is an icon button whose dot is hollow when
+off and green when on, so it never needs a text label.
+
 ## Settings navigation
 
 The settings sidebar has three labelled groups: **Agent**, **Connections** (one

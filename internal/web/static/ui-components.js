@@ -119,6 +119,50 @@ function pagerBar(go) {
   };
 }
 
+// menuButton is an icon button that opens a small menu of actions, for places
+// too narrow to show each action as its own button. items is
+// [{label, icon, onclick, danger}]. The menu floats beside the button (see
+// popup in ui-listbox.js), opens with Enter, Space or the arrow keys, moves with
+// the arrow keys, closes with Escape (focus returns to the button), Tab or a
+// click elsewhere, and runs the chosen action after closing.
+function menuButton(iconName, label, items, cls) {
+  const menu = h("div", { role: "menu", class: "menu", id: nextId("menu"), "aria-label": label, popover: "manual", hidden: true });
+  const btn = h("button", { type: "button", class: "icon-btn " + (cls || ""), title: label, "aria-label": label,
+    "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": menu.id }, icon(iconName));
+  const pop = popup(menu, { fit: true, end: true });
+  const rows = () => [...menu.querySelectorAll('[role="menuitem"]')];
+  const outside = (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(false); };
+  function close(refocus) {
+    pop.hide();
+    btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    if (refocus) btn.focus();
+  }
+  function open(last) {
+    menu.replaceChildren(...items.map((it) => h("button", {
+      type: "button", role: "menuitem", tabindex: "-1", class: "menu-item" + (it.danger ? " danger" : ""),
+      onclick: () => { close(true); it.onclick(); },
+    }, it.icon ? icon(it.icon) : null, h("span", {}, it.label))));
+    pop.show(btn);
+    btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", outside, true);
+    const all = rows();
+    (last ? all[all.length - 1] : all[0]).focus();
+  }
+  btn.addEventListener("click", () => (pop.isOpen ? close(false) : open(false)));
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!pop.isOpen) open(e.key === "ArrowUp"); }
+  });
+  menu.addEventListener("keydown", (e) => {
+    const all = rows(), i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to !== undefined) { e.preventDefault(); all[(to + all.length) % all.length].focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") close(false);
+  });
+  return h("span", { class: "menu-wrap" }, btn, menu);
+}
+
 // ---- form pieces -----------------------------------------------------------
 
 // field wraps a control with a visible label and an optional hint. The label

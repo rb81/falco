@@ -168,7 +168,7 @@ the component kit `ui.js` (element builder, icons, toasts, API client),
 `ui-components.js` (cards, rows, tables, fields, switches, status lights, sub-tabs),
 `pagerBar` in `ui-components.js` is the shared Previous/Next bar. Lists never grow in place: the Tasks list pages by offset (`GET workers` returns `workers`, `more` and `total`), and the activity and call logs page by cursor (`next_after`), keeping the cursors already seen so Previous works.
 `ui-records.js` (`recordCard` and `recordList`: one card per record, with a pager, for records a table row cannot hold),
-`ui-listbox.js` (drop-downs), `ui-format.js` (token and cost text), `ui-dialogs.js`
+`ui-listbox.js` (drop-downs and the floating popup helper), `ui-format.js` (token and cost text), `ui-dialogs.js`
 and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (the workspace groups at the top of the sidebar, alphabetical, and their dialogs), `chat-list.js` (sidebar
 list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one
 file per Settings tab, `settings-common.js` (shared helpers), `settings-agent.js`,
