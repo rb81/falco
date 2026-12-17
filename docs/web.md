@@ -252,6 +252,12 @@ absent, at most 8 open). Not automated: accessibility in a browser, real-model
 quality and the live Exa service. Package tests cover plugin hardening, install
 parsing, result chunking, limits and crash handling.
 
+The browser-script tests in `internal/web/jstest` run through
+`go test ./internal/web`. Those that draw pages need jsdom and skip (with a
+log line) when it is missing. To run them for real, install jsdom somewhere
+(`npm i jsdom`) and run `FALCO_JSDOM=<that folder> go test ./internal/web`;
+with the variable set, a skipped test fails.
+
 ## Billing refusals during the capability test
 
 If the provider refuses the test for spending or credit reasons (for example a key limit too low for a model that charges per search), the model is not judged. The reply sets `can_save_anyway` when the tool check passed, and the worker preset dialog offers "Save without this check" (`force: true`). Other failures can never be forced.
