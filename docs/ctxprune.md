@@ -79,5 +79,5 @@ Everything stays stored, but the chat loop does not load it all. Once a chat
 passes the loop's message limit (or 8 MiB of raw text), only the newest turns
 are loaded, cut so a tool result never loses its call. The cut moves in large
 steps so the start of the context stays stable for prompt caching. The agent is
-told earlier turns exist and can find them with `search_conversation`. Chats
+told earlier turns exist and can find them with `search`. Chats
 therefore never become too long to continue.

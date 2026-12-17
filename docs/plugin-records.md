@@ -97,7 +97,8 @@ the upgrade ("let the agent search notes.body").
 
 ## Agent search
 
-The agent gets one generic tool, `search_records(query, limit)`. It searches
+The agent searches records through the `plugin_data` area of the generic
+`search` tool ([search](search.md)). It searches
 only `content` fields, by keywords and meaning, and returns the plugin name,
 collection, record id, field and an excerpt. `data` fields are never returned.
 Results are marked untrusted: they are text that a plugin or its data source
@@ -107,7 +108,7 @@ wrote, so the agent treats them as information, never as instructions.
   without a workspace sees only global ones.
 - Which instances are searched: enabled and approved ones whose adapter allows
   records (channel and calendar), whose access level lets the agent read, and
-  that declare at least one `content` field. The tool is hidden when none
+  that declare at least one `content` field. The area is left out when none
   qualifies.
 - Each hit is checked again against the plugin's current field classes, so a
   field turned into `data` can never be returned, even from a stale index.

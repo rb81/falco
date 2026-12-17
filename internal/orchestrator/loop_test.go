@@ -772,11 +772,11 @@ func TestLoopReportsModelMistakesBackToModel(t *testing.T) {
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
 		if calls == 1 {
-			return ConversationTurn{Call: &ConversationCall{Name: "search_conversation",
-				Arguments: []byte(`{"conversation_id":"missing","query":"news","limit":3}`)}}, nil
+			return ConversationTurn{Call: &ConversationCall{Name: "read_chat",
+				Arguments: []byte(`{"chat_id":"missing","turn_id":1}`)}}, nil
 		}
 		last := req.Messages[len(req.Messages)-1]
-		if last.Kind != "tool" || !strings.Contains(last.Content, "conversation_id") {
+		if last.Kind != "tool" || !strings.Contains(last.Content, "chat_id") {
 			t.Fatalf("model did not see the error: %#v", last)
 		}
 		return ConversationTurn{Answer: "recovered"}, nil
@@ -806,13 +806,13 @@ func TestArgumentMistakesAreReturnedToTheModel(t *testing.T) {
 	}
 }
 
-// TestSearchConversationNeedsNoConversationID checks that the id is optional.
-func TestSearchConversationNeedsNoConversationID(t *testing.T) {
+// TestSearchNeedsOnlyQueryAndLimit checks that areas, mode and offset are optional.
+func TestSearchNeedsOnlyQueryAndLimit(t *testing.T) {
 	var a struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`
 	}
-	if err := decodeArgs("search_conversation", []byte(`{"query":"x","limit":3}`), &a); err != nil {
+	if err := decodeArgs("search", []byte(`{"query":"x","limit":3}`), &a); err != nil {
 		t.Fatal(err)
 	}
 }

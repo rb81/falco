@@ -552,7 +552,22 @@ func TestContextPrunesInlineAndSearchExcerpts(t *testing.T) {
 		t.Fatal(err)
 	}
 	inspect := recordOperation(t, loop, id, owner, "inspect", fmt.Sprintf(`{"worker_id":%q}`, worker.ID))
-	search := recordOperation(t, loop, id, owner, "search_results", `{"query":"needle","limit":1}`)
+	// Older conversations hold calls of the retired search_results tool; their
+	// stored output must still be pruned, so it is recorded by hand here.
+	searchArgs := `{"query":"needle","limit":1}`
+	searchCall, err := loop.saveResponse(ctx, id, owner, "call", "search_results", searchArgs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPage, err := loop.gateway.SearchResultsMode(ctx, "needle", 0, 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchJSON, _ := json.Marshal(legacyPage)
+	search := string(searchJSON)
+	if err := loop.saveResult(ctx, id, owner, searchCall, "search_results", search, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := loop.saveResponse(ctx, id, owner, "assistant", "", "old answer", nil); err != nil {
 		t.Fatal(err)
 	}

@@ -232,8 +232,8 @@ the keyword result alone, `Mode` is `keyword`, and a short `Note` says why when
 it is a fault (never raw engine output). Vectors obey the same scope rules as
 keywords: both build their filter with `content.ScopeFilter`.
 
-The agent's `search_results` tool uses it (results only for now) and reports the
-`Mode`. `SearchMode` takes a mode: `auto` (the default: meaning only when it is
+The agent's `search` tool uses it for every area except chats ([search](search.md)) and
+reports the `Mode` of each area. `SearchMode` takes a mode: `auto` (the default: meaning only when it is
 ready, else keywords), `keyword` (never runs the engine; best for exact names
 and codes), `meaning`, or `hybrid` (both, merged by reciprocal rank; what
 `Search` does). Embedding runs on this machine and costs no model tokens; the

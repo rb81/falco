@@ -72,13 +72,10 @@ before its final answer.
 | `resume` | `worker_id`; `extra_tool_calls`, `extra_seconds` (continue a worker that hit a limit, after reviewing it) |
 | `result_info` | `result_id` |
 | `read_result` | `result_id`, `start`, `count` |
-| `search_results` | `query`, `offset`, `limit`, optional `mode` (`auto`, `keyword`, `meaning`, `hybrid`) |
-| `search_conversation` | `conversation_id` (optional: this chat by default, `others` for the user's other chats, or a chat id), `query`, `after_id`, `limit` |
-| `search_records` | `query`, `limit` (only when a plugin account stores searchable records; see [plugin records](plugin-records.md)) |
-| `search_library` | `query`, `mode`, `offset`, `limit` (only when the Library has a ready file; chat's workspace plus global files; see [library](library.md)) |
-| `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; same visibility) |
+| `search` | `query`, `limit`, optional `areas` (`this_chat`, `all_chats`, `email`, `library`, `attachments`, `research`, `plugin_data`), `mode`, `offset`; one tool for everything, see [search](search.md) |
+| `read_chat` | `chat_id`, `turn_id`, optional `before`, `after` (0 to 4); turns around a chat hit of `search` |
+| `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; chat's workspace plus global files; only when the Library has a ready file; see [library](library.md)) |
 | `list_library` | `offset`, `limit` (1 to 50; same visibility) |
-| `search_messages` | `query`, `mode`, `offset`, `limit` (only when an account's mail may be read; see [mail search](mail-search.md)) |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `timer_list` | `limit` |
 | `timer_cancel` | `id` |
@@ -125,16 +122,14 @@ completion or message is waiting, including after restart. Delivery
 can also be delayed by an uncertain conversation or context limits. See
 [worker storage](workers.md) for payload and recovery limits.
 
-`search_conversation` searches durable messages (user, assistant and review
-turns, not tool calls or tool results) in the specified conversation. Pass
-`conversation_id: "others"` to search the user's other chats in the same
-workspace (or the chats without one); each hit then names its chat, and if
-all words find nothing, any one word may match. Its required limit is 1 to 8;
-each hit contains at most 1,024 bytes of untrusted excerpt text. Pass the last
-hit's `ID` as `after_id` to continue (default 0). Query and conversation ID
-are bounded to 1,024 UTF-8 bytes. Search is keyword-only and uses the
-[inbox search](inbox.md) rules; pending messages are not searchable until
-imported. This remains an internal operation with no network endpoint.
+The chat part of `search` (`this_chat`, `all_chats`) searches durable messages
+(user, assistant and review turns, not tool calls or tool results), newest
+first. `all_chats` covers the chats of the same workspace (or the chats without
+one); if all words find nothing, any one word may match. Each hit has at most
+1,024 bytes of untrusted excerpt text and names its chat; `read_chat` reads the
+turns around it. Search is keyword-only and uses the [inbox search](inbox.md)
+rules; pending messages are not searchable until imported. This remains an
+internal operation with no network endpoint.
 Future application integration must enforce conversation authorization and
 secret redaction before exposing search or its results.
 
@@ -168,7 +163,7 @@ of `MaxContextBytes` applied to total assembled context, including user
 instructions; the target must be positive and below the trigger. Instructions
 count toward those thresholds, and only the remaining bytes are available to
 transcript messages. Oldest first, the loop replaces reloadable `read_result`
-pages, inline `inspect` results and `search_results` excerpts with hints
+pages, inline `inspect` results and `search_results` excerpts (the retired results search, kept for older chats) with hints
 preserving result IDs,
 chunk locations and relevant status. It checks that the original stored
 content is still available and keeps each call and result together. All messages

@@ -147,7 +147,7 @@ type RecordSearcher interface {
 	Search(ctx context.Context, workspace, query string, offset, limit int, mode string) (recordsearch.Page, error)
 }
 
-// WithRecordSearch enables the search_records tool for the chat agent.
+// WithRecordSearch adds the plugin_data area to the chat agent's search tool.
 func WithRecordSearch(r RecordSearcher) LoopOption {
 	return func(l *Loop) { l.recordSearch = r }
 }
@@ -162,8 +162,8 @@ type LibraryReader interface {
 	ListForAgent(ctx context.Context, v library.Visible, offset, limit int) (library.ListPage, error)
 }
 
-// WithLibrary enables the search_library, read_library and list_library tools
-// for the chat agent. Library text is never added to a prompt on its own.
+// WithLibrary adds the library area to the chat agent's search tool and enables
+// its read_library and list_library tools. Library text is never added to a prompt on its own.
 func WithLibrary(r LibraryReader) LoopOption {
 	return func(l *Loop) { l.library = r }
 }
@@ -176,7 +176,7 @@ type MailSearcher interface {
 	SearchMail(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error)
 }
 
-// WithMailSearch enables the search_messages tool for the chat agent.
+// WithMailSearch adds the email area to the chat agent's search tool.
 func WithMailSearch(m MailSearcher) LoopOption {
 	return func(l *Loop) { l.mailSearch = m }
 }

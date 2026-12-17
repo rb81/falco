@@ -27,7 +27,7 @@ func TestLibraryTools(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if names() != "" || loop.toolAllowed("search_library") {
+	if names() != "" || loop.toolAllowed("read_library") {
 		t.Fatal("tools offered without a library")
 	}
 	lib := library.New(db)
@@ -53,12 +53,12 @@ func TestLibraryTools(t *testing.T) {
 	}
 	global := add("global.txt", "harbour tide table", "")
 	inWork := add("work.txt", "harbour work plan", w.ID)
-	if got := names(); got != "search_library,read_library,list_library" {
+	if got := names(); got != "read_library,list_library" {
 		t.Fatalf("tools: %q", got)
 	}
 
 	// A chat outside a workspace sees global files only.
-	out, mutating, err := loop.dispatchForConversation(ctx, conv, "search_library", []byte(`{"query":"harbour","mode":"keyword","limit":10}`))
+	out, mutating, err := loop.dispatchForConversation(ctx, conv, "search", []byte(`{"query":"harbour","areas":["library"],"mode":"keyword","limit":10}`))
 	if err != nil || mutating || !strings.Contains(out, `"untrusted":true`) || !strings.Contains(out, "global.txt") || strings.Contains(out, "work.txt") {
 		t.Fatalf("no workspace: %q %v", out, err)
 	}
@@ -70,7 +70,7 @@ func TestLibraryTools(t *testing.T) {
 	if err := ws.SetConversation(ctx, conv, w.ID); err != nil {
 		t.Fatal(err)
 	}
-	out, _, err = loop.dispatchForConversation(ctx, conv, "search_library", []byte(`{"query":"harbour","mode":"keyword","limit":10}`))
+	out, _, err = loop.dispatchForConversation(ctx, conv, "search", []byte(`{"query":"harbour","areas":["library"],"mode":"keyword","limit":10}`))
 	if err != nil || !strings.Contains(out, "global.txt") || !strings.Contains(out, "work.txt") {
 		t.Fatalf("workspace: %q %v", out, err)
 	}
@@ -84,15 +84,14 @@ func TestLibraryTools(t *testing.T) {
 	}
 
 	for name, bad := range map[string]string{
-		"search_library": `{"query":"x","limit":21}`,
-		"read_library":   `{"file_id":"x","start":0,"count":1}`,
-		"list_library":   `{"limit":51}`,
+		"read_library": `{"file_id":"x","start":0,"count":1}`,
+		"list_library": `{"limit":51}`,
 	} {
 		if _, _, err := loop.dispatchForConversation(ctx, conv, name, []byte(bad)); err == nil {
 			t.Errorf("%s accepted %s", name, bad)
 		}
 	}
-	if _, _, err := loop.dispatchForConversation(ctx, conv, "search_library", []byte(`{"query":"x","limit":1,"workspace":"other"}`)); err == nil {
+	if _, _, err := loop.dispatchForConversation(ctx, conv, "search", []byte(`{"query":"x","limit":1,"workspace":"other"}`)); err == nil {
 		t.Error("a workspace argument was accepted")
 	}
 }

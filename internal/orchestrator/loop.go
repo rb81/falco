@@ -429,7 +429,7 @@ func recoverableOperationError(err error) (string, bool) {
 	case errors.Is(err, ErrLoopLimit), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "", false
 	case errors.Is(err, inbox.ErrNotFound):
-		msg = "no conversation with that conversation_id exists; use the id of the current conversation or omit the search"
+		msg = "no such chat or turn; use the chat_id and id of a search hit"
 	case errors.Is(err, errRejected):
 		msg = err.Error()
 	case errors.Is(err, workers.ErrConflict):

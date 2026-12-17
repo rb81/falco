@@ -289,9 +289,10 @@ const TOOL_WORDS = {
   stop: ["Calling a worker back…", "Called a worker back"],
   result_info: ["Looking at the findings…", "Looked at the findings"],
   read_result: ["Reading the findings…", "Read the findings"],
-  search_results: ["Searching the findings…", "Searched the findings"],
+  search: ["Searching everything…", "Searched everything"],
+  read_chat: ["Rereading a chat…", "Reread a chat"],
+  read_library: ["Reading a library file…", "Read a library file"],
   load_skill: ["Brushing up on a skill…", "Brushed up on a skill"],
-  search_conversation: ["Flipping back through the chats…", "Flipped back through the chats"],
 };
 
 // toolLabel turns a tool name into friendly words. Tools from tool servers are

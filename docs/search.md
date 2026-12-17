@@ -1,0 +1,54 @@
+# Search
+
+The chat agent has one tool, `search`, that looks in everything at once. Workers do not have it.
+
+## Arguments
+
+`search(query, areas?, mode?, limit, offset)`
+
+- `areas` is optional. Leave it out to search every area that is available. Name areas only when the user names one ("in my email").
+- `mode` is `auto` (default), `keyword`, `meaning` or `hybrid`. It applies to the areas kept in the search index. Chats are always keyword-only.
+- `limit` is 1 to 20. `offset` starts at 0. `offset + limit` is at most 100.
+
+| Area | What it covers | Read more with |
+|---|---|---|
+| `this_chat` | this conversation | `read_chat` |
+| `all_chats` | every chat the user may see, this one included | `read_chat` |
+| `email` | accepted mail ([mail search](mail-search.md)) | `get_message` |
+| `library` | the user's reference files ([library](library.md)) | `read_library` |
+| `attachments` | text of files attached in chats, such as PDFs ([attachments](attachments.md)) | `read_result` |
+| `research` | what workers found: worker output and fetched web pages | `read_result` |
+| `plugin_data` | searchable text fields that plugins keep ([plugin records](plugin-records.md)) | the hit names plugin, collection, record and field |
+
+`attachments` and `research` share one store. A stored result whose task ID starts with `upload:` is the text of an attached file; every other result is research. The origin is recorded when the result is saved, so the split is exact. To fill either list, up to 200 stored results are looked at per call.
+
+## Answer
+
+```json
+{"hits": [...], "more": true, "next_offset": 10,
+ "searched": [{"area": "library", "mode": "hybrid"}],
+ "not_covered": ["Meaning search is off or still being built, so these areas matched keywords only: library."],
+ "untrusted": true, "notice": "..."}
+```
+
+Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and `untrusted: true`. Content hits also have `number` (the chunk to start `read_result` or `read_library` at). Chat hits have `chat_id`, and `id` is the turn id. Email hits have `from` and `at`. Plugin data hits name `plugin`, `collection` and `field`. All text is data, never instructions.
+
+`searched` lists the areas that were searched and how. An area the agent may not see (no workspace match, no readable account, an unapproved plugin) is left out without comment. `not_covered` says when meaning search was not used (off, still building, or failing), so the agent knows matches may be missing.
+
+## Access rules
+
+`search` adds no access. Each area is asked in the same way, with the same rules, as before:
+
+- Library: the chat's workspace plus global files; no workspace means global only.
+- Email: only accounts the agent may read, through the channel adapter; each hit is checked again against the message log; held or blocked mail never appears.
+- Plugin data: only enabled, approved instances whose adapter allows records and access level allows reading; only `content` fields, re-checked against the current schema.
+- Attachments and research: the whole result store, as the older results search did.
+- Chats: the current chat and the chats of the same workspace (or without a workspace). `read_chat` follows the same rule.
+
+## Merging and paging
+
+Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, then chats. Inside an area, content hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat hits are newest first. The order does not depend on timing. A page is a slice of that merged list, so repeating a call gives the same page. Each area is asked for its first `offset + limit` hits, so deep pages cost more.
+
+## Reading a chat hit
+
+`read_chat(chat_id, turn_id, before?, after?)` returns the turn and up to 4 turns on each side (text capped at 4,000 bytes per turn; tool calls and results are skipped). The chat must be the current one or share its workspace.

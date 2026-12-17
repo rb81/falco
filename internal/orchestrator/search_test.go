@@ -1,0 +1,395 @@
+// Tests the unified `search` tool and `read_chat`: default and named areas,
+// workspace rules, the fixed merge order, paging, the searched and not_covered
+// reports, and that the old per-source tools are gone.
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"falco/internal/attachments"
+	"falco/internal/inbox"
+	"falco/internal/library"
+	"falco/internal/mailindex"
+	"falco/internal/recordsearch"
+	"falco/internal/results"
+	"falco/internal/workspaces"
+)
+
+// fakeRecordSearch returns n fixed hits and records the workspace it was asked for.
+type fakeRecordSearch struct {
+	available bool
+	asked     string
+}
+
+func (f *fakeRecordSearch) Available(context.Context) bool { return f.available }
+func (f *fakeRecordSearch) Search(_ context.Context, workspace, query string, _, _ int, _ string) (recordsearch.Page, error) {
+	f.asked = workspace + "|" + query
+	return recordsearch.Page{Hits: []recordsearch.Hit{{Plugin: "P", Collection: "c", RecordID: "r1", Field: "f", Excerpt: "needle record"}}, Mode: "keyword", Untrusted: true, Notice: recordsearch.Notice}, nil
+}
+
+// fakeMailSearch returns one fixed message and says whether any mail is searchable.
+type fakeMailSearch struct{ available bool }
+
+func (f *fakeMailSearch) MailSearchAvailable(context.Context) bool { return f.available }
+func (f *fakeMailSearch) SearchMail(context.Context, string, int, int, string) (mailindex.Page, error) {
+	return mailindex.Page{Hits: []mailindex.Hit{{MessageID: 7, Subject: "Hello", From: "a@example.org", Excerpt: "needle mail"}}, Mode: "keyword", Untrusted: true}, nil
+}
+
+// searchFixture builds a loop with every area filled with one "needle" hit.
+type searchFixture struct {
+	loop *Loop
+	conv string
+	ws   *workspaces.Store
+	w    workspaces.Workspace
+}
+
+func newSearchFixture(t *testing.T) *searchFixture {
+	t.Helper()
+	ctx := context.Background()
+	loop, db, conv := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{}, nil
+	}), loopConfig())
+	f := &searchFixture{loop: loop, conv: conv, ws: workspaces.New(db)}
+	var err error
+	if f.w, err = f.ws.Create(ctx, "Work", ""); err != nil {
+		t.Fatal(err)
+	}
+	lib := library.New(db)
+	loop.library = lib
+	for name, workspace := range map[string]string{"global.txt": "", "work.txt": f.w.ID} {
+		if _, _, err := lib.Add(ctx, name, []byte("needle in "+name), workspace); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lib.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, in := range []results.Input{{TaskID: "worker-1", Tool: "fetch", Text: "needle research"}, {TaskID: attachments.UploadPrefix + "a1", Tool: "pdf_text", Text: "needle attached"}} {
+		if _, err := loop.gateway.results.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loop.mailSearch = &fakeMailSearch{available: true}
+	loop.recordSearch = &fakeRecordSearch{available: true}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(conv), "needle chat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.importInbox(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// search runs the tool and decodes its answer.
+func (f *searchFixture) search(t *testing.T, args string) SearchOutput {
+	t.Helper()
+	raw, mutating, err := f.loop.dispatchForConversation(context.Background(), f.conv, "search", []byte(args))
+	if err != nil || mutating {
+		t.Fatalf("search %s: %v (mutating %v)", args, err, mutating)
+	}
+	var out SearchOutput
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// areasOf lists the areas of the hits, in order.
+func areasOf(out SearchOutput) string {
+	var names []string
+	for _, h := range out.Hits {
+		names = append(names, h.Area)
+	}
+	return strings.Join(names, ",")
+}
+
+// TestSearchAllAreasByDefault checks the default covers every area, merged in
+// the fixed round-robin order, with every hit marked untrusted.
+func TestSearchAllAreasByDefault(t *testing.T) {
+	f := newSearchFixture(t)
+	out := f.search(t, `{"query":"needle","limit":20}`)
+	// Global library only: this chat has no workspace, so work.txt is hidden.
+	if got := areasOf(out); got != "library,attachments,research,email,plugin_data,all_chats" {
+		t.Fatalf("areas: %s", got)
+	}
+	var searched []string
+	for _, s := range out.Searched {
+		searched = append(searched, s.Area)
+	}
+	if strings.Join(searched, ",") != "library,attachments,research,email,plugin_data,all_chats" {
+		t.Fatalf("searched: %v", searched)
+	}
+	if !out.Untrusted || out.Notice == "" || out.More {
+		t.Fatalf("page: %#v", out)
+	}
+	for _, h := range out.Hits {
+		if !h.Untrusted || h.ID == "" || h.Excerpt == "" {
+			t.Fatalf("hit: %#v", h)
+		}
+	}
+	if out.Hits[3].ID != "7" || out.Hits[5].ChatID != f.conv {
+		t.Fatalf("ids: %#v", out.Hits)
+	}
+}
+
+// TestSearchNamedAreas checks each area on its own, and that the upload split
+// of the result store is by origin.
+func TestSearchNamedAreas(t *testing.T) {
+	f := newSearchFixture(t)
+	for area, want := range map[string]string{
+		"library": "needle in global.txt", "attachments": "needle attached", "research": "needle research",
+		"email": "needle mail", "plugin_data": "needle record", "this_chat": "needle chat", "all_chats": "needle chat",
+	} {
+		out := f.search(t, fmt.Sprintf(`{"query":"needle","areas":[%q],"limit":5}`, area))
+		if len(out.Hits) != 1 || out.Hits[0].Excerpt != want || len(out.Searched) != 1 || out.Searched[0].Area != area {
+			t.Errorf("%s: %#v", area, out)
+		}
+	}
+	out := f.search(t, `{"query":"needle","areas":["research","email"],"limit":5}`)
+	if areasOf(out) != "research,email" {
+		t.Fatalf("two areas: %s", areasOf(out))
+	}
+	// Naming both chat areas runs one search and reports both.
+	out = f.search(t, `{"query":"needle","areas":["this_chat","all_chats"],"limit":5}`)
+	if len(out.Hits) != 1 || len(out.Searched) != 2 {
+		t.Fatalf("both chat areas: %#v", out)
+	}
+}
+
+// TestSearchWorkspaceRules checks library and plugin data follow the chat's workspace.
+func TestSearchWorkspaceRules(t *testing.T) {
+	f := newSearchFixture(t)
+	out := f.search(t, `{"query":"needle","areas":["library"],"limit":5}`)
+	if len(out.Hits) != 1 || strings.Contains(out.Hits[0].Excerpt, "work.txt") {
+		t.Fatalf("outside a workspace: %#v", out.Hits)
+	}
+	if err := f.ws.SetConversation(context.Background(), f.conv, f.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	out = f.search(t, `{"query":"needle","areas":["library","plugin_data"],"limit":5}`)
+	if len(out.Hits) != 3 || f.loop.recordSearch.(*fakeRecordSearch).asked != f.w.ID+"|needle" {
+		t.Fatalf("in the workspace: %#v", out.Hits)
+	}
+}
+
+// TestSearchChatsFollowWorkspace checks all_chats reaches chats of the same
+// workspace only, and this_chat only the current chat.
+func TestSearchChatsFollowWorkspace(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	db := f.loop.db
+	add := func(workspace string) string {
+		id, err := inbox.CreateConversation(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if workspace != "" {
+			if err := f.ws.SetConversation(ctx, id, workspace); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "needle elsewhere"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.loop.importInbox(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	sameScope := add("")
+	otherScope := add(f.w.ID)
+	out := f.search(t, `{"query":"needle","areas":["all_chats"],"limit":10}`)
+	got := map[string]bool{}
+	for _, h := range out.Hits {
+		got[h.ChatID] = true
+	}
+	if len(out.Hits) != 2 || !got[f.conv] || !got[sameScope] || got[otherScope] {
+		t.Fatalf("all_chats: %#v", out.Hits)
+	}
+	// Newest first.
+	if out.Hits[0].ChatID != sameScope {
+		t.Fatalf("order: %#v", out.Hits)
+	}
+	out = f.search(t, `{"query":"needle","areas":["this_chat"],"limit":10}`)
+	if len(out.Hits) != 1 || out.Hits[0].ChatID != f.conv || out.Hits[0].Area != "this_chat" {
+		t.Fatalf("this_chat: %#v", out.Hits)
+	}
+}
+
+// TestSearchSilentlyOmitsUnavailableAreas checks an area the agent may not see
+// is neither searched nor reported, even when named.
+func TestSearchSilentlyOmitsUnavailableAreas(t *testing.T) {
+	f := newSearchFixture(t)
+	f.loop.mailSearch = &fakeMailSearch{available: false}
+	f.loop.recordSearch = &fakeRecordSearch{available: false}
+	f.loop.library = nil
+	for _, args := range []string{`{"query":"needle","limit":20}`, `{"query":"needle","areas":["email","plugin_data","library"],"limit":20}`} {
+		out := f.search(t, args)
+		for _, s := range out.Searched {
+			if s.Area == "email" || s.Area == "plugin_data" || s.Area == "library" {
+				t.Fatalf("%s: unavailable area searched: %#v", args, out.Searched)
+			}
+		}
+		for _, h := range out.Hits {
+			if h.Area == "email" || h.Area == "plugin_data" || h.Area == "library" {
+				t.Fatalf("%s: hit from an unavailable area: %#v", args, h)
+			}
+		}
+	}
+	// Naming only unavailable areas gives an empty, well-formed answer.
+	out := f.search(t, `{"query":"needle","areas":["email"],"limit":5}`)
+	if len(out.Hits) != 0 || len(out.Searched) != 0 {
+		t.Fatalf("only unavailable: %#v", out)
+	}
+}
+
+// TestSearchPagingIsStable checks pages are slices of one deterministic order.
+func TestSearchPagingIsStable(t *testing.T) {
+	f := newSearchFixture(t)
+	full := f.search(t, `{"query":"needle","limit":20}`)
+	first := f.search(t, `{"query":"needle","limit":4}`)
+	if !first.More || first.NextOffset != 4 {
+		t.Fatalf("first page: %#v", first)
+	}
+	second := f.search(t, `{"query":"needle","offset":4,"limit":4}`)
+	if second.More || len(second.Hits) != 2 {
+		t.Fatalf("second page: %#v", second)
+	}
+	joined := append(first.Hits, second.Hits...)
+	for i := range full.Hits {
+		if joined[i] != full.Hits[i] {
+			t.Fatalf("hit %d differs: %#v vs %#v", i, joined[i], full.Hits[i])
+		}
+	}
+	again := f.search(t, `{"query":"needle","limit":20}`)
+	if areasOf(again) != areasOf(full) {
+		t.Fatal("merge order changed between identical searches")
+	}
+}
+
+// TestSearchInterleavesByRank checks two hits of one area come after the first
+// hit of every other area.
+func TestSearchInterleavesByRank(t *testing.T) {
+	f := newSearchFixture(t)
+	if _, err := f.loop.gateway.results.Save(context.Background(), results.Input{TaskID: "worker-2", Tool: "fetch", Text: "needle research again"}); err != nil {
+		t.Fatal(err)
+	}
+	out := f.search(t, `{"query":"needle","limit":20}`)
+	if got := areasOf(out); got != "library,attachments,research,email,plugin_data,all_chats,research" {
+		t.Fatalf("order: %s", got)
+	}
+}
+
+// TestSearchReportsWhatWasNotCovered checks keyword-only areas are reported
+// when meaning was asked for, and not when keywords were asked for.
+func TestSearchReportsWhatWasNotCovered(t *testing.T) {
+	f := newSearchFixture(t)
+	out := f.search(t, `{"query":"needle","limit":5}`)
+	if len(out.NotCovered) != 1 || !strings.Contains(out.NotCovered[0], "library") || !strings.Contains(out.NotCovered[0], "research") ||
+		strings.Contains(out.NotCovered[0], "all_chats") {
+		t.Fatalf("not_covered: %v", out.NotCovered)
+	}
+	if out := f.search(t, `{"query":"needle","mode":"keyword","limit":5}`); len(out.NotCovered) != 0 {
+		t.Fatalf("keyword: %v", out.NotCovered)
+	}
+}
+
+// TestSearchRejectsBadArguments checks areas, mode and page limits.
+func TestSearchRejectsBadArguments(t *testing.T) {
+	f := newSearchFixture(t)
+	for _, bad := range []string{
+		`{"query":"x","limit":0}`, `{"query":"x","limit":21}`, `{"query":"x","limit":5,"offset":-1}`,
+		`{"query":"x","limit":20,"offset":81}`, `{"query":" ","limit":1}`, `{"query":"x","limit":1,"mode":"fuzzy"}`,
+		`{"query":"x","limit":1,"areas":["results"]}`, `{"query":"x","limit":1,"sources":["library"]}`,
+	} {
+		if _, _, err := f.loop.dispatchForConversation(context.Background(), f.conv, "search", []byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+// TestOldSearchToolsAreGone checks the model sees one search tool and the old
+// per-source names are neither listed nor callable.
+func TestOldSearchToolsAreGone(t *testing.T) {
+	f := newSearchFixture(t)
+	tools, err := f.loop.tools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, tool := range tools {
+		have[tool.Name] = true
+	}
+	for _, name := range []string{"search", "read_chat", "read_result", "read_library", "list_library"} {
+		if !have[name] {
+			t.Errorf("tool %s missing", name)
+		}
+	}
+	for _, name := range []string{"search_results", "search_library", "search_messages", "search_records", "search_conversation"} {
+		if have[name] || findTool(name) != nil || f.loop.toolAllowed(name) {
+			t.Errorf("old tool %s still offered", name)
+		}
+		if _, _, err := f.loop.dispatch(context.Background(), name, []byte(`{"query":"x","limit":1}`)); err == nil {
+			t.Errorf("old tool %s ran", name)
+		}
+	}
+}
+
+// TestReadChat checks reading around a hit, bounds, and the workspace rule.
+func TestReadChat(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	for _, text := range []string{"second turn", "third turn"} {
+		if _, err := inbox.Send(ctx, f.loop.db, inbox.Conversation(f.conv), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.loop.importInbox(ctx, f.conv); err != nil {
+		t.Fatal(err)
+	}
+	hit := f.search(t, `{"query":"needle","areas":["this_chat"],"limit":1}`).Hits[0]
+	read := func(chat, id string, before, after int) (ChatPage, error) {
+		raw, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_chat", []byte(fmt.Sprintf(`{"chat_id":%q,"turn_id":%s,"before":%d,"after":%d}`, chat, id, before, after)))
+		var page ChatPage
+		if err == nil {
+			err = json.Unmarshal([]byte(raw), &page)
+		}
+		return page, err
+	}
+	page, err := read(hit.ChatID, hit.ID, 0, 2)
+	if err != nil || len(page.Turns) != 3 || page.Turns[0].Text != "needle chat" || page.Turns[2].Text != "third turn" || !page.Untrusted {
+		t.Fatalf("read: %#v %v", page, err)
+	}
+	if _, err := read(hit.ChatID, hit.ID, 5, 0); err == nil {
+		t.Error("accepted too many turns")
+	}
+	// A chat of another workspace cannot be read.
+	other, err := inbox.CreateConversation(ctx, f.loop.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ws.SetConversation(ctx, other, f.w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, f.loop.db, inbox.Conversation(other), "secret needle"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.loop.importInbox(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	var turn int64
+	if err := f.loop.db.QueryRowContext(ctx, `SELECT min(id) FROM conversation_turns WHERE conversation_id = ?`, other).Scan(&turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(other, fmt.Sprint(turn), 0, 0); err == nil {
+		t.Error("read a chat of another workspace")
+	}
+	// A turn id of this chat paired with another chat id does not leak either.
+	if _, err := read(other, hit.ID, 0, 0); err == nil {
+		t.Error("read a turn under the wrong chat")
+	}
+}

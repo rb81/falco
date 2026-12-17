@@ -35,7 +35,7 @@ func thoughtRows(t *testing.T, db *sql.DB) []string {
 
 // TestThoughtsStoredOnCallAndAnswerAndNeverReplayed runs a call then an answer
 // with reasoning and checks both are stored against their turns, while later
-// model requests, search_conversation results and the search index never
+// model requests, search results and the search index never
 // contain them.
 func TestThoughtsStoredOnCallAndAnswerAndNeverReplayed(t *testing.T) {
 	ctx := context.Background()
@@ -47,7 +47,7 @@ func TestThoughtsStoredOnCallAndAnswerAndNeverReplayed(t *testing.T) {
 		calls++
 		switch calls {
 		case 1:
-			return ConversationTurn{Reasoning: "quokkamusing one", Call: &ConversationCall{Name: "search_conversation", Arguments: []byte(`{"query":"hello","limit":3}`)}}, nil
+			return ConversationTurn{Reasoning: "quokkamusing one", Call: &ConversationCall{Name: "search", Arguments: []byte(`{"query":"hello","limit":3}`)}}, nil
 		default:
 			return ConversationTurn{Reasoning: "quokkamusing two", Answer: "Done."}, nil
 		}

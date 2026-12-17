@@ -29,7 +29,7 @@ indexed X of Y".
 
 ## Agent access
 
-The tool `search_messages` searches only accounts the agent may read: enabled,
+The `email` area of `search` ([search](search.md)) searches only accounts the agent may read: enabled,
 approved, and with `get_message` allowed (the same gate as `list_messages` and
 `get_message`). Every hit is re-checked against the message log, so a stale
 chunk never shows held or blocked mail. Results are marked untrusted, carry a

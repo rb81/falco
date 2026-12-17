@@ -84,7 +84,7 @@ const identityPolicy = " You are one assistant acting for the user. Workers are 
 
 // searchPolicy keeps the agent from looping on searches. A search finds only
 // words that are really there, so repeating it with new wording rarely helps.
-const searchPolicy = " When you search, use one or two key words. If two searches find nothing, say so and ask " +
+const searchPolicy = " The search tool covers everything, so name areas only when the user names one. Use one or two key words. If two searches find nothing, say so and ask " +
 	"the user rather than trying more wordings."
 
 // delegationPolicy is added for the orchestrator only. It stops the habit of

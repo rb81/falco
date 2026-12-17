@@ -85,7 +85,7 @@ func fitsBudget(messages []ConversationMessage, budget, maxMessages int) error {
 // horizonNote replaces the turns that are older than the context horizon. It
 // has no counts in it, so it stays identical between model calls.
 const horizonNote = "Earlier turns of this conversation are stored but not shown here. " +
-	"Use search_conversation to find details from them."
+	"Use search to find details from them."
 
 // contextHorizon returns the id of the oldest stored turn the model may be
 // shown, or 0 when the whole conversation fits. A long-running conversation
@@ -430,7 +430,7 @@ FROM conversation_turns t
 JOIN conversation_turns c ON c.id = (SELECT max(p.id) FROM conversation_turns p
  WHERE p.conversation_id = t.conversation_id AND p.id < t.id)
 WHERE t.conversation_id = ? AND t.id > ? AND t.kind = 'tool' AND c.kind = 'call' AND c.name = t.name
- AND t.name IN ('read_result', 'inspect', 'search_results')
+ AND t.name IN ('read_result', 'inspect', 'search_results') -- search_results: retired tool, still in older chats
  AND t.id < max(
   COALESCE((SELECT max(u.id) FROM conversation_turns u WHERE u.conversation_id = t.conversation_id AND u.kind = 'user'),
    (SELECT max(last.id) FROM conversation_turns last WHERE last.conversation_id = t.conversation_id)),
