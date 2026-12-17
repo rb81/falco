@@ -1,0 +1,329 @@
+// This file tests the queue, the settings and the model download with a
+// stand-in engine, so no model or llama-server is needed.
+package embed
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"falco/internal/content"
+	"falco/internal/storage"
+)
+
+// stubEngine embeds without a model: the first value of every vector is the
+// text length and the rest are constant, so vectors can be checked by eye.
+type stubEngine struct {
+	mu       sync.Mutex
+	calls    int
+	threads  int
+	fail     error
+	onEmbed  func()
+	rejected string
+	stopped  bool
+}
+
+// Embed answers one vector of 768 values per input.
+func (e *stubEngine) Embed(_ context.Context, in []string) ([][]float32, error) {
+	e.mu.Lock()
+	e.calls++
+	fail, hook := e.fail, e.onEmbed
+	e.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if fail != nil {
+		return nil, fail
+	}
+	out := make([][]float32, len(in))
+	for i, text := range in {
+		if e.rejected != "" && strings.Contains(text, e.rejected) {
+			return nil, ErrRejected
+		}
+		v := make([]float32, 768)
+		for j := range v {
+			v[j] = 0.1
+		}
+		v[0] = float32(len(text))
+		out[i] = v
+	}
+	return out, nil
+}
+
+func (e *stubEngine) SetThreads(n int)          { e.mu.Lock(); e.threads = n; e.mu.Unlock() }
+func (e *stubEngine) SetModel(path, sha string) {}
+func (e *stubEngine) State() (string, string)   { return "ready", "" }
+func (e *stubEngine) Stop()                     { e.mu.Lock(); e.stopped = true; e.mu.Unlock() }
+
+// fixture opens a migrated database, a content store, a service with a sparse
+// model file of the pinned size, and the stand-in engine.
+func fixture(t *testing.T) (*Service, *content.Store, *stubEngine) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	dir := t.TempDir()
+	m, _ := Lookup("embeddinggemma-2-q8")
+	f, err := os.Create(filepath.Join(dir, m.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(m.Bytes); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	eng := &stubEngine{}
+	return New(db, dir, eng), content.New(db), eng
+}
+
+// drain runs the worker step until no work is left.
+func drain(t *testing.T, s *Service) {
+	t.Helper()
+	for range 100 {
+		busy, err := s.step(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !busy {
+			return
+		}
+	}
+	t.Fatal("queue did not drain")
+}
+
+// TestQueueEmbedsPendingChunks checks the whole path: saved text becomes
+// vectors of the configured size, scaled to length one, and chunks are marked.
+func TestQueueEmbedsPendingChunks(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a", Title: "T"}, "first note"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "b"}, "   "); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(ctx, Update{Dims: ptr(256)}); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, s)
+	c, err := s.Counts(ctx)
+	if err != nil || c.Total != 2 || c.Done != 1 || c.Skipped != 1 || c.Pending != 0 {
+		t.Fatalf("counts %+v, %v", c, err)
+	}
+	var blob []byte
+	var model string
+	var dims int
+	if err := s.db.QueryRow(`SELECT model, dims, vec FROM content_vectors`).Scan(&model, &dims, &blob); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := Unpack(blob)
+	if model != "embeddinggemma-2-q8" || dims != 256 || len(v) != 256 || Dot(v, v) < 0.999 || Dot(v, v) > 1.001 {
+		t.Fatalf("stored vector: %s %d %d %v", model, dims, len(v), Dot(v, v))
+	}
+	// The size change above started a re-index, which uses the higher count.
+	if eng.threads != 4 {
+		t.Fatalf("threads %d", eng.threads)
+	}
+	// Deleting the item removes its vector with it.
+	if err := store.Delete(ctx, "note", "a"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM content_vectors`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("vectors left: %d, %v", n, err)
+	}
+}
+
+// ptr returns a pointer to v.
+func ptr[T any](v T) *T { return &v }
+
+// TestRejectedChunkFailsAlone checks that one bad chunk is marked failed and
+// the others in its batch still succeed.
+func TestRejectedChunkFailsAlone(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	eng.rejected = "BAD"
+	for _, r := range []string{"a", "b", "c"} {
+		text := "fine " + r
+		if r == "b" {
+			text = "BAD " + r
+		}
+		if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: r}, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain(t, s)
+	c, _ := s.Counts(ctx)
+	if c.Done != 2 || c.Failed != 1 {
+		t.Fatalf("counts %+v", c)
+	}
+	reasons, err := s.FailureReasons(ctx)
+	if err != nil || len(reasons) != 1 {
+		t.Fatalf("reasons %v, %v", reasons, err)
+	}
+	if err := s.RetryFailed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.Counts(ctx); c.Pending != 1 || c.Failed != 0 {
+		t.Fatalf("after retry %+v", c)
+	}
+}
+
+// TestTransientFailureKeepsQueue checks that an engine failure leaves the chunks
+// queued and reports the error instead of marking anything failed.
+func TestTransientFailureKeepsQueue(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
+		t.Fatal(err)
+	}
+	eng.fail = errors.New("engine down")
+	if _, err := s.step(ctx); err == nil {
+		t.Fatal("no error")
+	}
+	if c, _ := s.Counts(ctx); c.Pending != 1 || c.Failed != 0 {
+		t.Fatalf("counts %+v", c)
+	}
+	eng.fail = nil
+	drain(t, s)
+	if c, _ := s.Counts(ctx); c.Done != 1 {
+		t.Fatalf("counts %+v", c)
+	}
+}
+
+// TestChangeDuringBatchIsDiscarded checks that a batch embedded under old
+// settings is not stored after the vectors were cleared.
+func TestChangeDuringBatchIsDiscarded(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
+		t.Fatal(err)
+	}
+	eng.onEmbed = func() { _ = s.Reindex(ctx) }
+	if _, err := s.step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM content_vectors`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("stale vector stored: %d, %v", n, err)
+	}
+	if c, _ := s.Counts(ctx); c.Pending != 1 {
+		t.Fatalf("counts %+v", c)
+	}
+}
+
+// TestSettingsRules checks validation, the rebuild on a size change, no rebuild
+// for a thread change, the higher thread count while re-indexing, and Clear.
+func TestSettingsRules(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, s)
+	for _, bad := range []Update{{Model: ptr("nope")}, {Dims: ptr(100)}, {Threads: ptr(0)}, {ReindexThreads: ptr(99)}} {
+		if _, err := s.Configure(ctx, bad); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%+v accepted: %v", bad, err)
+		}
+	}
+	st, err := s.Configure(ctx, Update{Threads: ptr(3)})
+	if err != nil || st.Reindexing || st.Generation != 1 {
+		t.Fatalf("thread change: %+v, %v", st, err)
+	}
+	if c, _ := s.Counts(ctx); c.Done != 1 {
+		t.Fatalf("thread change cleared vectors: %+v", c)
+	}
+	st, err = s.Configure(ctx, Update{Dims: ptr(512)})
+	if err != nil || !st.Reindexing || st.Generation != 2 {
+		t.Fatalf("size change: %+v, %v", st, err)
+	}
+	if c, _ := s.Counts(ctx); c.Pending != 1 || c.Done != 0 {
+		t.Fatalf("size change did not queue: %+v", c)
+	}
+	if busy, err := s.step(ctx); err != nil || !busy || eng.threads != 4 {
+		t.Fatalf("re-index threads %d, %v, %v", eng.threads, busy, err)
+	}
+	drain(t, s)
+	if st, _ := s.GetSettings(ctx); st.Reindexing {
+		t.Fatal("re-index flag not cleared when the queue emptied")
+	}
+	if err := s.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = s.GetSettings(ctx)
+	if st.Enabled || st.Generation != 3 {
+		t.Fatalf("after clear: %+v", st)
+	}
+	if busy, err := s.step(ctx); err != nil || busy || !eng.stopped {
+		t.Fatalf("worker ran while off: %v, %v", busy, err)
+	}
+}
+
+// TestMissingModelWaits checks that a missing model file is reported and the
+// worker does not touch the engine.
+func TestMissingModelWaits(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.dir, "embeddinggemma-2-Q8_0.gguf")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.step(ctx); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("got %v", err)
+	}
+	if eng.calls != 0 {
+		t.Fatal("engine was used without a model")
+	}
+	st, err := s.Status(ctx)
+	if err != nil || st.ModelReady || st.Counts.Pending != 1 {
+		t.Fatalf("status %+v, %v", st, err)
+	}
+}
+
+// TestDownloadChecksHash checks that a download is installed only when its size
+// and hash match, and that a mismatch leaves no file behind.
+func TestDownloadChecksHash(t *testing.T) {
+	body := []byte("pretend model weights")
+	sum := sha256.Sum256(body)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
+	defer srv.Close()
+	s, _, _ := fixture(t)
+	s.client = srv.Client()
+	good := Model{ID: "t", File: "t.gguf", URL: srv.URL, SHA256: hex.EncodeToString(sum[:]), Bytes: int64(len(body))}
+	s.dl.cur = &Download{}
+	if err := s.fetch(context.Background(), good); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(s.ModelPath(good)); err != nil || string(got) != string(body) {
+		t.Fatalf("installed file: %q, %v", got, err)
+	}
+	bad := good
+	bad.File, bad.SHA256 = "bad.gguf", strings.Repeat("0", 64)
+	if err := s.fetch(context.Background(), bad); err == nil {
+		t.Fatal("a file with the wrong hash was installed")
+	}
+	if _, err := os.Stat(s.ModelPath(bad)); err == nil {
+		t.Fatal("bad file left on disk")
+	}
+	if entries, _ := os.ReadDir(s.dir); len(entries) != 2 {
+		t.Fatalf("leftover files: %v", entries)
+	}
+	plain := good
+	plain.URL = strings.Replace(srv.URL, "https", "http", 1)
+	if err := s.fetch(context.Background(), plain); err == nil {
+		t.Fatal("plain http accepted")
+	}
+}

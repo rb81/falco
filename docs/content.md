@@ -25,8 +25,8 @@ time; until a source moves, it keeps its own tables.
   number; paging from chunk 1 reads a whole item.
 - **Delete.** Removes the item, its chunks and its search entries together.
 - **Embedding queue.** Each chunk has an `embed_state` (`pending`, `done`,
-  `skipped`, `failed`) and a reason. The embedding layer is a later step; keyword
-  search never waits for it.
+  `skipped`, `failed`) and a reason. The embedding layer ([embeddings.md](embeddings.md)) works from it;
+  keyword search never waits for it.
 
 ## Scope
 
@@ -52,5 +52,4 @@ untrusted data: whatever shows it to a model must say so.
 
 ## Not here yet
 
-Vectors, the background embedding worker, hybrid search, the settings page and
-the plugin record store come in the next steps of the embeddings work.
+Vectors and the background embedding worker are in [embeddings.md](embeddings.md). Hybrid search, the settings page and the plugin record store come next.

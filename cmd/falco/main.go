@@ -36,6 +36,8 @@ func run(args []string) error {
 	origin := fs.String("origin", "", "public origin of the UI (default: derived from -listen)")
 	cert := fs.String("tls-cert", "", "TLS certificate file (required for a non-loopback address)")
 	key := fs.String("tls-key", "", "TLS key file")
+	embedServer := fs.String("embed-server", "", "path of the llama-server binary for local embeddings (optional)")
+	embedSHA := fs.String("embed-server-sha256", "", "SHA-256 the embedding server binary must match (optional)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -64,7 +66,7 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin})
+	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA})
 	if err != nil {
 		return err
 	}

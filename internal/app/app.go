@@ -25,6 +25,7 @@ import (
 	"falco/internal/calendar"
 	"falco/internal/channel"
 	"falco/internal/ctxprune"
+	"falco/internal/embed"
 	"falco/internal/guardian"
 	"falco/internal/inbox"
 	"falco/internal/inference"
@@ -57,6 +58,11 @@ type Options struct {
 	DataDir string
 	// Origin is the public address of the web UI, for example http://127.0.0.1:8484.
 	Origin string
+	// EmbedServer is the path of the llama-server binary used for local
+	// embeddings, and EmbedServerSHA256 its pinned hash (optional). Without a
+	// binary, embeddings stay idle and search uses keywords only.
+	EmbedServer       string
+	EmbedServerSHA256 string
 	// HTTPClient overrides the MCP egress transport (tests only).
 	HTTPClient pluginrt.HTTPTransport
 	// ProviderOptions are extra inference client options (tests only).
@@ -70,6 +76,7 @@ type App struct {
 	DB          *sql.DB
 	Workers     *workers.Store
 	Results     *results.Store
+	Embed       *embed.Service
 	Loop        *LiveLoop
 	Waker       *scheduler.Waker
 	Scheduler   *scheduler.Scheduler
@@ -191,6 +198,11 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	a.Results = rs
 	a.closers = append(a.closers, rs.Close)
+	model, _ := embed.Lookup("embeddinggemma-2-q8")
+	embedEngine := embed.NewServer(embed.ServerConfig{Binary: o.EmbedServer, BinarySHA256: o.EmbedServerSHA256,
+		ModelPath: filepath.Join(o.DataDir, "models", "embeddings", model.File), ModelSHA256: model.SHA256,
+		Threads: 2, Idle: 5 * time.Minute})
+	a.Embed = embed.New(db, filepath.Join(o.DataDir, "models", "embeddings"), embedEngine)
 
 	policy := toolpolicy.NewStore(db)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})
@@ -408,7 +420,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(4)
+	wg.Add(5)
+	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()

@@ -1,0 +1,112 @@
+<!-- Describes the local embedding layer: what runs, what is checked, how the queue works and how to set it up. -->
+# Embeddings
+
+Embeddings let search match meaning as well as words. They are a core feature,
+not a plugin: plugins never see them. Every chunk saved in the
+[content store](content.md) is queued, embedded in the background and stored as
+a vector. Keyword search works without them and is used whenever they are off
+or not ready.
+
+**Privacy.** Embeddings run on this machine. No text is sent to any other
+service. The only network use is an optional, user-started download of the
+model file itself.
+
+## How it works
+
+1. Saving content creates chunks with state `pending`.
+2. One worker (`Service.Run`) takes the newest pending chunks, eight at a time,
+   builds the model's input (title and text for a passage, a search prefix for a
+   question) and asks the engine for vectors.
+3. Each vector is cut to the chosen size, scaled to length one, and stored with
+   its model and size. The vector and the `done` mark are written in one
+   transaction, so a restart never loses or doubles work.
+4. A chunk the engine rejects (for example too long) is retried alone and, if it
+   is rejected again, marked `failed` with the reason. Empty text is `skipped`.
+   Any other error (engine down, model missing) leaves chunks `pending` and the
+   worker waits ten seconds. Text longer than 12,000 bytes is cut before
+   embedding; keyword search still sees all of it.
+
+Vectors live in `content_vectors` and are deleted with their chunk. They are a
+cache: clearing them loses nothing.
+
+## Settings (stored in `embed_settings`)
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Enabled | on | Off stops the queue and unloads the engine; vectors stay. |
+| Model | EmbeddingGemma 2 (Q8) | The catalogue is in `model.go`. |
+| Vector size | 768 | 768, 512, 256 or 128. Smaller is cheaper to store and search. |
+| Threads | 2 | CPU cores for day-to-day indexing. |
+| Re-index threads | 4 | Used while a full rebuild runs. |
+
+Changing the model or the vector size clears all vectors and queues every chunk
+again in one transaction (a rebuild). Changing threads or turning embeddings
+on or off does not. **Clear** deletes all vectors and turns embeddings off.
+**Re-index** clears and rebuilds. **Retry failed** queues failed chunks again.
+A change made while a batch is being embedded cannot leak old vectors in: each
+batch carries the settings generation it started under and is dropped if that
+has moved.
+
+`Service.Status` reports counts, the engine state, whether the model file is
+ready, download progress, speed over the last two minutes and an estimate of
+the time left.
+
+## The engine
+
+Falco starts llama.cpp's `llama-server` as a child process, only when there is
+work, and unloads it after five idle minutes. It is started with `--embeddings
+--pooling mean`, loopback only, offline, no web page, one request at a time and
+the chosen thread count. What is enforced:
+
+- the model file must match its pinned SHA-256 (checked at every start), and the
+  binary must match `-embed-server-sha256` when that is given;
+- the server listens on `127.0.0.1` and needs a random key, which is passed in a
+  private file (mode 0600) in a temporary folder, not on the command line;
+- the child gets a minimal environment, so no Falco secret reaches it;
+- it runs in its own process group and the whole group is killed on stop;
+- a failed start is retried with a growing delay (5 seconds up to 5 minutes).
+
+What is not enforced: a memory ceiling or a network ban for the child. Both
+depend on the container Falco runs in. Expect about 480 MB of memory while loaded.
+
+### Setting up
+
+1. Build `llama-server` from llama.cpp tag `v1.2.0` (commit `7b923e60`):
+   `cmake -B build -DLLAMA_CURL=OFF -DGGML_NATIVE=ON && cmake --build build --target llama-server -j`.
+   Build it in the container image, so `GGML_NATIVE` matches the host CPU.
+2. Start Falco with `-embed-server /path/to/llama-server` (and, to pin it,
+   `-embed-server-sha256 <hash of that binary>`).
+3. Get the model file `embeddinggemma-2-Q8_0.gguf` (about 310 MB, Apache-2.0)
+   either by downloading it from the settings page, or by copying it into
+   `<data>/models/embeddings/`. Either way its SHA-256 must be
+   `2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135`.
+
+A download uses https only, is size-limited, is written to a temporary file and
+moved into place only when size and hash match; a mismatch deletes it.
+
+## Speed
+
+Measured with this model on one host: about 1.7 chunks per second on 2 cores and
+3.3 on 4 (1000-character chunks), roughly linear in cores. 10,000 chunks take
+about 1.6 hours on 2 cores. Plan for the first full index to take time; new
+content is embedded newest first.
+
+## Limits
+
+- Search is a scan over the stored vectors, which is fine up to roughly
+  100,000 chunks. A real index is a later step if needed.
+- Vectors from different models or sizes are never mixed: each carries its model
+  and size, and searches use only the current ones.
+- The engine runs one request at a time; threads, not parallel requests,
+  provide the speed.
+
+## Tests
+
+`go test ./internal/embed` uses a stand-in engine (the test program itself) and
+needs no model. To run against the real engine and model:
+`FALCO_TEST_LLAMA=/path/to/llama-server FALCO_TEST_MODEL=/path/to/model.gguf go test ./internal/embed -run TestRealEngine`.
+
+## Not here yet
+
+Hybrid search, the agent and worker search tools, the settings page and the
+plugin record store (content versus private data fields) are the next steps.
