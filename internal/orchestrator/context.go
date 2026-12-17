@@ -10,6 +10,7 @@ import (
 	"falco/internal/ctxprune"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"falco/internal/toolcallid"
@@ -430,7 +431,7 @@ FROM conversation_turns t
 JOIN conversation_turns c ON c.id = (SELECT max(p.id) FROM conversation_turns p
  WHERE p.conversation_id = t.conversation_id AND p.id < t.id)
 WHERE t.conversation_id = ? AND t.id > ? AND t.kind = 'tool' AND c.kind = 'call' AND c.name = t.name
- AND t.name IN ('read_result', 'inspect', 'search_results') -- search_results: retired tool, still in older chats
+ AND t.name IN ('read_result', 'inspect', 'search', 'search_results') -- search_results: retired tool, still in older chats
  AND t.id < max(
   COALESCE((SELECT max(u.id) FROM conversation_turns u WHERE u.conversation_id = t.conversation_id AND u.kind = 'user'),
    (SELECT max(last.id) FROM conversation_turns last WHERE last.conversation_id = t.conversation_id)),
@@ -478,6 +479,23 @@ func resultStillAvailable(ctx context.Context, db contextReader, name, content s
 			info.ID, info.TaskID, info.Bytes, info.ChunkCount, info.Incomplete, info.Truncated,
 			*view.Result.Inline, *view.Result.Inline).Scan(&matches)
 		return matches, err
+	case "search":
+		var out SearchOutput
+		if !decodeStored(content, &out) {
+			return false, nil
+		}
+		reloadable := 0
+		for _, hit := range out.Hits {
+			if !reloadableHit(hit) {
+				continue
+			}
+			reloadable++
+			ok, err := searchHitStillStored(ctx, db, hit)
+			if err != nil || !ok {
+				return false, err
+			}
+		}
+		return reloadable > 0, nil
 	case "search_results":
 		var page SearchPage
 		if !decodeStored(content, &page) {
@@ -501,6 +519,58 @@ func resultStillAvailable(ctx context.Context, db contextReader, name, content s
 		return true, nil
 	}
 	return false, nil
+}
+
+// reloadableHit says whether a search hit's text can be read again later from
+// something stored here: result store items, library files and chat turns.
+// Mail and plugin records are not pruned: their access can change, so their
+// short excerpts stay in the transcript.
+func reloadableHit(h SearchAreaHit) bool {
+	switch h.Area {
+	case areaResearch, areaAttachments, areaLibrary, areaThisChat, areaAllChats:
+		return true
+	}
+	return false
+}
+
+// reloadHint tells the model how to read a pruned hit again.
+func reloadHint(area string) string {
+	switch area {
+	case areaLibrary:
+		return "use read_library with id and number."
+	case areaThisChat, areaAllChats:
+		return "use read_chat with chat_id and id."
+	}
+	return "use read_result with id and number."
+}
+
+// searchHitStillStored checks the stored text still begins with, or for a chat
+// turn still contains, the excerpt the model saw, so a pruned hit is never
+// pointed at text that changed or is gone.
+func searchHitStillStored(ctx context.Context, db contextReader, h SearchAreaHit) (bool, error) {
+	switch h.Area {
+	case areaThisChat, areaAllChats:
+		turn, err := strconv.ParseInt(h.ID, 10, 64)
+		if err != nil || h.ChatID == "" {
+			return false, nil
+		}
+		var found bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE id = ? AND conversation_id = ?
+			AND instr(CAST(content AS BLOB), CAST(? AS BLOB)) > 0)`, turn, h.ChatID, h.Excerpt).Scan(&found)
+		return found, err
+	}
+	kind := "result"
+	if h.Area == areaLibrary {
+		kind = "library"
+	}
+	var text string
+	err := db.QueryRowContext(ctx, `SELECT c.text FROM content_chunks c JOIN content_items i ON i.id = c.item_id
+		WHERE i.kind = ? AND i.ref = ? AND c.number = ? AND length(CAST(c.text AS BLOB)) <= ?`,
+		kind, h.ID, h.Number, maxReadBytes).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && strings.HasPrefix(text, h.Excerpt), err
 }
 
 // resultPlaceholder retains retrieval information only for recognized complete shapes.
@@ -560,6 +630,35 @@ func resultPlaceholder(name, arguments, content string) (string, bool) {
 		view.Result.Inline = nil
 		view.Result.RetrievalHint = "Inline text omitted from context; reload it with read_result using Info.ID, start 1 and count 1."
 		return encodePlaceholder(view)
+	case "search":
+		var args struct {
+			Query  string   `json:"query"`
+			Areas  []string `json:"areas"`
+			Mode   string   `json:"mode"`
+			Offset int      `json:"offset"`
+			Limit  int      `json:"limit"`
+		}
+		var out SearchOutput
+		if !decodeStored(arguments, &args) || !decodeStored(content, &out) ||
+			args.Query == "" || args.Offset < 0 || args.Limit < 1 || args.Limit > maxSearchHits || len(out.Hits) > args.Limit {
+			return "", false
+		}
+		reloadable := 0
+		for i := range out.Hits {
+			if !reloadableHit(out.Hits[i]) {
+				continue
+			}
+			if out.Hits[i].ID == "" {
+				return "", false
+			}
+			reloadable++
+			out.Hits[i].Excerpt = "Excerpt omitted from context; " + reloadHint(out.Hits[i].Area)
+			out.Hits[i].ExcerptTruncated = true
+		}
+		if reloadable == 0 {
+			return "", false
+		}
+		return encodePlaceholder(out)
 	case "search_results":
 		var args struct {
 			Query  string `json:"query"`

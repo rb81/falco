@@ -163,7 +163,7 @@ of `MaxContextBytes` applied to total assembled context, including user
 instructions; the target must be positive and below the trigger. Instructions
 count toward those thresholds, and only the remaining bytes are available to
 transcript messages. Oldest first, the loop replaces reloadable `read_result`
-pages, inline `inspect` results and `search_results` excerpts (the retired results search, kept for older chats) with hints
+pages, inline `inspect` results, `search` excerpts (reloadable areas only, see [ctxprune](ctxprune.md)) and `search_results` excerpts (the retired results search, kept for older chats) with hints
 preserving result IDs,
 chunk locations and relevant status. It checks that the original stored
 content is still available and keeps each call and result together. All messages

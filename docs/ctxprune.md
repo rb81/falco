@@ -81,3 +81,11 @@ are loaded, cut so a tool result never loses its call. The cut moves in large
 steps so the start of the context stays stable for prompt caching. The agent is
 told earlier turns exist and can find them with `search`. Chats
 therefore never become too long to continue.
+
+Old `search` answers are pruned like `read_result` pages: for hits whose text is
+stored here (`research`, `attachments`, `library`, `this_chat`, `all_chats`) the
+excerpt is replaced by a hint naming the read tool (`read_result`,
+`read_library` or `read_chat`), after checking the stored text still matches
+what the model saw. The ids, chunk numbers, titles and `searched` lists stay.
+`email` and `plugin_data` excerpts stay, because that access can change. Answers
+of the retired tools `search_results` and the like are pruned as before.
