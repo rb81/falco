@@ -206,7 +206,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	embedEngine := embed.NewServer(embed.ServerConfig{Binary: engineBinary, BinarySHA256: o.EmbedServerSHA256,
 		ModelPath: filepath.Join(o.DataDir, "models", "embeddings", model.File), ModelSHA256: model.SHA256,
-		Threads: 2, Idle: 5 * time.Minute})
+		Threads: 4, Idle: 5 * time.Minute})
 	a.Embed = embed.New(db, filepath.Join(o.DataDir, "models", "embeddings"), embedEngine)
 	a.Embed.ConfigureRuntime(engineRoot, o.EmbedServer)
 

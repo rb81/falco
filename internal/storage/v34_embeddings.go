@@ -39,7 +39,7 @@ func migrateV34(ctx context.Context, tx *sql.Tx, version int) error {
  reindexing INTEGER NOT NULL DEFAULT 0 CHECK(reindexing IN (0, 1))
 )`,
 		`INSERT OR IGNORE INTO embed_settings(id, enabled, model, dims, threads, reindex_threads)
- VALUES (1, 1, 'embeddinggemma-2-q8', 768, 2, 4)`,
+ VALUES (1, 1, 'embeddinggemma-2-q8', 768, 4, 4)`,
 		"PRAGMA user_version = 34",
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {

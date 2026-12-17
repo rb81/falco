@@ -50,3 +50,28 @@ func TestUpgradeToV33KeepsResultChunks(t *testing.T) {
 		t.Fatalf("old table left: %d, %v", tables, err)
 	}
 }
+
+// TestUpgradeToV35RaisesOldThreadDefault checks a database still on the old
+// default of 2 threads moves to 4, while a custom value is kept.
+func TestUpgradeToV35RaisesOldThreadDefault(t *testing.T) {
+	for _, tc := range []struct{ before, want int }{{2, 4}, {3, 3}} {
+		path := filepath.Join(t.TempDir(), "v35.db")
+		db, err := Open(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE embed_settings SET threads = ?; PRAGMA user_version = 34`, tc.before); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		db, err = Open(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := db.QueryRow(`SELECT threads FROM embed_settings`).Scan(&got); err != nil || got != tc.want {
+			t.Fatalf("before %d: got %d, want %d (%v)", tc.before, got, tc.want, err)
+		}
+		_ = db.Close()
+	}
+}

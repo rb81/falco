@@ -36,7 +36,7 @@ cache: clearing them loses nothing.
 | Enabled | on | Off stops the queue and unloads the engine; vectors stay. |
 | Model | EmbeddingGemma 2 (Q8) | The catalogue is in `model.go`. |
 | Vector size | 768 | 768, 512, 256 or 128. Smaller is cheaper to store and search. |
-| Threads | 2 | CPU cores for day-to-day indexing. |
+| Threads | 4 | CPU cores for day-to-day indexing. |
 | Re-index threads | 4 | Used while a full rebuild runs. |
 
 Changing the model or the vector size clears all vectors and queues every chunk
