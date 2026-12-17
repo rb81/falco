@@ -102,3 +102,28 @@ func TestSearchFallsBack(t *testing.T) {
 		t.Fatalf("bad page: %v", err)
 	}
 }
+
+// TestSearchModes checks that auto uses meaning alone when it is ready, that
+// keyword never calls the engine, that meaning falls back with a note, and
+// that an unknown mode is refused.
+func TestSearchModes(t *testing.T) {
+	ctx := context.Background()
+	s, eng := searchFixture(t)
+	scope := content.Scope{Everywhere: true}
+	p, err := s.SearchMode(ctx, "when do I pay the bill", scope, nil, 0, 5, "")
+	if err != nil || p.Mode != ModeMeaning || len(p.Hits) == 0 || p.Hits[0].Item.Ref != "a" {
+		t.Fatalf("auto: %+v, %v", p, err)
+	}
+	eng.fail = errors.New("engine must not be called")
+	p, err = s.SearchMode(ctx, "invoice", scope, nil, 0, 5, ModeKeyword)
+	if err != nil || p.Mode != "keyword" || p.Note != "" || len(p.Hits) != 2 {
+		t.Fatalf("keyword: %+v, %v", p, err)
+	}
+	p, err = s.SearchMode(ctx, "invoice", scope, nil, 0, 5, ModeMeaning)
+	if err != nil || p.Mode != "keyword" || p.Note != unavailable || len(p.Hits) != 2 {
+		t.Fatalf("meaning fallback: %+v, %v", p, err)
+	}
+	if _, err := s.SearchMode(ctx, "invoice", scope, nil, 0, 5, "fuzzy"); !errors.Is(err, content.ErrInvalid) {
+		t.Fatalf("bad mode: %v", err)
+	}
+}

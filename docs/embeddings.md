@@ -166,7 +166,11 @@ it is a fault (never raw engine output). Vectors obey the same scope rules as
 keywords: both build their filter with `content.ScopeFilter`.
 
 The agent's `search_results` tool uses it (results only for now) and reports the
-`Mode`. The settings page and the changes that start a re-index are described
+`Mode`. `SearchMode` takes a mode: `auto` (the default: meaning only when it is
+ready, else keywords), `keyword` (never runs the engine; best for exact names
+and codes), `meaning`, or `hybrid` (both, merged by reciprocal rank; what
+`Search` does). Embedding runs on this machine and costs no model tokens; the
+token cost is the excerpts returned. The settings page and the changes that start a re-index are described
 below.
 
 ## The settings page

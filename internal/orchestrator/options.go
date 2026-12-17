@@ -139,7 +139,7 @@ func WithAutopilot(active func(conversationID string) bool, text string) LoopOpt
 
 // Searcher finds content by meaning and keyword. The embedding service is one.
 type Searcher interface {
-	Search(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int) (embed.Page, error)
+	SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (embed.Page, error)
 }
 
 // WithSearch makes result search use meaning as well as keywords.

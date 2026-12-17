@@ -227,8 +227,8 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			runErr = errors.Join(runErr, err)
 		}
 	}()
-	var modelCalls, toolCalls, repeats int
-	var previous string
+	var modelCalls, toolCalls int
+	var recent []string
 	for {
 		settings, err := l.instructions.Get(runCtx)
 		if err != nil {
@@ -294,7 +294,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 		var precondition error
 		var kind, name, content, callID string
-		var nextRepeats int
+		nextRecent := recent
 		if (turn.Call == nil) == (turn.Answer == "") {
 			precondition = errors.New("model returned an invalid turn")
 		} else if turn.Call == nil {
@@ -323,11 +323,9 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 					precondition = spentError("tool calls")
 				}
 				key := name + "\x00" + content
-				nextRepeats = 1
-				if key == previous {
-					nextRepeats = repeats + 1
-				}
-				if nextRepeats >= l.config.LoopThreshold {
+				var repeated bool
+				nextRecent, repeated = recordCall(recent, key, l.config.LoopThreshold)
+				if repeated {
 					precondition = limitError{"repeated tool call", ErrRepeated}
 				}
 			}
@@ -356,7 +354,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if kind == "assistant" {
 			return turn.Answer, nil
 		}
-		previous, repeats = name+"\x00"+content, nextRepeats
+		recent = nextRecent
 		toolCalls++
 		output, mutating, callErr := l.dispatchForConversation(runCtx, id, name, []byte(content))
 		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -476,4 +474,21 @@ func (l *Loop) newestImages(ctx context.Context, messages []ConversationMessage)
 		return map[int64][]attachments.Picture{m.InboxID: shown}
 	}
 	return nil
+}
+
+// recordCall adds a call to the recent ones and reports whether the same call
+// now appears threshold times among the last 2*threshold calls. This also
+// catches loops that alternate between a few calls, not only back-to-back ones.
+func recordCall(recent []string, key string, threshold int) ([]string, bool) {
+	out := append(append([]string(nil), recent...), key)
+	if n := 2 * threshold; len(out) > n {
+		out = out[len(out)-n:]
+	}
+	count := 0
+	for _, k := range out {
+		if k == key {
+			count++
+		}
+	}
+	return out, count >= threshold
 }

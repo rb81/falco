@@ -563,6 +563,7 @@ func resultPlaceholder(name, arguments, content string) (string, bool) {
 	case "search_results":
 		var args struct {
 			Query  string `json:"query"`
+			Mode   string `json:"mode"`
 			Offset int    `json:"offset"`
 			Limit  int    `json:"limit"`
 		}

@@ -72,7 +72,7 @@ before its final answer.
 | `resume` | `worker_id`; `extra_tool_calls`, `extra_seconds` (continue a worker that hit a limit, after reviewing it) |
 | `result_info` | `result_id` |
 | `read_result` | `result_id`, `start`, `count` |
-| `search_results` | `query`, `offset`, `limit` |
+| `search_results` | `query`, `offset`, `limit`, optional `mode` (`auto`, `keyword`, `meaning`, `hybrid`) |
 | `search_conversation` | `conversation_id` (optional, defaults to this chat), `query`, `after_id`, `limit` |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `timer_list` | `limit` |
@@ -135,7 +135,7 @@ turn contract to bounded non-streaming protocol JSON. It does not choose a
 provider or dispatch calls.
 
 Configuration bounds model calls, gateway calls, run seconds, transcript
-messages and context bytes, and identical consecutive calls. Hard ceilings are
+messages and context bytes, and the same call made `LoopThreshold` times within the last `2 * LoopThreshold` calls (so alternating loops are caught too). Hard ceilings are
 1,000 model calls, 1,000 gateway calls, 3,600 seconds, 4,096 messages and
 512 KiB total across user-instruction text, message content, names and
 effective tool-call IDs, including synthesized IDs for legacy turns. Both the

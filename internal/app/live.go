@@ -241,6 +241,13 @@ func (a *App) workerWindow(ctx context.Context) int {
 	return slices.Min(windows)
 }
 
+// chunkTokens limits the chunk size to an eighth of the smallest model window,
+// so reading a few chunks never overflows a small window. Stored results keep
+// the chunks they were made with.
+func chunkTokens(setting, window int) int {
+	return max(100, min(setting, window/8))
+}
+
 // applyLimits pushes the saved runtime settings and model windows into the
 // worker runner (always) and the orchestrator loop (when they changed).
 func (a *App) applyLimits(ctx context.Context) error {
@@ -255,7 +262,7 @@ func (a *App) applyLimits(ctx context.Context) error {
 	if err := a.runner.SetLoopThreshold(settings.LoopThreshold); err != nil {
 		return err
 	}
-	if err := a.Results.SetChunkBytes(settings.ChunkTokens * 4); err != nil {
+	if err := a.Results.SetChunkBytes(chunkTokens(settings.ChunkTokens, min(a.workerWindow(ctx), a.orchestratorWindow(ctx))) * 4); err != nil {
 		return err
 	}
 	if err := a.runner.SetPruning(ctxprune.Config{Policy: policy, Summarizer: a.summarizer, Store: a.summaries}); err != nil {

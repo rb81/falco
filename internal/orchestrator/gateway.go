@@ -153,7 +153,7 @@ type SearchPage struct {
 	Hits       []SearchHit
 	NextOffset int
 	More       bool
-	// Mode is "hybrid" when meaning was used, else "keyword".
+	// Mode is how the hits were found: "keyword", "meaning" or "hybrid".
 	Mode string `json:",omitempty"`
 	// Note explains why meaning search was not used, when it matters.
 	Note string `json:",omitempty"`
@@ -597,14 +597,21 @@ func (g *Gateway) ReadResult(ctx context.Context, resultID string, start, count 
 	return page, nil
 }
 
-// SearchResults returns bounded excerpts (by meaning and keyword when the search layer is set) and a continuation offset.
+// SearchResults searches with the default mode (see SearchResultsMode).
 func (g *Gateway) SearchResults(ctx context.Context, query string, offset, limit int) (SearchPage, error) {
+	return g.SearchResultsMode(ctx, query, offset, limit, "")
+}
+
+// SearchResultsMode returns bounded excerpts and a continuation offset. mode is
+// auto (empty), keyword, meaning or hybrid; without the search layer only
+// keywords are available.
+func (g *Gateway) SearchResultsMode(ctx context.Context, query string, offset, limit int, mode string) (SearchPage, error) {
 	if offset < 0 || limit < 1 || limit > maxSearchHits {
 		return SearchPage{}, errors.New("invalid search page")
 	}
 	var page SearchPage
 	if g.search != nil {
-		found, err := g.search.Search(ctx, query, content.Scope{Everywhere: true}, []string{results.Kind}, offset, limit)
+		found, err := g.search.SearchMode(ctx, query, content.Scope{Everywhere: true}, []string{results.Kind}, offset, limit, mode)
 		if err != nil {
 			return SearchPage{}, err
 		}

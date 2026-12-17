@@ -23,8 +23,8 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	var skillState skillContext
 	var progress strings.Builder
 	historyBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
-	var calls, repeats, seq int
-	var previous string
+	var calls, seq int
+	var recent []string
 	// A worker handed files can read their stored text even without other tools.
 	fileIDs, _ := r.workers.AttachmentIDs(ctx, worker.ID)
 	canRead := len(worker.Definition.Tools) > 0 || len(fileIDs) > 0
@@ -189,12 +189,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
 		}
 		key := call.Name + "\x00" + string(args)
-		if key == previous {
-			repeats++
-		} else {
-			previous, repeats = key, 1
-		}
-		if repeats >= int(r.loopThreshold.Load()) {
+		var repeated bool
+		recent, repeated = recordCall(recent, key, int(r.loopThreshold.Load()))
+		if repeated {
 			return outcome{status: workers.LimitReached, reason: workers.LoopGuard, output: progress.String(), cause: ErrLimited}
 		}
 		// Check again after inference: a stop may have arrived while it ran.
@@ -504,4 +501,21 @@ func inlineText(text, resultID string) string {
 		cut--
 	}
 	return text[:cut] + fmt.Sprintf("\n[Only the first %d of %d bytes are shown here. Read all of it in parts with read_result and result_id %q.]", cut, len(text), resultID)
+}
+
+// recordCall adds a call to the recent ones and reports whether the same call
+// now appears threshold times among the last 2*threshold calls. This also
+// catches loops that alternate between a few calls, not only back-to-back ones.
+func recordCall(recent []string, key string, threshold int) ([]string, bool) {
+	recent = append(recent, key)
+	if n := 2 * threshold; len(recent) > n {
+		recent = recent[len(recent)-n:]
+	}
+	count := 0
+	for _, k := range recent {
+		if k == key {
+			count++
+		}
+	}
+	return recent, count >= threshold
 }

@@ -12,7 +12,8 @@ convert back. `Policy` has the window (tokens) and the trigger and target
 percentages. `PolicyFor(appconfig.RuntimeSettings, window)` builds it from the
 saved `prune_trigger_percent` (default 80) and `prune_target_percent` (default
 60). `ResolveWindow(modelOptionsJSON, catalogContextLength)` clamps a known size and
-falls back to a conservative 8192. The size itself is found per provider and
+falls back to a conservative 8192. Stored result chunks are also limited to an eighth of the smallest model window,
+so a few reads never fill a small window. The size itself is found per provider and
 model by `inference.ResolveWindow` (see [inference.md](inference.md)): the
 user's saved value, the provider's list, then the public list.
 

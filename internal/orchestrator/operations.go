@@ -40,7 +40,7 @@ var internalTools = []ToolDescriptor{
 	{"stop", "Request a worker stop.", json.RawMessage(`{"type":"object","properties":{"worker_id":{"type":"string"}},"required":["worker_id"],"additionalProperties":false}`)},
 	{"result_info", "Read stored result metadata.", json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string"}},"required":["result_id"],"additionalProperties":false}`)},
 	{"read_result", "Read chunks from a one-based start; count is 1 to 16. Use NextChunk to continue.", json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string"},"start":{"type":"integer","minimum":1},"count":{"type":"integer","minimum":1,"maximum":16}},"required":["result_id","start","count"],"additionalProperties":false}`)},
-	{"search_results", "Search stored results by meaning and keyword (Mode in the answer says which was used) with a zero-based offset and limit of 1 to 20.", json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}},"required":["query","limit"],"additionalProperties":false}`)},
+	{"search_results", "Search stored results with a zero-based offset and limit of 1 to 20. mode: auto (default; by meaning when available, else keywords), keyword (best for exact names, codes and quoted text), meaning, or hybrid. The answer's Mode says which was used.", json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"mode":{"type":"string","enum":["auto","keyword","meaning","hybrid"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}},"required":["query","limit"],"additionalProperties":false}`)},
 	{"load_skill", "Load the instructions for one of your own tools by skill_id.", json.RawMessage(`{"type":"object","properties":{"skill_id":{"type":"string","maxLength":128}},"required":["skill_id"],"additionalProperties":false}`)},
 	{"timer_create", "Schedule something for later. For a reminder give text; it comes back to this conversation at run_at. To run a plugin action later (for example send a message) give instance_id, operation and args instead; only actions the plugin marks schedulable work, and access, contacts and approvals are checked again when it runs. run_at is RFC3339 with a UTC offset. every_seconds repeats it (at least 300).", json.RawMessage(`{"type":"object","properties":{"title":{"type":"string","maxLength":200},"run_at":{"type":"string"},"every_seconds":{"type":"integer","minimum":0},"text":{"type":"string","maxLength":2000},"instance_id":{"type":"string"},"operation":{"type":"string"},"args":{"type":"object"}},"required":["title","run_at"],"additionalProperties":false}`)},
 	{"timer_list", "List pending timers first, then recent ones; limit is 1 to 100.", json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["limit"],"additionalProperties":false}`)},
@@ -408,13 +408,14 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 	case "search_results":
 		var a struct {
 			Query  string `json:"query"`
+			Mode   string `json:"mode"`
 			Offset int    `json:"offset"`
 			Limit  int    `json:"limit"`
 		}
 		if err := decodeArgs(name, raw, &a); err != nil {
 			return "", false, err
 		}
-		value, err = l.gateway.SearchResults(ctx, a.Query, a.Offset, a.Limit)
+		value, err = l.gateway.SearchResultsMode(ctx, a.Query, a.Offset, a.Limit, a.Mode)
 	default:
 		return "", false, errors.New("unauthorized internal operation")
 	}

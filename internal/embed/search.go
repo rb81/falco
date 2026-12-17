@@ -32,7 +32,7 @@ type Page struct {
 	Hits []Hit
 	// More is true when later pages exist.
 	More bool
-	// Mode is "hybrid" when meaning was used and "keyword" when it was not.
+	// Mode is "hybrid" (both), "meaning" (vectors only) or "keyword".
 	Mode string
 	// Note says why meaning was not used, when that is not simply "off".
 	Note string
@@ -45,18 +45,48 @@ const unavailable = "meaning search is unavailable right now; showing keyword re
 // rrfK is the usual smoothing constant of reciprocal rank fusion.
 const rrfK = 60
 
-// Search finds chunks for a question. kinds limits the sources; offset and
-// limit page the merged list (limit at most content.MaxPage).
+// Search modes. Auto is the default: meaning search when it is ready, else
+// keywords. Keyword never runs the embedding engine. Meaning uses only
+// vectors. Hybrid always runs both and merges them.
+const (
+	ModeAuto    = "auto"
+	ModeKeyword = "keyword"
+	ModeMeaning = "meaning"
+	ModeHybrid  = "hybrid"
+)
+
+// Search finds chunks with both keywords and meaning merged. See SearchMode.
 func (s *Service) Search(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int) (Page, error) {
+	return s.SearchMode(ctx, query, scope, kinds, offset, limit, ModeHybrid)
+}
+
+// SearchMode finds chunks for a question. kinds limits the sources; offset and
+// limit page the list (limit at most content.MaxPage). When meaning is asked
+// for but cannot be used, keyword results are returned with a note.
+func (s *Service) SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (Page, error) {
+	if mode == "" {
+		mode = ModeAuto
+	}
+	if mode != ModeAuto && mode != ModeKeyword && mode != ModeMeaning && mode != ModeHybrid {
+		return Page{}, fmt.Errorf("%w: search mode", content.ErrInvalid)
+	}
 	if offset < 0 || limit < 1 || limit > content.MaxPage || offset+limit+1 > 4*content.MaxPage {
 		return Page{}, fmt.Errorf("%w: page", content.ErrInvalid)
 	}
 	depth := min(content.MaxPage, max(50, offset+limit+1))
-	kw, err := s.content.Search(ctx, query, scope, kinds, 0, depth)
-	if err != nil {
-		return Page{}, err
+	var vec []Hit
+	var note string
+	if mode != ModeKeyword {
+		vec, note = s.meaning(ctx, query, scope, kinds, depth)
 	}
-	vec, note := s.meaning(ctx, query, scope, kinds, depth)
+	var kw []content.Hit
+	// Auto and meaning skip the keyword scan when vectors answered.
+	if mode == ModeKeyword || mode == ModeHybrid || vec == nil {
+		var err error
+		if kw, err = s.content.Search(ctx, query, scope, kinds, 0, depth); err != nil {
+			return Page{}, err
+		}
+	}
 
 	type key struct {
 		item int64
@@ -93,8 +123,11 @@ func (s *Service) Search(ctx context.Context, query string, scope content.Scope,
 		return all[i].Number < all[j].Number
 	})
 	page := Page{Mode: "keyword", Note: note}
-	if vec != nil {
-		page.Mode = "hybrid"
+	switch {
+	case vec != nil && mode == ModeHybrid:
+		page.Mode = ModeHybrid
+	case vec != nil:
+		page.Mode = ModeMeaning
 	}
 	if offset < len(all) {
 		page.Hits = all[offset:min(len(all), offset+limit)]
