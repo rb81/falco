@@ -77,6 +77,7 @@ type Server struct {
 	gpuFailed bool
 	note      string
 	idle      *time.Timer
+	busy      int // batches in flight; the idle timer never stops a busy engine
 	client    *http.Client
 }
 
@@ -99,7 +100,7 @@ var errFault = errors.New("the embedding engine failed")
 
 // gpuCallTimeout bounds one batch on the GPU path. A GPU that hangs would
 // otherwise stall indexing for the full client timeout.
-const gpuCallTimeout = 2 * time.Minute
+const gpuCallTimeout = 4 * time.Minute
 
 // gpuWindow caps the engine's window on the GPU path. A very large window
 // makes the GPU reserve a huge scratch area that small graphics chips cannot
@@ -220,6 +221,14 @@ func (s *Server) Embed(ctx context.Context, inputs []string) ([][]float32, error
 	if len(inputs) == 0 {
 		return nil, nil
 	}
+	s.mu.Lock()
+	s.busy++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.busy--
+		s.mu.Unlock()
+	}()
 	p, err := s.ensure(ctx)
 	if err != nil {
 		return nil, err
@@ -248,6 +257,19 @@ func (s *Server) fallBack(p *proc, cause error) {
 	s.stopLocked()
 }
 
+// idleStop unloads the engine when the idle timer fires, unless a batch is
+// running (a slow batch must not have the engine killed under it).
+func (s *Server) idleStop() {
+	s.mu.Lock()
+	busy := s.busy > 0
+	s.mu.Unlock()
+	if busy {
+		s.touch()
+		return
+	}
+	s.Stop()
+}
+
 // touch restarts the idle countdown after a use.
 func (s *Server) touch() {
 	s.mu.Lock()
@@ -258,7 +280,7 @@ func (s *Server) touch() {
 	if s.idle != nil {
 		s.idle.Stop()
 	}
-	s.idle = time.AfterFunc(s.cfg.Idle, s.Stop)
+	s.idle = time.AfterFunc(s.cfg.Idle, s.idleStop)
 }
 
 // call posts one batch to the running engine and reads the vectors back.

@@ -279,3 +279,35 @@ func TestServerSwitchesToCPUWhenGPUErrors(t *testing.T) {
 		t.Fatalf("note %q", s.Note())
 	}
 }
+
+// TestIdleStopSparesBusyEngine checks the idle timer leaves the engine alone
+// while a batch is in flight.
+func TestIdleStopSparesBusyEngine(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(t.TempDir(), "m.gguf")
+	if err := os.WriteFile(model, []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(ServerConfig{Binary: exe, ModelPath: model, ModelSHA256: hashOf(t, model), Threads: 1, Idle: time.Hour})
+	t.Cleanup(s.Stop)
+	if _, err := s.Embed(context.Background(), []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.busy++
+	s.mu.Unlock()
+	s.idleStop()
+	if st, _ := s.State(); st != "ready" {
+		t.Fatalf("busy engine was stopped: %s", st)
+	}
+	s.mu.Lock()
+	s.busy--
+	s.mu.Unlock()
+	s.idleStop()
+	if st, _ := s.State(); st == "ready" {
+		t.Fatal("idle engine was not stopped")
+	}
+}
