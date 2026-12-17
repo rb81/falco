@@ -142,7 +142,7 @@ func TestLibraryListFilter(t *testing.T) {
 		}
 		return strings.Join(got, ","), out["files_matching"].(float64), out["files_total"].(float64)
 	}
-	if got, matching, total := names("?workspace="+wid); got != "work.txt" || matching != 1 || total != 2 {
+	if got, matching, total := names("?workspace=" + wid); got != "work.txt" || matching != 1 || total != 2 {
 		t.Fatalf("workspace filter: %q %v %v", got, matching, total)
 	}
 	if got, matching, _ := names("?workspace=global"); got != "global.txt" || matching != 1 {
