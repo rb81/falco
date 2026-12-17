@@ -106,6 +106,21 @@ Rules the adapter enforces, whatever the plugin says:
 - At most 500 messages wait in quarantine; fetching pauses until the user acts.
 - An account adds at most 200 unapproved senders by receiving mail; mail from further new senders is dropped and logged as discarded.
 
+- The core tells the agent who wrote each accepted message (`sender_role` in
+  `list_messages` and `get_message`, and in the notice): `approver`, `contact` or
+  `unapproved` (released once by the user). The role comes from the contact
+  book, never from the message. The agent carries out requests only from an
+  approver. For a plain contact it may answer a simple question without sharing
+  anything private; for an unapproved sender it does not reply or act, and tells
+  the user. Replies to people who are not approved are also held by the send
+  rules. This is guidance to the model plus the send gate, not a hard guarantee:
+  the sender address is read from the message and is not proven by the core.
+
+On the Review page a quarantined message has **Approve**, **Reject** and **Block
+sender**. For a pending sender, "Add to trusted contacts" approves the contact
+as well and releases their other waiting mail; a warning explains that future mail
+will reach the agent automatically and that it can be undone on the Contacts page.
+
 Extra states: `quarantined` and `received`.
 
 ## Replies

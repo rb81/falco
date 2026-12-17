@@ -415,3 +415,30 @@ func TestUnapprovedSenderStaysHidden(t *testing.T) {
 		t.Fatalf("approved sender not announced: %q", f.notes)
 	}
 }
+
+// TestSenderRoleReachesTheAgent checks that the agent is told, by the core,
+// whether the sender is an approver, a plain contact or neither.
+func TestSenderRoleReachesTheAgent(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t, `{"cursor":"c","more":false,"messages":[`+msg("1", "boss@example.com", "hi")+`,`+msg("2", "pal@example.com", "hi")+`]}`)
+	f.approve(t, "boss@example.com")
+	f.approve(t, "pal@example.com")
+	ct, _, _ := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", "boss@example.com", "", "outbound")
+	if err := f.client.store.Contacts.SetDetail(ctx, ct.ID, StatusApproved, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notes) != 2 || !strings.Contains(f.notes[0], "one of the user's approvers") || !strings.Contains(f.notes[1], "not an approver") {
+		t.Fatalf("notes: %q", f.notes)
+	}
+	out, err := f.exec(t, OpGetMessage, `{"id":2}`)
+	if err != nil || !strings.Contains(out, `"sender_role":"contact"`) {
+		t.Fatalf("get: %v %s", err, out)
+	}
+	// Mail the user released from an unapproved sender is marked as such.
+	if roleNote(RoleUnapproved) == roleNote(RoleContact) || !strings.Contains(roleNote(RoleUnapproved), "do not reply") {
+		t.Fatal("unapproved rule missing")
+	}
+}

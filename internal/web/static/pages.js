@@ -214,6 +214,15 @@ function coreSections(box, which, actions) {
     const from = m.recipients[0] || { identifier: "unknown" };
     const decide = (call, okText) => async () => changed(await runDecision(el, call, okText));
     const discard = () => api("POST", "/api/channel-messages/" + m.id + "/discard");
+    // Offered only for a sender who is not yet approved.
+    const trust = known && known.status === "pending" ? checkbox("Add " + from.identifier + " to trusted contacts", false) : null;
+    const trustNote = h("p", { class: "notice warn", role: "note", hidden: true }, "All future email from this sender will go to the agent automatically after the guardian check, and mail already waiting from them is released too. You can undo this on the Contacts page.");
+    if (trust) trust.box.addEventListener("change", () => { trustNote.hidden = !trust.box.checked; });
+    const approve = async () => {
+      const r = await api("POST", "/api/channel-messages/" + m.id + "/release", {});
+      if (!r.ok || !trust || !trust.box.checked) return r;
+      return api("PUT", "/api/details/" + known.id, { status: "approved", release_held: true });
+    };
     const el = card({
       title: m.subject || "(no subject)",
       status: pill("Verdict: " + (m.verdict || "unchecked"), "warn"),
@@ -221,17 +230,19 @@ function coreSections(box, which, actions) {
         h("dl", { class: "facts" }, h("dt", {}, "From"), h("dd", {}, personLabel(from)), h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
         m.detail ? h("p", { class: "hint" }, m.detail) : null,
         h("pre", { class: "msg-text" }, m.body),
-        h("p", { class: "hint" }, "The agent cannot see this message until you release it."),
+        trust ? trust.el : null,
+        trust ? trustNote : null,
+        h("p", { class: "hint" }, "The agent cannot see this message until you approve it."),
       ],
       foot: [
-        button("Discard", decide(discard, "Discarded."), "ghost danger"),
-        h("span", { class: "spacer" }),
-        button("Decide later", later, "ghost"),
-        known && known.status !== "blocked" ? button("Block sender and discard", decide(async () => {
+        button("Reject", decide(discard, "Rejected."), "ghost danger"),
+        known && known.status !== "blocked" ? button("Block sender", decide(async () => {
           const b = await api("PUT", "/api/details/" + known.id, { status: "blocked" });
           return b.ok ? discard() : b;
-        }, "Sender blocked and message discarded."), "") : null,
-        button("Release to the agent", decide(() => api("POST", "/api/channel-messages/" + m.id + "/release", {}), "Released to the agent."), "primary"),
+        }, "Sender blocked and message rejected."), "ghost danger") : null,
+        h("span", { class: "spacer" }),
+        button("Decide later", later, "ghost"),
+        button("Approve", decide(approve, trust && trust.box.checked ? "Approved; sender trusted." : "Approved."), "primary"),
       ],
     });
     el.setAttribute("aria-label", "Quarantined message: " + (m.subject || "message"));
@@ -453,11 +464,13 @@ async function approveDetail(d, act) {
   const n = held.ok ? held.data.count : 0;
   let release = false;
   if (n > 0) {
-    const choice = await openDialog("Approve " + d.identifier, (done) => h("div", { class: "dialog-body" },
-      h("p", {}, n + (n === 1 ? " message from this address is" : " messages from this address are") + " waiting. Release " + (n === 1 ? "it" : "them") + " to the agent now?"),
-      dialogFoot(button("Cancel", () => done(null), "ghost"), button("Approve only", () => done("only"), "ghost"), button("Approve and release", () => done("release"), "primary", { autofocus: true }))));
-    if (!choice) return;
-    release = choice === "release";
+    const box = checkbox("Also release the " + n + (n === 1 ? " message" : " messages") + " from this address to the agent", true);
+    const ok = await openDialog("Approve " + d.identifier, (done) => h("div", { class: "dialog-body" },
+      h("p", {}, "The agent will see future messages from this address after the guardian check."),
+      box.el,
+      dialogFoot(button("Cancel", () => done(null), "ghost"), button("Approve", () => done(true), "primary", { autofocus: true }))));
+    if (!ok) return;
+    release = box.box.checked;
   }
   act(api("PUT", "/api/details/" + d.id, { status: "approved", release_held: release }), release ? "Approved " + d.identifier + "; mail released." : "Approved " + d.identifier + ".");
 }
