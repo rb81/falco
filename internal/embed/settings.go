@@ -10,6 +10,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // ErrInvalid means a setting is out of range or names an unknown model.
@@ -42,6 +44,29 @@ type Settings struct {
 	Generation int64
 	// Reindexing is true from a rebuild until the queue is empty again.
 	Reindexing bool
+	// Provider is ProviderLocal (the default) or ProviderRemote. Model and
+	// Dims always describe the local engine and are kept while a provider is used.
+	Provider string
+	// RemoteURL, RemoteModel and RemoteDims describe the provider; the key is
+	// in the secrets store. RemoteConsent is the statement the user agreed to
+	// and RemoteConsentAt when (Unix seconds); zero means no consent.
+	RemoteURL, RemoteModel string
+	RemoteDims             int
+	RemoteConsent          string
+	RemoteConsentAt        int64
+}
+
+// Remote reports whether the provider is the active source of vectors.
+func (st Settings) Remote() bool { return st.Provider == ProviderRemote }
+
+// Active names the vectors in use: the tag and size stored with them. Search
+// and the queue only ever use vectors that match, so vectors from another
+// provider, model or size are never mixed in.
+func (st Settings) Active() (string, int) {
+	if st.Remote() {
+		return remoteTag(st.RemoteURL, st.RemoteModel), st.RemoteDims
+	}
+	return st.Model, st.Dims
 }
 
 // Update is a change to the settings; nil fields stay as they are.
@@ -53,6 +78,19 @@ type Update struct {
 	Dims           *int
 	Threads        *int
 	ReindexThreads *int
+	// Provider switches between ProviderLocal and ProviderRemote.
+	Provider *string
+	// Remote carries the provider details; see RemoteUpdate.
+	Remote *RemoteUpdate
+}
+
+// RemoteUpdate sets or changes the provider. Choosing it, or changing its
+// address or model, needs Consent and a passed test (see TestRemote); the
+// vector size comes from that test. APIKey nil keeps the stored key.
+type RemoteUpdate struct {
+	URL, Model string
+	APIKey     *string
+	Consent    bool
 }
 
 // Counts says where the chunks stand.
@@ -73,8 +111,10 @@ type queryer interface {
 // readSettings reads the one settings row.
 func readSettings(ctx context.Context, q queryer) (Settings, error) {
 	var st Settings
-	err := q.QueryRowContext(ctx, `SELECT enabled, paused, accelerator, model, dims, threads, reindex_threads, generation, reindexing
-		FROM embed_settings WHERE id = 1`).Scan(&st.Enabled, &st.Paused, &st.Accelerator, &st.Model, &st.Dims, &st.Threads, &st.ReindexThreads, &st.Generation, &st.Reindexing)
+	err := q.QueryRowContext(ctx, `SELECT enabled, paused, accelerator, model, dims, threads, reindex_threads, generation, reindexing,
+		provider, remote_url, remote_model, remote_dims, remote_consent, remote_consent_at
+		FROM embed_settings WHERE id = 1`).Scan(&st.Enabled, &st.Paused, &st.Accelerator, &st.Model, &st.Dims, &st.Threads, &st.ReindexThreads, &st.Generation, &st.Reindexing,
+		&st.Provider, &st.RemoteURL, &st.RemoteModel, &st.RemoteDims, &st.RemoteConsent, &st.RemoteConsentAt)
 	if err != nil {
 		return Settings{}, fmt.Errorf("read embedding settings: %w", err)
 	}
@@ -84,6 +124,23 @@ func readSettings(ctx context.Context, q queryer) (Settings, error) {
 // Configure applies a change. A new model or vector size clears the vectors and
 // queues every chunk again, as one step, so search never mixes old and new.
 func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
+	// The key is stored before the transaction (the secrets store uses the same
+	// database) and only once consent and a passed test are known; a key left
+	// behind by a later failure is unused.
+	if u.Remote != nil && u.Remote.APIKey != nil {
+		if !u.Remote.Consent {
+			return Settings{}, ErrConsent
+		}
+		if _, ok := s.passedTest(u.Remote.URL, strings.TrimSpace(u.Remote.Model)); !ok {
+			return Settings{}, ErrNotTested
+		}
+		if s.keys == nil {
+			return Settings{}, errors.New("no place to store the API key")
+		}
+		if err := s.keys.Set(ctx, keyScope, keyName, []byte(*u.Remote.APIKey)); err != nil {
+			return Settings{}, errors.New("the API key could not be stored")
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Settings{}, fmt.Errorf("begin settings change: %w", err)
@@ -94,6 +151,23 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 		return Settings{}, err
 	}
 	old := st
+	withdrawn := false
+	if u.Provider != nil {
+		if *u.Provider != ProviderLocal && *u.Provider != ProviderRemote {
+			return Settings{}, ErrInvalid
+		}
+		// Going back to local withdraws consent at once.
+		if *u.Provider == ProviderLocal && st.Remote() {
+			st.Provider, st.RemoteConsent, st.RemoteConsentAt, st.RemoteDims = ProviderLocal, "", 0, 0
+			withdrawn = true
+		}
+		if *u.Provider == ProviderRemote {
+			st.Provider = ProviderRemote
+		}
+	}
+	if err := s.applyRemote(&st, u.Remote); err != nil {
+		return Settings{}, err
+	}
 	if u.Enabled != nil {
 		st.Enabled = *u.Enabled
 	}
@@ -119,24 +193,63 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 	if (st.Accelerator != AcceleratorAuto && st.Accelerator != AcceleratorCPU) || !ok || !model.ValidDims(st.Dims) || st.Threads < 1 || st.Threads > 64 || st.ReindexThreads < 1 || st.ReindexThreads > 64 {
 		return Settings{}, ErrInvalid
 	}
-	if st.Model != old.Model || st.Dims != old.Dims {
+	oldTag, oldDims := old.Active()
+	newTag, newDims := st.Active()
+	if newTag != oldTag || newDims != oldDims {
 		if err := rebuild(ctx, tx); err != nil {
 			return Settings{}, err
 		}
 		st.Generation, st.Reindexing = old.Generation+1, true
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE embed_settings SET enabled = ?, paused = ?, accelerator = ?, model = ?, dims = ?, threads = ?, reindex_threads = ?,
-		generation = ?, reindexing = ? WHERE id = 1`, st.Enabled, st.Paused, st.Accelerator, st.Model, st.Dims, st.Threads, st.ReindexThreads, st.Generation, st.Reindexing); err != nil {
+		generation = ?, reindexing = ?,
+		provider = ?, remote_url = ?, remote_model = ?, remote_dims = ?, remote_consent = ?, remote_consent_at = ? WHERE id = 1`,
+		st.Enabled, st.Paused, st.Accelerator, st.Model, st.Dims, st.Threads, st.ReindexThreads, st.Generation, st.Reindexing,
+		st.Provider, st.RemoteURL, st.RemoteModel, st.RemoteDims, st.RemoteConsent, st.RemoteConsentAt); err != nil {
 		return Settings{}, fmt.Errorf("save embedding settings: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return Settings{}, fmt.Errorf("commit settings change: %w", err)
 	}
-	if st.Paused || !st.Enabled {
+	if withdrawn && s.keys != nil {
+		_ = s.keys.Delete(ctx, keyScope, keyName)
+	}
+	if st.Paused || !st.Enabled || newTag != oldTag {
 		s.interrupt()
 	}
 	s.wakeUp()
 	return st, nil
+}
+
+// applyRemote validates and applies provider details to st. A new provider,
+// address or model needs consent and a passed test for exactly those values;
+// the vector size is taken from the test. A bare key change needs the consent
+// already on record.
+func (s *Service) applyRemote(st *Settings, r *RemoteUpdate) error {
+	if st.Remote() && r == nil && st.RemoteConsentAt == 0 {
+		// Choosing the provider without saying where it is.
+		return ErrConsent
+	}
+	if r == nil {
+		return nil
+	}
+	model := strings.TrimSpace(r.Model)
+	if _, err := parseRemoteURL(r.URL); err != nil || model == "" || len(model) > maxModelBytes {
+		return ErrInvalid
+	}
+	if r.URL == st.RemoteURL && model == st.RemoteModel && st.RemoteConsentAt != 0 && st.Remote() {
+		return nil
+	}
+	if !r.Consent {
+		return ErrConsent
+	}
+	dims, ok := s.passedTest(r.URL, model)
+	if !ok {
+		return ErrNotTested
+	}
+	st.Provider, st.RemoteURL, st.RemoteModel, st.RemoteDims = ProviderRemote, r.URL, model, dims
+	st.RemoteConsent, st.RemoteConsentAt = ConsentText, time.Now().Unix()
+	return nil
 }
 
 // rebuild deletes every vector and queues every chunk again.

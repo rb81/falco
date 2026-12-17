@@ -1,8 +1,9 @@
 // Package embed is Falco's local embedding layer. It turns content chunks into
 // vectors on this machine, in the background, so search can match meaning as
-// well as words. Nothing here sends text to another service: the model runs in
-// a supervised local process (see server.go) and the vectors stay in the
-// database. Plugins never see any of it; the content store is the only
+// well as words. By default nothing here sends text to another service: the
+// model runs in a supervised local process (see server.go) and the vectors
+// stay in the database. The one exception is the optional remote provider
+// (remote.go), which is off unless the user consents. Plugins never see any of it; the content store is the only
 // door. This file describes the models Falco can run.
 package embed
 

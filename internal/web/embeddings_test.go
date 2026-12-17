@@ -92,3 +92,27 @@ func TestEmbeddingsUnavailable(t *testing.T) {
 		t.Fatalf("got %d", code)
 	}
 }
+
+// TestEmbeddingProviderEndpoints checks the provider is off by default, that
+// saving it needs a passed test and consent, and that a bad address is refused
+// before any request. The state never carries a key.
+func TestEmbeddingProviderEndpoints(t *testing.T) {
+	s := embedServer(t)
+	code, st := call(t, s, "GET", "/api/embeddings", "")
+	if code != 200 || st.Provider != "local" || st.RemoteConsentAt != 0 || st.RemoteHasKey || len(st.ConsentKinds) == 0 || st.ConsentText == "" {
+		t.Fatalf("default: %d %+v", code, st)
+	}
+	save := `{"provider":"remote","remote":{"url":"https://embed.example.test/v1/embeddings","model":"m","api_key":"sk-secret-1","consent":%s}}`
+	if code, _ = call(t, s, "PUT", "/api/embeddings", strings.Replace(save, "%s", "true", 1)); code != 409 {
+		t.Fatalf("untested save: %d", code)
+	}
+	if code, _ = call(t, s, "PUT", "/api/embeddings", strings.Replace(save, "%s", "false", 1)); code != 400 {
+		t.Fatalf("no consent: %d", code)
+	}
+	if code, _ = call(t, s, "POST", "/api/embeddings/remote/test", `{"url":"http://embed.example.test/e","model":"m"}`); code != 400 {
+		t.Fatalf("plain http test: %d", code)
+	}
+	if code, st = call(t, s, "GET", "/api/embeddings", ""); st.Provider != "local" || st.RemoteHasKey {
+		t.Fatalf("state changed by refused saves: %d %+v", code, st)
+	}
+}

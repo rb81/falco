@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,12 @@ type Service struct {
 	devices    []string
 	devicesFor string
 	devicesAt  time.Time
+
+	// keys holds the provider's API key; egress, when set, replaces the real
+	// egress client (tests); tested is the last passed provider test.
+	keys   KeyStore
+	egress func(*url.URL) (Doer, error)
+	tested testedProvider
 }
 
 // interrupt cancels the batch being embedded right now, so a pause takes
@@ -137,23 +144,15 @@ func (s *Service) step(ctx context.Context) (bool, error) {
 		s.engine.Stop()
 		return false, nil
 	}
-	model, ok := Lookup(st.Model)
-	if !ok {
-		return false, errors.New("the selected model is not known")
-	}
-	if !s.FileState(model).Present {
-		return false, errors.New("the model file is missing; download it or place it in the model folder")
-	}
-	if !s.EngineReady() {
-		return false, errors.New("the embedding engine is not installed; download it on the Search index page")
+	act, err := s.activate(ctx, st)
+	if err != nil {
+		return false, err
 	}
 	threads := st.Threads
 	if st.Reindexing {
 		threads = st.ReindexThreads
 	}
-	s.engine.SetThreads(threads)
-	s.engine.SetCPUOnly(st.Accelerator == AcceleratorCPU)
-	s.engine.SetModel(s.ModelPath(model), model.SHA256)
+	act.prepare(threads)
 
 	batch, err := s.claim(ctx)
 	if err != nil {
@@ -169,7 +168,7 @@ func (s *Service) step(ctx context.Context) (bool, error) {
 	s.mu.Lock()
 	s.cancel = cancel
 	s.mu.Unlock()
-	err = s.embedBatch(bctx, st, model, batch)
+	err = s.embedBatch(bctx, st, act, batch)
 	s.mu.Lock()
 	s.cancel = nil
 	s.mu.Unlock()
@@ -232,15 +231,15 @@ func (s *Service) mark(ctx context.Context, id int64, state, reason string) erro
 // batch, the chunks are tried one at a time so one bad chunk cannot block the
 // rest; a chunk that is rejected alone is marked failed. Any other error is
 // returned so the batch stays queued.
-func (s *Service) embedBatch(ctx context.Context, st Settings, model Model, batch []chunk) error {
+func (s *Service) embedBatch(ctx context.Context, st Settings, act *active, batch []chunk) error {
 	inputs := make([]string, len(batch))
 	for i, c := range batch {
-		inputs[i] = model.Prepare(Document, c.title, c.text)
+		inputs[i] = act.document(c.title, c.text)
 	}
-	vecs, err := s.engine.Embed(ctx, inputs)
+	vecs, err := act.emb.Embed(ctx, inputs)
 	if errors.Is(err, ErrRejected) && len(batch) > 1 {
 		for _, c := range batch {
-			if err := s.embedBatch(ctx, st, model, []chunk{c}); err != nil {
+			if err := s.embedBatch(ctx, st, act, []chunk{c}); err != nil {
 				return err
 			}
 		}
@@ -272,8 +271,9 @@ func (s *Service) store(ctx context.Context, st Settings, batch []chunk, vecs []
 	if now.Generation != st.Generation {
 		return nil
 	}
+	tag, dims := st.Active()
 	for i, c := range batch {
-		v, err := Shorten(vecs[i], st.Dims)
+		v, err := fitVector(vecs[i], dims, st.Remote())
 		if err != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE content_chunks SET embed_state = 'failed', embed_reason = ? WHERE id = ?`, err.Error(), c.id); err != nil {
 				return err
@@ -290,7 +290,7 @@ func (s *Service) store(ctx context.Context, st Settings, batch []chunk, vecs []
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO content_vectors(chunk_id, model, dims, vec) VALUES (?, ?, ?, ?)`,
-			c.id, st.Model, st.Dims, Pack(v)); err != nil {
+			c.id, tag, dims, Pack(v)); err != nil {
 			return fmt.Errorf("store vector: %w", err)
 		}
 	}
@@ -337,6 +337,8 @@ type Status struct {
 	// when a GPU start failed and the CPU took over.
 	Hardware Hardware
 	Note     string
+	// RemoteHasKey says a provider key is stored; the key itself is never returned.
+	RemoteHasKey bool
 }
 
 // Status gathers the settings, counts, engine state and progress.
@@ -352,9 +354,15 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	out := Status{Settings: st, Counts: counts, Download: s.Downloading()}
 	out.Engine, out.Detail = s.engine.State()
 	out.EngineReady, out.EngineSupported = s.EngineReady(), s.EngineSupported()
-	out.Hardware, out.Note = s.Hardware(ctx, st), s.engine.Note()
+	if !st.Remote() {
+		out.Hardware, out.Note = s.Hardware(ctx, st), s.engine.Note()
+	}
 	if m, ok := Lookup(st.Model); ok {
 		out.ModelReady = s.FileState(m).Present
+	}
+	if st.Remote() {
+		out.ModelReady, out.EngineReady, out.EngineSupported = true, true, true
+		out.RemoteHasKey = s.hasKey(ctx)
 	}
 	s.mu.Lock()
 	out.LastError = s.lastErr
@@ -368,4 +376,57 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 		out.ETASeconds = int(float64(counts.Pending) / out.Rate)
 	}
 	return out, nil
+}
+
+// active is what one pass of the worker or a search embeds with: the engine or
+// the provider, and how texts are prepared for it.
+type active struct {
+	emb      Embedder
+	remote   bool
+	document func(title, text string) string
+	query    func(text string) string
+	// prepare readies a local engine (threads, device, model file); a provider needs nothing.
+	prepare func(threads int)
+}
+
+// activate picks the embedder for the saved settings, or says why it cannot
+// run. For a provider this is where consent is enforced (see remoteEmbedder);
+// for the local engine it checks the model file and the engine binary.
+func (s *Service) activate(ctx context.Context, st Settings) (*active, error) {
+	if st.Remote() {
+		r, err := s.remoteEmbedder(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.Stop()
+		return &active{emb: r, remote: true, document: prepareRemoteDocument, query: func(t string) string { return t }, prepare: func(int) {}}, nil
+	}
+	model, ok := Lookup(st.Model)
+	if !ok {
+		return nil, errors.New("the selected model is not known")
+	}
+	if !s.FileState(model).Present {
+		return nil, errors.New("the model file is missing; download it or place it in the model folder")
+	}
+	if !s.EngineReady() {
+		return nil, errors.New("the embedding engine is not installed; download it on the Search index page")
+	}
+	return &active{emb: s.engine,
+		document: func(title, text string) string { return model.Prepare(Document, title, text) },
+		query:    func(text string) string { return model.Prepare(Query, "", text) },
+		prepare: func(threads int) {
+			s.engine.SetThreads(threads)
+			s.engine.SetCPUOnly(st.Accelerator == AcceleratorCPU)
+			s.engine.SetModel(s.ModelPath(model), model.SHA256)
+		}}, nil
+}
+
+// fitVector makes a vector ready to store. A local vector may be cut to a
+// shorter size; a provider's vector must already have exactly the size the
+// provider was tested with, so sizes are never mixed.
+func fitVector(v []float32, dims int, remote bool) ([]float32, error) {
+	if remote && len(v) != dims {
+		return nil, fmt.Errorf("the provider returned %d numbers, expected %d", len(v), dims)
+	}
+	return Shorten(v, dims)
 }

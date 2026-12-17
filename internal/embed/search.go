@@ -143,29 +143,31 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	if err != nil || !st.Enabled {
 		return nil, ""
 	}
-	model, ok := Lookup(st.Model)
-	if !ok || !s.FileState(model).Present || !s.EngineReady() {
+	act, err := s.activate(ctx, st)
+	if err != nil {
+		if st.Remote() {
+			return nil, unavailable
+		}
 		return nil, "the embedding model or engine is not installed"
 	}
 	filter, fargs, err := content.ScopeFilter(scope, kinds)
 	if err != nil {
 		return nil, ""
 	}
+	tag, dims := st.Active()
 	where := append([]string{"v.model = ?", "v.dims = ?"}, filter...)
-	args := append([]any{st.Model, st.Dims}, fargs...)
+	args := append([]any{tag, dims}, fargs...)
 	var have int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
 		JOIN content_items i ON i.id = c.item_id WHERE `+strings.Join(where, " AND ")+` LIMIT 1)`, args...).Scan(&have); err != nil || have == 0 {
 		return nil, ""
 	}
-	s.engine.SetThreads(st.Threads)
-	s.engine.SetCPUOnly(st.Accelerator == AcceleratorCPU)
-	s.engine.SetModel(s.ModelPath(model), model.SHA256)
-	raw, err := s.engine.Embed(ctx, []string{model.Prepare(Query, "", query)})
+	act.prepare(st.Threads)
+	raw, err := act.emb.Embed(ctx, []string{act.query(query)})
 	if err != nil || len(raw) != 1 {
 		return nil, unavailable
 	}
-	q, err := Shorten(raw[0], st.Dims)
+	q, err := fitVector(raw[0], dims, act.remote)
 	if err != nil {
 		return nil, unavailable
 	}

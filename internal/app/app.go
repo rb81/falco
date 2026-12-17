@@ -220,6 +220,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		Threads: 4, Idle: 5 * time.Minute})
 	a.Embed = embed.New(db, filepath.Join(o.DataDir, "models", "embeddings"), embedEngine)
 	a.Embed.ConfigureRuntime(engineRoot, o.EmbedServer)
+	a.Embed.SetKeys(sec)
 	a.recordSearch = recordsearch.New(pluginStore, a.Embed)
 
 	policy := toolpolicy.NewStore(db)

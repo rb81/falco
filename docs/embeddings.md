@@ -7,9 +7,10 @@ not a plugin: plugins never see them. Every chunk saved in the
 a vector. Keyword search works without them and is used whenever they are off
 or not ready.
 
-**Privacy.** Embeddings run on this machine. No text is sent to any other
-service. The only network use is an optional, user-started download of the
-model file itself.
+**Privacy.** By default embeddings run on this machine. No text is sent to any
+other service. The only network use is an optional, user-started download of
+the model file itself. An optional remote provider exists (see
+[Remote provider](#remote-provider)); it is off by default and needs consent.
 
 ## How it works
 
@@ -39,8 +40,9 @@ cache: clearing them loses nothing.
 | Vector size | 768 | 768, 512, 256 or 128. Smaller is cheaper to store and search. |
 | Threads | 4 | CPU cores for day-to-day indexing. |
 | Re-index threads | 4 | Used while a full rebuild runs. |
+| Provider | local | `local` or `remote`, see [Remote provider](#remote-provider). |
 
-Changing the model or the vector size clears all vectors and queues every chunk
+Changing the model, the vector size or the provider clears all vectors and queues every chunk
 again in one transaction (a rebuild). Changing threads or turning embeddings
 on or off does not. **Clear** (after a confirmation) deletes all vectors and starts indexing again,
 resuming a paused index; if embeddings are off, it only deletes. **Retry failed** queues failed chunks again.
@@ -51,6 +53,48 @@ has moved.
 `Service.Status` reports counts, the engine state, whether the model file is
 ready, download progress, speed over the last two minutes and an estimate of
 the time left.
+
+## Remote provider
+
+Off by default. Any service that speaks the common embeddings JSON protocol
+(`POST` with `input` and `model`, answer `data[].embedding`) can be used instead
+of the local engine. Code: `internal/embed/remote.go`. It sits behind the same
+`Embedder` interface, so the queue and search work as before.
+
+**Consent.** Text leaves the device, so nothing is sent until the user has
+ticked a box and confirmed a dialog that lists what is sent: chat messages,
+worker results and fetched pages, text of uploaded files, plugin record content
+fields, sender, subject and text of accepted mail, and each search question. The
+statement agreed to and the time are stored with the settings
+(`remote_consent`, `remote_consent_at`). Consent is checked again before every
+batch and every search; without it the worker fails with no request and no key
+is read. Held, rejected or blocked mail and secrets are never indexed, so they
+are never sent.
+
+**Test before saving.** `POST /api/embeddings/remote/test` sends one fixed
+sample (no user content) with the address, model and key typed on the page. It
+reports latency, the vector size and, for the current chunk count, an estimate:
+tokens (about a quarter of the bytes), time (batches times the measured
+latency) and cost (only when a price per million tokens is entered). Saving is
+accepted only for exactly the address and model that passed in the last 15
+minutes, and the vector size is taken from that test, not from the browser.
+Estimates are rough; the provider's own bill is what counts.
+
+**Keys and egress.** The API key goes into the [secrets store](secrets.md)
+(scope `embeddings`) and is never returned by the API (the state only says
+whether one is stored), logged or put in an error. Requests go through
+[httpegress](http-egress.md): https only, public hosts, only the saved host and
+port, no redirects, no proxies.
+
+**Sizes.** A provider's vector must have exactly the size seen in the test; a
+chunk answered with another size is marked `failed`, never stored. Vectors carry
+a tag made from the address and model, so vectors from different providers,
+models or sizes are never mixed. Changing the provider, address or model clears
+the vectors and re-embeds with progress; keyword search works meanwhile.
+
+**Back to local.** Choosing the local provider withdraws consent at once: the
+stored consent and key are deleted, provider vectors are cleared and the local
+engine rebuilds them. Choosing the provider again needs a new test and consent.
 
 ## The engine
 
@@ -180,7 +224,8 @@ switch, the model and vector size, the model file with a Download button (the
 host is shown first; nothing is fetched until it is pressed), the progress,
 rate and time left, failures, and the actions Pause or Resume, Clear and Retry failed.
 Changing the model or vector size asks for confirmation, because it clears the
-vectors and rebuilds them. The page is part of the core and is not reachable by
+vectors and rebuilds them. The Embedding provider card holds the remote option
+(address, model, key, price, Test, consent box and confirm dialog). The page is part of the core and is not reachable by
 plugins.
 
 ## Not here yet

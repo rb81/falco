@@ -1,9 +1,11 @@
 // Falco web UI: the Search index tab of the settings screen. Falco cuts all
 // stored text into pieces, and can also turn each piece into numbers (an
 // embedding) so a search finds passages by meaning. That happens on this
-// computer with a model it downloads once; no text is sent to any service.
-// This page shows and controls it: on or off, which model, progress, and the
-// actions to download, clear, rebuild and retry. See docs/embeddings.md.
+// computer with a model it downloads once; no text is sent to any service
+// unless the user chooses the optional remote provider, which needs a passed
+// test and explicit consent. This page shows and controls it: on or off, which
+// model or provider, progress, and the actions to download, clear, rebuild and
+// retry. See docs/embeddings.md.
 "use strict";
 
 // searchSize formats a byte count for people.
@@ -48,6 +50,8 @@ async function searchTab(box) {
 
   const model = () => d.models.find((m) => m.id === d.model) || d.models[0];
   const working = () => d.enabled && !d.paused && (d.pending > 0 || d.reindexing) && d.engine !== "error";
+  const remote = () => d.provider === "remote";
+  const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
   const downloading = () => d.download && !d.download.finished;
 
   // switchCard holds the on/off switch, the model choice and the privacy line.
@@ -66,6 +70,11 @@ async function searchTab(box) {
       if (ok) await act(h("span"), "…", "PUT", "/api/embeddings", { dims: Number(v) }, "Re-indexing started.");
       else dimsPick.value = String(d.dims);
     }, "Vector size");
+    if (remote()) {
+      return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
+        body: [settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
+          h("p", { class: "notice warn" }, "A remote provider is in use: the text listed below is sent to " + hostOf(d.remote_url) + " to be embedded. Switch back to this computer to stop that.")] });
+    }
     return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
       body: [
         settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
@@ -165,10 +174,70 @@ async function searchTab(box) {
     return form;
   }
 
+
+  // providerCard is the optional remote provider. Text leaves this computer
+  // only after the user has run the test, ticked the box and confirmed.
+  function providerCard() {
+    const stateLine = remote()
+      ? h("div", { class: "status-line" }, pill("Remote provider", "warn"), h("span", { class: "hint" }, "Text is sent to " + hostOf(d.remote_url) + ". Agreed " + new Date(d.remote_consent_at * 1000).toLocaleDateString() + "."))
+      : h("div", { class: "status-line" }, pill("This computer", "ok"), h("span", { class: "hint" }, "Nothing is sent anywhere. This is the default."));
+    const out = slotEl();
+    const url = input("url", remote() ? d.remote_url : "", { placeholder: "https://api.example.com/v1/embeddings", maxlength: "2048" });
+    const mdl = input("text", remote() ? d.remote_model : "", { maxlength: "200" });
+    const key = input("password", "", { autocomplete: "new-password", placeholder: d.remote_has_key ? "Saved. Leave empty to keep it." : "" });
+    const price = input("number", "", { min: "0", step: "any", inputmode: "decimal", placeholder: "Optional, for the cost estimate" });
+    const agree = checkbox(d.consent_text, false);
+    const kinds = h("ul", {}, d.consent_kinds.map((k) => h("li", {}, k)));
+    const save = h("button", { type: "submit", class: "btn primary", disabled: true }, remote() ? "Save changes" : "Use this provider");
+    let tested = false;
+    const sync = () => { save.disabled = !(tested && agree.box.checked); };
+    const stale = () => { tested = false; sync(); setSlot(out); };
+    for (const el of [url, mdl]) el.addEventListener("input", stale);
+    agree.box.addEventListener("change", sync);
+    const test = button("Test", async (e) => {
+      const r = await busy(e.currentTarget, "Testing…", () => api("POST", "/api/embeddings/remote/test",
+        { url: url.value.trim(), model: mdl.value.trim(), api_key: key.value, price_per_million: price.value === "" ? 0 : Number(price.value) }));
+      if (!r.ok) { tested = false; sync(); failIn(out, errMsg(r)); return; }
+      const t = r.data;
+      const cost = t.cost == null ? "Cost: enter a price per million tokens to estimate it." : "Estimated cost: about " + t.cost.toFixed(4) + " in the price's currency.";
+      tested = true; sync();
+      setSlot(out, h("p", { class: "notice ok", role: "status" }, "Works. " + t.dims + " numbers per piece, " + t.latency_ms + " ms for one request. Indexing " + t.chunks + " pieces (about " + t.tokens + " tokens) would take roughly " + Math.max(1, Math.round(t.seconds / 60)) + " min. " + cost + " Only a fixed sample was sent, none of your content."));
+    }, "");
+    const form = h("form", { class: "stack", "aria-label": "Remote embedding provider" },
+      h("div", { class: "form-grid" }, field("Address", url, "The provider's embeddings endpoint (https only)."), field("Model name", mdl, "As the provider names it."),
+        field("API key", key, "Stored encrypted on this computer and never shown again."), field("Price per million tokens", price, "Used only for the estimate.")),
+      out, h("div", { class: "notice warn" }, h("p", {}, "If you use this, text leaves this computer. It is sent to the address above:"), kinds), agree.el,
+      h("div", { class: "record-actions" }, test, save));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const ok = await confirmDialog("Send your text to " + hostOf(url.value.trim()) + "?", "Text will leave this computer: " + d.consent_kinds.join("; ") + ". Everything already indexed is cleared and embedded again by the provider. Keyword search keeps working meanwhile.", "Send text and re-index", true);
+      if (!ok) return;
+      const body = { provider: "remote", remote: { url: url.value.trim(), model: mdl.value.trim(), consent: agree.box.checked } };
+      if (key.value) body.remote.api_key = key.value;
+      if (await act(save, "Saving…", "PUT", "/api/embeddings", body, "Provider saved. Re-indexing started.")) key.value = "";
+    });
+    const back = remote() ? button("Switch back to this computer", async (e) => {
+      if (await confirmDialog("Stop sending text?", "Your agreement is withdrawn and the saved key is deleted. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true)) {
+        await act(e.currentTarget, "Switching…", "PUT", "/api/embeddings", { provider: "local" }, "Switched back. Nothing is sent anywhere now.");
+      }
+    }, "") : null;
+    return card({ title: "Embedding provider", hint: "Optional. Use an online service instead of the model on this computer.",
+      body: [stateLine, form], foot: back });
+  }
+
+  // cachedProvider keeps the provider form across the two-second refreshes so
+  // typing is not lost; it is rebuilt only when the saved provider changes.
+  let providerKey = "", providerEl = null;
+  function providerView() {
+    const k = [d.provider, d.remote_url, d.remote_model, d.remote_has_key, d.remote_consent_at].join("|");
+    if (k !== providerKey || !providerEl) { providerKey = k; providerEl = providerCard(); }
+    return providerEl;
+  }
+
   // draw rebuilds the page from the latest state and schedules the next poll.
   function draw() {
     clearTimeout(timer);
-    holder.replaceChildren(switchCard(), modelCard(), indexCard(), hardwareCard(), speedCard());
+    holder.replaceChildren(switchCard(), providerView(), remote() ? null : modelCard(), indexCard(), remote() ? null : hardwareCard(), speedCard());
     if (downloading() || working()) timer = setTimeout(refresh, 2000);
   }
   box.replaceChildren(holder);
