@@ -1,5 +1,6 @@
 // This file registers the item types the agent can show as cards in the chat
-// (see docs/refs.md): a channel message, an attached file and a contact. Each
+// (see docs/refs.md): a channel message, a file (a chat attachment or a Library
+// file) and a contact. Each
 // source reads one stored item and describes it in the neutral card shape. A
 // source knows adapters (channels, contacts), never a plugin or vendor.
 package app
@@ -14,15 +15,16 @@ import (
 	"falco/internal/attachments"
 	"falco/internal/channel"
 	"falco/internal/contacts"
+	"falco/internal/library"
 	"falco/internal/refs"
 )
 
 // newRefs builds the registry of showable item types.
-func newRefs(msgs *channel.Store, files *attachments.Store) *refs.Registry {
+func newRefs(msgs *channel.Store, files *attachments.Store, lib *library.Store) *refs.Registry {
 	r := refs.New()
 	r.Register("message", func(ctx context.Context, id string) (refs.Card, error) { return messageCard(ctx, msgs, id) })
 	r.Register("contact", func(ctx context.Context, id string) (refs.Card, error) { return contactCard(ctx, msgs.Contacts, id) })
-	r.Register("file", func(ctx context.Context, id string) (refs.Card, error) { return fileCard(ctx, files, id) })
+	r.Register("file", func(ctx context.Context, id string) (refs.Card, error) { return fileCard(ctx, files, lib, id) })
 	return r
 }
 
@@ -116,13 +118,15 @@ func contactCard(ctx context.Context, store *contacts.Store, id string) (refs.Ca
 // fileCard describes a file attached to a chat. An image is shown in the
 // dialog; a PDF shows its name and page count (its text is read by the agent
 // through the result tools).
-func fileCard(ctx context.Context, store *attachments.Store, id string) (refs.Card, error) {
-	if store == nil {
-		return refs.Card{}, refs.ErrNotFound
+func fileCard(ctx context.Context, store *attachments.Store, lib *library.Store, id string) (refs.Card, error) {
+	var a attachments.Attachment
+	var err error = attachments.ErrNotFound
+	if store != nil {
+		a, err = store.Meta(ctx, id)
 	}
-	a, err := store.Meta(ctx, id)
 	if errors.Is(err, attachments.ErrNotFound) {
-		return refs.Card{}, refs.ErrNotFound
+		// The agent also finds Library files by id, so try those next.
+		return libraryCard(ctx, lib, id)
 	}
 	if err != nil {
 		return refs.Card{}, err
@@ -137,4 +141,25 @@ func fileCard(ctx context.Context, store *attachments.Store, id string) (refs.Ca
 	}
 	c.Media = media
 	return c, nil
+}
+
+// libraryCard describes a Library file: its name, type, size and whether the
+// agent can read it yet. The original is not offered for download.
+func libraryCard(ctx context.Context, lib *library.Store, id string) (refs.Card, error) {
+	if lib == nil {
+		return refs.Card{}, refs.ErrNotFound
+	}
+	f, err := lib.Get(ctx, id)
+	if errors.Is(err, library.ErrNotFound) {
+		return refs.Card{}, refs.ErrNotFound
+	}
+	if err != nil {
+		return refs.Card{}, err
+	}
+	status := map[string]string{"ready": "Ready", "failed": "Failed: " + f.Reason, "converting": "Processing", "queued": "Queued"}[f.Status]
+	return refs.Card{
+		Title: f.Name, Subtitle: "Library file",
+		Fields: []refs.Field{{Label: "Type", Value: strings.ToUpper(f.Format)}, {Label: "Size", Value: fmt.Sprintf("%d KB", (f.Size+1023)/1024)}, {Label: "Status", Value: status}},
+		Media:  &refs.Media{Kind: "file", Name: f.Name, Size: int(f.Size)},
+	}, nil
 }

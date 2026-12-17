@@ -43,28 +43,30 @@ w.api = async (method, url, body) => {
   stop();
   const text = root.textContent.replace(/\s+/g, " ");
   check(root.querySelector("h1").textContent === "Library", "page head");
-  check(/2\.1 KiB|2 KiB/.test(text) && text.includes("of 1 GiB used"), "usage card says used of quota");
+  check(/2\.1 KiB|2 KiB/.test(text) && text.includes("of 1 GiB used"), "files heading says used of quota");
   check(text.includes("2 files"), "file count");
   const rows = root.querySelectorAll("tbody tr");
   check(rows.length === 2, "one row per file");
-  check(rows[0].textContent.includes("Ready") && rows[0].textContent.includes("PDF"), "status and type shown");
-  check(rows[0].querySelector('[title^="Preparing search"]'), "partial search preparation is shown");
+  check(rows[0].textContent.includes("Indexing") && rows[0].textContent.includes("PDF"), "status and type shown");
+  check(rows[0].querySelector('[title*="2 of 4 parts"]'), "partial search preparation is shown");
   check(rows[1].textContent.includes("Failed"), "failed status shown");
   check(root.textContent.includes("bad.docx: Password protected"), "failure reason shown in a notice");
-  check(rows[0].querySelector('button[aria-label="Delete report.pdf"]') && rows[0].querySelector('button[aria-label="Read report.pdf again"]'), "row actions are labelled");
+  check(rows[0].querySelector('button[aria-label="Delete report.pdf"]') && !rows[0].querySelector('button[aria-label^="Try processing"]'), "a ready file has Delete but no retry");
+  check(rows[1].querySelector('button[aria-label="Try processing bad.docx again"]'), "a failed file has a labelled Try again");
+  check(!text.includes("Reading") && !text.includes("Change"), "no vague Reading or Change wording");
   check(root.querySelector(".dropzone") && root.querySelector('input[type="file"]'), "drop zone and file picker exist");
   check(root.querySelector('[role="search"]'), "search form exists");
 
-  // Tags show as chips: Global, or one chip per workspace.
-  const chips = (row) => [...row.querySelectorAll(".tag-chip")].map((c) => c.textContent).join("|");
-  check(chips(rows[0]) === "Global" && rows[0].querySelector(".tag-chip.global"), "global file shows a Global chip");
-  check(chips(rows[1]) === "Work|Deleted workspace", "workspace file shows one chip per workspace: " + chips(rows[1]));
+  // "Used in" is one button whose text is the value.
+  const scope = (row) => row.querySelector(".scope-text").textContent;
+  check(scope(rows[0]) === "Global", "global file shows Global");
+  check(scope(rows[1]) === "Work, Deleted workspace", "workspace file lists its workspaces: " + scope(rows[1]));
   check(root.textContent.includes("bad.docx: one of its workspaces no longer exists."), "a gone workspace is noted");
 
   // The tag dialog is a multi-select with a Global option.
   const toasts = [];
   w.toast = (t) => toasts.push(t);
-  rows[0].querySelector('button[aria-label="Change who can use report.pdf"]').click();
+  rows[0].querySelector('button.scope-btn').click();
   await new Promise((r) => setTimeout(r, 20));
   const dlg = w.document.querySelector("dialog");
   const boxes = [...dlg.querySelectorAll('input[type="checkbox"]')];
@@ -82,7 +84,7 @@ w.api = async (method, url, body) => {
   check(!w.document.querySelector("dialog") && toasts.some((t) => t.includes("available in Work, Home")), "dialog closes and a toast says where");
 
   // Choosing Global sends global:true and clears the boxes.
-  rows[1].querySelector('button[aria-label^="Change who can use"]').click();
+  rows[1].querySelector('button.scope-btn').click();
   await new Promise((r) => setTimeout(r, 20));
   const dlg2 = w.document.querySelector("dialog");
   const b2 = [...dlg2.querySelectorAll('input[type="checkbox"]')];

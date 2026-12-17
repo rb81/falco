@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 
 	"falco/internal/channel"
 	"falco/internal/inbox"
+	"falco/internal/library"
+	"falco/internal/refs"
 	"falco/internal/storage"
 )
 
@@ -111,5 +114,31 @@ func TestQuietEventsStayOutOfTheList(t *testing.T) {
 	decode(t, c.must(http.StatusCreated, "POST", "/api/conversations", nil), &conv)
 	if !strings.Contains(c.must(http.StatusOK, "GET", "/api/conversations", nil), conv.ID) {
 		t.Fatal("a new chat was hidden")
+	}
+}
+
+// TestFileRefResolvesLibraryFiles checks the file ref also finds a Library
+// file by id (the agent cites those too), and still reports unknown ids.
+func TestFileRefResolvesLibraryFiles(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	lib := library.New(db)
+	f, _, err := lib.Add(ctx, "notes.txt", []byte("hello world"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := fileCard(ctx, nil, lib, f.ID)
+	if err != nil || c.Title != "notes.txt" || c.Subtitle != "Library file" || c.Media == nil || c.Media.Kind != "file" {
+		t.Fatalf("library card: %+v, %v", c, err)
+	}
+	if _, err := fileCard(ctx, nil, lib, "nope"); !errors.Is(err, refs.ErrNotFound) {
+		t.Fatalf("unknown id: %v", err)
+	}
+	if _, err := fileCard(ctx, nil, nil, f.ID); !errors.Is(err, refs.ErrNotFound) {
+		t.Fatalf("no library: %v", err)
 	}
 }

@@ -103,7 +103,7 @@ const delegationPolicy = " Answer simple questions and quick lookups yourself. D
 // them out. The chat draws each marker as a card the user can open.
 const refPolicy = " Never copy a stored message, file or contact into your reply, and never quote it or list " +
 	"its sender, subject or body when you ask the user about it. Put a line on its own instead: " +
-	"![label](ref:TYPE/ID), with TYPE message (a message id), file (an attachment id) or contact (a person id). " +
+	"![label](ref:TYPE/ID), with TYPE message (a message id), file (an attachment or Library file id) or contact (a person id). " +
 	"The user opens the card to read it. Add at most a sentence of your own, such as what you need decided."
 
 // eventPolicy tells the orchestrator how to handle an event: something that
