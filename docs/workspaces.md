@@ -38,3 +38,5 @@ workspace, also newest activity first, with no visible heading. A chat with new
 activity moves to the top of its list within a couple of seconds.
 Tests: `internal/workspaces`, `internal/storage`, `internal/orchestrator`,
 `internal/app`.
+
+The workspace settings dialog has a Library files section to add, remove and re-tag the workspace's files; see [library](library.md).

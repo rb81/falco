@@ -1,7 +1,8 @@
 // Falco web UI: workspaces. A workspace groups chats and carries its own
 // instructions for the chat agent. This file loads the workspace list, draws
 // the grouped sidebar, and has the dialogs to create, change, delete and move
-// chats. Workers never see workspace instructions (docs/workspaces.md).
+// chats, and the Library files section of the workspace settings.
+// Workers never see workspace instructions (docs/workspaces.md).
 // The chat list itself is in chat-list.js.
 "use strict";
 
@@ -112,6 +113,7 @@ const Workspaces = {
       const text = textarea(w.instructions, 8, { maxlength: MAX_WS_TEXT, placeholder: "Rules and background for chats in this workspace" });
       const count = h("span", {});
       const slot = h("div", {});
+      const library = this.libraryPanel(id, (n) => { w.library_files = n; });
       const save = h("button", { type: "submit", class: "btn primary" }, "Save");
       const update = () => {
         const n = byteLength(text.value);
@@ -135,6 +137,7 @@ const Workspaces = {
         field("Name", name),
         field("Instructions", text, "Added after your personality and general instructions, for the agent in this workspace's chats only. Workers never see them."),
         h("p", { class: "hint", "aria-live": "polite" }, count),
+        library,
         h("div", { class: "row between" }, del, dialogFoot(button("Cancel", () => done(null), "ghost"), save)));
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -147,6 +150,98 @@ const Workspaces = {
     if (!saved) return;
     await Convs.load();
     toast(saved === "deleted" ? "Workspace deleted. Its chats were kept." : "Workspace saved.");
+  },
+
+  // libraryPanel builds the "Library files" section of the workspace settings:
+  // the workspace's own files with their status, a button to add files to it, a
+  // way to move a global file in, and per-file Remove and Make global. Files go
+  // through the same Library API as the Library page, tagged with this
+  // workspace. A chat in the workspace sees these files plus the global ones.
+  // onCount(n) reports how many files the workspace holds. The panel refreshes
+  // itself while files are being read and stops once it leaves the page.
+  libraryPanel(id, onCount) {
+    const notes = h("div", { class: "stack" });
+    const box = h("div", {});
+    const picker = h("input", { type: "file", multiple: true, hidden: true, accept: LIB_ACCEPT, "aria-label": "Files to add to this workspace" });
+    const moveBox = h("div", { class: "lib-move" });
+    let max = 0, files = [], shown = "", pick = "";
+    const failed = (text) => notes.append(h("p", { class: "notice bad", role: "alert" }, text));
+
+    // load fetches this workspace's files and redraws when something changed.
+    const load = async () => {
+      const r = await api("GET", "/api/library?limit=200&workspace=" + encodeURIComponent(id));
+      if (!r.ok) { shown = ""; box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+      files = r.data.files;
+      max = r.data.max_file_bytes;
+      onCount(r.data.files_matching);
+      const sig = JSON.stringify(files);
+      if (sig === shown) return;
+      shown = sig;
+      draw();
+      drawMove();
+    };
+    const reload = () => { shown = ""; return load(); };
+
+    // draw shows the files, or a short line when there are none.
+    const draw = () => {
+      if (!files.length) { box.replaceChildren(h("p", { class: "hint" }, "No files yet. Add files here, or move a global file in.")); return; }
+      const makeGlobal = (f) => button("Make global", async () => {
+        const r = await api("PUT", "/api/library/" + f.id, { workspace_id: "" });
+        if (!r.ok) { toast(errMsg(r), "bad"); return; }
+        toast(f.name + " is now global.");
+        reload();
+      }, "small ghost", { "aria-label": "Make " + f.name + " global" });
+      box.replaceChildren(...libNotices(files), libTable(files, { reload, tags: () => [], fixed: true, extra: makeGlobal }));
+    };
+
+    // drawMove offers the global files that can be moved into this workspace.
+    const drawMove = async () => {
+      const r = await api("GET", "/api/library?limit=200&workspace=global");
+      if (!r.ok) { moveBox.replaceChildren(); return; }
+      const list = r.data.files;
+      if (!list.length) { moveBox.replaceChildren(); return; }
+      if (!list.some((f) => f.id === pick)) pick = "";
+      const choice = select([{ value: "", label: "Choose a global file" }].concat(list.map((f) => ({ value: f.id, label: f.name }))), pick, (v) => { pick = v; go.disabled = !v; }, "Global file to move here");
+      const go = button("Move here", async () => {
+        const r2 = await api("PUT", "/api/library/" + pick, { workspace_id: id });
+        if (!r2.ok) { toast(errMsg(r2), "bad"); return; }
+        toast("Moved into this workspace. It is no longer global.");
+        pick = "";
+        reload();
+      }, "");
+      go.disabled = !pick;
+      moveBox.replaceChildren(h("div", { class: "field" }, h("span", { class: "label" }, "Move a global file here"), h("div", { class: "row" }, choice.el, go)));
+    };
+
+    // upload sends the chosen files one after another, tagged with this workspace.
+    const upload = async (picked) => {
+      notes.replaceChildren();
+      for (const file of picked) {
+        if (max && file.size > max) { failed(file.name + " is over " + libSize(max) + "."); continue; }
+        const r = await api("POST", "/api/library?name=" + encodeURIComponent(file.name) + "&workspace=" + encodeURIComponent(id), file, "application/octet-stream");
+        if (!r.ok) failed(file.name + ": " + errMsg(r));
+        else if (r.data.duplicate) toast(file.name + " is already in the Library.", "info");
+        else toast("Added " + file.name + ". It is being read.");
+      }
+      reload();
+    };
+    picker.addEventListener("change", () => { const picked = Array.from(picker.files); picker.value = ""; upload(picked); });
+
+    const el = h("section", { class: "lib-panel" },
+      h("div", { class: "section-head" },
+        h("div", {}, h("h3", {}, "Library files"), h("p", { class: "hint" }, "Chats in this workspace can read these files and the global ones. Other workspaces cannot.")),
+        button("Add files", () => picker.click(), "small")),
+      notes, box, moveBox, picker);
+    load();
+    // Refresh quickly while files are being read, and stop when the dialog closes.
+    const tick = async () => {
+      if (!el.isConnected) return;
+      if (!document.hidden) await load();
+      const reading = files.some((f) => f.status === "queued" || f.status === "converting");
+      setTimeout(tick, reading ? 3000 : 15000);
+    };
+    setTimeout(tick, 3000);
+    return el;
   },
 
   // libraryChoice asks what happens to the workspace's Library files. There is

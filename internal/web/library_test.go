@@ -1,5 +1,5 @@
-// Tests the Library API: upload, duplicate, errors, listing with usage,
-// search, retagging, re-index and delete.
+// Tests the Library API: upload, duplicate, errors, listing with usage and
+// workspace filters, search, retagging, re-index and delete.
 package web
 
 import (
@@ -121,5 +121,53 @@ func TestLibraryUploadLimit(t *testing.T) {
 	}
 	if got := uploadBodyLimit("/api/library/abc/reindex"); got != 0 {
 		t.Fatalf("other library paths keep the small limit: %d", got)
+	}
+}
+
+// TestLibraryListFilter checks that ?workspace= narrows the listing to one
+// workspace's files or to the global ones, that a file can move between them
+// with the tag endpoint, and that the unfiltered list still shows everything.
+func TestLibraryListFilter(t *testing.T) {
+	do, _, wid := libraryHarness(t)
+	do("POST", "/api/library?name=global.txt", "a file for everyone")
+	do("POST", "/api/library?name=work.txt&workspace="+wid, "a file for work only")
+	names := func(query string) (string, float64, float64) {
+		code, out := do("GET", "/api/library"+query, "")
+		if code != 200 {
+			t.Fatalf("list %q: %d %v", query, code, out)
+		}
+		var got []string
+		for _, f := range out["files"].([]any) {
+			got = append(got, f.(map[string]any)["name"].(string))
+		}
+		return strings.Join(got, ","), out["files_matching"].(float64), out["files_total"].(float64)
+	}
+	if got, matching, total := names("?workspace="+wid); got != "work.txt" || matching != 1 || total != 2 {
+		t.Fatalf("workspace filter: %q %v %v", got, matching, total)
+	}
+	if got, matching, _ := names("?workspace=global"); got != "global.txt" || matching != 1 {
+		t.Fatalf("global filter: %q %v", got, matching)
+	}
+	if _, matching, _ := names("?workspace=0123456789abcdef0123456789abcdef"); matching != 0 {
+		t.Fatalf("unknown workspace should list nothing, got %v", matching)
+	}
+	if _, matching, total := names(""); matching != 2 || total != 2 {
+		t.Fatalf("unfiltered: %v %v", matching, total)
+	}
+
+	// Moving the global file into the workspace and back.
+	_, out := do("GET", "/api/library?workspace=global", "")
+	id := out["files"].([]any)[0].(map[string]any)["id"].(string)
+	if code, _ := do("PUT", "/api/library/"+id, `{"workspace_id":"`+wid+`"}`); code != 200 {
+		t.Fatal("move into workspace failed")
+	}
+	if got, _, _ := names("?workspace=" + wid); !strings.Contains(got, "global.txt") {
+		t.Fatalf("moved file missing from workspace: %q", got)
+	}
+	if code, _ := do("PUT", "/api/library/"+id, `{"workspace_id":""}`); code != 200 {
+		t.Fatal("move to global failed")
+	}
+	if got, _, _ := names("?workspace=global"); got != "global.txt" {
+		t.Fatalf("file did not become global: %q", got)
 	}
 }

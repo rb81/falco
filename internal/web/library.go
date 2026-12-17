@@ -73,7 +73,10 @@ func (s *Server) libraryFailure(w http.ResponseWriter, err error) {
 	}
 }
 
-// listLibrary returns every file, newest first, with usage against the quota.
+// listLibrary returns files newest first, with usage against the quota. By
+// default it lists every file; ?workspace=<id> lists only that workspace's files
+// and ?workspace=global only the global ones. "files_matching" counts the
+// files the filter selects, "files_total" all files held.
 func (s *Server) listLibrary(w http.ResponseWriter, r *http.Request) {
 	offset, limit := 0, 200
 	if v := r.URL.Query().Get("offset"); v != "" {
@@ -82,7 +85,20 @@ func (s *Server) listLibrary(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("limit"); v != "" {
 		limit, _ = strconv.Atoi(v)
 	}
-	files, err := s.d.Library.List(r.Context(), library.Visible{All: true}, offset, limit)
+	vis := library.Visible{All: true}
+	switch ws := r.URL.Query().Get("workspace"); ws {
+	case "":
+	case "global":
+		vis = library.Visible{Only: true}
+	default:
+		vis = library.Visible{Only: true, Workspace: ws}
+	}
+	files, err := s.d.Library.List(r.Context(), vis, offset, limit)
+	if err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	matching, err := s.d.Library.Count(r.Context(), vis)
 	if err != nil {
 		s.libraryFailure(w, err)
 		return
@@ -97,7 +113,7 @@ func (s *Server) listLibrary(w http.ResponseWriter, r *http.Request) {
 		out = append(out, s.toLibraryJSON(f))
 	}
 	s.json(w, http.StatusOK, map[string]any{
-		"files": out, "files_total": usage.Files, "bytes": usage.Bytes, "quota": usage.Quota,
+		"files": out, "files_total": usage.Files, "files_matching": matching, "bytes": usage.Bytes, "quota": usage.Quota,
 		"max_file_bytes": library.MaxFileBytes,
 	})
 }

@@ -52,7 +52,7 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 
 | Request | Result |
 |---|---|
-| `GET /api/library?offset&limit` | files (newest first, at most 500), `files_total`, `bytes`, `quota`, `max_file_bytes` |
+| `GET /api/library?offset&limit&workspace` | files (newest first, at most 500), `files_total`, `files_matching`, `bytes`, `quota`, `max_file_bytes`. `workspace` is a workspace id (only its files) or `global` (only global files); without it every file is listed |
 | `POST /api/library?name&workspace` | 201 with the file, or 200 with `duplicate: true` |
 | `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword or meaning |
 | `PUT /api/library/{id}` | body `{"workspace_id": ""}` sets or clears the tag |
@@ -62,3 +62,5 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 Errors: 413 too large, 415 unsupported or legacy type, 507 over quota, 404 unknown file or workspace, 409 too many files.
 
 The Library page (sidebar, below Contacts) is laid out like Tasks and Contacts: a page head with Add files, a Space card (used against the quota, file count), a drop zone with the workspace to add to, a Search card (exact words, meaning or automatic), and a table of files. Each row shows the name, status (Waiting, Reading, Ready, Failed), type, size, who can use the file (global or a workspace), and Read again and Delete buttons. Failed, cut-short and orphaned files get a notice above the table; meaning-search progress is on the status pill. The page refreshes while files are being read.
+
+The workspace settings dialog also has a **Library files** section. It lists that workspace's files with their status, adds files tagged with the workspace, moves a global file in (the file then stops being global), makes a file global again, and removes files. It uses the endpoints above, so a chat in the workspace still sees that workspace's files plus the global ones.

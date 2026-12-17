@@ -273,12 +273,21 @@ type Visible struct {
 	Workspace string
 	// All shows every file (the Library page, which belongs to the user).
 	All bool
+	// Only narrows the listing to exactly one tag: the Workspace's own files, or
+	// the global ones when Workspace is empty. It is for the settings screens.
+	Only bool
 }
 
 // where returns the SQL condition for a visibility on the files table "f".
 func (v Visible) where() (string, []any) {
 	if v.All {
 		return "1 = 1", nil
+	}
+	if v.Only {
+		if v.Workspace == "" {
+			return "f.workspace_id IS NULL", nil
+		}
+		return "f.workspace_id = ?", []any{v.Workspace}
 	}
 	return "(f.workspace_id IS NULL OR f.workspace_id = ?)", []any{v.Workspace}
 }
@@ -304,6 +313,16 @@ func (s *Store) List(ctx context.Context, v Visible, offset, limit int) ([]File,
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// Count returns how many files the visibility allows.
+func (s *Store) Count(ctx context.Context, v Visible) (int, error) {
+	cond, args := v.where()
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM library_files f WHERE `+cond, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count library files: %w", err)
+	}
+	return n, nil
 }
 
 // HasFiles reports whether the library holds any ready file the visibility allows.
