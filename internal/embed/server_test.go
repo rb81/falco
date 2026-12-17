@@ -65,6 +65,11 @@ func fakeEngine() {
 			w.WriteHeader(401)
 			return
 		}
+		// A model named "gpu500" stands for a GPU that starts but then errors.
+		if strings.Contains(fs.Lookup("m").Value.String(), "gpu500") && *device != "none" {
+			w.WriteHeader(500)
+			return
+		}
 		var in struct{ Input []string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		type item struct {
@@ -250,5 +255,27 @@ func TestServerFallsBackToCPU(t *testing.T) {
 	}
 	if _, err := s.Embed(context.Background(), []string{"hello"}); err != nil || s.Note() != "" {
 		t.Fatalf("cpu only: %v %q", err, s.Note())
+	}
+}
+
+// TestServerSwitchesToCPUWhenGPUErrors checks a GPU that starts but then fails
+// a request makes the engine fall back to the CPU and answer the same batch.
+func TestServerSwitchesToCPUWhenGPUErrors(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := filepath.Join(t.TempDir(), "gpu500.gguf")
+	if err := os.WriteFile(model, []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(ServerConfig{Binary: exe, ModelPath: model, ModelSHA256: hashOf(t, model), Threads: 1})
+	t.Cleanup(s.Stop)
+	out, err := s.Embed(context.Background(), []string{"hello"})
+	if err != nil || len(out) != 1 {
+		t.Fatalf("batch not answered after the switch: %v", err)
+	}
+	if !strings.Contains(s.Note(), "CPU is used instead") {
+		t.Fatalf("note %q", s.Note())
 	}
 }

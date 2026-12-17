@@ -88,7 +88,23 @@ type proc struct {
 	workdir string
 	done    chan struct{}
 	stderr  *tail
+	// gpu is true when the engine was started with the GPU allowed.
+	gpu bool
 }
+
+// errFault marks a failure of the engine itself (a server error, a crash or no
+// answer in time), as opposed to a text it refused. On the GPU path it makes
+// Falco switch to the CPU.
+var errFault = errors.New("the embedding engine failed")
+
+// gpuCallTimeout bounds one batch on the GPU path. A GPU that hangs would
+// otherwise stall indexing for the full client timeout.
+const gpuCallTimeout = 2 * time.Minute
+
+// gpuWindow caps the engine's window on the GPU path. A very large window
+// makes the GPU reserve a huge scratch area that small graphics chips cannot
+// serve well; chunks are far shorter than this.
+const gpuWindow = 4096
 
 // NewServer returns a supervisor. Nothing starts until the first Embed.
 func NewServer(cfg ServerConfig) *Server {
@@ -209,8 +225,27 @@ func (s *Server) Embed(ctx context.Context, inputs []string) ([][]float32, error
 		return nil, err
 	}
 	out, err := s.call(ctx, p, inputs)
+	if err != nil && p.gpu && errors.Is(err, errFault) && ctx.Err() == nil {
+		// The GPU path broke: switch to the CPU and try the batch again.
+		s.fallBack(p, err)
+		if p, err = s.ensure(ctx); err == nil {
+			out, err = s.call(ctx, p, inputs)
+		}
+	}
 	s.touch()
 	return out, err
+}
+
+// fallBack turns the GPU off after p failed on it, stops p, and records why.
+func (s *Server) fallBack(p *proc, cause error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proc != p {
+		return
+	}
+	s.gpuFailed = true
+	s.note = "The GPU failed while embedding, so the CPU is used instead: " + cause.Error()
+	s.stopLocked()
 }
 
 // touch restarts the idle countdown after a use.
@@ -236,6 +271,11 @@ func (s *Server) call(ctx context.Context, p *proc, inputs []string) ([][]float3
 	if err != nil {
 		return nil, err
 	}
+	if p.gpu {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, gpuCallTimeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/v1/embeddings", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -244,7 +284,7 @@ func (s *Server) call(ctx context.Context, p *proc, inputs []string) ([][]float3
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("embedding engine unreachable: %w", err)
+		return nil, fmt.Errorf("%w: no answer (%v)", errFault, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -255,7 +295,7 @@ func (s *Server) call(ctx context.Context, p *proc, inputs []string) ([][]float3
 		return nil, fmt.Errorf("%w (status %d)", ErrRejected, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("embedding engine failed (status %d)", resp.StatusCode)
+		return nil, fmt.Errorf("%w (status %d): %s", errFault, resp.StatusCode, lastText(p.stderr.String(), 300))
 	}
 	var reply struct {
 		Data []struct {
@@ -375,7 +415,11 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 		_ = os.RemoveAll(workdir)
 		return nil, err
 	}
-	window := strconv.Itoa(cfg.ContextTokens)
+	ctxTokens := cfg.ContextTokens
+	if !cfg.CPUOnly && ctxTokens > gpuWindow {
+		ctxTokens = gpuWindow
+	}
+	window := strconv.Itoa(ctxTokens)
 	args := []string{"--embeddings", "--pooling", "mean", "--host", "127.0.0.1", "--port", strconv.Itoa(port),
 		"--api-key-file", keyFile, "--no-webui", "--offline",
 		"-c", window, "-b", window, "-ub", window,
@@ -399,7 +443,7 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 		}
 		return nil, fmt.Errorf("start embedding engine: %w", err)
 	}
-	p := &proc{cmd: cmd, port: port, key: key, workdir: workdir, done: make(chan struct{}), stderr: errs}
+	p := &proc{cmd: cmd, port: port, key: key, workdir: workdir, done: make(chan struct{}), stderr: errs, gpu: !cfg.CPUOnly}
 	go func() { _ = cmd.Wait(); close(p.done) }()
 	if err := s.waitReady(ctx, p); err != nil {
 		killGroup(cmd)
@@ -494,4 +538,13 @@ func (t *tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return strings.Join(strings.Fields(strings.ToValidUTF8(string(t.buf), "")), " ")
+}
+
+// lastText returns the last n bytes of s, cut on a character boundary, so an
+// error can show the end of the engine's own log.
+func lastText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[len(s)-n:], "")
 }

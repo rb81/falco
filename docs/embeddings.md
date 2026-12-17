@@ -126,8 +126,12 @@ page says what is usually missing, read from the machine:
 - **No Vulkan driver:** the image needs the Vulkan loader and your GPU's driver
   (Debian: `libvulkan1 mesa-vulkan-drivers`; Intel and AMD GPUs use Mesa).
 
-If the engine will not start with the GPU, Falco tries once on the CPU, keeps
-using the CPU, and shows the reason on the page until the choice changes. The
+If the engine will not start with the GPU, or fails or stops answering during a
+batch (a server error, a crash, or no reply within two minutes), Falco switches
+to the CPU, repeats that batch there, keeps using the CPU, and shows the reason
+(with the end of the engine's log) on the page until the choice changes. On the
+GPU path the engine's window is capped at 4096 tokens, because a very large
+window makes small graphics chips reserve a huge scratch area. The
 GPU path is local, like everything else here. NVIDIA's proprietary driver is
 not covered by this build; use CPU only there. The GPU speed-up depends on the
 hardware and has not been measured on every setup. Threads apply to the CPU path.
