@@ -61,6 +61,9 @@ async function settingsView(root, tabId) {
   const pagesReply = await api("GET", "/api/adapters");
   let tabs = settingsTabs(pagesReply.ok ? pagesReply.data.adapters || [] : []);
   const tab = tabs.find((t) => t.id === tabId) || tabs[0];
+  // The top bar says just "Settings" (set by route); the tab's own title is in the
+  // page head, and the window title carries both so history and tabs make sense.
+  document.title = tab.label + " · Settings · Falco";
   const list = h("div", { class: "tabs", role: "tablist", "aria-orientation": "vertical", "aria-label": "Settings sections" });
   const panel = h("div", { class: "tabpanel panel", role: "tabpanel", id: "tabpanel", "aria-labelledby": "tab-" + tab.id, tabindex: "-1" });
   let buttons = [];

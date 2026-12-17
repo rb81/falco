@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-// TestVoiceScriptsInNode runs jstest/voice.test.js, jstest/voice-tab.test.js and jstest/settings-cards.test.js, jstest/artifacts.test.js jstest/speaker.test.js, jstest/chat.test.js and jstest/bench.test.js jstest/voice-worker.test.js jstest/silence.test.js jstest/popup.test.js jstest/library.test.js and jstest/workspace-library.test.js.
+// TestVoiceScriptsInNode runs jstest/voice.test.js, jstest/voice-tab.test.js and jstest/settings-cards.test.js, jstest/artifacts.test.js jstest/speaker.test.js, jstest/chat.test.js and jstest/bench.test.js jstest/voice-worker.test.js jstest/silence.test.js jstest/popup.test.js jstest/library.test.js jstest/workspace-library.test.js and jstest/settings-title.test.js.
 func TestVoiceScriptsInNode(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	for _, f := range []string{"jstest/voice.test.js", "jstest/voice-tab.test.js", "jstest/settings-cards.test.js", "jstest/artifacts.test.js", "jstest/speaker.test.js", "jstest/chat.test.js", "jstest/bench.test.js", "jstest/voice-worker.test.js", "jstest/silence.test.js", "jstest/popup.test.js", "jstest/library.test.js", "jstest/workspace-library.test.js"} {
+	for _, f := range []string{"jstest/voice.test.js", "jstest/voice-tab.test.js", "jstest/settings-cards.test.js", "jstest/artifacts.test.js", "jstest/speaker.test.js", "jstest/chat.test.js", "jstest/bench.test.js", "jstest/voice-worker.test.js", "jstest/silence.test.js", "jstest/popup.test.js", "jstest/library.test.js", "jstest/workspace-library.test.js", "jstest/settings-title.test.js"} {
 		if out, err := exec.Command(node, f).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", f, err, out)
 		}

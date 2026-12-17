@@ -259,3 +259,5 @@ A worker preset can be saved without the capability check (`skip_test: true`; th
 ## Attachments
 
 The composer has a paperclip and accepts dropped files. Files upload one at a time and show as chips; see [attachments](attachments.md) for the endpoints and limits. The paperclip is hidden in voice mode.
+
+On every settings page the top bar says just "Settings"; the tab's own title is the page heading (the only `h1`), and the window title reads "<Tab> · Settings · Falco".
