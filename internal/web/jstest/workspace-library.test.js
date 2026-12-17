@@ -141,6 +141,36 @@ w.confirmDialog = async () => true;
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/g1" && c[2].remove_workspace === "w1" && c[2].when_last === "global"), "choice is sent as when_last");
 
+  // Deleting the workspace: only files that belong to it alone need a choice.
+  ev("globalThis.Convs = { load() {} }");
+  let orphans = 2;
+  const base = w.api;
+  w.api = async (method, url, body) => {
+    if (method === "GET" && url === "/api/workspaces/w1") return { ok: true, data: { id: "w1", name: "Work", instructions: "", library_files: orphans } };
+    if (method === "DELETE" && url.startsWith("/api/workspaces/")) { calls.push([method, url, body]); return { ok: true, data: {} }; }
+    return base(method, url, body);
+  };
+  const openDelete = async () => {
+    ev('Workspaces.settings("w1")');
+    await tick(); await tick();
+    [...w.document.querySelectorAll("dialog button")].find((b) => b.textContent === "Delete workspace").click();
+    await tick(); await tick();
+  };
+  await openDelete();
+  let dlgs = [...w.document.querySelectorAll("dialog")];
+  let ask = dlgs[dlgs.length - 1];
+  check(ask.textContent.includes("2 Library files belong only to this workspace") && ask.textContent.includes("shared with other workspaces just leave"), "delete asks about the orphaned files: " + ask.textContent);
+  [...ask.querySelectorAll("button")].find((b) => b.textContent === "Keep files as global").click();
+  await tick(); await tick();
+  check(calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1?library=promote"), "promote choice is sent");
+  [...w.document.querySelectorAll("dialog")].forEach((d) => d.remove());
+  orphans = 0;
+  let asked = "";
+  w.confirmDialog = async (t) => { asked = t; return true; };
+  calls.length = 0;
+  await openDelete();
+  check(asked === "Delete this workspace?" && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1"), "no orphaned files: plain confirm, no library choice");
+
   console.log("workspace-library.test.js: " + n + " checks passed");
   process.exit(0);
 })();
