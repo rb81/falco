@@ -79,7 +79,7 @@ pinned size and SHA-256 before using it (a mismatch deletes the file):
 
 | Part | From | Size | Kept in |
 | --- | --- | --- | --- |
-| Engine: the official prebuilt llama.cpp CPU release `b13368` (built from commit `7b923e60`) for Linux x86-64 or ARM64 | `github.com/ggml-org/llama.cpp` releases | 20 to 25 MB | `<data>/runtime/b13368/` |
+| Engine: the official prebuilt llama.cpp Vulkan release `b13368` (built from commit `7b923e60`) for Linux x86-64 or ARM64 | `github.com/ggml-org/llama.cpp` releases | 24 to 29 MB | `<data>/runtime/b13368-vulkan/` |
 | Model `embeddinggemma-2-Q8_0.gguf` (Apache-2.0), SHA-256 `2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135` | `huggingface.co` | about 310 MB | `<data>/models/embeddings/` |
 
 From the engine archive Falco unpacks only `llama-server`, its licence and its
@@ -110,6 +110,27 @@ Measured with this model on one host: about 1.7 chunks per second on 2 cores and
 3.3 on 4 (1000-character chunks), roughly linear in cores. 10,000 chunks take
 about 1.6 hours on 2 cores. Plan for the first full index to take time; new
 content is embedded newest first.
+
+## GPU
+
+The engine is the Vulkan build, so one download covers both cases. With a GPU
+and its Vulkan driver visible it uses the GPU; otherwise it runs on the CPU.
+Settings > System > Search index > Hardware shows which, using the engine's own
+`--list-devices`, and lets you choose **CPU only**. When no GPU is found, the
+page says what is usually missing, read from the machine:
+
+- **No device:** in a container, pass the render device in (Podman:
+  `--device /dev/dri`).
+- **Device not openable:** give the container the device's group (Podman:
+  `--group-add keep-groups`).
+- **No Vulkan driver:** the image needs the Vulkan loader and your GPU's driver
+  (Debian: `libvulkan1 mesa-vulkan-drivers`; Intel and AMD GPUs use Mesa).
+
+If the engine will not start with the GPU, Falco tries once on the CPU, keeps
+using the CPU, and shows the reason on the page until the choice changes. The
+GPU path is local, like everything else here. NVIDIA's proprietary driver is
+not covered by this build; use CPU only there. The GPU speed-up depends on the
+hardware and has not been measured on every setup. Threads apply to the CPU path.
 
 ## Limits
 

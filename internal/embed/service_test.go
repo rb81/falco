@@ -32,6 +32,7 @@ type stubEngine struct {
 	// the dimension of every topic word it contains, so related texts match.
 	topics  map[string]int
 	stopped bool
+	cpuOnly bool
 }
 
 // Embed answers one vector of 768 values per input.
@@ -76,6 +77,8 @@ func (e *stubEngine) Embed(ctx context.Context, in []string) ([][]float32, error
 
 func (e *stubEngine) SetThreads(n int)          { e.mu.Lock(); e.threads = n; e.mu.Unlock() }
 func (e *stubEngine) SetModel(path, sha string) {}
+func (e *stubEngine) SetCPUOnly(on bool)        { e.mu.Lock(); e.cpuOnly = on; e.mu.Unlock() }
+func (e *stubEngine) Note() string              { return "" }
 func (e *stubEngine) State() (string, string)   { return "ready", "" }
 func (e *stubEngine) Stop()                     { e.mu.Lock(); e.stopped = true; e.mu.Unlock() }
 

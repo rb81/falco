@@ -23,6 +23,8 @@ func (idleEngine) SetThreads(int)                                       {}
 func (idleEngine) SetModel(string, string)                              {}
 func (idleEngine) State() (string, string)                              { return "off", "" }
 func (idleEngine) Stop()                                                {}
+func (idleEngine) SetCPUOnly(bool)                                      {}
+func (idleEngine) Note() string                                         { return "" }
 
 // embedServer builds a bare server around a real service and database.
 func embedServer(t *testing.T) *Server {
@@ -63,6 +65,12 @@ func TestEmbeddingsEndpoints(t *testing.T) {
 	}
 	if code, _ = call(t, s, "PUT", "/api/embeddings", `{"model":"nope"}`); code != 400 {
 		t.Fatalf("unknown model: %d", code)
+	}
+	if code, _ = call(t, s, "PUT", "/api/embeddings", `{"accelerator":"quantum"}`); code != 400 {
+		t.Fatalf("unknown accelerator: %d", code)
+	}
+	if code, st = call(t, s, "PUT", "/api/embeddings", `{"accelerator":"cpu"}`); code != 200 || st.Accelerator != "cpu" {
+		t.Fatalf("cpu only: %d %+v", code, st)
 	}
 	if code, _ = call(t, s, "PUT", "/api/embeddings", `{"threads":0}`); code != 400 {
 		t.Fatalf("zero threads: %d", code)

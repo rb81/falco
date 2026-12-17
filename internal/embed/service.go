@@ -36,6 +36,8 @@ type Engine interface {
 	Embedder
 	SetThreads(n int)
 	SetModel(path, sha string)
+	SetCPUOnly(on bool)
+	Note() string
 	State() (state, detail string)
 	Stop()
 }
@@ -56,6 +58,10 @@ type Service struct {
 	lastErr string
 	done    []time.Time        // when recent chunks finished, for the speed figure
 	cancel  context.CancelFunc // stops the batch in flight, if any
+	// devices are the GPUs the engine at devicesFor reported (see accel.go).
+	devices    []string
+	devicesFor string
+	devicesAt  time.Time
 }
 
 // interrupt cancels the batch being embedded right now, so a pause takes
@@ -146,6 +152,7 @@ func (s *Service) step(ctx context.Context) (bool, error) {
 		threads = st.ReindexThreads
 	}
 	s.engine.SetThreads(threads)
+	s.engine.SetCPUOnly(st.Accelerator == AcceleratorCPU)
 	s.engine.SetModel(s.ModelPath(model), model.SHA256)
 
 	batch, err := s.claim(ctx)
@@ -326,6 +333,10 @@ type Status struct {
 	ETASeconds int
 	// LastError is the latest transient problem, such as a missing model file.
 	LastError string
+	// Hardware says which GPUs the engine sees and what it runs on. Note is set
+	// when a GPU start failed and the CPU took over.
+	Hardware Hardware
+	Note     string
 }
 
 // Status gathers the settings, counts, engine state and progress.
@@ -341,6 +352,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	out := Status{Settings: st, Counts: counts, Download: s.Downloading()}
 	out.Engine, out.Detail = s.engine.State()
 	out.EngineReady, out.EngineSupported = s.EngineReady(), s.EngineSupported()
+	out.Hardware, out.Note = s.Hardware(ctx, st), s.engine.Note()
 	if m, ok := Lookup(st.Model); ok {
 		out.ModelReady = s.FileState(m).Present
 	}

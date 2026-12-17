@@ -135,12 +135,26 @@ async function searchTab(box) {
     return card({ title: "Index", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 
+  // hardwareCard says whether the engine runs on a GPU or the CPU and lets the
+  // user keep it off the GPU. The device list comes from the engine itself.
+  function hardwareCard() {
+    if (!d.running_on) return null;
+    const pick = select([{ value: "auto", label: "Automatic (use the GPU if there is one)" }, { value: "cpu", label: "CPU only" }], d.accelerator,
+      (v) => act(h("span"), "…", "PUT", "/api/embeddings", { accelerator: v }, "Saved. The engine restarts on its next use."), "Hardware");
+    const found = d.devices.length ? d.devices.join(", ") : "No GPU found.";
+    return card({ title: "Hardware", hint: "A GPU, when the computer has one, can embed several times faster. It stays on this computer; nothing is sent anywhere.",
+      body: [h("div", { class: "status-line" }, pill(d.running_on, d.running_on === "GPU" ? "ok" : "info"), h("span", { class: "hint" }, found)),
+        field("Use", pick.el, "Choose CPU only if the GPU causes problems."),
+        d.note ? h("p", { class: "notice warn", role: "status" }, d.note) : null,
+        !d.devices.length && d.accelerator === "auto" && d.gpu_help ? h("p", { class: "notice info" }, d.gpu_help) : null] });
+  }
+
   // speedCard sets how many processor threads indexing may use.
   function speedCard() {
     const normal = input("number", d.threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
     const rebuild = input("number", d.reindex_threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
     const save = h("button", { type: "submit", class: "btn primary" }, "Save");
-    const form = h("form", {}, card({ title: "Speed", hint: "Threads are processor cores. More is faster and uses more of the computer.",
+    const form = h("form", {}, card({ title: "Speed", hint: "Threads are processor cores, used when the engine runs on the CPU. More is faster and uses more of the computer.",
       body: h("div", { class: "form-grid" }, field("Threads while working normally", normal, "Used for new content and for search questions."), field("Threads while re-indexing", rebuild, "Used after a model change or a rebuild.")),
       foot: save }));
     form.addEventListener("submit", (e) => {
@@ -153,7 +167,7 @@ async function searchTab(box) {
   // draw rebuilds the page from the latest state and schedules the next poll.
   function draw() {
     clearTimeout(timer);
-    holder.replaceChildren(switchCard(), modelCard(), indexCard(), speedCard());
+    holder.replaceChildren(switchCard(), modelCard(), indexCard(), hardwareCard(), speedCard());
     if (downloading() || working()) timer = setTimeout(refresh, 2000);
   }
   box.replaceChildren(holder);

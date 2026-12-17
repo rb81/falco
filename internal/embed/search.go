@@ -126,6 +126,7 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 		return nil, ""
 	}
 	s.engine.SetThreads(st.Threads)
+	s.engine.SetCPUOnly(st.Accelerator == AcceleratorCPU)
 	s.engine.SetModel(s.ModelPath(model), model.SHA256)
 	raw, err := s.engine.Embed(ctx, []string{model.Prepare(Query, "", query)})
 	if err != nil || len(raw) != 1 {

@@ -57,6 +57,9 @@ type ServerConfig struct {
 	Idle time.Duration
 	// ContextTokens is the window passed to the engine.
 	ContextTokens int
+	// CPUOnly keeps the engine off the GPU. Otherwise it uses a GPU when the
+	// engine finds one and runs on the CPU when it does not.
+	CPUOnly bool
 }
 
 // Server supervises one llama-server process.
@@ -69,8 +72,12 @@ type Server struct {
 	retryAfter time.Time
 	backoff    time.Duration
 	lastErr    string
-	idle       *time.Timer
-	client     *http.Client
+	// gpuFailed is set when the engine would not start with a GPU but did on
+	// the CPU; later starts then skip the GPU. note says so for the page.
+	gpuFailed bool
+	note      string
+	idle      *time.Timer
+	client    *http.Client
 }
 
 // proc is one running child.
@@ -101,6 +108,25 @@ func (s *Server) SetThreads(n int) {
 	s.cfg.Threads = n
 	s.retryAfter, s.backoff = time.Time{}, 0
 	s.stopLocked()
+}
+
+// SetCPUOnly turns the GPU off or on. A running engine is restarted on next use.
+func (s *Server) SetCPUOnly(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on == s.cfg.CPUOnly {
+		return
+	}
+	s.cfg.CPUOnly, s.gpuFailed, s.note = on, false, ""
+	s.retryAfter, s.backoff = time.Time{}, 0
+	s.stopLocked()
+}
+
+// Note says when the engine fell back to the CPU after a GPU start failed.
+func (s *Server) Note() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.note
 }
 
 // SetModel changes the model file and its pinned hash. A running engine is
@@ -271,10 +297,23 @@ func (s *Server) ensure(ctx context.Context) (*proc, error) {
 		return nil, fmt.Errorf("embedding engine failed to start, retrying in %s: %s", wait.Round(time.Second), detail)
 	}
 	cfg := s.cfg
+	run := cfg
+	run.CPUOnly = cfg.CPUOnly || s.gpuFailed
 	s.starting = true
 	s.mu.Unlock()
 
-	p, err := s.start(ctx, cfg)
+	p, err := s.start(ctx, run)
+	fellBack := ""
+	if err != nil && !run.CPUOnly && ctx.Err() == nil {
+		// A GPU driver that misbehaves must not take indexing down: try the CPU once.
+		first := err
+		run.CPUOnly = true
+		if p, err = s.start(ctx, run); err == nil {
+			fellBack = "The GPU could not be used, so the CPU is used instead: " + first.Error()
+		} else {
+			err = first
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,6 +334,9 @@ func (s *Server) ensure(ctx context.Context) (*proc, error) {
 		s.retryAfter = time.Now().Add(s.backoff)
 		s.lastErr = err.Error()
 		return nil, err
+	}
+	if fellBack != "" {
+		s.gpuFailed, s.note = true, fellBack
 	}
 	s.proc, s.backoff, s.lastErr, s.retryAfter = p, 0, "", time.Time{}
 	return p, nil
@@ -334,11 +376,14 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 		return nil, err
 	}
 	window := strconv.Itoa(cfg.ContextTokens)
-	cmd := exec.Command(cfg.Binary,
-		"--embeddings", "--pooling", "mean", "--host", "127.0.0.1", "--port", strconv.Itoa(port),
+	args := []string{"--embeddings", "--pooling", "mean", "--host", "127.0.0.1", "--port", strconv.Itoa(port),
 		"--api-key-file", keyFile, "--no-webui", "--offline",
 		"-c", window, "-b", window, "-ub", window,
-		"--threads", strconv.Itoa(max(1, cfg.Threads)), "--parallel", "1", "-m", cfg.ModelPath)
+		"--threads", strconv.Itoa(max(1, cfg.Threads)), "--parallel", "1", "-m", cfg.ModelPath}
+	if cfg.CPUOnly {
+		args = append(args, "--device", "none")
+	}
+	cmd := exec.Command(cfg.Binary, args...)
 	cmd.Dir = workdir
 	// No Falco secrets reach the child: it gets only what it needs to run.
 	cmd.Env = []string{"HOME=" + workdir, "LC_ALL=C.UTF-8", "LD_LIBRARY_PATH=" + filepath.Dir(cfg.Binary), "PATH=/usr/bin:/bin"}

@@ -28,6 +28,11 @@ type embedModelJSON struct {
 type embedStateJSON struct {
 	Enabled         bool             `json:"enabled"`
 	Paused          bool             `json:"paused"`
+	Accelerator     string           `json:"accelerator"`
+	Devices         []string         `json:"devices"`
+	RunningOn       string           `json:"running_on"`
+	GPUHelp         string           `json:"gpu_help"`
+	Note            string           `json:"note"`
 	Model           string           `json:"model"`
 	Dims            int              `json:"dims"`
 	Threads         int              `json:"threads"`
@@ -94,7 +99,8 @@ func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 		failures = nil
 	}
 	out := embedStateJSON{
-		Enabled: st.Settings.Enabled, Paused: st.Settings.Paused, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
+		Enabled: st.Settings.Enabled, Paused: st.Settings.Paused, Accelerator: st.Settings.Accelerator, Devices: append([]string{}, st.Hardware.Devices...),
+		RunningOn: st.Hardware.RunningOn, GPUHelp: st.Hardware.Help, Note: st.Note, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
 		ReindexThreads: st.Settings.ReindexThreads, Reindexing: st.Settings.Reindexing,
 		Total: st.Counts.Total, Done: st.Counts.Done, Pending: st.Counts.Pending, Skipped: st.Counts.Skipped, Failed: st.Counts.Failed,
 		Failures: failures, Engine: st.Engine, EngineReady: st.EngineReady, EngineSupported: st.EngineSupported, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
@@ -124,6 +130,7 @@ func (s *Server) putEmbeddings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Enabled        *bool   `json:"enabled"`
 		Paused         *bool   `json:"paused"`
+		Accelerator    *string `json:"accelerator"`
 		Model          *string `json:"model"`
 		Dims           *int    `json:"dims"`
 		Threads        *int    `json:"threads"`
@@ -132,7 +139,7 @@ func (s *Server) putEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &body) {
 		return
 	}
-	in = embed.Update{Enabled: body.Enabled, Paused: body.Paused, Model: body.Model, Dims: body.Dims, Threads: body.Threads, ReindexThreads: body.ReindexThreads}
+	in = embed.Update{Enabled: body.Enabled, Paused: body.Paused, Accelerator: body.Accelerator, Model: body.Model, Dims: body.Dims, Threads: body.Threads, ReindexThreads: body.ReindexThreads}
 	if _, err := s.d.Embed.Configure(r.Context(), in); err != nil {
 		if errors.Is(err, embed.ErrInvalid) {
 			s.fail(w, http.StatusBadRequest, "unknown model, vector size or thread count")
