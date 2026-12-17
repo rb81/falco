@@ -14,6 +14,8 @@ The chat draws a full-width card: item type on top, then title, subtitle and a t
 | `contact` | a person id | name, details, notes |
 | `file` | an attachment id | name, size, pages; images are shown inline |
 
+The fixed policy tells the agent to use a card whenever it shows or asks about a stored message, file or contact, and never to copy the sender, subject or body into its reply. The new-message event and the `get_message` tool description repeat the rule with the message id.
+
 ## How it works
 
 - `internal/refs` holds the neutral `Card` shape and a registry. A source turns an id into a card. Core code never names a plugin.

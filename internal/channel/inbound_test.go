@@ -128,7 +128,8 @@ func TestInboundFlow(t *testing.T) {
 	if c, _ := f.client.store.Cursor(ctx, "mail"); c != "c2" {
 		t.Fatalf("cursor %q", c)
 	}
-	if len(f.notes) != 1 || strings.Contains(f.notes[0], "Sub") || !strings.Contains(f.notes[0], "eve@example.com") {
+	if len(f.notes) != 1 || strings.Contains(f.notes[0], "Sub") || !strings.Contains(f.notes[0], "eve@example.com") ||
+		!strings.Contains(f.notes[0], "](ref:message/") {
 		t.Fatalf("notes: %q", f.notes)
 	}
 	msgs, _ := f.client.store.ListMessages(ctx, "", "", 10)
