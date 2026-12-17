@@ -584,6 +584,14 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .update-slot ul { margin: var(--s2) 0 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
 progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }
 
+/* Library: the drop area above the file list and one search hit. */
+.dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); padding: var(--s4) var(--s5); border: 1px dashed var(--control); border-radius: var(--r-3); background: var(--surface); }
+.dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
+.dropzone-text { flex: 1 1 240px; display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+.dropzone-text p { margin: 0; }
+.hit { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+.hit p { margin: 0; overflow-wrap: anywhere; }
+
 /* Record cards: one card per item that a table row cannot hold. */
 .record { min-width: 0; }
 .record-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s3) var(--s4); }

@@ -29,6 +29,7 @@ import (
 	embedsvc "falco/internal/embed"
 	"falco/internal/inference"
 	"falco/internal/instructions"
+	"falco/internal/library"
 	"falco/internal/mcpclient"
 	"falco/internal/orchestrator"
 	"falco/internal/pluginpkg"
@@ -112,8 +113,10 @@ type Deps struct {
 	Workers *workers.Store
 	// Workspaces groups conversations and holds their instructions.
 	Workspaces *workspaces.Store
-	Waker      *scheduler.Waker
-	Hub        *Hub
+	// Library holds the user's reference files (optional; without it the page is absent).
+	Library *library.Store
+	Waker   *scheduler.Waker
+	Hub     *Hub
 	// AutoTitle is optional. It is called with a chat that has no title and its
 	// first message, and may name the chat in the background.
 	AutoTitle func(conversationID, firstMessage string)
@@ -223,6 +226,9 @@ func (s *Server) routes() http.Handler {
 	s.chatRoutes(api)
 	s.embedRoutes(api)
 	s.workspaceRoutes(api)
+	if s.d.Library != nil {
+		s.libraryRoutes(api)
+	}
 	s.taskRoutes(api)
 	s.artifactRoutes(api)
 	s.attachmentRoutes(api)
@@ -244,7 +250,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js", "/library.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

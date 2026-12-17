@@ -20,3 +20,5 @@ Users can attach images and PDFs to a chat message (paperclip, drag and drop). F
 
 - PDF text is stored as a normal result, so `search_results` can find it from any conversation.
 - Rewinding a chat does not remove files; deleting the conversation does.
+
+Files meant to be kept and searched across chats belong in the [Library](library.md), not in attachments.

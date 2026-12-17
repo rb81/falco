@@ -45,3 +45,20 @@ The user must choose what happens to the workspace's files: delete them, or keep
 ## Agent tools
 
 `search_library`, `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Library text is never put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Which files a call sees comes from the chat's workspace, never from the arguments: a chat in workspace W sees W and global files, a chat in none sees global files only. A file outside that set is reported as not found. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text.
+
+## API and page
+
+All endpoints are under `/api` and need a session. An upload is the raw file as the body (at most 50 MiB), with `name` and optional `workspace` in the query.
+
+| Request | Result |
+|---|---|
+| `GET /api/library?offset&limit` | files (newest first, at most 500), `files_total`, `bytes`, `quota`, `max_file_bytes` |
+| `POST /api/library?name&workspace` | 201 with the file, or 200 with `duplicate: true` |
+| `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword or meaning |
+| `PUT /api/library/{id}` | body `{"workspace_id": ""}` sets or clears the tag |
+| `POST /api/library/{id}/reindex` | queues the file again |
+| `DELETE /api/library/{id}` | removes the file |
+
+Errors: 413 too large, 415 unsupported or legacy type, 507 over quota, 404 unknown file or workspace, 409 too many files.
+
+The Library page (sidebar, below Contacts) has Add files and drag and drop, the workspace to add to, the space used against the quota, a search box (exact words, meaning or automatic), and one card per file with its status (Waiting, Reading, Ready, Failed with the reason), meaning-search progress, workspace tag, Read again and Delete. It refreshes while files are being read.

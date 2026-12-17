@@ -1,0 +1,125 @@
+// Tests the Library API: upload, duplicate, errors, listing with usage,
+// search, retagging, re-index and delete.
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"falco/internal/library"
+	"falco/internal/redact"
+	"falco/internal/storage"
+	"falco/internal/workspaces"
+)
+
+// libraryHarness returns a request helper over a real store.
+func libraryHarness(t *testing.T) (func(method, path, body string) (int, map[string]any), *library.Store, string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ws := workspaces.New(db)
+	w, err := ws.Create(ctx, "Work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := library.New(db)
+	red, err := redact.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{d: Deps{DB: db, Workspaces: ws, Library: lib, Redactor: func() *redact.Redactor { return red }}}
+	mux := http.NewServeMux()
+	s.libraryRoutes(mux)
+	return func(method, path, body string) (int, map[string]any) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if method == "PUT" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		mux.ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}, lib, w.ID
+}
+
+// TestLibraryAPI follows a file through every endpoint.
+func TestLibraryAPI(t *testing.T) {
+	ctx := context.Background()
+	do, lib, wid := libraryHarness(t)
+
+	code, out := do("POST", "/api/library?name=notes.txt", "the avocet wades in shallow water")
+	if code != 201 || out["duplicate"] != false {
+		t.Fatalf("add: %d %v", code, out)
+	}
+	file := out["file"].(map[string]any)
+	id := file["id"].(string)
+	if file["status"] != "queued" || file["name"] != "notes.txt" {
+		t.Fatalf("added: %v", file)
+	}
+	if code, out = do("POST", "/api/library?name=again.txt&workspace="+wid, "the avocet wades in shallow water"); code != 200 || out["duplicate"] != true || out["file"].(map[string]any)["id"] != id {
+		t.Fatalf("duplicate: %d %v", code, out)
+	}
+	if code, _ = do("POST", "/api/library?name=x.bin", "\x7fELF\x00\x01\x02"); code != 415 {
+		t.Fatalf("unsupported: %d", code)
+	}
+	if code, _ = do("POST", "/api/library?name=x.txt&workspace=nope", "hello there"); code != 404 {
+		t.Fatalf("unknown workspace: %d", code)
+	}
+	if code, _ = do("POST", "/api/library?name=empty.txt", ""); code != 400 {
+		t.Fatalf("empty: %d", code)
+	}
+
+	if _, err := lib.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	code, out = do("GET", "/api/library", "")
+	files := out["files"].([]any)
+	if code != 200 || len(files) != 1 || out["files_total"].(float64) != 1 || out["quota"].(float64) != float64(library.DefaultQuota) || files[0].(map[string]any)["status"] != "ready" {
+		t.Fatalf("list: %d %v", code, out)
+	}
+	if code, out = do("GET", "/api/library/search?q=avocet&mode=keyword", ""); code != 200 || len(out["hits"].([]any)) != 1 || out["untrusted"] != true {
+		t.Fatalf("search: %d %v", code, out)
+	}
+	if code, _ = do("GET", "/api/library/search?q=", ""); code != 400 {
+		t.Fatalf("empty search: %d", code)
+	}
+
+	if code, out = do("PUT", "/api/library/"+id, `{"workspace_id":"`+wid+`"}`); code != 200 || out["workspace_id"] != wid {
+		t.Fatalf("tag: %d %v", code, out)
+	}
+	if code, _ = do("PUT", "/api/library/"+id, `{"workspace_id":"missing"}`); code != 404 {
+		t.Fatalf("tag unknown workspace: %d", code)
+	}
+	if code, out = do("POST", "/api/library/"+id+"/reindex", ""); code != 200 || out["status"] != "queued" {
+		t.Fatalf("reindex: %d %v", code, out)
+	}
+	if code, _ = do("POST", "/api/library/nope/reindex", ""); code != 404 {
+		t.Fatalf("reindex unknown: %d", code)
+	}
+	if code, _ = do("DELETE", "/api/library/"+id, ""); code != 204 {
+		t.Fatalf("delete: %d", code)
+	}
+	if code, _ = do("DELETE", "/api/library/"+id, ""); code != 404 {
+		t.Fatalf("delete twice: %d", code)
+	}
+}
+
+// TestLibraryUploadLimit checks the body cap that applies to uploads only.
+func TestLibraryUploadLimit(t *testing.T) {
+	if got := uploadBodyLimit("/api/library"); got != library.MaxFileBytes+1 {
+		t.Fatalf("limit %d", got)
+	}
+	if got := uploadBodyLimit("/api/library/abc/reindex"); got != 0 {
+		t.Fatalf("other library paths keep the small limit: %d", got)
+	}
+}

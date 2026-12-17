@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"falco/internal/attachments"
+	"falco/internal/library"
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
 )
@@ -42,6 +43,9 @@ func uploadBodyLimit(path string) int64 {
 	}
 	if strings.HasPrefix(path, "/api/conversations/") && strings.HasSuffix(path, "/attachments") {
 		return attachments.MaxBytes + 1
+	}
+	if path == "/api/library" {
+		return library.MaxFileBytes + 1
 	}
 	return 0
 }
