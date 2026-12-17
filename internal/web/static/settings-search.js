@@ -123,20 +123,15 @@ async function searchTab(box) {
       d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + " pieces could not be embedded. They are still found by keyword. " + Object.entries(d.failures || {}).map(([k, n]) => n + "× " + k).join("; ")) : null,
       settingsFacts([["Pieces stored", String(d.total)], ["Embedded", String(d.done)], ["Waiting", String(d.pending)], ["Empty, skipped", String(d.skipped)], ["Failed", String(d.failed)]])];
     const clear = button("Clear embeddings", async (e) => {
-      if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and turns search by meaning off. Your content is not touched, and keyword search keeps working. Turn it on again to rebuild.", "Clear", true)) {
-        await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared.");
+      if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
+        await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared. Rebuilding.");
       }
     }, "ghost danger");
     const pause = d.enabled && (d.pending > 0 || d.reindexing || d.paused)
       ? button(d.paused ? "Resume" : "Pause", (e) => act(e.currentTarget, "…", "PUT", "/api/embeddings", { paused: !d.paused }, d.paused ? "Indexing resumed." : "Indexing paused. Search keeps using what is already embedded."), "")
       : null;
     const foot = [clear, pause,
-      d.failed ? button("Retry failed", (e) => act(e.currentTarget, "…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null,
-      button("Re-index", async (e) => {
-        if (await confirmDialog("Re-index everything?", "Every embedding is deleted and made again. Search falls back to keywords until it has finished.", "Re-index")) {
-          await act(e.currentTarget, "…", "POST", "/api/embeddings/reindex", null, "Re-indexing started.");
-        }
-      }, "primary")];
+      d.failed ? button("Retry failed", (e) => act(e.currentTarget, "…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null];
     return card({ title: "Index", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 

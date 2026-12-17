@@ -137,21 +137,11 @@ func rebuild(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// Reindex clears every vector and embeds all chunks again, using the higher
-// thread count until the queue is empty.
-func (s *Service) Reindex(ctx context.Context) error {
-	return s.reset(ctx, false)
-}
-
-// Clear deletes every vector and turns embeddings off. Search falls back to
-// keywords. Turning embeddings on again rebuilds them.
+// Clear deletes every vector and starts indexing again from scratch, using the
+// higher thread count until the queue is empty. A paused index is resumed, so
+// one press always leaves the work running. If embeddings are switched off,
+// the vectors are deleted and nothing is rebuilt until they are switched on.
 func (s *Service) Clear(ctx context.Context) error {
-	return s.reset(ctx, true)
-}
-
-// reset clears the vectors in one transaction and bumps the generation so any
-// batch still in flight is thrown away. off also disables the queue.
-func (s *Service) reset(ctx context.Context, off bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin clear: %w", err)
@@ -160,13 +150,14 @@ func (s *Service) reset(ctx context.Context, off bool) error {
 	if err := rebuild(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE embed_settings SET generation = generation + 1, reindexing = ?,
-		enabled = CASE WHEN ? THEN 0 ELSE enabled END WHERE id = 1`, !off, off); err != nil {
+	// generation grows so a batch still in flight is thrown away.
+	if _, err := tx.ExecContext(ctx, `UPDATE embed_settings SET generation = generation + 1, reindexing = 1, paused = 0 WHERE id = 1`); err != nil {
 		return fmt.Errorf("save clear: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit clear: %w", err)
 	}
+	s.interrupt()
 	s.wakeUp()
 	return nil
 }

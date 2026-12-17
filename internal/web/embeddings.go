@@ -75,7 +75,6 @@ func (s *Server) embedRoutes(m *http.ServeMux) {
 	}))
 	m.HandleFunc("DELETE /api/embeddings/download", s.embedAction(func(*http.Request) error { s.d.Embed.CancelDownload(); return nil }))
 	m.HandleFunc("POST /api/embeddings/clear", s.embedAction(func(r *http.Request) error { return s.d.Embed.Clear(r.Context()) }))
-	m.HandleFunc("POST /api/embeddings/reindex", s.embedAction(func(r *http.Request) error { return s.d.Embed.Reindex(r.Context()) }))
 	m.HandleFunc("POST /api/embeddings/retry", s.embedAction(func(r *http.Request) error { return s.d.Embed.RetryFailed(r.Context()) }))
 }
 

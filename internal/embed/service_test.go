@@ -226,7 +226,7 @@ func TestChangeDuringBatchIsDiscarded(t *testing.T) {
 	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
 		t.Fatal(err)
 	}
-	eng.onEmbed = func() { _ = s.Reindex(ctx) }
+	eng.onEmbed = func() { _ = s.Clear(ctx) }
 	if _, err := s.step(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -309,11 +309,35 @@ func TestSettingsRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ = s.GetSettings(ctx)
-	if st.Enabled || st.Generation != 3 {
+	if !st.Enabled || st.Generation != 3 || !st.Reindexing {
 		t.Fatalf("after clear: %+v", st)
 	}
-	if busy, err := s.step(ctx); err != nil || busy || !eng.stopped {
-		t.Fatalf("worker ran while off: %v, %v", busy, err)
+	if busy, err := s.step(ctx); err != nil || !busy {
+		t.Fatalf("clear must restart indexing: %v, %v", busy, err)
+	}
+}
+
+// TestClearResumesPausedIndex checks that Clear on a paused index deletes the
+// vectors and starts the work again.
+func TestClearResumesPausedIndex(t *testing.T) {
+	ctx := context.Background()
+	s, store, _ := fixture(t)
+	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, s)
+	if _, err := s.Configure(ctx, Update{Paused: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := s.GetSettings(ctx); st.Paused {
+		t.Fatal("still paused after clear")
+	}
+	drain(t, s)
+	if c, _ := s.Counts(ctx); c.Done != 1 {
+		t.Fatalf("counts %+v", c)
 	}
 }
 

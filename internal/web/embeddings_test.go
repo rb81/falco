@@ -51,7 +51,7 @@ func call(t *testing.T, s *Server, method, path, body string) (int, embedStateJS
 }
 
 // TestEmbeddingsEndpoints checks the default state, a toggle, a refused value
-// and that clearing turns embeddings off.
+// and that clearing starts a rebuild.
 func TestEmbeddingsEndpoints(t *testing.T) {
 	s := embedServer(t)
 	code, st := call(t, s, "GET", "/api/embeddings", "")
@@ -70,7 +70,7 @@ func TestEmbeddingsEndpoints(t *testing.T) {
 	if code, _ = call(t, s, "PUT", "/api/embeddings", `{"enabled":true}`); code != 200 {
 		t.Fatalf("on: %d", code)
 	}
-	if code, st = call(t, s, "POST", "/api/embeddings/clear", ""); code != 200 || st.Enabled {
+	if code, st = call(t, s, "POST", "/api/embeddings/clear", ""); code != 200 || !st.Reindexing {
 		t.Fatalf("clear: %d %+v", code, st)
 	}
 	if code, st = call(t, s, "PUT", "/api/embeddings", `{"dims":256}`); code != 200 || st.Dims != 256 || !st.Reindexing {

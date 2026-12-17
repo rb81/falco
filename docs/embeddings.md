@@ -42,8 +42,8 @@ cache: clearing them loses nothing.
 
 Changing the model or the vector size clears all vectors and queues every chunk
 again in one transaction (a rebuild). Changing threads or turning embeddings
-on or off does not. **Clear** deletes all vectors and turns embeddings off.
-**Re-index** clears and rebuilds. **Retry failed** queues failed chunks again.
+on or off does not. **Clear** (after a confirmation) deletes all vectors and starts indexing again,
+resuming a paused index; if embeddings are off, it only deletes. **Retry failed** queues failed chunks again.
 A change made while a batch is being embedded cannot leak old vectors in: each
 batch carries the settings generation it started under and is dropped if that
 has moved.
@@ -149,7 +149,7 @@ below.
 Settings > System > Search index (`GET/PUT /api/embeddings`) shows the on/off
 switch, the model and vector size, the model file with a Download button (the
 host is shown first; nothing is fetched until it is pressed), the progress,
-rate and time left, failures, and the actions Clear, Re-index and Retry failed.
+rate and time left, failures, and the actions Pause or Resume, Clear and Retry failed.
 Changing the model or vector size asks for confirmation, because it clears the
 vectors and rebuilds them. The page is part of the core and is not reachable by
 plugins.
