@@ -75,6 +75,9 @@ before its final answer.
 | `search_results` | `query`, `offset`, `limit`, optional `mode` (`auto`, `keyword`, `meaning`, `hybrid`) |
 | `search_conversation` | `conversation_id` (optional: this chat by default, `others` for the user's other chats, or a chat id), `query`, `after_id`, `limit` |
 | `search_records` | `query`, `limit` (only when a plugin account stores searchable records; see [plugin records](plugin-records.md)) |
+| `search_library` | `query`, `mode`, `offset`, `limit` (only when the Library has a ready file; chat's workspace plus global files; see [library](library.md)) |
+| `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; same visibility) |
+| `list_library` | `offset`, `limit` (1 to 50; same visibility) |
 | `search_messages` | `query`, `mode`, `offset`, `limit` (only when an account's mail may be read; see [mail search](mail-search.md)) |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `timer_list` | `limit` |

@@ -7,6 +7,7 @@ import (
 	"falco/internal/content"
 	"falco/internal/ctxprune"
 	"falco/internal/embed"
+	"falco/internal/library"
 	"falco/internal/mailindex"
 	"falco/internal/recordsearch"
 	"falco/internal/timers"
@@ -149,6 +150,22 @@ type RecordSearcher interface {
 // WithRecordSearch enables the search_records tool for the chat agent.
 func WithRecordSearch(r RecordSearcher) LoopOption {
 	return func(l *Loop) { l.recordSearch = r }
+}
+
+// LibraryReader gives the chat agent tool access to the user's Library. The
+// visible set is decided by the caller from the chat's workspace.
+type LibraryReader interface {
+	// LibraryAvailable reports whether the Library has any file at all.
+	LibraryAvailable(ctx context.Context) bool
+	Search(ctx context.Context, v library.Visible, query string, offset, limit int, mode string) (library.Page, error)
+	Read(ctx context.Context, v library.Visible, id string, start, count int) (library.ReadPage, error)
+	ListForAgent(ctx context.Context, v library.Visible, offset, limit int) (library.ListPage, error)
+}
+
+// WithLibrary enables the search_library, read_library and list_library tools
+// for the chat agent. Library text is never added to a prompt on its own.
+func WithLibrary(r LibraryReader) LoopOption {
+	return func(l *Loop) { l.library = r }
 }
 
 // MailSearcher searches received mail for the agent. The channel adapter is

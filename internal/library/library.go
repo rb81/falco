@@ -314,6 +314,13 @@ func (s *Store) HasFiles(ctx context.Context, v Visible) (bool, error) {
 	return n == 1, err
 }
 
+// LibraryAvailable reports whether any file is ready to be searched. The agent
+// tools are offered only then.
+func (s *Store) LibraryAvailable(ctx context.Context) bool {
+	ok, err := s.HasFiles(ctx, Visible{All: true})
+	return err == nil && ok
+}
+
 // Usage reports the files and bytes held and the quota.
 func (s *Store) Usage(ctx context.Context) (Usage, error) {
 	u := Usage{Quota: s.Quota}

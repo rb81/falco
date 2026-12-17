@@ -57,4 +57,4 @@ untrusted data: whatever shows it to a model must say so.
 
 ## Not here yet
 
-Vectors and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)); accepted mail under kind `mail` ([mail-search.md](mail-search.md)). Hybrid search and the settings page come next.
+Vectors and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)); accepted mail under kind `mail` ([mail-search.md](mail-search.md)); Library files under kind `library` ([library.md](library.md)). Hybrid search and the settings page come next.

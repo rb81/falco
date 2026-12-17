@@ -41,3 +41,7 @@ A file has an optional workspace tag; no tag means global. A chat in workspace W
 ### Deleting a workspace
 
 The user must choose what happens to the workspace's files: delete them, or keep them as global files. The API refuses the delete with 409 until `?library=delete` or `?library=promote` is given (only needed when the workspace has files; `GET /api/workspaces/{id}` reports `library_files`).
+
+## Agent tools
+
+`search_library`, `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Library text is never put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Which files a call sees comes from the chat's workspace, never from the arguments: a chat in workspace W sees W and global files, a chat in none sees global files only. A file outside that set is reported as not found. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text.
