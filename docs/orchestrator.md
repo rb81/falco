@@ -121,8 +121,10 @@ can also be delayed by an uncertain conversation or context limits. See
 [worker storage](workers.md) for payload and recovery limits.
 
 `search_conversation` searches durable messages (user, assistant and review
-turns, not tool calls or tool results) in the specified conversation,
-including other conversations. Its required limit is 1 to 8;
+turns, not tool calls or tool results) in the specified conversation. Pass
+`conversation_id: "others"` to search the user's other chats in the same
+workspace (or the chats without one); each hit then names its chat, and if
+all words find nothing, any one word may match. Its required limit is 1 to 8;
 each hit contains at most 1,024 bytes of untrusted excerpt text. Pass the last
 hit's `ID` as `after_id` to continue (default 0). Query and conversation ID
 are bounded to 1,024 UTF-8 bytes. Search is keyword-only and uses the
