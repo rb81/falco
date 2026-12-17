@@ -1,9 +1,10 @@
 // Falco web UI: the Library screen. The Library holds reference files the user
 // adds on purpose (PDF, Word, Excel, PowerPoint, OpenDocument, text). Each file
-// is a table row with its status, type, size, workspace and actions. A usage card
-// shows the space used against the quota, a drop zone adds files, and a search
-// card looks through all files by keyword or meaning. libTable and libNotices
-// are shared with the workspace settings, which lists one workspace's files. Components and spacing follow docs/design-language.md.
+// is a table row with its status, type, size, who can use it (chips: Global, or
+// one chip per workspace) and actions. A usage card shows the space used against
+// the quota, a drop zone adds files, and a search card looks through all files
+// by keyword or meaning. libTable, libNotices, libTags and libUploaded are
+// shared with the workspace settings, which lists one workspace's files. Components and spacing follow docs/design-language.md.
 "use strict";
 
 // LIB_STATUS gives each file status its pill colour and plain words.
@@ -29,13 +30,14 @@ function libSize(n) {
 }
 
 // libNotices returns one notice per file that needs the user's attention: a file
-// that could not be read, one that was cut short, or one whose workspace is gone.
+// that could not be read, one that was cut short, or one tagged with a workspace
+// that is gone.
 function libNotices(files) {
   const out = [];
   for (const f of files) {
     if (f.status === "failed") out.push(h("p", { class: "notice bad", role: "alert" }, f.name + ": " + (f.reason || "The file could not be read.")));
     if (f.truncated) out.push(h("p", { class: "notice warn", role: "status" }, f.name + ": only the first part of its text was kept because it is very long."));
-    if (f.workspace_id && !Workspaces.nameOf(f.workspace_id)) out.push(h("p", { class: "notice warn", role: "status" }, f.name + ": its workspace no longer exists."));
+    if ((f.workspaces || []).some((id) => !Workspaces.nameOf(id))) out.push(h("p", { class: "notice warn", role: "status" }, f.name + ": one of its workspaces no longer exists."));
   }
   return out;
 }
@@ -47,18 +49,65 @@ function libProgress(f) {
   return "Preparing search: " + f.embedded + " of " + f.chunks + " parts";
 }
 
+// libTags draws who can use a file as chips: one "Global" chip, or one chip per
+// workspace. The chips are a list so a screen reader counts them.
+function libTags(f) {
+  const names = f.global ? [h("li", { class: "tag-chip global" }, "Global")]
+    : f.workspaces.map((id) => h("li", { class: "tag-chip" }, Workspaces.nameOf(id) || "Deleted workspace"));
+  return h("ul", { class: "tag-chips", "aria-label": "Available to" }, names);
+}
+
+// libTagsDialog lets the user choose who can use a file: Global, or any number
+// of workspaces. Choosing Global clears and disables the workspace boxes, since
+// a global file is already in every workspace. It resolves true after a save.
+function libTagsDialog(f) {
+  return openDialog("Available to: " + f.name, (done) => {
+    const slot = h("div", {});
+    const globalBox = checkbox("Global (every chat)", f.global);
+    const boxes = Workspaces.list.map((w) => ({ id: w.id, box: checkbox(w.name, !f.global && f.workspaces.includes(w.id)) }));
+    const save = h("button", { type: "submit", class: "btn primary" }, "Save");
+    const sync = () => {
+      for (const b of boxes) { if (globalBox.box.checked) b.box.box.checked = false; b.box.box.disabled = globalBox.box.checked; }
+      save.disabled = !globalBox.box.checked && !boxes.some((b) => b.box.box.checked);
+    };
+    globalBox.box.addEventListener("change", sync);
+    for (const b of boxes) b.box.box.addEventListener("change", sync);
+    sync();
+    const form = h("form", { class: "dialog-body" }, slot,
+      h("fieldset", { class: "group stack" }, h("legend", {}, "Who can use this file"),
+        globalBox.el, boxes.map((b) => b.box.el),
+        h("p", { class: "hint" }, "Chats in a chosen workspace can read the file. Global files are available in every chat. To stop sharing a file, delete it.")),
+      dialogFoot(button("Cancel", () => done(null), "ghost"), save));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const picked = boxes.filter((b) => b.box.box.checked).map((b) => b.id);
+      const body = globalBox.box.checked ? { global: true } : { workspaces: picked };
+      const r = await busy(save, "Saving…", () => api("PUT", "/api/library/" + f.id, body));
+      if (!r.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+      toast(body.global ? f.name + " is now global." : f.name + " is now available in " + picked.map((id) => Workspaces.nameOf(id) || "a workspace").join(", ") + ".");
+      done(true);
+    });
+    return form;
+  });
+}
+
+// libUploaded tells the user what an upload did. A file already in the Library
+// is not added twice: the answer says whether its tags changed, and the toast
+// says where it is available now. workspace is the id the upload asked for, or
+// "" for global.
+function libUploaded(file, data, workspace) {
+  if (!data.duplicate) { toast("Added " + file.name + ". It is being read."); return; }
+  if (!data.tags_changed) { toast(file.name + " is already in the Library.", "info"); return; }
+  const where = data.file.global ? "now global" : "added to " + (Workspaces.nameOf(workspace) || "that workspace");
+  toast("Already in your Library \u2013 " + where, "info");
+}
+
 // libTable draws files as a table: name, status, type, size, who can use the
-// file, and actions. opts.reload redraws after a change; opts.tags() lists the
-// choices for the "Available to" control; opts.fixed hides that control (the
-// workspace settings list only one workspace's files); opts.extra(f) adds more
-// buttons to a row.
+// file (chips), and actions. opts.reload redraws after a change; opts.fixed
+// hides the "Change" button (the workspace settings list one workspace's files
+// and manage tags themselves); opts.extra(f) adds more buttons to a row.
 function libTable(files, opts) {
-  const change = (f) => select(opts.tags(), f.workspace_id, async (v) => {
-    const r = await api("PUT", "/api/library/" + f.id, { workspace_id: v });
-    if (!r.ok) { toast(errMsg(r), "bad"); opts.reload(); return; }
-    toast(v ? "Now only for " + (Workspaces.nameOf(v) || "that workspace") + "." : "Now global.");
-    opts.reload();
-  }, "Available to, " + f.name).el;
+  const change = (f) => button("Change", async () => { if (await libTagsDialog(f)) opts.reload(); }, "small ghost", { "aria-label": "Change who can use " + f.name });
   const reindex = (f) => iconButton("retry", "Read " + f.name + " again", async () => {
     const r = await api("POST", "/api/library/" + f.id + "/reindex");
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
@@ -78,7 +127,7 @@ function libTable(files, opts) {
     { label: "Type", cls: "muted", cell: (f) => LIB_TYPES[f.format] || f.format },
     { label: "Size", cls: "num", cell: (f) => libSize(f.size) },
   ];
-  if (!opts.fixed) cols.push({ label: "Available to", cell: (f) => change(f) });
+  cols.push({ label: "Available to", cell: (f) => (opts.fixed ? libTags(f) : h("div", { class: "row" }, libTags(f), change(f))) });
   cols.push({ label: "Actions", cls: "actions", cell: (f) => [opts.extra ? opts.extra(f) : null, reindex(f), remove(f)] });
   return dataTable(cols, files, { caption: "Library files" });
 }
@@ -112,10 +161,8 @@ async function libraryView(root) {
       if (!r.ok) {
         notes.append(h("p", { class: "notice bad", role: "alert" }, file.name + ": " + errMsg(r)));
         toast("Could not add " + file.name + ".", "bad");
-      } else if (r.data.duplicate) {
-        toast(file.name + " is already in the Library.", "info");
       } else {
-        toast("Added " + file.name + ". It is being read.");
+        libUploaded(file, r.data, target);
       }
     }
     shown = "";
@@ -172,7 +219,7 @@ async function libraryView(root) {
 
   const filesBox = h("div", {});
   root.replaceChildren(h("div", { class: "page" },
-    pageHead("Library", "Reference files your agent can look things up in. Nothing in here is sent anywhere on its own: the agent only reads what it searches for, and only from files in its workspace or marked global.", add),
+    pageHead("Library", "Reference files your agent can look things up in. Nothing in here is sent anywhere on its own: the agent only reads what it searches for, and only from files in its workspace or marked global. A file can belong to several workspaces.", add),
     usage, notes, drop, searchCard, results,
     h("section", { class: "stack" }, filesHead, filesBox), picker));
 
@@ -204,12 +251,12 @@ async function libraryView(root) {
   // drawList draws the notices about problem files and the table of files, or
   // the empty state.
   function drawList() {
-    filesHead.replaceWith(filesHead = sectionHead("Files", data.files_total ? "Pick who can use each file. Global files are available in every chat; a workspace file only in that workspace's chats." : null));
+    filesHead.replaceWith(filesHead = sectionHead("Files", data.files_total ? "Pick who can use each file. Global files are available in every chat; other files only in the chats of their workspaces." : null));
     if (!data.files.length) {
       filesBox.replaceChildren(emptyCard("library", "No files yet", "Files you add appear here, with whether they are ready to search.", null));
       return;
     }
-    const parts = [...libNotices(data.files), libTable(data.files, { reload, tags })];
+    const parts = [...libNotices(data.files), libTable(data.files, { reload })];
     if (data.files.length < data.files_total && limit < 500) {
       parts.push(h("div", { class: "row end" }, button("Show more", () => { limit = Math.min(limit + LIB_PAGE, 500); shown = ""; load(); }, "small")));
     }

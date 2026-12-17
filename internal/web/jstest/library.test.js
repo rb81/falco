@@ -17,6 +17,8 @@ const dir = path.join(__dirname, "..", "static");
 const dom = new JSDOM('<!doctype html><body><div id="toasts-polite"></div><div id="toasts-urgent"></div><div id="root"></div></body>', { runScripts: "outside-only" });
 const w = dom.window;
 const ctx = dom.getInternalVMContext();
+w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); }; // jsdom lacks it
+w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "library.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
@@ -24,12 +26,12 @@ let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
 
 const files = [
-  { id: "f1", name: "report.pdf", format: "pdf", status: "ready", size: 2048, workspace_id: "", chunks: 4, embedded: 2, created_at: "2024-01-01T00:00:00Z" },
-  { id: "f2", name: "bad.docx", format: "docx", status: "failed", reason: "Password protected", size: 100, workspace_id: "w1", created_at: "2024-01-01T00:00:00Z" },
+  { id: "f1", name: "report.pdf", format: "pdf", status: "ready", size: 2048, global: true, workspaces: [], chunks: 4, embedded: 2, created_at: "2024-01-01T00:00:00Z" },
+  { id: "f2", name: "bad.docx", format: "docx", status: "failed", reason: "Password protected", size: 100, global: false, workspaces: ["w1", "gone"], created_at: "2024-01-01T00:00:00Z" },
 ];
 const calls = [];
 let list = files;
-w.Workspaces = { list: [{ id: "w1", name: "Work" }], nameOf: (id) => (id === "w1" ? "Work" : "") };
+w.Workspaces = { list: [{ id: "w1", name: "Work" }, { id: "w2", name: "Home" }], nameOf: (id) => ({ w1: "Work", w2: "Home" })[id] || "" };
 w.api = async (method, url, body) => {
   calls.push([method, url, body]);
   if (method === "GET") return { ok: true, data: { files: list, files_total: list.length, bytes: 2148, quota: 1 << 30, max_file_bytes: 1 << 20 } };
@@ -53,14 +55,54 @@ w.api = async (method, url, body) => {
   check(root.querySelector(".dropzone") && root.querySelector('input[type="file"]'), "drop zone and file picker exist");
   check(root.querySelector('[role="search"]'), "search form exists");
 
-  // The workspace choice is saved with the existing endpoint.
-  const sel = rows[0].querySelector('button[role="combobox"]');
-  sel.click();
-  const opt = [...root.querySelectorAll('[role="option"]')].find((o) => o.textContent === "Work");
-  opt.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
-  opt.click();
+  // Tags show as chips: Global, or one chip per workspace.
+  const chips = (row) => [...row.querySelectorAll(".tag-chip")].map((c) => c.textContent).join("|");
+  check(chips(rows[0]) === "Global" && rows[0].querySelector(".tag-chip.global"), "global file shows a Global chip");
+  check(chips(rows[1]) === "Work|Deleted workspace", "workspace file shows one chip per workspace: " + chips(rows[1]));
+  check(root.textContent.includes("bad.docx: one of its workspaces no longer exists."), "a gone workspace is noted");
+
+  // The tag dialog is a multi-select with a Global option.
+  const toasts = [];
+  w.toast = (t) => toasts.push(t);
+  rows[0].querySelector('button[aria-label="Change who can use report.pdf"]').click();
   await new Promise((r) => setTimeout(r, 20));
-  check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/f1" && c[2].workspace_id === "w1"), "moving a file calls the tag endpoint: " + JSON.stringify(calls.filter((c) => c[0] === "PUT")));
+  const dlg = w.document.querySelector("dialog");
+  const boxes = [...dlg.querySelectorAll('input[type="checkbox"]')];
+  check(boxes.length === 3 && boxes[0].checked && boxes[1].disabled && boxes[2].disabled, "global is chosen and the workspace boxes are disabled");
+  check(dlg.querySelector("fieldset legend"), "the choices are a labelled group");
+  boxes[0].checked = false; boxes[0].dispatchEvent(new w.Event("change"));
+  const saveBtn = dlg.querySelector('button[type="submit"]');
+  check(saveBtn.disabled && !boxes[1].disabled, "with nothing chosen, Save is off and workspaces can be picked");
+  boxes[1].checked = true; boxes[1].dispatchEvent(new w.Event("change"));
+  boxes[2].checked = true; boxes[2].dispatchEvent(new w.Event("change"));
+  check(!saveBtn.disabled, "Save is on once a workspace is picked");
+  dlg.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 20));
+  check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/f1" && JSON.stringify(c[2]) === '{"workspaces":["w1","w2"]}'), "saving sends the workspace list: " + JSON.stringify(calls.filter((c) => c[0] === "PUT")));
+  check(!w.document.querySelector("dialog") && toasts.some((t) => t.includes("available in Work, Home")), "dialog closes and a toast says where");
+
+  // Choosing Global sends global:true and clears the boxes.
+  rows[1].querySelector('button[aria-label^="Change who can use"]').click();
+  await new Promise((r) => setTimeout(r, 20));
+  const dlg2 = w.document.querySelector("dialog");
+  const b2 = [...dlg2.querySelectorAll('input[type="checkbox"]')];
+  check(!b2[0].checked && b2[1].checked, "existing tags are pre-checked");
+  b2[0].checked = true; b2[0].dispatchEvent(new w.Event("change"));
+  check(!b2[1].checked && b2[1].disabled, "choosing Global clears the workspace boxes");
+  dlg2.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 20));
+  check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/f2" && c[2].global === true), "global is sent as global:true");
+
+  // The duplicate-upload toast says where the file is now available.
+  toasts.length = 0;
+  w.libUploaded({ name: "a.pdf" }, { duplicate: true, tags_changed: true, file: { global: false } }, "w1");
+  w.libUploaded({ name: "a.pdf" }, { duplicate: true, tags_changed: true, file: { global: true } }, "");
+  w.libUploaded({ name: "a.pdf" }, { duplicate: true, tags_changed: false, file: { global: true } }, "w1");
+  w.libUploaded({ name: "a.pdf" }, { duplicate: false, tags_changed: false, file: {} }, "w1");
+  check(toasts[0] === "Already in your Library \u2013 added to Work", "duplicate toast names the workspace: " + toasts[0]);
+  check(toasts[1] === "Already in your Library \u2013 now global", "duplicate toast for global: " + toasts[1]);
+  check(toasts[2] === "a.pdf is already in the Library.", "unchanged duplicate toast");
+  check(toasts[3].startsWith("Added a.pdf"), "new file toast");
 
   list = [];
   const root2 = w.document.createElement("div");

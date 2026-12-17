@@ -624,6 +624,9 @@ progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }
 .dropzone-side { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); }
 .dropzone-text { flex: 1 1 240px; display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
 .dropzone-text p { margin: 0; }
+.tag-chips { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); margin: 0; padding: 0; list-style: none; }
+.tag-chip { font-size: var(--t-xs); padding: 2px var(--s2); border-radius: var(--r-1); background: var(--raised); color: var(--muted); border: 1px solid var(--line); overflow-wrap: anywhere; }
+.tag-chip.global { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .hit { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
 .hit p { margin: 0; overflow-wrap: anywhere; }
 

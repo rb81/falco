@@ -1,7 +1,8 @@
 // Falco web UI: workspaces. A workspace groups chats and carries its own
 // instructions for the chat agent. This file loads the workspace list, draws
 // the grouped sidebar, and has the dialogs to create, change, delete and move
-// chats, and the Library files section of the workspace settings.
+// chats, and the Library files section of the workspace settings (files can belong
+// to several workspaces).
 // Workers never see workspace instructions (docs/workspaces.md).
 // The chat list itself is in chat-list.js.
 "use strict";
@@ -113,7 +114,7 @@ const Workspaces = {
       const text = textarea(w.instructions, 8, { maxlength: MAX_WS_TEXT, placeholder: "Rules and background for chats in this workspace" });
       const count = h("span", {});
       const slot = h("div", {});
-      const library = this.libraryPanel(id, (n) => { w.library_files = n; });
+      const library = this.libraryPanel(id);
       const save = h("button", { type: "submit", class: "btn primary" }, "Save");
       const update = () => {
         const n = byteLength(text.value);
@@ -123,7 +124,10 @@ const Workspaces = {
       text.addEventListener("input", update);
       update();
       const del = button("Delete workspace", async () => {
-        const files = w.library_files || 0;
+        // Only files this workspace alone holds need a choice, so ask the server now:
+        // the panel may have changed tags since the dialog opened.
+        const fresh = await api("GET", "/api/workspaces/" + id);
+        const files = fresh.ok ? fresh.data.library_files || 0 : 0;
         let choice = "";
         if (files > 0) {
           choice = await this.libraryChoice(files);
@@ -153,13 +157,15 @@ const Workspaces = {
   },
 
   // libraryPanel builds the "Library files" section of the workspace settings:
-  // the workspace's own files with their status, a button to add files to it, a
-  // way to move a global file in, and per-file Remove and Make global. Files go
-  // through the same Library API as the Library page, tagged with this
-  // workspace. A chat in the workspace sees these files plus the global ones.
-  // onCount(n) reports how many files the workspace holds. The panel refreshes
-  // itself while files are being read and stops once it leaves the page.
-  libraryPanel(id, onCount) {
+  // the files this workspace can use (tagged with it) with their status and tag
+  // chips, a button to add files, a way to move a global file in, and per-file
+  // "Remove from workspace" and "Make global". A file can belong to several
+  // workspaces, so removing the tag leaves it in the others; removing the last
+  // tag asks whether to delete the file or make it global. Files go through
+  // the same Library API as the Library page, tagged with this workspace. The
+  // panel refreshes itself while files are being read and stops once it leaves
+  // the page.
+  libraryPanel(id) {
     const notes = h("div", { class: "stack" });
     const box = h("div", {});
     const picker = h("input", { type: "file", multiple: true, hidden: true, accept: LIB_ACCEPT, "aria-label": "Files to add to this workspace" });
@@ -173,7 +179,6 @@ const Workspaces = {
       if (!r.ok) { shown = ""; box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
       files = r.data.files;
       max = r.data.max_file_bytes;
-      onCount(r.data.files_matching);
       const sig = JSON.stringify(files);
       if (sig === shown) return;
       shown = sig;
@@ -182,16 +187,33 @@ const Workspaces = {
     };
     const reload = () => { shown = ""; return load(); };
 
+    // removeTag takes this workspace's tag off a file. If it is the file's last
+    // tag the user must choose: delete the file or make it global.
+    const removeTag = async (f) => {
+      let when = "";
+      if (f.workspaces.length === 1) {
+        when = await this.lastTagChoice(f.name);
+        if (!when) return;
+      }
+      const r = await api("PUT", "/api/library/" + f.id, { remove_workspace: id, when_last: when || undefined });
+      if (!r.ok) { toast(errMsg(r), "bad"); reload(); return; }
+      toast(r.data.deleted ? "Deleted " + f.name + "." : f.name + (when === "global" ? " is now global." : " was removed from this workspace."));
+      reload();
+    };
+
     // draw shows the files, or a short line when there are none.
     const draw = () => {
       if (!files.length) { box.replaceChildren(h("p", { class: "hint" }, "No files yet. Add files here, or move a global file in.")); return; }
-      const makeGlobal = (f) => button("Make global", async () => {
-        const r = await api("PUT", "/api/library/" + f.id, { workspace_id: "" });
-        if (!r.ok) { toast(errMsg(r), "bad"); return; }
-        toast(f.name + " is now global.");
-        reload();
-      }, "small ghost", { "aria-label": "Make " + f.name + " global" });
-      box.replaceChildren(...libNotices(files), libTable(files, { reload, tags: () => [], fixed: true, extra: makeGlobal }));
+      const extra = (f) => [
+        button("Remove from workspace", () => removeTag(f), "small ghost", { "aria-label": "Remove " + f.name + " from this workspace" }),
+        button("Make global", async () => {
+          const r = await api("PUT", "/api/library/" + f.id, { global: true });
+          if (!r.ok) { toast(errMsg(r), "bad"); return; }
+          toast(f.name + " is now global.");
+          reload();
+        }, "small ghost", { "aria-label": "Make " + f.name + " global" }),
+      ];
+      box.replaceChildren(...libNotices(files), libTable(files, { reload, fixed: true, extra }));
     };
 
     // drawMove offers the global files that can be moved into this workspace.
@@ -203,7 +225,7 @@ const Workspaces = {
       if (!list.some((f) => f.id === pick)) pick = "";
       const choice = select([{ value: "", label: "Choose a global file" }].concat(list.map((f) => ({ value: f.id, label: f.name }))), pick, (v) => { pick = v; go.disabled = !v; }, "Global file to move here");
       const go = button("Move here", async () => {
-        const r2 = await api("PUT", "/api/library/" + pick, { workspace_id: id });
+        const r2 = await api("PUT", "/api/library/" + pick, { workspaces: [id] });
         if (!r2.ok) { toast(errMsg(r2), "bad"); return; }
         toast("Moved into this workspace. It is no longer global.");
         pick = "";
@@ -220,8 +242,7 @@ const Workspaces = {
         if (max && file.size > max) { failed(file.name + " is over " + libSize(max) + "."); continue; }
         const r = await api("POST", "/api/library?name=" + encodeURIComponent(file.name) + "&workspace=" + encodeURIComponent(id), file, "application/octet-stream");
         if (!r.ok) failed(file.name + ": " + errMsg(r));
-        else if (r.data.duplicate) toast(file.name + " is already in the Library.", "info");
-        else toast("Added " + file.name + ". It is being read.");
+        else libUploaded(file, r.data, id);
       }
       reload();
     };
@@ -229,7 +250,7 @@ const Workspaces = {
 
     const el = h("section", { class: "lib-panel" },
       h("div", { class: "section-head" },
-        h("div", {}, h("h3", {}, "Library files"), h("p", { class: "hint" }, "Chats in this workspace can read these files and the global ones. Other workspaces cannot.")),
+        h("div", {}, h("h3", {}, "Library files"), h("p", { class: "hint" }, "Chats in this workspace can read these files and the global ones. A file can also belong to other workspaces.")),
         button("Add files", () => picker.click(), "small")),
       notes, box, moveBox, picker);
     load();
@@ -244,12 +265,23 @@ const Workspaces = {
     return el;
   },
 
-  // libraryChoice asks what happens to the workspace's Library files. There is
-  // no default: it resolves "delete", "promote" or null when cancelled.
+  // lastTagChoice asks what happens to a file when it is taken out of its last
+  // workspace. There is no default: it resolves "delete", "global" or null.
+  lastTagChoice(name) {
+    return openDialog("Remove from this workspace?", (done) => h("div", { class: "dialog-body" },
+      h("p", {}, name + " belongs to no other workspace. Choose what happens to it."),
+      h("div", { class: "row end" },
+        button("Cancel", () => done(null), "ghost"),
+        button("Make it global", () => done("global"), "primary"),
+        button("Delete the file", () => done("delete"), "danger"))));
+  },
+
+  // libraryChoice asks what happens to the Library files that only this
+  // workspace holds (count of them). There is no default: it resolves "delete", "promote" or null when cancelled.
   libraryChoice(count) {
     const noun = count === 1 ? "1 Library file belongs" : count.toLocaleString() + " Library files belong";
     return openDialog("Delete this workspace?", (done) => h("div", { class: "dialog-body" },
-      h("p", {}, noun + " to this workspace. The chats in it are kept and move to no workspace. Choose what happens to the files."),
+      h("p", {}, noun + " only to this workspace. Files shared with other workspaces just leave this one. The chats in it are kept and move to no workspace. Choose what happens to the files that belong only here."),
       h("div", { class: "row end" },
         button("Cancel", () => done(null), "ghost"),
         button("Keep files as global", () => done("promote"), "primary"),
