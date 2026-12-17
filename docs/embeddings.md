@@ -86,7 +86,11 @@ shared libraries (an allow-list of names; nothing else is written, and links
 that leave the folder are ignored). The release picks the best CPU code at run
 time, so one download suits any processor of that architecture. The engine
 needs the usual system libraries (libstdc++, libgomp, OpenSSL, zlib), which
-standard Linux images have; a very small image may need `libgomp`.
+standard glibc-based Linux images (Fedora, Debian, Ubuntu) have; a very small
+image may need `libgomp`. **Alpine and other musl-based images cannot run it**:
+the program's loader is missing, which Linux reports as "no such file or
+directory". When a start fails like that, the Search index page names the
+missing loader or libraries.
 
 Other setups:
 

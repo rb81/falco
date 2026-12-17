@@ -347,6 +347,11 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 	cmd.Stderr, cmd.Stdout = errs, io.Discard
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(workdir)
+		if errors.Is(err, os.ErrNotExist) {
+			if why := explainStartFailure(cfg.Binary); why != "" {
+				return nil, errors.New("start embedding engine: " + why)
+			}
+		}
 		return nil, fmt.Errorf("start embedding engine: %w", err)
 	}
 	p := &proc{cmd: cmd, port: port, key: key, workdir: workdir, done: make(chan struct{}), stderr: errs}
