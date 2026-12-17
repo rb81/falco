@@ -1,5 +1,5 @@
 // This file holds the conversation management operations the web chat needs:
-// rename, delete, and rewind (drop a message and everything after it so the
+// rename, delete (one or many), and rewind (drop a message and everything after it so the
 // user can edit or retry). Delete and rewind take the conversation's run slot
 // first, so they can never overlap a live run.
 package orchestrator
@@ -65,28 +65,74 @@ func (l *Loop) SetTitle(ctx context.Context, id, title string) error {
 	return nil
 }
 
+// deleteRows removes every row stored for one conversation inside tx.
+func deleteRows(ctx context.Context, tx *sql.Tx, id string) error {
+	for _, q := range []string{
+		`DELETE FROM worker_handoffs WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
+		`DELETE FROM artifacts WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
+		`DELETE FROM results WHERE task_id IN (SELECT 'upload:' || id FROM attachments WHERE conversation_id = ?)`,
+		`DELETE FROM attachments WHERE conversation_id = ?`,
+		`DELETE FROM worker_origins WHERE conversation_id = ?`,
+		`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?`,
+		`DELETE FROM agent_thoughts WHERE conversation_id = ?`,
+		`DELETE FROM conversation_turns WHERE conversation_id = ?`,
+		`DELETE FROM inbox_messages WHERE conversation_id = ?`,
+		`DELETE FROM conversation_runs WHERE conversation_id = ?`,
+		`DELETE FROM conversations WHERE id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return fmt.Errorf("delete conversation: %w", err)
+		}
+	}
+	return nil
+}
+
 // Delete removes a conversation and everything stored for it.
 func (l *Loop) Delete(ctx context.Context, id string) error {
-	return l.withSlot(ctx, id, func(tx *sql.Tx) error {
-		for _, q := range []string{
-			`DELETE FROM worker_handoffs WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
-			`DELETE FROM artifacts WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
-			`DELETE FROM results WHERE task_id IN (SELECT 'upload:' || id FROM attachments WHERE conversation_id = ?)`,
-			`DELETE FROM attachments WHERE conversation_id = ?`,
-			`DELETE FROM worker_origins WHERE conversation_id = ?`,
-			`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?`,
-			`DELETE FROM agent_thoughts WHERE conversation_id = ?`,
-			`DELETE FROM conversation_turns WHERE conversation_id = ?`,
-			`DELETE FROM inbox_messages WHERE conversation_id = ?`,
-			`DELETE FROM conversation_runs WHERE conversation_id = ?`,
-			`DELETE FROM conversations WHERE id = ?`,
-		} {
-			if _, err := tx.ExecContext(ctx, q, id); err != nil {
-				return fmt.Errorf("delete conversation: %w", err)
-			}
+	return l.withSlot(ctx, id, func(tx *sql.Tx) error { return deleteRows(ctx, tx, id) })
+}
+
+// DeleteMany removes several conversations all or nothing. It takes every
+// conversation's run slot first; if any is missing or busy it releases the ones
+// it took and changes nothing (ErrConversationNotFound or ErrBusy). The ids must
+// be distinct.
+func (l *Loop) DeleteMany(ctx context.Context, ids []string) error {
+	owners := make(map[string]string, len(ids))
+	releaseAll := func() {
+		bg := context.WithoutCancel(ctx)
+		for id, owner := range owners {
+			_ = l.release(bg, id, owner, "", false)
 		}
-		return nil
-	})
+	}
+	for _, id := range ids {
+		owner, err := l.claim(ctx, id)
+		if err != nil {
+			releaseAll()
+			return err
+		}
+		owners[id] = owner
+	}
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		releaseAll()
+		return fmt.Errorf("delete conversations: %w", err)
+	}
+	for _, id := range ids {
+		if err = deleteRows(ctx, tx, id); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = tx.Commit()
+	} else {
+		_ = tx.Rollback()
+	}
+	if err != nil {
+		releaseAll()
+		return err
+	}
+	// The slot rows went with the conversations; nothing is left to release.
+	return nil
 }
 
 // Rewind removes the user message with the given turn ID and every later

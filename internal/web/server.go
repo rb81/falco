@@ -144,6 +144,8 @@ type ChatLoop interface {
 	Stop(id string) bool
 	SetTitle(ctx context.Context, id, title string) error
 	Delete(ctx context.Context, id string) error
+	// DeleteMany removes several conversations all or nothing.
+	DeleteMany(ctx context.Context, ids []string) error
 	Rewind(ctx context.Context, id string, turn int64) (string, error)
 }
 

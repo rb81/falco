@@ -267,6 +267,38 @@ func (s *Store) SetConversation(ctx context.Context, conversationID, workspaceID
 	return tx.Commit()
 }
 
+// SetConversations moves several conversations into a workspace (or out of any
+// workspace when workspaceID is empty) in one transaction. If the workspace or
+// any conversation does not exist, nothing is changed.
+func (s *Store) SetConversations(ctx context.Context, conversationIDs []string, workspaceID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("move conversations: %w", err)
+	}
+	defer tx.Rollback()
+	var target any
+	if workspaceID != "" {
+		var found int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workspaces WHERE id = ?`, workspaceID).Scan(&found); err != nil {
+			return fmt.Errorf("move conversations: %w", err)
+		}
+		if found == 0 {
+			return ErrNotFound
+		}
+		target = workspaceID
+	}
+	for _, id := range conversationIDs {
+		res, err := tx.ExecContext(ctx, `UPDATE conversations SET workspace_id = ? WHERE id = ?`, target, id)
+		if err != nil {
+			return fmt.Errorf("move conversations: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrConversationNotFound
+		}
+	}
+	return tx.Commit()
+}
+
 // InstructionsFor returns the instructions of the conversation's workspace,
 // or empty text when it has none. A missing conversation also gives empty text.
 func (s *Store) InstructionsFor(ctx context.Context, conversationID string) (string, error) {

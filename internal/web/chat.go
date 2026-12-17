@@ -49,6 +49,7 @@ func (s *Server) chatRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/conversations/{id}/autopilot", s.putAutopilot)
 	m.HandleFunc("PUT /api/conversations/{id}", s.renameConversation)
 	m.HandleFunc("DELETE /api/conversations/{id}", s.deleteConversation)
+	m.HandleFunc("POST /api/conversations/bulk/delete", s.deleteConversations)
 	m.HandleFunc("POST /api/conversations/{id}/rewind", s.rewind)
 }
 
@@ -610,6 +611,58 @@ func (s *Server) deleteConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// deleteConversations removes many chats all or nothing, stopping their runs
+// first. If one does not exist the answer is 404 and none is removed; if one
+// stays busy the answer is 409 and none is removed.
+func (s *Server) deleteConversations(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	ids, ok := s.bulkIDs(w, in.IDs)
+	if !ok {
+		return
+	}
+	for _, id := range ids {
+		s.d.Loop.Stop(id)
+	}
+	var err error
+	for i := 0; i < 30; i++ {
+		if err = s.d.Loop.DeleteMany(r.Context(), ids); !errors.Is(err, orchestrator.ErrBusy) {
+			break
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, orchestrator.ErrBusy):
+		s.fail(w, http.StatusConflict, "a chat is busy or needs review; nothing was deleted. Try again in a moment")
+		return
+	case errors.Is(err, orchestrator.ErrConversationNotFound):
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not delete the chats")
+		return
+	}
+	for _, id := range ids {
+		s.d.Hub.ClearError(id)
+		if s.d.Usage != nil {
+			_ = s.d.Usage.Delete(r.Context(), id)
+		}
+		if s.d.Autopilot != nil {
+			_ = s.d.Autopilot.Delete(r.Context(), id)
+		}
+	}
+	s.json(w, http.StatusOK, map[string]any{"deleted": len(ids)})
 }
 
 // rewind drops a user message and everything after it, then (optionally) sends

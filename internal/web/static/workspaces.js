@@ -52,11 +52,11 @@ const Workspaces = {
   },
 
   // groups draws the "Workspaces" heading (the top section of the sidebar,
-  // listed alphabetically) with its new button, then one
+  // listed alphabetically) with its tools (the Select button) and new button, then one
   // collapsible group per workspace holding that workspace's chats.
-  groups(chats, link) {
+  groups(chats, link, tools) {
     const head = h("div", { class: "side-head-row" }, h("h2", { class: "side-label" }, "Workspaces"),
-      iconButton("plus", "New workspace", () => this.create(), "mini"));
+      h("span", { class: "side-head-tools" }, tools || null, iconButton("plus", "New workspace", () => this.create(), "mini")));
     if (!this.list.length) return [head, h("p", { class: "conv-empty" }, "Group chats and give them shared instructions.")];
     return [head, this.list.map((w) => this.group(w, chats.filter((c) => c.workspace_id === w.id), link))];
   },
@@ -280,6 +280,36 @@ const Workspaces = {
     if (!picked) return false;
     await Convs.load();
     toast("Chat moved.");
+    return true;
+  },
+
+  // moveMany asks for a workspace (or "No workspace") and moves all the given
+  // chats there in one step: either every chat moves or none does. It resolves
+  // true when they moved.
+  async moveMany(ids) {
+    const noun = ids.length === 1 ? "1 chat" : ids.length + " chats";
+    const options = [{ value: "choose", label: "Choose a workspace" }, { value: "", label: "No workspace" }].concat(this.list.map((w) => ({ value: w.id, label: w.name })));
+    const picked = await openDialog("Move " + noun, (done) => {
+      const slot = h("div", {});
+      const go = h("button", { type: "submit", class: "btn primary" }, "Move");
+      go.disabled = true;
+      const sel = select(options, "choose", (v) => { go.disabled = v === "choose"; }, "Workspace");
+      sel.btn.id = nextId("f");
+      const form = h("form", { class: "dialog-body" }, slot,
+        h("div", { class: "field" }, h("label", { for: sel.btn.id }, "Move to"), sel.el,
+          h("p", { class: "hint" }, "Each chat uses the workspace's instructions from its next reply.")),
+        dialogFoot(button("Cancel", () => done(null), "ghost"), go));
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (sel.value === "choose") return;
+        const r = await busy(go, "Moving…", () => api("POST", "/api/conversations/bulk/move", { ids, workspace_id: sel.value || null }));
+        if (!r.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+        done(true);
+      });
+      return form;
+    });
+    if (!picked) return false;
+    toast("Moved " + noun + ".");
     return true;
   },
 };

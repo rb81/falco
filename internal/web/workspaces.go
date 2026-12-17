@@ -24,6 +24,7 @@ func (s *Server) workspaceRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/workspaces/{id}", s.updateWorkspace)
 	m.HandleFunc("DELETE /api/workspaces/{id}", s.deleteWorkspace)
 	m.HandleFunc("PUT /api/conversations/{id}/workspace", s.setConversationWorkspace)
+	m.HandleFunc("POST /api/conversations/bulk/move", s.moveConversations)
 }
 
 // workspaceJSON is the wire form of a workspace. The list leaves the
@@ -213,4 +214,67 @@ func (s *Server) setConversationWorkspace(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"workspace_id": nilIfEmpty(target)})
+}
+
+// maxBulkConversations bounds how many chats one bulk request may name.
+const maxBulkConversations = 200
+
+// bulkIDs reads and checks the "ids" of a bulk request: between 1 and
+// maxBulkConversations well-formed chat ids. Repeats are dropped, order kept.
+// It answers the request itself and returns false when the list is not usable.
+func (s *Server) bulkIDs(w http.ResponseWriter, ids []string) ([]string, bool) {
+	if len(ids) == 0 || len(ids) > maxBulkConversations {
+		s.fail(w, http.StatusBadRequest, "choose between 1 and 200 chats")
+		return nil, false
+	}
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !conversationID.MatchString(id) {
+			s.fail(w, http.StatusBadRequest, "one of the chat ids is not valid")
+			return nil, false
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out, true
+}
+
+// moveConversations moves many chats into a workspace, or out of any workspace
+// when workspace_id is null or empty, all or nothing: if the workspace or any
+// chat does not exist, no chat is moved.
+func (s *Server) moveConversations(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs         []string        `json:"ids"`
+		WorkspaceID json.RawMessage `json:"workspace_id"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	ids, ok := s.bulkIDs(w, in.IDs)
+	if !ok {
+		return
+	}
+	target := ""
+	switch {
+	case in.WorkspaceID == nil:
+		s.fail(w, http.StatusBadRequest, "send workspace_id (null for no workspace)")
+		return
+	case string(in.WorkspaceID) != "null":
+		if json.Unmarshal(in.WorkspaceID, &target) != nil {
+			s.fail(w, http.StatusBadRequest, "workspace_id must be text or null")
+			return
+		}
+	}
+	if target != "" && !workspaceID.MatchString(target) {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Workspaces.SetConversations(r.Context(), ids, target); err != nil {
+		s.workspaceFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"moved": len(ids), "workspace_id": nilIfEmpty(target)})
 }

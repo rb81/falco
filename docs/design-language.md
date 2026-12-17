@@ -87,6 +87,13 @@ hidden; below 480 px the status light keeps only its dot (its text stays for
 screen readers). Per-chat autopilot is an icon button whose dot is hollow when
 off and green when on, so it never needs a text label.
 
+## Select mode (sidebar)
+
+A pressed icon toggle ("Select chats") puts checkboxes on the chat list and a
+sticky bar above it: the count, Select all, Move to workspace, Delete and Done.
+Destructive actions confirm with the count in the dialog title and button.
+Focus moves to the bar when the mode starts and back to the toggle when it ends.
+
 ## Settings navigation
 
 The settings sidebar has three labelled groups: **Agent**, **Connections** (one

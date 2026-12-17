@@ -39,4 +39,14 @@ activity moves to the top of its list within a couple of seconds.
 Tests: `internal/workspaces`, `internal/storage`, `internal/orchestrator`,
 `internal/app`.
 
+## Managing many chats
+
+The Select button beside the sidebar's Workspaces heading turns on select mode.
+Every chat gets a checkbox (Shift-click picks a range) and a bar offers Select
+all (the chats in open groups), Move to workspace (a workspace or "No
+workspace"), Delete (after a confirmation that states the count) and Done.
+Moves and deletes go through the bulk endpoints, so a batch either fully
+succeeds or changes nothing. Moving one chat at a time still works from the chat
+header.
+
 The workspace settings dialog has a Library files section to add, remove and re-tag the workspace's files; see [library](library.md).

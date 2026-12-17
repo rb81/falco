@@ -47,7 +47,11 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 - Workspaces: `GET|POST workspaces`, `GET|PUT|DELETE workspaces/{id}`,
   `PUT conversations/{id}/workspace` (`{"workspace_id": id|null}`). Chat list
   rows carry `workspace_id`; `POST conversations` takes an optional
-  `workspace_id`. See [workspaces](workspaces.md).
+  `workspace_id`. Bulk, all or nothing, at most 200 distinct chat ids per
+  request: `POST conversations/bulk/move` (`{"ids": [...], "workspace_id":
+  id|null}`) and `POST conversations/bulk/delete` (`{"ids": [...]}`; running
+  replies are stopped first, 409 if a chat stays busy, 404 if any id is
+  unknown, and then nothing is deleted). See [workspaces](workspaces.md).
 - Agent thinking: `GET|PUT settings/thoughts` (`{"show": bool}`, default off)
   and `DELETE settings/thoughts` (removes every stored thought). While `show`
   is off the message list carries no `thoughts`; when on, call and answer
