@@ -30,6 +30,9 @@ type SearchHit struct {
 }
 
 // Search returns matching durable turns from one conversation in ID order.
+// Tool calls and tool results are skipped: a call holds the query that was
+// just typed, so it would match itself and send the model in circles. Stored
+// tool output is found with the results search instead.
 // The exclusive afterID cursor is the ID of the last hit from the previous page.
 func Search(ctx context.Context, db *sql.DB, conversationID, query string, afterID int64, limit int) ([]SearchHit, error) {
 	if conversationID == "" || len(conversationID) > 1024 || !utf8.ValidString(conversationID) ||
@@ -57,6 +60,7 @@ func Search(ctx context.Context, db *sql.DB, conversationID, query string, after
 		length(CAST(t.content AS BLOB)) > ?
 		FROM conversation_turns_fts f JOIN conversation_turns t ON t.id = f.rowid
 		WHERE conversation_turns_fts MATCH ? AND t.conversation_id = ? AND t.id > ?
+		AND t.kind NOT IN ('call', 'tool')
 		ORDER BY t.id LIMIT ?`, SearchMaxExcerptBytes+1, SearchMaxExcerptBytes,
 		strings.Join(words, " AND "), conversationID, afterID, limit)
 	if err != nil {

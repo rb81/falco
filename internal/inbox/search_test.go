@@ -63,10 +63,10 @@ func TestSearchConversation(t *testing.T) {
 		hits = append(hits, page...)
 		cursor = page[len(page)-1].ID
 	}
-	if len(hits) != 5 {
-		t.Fatalf("scoped pages: %#v", hits)
+	if len(hits) != 3 {
+		t.Fatalf("scoped pages (calls and tool results are not searched): %#v", hits)
 	}
-	for i, kind := range []string{"user", "assistant", "call", "tool", "review"} {
+	for i, kind := range []string{"user", "assistant", "review"} {
 		if hits[i].Kind != kind || hits[i].Excerpt != "needle "+kind {
 			t.Fatalf("turn %d: %#v", i, hits[i])
 		}
@@ -111,7 +111,7 @@ func TestSearchConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := inbox.Search(ctx, db, first, "needle", 0, 10)
-	if err != nil || len(got) != 3 {
+	if err != nil || len(got) != 1 {
 		t.Fatalf("updated index: %#v, %v", got, err)
 	}
 	got, err = inbox.Search(ctx, db, first, "replacement", 0, 10)
@@ -135,7 +135,7 @@ func TestSearchBoundsAndFailures(t *testing.T) {
 	}
 	content := "needle " + strings.Repeat("界", 700)
 	if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, content, created_at)
-		VALUES (?, 'tool', ?, 'date')`, id, content); err != nil {
+		VALUES (?, 'assistant', ?, 'date')`, id, content); err != nil {
 		t.Fatal(err)
 	}
 	hits, err := inbox.Search(ctx, db, id, "needle", 0, 1)
