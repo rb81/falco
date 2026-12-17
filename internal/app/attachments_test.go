@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestAttachmentFlow uploads a picture, sends it with a message, checks the
@@ -48,7 +49,15 @@ func TestAttachmentFlow(t *testing.T) {
 	c.must(http.StatusBadRequest, "POST", "/api/conversations/"+conv.ID+"/messages",
 		map[string]any{"content": "again", "attachments": []string{att.ID}})
 
-	_, msgs := c.do("GET", "/api/conversations/"+conv.ID+"/messages", nil)
+	// The message is stored by the background run, so wait for it to appear.
+	var msgs string
+	for i := 0; i < 100; i++ {
+		_, msgs = c.do("GET", "/api/conversations/"+conv.ID+"/messages", nil)
+		if strings.Contains(msgs, `"dot.png"`) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if !strings.Contains(msgs, `"dot.png"`) || strings.Contains(msgs, "Attached files") {
 		t.Fatalf("messages should show the chip and hide the note: %s", msgs)
 	}
