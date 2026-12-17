@@ -82,6 +82,11 @@ const identityPolicy = " You are one assistant acting for the user. Workers are 
 	"Your abilities are your own functions plus every plugin tool you can give a worker. When asked what you can do, " +
 	"list all of it as yours and never say you have no tools. Mention workers only when it helps the user, such as how long a job may take."
 
+// searchPolicy keeps the agent from looping on searches. A search finds only
+// words that are really there, so repeating it with new wording rarely helps.
+const searchPolicy = " When you search, use one or two key words. If two searches find nothing, say so and ask " +
+	"the user rather than trying more wordings."
+
 // delegationPolicy is added for the orchestrator only. It stops the habit of
 // polling a worker and re-reading the same stored result, which wastes the
 // per-run tool-call limit.
@@ -253,7 +258,7 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		return nil, requestError(ErrInvalidRequest, "autopilot instructions exceed their text limit")
 	}
 	body := chatRequest{Model: model}
-	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+identityPolicy+delegationPolicy+refPolicy+eventPolicy+briefPolicy))
+	body.Messages = append(body.Messages, textMessage("developer", "", trustPolicy+identityPolicy+searchPolicy+delegationPolicy+refPolicy+eventPolicy+briefPolicy))
 	if request.Context != "" {
 		body.Messages = append(body.Messages, textMessage("developer", "current_context", request.Context))
 	}

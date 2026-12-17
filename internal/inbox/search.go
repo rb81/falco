@@ -27,6 +27,9 @@ type SearchHit struct {
 	Kind      string
 	Excerpt   string
 	Truncated bool
+	// ConversationID and Title are set only by SearchOthers, to say which chat a hit came from.
+	ConversationID string `json:",omitempty"`
+	Title          string `json:",omitempty"`
 }
 
 // Search returns matching durable turns from one conversation in ID order.

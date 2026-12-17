@@ -247,7 +247,7 @@ const TOOL_WORDS = {
   read_result: ["Reading the findings…", "Read the findings"],
   search_results: ["Searching the findings…", "Searched the findings"],
   load_skill: ["Brushing up on a skill…", "Brushed up on a skill"],
-  search_conversation: ["Flipping back through the chat…", "Flipped back through the chat"],
+  search_conversation: ["Flipping back through the chats…", "Flipped back through the chats"],
 };
 
 // toolLabel turns a tool name into friendly words. Tools from tool servers are
