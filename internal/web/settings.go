@@ -21,6 +21,9 @@ const maxGeneralBytes = 12 * 1024
 func (s *Server) settingsRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/settings/runtime", s.getRuntime)
 	m.HandleFunc("PUT /api/settings/runtime", s.putRuntime)
+	m.HandleFunc("GET /api/settings/thoughts", s.getThoughts)
+	m.HandleFunc("PUT /api/settings/thoughts", s.putThoughts)
+	m.HandleFunc("DELETE /api/settings/thoughts", s.deleteThoughts)
 	m.HandleFunc("GET /api/instructions", s.getInstructions)
 	m.HandleFunc("PUT /api/instructions", s.putInstructions)
 	m.HandleFunc("GET /api/skills", s.getSkills)

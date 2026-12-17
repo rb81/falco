@@ -456,11 +456,18 @@ func (m *conversationModel) Next(ctx context.Context, request orchestrator.Conve
 	if err != nil {
 		return orchestrator.ConversationTurn{}, err
 	}
-	reply, _, err := exchange(ctx, m.client, m.cfg, encoded)
+	reply, resp, err := exchange(ctx, m.client, m.cfg, encoded)
 	if err != nil {
 		return orchestrator.ConversationTurn{}, err
 	}
-	return chatcompletions.DecodeConversationResponse(reply, request)
+	turn, err := chatcompletions.DecodeConversationResponse(reply, request)
+	if err != nil {
+		return turn, err
+	}
+	if resp != nil {
+		turn.Reasoning = orchestrator.CleanThought(resp.Message.Reasoning)
+	}
+	return turn, nil
 }
 
 // refusedStructure remembers instance+model pairs whose provider turned down

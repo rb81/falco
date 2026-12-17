@@ -428,6 +428,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .steps-more { padding: var(--s2) var(--s4); color: var(--muted); font-size: var(--t-sm); }
 .note { border: 1px dashed var(--control); border-radius: var(--r-3); padding: var(--s3) var(--s4); font-size: var(--t-sm); color: var(--muted); }
 .note summary { cursor: pointer; }
+.thought-text { white-space: pre-wrap; overflow-wrap: anywhere; padding-top: var(--s2); }
 .thinking { display: inline-flex; align-items: center; gap: var(--s3); color: var(--muted); font-size: var(--t-base); }
 .typing { display: inline-flex; gap: var(--s1); }
 .typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: pulse 1.2s ease-in-out infinite; }

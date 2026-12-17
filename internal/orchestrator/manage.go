@@ -75,6 +75,7 @@ func (l *Loop) Delete(ctx context.Context, id string) error {
 			`DELETE FROM attachments WHERE conversation_id = ?`,
 			`DELETE FROM worker_origins WHERE conversation_id = ?`,
 			`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?`,
+			`DELETE FROM agent_thoughts WHERE conversation_id = ?`,
 			`DELETE FROM conversation_turns WHERE conversation_id = ?`,
 			`DELETE FROM inbox_messages WHERE conversation_id = ?`,
 			`DELETE FROM conversation_runs WHERE conversation_id = ?`,
@@ -106,6 +107,7 @@ func (l *Loop) Rewind(ctx context.Context, id string, turn int64) (string, error
 			// Hand-offs point at inbox rows that are about to disappear.
 			`DELETE FROM worker_handoffs WHERE inbox_id IN (SELECT inbox_id FROM conversation_turns
 				WHERE conversation_id = ?1 AND id >= ?2 AND inbox_id IS NOT NULL)`,
+			`DELETE FROM agent_thoughts WHERE conversation_id = ?1 AND turn_id >= ?2`,
 			`DELETE FROM conversation_turns WHERE conversation_id = ?1 AND id >= ?2`,
 			// Typed messages still waiting would otherwise be answered out of
 			// order. Waiting worker results are kept so they are not lost.

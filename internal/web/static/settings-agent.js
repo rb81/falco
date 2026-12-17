@@ -39,5 +39,27 @@ async function agentTab(box) {
     agentName = name.value.trim() || "Falco";
     toast("Saved. New chats and replies use it now.");
   });
-  box.replaceChildren(form);
+  box.replaceChildren(form, await thoughtsCard());
+}
+
+// thoughtsCard is the switch for showing the agent's thoughts in the chat and
+// the button that deletes the stored ones. It saves as soon as the switch moves.
+async function thoughtsCard() {
+  const d = await loadOr(h("div"), "/api/settings/thoughts");
+  const on = !!(d && d.show);
+  const sw = switchEl("Show the agent's thinking", on, async (next) => {
+    const r = await api("PUT", "/api/settings/thoughts", { show: next });
+    if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+    toast(next ? "Thinking is shown in chats." : "Thinking is hidden.");
+    return true;
+  });
+  const clear = async () => {
+    if (!(await confirmDialog("Delete stored thinking?", "Every stored thought is removed from this device. Chats are not changed.", "Delete", true))) return;
+    const r = await api("DELETE", "/api/settings/thoughts");
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    toast("Stored thinking deleted.");
+  };
+  return card({ title: "Agent thinking", hint: "Some models return their thinking with a reply.",
+    body: [settingRow("Show the agent's thinking", "Adds a collapsed “Thinking” note above replies and steps. The agent's thinking is always kept for 30 days on this device, even when hidden; this switch only decides whether it is shown. It is only what the provider returns, which may be a summary, and it may contain private details.", sw)],
+    foot: [button("Delete stored thinking", clear, "ghost danger")] });
 }

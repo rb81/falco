@@ -270,6 +270,24 @@ it with a placeholder that points back to `load_skill` and its `skill_id`
 (see [ctxprune](ctxprune.md)). Without `WithSkills` the tool is
 neither listed nor callable.
 
+## Agent thoughts
+
+When the model returns reasoning with a call or an answer, the loop stores it
+(`ConversationTurn.Reasoning`, cut to 16 KiB, dropped if not valid UTF-8) in
+`agent_thoughts`, keyed to the turn it led to. Rules:
+
+- Thoughts are for the user to read only. They are never sent back to the
+  model, never added to the search index, summaries or embeddings.
+- They are always stored; the `show_thoughts` setting (default off) only
+  decides whether the web API returns them. Off means the server sends none.
+- Rows older than 30 days are deleted whenever a new thought is written, and
+  rows go with their turns on rewind and conversation delete. "Delete stored
+  thinking" in Settings > Agent removes all of them.
+- A failure to save a thought is ignored; it never fails the run.
+- A thought is saved just after its turn, so a live view may show a turn a
+  moment before its thought; reloading shows it.
+- Providers may return only a summary, and the text may hold private details.
+
 Worker instructions and results are untrusted content; a future model adapter
 must preserve that distinction. See [worker storage](workers.md) and
 [worker executor](runner.md) for cancellation, recovery and other limitations.

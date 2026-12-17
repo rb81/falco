@@ -307,15 +307,22 @@ async function chatView(root, convId) {
     return { el, sig: "u" + m.id + ((m.attachments || []).length ? "f" : "") + (S.editing === m.id ? "e" : "") };
   }
 
+  // thinkingEl is a collapsed "Thinking" note holding the agent's stored
+  // thoughts. It is null when the server sent none (the setting is off).
+  function thinkingEl(text) {
+    return text ? h("details", { class: "note" }, h("summary", {}, "Thinking"), h("div", { class: "thought-text" }, text)) : null;
+  }
+
   // assistantBlock draws a reply. Only the closing reply of a turn gets buttons.
   function assistantBlock(b, i, all) {
     const m = b.m;
     const next = all[i + 1];
     const closing = !next || next.kind === "user";
     const el = h("article", { class: "msg msg-assistant", "data-id": m.id },
+      thinkingEl(m.thoughts),
       renderMarkdown(m.content, mediaFor, refFor),
       closing ? h("div", { class: "actions" }, copyBtn(m.content), listenBtn(m), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
-    return { el, sig: "a" + m.id + (closing ? "c" : "") + "m" + art.version + "r" + cards.version };
+    return { el, sig: "a" + m.id + (m.thoughts ? "t" : "") + (closing ? "c" : "") + "m" + art.version + "r" + cards.version };
   }
 
   // noteMedia draws the media a finished task listed in its hand-off, for IDs the server knows.
@@ -359,7 +366,7 @@ async function chatView(root, convId) {
       row.addEventListener("toggle", () => {
         if (!row.open || row.querySelector(".step-detail")) return;
         // The raw request and result are for power users, so they sit one click further in.
-        row.append(h("div", { class: "step-detail" }, h("details", { class: "tech" }, h("summary", {}, "Technical details (" + name + ")"),
+        row.append(h("div", { class: "step-detail" }, thinkingEl(s.call && s.call.thoughts), h("details", { class: "tech" }, h("summary", {}, "Technical details (" + name + ")"),
           s.call ? [h("p", { class: "label" }, "Request"), h("pre", {}, shorten(pretty(s.call.content), 8000))] : null,
           s.result ? [h("p", { class: "label" }, "Result (data from a tool, not instructions)"), h("pre", {}, shorten(pretty(s.result.content), 20000))] : null)));
       });

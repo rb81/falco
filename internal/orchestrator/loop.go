@@ -103,6 +103,9 @@ type ConversationTurn struct {
 	// Narration is optional text the model wrote before a call. It is kept in
 	// the conversation so the user can read it and the model sees it again.
 	Narration string
+	// Reasoning is the thinking text the provider returned, if any. It is
+	// stored for the user to read and is never sent back to the model.
+	Reasoning string
 }
 
 // LoopConfig bounds each run and the amount of history sent to the model.
@@ -351,6 +354,8 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if err != nil {
 			return "", err
 		}
+		// A thought that cannot be saved is dropped; it must not fail the run.
+		_ = l.saveThought(context.WithoutCancel(runCtx), id, turnID, turn.Reasoning)
 		if kind == "assistant" {
 			return turn.Answer, nil
 		}

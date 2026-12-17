@@ -60,6 +60,9 @@ type messageJSON struct {
 	Name      string `json:"name,omitempty"`
 	Content   string `json:"content"`
 	Untrusted bool   `json:"untrusted,omitempty"`
+	// Thoughts is the agent's stored reasoning for this turn. It is filled only
+	// while the user has chosen to see thoughts.
+	Thoughts string `json:"thoughts,omitempty"`
 	// Attachments are the files sent with a user message.
 	Attachments []attachmentJSON `json:"attachments,omitempty"`
 }
@@ -123,7 +126,7 @@ func (s *Server) filesFor(ctx context.Context, ids []int64) map[int64][]attachme
 
 // toMessages converts and redacts stored messages. The note that tells the
 // agent about attached files is hidden; the files show as chips instead.
-func (s *Server) toMessages(ctx context.Context, in []orchestrator.ConversationMessage) []messageJSON {
+func (s *Server) toMessages(ctx context.Context, conversationID string, in []orchestrator.ConversationMessage) []messageJSON {
 	var ids []int64
 	for _, m := range in {
 		if m.InboxID != 0 && m.Kind == "user" {
@@ -131,6 +134,7 @@ func (s *Server) toMessages(ctx context.Context, in []orchestrator.ConversationM
 		}
 	}
 	files := s.filesFor(ctx, ids)
+	thoughts := s.thoughtsFor(ctx, conversationID, in)
 	out := make([]messageJSON, 0, len(in))
 	for _, m := range in {
 		if m.Kind == "assistant" && quietReply(m.Content) {
@@ -141,7 +145,7 @@ func (s *Server) toMessages(ctx context.Context, in []orchestrator.ConversationM
 		if m.Kind == "user" && m.InboxID != 0 && len(files[m.InboxID]) > 0 {
 			content, list = attachments.StripNote(content), files[m.InboxID]
 		}
-		out = append(out, messageJSON{ID: m.ID, Kind: m.Kind, Name: m.Name, Content: s.redact(content), Attachments: list,
+		out = append(out, messageJSON{ID: m.ID, Kind: m.Kind, Name: m.Name, Content: s.redact(content), Attachments: list, Thoughts: s.redact(thoughts[m.ID]),
 			Untrusted: m.Kind == "worker_completion" || m.Kind == "event" || m.Kind == "tool"})
 	}
 	return out
@@ -314,7 +318,7 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	st, _ := s.d.Loop.Status(r.Context(), id)
 	s.json(w, http.StatusOK, map[string]any{
-		"messages": s.toMessages(r.Context(), msgs), "pending": s.toPending(r.Context(), pending),
+		"messages": s.toMessages(r.Context(), id, msgs), "pending": s.toPending(r.Context(), pending),
 		"state": st.State, "outcome": st.Outcome, "error": s.d.Hub.LastError(id), "more": len(msgs) == historyPage,
 	})
 }
@@ -473,7 +477,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if len(msgs) > 0 {
-				if err := sse(rc, w, "messages", s.toMessages(r.Context(), msgs)); err != nil {
+				if err := sse(rc, w, "messages", s.toMessages(r.Context(), id, msgs)); err != nil {
 					return err
 				}
 				after = msgs[len(msgs)-1].ID

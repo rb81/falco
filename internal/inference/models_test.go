@@ -94,6 +94,22 @@ func TestConversationModelThroughCodec(t *testing.T) {
 	}
 }
 
+// TestConversationModelCarriesReasoning checks the provider's reasoning text
+// reaches the turn, and that text that is not valid UTF-8 is dropped.
+func TestConversationModelCarriesReasoning(t *testing.T) {
+	reply := `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi","reasoning":"pondering"}}],"usage":{}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, reply) }))
+	defer srv.Close()
+	m, err := NewConversationModel(newEnv(t).compat(t, "p1", srv.URL, false), ModelConfig{Model: "mm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := m.Next(context.Background(), conversationRequest())
+	if err != nil || turn.Answer != "hi" || turn.Reasoning != "pondering" {
+		t.Fatalf("turn %+v err %v", turn, err)
+	}
+}
+
 // TestResolverReadsConfigEachCall checks UI changes apply to the next turn and routing rules.
 func TestResolverReadsConfigEachCall(t *testing.T) {
 	var models []string

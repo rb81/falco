@@ -48,6 +48,11 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   `PUT conversations/{id}/workspace` (`{"workspace_id": id|null}`). Chat list
   rows carry `workspace_id`; `POST conversations` takes an optional
   `workspace_id`. See [workspaces](workspaces.md).
+- Agent thinking: `GET|PUT settings/thoughts` (`{"show": bool}`, default off)
+  and `DELETE settings/thoughts` (removes every stored thought). While `show`
+  is off the message list carries no `thoughts`; when on, call and answer
+  messages carry a `thoughts` text, shown as a collapsed "Thinking" note. See
+  [orchestrator](orchestrator.md#agent-thoughts).
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
 - Model info: `GET model-info?model=` (context size and price per million
   tokens, matched by name from the reference model list, plus `features` — tools,
