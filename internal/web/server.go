@@ -33,6 +33,7 @@ import (
 	"falco/internal/orchestrator"
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
+	"falco/internal/records"
 	"falco/internal/redact"
 	"falco/internal/refs"
 	"falco/internal/results"
@@ -74,10 +75,12 @@ type Config struct {
 // Deps are the core components the web layer drives. All fields except
 // Catalog and Waker are required.
 type Deps struct {
-	DB           *sql.DB
-	Auth         *auth.Store
-	Config       *appconfig.Store
-	Plugins      *plugins.Store
+	DB      *sql.DB
+	Auth    *auth.Store
+	Config  *appconfig.Store
+	Plugins *plugins.Store
+	// Records is optional; without it the plugin data panel shows nothing.
+	Records      *records.Store
 	Resolver     *inference.Resolver
 	Catalog      *inference.Catalog
 	Instructions *instructions.Store
@@ -215,6 +218,7 @@ func (s *Server) routes() http.Handler {
 	s.channelRoutes(api)
 	s.contactRoutes(api)
 	s.pluginRoutes(api)
+	s.recordsRoutes(api)
 	s.adapterRoutes(api)
 	s.chatRoutes(api)
 	s.embedRoutes(api)

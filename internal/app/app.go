@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"falco/internal/records"
+	"falco/internal/recordsearch"
 	"fmt"
 	"net"
 	"os"
@@ -85,7 +86,11 @@ type App struct {
 	Config      *appconfig.Store
 	Hub         *web.Hub
 
-	timers     *timers.Service
+	timers *timers.Service
+	// recordSearch lets the agent search plugin record text.
+	recordSearch *recordsearch.Service
+	// Records is the plugin record store, shared with the settings page.
+	Records    *records.Store
 	channel    *channel.Client
 	receiver   *channel.Receiver
 	db         *sql.DB
@@ -158,6 +163,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	pluginStore := plugins.NewStore(db, sec, skillStore)
 	recordStore := records.New(db)
 	pluginStore.SetRecords(recordStore)
+	a.Records = recordStore
 	bundledPlugins, err := bundled.NewCatalog(pluginStore)
 	if err != nil {
 		return nil, err
@@ -213,6 +219,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		Threads: 4, Idle: 5 * time.Minute})
 	a.Embed = embed.New(db, filepath.Join(o.DataDir, "models", "embeddings"), embedEngine)
 	a.Embed.ConfigureRuntime(engineRoot, o.EmbedServer)
+	a.recordSearch = recordsearch.New(pluginStore, a.Embed)
 
 	policy := toolpolicy.NewStore(db)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})
@@ -422,7 +429,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Scheduler = sched
 
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
-		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Resolver: resolver, Catalog: catalog,
+		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
 		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },

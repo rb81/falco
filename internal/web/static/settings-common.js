@@ -111,3 +111,45 @@ function updatePill(inst) {
   if (!inst.update) return null;
   return pill(inst.update.blocked ? "Update blocked" : "Update available", "warn");
 }
+
+// dataSize writes a byte count in plain words for the data panel.
+function dataSize(n) {
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1).replace(".0", "") + " MB";
+  if (n >= 1 << 10) return Math.round(n / (1 << 10)) + " KB";
+  return n + " bytes";
+}
+
+// dataPanel is the "Data" part of an instance card. It stays hidden unless the
+// plugin declares records. It shows how much space the instance uses against
+// its quota, which fields the agent can search and which stay private, and
+// offers "Clear data" after a confirmation. Only names and sizes are shown,
+// never the stored values.
+function dataPanel(instanceId, name) {
+  const slot = slotEl();
+  const note = slotEl();
+  const url = "/api/instances/" + encodeURIComponent(instanceId) + "/records";
+  const draw = async () => {
+    const r = await api("GET", url);
+    if (!r.ok || !r.data.declared) { setSlot(slot); return; }
+    const d = r.data;
+    const full = d.quota_bytes > 0 && d.used_bytes >= d.quota_bytes;
+    const clear = button("Clear data", async () => {
+      if (!await confirmDialog("Clear the data of " + name + "?", "Every record it stored is deleted, and the agent can no longer search it. The plugin and its settings stay. This cannot be undone.", "Clear data", true)) return;
+      const c = await api("DELETE", url);
+      if (!c.ok) { failIn(note, errMsg(c)); return; }
+      toast("Data cleared.");
+      draw();
+    }, "small ghost danger", { "aria-label": "Clear the data of " + name });
+    setSlot(slot, h("p", { class: "hint" }, h("strong", {}, "Data")),
+      settingsFacts([
+        ["Records", String(d.records)],
+        ["Space used", dataSize(d.used_bytes) + " of " + dataSize(d.quota_bytes)],
+        ["Agent can search", d.searchable.length ? d.searchable.join(", ") : "Nothing"],
+        ["Private to the plugin", d.private.length ? d.private.join(", ") : "Nothing"]]),
+      h("progress", { max: String(d.quota_bytes), value: String(Math.min(d.used_bytes, d.quota_bytes)), "aria-label": "Space used by " + name }),
+      full ? h("p", { class: "notice warn", role: "status" }, "The space is full. The plugin cannot store more until you clear data.") : null,
+      note, h("div", { class: "row" }, clear));
+  };
+  draw();
+  return slot;
+}

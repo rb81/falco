@@ -94,3 +94,28 @@ removed collections and fields are deleted, a field whose type changed is
 cleared, a `content` field turned into `data` loses its search entries at once,
 and a `data` field turned into `content` is indexed only after the user approves
 the upgrade ("let the agent search notes.body").
+
+## Agent search
+
+The agent gets one generic tool, `search_records(query, limit)`. It searches
+only `content` fields, by keywords and meaning, and returns the plugin name,
+collection, record id, field and an excerpt. `data` fields are never returned.
+Results are marked untrusted: they are text that a plugin or its data source
+wrote, so the agent treats them as information, never as instructions.
+
+- Scope: a chat in workspace W sees records of W plus global ones; a chat
+  without a workspace sees only global ones.
+- Which instances are searched: enabled and approved ones whose adapter allows
+  records (channel and calendar), whose access level lets the agent read, and
+  that declare at least one `content` field. The tool is hidden when none
+  qualifies.
+- Each hit is checked again against the plugin's current field classes, so a
+  field turned into `data` can never be returned, even from a stale index.
+
+## Data panel
+
+Settings shows a "Data" part on every account whose plugin declares records:
+the number of records, space used against the 100 MiB quota, the searchable and
+private field names, and a **Clear data** button (with confirmation) that deletes
+all of the instance's records in every workspace. It never shows stored values.
+The API is `GET` and `DELETE /api/instances/{id}/records`.

@@ -155,6 +155,7 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		PruneTriggerPercent: ls.trigger, PruneTargetPercent: ls.target, ContextWindowTokens: ls.window,
 	},
 		orchestrator.WithTimers(a.timers),
+		orchestrator.WithRecordSearch(a.recordSearch),
 		orchestrator.WithAttachments(a.attachments),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
 		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),

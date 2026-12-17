@@ -134,7 +134,7 @@ async function accountsTab(box, cfg) {
       title: c.name, hint: detail, status: healthPill(c),
       body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
         field("What the agent may do", sel.el, levelText(c.access)),
-        settingsFacts([["Tools", c.tools.length ? c.tools.join(", ") : "None"]])],
+        settingsFacts([["Tools", c.tools.length ? c.tools.join(", ") : "None"]]), dataPanel(c.id, c.name)],
       foot: [button("Remove", () => removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
         c.update ? button("Update", () => updateInstance(c, refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,
         button("Rename", () => renameAccount(c, note)),

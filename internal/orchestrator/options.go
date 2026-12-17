@@ -7,6 +7,7 @@ import (
 	"falco/internal/content"
 	"falco/internal/ctxprune"
 	"falco/internal/embed"
+	"falco/internal/recordsearch"
 	"falco/internal/timers"
 
 	"falco/internal/appconfig"
@@ -135,6 +136,18 @@ func WithVoiceTextFunc(f func(ctx context.Context) string) LoopOption {
 // in the context budget. Workers never receive it.
 func WithAutopilot(active func(conversationID string) bool, text string) LoopOption {
 	return func(l *Loop) { l.autopilot, l.autopilotText = active, text }
+}
+
+// RecordSearcher searches the content fields of plugin records for the agent.
+type RecordSearcher interface {
+	// Available reports whether any plugin records can be searched at all.
+	Available(ctx context.Context) bool
+	Search(ctx context.Context, workspace, query string, offset, limit int, mode string) (recordsearch.Page, error)
+}
+
+// WithRecordSearch enables the search_records tool for the chat agent.
+func WithRecordSearch(r RecordSearcher) LoopOption {
+	return func(l *Loop) { l.recordSearch = r }
 }
 
 // Searcher finds content by meaning and keyword. The embedding service is one.

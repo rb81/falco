@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"falco/internal/recordsearch"
 	"fmt"
 	"strings"
 	"testing"
@@ -269,7 +270,7 @@ func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
-		if len(req.Tools) != len(internalTools)-4 || req.Tools[0].Name != "spawn" ||
+		if len(req.Tools) != len(internalTools)-5 || req.Tools[0].Name != "spawn" ||
 			!json.Valid(req.Tools[0].InputSchema) || req.Tools[0].Description == "" {
 			t.Fatalf("model tools: %#v", req.Tools)
 		}
@@ -397,5 +398,56 @@ func TestModelManagesTimers(t *testing.T) {
 	}
 	if answer, err := loop.Run(ctx, id); err != nil || answer != "Done." {
 		t.Fatalf("run: %q, %v", answer, err)
+	}
+}
+
+// fakeRecordSearch records what the loop asked and returns one fixed hit.
+type fakeRecordSearch struct {
+	available bool
+	asked     string
+}
+
+func (f *fakeRecordSearch) Available(context.Context) bool { return f.available }
+func (f *fakeRecordSearch) Search(_ context.Context, workspace, query string, _, _ int, _ string) (recordsearch.Page, error) {
+	f.asked = workspace + "|" + query
+	return recordsearch.Page{Hits: []recordsearch.Hit{{Plugin: "P", Collection: "c", RecordID: "r", Field: "f", Excerpt: "text"}}, Untrusted: true, Notice: recordsearch.Notice}, nil
+}
+
+// TestSearchRecordsTool checks the tool is offered only when records are
+// searchable, validates its arguments, and returns the page marked untrusted.
+func TestSearchRecordsTool(t *testing.T) {
+	ctx := context.Background()
+	loop, _, _ := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{}, nil
+	}), loopConfig())
+	has := func() bool {
+		tools, _ := loop.tools(ctx)
+		for _, tool := range tools {
+			if tool.Name == "search_records" {
+				return true
+			}
+		}
+		return false
+	}
+	if has() || loop.toolAllowed("search_records") {
+		t.Fatal("tool offered without a record search")
+	}
+	fake := &fakeRecordSearch{}
+	loop.recordSearch = fake
+	if has() {
+		t.Fatal("tool offered with nothing to search")
+	}
+	fake.available = true
+	if !has() || !loop.toolAllowed("search_records") {
+		t.Fatal("tool missing")
+	}
+	out, mutating, err := loop.dispatch(ctx, "search_records", []byte(`{"query":"dentist","limit":5}`))
+	if err != nil || mutating || !strings.Contains(out, `"untrusted":true`) || fake.asked != "|dentist" {
+		t.Fatalf("dispatch: %q %v %v asked=%q", out, mutating, err, fake.asked)
+	}
+	for _, bad := range []string{`{"query":"x","limit":0}`, `{"query":"x","limit":21}`, `{"query":"x","limit":1,"extra":1}`, `{"limit":1}`} {
+		if _, _, err := loop.dispatch(ctx, "search_records", []byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
 	}
 }
