@@ -2,7 +2,7 @@
 # Content
 
 `internal/content` is the one place for text the agent may search or read later:
-worker results, messages, library files, memories and plugin records that are
+worker results, messages, library files and plugin records that are
 declared as content. Callers save, search, read and delete. They never deal with
 chunks or vectors. Moving the existing sources onto it is done one source at a
 time; until a source moves, it keeps its own tables.
@@ -56,6 +56,4 @@ cannot later point at different content. Invalid UTF-8, empty or malformed kinds
 and refs, and out-of-range pages are refused with `ErrInvalid`. Stored text is
 untrusted data: whatever shows it to a model must say so.
 
-## Not here yet
-
-Vectors and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)); accepted mail under kind `mail` ([mail-search.md](mail-search.md)); Library files under kind `library` ([library.md](library.md)). Hybrid search and the settings page come next.
+Vectors, hybrid search and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)); accepted mail under kind `mail` ([mail-search.md](mail-search.md)); Library files under kind `library` ([library.md](library.md)).

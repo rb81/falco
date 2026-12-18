@@ -256,10 +256,6 @@ option (provider and model lists, Test, consent box and confirm dialog;
 `GET /api/embeddings/providers`, `GET /api/embeddings/providers/{id}/models`). The page is part of the core and is not reachable by
 plugins.
 
-## Not here yet
-
-The plugin record store (content versus private data fields) is the next step.
-
 ## Upgrading
 
 Schema v44 moves existing installs to the new engine at 2 threads, drops the old remote-provider and hardware settings, clears all
