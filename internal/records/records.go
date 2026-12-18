@@ -1,8 +1,8 @@
 // Package records is the plugin record store. A plugin keeps small structured
 // records in collections it declared in its manifest. Each field is either
 // "data" (kept for the plugin only) or "content" (also indexed so the agent can
-// search it). One Bound store serves one plugin instance in one workspace, so
-// instances and workspaces cannot reach each other's records.
+// search it). A Bound store serves one plugin instance and storage namespace;
+// runtime calls use the shared namespace.
 //
 // Rules this package enforces, in the order a plugin meets them:
 //   - only declared collections and fields, with the declared types;
@@ -74,9 +74,9 @@ type Bound struct {
 
 var _ pluginrt.RecordStore = (*Bound)(nil)
 
-// Bind returns the store for one instance. workspace is the calling
-// conversation's workspace, or empty for none. The schema is the one the
-// instance's manifest declares; a plugin that declares nothing can store nothing.
+// Bind returns the store for one instance and storage namespace. Runtime calls
+// use the empty workspace. The schema is the one the instance's manifest
+// declares; a plugin that declares nothing can store nothing.
 func (s *Store) Bind(instance, workspace string, schema pluginmeta.Records) (*Bound, error) {
 	if instance == "" || strings.Contains(instance, "/") || len(workspace) > 128 || !utf8.ValidString(workspace) {
 		return nil, ErrInvalid

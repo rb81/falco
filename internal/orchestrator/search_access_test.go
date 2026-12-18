@@ -126,8 +126,8 @@ func TestSearchPluginDataIsContentOnly(t *testing.T) {
 	}
 }
 
-// TestSearchWorkspaceScopingOfRealSources checks record scope and that all
-// Library files are reachable regardless of the chat's workspace.
+// TestSearchWorkspaceScopingOfRealSources checks plugin data and Library files
+// are reachable regardless of the chat's workspace.
 func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 	ctx := context.Background()
 	f := newRealFixture(t)
@@ -142,9 +142,9 @@ func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 	if _, err := lib.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// No workspace: global record, and all Library files.
+	// No workspace: every record and Library file.
 	out := f.search(t, `{"query":"recipe","areas":["plugin_data"],"limit":10}`)
-	if ids(out) != "global" {
+	if len(out.Hits) != 3 || !strings.Contains(ids(out), "elsewhere") {
 		t.Fatalf("no workspace, records: %#v", out.Hits)
 	}
 	out = f.search(t, `{"query":"needle","areas":["library"],"limit":10}`)
@@ -155,7 +155,7 @@ func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = f.search(t, `{"query":"recipe","areas":["plugin_data"],"limit":10}`)
-	if len(out.Hits) != 2 || strings.Contains(ids(out), "elsewhere") || !strings.Contains(ids(out), "in-workspace") {
+	if len(out.Hits) != 3 || !strings.Contains(ids(out), "elsewhere") || !strings.Contains(ids(out), "in-workspace") {
 		t.Fatalf("in the workspace: %#v", out.Hits)
 	}
 	out = f.search(t, `{"query":"needle","areas":["library"],"limit":10}`)

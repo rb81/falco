@@ -1,5 +1,5 @@
 // Tests for how the plugin store treats records: the runtime gets a store
-// bound to the instance and workspace, upgrades reconcile records and ask
+// bound to the instance across workspaces, upgrades reconcile records and ask
 // before new fields become searchable, and removal leaves nothing behind.
 package plugins
 
@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"falco/internal/content"
+	"falco/internal/pluginmeta"
 	"falco/internal/records"
 )
 
@@ -62,10 +63,10 @@ func TestRuntimeConfigBindsRecords(t *testing.T) {
 	if err := call.Records.Put(ctx, "notes", "a", map[string]any{"body": "x"}); err != nil {
 		t.Fatal(err)
 	}
-	// The same instance without a workspace is a different record space.
+	// The same instance without a workspace sees the same records.
 	other, _, _ := st.RuntimeConfig(ctx, "n1")
-	if _, ok, _ := other.Records.Get(ctx, "notes", "a"); ok {
-		t.Fatal("global call saw a workspace record")
+	if got, ok, err := other.Records.Get(ctx, "notes", "a"); err != nil || !ok || got["body"] != "x" {
+		t.Fatalf("global call could not see workspace record: %v %v %v", got, ok, err)
 	}
 	// A plugin that declares no records gets no store.
 	if _, err := st.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
@@ -77,6 +78,25 @@ func TestRuntimeConfigBindsRecords(t *testing.T) {
 	}
 	if c, _, err := st.RuntimeConfig(ctx, "inf"); err != nil || c.Records != nil {
 		t.Fatalf("inference plugin got records: %v", err)
+	}
+}
+
+// TestRuntimeConfigRejectsLegacyRecords prevents silently hiding older data.
+func TestRuntimeConfigRejectsLegacyRecords(t *testing.T) {
+	st, rs, _ := recordsFixture(t)
+	ctx := context.Background()
+	schema := pluginmeta.Records{"notes": {Fields: map[string]pluginmeta.RecordField{
+		"body": {Class: pluginmeta.ClassContentField, Type: pluginmeta.TypeString},
+	}}}
+	bound, err := rs.Bind("n1", "old-workspace", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bound.Put(ctx, "notes", "a", map[string]any{"body": "old data"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.RuntimeConfig(ctx, "n1"); err == nil || !strings.Contains(err.Error(), "migration") {
+		t.Fatalf("legacy records must be reported, got %v", err)
 	}
 }
 

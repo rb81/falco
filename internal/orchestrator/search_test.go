@@ -177,7 +177,7 @@ func TestSearchWorkspaceRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = f.search(t, `{"query":"needle","areas":["library","plugin_data"],"limit":5}`)
-	if len(out.Hits) != 3 || f.loop.recordSearch.(*fakeRecordSearch).asked != f.w.ID+"|needle" {
+	if len(out.Hits) != 3 || f.loop.recordSearch.(*fakeRecordSearch).asked != "|needle" {
 		t.Fatalf("in the workspace: %#v", out.Hits)
 	}
 }

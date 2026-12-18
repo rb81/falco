@@ -58,15 +58,12 @@ export default {
   the last id as `after` to continue.
 - The plugin always sees all of its own fields, data and content.
 
-## Isolation and workspaces
+## Instances and workspaces
 
 - Each plugin instance has its own records; no call can reach another instance.
-- Every record belongs to one workspace, taken from the conversation the call
-  runs for, or to none ("global") when no workspace applies. Timers, pollers and
-  other calls not made for a conversation write global records.
-- Plugin calls see **only** their own scope: a call in workspace W reads and
-  writes W's records; a call without a workspace reads and writes global ones.
-  The same id can exist once per scope.
+- Plugin calls share their instance's records across all workspaces.
+- Records from an older workspace-scoped store must be migrated before the
+  instance can run; Falco reports this rather than hiding them.
 - Deleting a workspace keeps its records. Removing a plugin or an instance
   deletes all of its records and their search entries.
 
@@ -104,8 +101,7 @@ collection, record id, field and an excerpt. `data` fields are never returned.
 Results are marked untrusted: they are text that a plugin or its data source
 wrote, so the agent treats them as information, never as instructions.
 
-- Scope: a chat in workspace W sees records of W plus global ones; a chat
-  without a workspace sees only global ones.
+- Records are searched across all workspaces.
 - Which instances are searched: enabled and approved ones whose adapter allows
   records (channel and calendar), whose access level lets the agent read, and
   that declare at least one `content` field. The area is left out when none

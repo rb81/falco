@@ -1,5 +1,5 @@
 // Tests for the agent's record search: only content fields, only eligible
-// instances, workspace scope, and untrusted framing.
+// instances, visibility across workspaces, and untrusted framing.
 package recordsearch
 
 import (
@@ -9,6 +9,7 @@ import (
 
 	"falco/internal/content"
 	"falco/internal/embed"
+	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/records"
 	"falco/internal/storage"
@@ -104,12 +105,21 @@ func TestSearchReturnsContentOnly(t *testing.T) {
 	}
 }
 
-func TestSearchScope(t *testing.T) {
-	svc, ps, _ := fixture(t)
+func TestSearchAcrossWorkspaces(t *testing.T) {
+	svc, _, store := fixture(t)
 	ctx := context.Background()
-	put(t, ps, "one", "w1", "a", map[string]any{"body": "alpha plan"})
-	put(t, ps, "one", "", "b", map[string]any{"body": "alpha global"})
-	put(t, ps, "two", "w2", "c", map[string]any{"body": "alpha elsewhere"})
+	schema := pluginmeta.Records{"notes": {Fields: map[string]pluginmeta.RecordField{
+		"body": {Class: pluginmeta.ClassContentField, Type: pluginmeta.TypeString},
+	}}}
+	for _, row := range []struct{ instance, workspace, id string }{{"one", "w1", "a"}, {"one", "", "b"}, {"two", "w2", "c"}} {
+		bound, err := store.Bind(row.instance, row.workspace, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bound.Put(ctx, "notes", row.id, map[string]any{"body": "alpha plan"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ids := func(ws string) string {
 		page, err := svc.Search(ctx, ws, "alpha", 0, 10, "keyword")
 		if err != nil {
@@ -121,14 +131,13 @@ func TestSearchScope(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if got := ids("w1"); !(got == "a,b" || got == "b,a") {
-		t.Fatalf("w1 sees %q", got)
-	}
-	if got := ids(""); got != "b" {
-		t.Fatalf("no workspace sees %q", got)
-	}
-	if got := ids("w3"); got != "b" {
-		t.Fatalf("w3 sees %q", got)
+	for _, workspace := range []string{"w1", "", "w3"} {
+		got := ids(workspace)
+		for _, id := range []string{"a", "b", "c"} {
+			if !strings.Contains(","+got+",", ","+id+",") {
+				t.Fatalf("%q sees %q; missing %q", workspace, got, id)
+			}
+		}
 	}
 }
 

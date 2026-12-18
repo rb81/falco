@@ -314,15 +314,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err := skillStore.Remove(ctx, "worker-delegation"); err != nil {
 		return nil, fmt.Errorf("remove retired delegation skill: %w", err)
 	}
-	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn,
-		workspaceOf: func(c context.Context, workerID string) string {
-			conv, err := ws.Origin(c, workerID)
-			if err != nil || conv == "" {
-				return ""
-			}
-			id, _ := workspaces.New(db).WorkspaceOf(c, conv)
-			return id
-		}}, policy, skillStore, tools,
+	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn}, policy, skillStore, tools,
 		func(c context.Context, instanceID string) (string, error) {
 			inst, err := pluginStore.GetInstance(c, instanceID)
 			return inst.PluginID, err

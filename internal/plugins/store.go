@@ -1059,8 +1059,17 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 
 	var recordStore pluginrt.RecordStore
 	if s.records != nil && len(plugin.Meta.Records) > 0 {
-		// The workspace comes from the calling context; none means global.
-		b, err := s.records.Bind(inst.ID, records.WorkspaceFrom(ctx), plugin.Meta.Records)
+		var legacy bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM plugin_records WHERE instance_id = ? AND workspace_id IS NOT NULL AND workspace_id != ''
+		)`, inst.ID).Scan(&legacy); err != nil {
+			return pluginrt.Call{}, nil, fmt.Errorf("check plugin records: %w", err)
+		}
+		if legacy {
+			return pluginrt.Call{}, nil, errors.New("plugin records need migration from workspace-scoped storage")
+		}
+		// Plugin records are shared across workspaces.
+		b, err := s.records.Bind(inst.ID, "", plugin.Meta.Records)
 		if err != nil {
 			return pluginrt.Call{}, nil, err
 		}

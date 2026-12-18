@@ -101,10 +101,9 @@ func (s *Service) eligibleInstances(ctx context.Context) (map[string]eligible, e
 	return out, nil
 }
 
-// Search looks for text in the content fields of eligible instances. workspace
-// is the asking chat's workspace: it sees that workspace's records and the
-// unscoped ones; a chat without a workspace sees only the unscoped ones.
-func (s *Service) Search(ctx context.Context, workspace, query string, offset, limit int, mode string) (Page, error) {
+// Search looks for text in the content fields of eligible instances across
+// all workspaces.
+func (s *Service) Search(ctx context.Context, _ string, query string, offset, limit int, mode string) (Page, error) {
 	page := Page{Hits: []Hit{}, Untrusted: true, Notice: Notice, Mode: "keyword"}
 	if s == nil {
 		return page, nil
@@ -120,7 +119,7 @@ func (s *Service) Search(ctx context.Context, workspace, query string, offset, l
 		}
 		prefixes = append(prefixes, records.RefPrefix(id))
 	}
-	found, err := s.search.SearchMode(ctx, query, content.Scope{Workspace: workspace, RefPrefixes: prefixes}, []string{records.Kind}, offset, limit, mode)
+	found, err := s.search.SearchMode(ctx, query, content.Scope{Everywhere: true, RefPrefixes: prefixes}, []string{records.Kind}, offset, limit, mode)
 	if err != nil {
 		return Page{}, err
 	}

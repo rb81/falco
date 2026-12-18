@@ -218,16 +218,9 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 		add(areaEmail, areaHits{hits, more, mode, note})
 	}
 	if pick(areaPluginData) && l.recordSearch != nil && l.recordSearch.Available(ctx) {
-		workspace := ""
-		if l.workspaces != nil && conversationID != "" {
-			var err error
-			if workspace, err = l.workspaces.WorkspaceOf(ctx, conversationID); err != nil {
-				return SearchOutput{}, err
-			}
-		}
 		var mode, note string
 		hits, more, err := collect(depth, func(offset, n int) ([]SearchAreaHit, bool, int, error) {
-			page, err := l.recordSearch.Search(ctx, workspace, a.Query, offset, n, a.Mode)
+			page, err := l.recordSearch.Search(ctx, "", a.Query, offset, n, a.Mode)
 			if err != nil {
 				return nil, false, 0, err
 			}
