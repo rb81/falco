@@ -115,8 +115,7 @@ func areasOf(out SearchOutput) string {
 func TestSearchAllAreasByDefault(t *testing.T) {
 	f := newSearchFixture(t)
 	out := f.search(t, `{"query":"needle","limit":20}`)
-	// Global library only: this chat has no workspace, so work.txt is hidden.
-	if got := areasOf(out); got != "library,attachments,research,email,plugin_data,all_chats" {
+	if got := areasOf(out); got != "library,attachments,research,email,plugin_data,all_chats,library" {
 		t.Fatalf("areas: %s", got)
 	}
 	var searched []string
@@ -144,13 +143,17 @@ func TestSearchAllAreasByDefault(t *testing.T) {
 func TestSearchNamedAreas(t *testing.T) {
 	f := newSearchFixture(t)
 	for area, want := range map[string]string{
-		"library": "needle in global.txt", "attachments": "needle attached", "research": "needle research",
+		"attachments": "needle attached", "research": "needle research",
 		"email": "needle mail", "plugin_data": "needle record", "this_chat": "needle chat", "all_chats": "needle chat",
 	} {
 		out := f.search(t, fmt.Sprintf(`{"query":"needle","areas":[%q],"limit":5}`, area))
 		if len(out.Hits) != 1 || out.Hits[0].Excerpt != want || len(out.Searched) != 1 || out.Searched[0].Area != area {
 			t.Errorf("%s: %#v", area, out)
 		}
+	}
+	library := f.search(t, `{"query":"needle","areas":["library"],"limit":5}`)
+	if len(library.Hits) != 2 || len(library.Searched) != 1 || library.Searched[0].Area != "library" {
+		t.Fatalf("library: %#v", library)
 	}
 	out := f.search(t, `{"query":"needle","areas":["research","email"],"limit":5}`)
 	if areasOf(out) != "research,email" {
@@ -163,11 +166,11 @@ func TestSearchNamedAreas(t *testing.T) {
 	}
 }
 
-// TestSearchWorkspaceRules checks library and plugin data follow the chat's workspace.
+// TestSearchWorkspaceRules checks all Library files are reachable from any chat.
 func TestSearchWorkspaceRules(t *testing.T) {
 	f := newSearchFixture(t)
 	out := f.search(t, `{"query":"needle","areas":["library"],"limit":5}`)
-	if len(out.Hits) != 1 || strings.Contains(out.Hits[0].Excerpt, "work.txt") {
+	if len(out.Hits) != 2 {
 		t.Fatalf("outside a workspace: %#v", out.Hits)
 	}
 	if err := f.ws.SetConversation(context.Background(), f.conv, f.w.ID); err != nil {
@@ -259,7 +262,7 @@ func TestSearchPagingIsStable(t *testing.T) {
 		t.Fatalf("first page: %#v", first)
 	}
 	second := f.search(t, `{"query":"needle","offset":4,"limit":4}`)
-	if second.More || len(second.Hits) != 2 {
+	if second.More || len(second.Hits) != 3 {
 		t.Fatalf("second page: %#v", second)
 	}
 	joined := append(first.Hits, second.Hits...)
@@ -282,7 +285,7 @@ func TestSearchInterleavesByRank(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := f.search(t, `{"query":"needle","limit":20}`)
-	if got := areasOf(out); got != "library,attachments,research,email,plugin_data,all_chats,research" {
+	if got := areasOf(out); got != "library,attachments,research,email,plugin_data,all_chats,library,research" {
 		t.Fatalf("order: %s", got)
 	}
 }

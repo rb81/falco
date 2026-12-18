@@ -465,18 +465,11 @@ func (l *Loop) libraryTool(ctx context.Context, conversationID, name string, raw
 	}
 }
 
-// libraryVisible returns the files a chat may reach: its workspace's plus
-// global. A loop without a Library refuses.
+// libraryVisible lets chats reach all Library files, regardless of workspace.
+// A loop without a Library refuses.
 func (l *Loop) libraryVisible(ctx context.Context, conversationID string) (library.Visible, error) {
 	if l.library == nil {
 		return library.Visible{}, errors.New("unauthorized internal operation")
 	}
-	workspace := ""
-	if l.workspaces != nil && conversationID != "" {
-		var err error
-		if workspace, err = l.workspaces.WorkspaceOf(ctx, conversationID); err != nil {
-			return library.Visible{}, err
-		}
-	}
-	return library.Visible{Workspace: workspace}, nil
+	return library.Visible{All: true}, nil
 }

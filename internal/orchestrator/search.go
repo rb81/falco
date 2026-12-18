@@ -1,7 +1,7 @@
 // This file is the chat agent's one `search` tool and its companion `read_chat`.
 // `search` looks in every area the agent may see at once and merges the hits.
 // It adds no access of its own: each area is asked through the same door, with
-// the same visibility rules, as before: the Library by workspace, mail through
+// the same visibility rules, as before: the Library, mail through
 // the channel adapter, plugin data through the record search, and all chats.
 // An area the agent may not see is silently left out. See docs/search.md.
 package orchestrator

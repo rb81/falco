@@ -36,7 +36,7 @@ Table `library_files` (migration 42) keeps the original bytes, so a file can be 
 
 ### Scope
 
-A file is **global** (no tags) or tagged with **one or more workspaces**. There is one stored copy, one set of text, chunks and embeddings, however many workspaces share it. Global replaces tags: a file is never both. A chat in workspace W sees a file that is global or tagged W. A chat in no workspace sees global files only. The Library page itself shows everything. Scope is read from the tag table at query time (the search scope filter lets Library chunks through when the file has no tags or a tag for W), so changing tags takes effect at once with no re-embedding.
+A file is **global** (no tags) or tagged with **one or more workspaces**. There is one stored copy, one set of text, chunks and embeddings, however many workspaces share it. Global replaces tags: a file is never both. Chats and the Library page can find and read all files regardless of tags.
 
 Removing a file's last tag never deletes or globalises it silently: the API needs `when_last` (see below). Migration v43 moved the old single workspace column into the tag table without loss.
 
@@ -46,7 +46,7 @@ The user must choose what happens to the files that belong only to this workspac
 
 ## Agent tools
 
-Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Library text is never put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Hits and `list_library` entries show the file's `scope` (`global` or `workspace`); a chat sees only its own workspace's name, plus `other_workspaces`, the count of other workspaces that share the file. Which files a call sees comes from the chat's workspace, never from the arguments: a chat in workspace W sees W and global files, a chat in none sees global files only. A file outside that set is reported as not found. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text.
+Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Library text is never put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Chats can search, list and read all files, including those tagged with other workspaces. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text.
 
 ## API and page
 
@@ -67,4 +67,4 @@ The Library page (sidebar, below Contacts) is laid out like Tasks and Contacts: 
 
 The agent can cite a Library file in chat as `ref:file/ID`; the card shows its name, type, size and status (the original is not offered for download).
 
-The workspace settings dialog also has a **Library files** section. It lists that workspace's files with their status and chips, adds files tagged with the workspace, moves a global file in (the file then stops being global), makes a file global, removes the file from this workspace (a last tag asks: make it global, or delete), and deletes files. It uses the endpoints above, so a chat in the workspace still sees that workspace's files plus the global ones.
+The workspace settings dialog also has a **Library files** section. It lists that workspace's files with their status and chips, adds files tagged with the workspace, moves a global file in, makes a file global, removes the file from this workspace (a last tag asks: make it global, or delete), and deletes files. Chats can access all Library files.

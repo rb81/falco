@@ -1,5 +1,5 @@
-// Tests the Library tools: only the chat agent has them, they follow the
-// chat's workspace, and results are marked as untrusted data.
+// Tests the Library tools: only the chat agent has them, files are visible
+// across workspaces, and results are marked as untrusted data.
 package orchestrator
 
 import (
@@ -57,13 +57,13 @@ func TestLibraryTools(t *testing.T) {
 		t.Fatalf("tools: %q", got)
 	}
 
-	// A chat outside a workspace sees global files only.
+	// A chat outside a workspace sees and reads files from every workspace.
 	out, mutating, err := loop.dispatchForConversation(ctx, conv, "search", []byte(`{"query":"harbour","areas":["library"],"mode":"keyword","limit":10}`))
-	if err != nil || mutating || !strings.Contains(out, `"untrusted":true`) || !strings.Contains(out, "global.txt") || strings.Contains(out, "work.txt") {
+	if err != nil || mutating || !strings.Contains(out, `"untrusted":true`) || !strings.Contains(out, "global.txt") || !strings.Contains(out, "work.txt") {
 		t.Fatalf("no workspace: %q %v", out, err)
 	}
-	if _, _, err := loop.dispatchForConversation(ctx, conv, "read_library", []byte(`{"file_id":"`+inWork+`","start":1,"count":1}`)); err == nil {
-		t.Fatal("read a workspace file from a chat outside the workspace")
+	if _, _, err := loop.dispatchForConversation(ctx, conv, "read_library", []byte(`{"file_id":"`+inWork+`","start":1,"count":1}`)); err != nil {
+		t.Fatalf("read a workspace file from a chat outside the workspace: %v", err)
 	}
 
 	// A chat in the workspace sees both.

@@ -1,7 +1,7 @@
 // Tests the `search` tool against the real plugin-record search and the real
 // library, not stand-ins: the data fields of a record are never exposed, a
-// disabled plugin is neither searched nor reported, and library and record
-// hits follow the chat's workspace.
+// disabled plugin is neither searched nor reported, and Library files are
+// reachable across workspaces.
 package orchestrator
 
 import (
@@ -126,9 +126,8 @@ func TestSearchPluginDataIsContentOnly(t *testing.T) {
 	}
 }
 
-// TestSearchWorkspaceScopingOfRealSources checks plugin data and library follow
-// the chat's workspace: outside one only global items, inside one also its own,
-// never another workspace's.
+// TestSearchWorkspaceScopingOfRealSources checks record scope and that all
+// Library files are reachable regardless of the chat's workspace.
 func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 	ctx := context.Background()
 	f := newRealFixture(t)
@@ -143,13 +142,13 @@ func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 	if _, err := lib.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// No workspace: global library file and global record only.
+	// No workspace: global record, and all Library files.
 	out := f.search(t, `{"query":"recipe","areas":["plugin_data"],"limit":10}`)
 	if ids(out) != "global" {
 		t.Fatalf("no workspace, records: %#v", out.Hits)
 	}
 	out = f.search(t, `{"query":"needle","areas":["library"],"limit":10}`)
-	if len(out.Hits) != 1 || out.Hits[0].Title != "global.txt" {
+	if len(out.Hits) != 3 {
 		t.Fatalf("no workspace, library: %#v", out.Hits)
 	}
 	if err := f.ws.SetConversation(ctx, f.conv, f.w.ID); err != nil {
@@ -160,12 +159,7 @@ func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 		t.Fatalf("in the workspace: %#v", out.Hits)
 	}
 	out = f.search(t, `{"query":"needle","areas":["library"],"limit":10}`)
-	for _, h := range out.Hits {
-		if h.Title == "other.txt" {
-			t.Fatalf("another workspace's file: %#v", out.Hits)
-		}
-	}
-	if len(out.Hits) != 2 {
+	if len(out.Hits) != 3 {
 		t.Fatalf("library in the workspace: %#v", out.Hits)
 	}
 }
@@ -192,9 +186,8 @@ func TestSearchUnavailableAreaIsNotReported(t *testing.T) {
 	}
 }
 
-// TestSearchSharedLibraryFile checks a Library file tagged with two workspaces
-// reaches chats in both and no one else, that its scope is reported without
-// naming other workspaces, and that list_library and read_library agree.
+// TestSearchSharedLibraryFile checks a file linked to two workspaces is
+// searchable and readable from any chat.
 func TestSearchSharedLibraryFile(t *testing.T) {
 	ctx := context.Background()
 	f := newRealFixture(t)
@@ -218,18 +211,18 @@ func TestSearchSharedLibraryFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	find := func() SearchOutput { return f.search(t, `{"query":"zebrafinch","areas":["library"],"limit":10}`) }
-	if out := find(); len(out.Hits) != 0 {
-		t.Fatalf("a chat with no workspace must not see it: %#v", out.Hits)
+	if out := find(); len(out.Hits) != 1 {
+		t.Fatalf("a chat with no workspace must see it: %#v", out.Hits)
 	}
 	if err := f.ws.SetConversation(ctx, f.conv, f.w.ID); err != nil {
 		t.Fatal(err)
 	}
 	out := find()
-	if len(out.Hits) != 1 || out.Hits[0].Scope != "workspace" || len(out.Hits[0].Workspaces) != 1 || out.Hits[0].Workspaces[0].ID != f.w.ID || out.Hits[0].OtherWorkspaces != 1 {
+	if len(out.Hits) != 1 || out.Hits[0].Scope != "workspace" || len(out.Hits[0].Workspaces) != 2 {
 		t.Fatalf("member chat: %#v", out.Hits)
 	}
 	raw, _, err := f.loop.dispatchForConversation(ctx, f.conv, "list_library", []byte(`{"limit":10}`))
-	if err != nil || !strings.Contains(raw, `"scope":"workspace"`) || strings.Contains(raw, "Other") {
+	if err != nil || !strings.Contains(raw, `"scope":"workspace"`) || !strings.Contains(raw, "Other") {
 		t.Fatalf("list_library: %s %v", raw, err)
 	}
 	if _, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_library", []byte(`{"file_id":"`+file.ID+`","start":1,"count":1}`)); err != nil {
@@ -238,10 +231,10 @@ func TestSearchSharedLibraryFile(t *testing.T) {
 	if err := f.ws.SetConversation(ctx, f.conv, third.ID); err != nil {
 		t.Fatal(err)
 	}
-	if out := find(); len(out.Hits) != 0 {
+	if out := find(); len(out.Hits) != 1 {
 		t.Fatalf("non-member chat: %#v", out.Hits)
 	}
-	if _, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_library", []byte(`{"file_id":"`+file.ID+`","start":1,"count":1}`)); err == nil {
-		t.Fatal("non-member read must fail")
+	if _, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_library", []byte(`{"file_id":"`+file.ID+`","start":1,"count":1}`)); err != nil {
+		t.Fatalf("non-member read: %v", err)
 	}
 }

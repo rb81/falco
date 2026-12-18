@@ -40,7 +40,7 @@ Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and
 
 `search` adds no access. Each area is asked in the same way, with the same rules, as before:
 
-- Library: global files plus files tagged with the chat's workspace (a file may carry several tags); no workspace means global only. Library hits have `scope`, and for workspace files `workspaces` (the chat's own workspace) and `other_workspaces` (a count).
+- Library: all files, regardless of workspace. Hits show their workspace tags.
 - Email: only accounts the agent may read, through the channel adapter; each hit is checked again against the message log; held or blocked mail never appears.
 - Plugin data: only enabled, approved instances whose adapter allows records and access level allows reading; only `content` fields, re-checked against the current schema.
 - Attachments and research: the whole result store, as the older results search did.
