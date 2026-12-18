@@ -34,12 +34,22 @@ func (f *fakeRecordSearch) Search(_ context.Context, workspace, query string, _,
 	return recordsearch.Page{Hits: []recordsearch.Hit{{Plugin: "P", Collection: "c", RecordID: "r1", Field: "f", Excerpt: "needle record"}}, Mode: "keyword", Untrusted: true, Notice: recordsearch.Notice}, nil
 }
 
+// SearchItems returns the same keyword-only fixture results.
+func (f *fakeRecordSearch) SearchItems(ctx context.Context, workspace, query string, offset, limit int, mode string) (recordsearch.Page, error) {
+	return f.Search(ctx, workspace, query, offset, limit, mode)
+}
+
 // fakeMailSearch returns one fixed message and says whether any mail is searchable.
 type fakeMailSearch struct{ available bool }
 
 func (f *fakeMailSearch) MailSearchAvailable(context.Context) bool { return f.available }
 func (f *fakeMailSearch) SearchMail(context.Context, string, int, int, string) (mailindex.Page, error) {
 	return mailindex.Page{Hits: []mailindex.Hit{{MessageID: 7, Subject: "Hello", From: "a@example.org", Excerpt: "needle mail"}}, Mode: "keyword", Untrusted: true}, nil
+}
+
+// SearchMailItems returns the same keyword-only fixture results.
+func (f *fakeMailSearch) SearchMailItems(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error) {
+	return f.SearchMail(ctx, query, offset, limit, mode)
 }
 
 // indexedResultSearch exercises the indexed gateway path without a model.
@@ -637,6 +647,27 @@ func TestSearchPlaceholderKeepsExcerpt(t *testing.T) {
 	}
 	if result.Hits[1].Excerpt != "short excerpt" || result.Hits[1].ExcerptTruncated {
 		t.Fatalf("short excerpt: %+v", result.Hits[1])
+	}
+}
+
+// TestSearchHitStillStoredAcceptsScoredPassages verifies a middle-of-chunk
+// excerpt remains eligible for pruning only while that passage is present.
+func TestSearchHitStillStoredAcceptsScoredPassages(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	result, err := f.loop.gateway.results.Save(ctx, results.Input{TaskID: "passage-worker", Tool: "test", Text: "prefix scored passage suffix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hit := SearchAreaHit{Area: areaResearch, ID: result.ID, Number: 1, Excerpt: "scored passage"}
+	ok, err := searchHitStillStored(ctx, f.loop.db, hit)
+	if err != nil || !ok {
+		t.Fatalf("stored middle passage: %v %v", ok, err)
+	}
+	hit.Excerpt = "absent passage"
+	ok, err = searchHitStillStored(ctx, f.loop.db, hit)
+	if err != nil || ok {
+		t.Fatalf("changed passage: %v %v", ok, err)
 	}
 }
 

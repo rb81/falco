@@ -38,7 +38,10 @@ Search ranks all matching keyword and meaning chunk IDs before paging, so
 hybrid pages use the same candidate set and ranking while the index and search
 mode and query embeddings stay unchanged. Ties use chunk ID. Only the selected
 page's text is loaded. Ranking needs memory proportional to the number of
-matching chunks.
+matching chunks. Agent search can group meaning-backed hits by item before
+paging; keyword search and the chunk-level search API keep their existing
+behavior. Meaning excerpts use the best-scoring piece, which can still contain
+unrelated text.
 
 ## Settings (stored in `embed_settings`)
 

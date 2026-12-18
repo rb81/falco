@@ -4,6 +4,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"falco/internal/content"
@@ -15,6 +16,53 @@ import (
 type semanticChatSearcher struct {
 	id, thread string
 	chunk      int64
+}
+
+// pieceChatSearcher supplies a ranked chunk with its winning vector piece.
+type pieceChatSearcher struct {
+	rankedChatSearch
+	piece int
+}
+
+// MeaningChunkPieces returns the winning piece for the ranked chat chunk.
+func (s pieceChatSearcher) MeaningChunkPieces(context.Context, string, content.Scope, []string) ([]int64, map[int64]int, string, error) {
+	return s.chunks, map[int64]int{s.chunks[0]: s.piece}, "", nil
+}
+
+// TestChatMeaningUsesScoredPiece checks late vector matches are not replaced
+// by the beginning of a long chunk.
+func TestChatMeaningUsesScoredPiece(t *testing.T) {
+	f := newSearchFixture(t)
+	text := strings.Repeat("background ", 500) + "distinct ending"
+	tx, err := f.loop.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, item := insertRankedTurn(t, tx, f.conv, text)
+	chunk := insertRankedChunk(t, tx, item, 1, text)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	piece := 0
+	for {
+		passage, _, err := embed.MatchedPiece(text, piece)
+		if err != nil {
+			t.Fatal("ending was not split into an embedded piece")
+		}
+		if strings.Contains(passage, "distinct ending") {
+			break
+		}
+		piece++
+	}
+	f.loop.gateway.search = pieceChatSearcher{rankedChatSearch: rankedChatSearch{chunks: []int64{chunk}}, piece: piece}
+	out := f.search(t, `{"query":"different wording","areas":["all_chats"],"mode":"meaning","limit":10}`)
+	if len(out.Hits) != 1 || out.Hits[0].ID != fmt.Sprint(turn) || !out.Hits[0].ExcerptTruncated {
+		t.Fatalf("meaning result: %+v", out)
+	}
+	passage, _, err := embed.MatchedPiece(text, piece)
+	if err != nil || !strings.HasPrefix(passage, out.Hits[0].Excerpt) {
+		t.Fatalf("excerpt did not come from scored piece: %+v %v", out, err)
+	}
 }
 
 // MeaningChunkIDs returns the matching chunk only in its thread.

@@ -88,6 +88,16 @@ func cut(text string, limit int) (string, bool) {
 // default), keyword, meaning or hybrid. Meaning search needs the embedding
 // service; without it, or while it is off, the answer is by keyword and says so.
 func (s *Store) Search(ctx context.Context, v Visible, query string, offset, limit int, mode string) (Page, error) {
+	return s.searchPage(ctx, v, query, offset, limit, mode, false)
+}
+
+// SearchItems returns the best meaning hit per file for the chat agent.
+func (s *Store) SearchItems(ctx context.Context, v Visible, query string, offset, limit int, mode string) (Page, error) {
+	return s.searchPage(ctx, v, query, offset, limit, mode, true)
+}
+
+// searchPage applies file visibility and builds a chunk or item page.
+func (s *Store) searchPage(ctx context.Context, v Visible, query string, offset, limit int, mode string, items bool) (Page, error) {
 	page := Page{Hits: []Hit{}, Untrusted: true, Notice: Notice, Mode: "keyword"}
 	if offset < 0 || limit < 1 || limit > MaxSearchHits {
 		return Page{}, ErrInvalid
@@ -95,7 +105,13 @@ func (s *Store) Search(ctx context.Context, v Visible, query string, offset, lim
 	scope, kinds := v.scope(), []string{Kind}
 	var hits []embed.Hit
 	if s.search != nil {
-		found, err := s.search.SearchMode(ctx, query, scope, kinds, offset, limit, mode)
+		var found embed.Page
+		var err error
+		if items {
+			found, err = embed.SearchItems(ctx, s.search, query, scope, kinds, offset, limit, mode)
+		} else {
+			found, err = s.search.SearchMode(ctx, query, scope, kinds, offset, limit, mode)
+		}
 		if err != nil {
 			return Page{}, err
 		}
@@ -120,7 +136,12 @@ func (s *Store) Search(ctx context.Context, v Visible, query string, offset, lim
 		return Page{}, err
 	}
 	for _, h := range hits {
-		text, truncated := cut(h.Text, MaxSnippetBytes)
+		passage := h.Text
+		if h.Passage != "" {
+			passage = h.Passage
+		}
+		text, truncated := cut(passage, MaxSnippetBytes)
+		truncated = truncated || h.PassageTruncated
 		sc := scopes[h.Item.Ref]
 		page.Hits = append(page.Hits, Hit{FileID: h.Item.Ref, Name: h.Item.Title, Chunk: h.Number, Excerpt: text, ExcerptTruncated: truncated, Via: h.Via,
 			Scope: sc.Scope, Workspaces: sc.Workspaces, OtherWorkspaces: sc.Others})

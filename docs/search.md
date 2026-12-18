@@ -55,14 +55,15 @@ the agent tool's 100-hit window.
 
 ## Merging and paging
 
-Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. Chat hits are deduplicated by turn. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
+Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. When meaning is used, only the best-ranked chunk per file, stored result, message or plugin content field, or turn per chat, is returned. Grouping happens before paging. Keyword-only results are unchanged. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
 
 Chat search uses all query words if any turn matches them all; otherwise it
 matches any word. The choice is the same on every page. Keyword search covers
 eligible user, assistant, review and worker-completion turns while meaning
 indexing catches up. Chat ranking combines all eligible keyword turns and
-meaning chunks before selecting the first 100 hits. Ranking uses memory
-proportional to the candidate count.
+meaning chunks before selecting the first 100 hits. Meaning excerpts come from
+the best-scoring embedded piece of a chunk, not necessarily a particular
+sentence. Ranking uses memory proportional to the candidate count.
 
 ## Reading a chat hit
 

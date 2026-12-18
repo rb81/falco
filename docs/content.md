@@ -42,6 +42,8 @@ prefixes (matched as plain text, not a pattern). A source builds this list from
 eligible local instances; plugin records and mail use it to enforce eligibility.
 Result searches can also filter by a literal task-ID prefix, or its complement,
 before ranking and paging.
+`ChunkItemsByID` maps already-scoped chunk IDs to their items without loading
+their text; it does not apply access checks itself.
 
 ## Limits
 

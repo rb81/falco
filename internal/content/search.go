@@ -203,6 +203,7 @@ func (s *Store) ChunksByID(ctx context.Context, ids []int64) (map[int64]Hit, err
 		for i, id := range part {
 			args[i] = id
 		}
+
 		rows, err := s.db.QueryContext(ctx, `SELECT c.id, i.id, i.kind, i.ref, i.workspace, i.thread, i.title, c.number, c.text
 			FROM content_chunks c JOIN content_items i ON i.id = c.item_id WHERE c.id IN (`+marks+`)`, args...)
 		if err != nil {
@@ -221,6 +222,37 @@ func (s *Store) ChunksByID(ctx context.Context, ids []int64) (map[int64]Hit, err
 		rows.Close()
 		if err != nil {
 			return nil, fmt.Errorf("iterate chunks: %w", err)
+		}
+	}
+	return out, nil
+}
+
+// ChunkItemsByID maps previously scoped chunk IDs to their item IDs without
+// loading the chunk text.
+func (s *Store) ChunkItemsByID(ctx context.Context, ids []int64) (map[int64]int64, error) {
+	out := make(map[int64]int64, len(ids))
+	for start := 0; start < len(ids); start += 500 {
+		part, err := json.Marshal(ids[start:min(start+500, len(ids))])
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.item_id FROM json_each(?) j
+			JOIN content_chunks c ON c.id=j.value`, string(part))
+		if err != nil {
+			return nil, fmt.Errorf("load chunk items: %w", err)
+		}
+		for rows.Next() {
+			var chunk, item int64
+			if err := rows.Scan(&chunk, &item); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan chunk item: %w", err)
+			}
+			out[chunk] = item
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("iterate chunk items: %w", err)
 		}
 	}
 	return out, nil

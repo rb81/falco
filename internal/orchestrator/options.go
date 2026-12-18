@@ -145,6 +145,7 @@ type RecordSearcher interface {
 	// Available reports whether any plugin records can be searched at all.
 	Available(ctx context.Context) bool
 	Search(ctx context.Context, workspace, query string, offset, limit int, mode string) (recordsearch.Page, error)
+	SearchItems(ctx context.Context, workspace, query string, offset, limit int, mode string) (recordsearch.Page, error)
 }
 
 // WithRecordSearch adds the plugin_data area to the chat agent's search tool.
@@ -158,6 +159,7 @@ type LibraryReader interface {
 	// LibraryAvailable reports whether the Library has any file at all.
 	LibraryAvailable(ctx context.Context) bool
 	Search(ctx context.Context, v library.Visible, query string, offset, limit int, mode string) (library.Page, error)
+	SearchItems(ctx context.Context, v library.Visible, query string, offset, limit int, mode string) (library.Page, error)
 	Read(ctx context.Context, v library.Visible, id string, start, count int) (library.ReadPage, error)
 	ListForAgent(ctx context.Context, v library.Visible, offset, limit int) (library.ListPage, error)
 }
@@ -175,6 +177,7 @@ type MailSearcher interface {
 	// MailSearchAvailable reports whether any account's mail can be searched.
 	MailSearchAvailable(ctx context.Context) bool
 	SearchMail(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error)
+	SearchMailItems(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error)
 }
 
 // WithMailSearch adds the email area to the chat agent's search tool.

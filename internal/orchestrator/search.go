@@ -168,7 +168,7 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 		}
 		var mode, note string
 		hits, more, err := collect(depth, func(offset, n int) ([]SearchAreaHit, bool, int, error) {
-			page, err := l.library.Search(ctx, v, a.Query, offset, n, a.Mode)
+			page, err := l.library.SearchItems(ctx, v, a.Query, offset, n, a.Mode)
 			if err != nil {
 				return nil, false, 0, err
 			}
@@ -200,7 +200,7 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 	if pick(areaEmail) && l.mailSearch != nil && l.mailSearch.MailSearchAvailable(ctx) {
 		var mode, note string
 		hits, more, err := collect(depth, func(offset, n int) ([]SearchAreaHit, bool, int, error) {
-			page, err := l.mailSearch.SearchMail(ctx, a.Query, offset, n, a.Mode)
+			page, err := l.mailSearch.SearchMailItems(ctx, a.Query, offset, n, a.Mode)
 			if err != nil {
 				return nil, false, 0, err
 			}
@@ -220,7 +220,7 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 	if pick(areaPluginData) && l.recordSearch != nil && l.recordSearch.Available(ctx) {
 		var mode, note string
 		hits, more, err := collect(depth, func(offset, n int) ([]SearchAreaHit, bool, int, error) {
-			page, err := l.recordSearch.Search(ctx, "", a.Query, offset, n, a.Mode)
+			page, err := l.recordSearch.SearchItems(ctx, "", a.Query, offset, n, a.Mode)
 			if err != nil {
 				return nil, false, 0, err
 			}
@@ -252,8 +252,8 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 	return out, nil
 }
 
-// searchChatArea combines the durable turn keyword index with indexed meaning
-// hits, keeping one result per turn and retaining keyword coverage during backfill.
+// searchChatArea combines durable keywords and indexed meaning hits, grouping
+// meaning-backed results by chat while retaining keyword coverage during backfill.
 func (l *Loop) searchChatArea(ctx context.Context, current string, all bool, area, query, mode string, depth int) (areaHits, error) {
 	turns, err := inbox.SearchChatIDs(ctx, l.db, current, all, query)
 	if err != nil {
@@ -267,12 +267,21 @@ func (l *Loop) searchChatArea(ctx context.Context, current string, all bool, are
 	merged := map[int64]*rankedChat{}
 	r := areaHits{mode: embed.ModeKeyword}
 	meaningUsed := false
+	var pieces map[int64]int
 	if mode != embed.ModeKeyword && l.gateway.search != nil {
 		scope := content.Scope{Everywhere: true}
 		if !all {
 			scope.Thread = current
 		}
-		ids, note, err := l.gateway.search.MeaningChunkIDs(ctx, query, scope, []string{inbox.ChatContentKind})
+		var ids []int64
+		var note string
+		if searcher, ok := l.gateway.search.(interface {
+			MeaningChunkPieces(context.Context, string, content.Scope, []string) ([]int64, map[int64]int, string, error)
+		}); ok {
+			ids, pieces, note, err = searcher.MeaningChunkPieces(ctx, query, scope, []string{inbox.ChatContentKind})
+		} else {
+			ids, note, err = l.gateway.search.MeaningChunkIDs(ctx, query, scope, []string{inbox.ChatContentKind})
+		}
 		if err != nil {
 			return areaHits{}, err
 		}
@@ -317,6 +326,27 @@ func (l *Loop) searchChatArea(ctx context.Context, current string, all bool, are
 		}
 		return list[i].id > list[j].id
 	})
+	if meaningUsed {
+		ids := make([]int64, len(list))
+		for i, hit := range list {
+			ids[i] = hit.id
+		}
+		threads, err := inbox.ChatTurnThreads(ctx, l.db, ids, current, all)
+		if err != nil {
+			return areaHits{}, err
+		}
+		seen := map[string]bool{}
+		grouped := list[:0]
+		for _, hit := range list {
+			thread, ok := threads[hit.id]
+			if !ok || seen[thread] {
+				continue
+			}
+			seen[thread] = true
+			grouped = append(grouped, hit)
+		}
+		list = grouped
+	}
 	selected := list[:min(depth, len(list))]
 	ids, chunkIDs := make([]int64, 0, len(selected)), make([]int64, 0, len(selected))
 	for _, h := range selected {
@@ -340,7 +370,15 @@ func (l *Loop) searchChatArea(ctx context.Context, current string, all bool, are
 		}
 		text, truncated := turn.Excerpt, turn.Truncated
 		if chunk, ok := chunks[h.chunk]; ok {
-			text, truncated = excerpt(chunk.Text, inbox.SearchMaxExcerptBytes)
+			passage, pieceTruncated := chunk.Text, false
+			if piece, ok := pieces[h.chunk]; ok {
+				passage, pieceTruncated, err = embed.MatchedPiece(chunk.Text, piece)
+				if err != nil {
+					return areaHits{}, fmt.Errorf("find chat meaning passage: %w", err)
+				}
+			}
+			text, truncated = excerpt(passage, inbox.SearchMaxExcerptBytes)
+			truncated = truncated || pieceTruncated
 		}
 		r.hits = append(r.hits, SearchAreaHit{Area: area, ID: strconv.FormatInt(h.id, 10), Title: turn.Title,
 			Excerpt: text, ExcerptTruncated: truncated, ChatID: turn.ConversationID})
@@ -437,7 +475,7 @@ func (l *Loop) searchStoredResults(ctx context.Context, query, mode string, dept
 	search := func(area string, upload bool) (areaHits, error) {
 		r := areaHits{mode: embed.ModeKeyword}
 		hits, more, err := collect(depth, func(offset, n int) ([]SearchAreaHit, bool, int, error) {
-			page, err := l.gateway.searchResults(ctx, query, offset, n, mode, &upload)
+			page, err := l.gateway.searchResults(ctx, query, offset, n, mode, &upload, true)
 			if err != nil {
 				return nil, false, 0, err
 			}

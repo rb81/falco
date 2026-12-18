@@ -79,6 +79,16 @@ func (c *Client) MailSearchAvailable(ctx context.Context) bool {
 
 // SearchMail looks for text in received mail the agent may read.
 func (c *Client) SearchMail(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error) {
+	return c.searchMail(ctx, query, offset, limit, mode, false)
+}
+
+// SearchMailItems returns the best meaning hit per message to the chat agent.
+func (c *Client) SearchMailItems(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error) {
+	return c.searchMail(ctx, query, offset, limit, mode, true)
+}
+
+// searchMail checks account access and builds a chunk or message page.
+func (c *Client) searchMail(ctx context.Context, query string, offset, limit int, mode string, items bool) (mailindex.Page, error) {
 	page := mailindex.Page{Hits: []mailindex.Hit{}, Untrusted: true, Notice: mailindex.Notice, Mode: "keyword"}
 	if c == nil || c.opts.Search == nil {
 		return page, nil
@@ -92,7 +102,13 @@ func (c *Client) SearchMail(ctx context.Context, query string, offset, limit int
 		prefixes = append(prefixes, mailindex.RefPrefix(id))
 	}
 	// Mail belongs to no workspace, so it is searched as global content.
-	found, err := c.opts.Search.SearchMode(ctx, query, content.Scope{Everywhere: true, RefPrefixes: prefixes}, []string{mailindex.Kind}, offset, limit, mode)
+	scope := content.Scope{Everywhere: true, RefPrefixes: prefixes}
+	var found embed.Page
+	if items {
+		found, err = embed.SearchItems(ctx, c.opts.Search, query, scope, []string{mailindex.Kind}, offset, limit, mode)
+	} else {
+		found, err = c.opts.Search.SearchMode(ctx, query, scope, []string{mailindex.Kind}, offset, limit, mode)
+	}
 	if err != nil {
 		return mailindex.Page{}, err
 	}
@@ -119,6 +135,9 @@ func (c *Client) SearchMail(ctx context.Context, query string, offset, limit int
 			hit.From, hit.Name = r.Identifier, r.Name
 		}
 		text := h.Text
+		if h.Passage != "" {
+			text = h.Passage
+		}
 		if hit.ExcerptTruncated = len(text) > mailindex.MaxSnippetBytes; hit.ExcerptTruncated {
 			end := mailindex.MaxSnippetBytes
 			for end > 0 && !utf8.RuneStart(text[end]) {
@@ -126,6 +145,7 @@ func (c *Client) SearchMail(ctx context.Context, query string, offset, limit int
 			}
 			text = text[:end]
 		}
+		hit.ExcerptTruncated = hit.ExcerptTruncated || h.PassageTruncated
 		hit.Excerpt = strings.ToValidUTF8(text, "")
 		page.Hits = append(page.Hits, hit)
 	}

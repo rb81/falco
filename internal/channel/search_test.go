@@ -34,6 +34,31 @@ func (k keywordSearch) SearchMode(ctx context.Context, q string, scope content.S
 	return p, nil
 }
 
+// passageMailSearch provides a short scored passage for an accepted message.
+type passageMailSearch struct{ keywordSearch }
+
+// SearchItemsMode preserves scoped results and adds their scored passage.
+func (s passageMailSearch) SearchItemsMode(ctx context.Context, q string, scope content.Scope, kinds []string, offset, limit int, mode string) (embed.Page, error) {
+	page, err := s.SearchMode(ctx, q, scope, kinds, offset, limit, mode)
+	page.Mode = embed.ModeMeaning
+	for i := range page.Hits {
+		page.Hits[i].Passage = "pangolin visit"
+		page.Hits[i].PassageTruncated = true
+	}
+	return page, err
+}
+
+// TestMailSearchItemsUsesScoredPassage keeps the truncation marker for a short
+// scored piece while still applying the adapter's mail access checks.
+func TestMailSearchItemsUsesScoredPassage(t *testing.T) {
+	f := mailFixture(t)
+	f.client.opts.Search = passageMailSearch{keywordSearch{content.New(f.client.store.db)}}
+	page, err := f.client.SearchMailItems(context.Background(), "pangolin", 0, 10, embed.ModeMeaning)
+	if err != nil || len(page.Hits) != 1 || page.Hits[0].Excerpt != "pangolin visit" || !page.Hits[0].ExcerptTruncated {
+		t.Fatalf("meaning passage: %+v %v", page, err)
+	}
+}
+
 // TestMailSearchIncludesAllEligibleAccounts keeps every approved account in scope.
 func TestMailSearchIncludesAllEligibleAccounts(t *testing.T) {
 	ctx := context.Background()

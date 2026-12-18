@@ -90,6 +90,38 @@ func ChatChunkRefs(ctx context.Context, db *sql.DB, ids []int64, current string,
 	return out, nil
 }
 
+// ChatTurnThreads maps previously ranked eligible turns to their conversations.
+func ChatTurnThreads(ctx context.Context, db *sql.DB, ids []int64, current string, all bool) (map[int64]string, error) {
+	out := make(map[int64]string, len(ids))
+	for start := 0; start < len(ids); start += 500 {
+		part, err := json.Marshal(ids[start:min(start+500, len(ids))])
+		if err != nil {
+			return nil, err
+		}
+		rows, err := db.QueryContext(ctx, `SELECT t.id,t.conversation_id FROM json_each(?) j
+ JOIN conversation_turns t ON t.id=j.value JOIN conversations c ON c.id=t.conversation_id
+ WHERE `+eligibleChatSQL+` AND (? OR t.conversation_id=?)`, string(part), all, current)
+		if err != nil {
+			return nil, fmt.Errorf("read chat turn threads: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			var thread string
+			if err := rows.Scan(&id, &thread); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan chat turn thread: %w", err)
+			}
+			out[id] = thread
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("iterate chat turn threads: %w", err)
+		}
+	}
+	return out, nil
+}
+
 // ChatHitsByID loads bounded excerpts around matching terms for selected turns.
 func ChatHitsByID(ctx context.Context, db *sql.DB, ids []int64, current string, all bool, query string) (map[int64]SearchHit, error) {
 	out := make(map[int64]SearchHit, len(ids))

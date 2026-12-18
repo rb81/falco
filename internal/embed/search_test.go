@@ -93,6 +93,57 @@ func TestSearchDeepContinuation(t *testing.T) {
 	}
 }
 
+// TestSearchItemsPagesByItem checks grouping happens before paging and leaves
+// keyword and ungrouped searches unchanged.
+func TestSearchItemsPagesByItem(t *testing.T) {
+	ctx := context.Background()
+	s, _, eng := fixture(t)
+	eng.topics = map[string]int{"needle": 1}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ ref, workspace, text string }{
+		{"many", "", strings.Repeat("needle ", 120)},
+		{"next", "", "needle next"},
+		{"outside", "other", "needle outside scope"},
+	} {
+		if _, err := content.SaveTx(ctx, tx, content.Item{Kind: "note", Ref: row.ref, Workspace: row.workspace}, row.text, content.Options{ChunkBytes: 16}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, s)
+	for _, mode := range []string{ModeMeaning, ModeHybrid, ModeAuto} {
+		first, err := s.SearchItemsMode(ctx, "needle", content.Scope{}, nil, 0, 1, mode)
+		if err != nil || len(first.Hits) != 1 || first.Hits[0].Item.Ref != "many" || !first.More {
+			t.Fatalf("%s first: %+v %v", mode, first, err)
+		}
+		second, err := s.SearchItemsMode(ctx, "needle", content.Scope{}, nil, 1, 1, mode)
+		if err != nil || len(second.Hits) != 1 || second.Hits[0].Item.Ref != "next" || second.More {
+			t.Fatalf("%s second: %+v %v", mode, second, err)
+		}
+	}
+	keyword, err := s.SearchItemsMode(ctx, "needle", content.Scope{}, nil, 0, 2, ModeKeyword)
+	if err != nil || len(keyword.Hits) != 2 || keyword.Hits[0].Item.Ref != "many" || keyword.Hits[1].Item.Ref != "many" {
+		t.Fatalf("keyword grouping changed: %+v %v", keyword, err)
+	}
+	ungrouped, err := s.SearchMode(ctx, "needle", content.Scope{}, nil, 0, 2, ModeMeaning)
+	if err != nil || len(ungrouped.Hits) != 2 || ungrouped.Hits[0].Item.Ref != "many" || ungrouped.Hits[1].Item.Ref != "many" {
+		t.Fatalf("chunk search changed: %+v %v", ungrouped, err)
+	}
+	if _, err := s.Configure(ctx, Update{Enabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := s.SearchItemsMode(ctx, "needle", content.Scope{}, nil, 0, 2, ModeMeaning)
+	if err != nil || fallback.Mode != ModeKeyword || len(fallback.Hits) != 2 ||
+		fallback.Hits[0].Item.Ref != "many" || fallback.Hits[1].Item.Ref != "many" {
+		t.Fatalf("keyword fallback was grouped: %+v %v", fallback, err)
+	}
+}
+
 // TestMeaningSearchAppliesLargeScopes checks vector and hybrid searches use all eligible prefixes and the result origin filter.
 func TestMeaningSearchAppliesLargeScopes(t *testing.T) {
 	ctx := context.Background()
@@ -254,7 +305,7 @@ func TestMeaningStatus(t *testing.T) {
 func TestLongChunkKeepsOneVectorPerPiece(t *testing.T) {
 	ctx := context.Background()
 	s, store, eng := fixture(t)
-	eng.topics = map[string]int{"invoice": 1, "hiking": 2}
+	eng.topics = map[string]int{"invoice": 1, "pay": 1, "bill": 1, "hiking": 2}
 	long := strings.Repeat("Notes about hiking and weather. ", 160) + "\n\nThe invoice is due on 14 January."
 	// One 8000-byte chunk, as worker results use, so it holds several pieces.
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -277,7 +328,11 @@ func TestLongChunkKeepsOneVectorPerPiece(t *testing.T) {
 		t.Fatalf("chunks %d, vectors %d, want %d pieces", chunks, vectors, want)
 	}
 	p, err := s.Search(ctx, "when must I pay the bill", content.Scope{}, nil, 0, 5)
-	if err != nil || len(p.Hits) != 1 || p.Hits[0].Via != "meaning" {
+	if err != nil || len(p.Hits) != 1 || p.Hits[0].Via != "meaning" ||
+		!strings.Contains(p.Hits[0].Passage, "invoice") || !p.Hits[0].PassageTruncated {
 		t.Fatalf("late passage not found by meaning: %+v, %v", p, err)
+	}
+	if _, _, err := MatchedPiece(long, vectors); err == nil {
+		t.Fatal("an invalid vector piece was accepted")
 	}
 }

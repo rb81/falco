@@ -533,9 +533,8 @@ func reloadableHit(h SearchAreaHit) bool {
 	return false
 }
 
-// searchHitStillStored checks the stored text still begins with, or for a chat
-// turn still contains, the excerpt the model saw, so a pruned hit is never
-// pointed at text that changed or is gone.
+// searchHitStillStored checks the stored text still contains the excerpt the
+// model saw, so a pruned hit is never pointed at text that changed or is gone.
 func searchHitStillStored(ctx context.Context, db contextReader, h SearchAreaHit) (bool, error) {
 	switch h.Area {
 	case areaThisChat, areaAllChats:
@@ -576,7 +575,7 @@ func searchHitStillStored(ctx context.Context, db contextReader, h SearchAreaHit
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && strings.HasPrefix(text, h.Excerpt), err
+	return err == nil && strings.Contains(text, h.Excerpt), err
 }
 
 // resultPlaceholder retains retrieval information only for recognized complete shapes.

@@ -104,6 +104,16 @@ func (s *Service) eligibleInstances(ctx context.Context) (map[string]eligible, e
 // Search looks for text in the content fields of eligible instances across
 // all workspaces.
 func (s *Service) Search(ctx context.Context, _ string, query string, offset, limit int, mode string) (Page, error) {
+	return s.searchPage(ctx, query, offset, limit, mode, false)
+}
+
+// SearchItems returns the best meaning hit per searchable content field.
+func (s *Service) SearchItems(ctx context.Context, _ string, query string, offset, limit int, mode string) (Page, error) {
+	return s.searchPage(ctx, query, offset, limit, mode, true)
+}
+
+// searchPage checks current plugin permissions before returning search hits.
+func (s *Service) searchPage(ctx context.Context, query string, offset, limit int, mode string, items bool) (Page, error) {
 	page := Page{Hits: []Hit{}, Untrusted: true, Notice: Notice, Mode: "keyword"}
 	if s == nil {
 		return page, nil
@@ -116,7 +126,13 @@ func (s *Service) Search(ctx context.Context, _ string, query string, offset, li
 	for id := range el {
 		prefixes = append(prefixes, records.RefPrefix(id))
 	}
-	found, err := s.search.SearchMode(ctx, query, content.Scope{Everywhere: true, RefPrefixes: prefixes}, []string{records.Kind}, offset, limit, mode)
+	scope := content.Scope{Everywhere: true, RefPrefixes: prefixes}
+	var found embed.Page
+	if items {
+		found, err = embed.SearchItems(ctx, s.search, query, scope, []string{records.Kind}, offset, limit, mode)
+	} else {
+		found, err = s.search.SearchMode(ctx, query, scope, []string{records.Kind}, offset, limit, mode)
+	}
 	if err != nil {
 		return Page{}, err
 	}
@@ -133,6 +149,9 @@ func (s *Service) Search(ctx context.Context, _ string, query string, offset, li
 			continue
 		}
 		text := h.Text
+		if h.Passage != "" {
+			text = h.Passage
+		}
 		truncated := len(text) > MaxSnippetBytes
 		if truncated {
 			end := MaxSnippetBytes
@@ -141,6 +160,7 @@ func (s *Service) Search(ctx context.Context, _ string, query string, offset, li
 			}
 			text = text[:end]
 		}
+		truncated = truncated || h.PassageTruncated
 		page.Hits = append(page.Hits, Hit{Plugin: inst.name, Collection: ref.Collection, RecordID: ref.ID, Field: ref.Field,
 			Excerpt: strings.ToValidUTF8(text, ""), ExcerptTruncated: truncated})
 	}

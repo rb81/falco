@@ -618,11 +618,11 @@ func (g *Gateway) SearchResults(ctx context.Context, query string, offset, limit
 // auto (empty), keyword, meaning or hybrid; without the search layer only
 // keywords are available.
 func (g *Gateway) SearchResultsMode(ctx context.Context, query string, offset, limit int, mode string) (SearchPage, error) {
-	return g.searchResults(ctx, query, offset, limit, mode, nil)
+	return g.searchResults(ctx, query, offset, limit, mode, nil, false)
 }
 
 // searchResults pages either all results or one origin, filtering before ranking.
-func (g *Gateway) searchResults(ctx context.Context, query string, offset, limit int, mode string, upload *bool) (SearchPage, error) {
+func (g *Gateway) searchResults(ctx context.Context, query string, offset, limit int, mode string, upload *bool, items bool) (SearchPage, error) {
 	if offset < 0 || limit < 1 || limit > maxSearchHits {
 		return SearchPage{}, errors.New("invalid search page")
 	}
@@ -633,13 +633,24 @@ func (g *Gateway) searchResults(ctx context.Context, query string, offset, limit
 			scope.ResultTaskPrefix = attachments.UploadPrefix
 			scope.ExcludeResultTaskPrefix = !*upload
 		}
-		found, err := g.search.SearchMode(ctx, query, scope, []string{results.Kind}, offset, limit, mode)
+		var found embed.Page
+		var err error
+		if items {
+			found, err = embed.SearchItems(ctx, g.search, query, scope, []string{results.Kind}, offset, limit, mode)
+		} else {
+			found, err = g.search.SearchMode(ctx, query, scope, []string{results.Kind}, offset, limit, mode)
+		}
 		if err != nil {
 			return SearchPage{}, err
 		}
 		page = SearchPage{More: found.More, Mode: found.Mode, Note: found.Note}
 		for _, h := range found.Hits {
-			text, truncated := excerpt(h.Text, maxSnippetBytes)
+			passage := h.Text
+			if h.Passage != "" {
+				passage = h.Passage
+			}
+			text, truncated := excerpt(passage, maxSnippetBytes)
+			truncated = truncated || h.PassageTruncated
 			page.Hits = append(page.Hits, SearchHit{ResultID: h.Item.Ref, ChunkNumber: h.Number, Excerpt: text, ExcerptTruncated: truncated})
 		}
 	} else {

@@ -24,8 +24,11 @@ type Hit struct {
 	Item   content.Item
 	Number int
 	Text   string
-	Via    string
-	Score  float64
+	// Passage is the piece whose vector scored highest, when meaning was used.
+	Passage          string
+	PassageTruncated bool
+	Via              string
+	Score            float64
 }
 
 // Page is a page of hits and how they were found.
@@ -37,6 +40,32 @@ type Page struct {
 	Mode string
 	// Note says why meaning was not used, when that is not simply "off".
 	Note string
+}
+
+// Searcher supplies chunk-level search to source adapters.
+type Searcher interface {
+	SearchMode(context.Context, string, content.Scope, []string, int, int, string) (Page, error)
+}
+
+// SearchItems uses item grouping when the searcher supports it. A searcher
+// without grouping can still provide unchanged keyword-only results.
+func SearchItems(ctx context.Context, s Searcher, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (Page, error) {
+	if mode == ModeKeyword {
+		return s.SearchMode(ctx, query, scope, kinds, offset, limit, mode)
+	}
+	if grouped, ok := s.(interface {
+		SearchItemsMode(context.Context, string, content.Scope, []string, int, int, string) (Page, error)
+	}); ok {
+		return grouped.SearchItemsMode(ctx, query, scope, kinds, offset, limit, mode)
+	}
+	page, err := s.SearchMode(ctx, query, scope, kinds, offset, limit, mode)
+	if err != nil {
+		return Page{}, err
+	}
+	if page.Mode != ModeKeyword {
+		return Page{}, fmt.Errorf("meaning search does not support item grouping")
+	}
+	return page, nil
 }
 
 // unavailable is the note given when meaning search fails. It carries no engine
@@ -64,20 +93,47 @@ func (s *Service) Search(ctx context.Context, query string, scope content.Scope,
 // MeaningChunkIDs returns the complete meaning ranking without loading text.
 // A nil ranking means meaning is unavailable and callers should use keywords.
 func (s *Service) MeaningChunkIDs(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string, error) {
+	ids, _, note, err := s.MeaningChunkPieces(ctx, query, scope, kinds)
+	return ids, note, err
+}
+
+// MeaningChunkPieces returns the ranking and winning vector piece for each
+// chunk, without loading its text.
+func (s *Service) MeaningChunkPieces(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, map[int64]int, string, error) {
 	if !utf8.ValidString(query) || len(query) > content.MaxQueryBytes || len(strings.Fields(query)) == 0 {
-		return nil, "", fmt.Errorf("%w: search query", content.ErrInvalid)
+		return nil, nil, "", fmt.Errorf("%w: search query", content.ErrInvalid)
 	}
 	if _, _, err := content.ScopeFilter(scope, kinds); err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
-	ids, note := s.meaning(ctx, query, scope, kinds)
-	return ids, note, nil
+	ids, pieces, note := s.meaning(ctx, query, scope, kinds)
+	return ids, pieces, note, nil
+}
+
+// MatchedPiece reconstructs an embedded piece without loading unrelated text.
+func MatchedPiece(text string, piece int) (string, bool, error) {
+	parts := splitPieces(text, pieceBytes, maxEmbedBytes)
+	if piece < 0 || piece >= len(parts) {
+		return "", false, fmt.Errorf("invalid embedded piece %d", piece)
+	}
+	return parts[piece], parts[piece] != text, nil
 }
 
 // SearchMode finds chunks for a question. kinds limits the sources; offset and
 // limit page the list (limit at most content.MaxPage). When meaning is asked
 // for but cannot be used, keyword results are returned with a note.
 func (s *Service) SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (Page, error) {
+	return s.searchMode(ctx, query, scope, kinds, offset, limit, mode, false)
+}
+
+// SearchItemsMode groups meaning results by item before paging; keyword
+// results retain their usual chunk-level behavior.
+func (s *Service) SearchItemsMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (Page, error) {
+	return s.searchMode(ctx, query, scope, kinds, offset, limit, mode, true)
+}
+
+// searchMode ranks chunks and optionally keeps only the best chunk per item.
+func (s *Service) searchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string, items bool) (Page, error) {
 	if mode == "" {
 		mode = ModeAuto
 	}
@@ -94,9 +150,10 @@ func (s *Service) SearchMode(ctx context.Context, query string, scope content.Sc
 		return Page{}, err
 	}
 	var vec []int64
+	var pieces map[int64]int
 	var note string
 	if mode != ModeKeyword {
-		vec, note = s.meaning(ctx, query, scope, kinds)
+		vec, pieces, note = s.meaning(ctx, query, scope, kinds)
 	}
 	var kw []int64
 	// Auto and meaning skip the keyword scan when vectors answered.
@@ -139,6 +196,27 @@ func (s *Service) SearchMode(ctx context.Context, query string, scope content.Sc
 		}
 		return all[i].id < all[j].id
 	})
+	if items && vec != nil {
+		ids := make([]int64, len(all))
+		for i, hit := range all {
+			ids[i] = hit.id
+		}
+		itemIDs, err := s.content.ChunkItemsByID(ctx, ids)
+		if err != nil {
+			return Page{}, err
+		}
+		seen := make(map[int64]bool)
+		grouped := all[:0]
+		for _, hit := range all {
+			item, ok := itemIDs[hit.id]
+			if !ok || seen[item] {
+				continue
+			}
+			seen[item] = true
+			grouped = append(grouped, hit)
+		}
+		all = grouped
+	}
 	page := Page{Mode: "keyword", Note: note}
 	switch {
 	case vec != nil && mode == ModeHybrid:
@@ -159,7 +237,14 @@ func (s *Service) SearchMode(ctx context.Context, query string, scope content.Sc
 		}
 		for _, h := range selected {
 			if chunk, ok := chunks[h.id]; ok {
-				page.Hits = append(page.Hits, Hit{ItemID: chunk.ItemID, Item: chunk.Item, Number: chunk.Number, Text: chunk.Text, Via: h.via, Score: h.score})
+				hit := Hit{ItemID: chunk.ItemID, Item: chunk.Item, Number: chunk.Number, Text: chunk.Text, Via: h.via, Score: h.score}
+				if piece, ok := pieces[h.id]; ok {
+					hit.Passage, hit.PassageTruncated, err = MatchedPiece(chunk.Text, piece)
+					if err != nil {
+						return Page{}, fmt.Errorf("find meaning passage: %w", err)
+					}
+				}
+				page.Hits = append(page.Hits, hit)
 			}
 		}
 		page.More = end < len(all)
@@ -169,21 +254,21 @@ func (s *Service) SearchMode(ctx context.Context, query string, scope content.Sc
 
 // meaning returns the best chunks by vector similarity, or nil and a note when
 // meaning search cannot be used right now. It never fails the whole search.
-func (s *Service) meaning(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string) {
+func (s *Service) meaning(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, map[int64]int, string) {
 	st, err := readSettings(ctx, s.db)
 	if err != nil || !st.Enabled {
-		return nil, ""
+		return nil, nil, ""
 	}
 	act, err := s.activate(ctx, st)
 	if err != nil {
 		if st.UsesProvider() {
-			return nil, unavailable
+			return nil, nil, unavailable
 		}
-		return nil, "the embedding model or engine is not installed"
+		return nil, nil, "the embedding model or engine is not installed"
 	}
 	filter, fargs, err := content.ScopeFilter(scope, kinds)
 	if err != nil {
-		return nil, ""
+		return nil, nil, ""
 	}
 	tag, dims := st.Active()
 	where := append([]string{"v.model = ?", "v.dims = ?"}, filter...)
@@ -191,51 +276,55 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	var have int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
 		JOIN content_items i ON i.id = c.item_id WHERE `+strings.Join(where, " AND ")+` LIMIT 1)`, args...).Scan(&have); err != nil || have == 0 {
-		return nil, ""
+		return nil, nil, ""
 	}
 	act.prepare(st.Threads)
 	raw, err := act.emb.Embed(ctx, []string{act.query(query)})
 	if err != nil || len(raw) != 1 {
-		return nil, unavailable
+		return nil, nil, unavailable
 	}
 	q, err := fitVector(raw[0], dims, act.provider)
 	if err != nil {
-		return nil, unavailable
+		return nil, nil, unavailable
 	}
 	type scored struct {
 		id    int64
 		score float32
+		piece int
 	}
 	// A chunk has one vector per piece; it scores as its best piece.
-	best := map[int64]float32{}
-	rows, err := s.db.QueryContext(ctx, `SELECT v.chunk_id, v.vec FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
+	best := map[int64]scored{}
+	rows, err := s.db.QueryContext(ctx, `SELECT v.chunk_id, v.piece, v.vec FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
 		JOIN content_items i ON i.id = c.item_id WHERE `+strings.Join(where, " AND "), args...)
 	if err != nil {
-		return nil, unavailable
+		return nil, nil, unavailable
 	}
 	for rows.Next() {
 		var id int64
+		var piece int
 		var blob []byte
-		if err := rows.Scan(&id, &blob); err != nil {
+		if err := rows.Scan(&id, &piece, &blob); err != nil {
 			rows.Close()
-			return nil, unavailable
+			return nil, nil, unavailable
 		}
 		v, err := Unpack(blob)
 		if err != nil || len(v) != len(q) {
 			continue
 		}
-		if sc := Dot(q, v); sc > best[id] || !has(best, id) {
-			best[id] = sc
+		sc := Dot(q, v)
+		prev, ok := best[id]
+		if !ok || sc > prev.score || (sc == prev.score && piece < prev.piece) {
+			best[id] = scored{id: id, score: sc, piece: piece}
 		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, unavailable
+		return nil, nil, unavailable
 	}
 	top := make([]scored, 0, len(best))
-	for id, score := range best {
-		top = append(top, scored{id, score})
+	for _, hit := range best {
+		top = append(top, hit)
 	}
 	sort.Slice(top, func(i, j int) bool {
 		if top[i].score != top[j].score {
@@ -244,10 +333,12 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 		return top[i].id < top[j].id
 	})
 	ids := make([]int64, len(top))
+	pieces := make(map[int64]int, len(top))
 	for i, t := range top {
 		ids[i] = t.id
+		pieces[t.id] = t.piece
 	}
-	return ids, ""
+	return ids, pieces, ""
 }
 
 // Meaning search states, as MeaningStatus reports them.
@@ -289,6 +380,3 @@ func (s *Service) MeaningStatus(ctx context.Context) MeaningStatus {
 	}
 	return MeaningStatus{State: MeaningReady}
 }
-
-// has reports whether the map holds a score for id (a score can be negative or zero).
-func has(m map[int64]float32, id int64) bool { _, ok := m[id]; return ok }

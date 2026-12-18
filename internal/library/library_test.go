@@ -14,9 +14,46 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/content"
 	"falco/internal/docconv"
+	"falco/internal/embed"
 	"falco/internal/storage"
 )
+
+// passageSearcher supplies a scored piece and records the selected search path.
+type passageSearcher struct {
+	file    string
+	grouped bool
+}
+
+// SearchMode supplies a keyword result without item grouping.
+func (s *passageSearcher) SearchMode(context.Context, string, content.Scope, []string, int, int, string) (embed.Page, error) {
+	s.grouped = false
+	return embed.Page{Mode: embed.ModeKeyword, Hits: []embed.Hit{{Item: content.Item{Ref: s.file}, Number: 1, Text: "whole chunk"}}}, nil
+}
+
+// SearchItemsMode supplies the best-scoring passage of a grouped file.
+func (s *passageSearcher) SearchItemsMode(context.Context, string, content.Scope, []string, int, int, string) (embed.Page, error) {
+	s.grouped = true
+	return embed.Page{Mode: embed.ModeMeaning, Hits: []embed.Hit{{Item: content.Item{Ref: s.file}, Number: 1, Text: "whole chunk", Passage: "scored passage", PassageTruncated: true}}}, nil
+}
+
+// TestSearchItemsUsesScoredPassage checks the agent receives the scored piece
+// and keyword mode still follows the chunk search path.
+func TestSearchItemsUsesScoredPassage(t *testing.T) {
+	s, _ := open(t)
+	f := addReady(t, s, "file.txt", "whole chunk", "")
+	searcher := &passageSearcher{file: f.ID}
+	s.SetSearcher(searcher)
+	page, err := s.SearchItems(context.Background(), Visible{All: true}, "topic", 0, 10, embed.ModeMeaning)
+	if err != nil || !searcher.grouped || len(page.Hits) != 1 || page.Hits[0].Excerpt != "scored passage" || !page.Hits[0].ExcerptTruncated {
+		t.Fatalf("meaning passage: %+v %v", page, err)
+	}
+	page, err = s.SearchItems(context.Background(), Visible{All: true}, "topic", 0, 10, embed.ModeKeyword)
+	if err != nil || searcher.grouped || len(page.Hits) != 1 || page.Hits[0].Excerpt != "whole chunk" {
+		t.Fatalf("keyword passage: %+v %v", page, err)
+	}
+}
 
 // open returns a store over a fresh database with two workspaces, "w1" and "w2".
 func open(t *testing.T) (*Store, *sql.DB) {
