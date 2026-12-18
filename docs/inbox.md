@@ -52,8 +52,8 @@ acknowledged only while it is running. Existing guidance and its delivery
 state are preserved during the database migration.
 
 `inbox.Search` searches the content of durable conversation transcript turns
-for one specified conversation. It includes user, assistant, call, tool and
-review turns. Pending inbox messages are not indexed until imported as user
+for one specified conversation. It includes user, assistant and review turns;
+call and tool turns are excluded. Pending inbox messages are not indexed until imported as user
 turns; messages acknowledged without import are not indexed. Worker guidance
 is not indexed. Searches require a nonempty UTF-8 query of at most 1,024 bytes
 and 32 whitespace-separated terms. Terms are quoted and combined with AND

@@ -34,6 +34,9 @@ const (
 // Kind is the content kind under which result text is stored.
 const Kind = "result"
 
+// UploadTaskPrefix identifies results containing uploaded document text.
+const UploadTaskPrefix = "upload:"
+
 // ErrNotFound means the requested result does not exist.
 var ErrNotFound = errors.New("result not found")
 
@@ -127,6 +130,24 @@ func (s *Store) DatabasePath(ctx context.Context) (string, error) {
 
 // Save records a result and all of its search chunks in one transaction.
 func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Result{}, fmt.Errorf("begin save: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := s.SaveTx(ctx, tx, in)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Result{}, fmt.Errorf("commit result: %w", err)
+	}
+	return result, nil
+}
+
+// SaveTx saves a result inside the caller's transaction, which must use the
+// same database as the store. The caller must commit or roll back the transaction.
+func (s *Store) SaveTx(ctx context.Context, tx *sql.Tx, in Input) (Result, error) {
 	if strings.TrimSpace(in.TaskID) == "" || !utf8.ValidString(in.Text) || !utf8.ValidString(in.TaskID) || !utf8.ValidString(in.Tool) || len(in.TaskID) > 1024 || len(in.Tool) > 1024 {
 		return Result{}, errors.New("invalid result input")
 	}
@@ -134,32 +155,38 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	if _, err := rand.Read(idBytes); err != nil {
 		return Result{}, fmt.Errorf("generate result ID: %w", err)
 	}
-	text := in.Text
-	limits := s.currentLimits()
-	truncated := in.Truncated || len(text) > limits.MaxBytes
-	if len(text) > limits.MaxBytes {
-		text = text[:limits.MaxBytes]
-		for !utf8.ValidString(text) {
-			text = text[:len(text)-1]
-		}
-	}
 	media, err := artifacts.Prepare(in.Media)
 	if err != nil {
 		return Result{}, fmt.Errorf("check media: %w", err)
 	}
+	limits := s.currentLimits()
+	note := ""
 	if len(media) > 0 {
-		text += mediaNote(media)
+		note = mediaNote(media)
 	}
+	// Reserve room for the entire footer under the content store's hard cap.
+	textLimit := limits.MaxBytes
+	if available := content.HardMaxBytes - len(note); textLimit > available {
+		textLimit = available
+	}
+	if textLimit < 0 {
+		return Result{}, errors.New("media footer exceeds content limit")
+	}
+	text := in.Text
+	truncated := in.Truncated || len(text) > textLimit
+	if len(text) > textLimit {
+		end := textLimit
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end]
+	}
+	text += note
 	result := Result{
 		ID: hex.EncodeToString(idBytes), TaskID: in.TaskID, Tool: in.Tool,
-		CreatedAt: time.Now().UTC(), Bytes: len(text),
+		CreatedAt:  time.Now().UTC(),
 		Incomplete: in.Incomplete || truncated, Truncated: truncated,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Result{}, fmt.Errorf("begin save: %w", err)
-	}
-	defer tx.Rollback()
 	// The text goes to the content store first: its chunk count is part of the
 	// result row, and a text that needs too many chunks is refused here.
 	stored, err := content.SaveTx(ctx, tx, content.Item{Kind: Kind, Ref: result.ID, Title: shortTitle(in.Tool)}, text,
@@ -167,7 +194,7 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("save result text: %w", err)
 	}
-	result.ChunkCount = stored.ChunkCount
+	result.Bytes, result.ChunkCount = stored.Bytes, stored.ChunkCount
 	_, err = tx.ExecContext(ctx, `INSERT INTO results
 		(id, task_id, tool, created_at, bytes, chunk_count, incomplete, truncated)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, result.ID, result.TaskID, result.Tool,
@@ -177,9 +204,6 @@ func (s *Store) Save(ctx context.Context, in Input) (Result, error) {
 	}
 	if err := artifacts.Insert(ctx, tx, in.TaskID, result.ID, media); err != nil {
 		return Result{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Result{}, fmt.Errorf("commit result: %w", err)
 	}
 	for _, m := range media {
 		result.Artifacts = append(result.Artifacts, m.Meta)
@@ -259,13 +283,26 @@ func (s *Store) Read(ctx context.Context, id string, start, count int) ([]Chunk,
 // Search treats words as literal terms and returns a bounded page of chunks
 // from every result, best match first.
 func (s *Store) Search(ctx context.Context, query string, offset, limit int) ([]Chunk, error) {
+	return s.search(ctx, query, offset, limit, content.Scope{Everywhere: true})
+}
+
+// SearchOrigin searches uploaded document results or other results, applying
+// the origin filter before the requested page is selected.
+func (s *Store) SearchOrigin(ctx context.Context, query string, offset, limit int, upload bool) ([]Chunk, error) {
+	return s.search(ctx, query, offset, limit, content.Scope{
+		Everywhere: true, ResultTaskPrefix: UploadTaskPrefix, ExcludeResultTaskPrefix: !upload,
+	})
+}
+
+// search validates and runs a keyword search within the requested scope.
+func (s *Store) search(ctx context.Context, query string, offset, limit int, scope content.Scope) ([]Chunk, error) {
 	if !utf8.ValidString(query) || len(query) > maxSearchBytes || offset < 0 || limit < 1 || limit > maxPageSize {
 		return nil, errors.New("invalid search query or limit")
 	}
 	if len(strings.Fields(query)) == 0 {
 		return nil, errors.New("search query is empty")
 	}
-	hits, err := s.content.Search(ctx, query, content.Scope{Everywhere: true}, []string{Kind}, offset, limit)
+	hits, err := s.content.Search(ctx, query, scope, []string{Kind}, offset, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search chunks: %w", err)
 	}

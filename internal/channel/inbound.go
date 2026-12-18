@@ -416,7 +416,7 @@ func (c *Client) admit(ctx context.Context, m Message) error {
 }
 
 // listReceived is the list_messages tool: received messages of this account,
-// without bodies. Quarantined messages are never included.
+// without bodies. Held messages and blocked senders are never included.
 func (c *Client) listReceived(ctx context.Context, inst plugins.Instance, args []byte) (any, error) {
 	var in struct {
 		Limit int `json:"limit"`
@@ -454,8 +454,7 @@ func (c *Client) listReceived(ctx context.Context, inst plugins.Instance, args [
 }
 
 // getReceived is the get_message tool. It refuses anything that is not a
-// received message of this account, so quarantined, discarded and other
-// accounts' messages cannot be read.
+// received message of this account from an unblocked sender.
 func (c *Client) getReceived(ctx context.Context, inst plugins.Instance, args []byte) (any, error) {
 	var in struct {
 		ID int64 `json:"id"`
@@ -463,9 +462,12 @@ func (c *Client) getReceived(ctx context.Context, inst plugins.Instance, args []
 	if err := decodeStrict(args, &in); err != nil || in.ID < 1 {
 		return nil, invalid("id must be a message number")
 	}
-	m, err := c.store.GetMessage(ctx, in.ID)
-	if err != nil || m.Direction != "in" || m.Status != MsgReceived || m.InstanceID != inst.ID {
+	m, err := c.store.GetReceivedMessage(ctx, in.ID)
+	if errors.Is(err, ErrNotFound) || (err == nil && m.InstanceID != inst.ID) {
 		return nil, invalid("there is no received message with that id")
+	}
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]any{"id": m.ID, "subject": m.Subject, "body": m.Body, "thread_id": m.ThreadID, "can_reply": m.ProviderRef != "", "received_at": m.CreatedAt, "sender_checks": orUnknown(m.Auth), "sender_role": c.senderRole(ctx, m), "sender_rule": roleNote(c.senderRole(ctx, m))}
 	if len(m.Recipients) > 0 {

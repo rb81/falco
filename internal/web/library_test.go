@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -12,9 +13,15 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/content"
+	"falco/internal/embed"
 	"falco/internal/library"
+	"falco/internal/orchestrator"
 	"falco/internal/redact"
+	"falco/internal/results"
+	"falco/internal/runner"
 	"falco/internal/storage"
+	"falco/internal/workers"
 	"falco/internal/workspaces"
 )
 
@@ -59,6 +66,34 @@ func libraryHarnessWS(t *testing.T) (func(method, path, body string) (int, map[s
 	}, lib, ws, w.ID
 }
 
+// pagingModel satisfies the worker dependency without running a worker.
+type pagingModel struct{}
+
+// Next is unused by result and library search.
+func (pagingModel) Next(context.Context, runner.Request) (runner.Turn, error) {
+	return runner.Turn{}, nil
+}
+
+// pagingTools satisfies the worker dependency without running tools.
+type pagingTools struct{}
+
+// Call is unused by result and library search.
+func (pagingTools) Call(context.Context, string, string, []byte) (string, error) {
+	return "", nil
+}
+
+// pagingSearcher records the offset while running the real search.
+type pagingSearcher struct {
+	service *embed.Service
+	offset  int
+}
+
+// SearchMode passes the browser's page to the embedding search service.
+func (s *pagingSearcher) SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (embed.Page, error) {
+	s.offset = offset
+	return s.service.SearchMode(ctx, query, scope, kinds, offset, limit, mode)
+}
+
 // TestLibraryAPI follows a file through every endpoint.
 func TestLibraryAPI(t *testing.T) {
 	ctx := context.Background()
@@ -85,6 +120,72 @@ func TestLibraryAPI(t *testing.T) {
 	if code, _ = do("POST", "/api/library?name=empty.txt", ""); code != 400 {
 		t.Fatalf("empty: %d", code)
 	}
+
+	t.Run("SearchEndpointsDeepPages", func(t *testing.T) {
+		ctx := context.Background()
+		path := filepath.Join(t.TempDir(), "search.db")
+		ws, err := workers.Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ws.Close() })
+		rs, err := results.Open(ctx, path, results.Limits{ChunkBytes: 128, MaxBytes: 1024})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = rs.Close() })
+		db, err := storage.Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		searcher := &pagingSearcher{service: embed.New(db, t.TempDir(), idleEngine{})}
+		run, err := runner.New(ctx, ws, rs, pagingModel{}, pagingTools{}, 1, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateway, err := orchestrator.New(ctx, ws, rs, run, orchestrator.Limits{MaxToolCalls: 20, MaxSeconds: 600}, orchestrator.WithSearch(searcher))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lib := library.New(db)
+		lib.SetSearcher(searcher)
+		store := content.New(db)
+		for i := 0; i < 405; i++ {
+			if _, err := rs.Save(ctx, results.Input{TaskID: fmt.Sprintf("worker-%d", i), Text: "deepsearch"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Save(ctx, content.Item{Kind: library.Kind, Ref: fmt.Sprintf("file-%d", i)}, "deepsearch"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		red, err := redact.New(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{d: Deps{Library: lib, Gateway: gateway, Redactor: func() *redact.Redactor { return red }}}
+		mux := http.NewServeMux()
+		s.libraryRoutes(mux)
+		s.taskRoutes(mux)
+		for _, path := range []string{"/api/library/search?q=deepsearch&mode=keyword", "/api/results/search?q=deepsearch"} {
+			for _, tc := range []struct {
+				offset, count int
+				more          bool
+			}{{399, 4, true}, {403, 2, false}, {1048577, 0, false}} {
+				req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s&offset=%d&limit=4", path, tc.offset), nil)
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				var page struct {
+					Hits []json.RawMessage `json:"hits"`
+					More bool              `json:"more"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != http.StatusOK ||
+					len(page.Hits) != tc.count || page.More != tc.more || searcher.offset != tc.offset {
+					t.Fatalf("%s offset %d: status %d, page %+v, %v", path, tc.offset, rec.Code, page, err)
+				}
+			}
+		}
+	})
 
 	if _, err := lib.Step(ctx); err != nil {
 		t.Fatal(err)

@@ -42,6 +42,22 @@ func (f *fakeMailSearch) SearchMail(context.Context, string, int, int, string) (
 	return mailindex.Page{Hits: []mailindex.Hit{{MessageID: 7, Subject: "Hello", From: "a@example.org", Excerpt: "needle mail"}}, Mode: "keyword", Untrusted: true}, nil
 }
 
+// indexedResultSearch exercises the indexed gateway path without a model.
+type indexedResultSearch struct{ store *content.Store }
+
+// SearchMode applies the supplied scope before returning a keyword page.
+func (s indexedResultSearch) SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, _ string) (embed.Page, error) {
+	hits, err := s.store.Search(ctx, query, scope, kinds, offset, limit+1)
+	if err != nil {
+		return embed.Page{}, err
+	}
+	page := embed.Page{Mode: embed.ModeKeyword, More: len(hits) > limit}
+	for _, h := range hits[:min(limit, len(hits))] {
+		page.Hits = append(page.Hits, embed.Hit{ItemID: h.ItemID, Item: h.Item, Number: h.Number, Text: h.Text})
+	}
+	return page, nil
+}
+
 // searchFixture builds a loop with every area filled with one "needle" hit.
 type searchFixture struct {
 	loop *Loop
@@ -190,6 +206,7 @@ func TestSearchNamedAreas(t *testing.T) {
 		if len(out.Hits) != 1 || out.Hits[0].Excerpt != want || len(out.Searched) != 1 || out.Searched[0].Area != area {
 			t.Errorf("%s: %#v", area, out)
 		}
+
 	}
 	library := f.search(t, `{"query":"needle","areas":["library"],"limit":5}`)
 	if len(library.Hits) != 2 || len(library.Searched) != 1 || library.Searched[0].Area != "library" {
@@ -203,6 +220,37 @@ func TestSearchNamedAreas(t *testing.T) {
 	out = f.search(t, `{"query":"needle","areas":["this_chat","all_chats"],"limit":5}`)
 	if len(out.Hits) != 1 || len(out.Searched) != 2 {
 		t.Fatalf("both chat areas: %#v", out)
+	}
+}
+
+// TestResultOriginsBeforePaging finds a minority origin after 200 other hits.
+func TestResultOriginsBeforePaging(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	for _, pair := range []struct{ word, common, rare string }{
+		{"earlierresearch", "worker-", attachments.UploadPrefix},
+		{"earlieruploads", attachments.UploadPrefix, "worker-"},
+	} {
+		for i := 0; i < 205; i++ {
+			_, err := f.loop.gateway.results.Save(ctx, results.Input{TaskID: fmt.Sprintf("%s%d", pair.common, i), Tool: "fetch", Text: pair.word})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := f.loop.gateway.results.Save(ctx, results.Input{TaskID: pair.rare + "rare", Tool: "fetch", Text: pair.word}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, indexed := range []bool{false, true} {
+		if indexed {
+			f.loop.gateway.search = indexedResultSearch{content.New(f.loop.db)}
+		}
+		for _, tc := range []struct{ word, area string }{{"earlierresearch", areaAttachments}, {"earlieruploads", areaResearch}} {
+			out := f.search(t, fmt.Sprintf(`{"query":%q,"areas":[%q],"mode":"keyword","limit":5}`, tc.word, tc.area))
+			if len(out.Hits) != 1 || out.More || out.Hits[0].Area != tc.area {
+				t.Fatalf("indexed=%v %s: %+v", indexed, tc.area, out)
+			}
+		}
 	}
 }
 
@@ -314,6 +362,32 @@ func TestSearchPagingIsStable(t *testing.T) {
 	again := f.search(t, `{"query":"needle","limit":20}`)
 	if areasOf(again) != areasOf(full) {
 		t.Fatal("merge order changed between identical searches")
+	}
+}
+
+// TestSearchWindowContinuation reports when matches extend beyond the tool window.
+func TestSearchWindowContinuation(t *testing.T) {
+	f := newSearchFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 100; i++ {
+		if _, err := f.loop.gateway.results.Save(ctx, results.Input{TaskID: fmt.Sprintf("worker-%d", i), Text: "uniquewindow"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := f.search(t, `{"query":"uniquewindow","areas":["research"],"limit":20,"offset":80}`)
+	if len(last.Hits) != 20 || last.More || last.WindowExhausted {
+		t.Fatalf("exactly 100 matches: %+v", last)
+	}
+	if _, err := f.loop.gateway.results.Save(ctx, results.Input{TaskID: "worker-last", Text: "uniquewindow"}); err != nil {
+		t.Fatal(err)
+	}
+	page := f.search(t, `{"query":"uniquewindow","areas":["research"],"limit":20,"offset":60}`)
+	if !page.More || page.NextOffset != 80 || page.WindowExhausted {
+		t.Fatalf("before boundary: %+v", page)
+	}
+	page = f.search(t, `{"query":"uniquewindow","areas":["research"],"limit":20,"offset":80}`)
+	if len(page.Hits) != 20 || page.More || page.NextOffset != 0 || !page.WindowExhausted {
+		t.Fatalf("at boundary: %+v", page)
 	}
 }
 

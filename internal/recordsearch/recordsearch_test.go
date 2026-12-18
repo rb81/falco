@@ -4,6 +4,7 @@ package recordsearch
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -24,7 +25,29 @@ func (k keywordSearcher) SearchMode(ctx context.Context, q string, scope content
 	for _, h := range hits {
 		page.Hits = append(page.Hits, embed.Hit{ItemID: h.ItemID, Item: h.Item, Number: h.Number, Text: h.Text})
 	}
+
 	return page, err
+}
+
+// TestSearchIncludesAllEligibleInstances checks searches do not omit instances past 64.
+func TestSearchIncludesAllEligibleInstances(t *testing.T) {
+	svc, ps, _ := fixture(t)
+	ctx := context.Background()
+	for i := 0; i < 70; i++ {
+		id := fmt.Sprintf("account%03d", i)
+		if _, err := ps.CreateInstance(ctx, plugins.CreateInstanceInput{ID: id, PluginID: "notes", PluginVersion: "1.0.0", Name: id,
+			Enabled: true, Deletable: true, ApprovePermissions: true}); err != nil {
+			t.Fatal(err)
+		}
+		put(t, ps, id, "", id, map[string]any{"body": "eligibleword"})
+	}
+	if err := ps.SetEnabled(ctx, "account069", false); err != nil {
+		t.Fatal(err)
+	}
+	page, err := svc.Search(ctx, "", "eligibleword", 0, 100, "keyword")
+	if err != nil || len(page.Hits) != 69 {
+		t.Fatalf("eligible records: %d hits, %v", len(page.Hits), err)
+	}
 }
 
 const notesPlugin = `/*

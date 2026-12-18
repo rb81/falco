@@ -239,7 +239,7 @@ func TestSearchRefPrefixes(t *testing.T) {
 	if got := find("a%"); got != "a%/x" {
 		t.Fatalf("percent is literal: %q", got)
 	}
-	for _, bad := range []string{"", "a\xff", "a\x80"} {
+	for _, bad := range []string{"", "a\xff", "a\x80", "a\x00b"} {
 		if _, err := s.Search(ctx, "tax", Scope{Everywhere: true, RefPrefixes: []string{bad}}, nil, 0, 10); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("prefix %q: %v", bad, err)
 		}

@@ -68,7 +68,7 @@ func (c *Client) SyncAll(ctx context.Context) error {
 type conversationKey struct{}
 
 // Execute runs a channel tool for a worker (tooldispatch.Executor). It
-// re-checks the instance, access level and stored approval first, so lowering
+// re-checks the plugin digest, instance, access level and stored approval, so lowering
 // access stops calls at once. The result is framed as untrusted.
 func (c *Client) Execute(ctx context.Context, workerID string, tool toolpolicy.Tool, args []byte) (string, error) {
 	inst, p, err := c.instance(ctx, tool.ServerID)
@@ -77,6 +77,9 @@ func (c *Client) Execute(ctx context.Context, workerID string, tool toolpolicy.T
 	}
 	if !inst.Enabled {
 		return "", ErrDisabled
+	}
+	if inst.ApprovedDigest != inst.PluginDigest {
+		return "", ErrToolDenied
 	}
 	if err := c.checkApproved(ctx, inst, p, tool); err != nil {
 		return "", err
@@ -101,6 +104,9 @@ func (c *Client) Perform(ctx context.Context, instanceID, op string, args []byte
 	}
 	if !inst.Enabled {
 		return "", ErrDisabled
+	}
+	if inst.ApprovedDigest != inst.PluginDigest {
+		return "", ErrToolDenied
 	}
 	class, ok := classOf(p.Meta, op)
 	if !ok || !pluginmeta.AccessAllows(Adapter, inst.Access, class) {

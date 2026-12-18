@@ -515,6 +515,46 @@ func TestUpgradeNeedsApprovalForNewAccess(t *testing.T) {
 	}
 }
 
+// TestUpgradeInboundNeedsApproval keeps receiving disabled until the user
+// accepts a channel version that adds inbound capability.
+func TestUpgradeInboundNeedsApproval(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	source := notesPlugin("1.0.0", "content")
+	if _, err := store.InstallBuiltIn(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "mail", PluginID: "notes", PluginVersion: "1.0.0", Name: "Mail",
+		Enabled: true, Deletable: true, Access: "read", ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Replace(source, "version: 1.0.0", "version: 1.1.0", 1)
+	next = strings.Replace(next, "\nrecords:", "\ninbound:\n  scale: [malicious, benign]\n  checks: [Phishing]\n  quarantine_at: malicious\nrecords:", 1)
+	if _, err := store.InstallBuiltIn(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpgradeInstances(ctx, "notes", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.GetInstance(ctx, "mail")
+	if err != nil || inst.PluginVersion != "1.0.0" {
+		t.Fatalf("receiving added without approval: %+v %v", inst, err)
+	}
+	pending, err := store.PendingUpgrade(ctx, "mail")
+	if err != nil || pending == nil || !strings.Contains(strings.Join(pending.Additions, " "), "receive incoming messages") {
+		t.Fatalf("missing inbound approval notice: %+v %v", pending, err)
+	}
+	if err := store.ApplyUpgrade(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err = store.GetInstance(ctx, "mail")
+	if err != nil || inst.PluginVersion != "1.1.0" || inst.ApprovedDigest != inst.PluginDigest {
+		t.Fatalf("approved inbound upgrade: %+v %v", inst, err)
+	}
+}
+
 // TestBlockedUpgradeIsReported checks that an instance whose saved settings do
 // not fit the new version is reported as blocked instead of staying behind
 // silently, and that ApplyUpgrade refuses it.

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"falco/internal/content"
 )
@@ -70,57 +71,60 @@ func (s *Service) SearchMode(ctx context.Context, query string, scope content.Sc
 	if mode != ModeAuto && mode != ModeKeyword && mode != ModeMeaning && mode != ModeHybrid {
 		return Page{}, fmt.Errorf("%w: search mode", content.ErrInvalid)
 	}
-	if offset < 0 || limit < 1 || limit > content.MaxPage || offset+limit+1 > 4*content.MaxPage {
+	if offset < 0 || limit < 1 || limit > content.MaxPage {
 		return Page{}, fmt.Errorf("%w: page", content.ErrInvalid)
 	}
-	depth := min(content.MaxPage, max(50, offset+limit+1))
-	var vec []Hit
+	if !utf8.ValidString(query) || len(query) > content.MaxQueryBytes || len(strings.Fields(query)) == 0 {
+		return Page{}, fmt.Errorf("%w: search query", content.ErrInvalid)
+	}
+	if _, _, err := content.ScopeFilter(scope, kinds); err != nil {
+		return Page{}, err
+	}
+	var vec []int64
 	var note string
 	if mode != ModeKeyword {
-		vec, note = s.meaning(ctx, query, scope, kinds, depth)
+		vec, note = s.meaning(ctx, query, scope, kinds)
 	}
-	var kw []content.Hit
+	var kw []int64
 	// Auto and meaning skip the keyword scan when vectors answered.
 	if mode == ModeKeyword || mode == ModeHybrid || vec == nil {
 		var err error
-		if kw, err = s.content.Search(ctx, query, scope, kinds, 0, depth); err != nil {
+		kw, err = s.content.SearchChunkIDs(ctx, query, scope, kinds)
+		if err != nil {
 			return Page{}, err
 		}
 	}
 
-	type key struct {
-		item int64
-		num  int
+	type ranked struct {
+		id    int64
+		score float64
+		via   string
 	}
-	merged := map[key]*Hit{}
-	add := func(h Hit, rank int, via string) {
-		k := key{h.ItemID, h.Number}
-		if cur, ok := merged[k]; ok {
-			cur.Score += 1 / float64(rrfK+rank)
-			cur.Via = "both"
+	// Fuse complete rankings by chunk ID; only the selected page needs text.
+	merged := map[int64]*ranked{}
+	add := func(id int64, rank int, via string) {
+		if cur, ok := merged[id]; ok {
+			cur.score += 1 / (float64(rrfK) + float64(rank))
+			cur.via = "both"
 			return
 		}
-		h.Via, h.Score = via, 1/float64(rrfK+rank)
-		merged[k] = &h
+		merged[id] = &ranked{id: id, via: via, score: 1 / (float64(rrfK) + float64(rank))}
 	}
-	for i, h := range kw {
-		add(Hit{ItemID: h.ItemID, Item: h.Item, Number: h.Number, Text: h.Text}, i+1, "keyword")
+	for i, id := range kw {
+		add(id, i+1, "keyword")
 	}
-	for i, h := range vec {
-		add(h, i+1, "meaning")
+	for i, id := range vec {
+		add(id, i+1, "meaning")
 	}
-	all := make([]Hit, 0, len(merged))
+	all := make([]*ranked, 0, len(merged))
 	for _, h := range merged {
-		all = append(all, *h)
+		all = append(all, h)
 	}
 	sort.Slice(all, func(i, j int) bool {
-		if all[i].Score != all[j].Score {
-			return all[i].Score > all[j].Score
+		if all[i].score != all[j].score {
+			return all[i].score > all[j].score
 		}
-		if all[i].ItemID != all[j].ItemID {
-			return all[i].ItemID < all[j].ItemID
-		}
-		return all[i].Number < all[j].Number
+		return all[i].id < all[j].id
 	})
 	page := Page{Mode: "keyword", Note: note}
 	switch {
@@ -130,15 +134,29 @@ func (s *Service) SearchMode(ctx context.Context, query string, scope content.Sc
 		page.Mode = ModeMeaning
 	}
 	if offset < len(all) {
-		page.Hits = all[offset:min(len(all), offset+limit)]
+		end := offset + min(limit, len(all)-offset)
+		selected := all[offset:end]
+		ids := make([]int64, len(selected))
+		for i, h := range selected {
+			ids[i] = h.id
+		}
+		chunks, err := s.content.ChunksByID(ctx, ids)
+		if err != nil {
+			return Page{}, err
+		}
+		for _, h := range selected {
+			if chunk, ok := chunks[h.id]; ok {
+				page.Hits = append(page.Hits, Hit{ItemID: chunk.ItemID, Item: chunk.Item, Number: chunk.Number, Text: chunk.Text, Via: h.via, Score: h.score})
+			}
+		}
+		page.More = end < len(all)
 	}
-	page.More = len(all) > offset+limit
 	return page, nil
 }
 
 // meaning returns the best chunks by vector similarity, or nil and a note when
 // meaning search cannot be used right now. It never fails the whole search.
-func (s *Service) meaning(ctx context.Context, query string, scope content.Scope, kinds []string, depth int) ([]Hit, string) {
+func (s *Service) meaning(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string) {
 	st, err := readSettings(ctx, s.db)
 	if err != nil || !st.Enabled {
 		return nil, ""
@@ -177,19 +195,6 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	}
 	// A chunk has one vector per piece; it scores as its best piece.
 	best := map[int64]float32{}
-	var top []scored
-	trim := func() {
-		top = top[:0]
-		for id, sc := range best {
-			top = append(top, scored{id, sc})
-		}
-		sort.Slice(top, func(i, j int) bool {
-			if top[i].score != top[j].score {
-				return top[i].score > top[j].score
-			}
-			return top[i].id < top[j].id
-		})
-	}
 	rows, err := s.db.QueryContext(ctx, `SELECT v.chunk_id, v.vec FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
 		JOIN content_items i ON i.id = c.item_id WHERE `+strings.Join(where, " AND "), args...)
 	if err != nil {
@@ -209,37 +214,27 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 		if sc := Dot(q, v); sc > best[id] || !has(best, id) {
 			best[id] = sc
 		}
-		// Keep memory bounded on a big index: trim to the best few hundred now and then.
-		if len(best) >= 4*depth+1024 {
-			trim()
-			best = map[int64]float32{}
-			for _, t := range top[:min(len(top), depth)] {
-				best[t.id] = t.score
-			}
-		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, unavailable
 	}
-	trim()
-	top = top[:min(len(top), depth)]
+	top := make([]scored, 0, len(best))
+	for id, score := range best {
+		top = append(top, scored{id, score})
+	}
+	sort.Slice(top, func(i, j int) bool {
+		if top[i].score != top[j].score {
+			return top[i].score > top[j].score
+		}
+		return top[i].id < top[j].id
+	})
 	ids := make([]int64, len(top))
 	for i, t := range top {
 		ids[i] = t.id
 	}
-	chunks, err := s.content.ChunksByID(ctx, ids)
-	if err != nil {
-		return nil, unavailable
-	}
-	out := []Hit{}
-	for _, t := range top {
-		if h, ok := chunks[t.id]; ok {
-			out = append(out, Hit{ItemID: h.ItemID, Item: h.Item, Number: h.Number, Text: h.Text})
-		}
-	}
-	return out, ""
+	return ids, ""
 }
 
 // Meaning search states, as MeaningStatus reports them.

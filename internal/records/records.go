@@ -63,8 +63,8 @@ type Store struct {
 // New returns a store with the default quota.
 func New(db *sql.DB) *Store { return &Store{db: db, Quota: DefaultQuota} }
 
-// Bound is the record store of one plugin instance in one workspace. It
-// satisfies pluginrt.RecordStore.
+// Bound is one instance's record namespace and satisfies pluginrt.RecordStore.
+// Runtime calls always use the shared empty-workspace namespace.
 type Bound struct {
 	s         *Store
 	instance  string
@@ -442,7 +442,8 @@ func PurgeTx(ctx context.Context, tx dbtx, instance string) (int, error) {
 }
 
 // PurgeWorkspaceTx deletes every record made in a workspace, for all
-// instances, with their search copies. Workspace deletion calls it.
+// instances, with their search copies. Normal workspace deletion preserves
+// records and does not call this legacy cleanup helper.
 func PurgeWorkspaceTx(ctx context.Context, tx dbtx, workspace string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_records WHERE workspace_id = ?`, workspace); err != nil {
 		return fmt.Errorf("purge workspace records: %w", err)
@@ -557,8 +558,8 @@ func typeMatches(typ string, v any) bool {
 type workspaceKeyType struct{}
 
 // WithWorkspace returns a context that carries the workspace of the calling
-// conversation. Plugin calls made under it read and write that workspace's
-// records; calls without it use the global ones.
+// conversation for callers that need it. Plugin runtime records ignore it and
+// always use the shared instance namespace.
 func WithWorkspace(ctx context.Context, workspace string) context.Context {
 	return context.WithValue(ctx, workspaceKeyType{}, workspace)
 }

@@ -247,10 +247,10 @@ func (s *Store) CountMessages(ctx context.Context, direction, status string) (in
 }
 
 // ListReceived returns the received (visible to agents) messages of one
-// instance, newest first. Quarantined messages are never returned.
+// instance, newest first. Held mail and blocked senders are excluded before paging.
 func (s *Store) ListReceived(ctx context.Context, instanceID string, limit int) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+` FROM channel_messages
-		WHERE instance_id = ? AND direction = 'in' AND status = 'received' ORDER BY id DESC LIMIT ?`, instanceID, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+` FROM channel_messages m
+		WHERE instance_id = ? AND `+mailindex.ReceivedSQL+` ORDER BY id DESC LIMIT ?`, instanceID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +264,12 @@ func (s *Store) ListReceived(ctx context.Context, instanceID string, limit int) 
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// GetReceivedMessage applies the same visibility rule as listing and indexing.
+func (s *Store) GetReceivedMessage(ctx context.Context, id int64) (Message, error) {
+	return scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+`
+		FROM channel_messages m WHERE m.id = ? AND `+mailindex.ReceivedSQL, id))
 }
 
 // WorkerConversation returns the conversation a worker was started from, or

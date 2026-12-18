@@ -6,7 +6,8 @@ database through `internal/storage`.
 
 - **Save:** one call stores a result and all its chunks in one transaction.
   Text is cut at the size limit (default 4 MiB) on a character boundary and
-  marked `truncated` and `incomplete`.
+  marked `truncated` and `incomplete`. `SaveTx` does the same within a
+  caller-owned transaction on the same database.
 - **Chunks:** numbered from 1, about 8000 bytes by default (the app sets it from
   the chunk setting). Splits prefer line ends and never break a UTF-8 character.
   Changing the size affects only results saved afterwards.
@@ -14,6 +15,8 @@ database through `internal/storage`.
   chunk number.
 - **Search:** each word in the query is matched literally (all must appear) over
   every chunk. Queries are at most 1024 bytes; pages hold up to 100 chunks.
+  `SearchOrigin` restricts results to uploaded documents or other tasks before
+  applying pagination.
   The Tasks page uses this for **Search what workers found**.
 
 ## Media
@@ -24,6 +27,9 @@ and appends a footer naming each as `artifact:ID (kind, mime, size)` after the
 text limit is applied, so the footer is never cut. A rejected item fails the
 whole save; the runner then saves the text alone and notes that media was
 discarded. `Result.Artifacts` lists the stored metadata (never the bytes).
+The content store has a hard 16 MiB limit including the footer. At that
+boundary, text is shortened further if needed to fit the complete footer,
+and the result is marked truncated. `Bytes` includes the footer.
 
 ## Limits
 

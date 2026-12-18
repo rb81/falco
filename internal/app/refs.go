@@ -38,7 +38,7 @@ func number(id string) (int64, error) {
 }
 
 // messageCard describes one logged message. A received message is shown only
-// once it passed the guardian (the agent cannot read the others either); a
+// once it passed the guardian and its sender is not blocked; a
 // message the agent wrote is always shown, with its delivery status.
 func messageCard(ctx context.Context, store *channel.Store, id string) (refs.Card, error) {
 	n, err := number(id)
@@ -46,7 +46,10 @@ func messageCard(ctx context.Context, store *channel.Store, id string) (refs.Car
 		return refs.Card{}, err
 	}
 	m, err := store.GetMessage(ctx, n)
-	if errors.Is(err, channel.ErrNotFound) || (err == nil && m.Direction == "in" && m.Status != channel.MsgReceived) {
+	if err == nil && m.Direction == "in" {
+		m, err = store.GetReceivedMessage(ctx, n)
+	}
+	if errors.Is(err, channel.ErrNotFound) {
 		return refs.Card{}, refs.ErrNotFound
 	}
 	if err != nil {

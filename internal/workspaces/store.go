@@ -40,22 +40,19 @@ var (
 	ErrConversationNotFound = errors.New("conversation not found")
 	// ErrLimit means the maximum number of workspaces is reached.
 	ErrLimit = errors.New("too many workspaces")
-	// ErrLibraryChoice means the workspace has library files and the caller did
-	// not say what to do with them. Deleting a user's files is never a default.
+	// ErrLibraryChoice is retained for compatibility; deletion preserves files.
 	ErrLibraryChoice = errors.New("choose what happens to the workspace's library files")
 )
 
-// LibraryChoice says what workspace deletion does with the library files that
-// are tagged with the workspace.
+// LibraryChoice retains the older deletion API. Files always survive deletion.
 type LibraryChoice string
 
 const (
-	// LibraryUnset is for callers that did not choose. It works only when the
-	// workspace has no library files.
+	// LibraryUnset preserves files and removes only the workspace link.
 	LibraryUnset LibraryChoice = ""
-	// LibraryDelete deletes the files with their text and vectors.
+	// LibraryDelete is an obsolete choice rejected by Delete.
 	LibraryDelete LibraryChoice = "delete"
-	// LibraryPromote keeps the files and makes them global.
+	// LibraryPromote preserves files and any remaining workspace links.
 	LibraryPromote LibraryChoice = "promote"
 )
 

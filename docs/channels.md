@@ -91,10 +91,16 @@ Rules the adapter enforces, whatever the plugin says:
 - Mail is untrusted. The chat that tells the agent about a new message holds only
   its id and the sender's address, never the subject or body. The agent reads
   accepted mail with `list_messages` and `get_message`; the result is marked as
-  untrusted.
+  untrusted. Approved workers may call these tools when granted them. Worker
+  calls recheck the instance's current plugin digest approval as well as enabled
+  state, access level and stored tool approval. Core operations also recheck
+  plugin approval, enabled state and access level.
 - Accepted mail is also searchable with the `email` area of `search` ([search.md](search.md), [mail-search.md](mail-search.md)), under the same access rules.
 - A quarantined message is invisible to the agent. The user can release it,
   discard it or block the sender on the Review page.
+- Blocking a sender also hides accepted historical mail from message listing,
+  direct reads and reference cards. Unblocking restores accepted mail without
+  releasing messages still in quarantine.
 - A sender never seen before becomes a pending contact. Only mail from an
   *approved* contact reaches the agent; anything else is quarantined ("sender
   not approved yet") even if the guardian finds it clean, because the guardian

@@ -244,7 +244,7 @@ const Workspaces = {
 
     const el = h("section", { class: "lib-panel" },
       h("div", { class: "section-head" },
-        h("div", {}, h("h3", {}, "Library files"), h("p", { class: "hint" }, "Chats in this workspace can read these files and the global ones. A file can also belong to other workspaces.")),
+        h("div", {}, h("h3", {}, "Library files"), h("p", { class: "hint" }, "Link files here to organize them. All chats can read every Library file, regardless of workspace links.")),
         button("Add files", () => picker.click(), "small")),
       notes, box, moveBox, picker);
     load();

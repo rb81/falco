@@ -46,4 +46,9 @@ and approve, block or set approver per address. Settings → Channels shows a
 notice with a link until someone is marked me. The marked person's name (only
 the name) is added to the model context.
 
+Blocking an address hides its received mail from agent search, direct message
+tools and message reference cards, and removes its search chunks and vectors.
+Unblocking restores previously accepted mail to the index in the same transaction.
+It does not release quarantined mail.
+
 API: see [web](web.md).

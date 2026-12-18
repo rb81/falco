@@ -114,9 +114,6 @@ func (s *Service) Search(ctx context.Context, _ string, query string, offset, li
 	}
 	var prefixes []string
 	for id := range el {
-		if len(prefixes) == content.MaxRefPrefixes {
-			break
-		}
 		prefixes = append(prefixes, records.RefPrefix(id))
 	}
 	found, err := s.search.SearchMode(ctx, query, content.Scope{Everywhere: true, RefPrefixes: prefixes}, []string{records.Kind}, offset, limit, mode)

@@ -11,10 +11,11 @@ package channel
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
-	"falco/internal/contacts"
 	"falco/internal/content"
 	"falco/internal/embed"
 	"falco/internal/mailindex"
@@ -88,9 +89,6 @@ func (c *Client) SearchMail(ctx context.Context, query string, offset, limit int
 	}
 	var prefixes []string
 	for id := range accounts {
-		if len(prefixes) == content.MaxRefPrefixes {
-			break
-		}
 		prefixes = append(prefixes, mailindex.RefPrefix(id))
 	}
 	// Mail belongs to no workspace, so it is searched as global content.
@@ -105,16 +103,19 @@ func (c *Client) SearchMail(ctx context.Context, query string, offset, limit int
 		if !ok || !known {
 			continue
 		}
-		m, err := c.store.GetMessage(ctx, id)
-		if err != nil || m.Direction != "in" || m.Status != MsgReceived || m.InstanceID != instance {
+		m, err := c.store.GetReceivedMessage(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return mailindex.Page{}, fmt.Errorf("check indexed mail: %w", err)
+		}
+		if m.InstanceID != instance {
 			continue
 		}
 		hit := mailindex.Hit{MessageID: id, Account: name, InstanceID: instance, Subject: m.Subject, ReceivedAt: m.CreatedAt, Role: c.senderRole(ctx, m)}
 		if len(m.Recipients) > 0 {
 			r := m.Recipients[0]
-			if d, err := c.store.Contacts.FindDetail(ctx, r.IdentifierType, r.Identifier); err == nil && d.Status == contacts.Blocked {
-				continue
-			}
 			hit.From, hit.Name = r.Identifier, r.Name
 		}
 		text := h.Text

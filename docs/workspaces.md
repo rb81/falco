@@ -56,3 +56,4 @@ succeeds or changes nothing. Moving one chat at a time still works from the chat
 header.
 
 The workspace settings dialog has a Library files section to add, remove and re-tag the workspace's files; see [library](library.md).
+Links organize files; all chats can read every Library file.

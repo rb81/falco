@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"falco/internal/channel"
+	"falco/internal/contacts"
 	"falco/internal/inbox"
 	"falco/internal/library"
 	"falco/internal/refs"
@@ -72,6 +73,16 @@ func TestRefCards(t *testing.T) {
 	}
 	c.must(http.StatusOK, "GET", "/api/refs/message/"+strconv.FormatInt(sent, 10), nil)
 	c.must(http.StatusNotFound, "GET", "/api/refs/message/"+strconv.FormatInt(quarantined, 10), nil)
+	book := contacts.New(s.app.db)
+	d, _, err := book.Touch(context.Background(), "p", "i", "email", "a@example.org", "", contacts.SourceUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := book.SetDetail(context.Background(), d.ID, contacts.Blocked, false); err != nil {
+		t.Fatal(err)
+	}
+	c.must(http.StatusNotFound, "GET", "/api/refs/message/"+strconv.FormatInt(got, 10), nil)
+	c.must(http.StatusOK, "GET", "/api/refs/message/"+strconv.FormatInt(sent, 10), nil)
 }
 
 // TestQuietEventsStayOutOfTheList checks a chat started by an event is hidden

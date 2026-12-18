@@ -54,9 +54,17 @@ func SearchChats(ctx context.Context, db *sql.DB, current string, all bool, quer
 	if !exists {
 		return nil, ErrNotFound
 	}
-	hits, err := searchChats(ctx, db, current, all, strings.Join(words, " AND "), offset, limit)
-	if err != nil || len(hits) > 0 || len(words) == 1 || offset > 0 {
+	match := strings.Join(words, " AND ")
+	hits, err := searchChats(ctx, db, current, all, match, offset, limit)
+	if err != nil || len(hits) > 0 || len(words) == 1 {
 		return hits, err
+	}
+	// Choose the same match rule for every page, even past the last all-word hit.
+	if offset > 0 {
+		first, err := searchChats(ctx, db, current, all, match, 0, 1)
+		if err != nil || len(first) > 0 {
+			return hits, err
+		}
 	}
 	return searchChats(ctx, db, current, all, strings.Join(words, " OR "), offset, limit)
 }

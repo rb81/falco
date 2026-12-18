@@ -618,12 +618,22 @@ func (g *Gateway) SearchResults(ctx context.Context, query string, offset, limit
 // auto (empty), keyword, meaning or hybrid; without the search layer only
 // keywords are available.
 func (g *Gateway) SearchResultsMode(ctx context.Context, query string, offset, limit int, mode string) (SearchPage, error) {
+	return g.searchResults(ctx, query, offset, limit, mode, nil)
+}
+
+// searchResults pages either all results or one origin, filtering before ranking.
+func (g *Gateway) searchResults(ctx context.Context, query string, offset, limit int, mode string, upload *bool) (SearchPage, error) {
 	if offset < 0 || limit < 1 || limit > maxSearchHits {
 		return SearchPage{}, errors.New("invalid search page")
 	}
 	var page SearchPage
 	if g.search != nil {
-		found, err := g.search.SearchMode(ctx, query, content.Scope{Everywhere: true}, []string{results.Kind}, offset, limit, mode)
+		scope := content.Scope{Everywhere: true}
+		if upload != nil {
+			scope.ResultTaskPrefix = attachments.UploadPrefix
+			scope.ExcludeResultTaskPrefix = !*upload
+		}
+		found, err := g.search.SearchMode(ctx, query, scope, []string{results.Kind}, offset, limit, mode)
 		if err != nil {
 			return SearchPage{}, err
 		}
@@ -633,7 +643,13 @@ func (g *Gateway) SearchResultsMode(ctx context.Context, query string, offset, l
 			page.Hits = append(page.Hits, SearchHit{ResultID: h.Item.Ref, ChunkNumber: h.Number, Excerpt: text, ExcerptTruncated: truncated})
 		}
 	} else {
-		chunks, err := g.results.Search(ctx, query, offset, limit+1)
+		var chunks []results.Chunk
+		var err error
+		if upload == nil {
+			chunks, err = g.results.Search(ctx, query, offset, limit+1)
+		} else {
+			chunks, err = g.results.SearchOrigin(ctx, query, offset, limit+1, *upload)
+		}
 		if err != nil {
 			return SearchPage{}, err
 		}

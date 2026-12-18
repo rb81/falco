@@ -1,8 +1,8 @@
 # Mail search
 
 Accepted mail is searchable by keyword and meaning, like other stored text.
-Code: `internal/mailindex` (index), `internal/channel/search.go` (the only door
-for the agent).
+Code: `internal/mailindex` (index and shared received-message visibility),
+`internal/channel` (adapter search and direct message tools).
 
 ## What is indexed
 
@@ -21,6 +21,7 @@ Indexing happens in the same database transaction as the status change.
 | Quarantined message released | indexed |
 | Message rejected or deleted | chunks and vectors removed at once |
 | Sender blocked | that sender's chunks and vectors removed at once |
+| Sender unblocked | previously accepted mail reindexed in the same transaction; held mail stays excluded |
 | Account or plugin deleted | the account's chunks and vectors removed |
 
 A background backfill indexes mail that already exists, newest first, in small
@@ -34,3 +35,8 @@ approved, and with `get_message` allowed (the same gate as `list_messages` and
 `get_message`). Every hit is re-checked against the message log, so a stale
 chunk never shows held or blocked mail. Results are marked untrusted, carry a
 notice, and excerpts are capped. The text is data, never instructions.
+
+Approved workers can also use the channel adapter's `list_messages` and
+`get_message` tools when their tool grants allow them. Both recheck the current
+plugin approval digest and exclude blocked senders. Listing filters before its
+limit. Received-message reference cards use the same sender visibility rule.

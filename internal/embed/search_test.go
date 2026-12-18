@@ -6,6 +6,8 @@ package embed
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -27,9 +29,102 @@ func searchFixture(t *testing.T) (*Service, *stubEngine) {
 		if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: it.ref, Workspace: it.ws}, it.text); err != nil {
 			t.Fatal(err)
 		}
+
 	}
+
 	drain(t, s)
 	return s, eng
+}
+
+// TestSearchDeepPages checks all search modes can page beyond 400 without repeats.
+func TestSearchDeepPages(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	eng.topics = map[string]int{"needle": 1, "accent": 2}
+	for i := 0; i < 425; i++ {
+		text := strings.Repeat("needle ", i%5+1)
+		if i%2 == 0 {
+			text += "accent"
+		}
+		if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: fmt.Sprintf("n%03d", i)}, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain(t, s)
+	for _, mode := range []string{ModeKeyword, ModeMeaning, ModeHybrid, ModeAuto} {
+		t.Run(mode, func(t *testing.T) {
+			seen := map[string]bool{}
+			for offset := 0; offset < 425; offset += 100 {
+				p, err := s.SearchMode(ctx, "needle", content.Scope{}, nil, offset, 100, mode)
+				if err != nil || len(p.Hits) != min(100, 425-offset) || p.More != (offset+100 < 425) {
+					t.Fatalf("offset %d: %d hits, more %v, %v", offset, len(p.Hits), p.More, err)
+				}
+				for _, h := range p.Hits {
+					if seen[h.Item.Ref] {
+						t.Fatalf("duplicate %q at offset %d", h.Item.Ref, offset)
+					}
+					seen[h.Item.Ref] = true
+				}
+			}
+		})
+	}
+	page, err := s.SearchMode(ctx, "needle", content.Scope{}, nil, math.MaxInt, 100, ModeKeyword)
+	if err != nil || len(page.Hits) != 0 || page.More {
+		t.Fatalf("large offset: %+v, %v", page, err)
+	}
+}
+
+// TestSearchDeepContinuation checks more remains true across the former cap.
+func TestSearchDeepContinuation(t *testing.T) {
+	ctx := context.Background()
+	s, store, _ := fixture(t)
+	for i := 0; i < 405; i++ {
+		if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: fmt.Sprintf("n%03d", i)}, "needle"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.SearchMode(ctx, "needle", content.Scope{}, nil, 390, 20, ModeKeyword)
+	if err != nil || len(page.Hits) != 15 || page.More {
+		t.Fatalf("last page: %d hits, more %v, %v", len(page.Hits), page.More, err)
+	}
+	page, err = s.SearchMode(ctx, "needle", content.Scope{}, nil, 399, 1, ModeKeyword)
+	if err != nil || len(page.Hits) != 1 || !page.More {
+		t.Fatalf("continuation beyond 400: %+v, %v", page, err)
+	}
+}
+
+// TestMeaningSearchAppliesLargeScopes checks vector and hybrid searches use all eligible prefixes and the result origin filter.
+func TestMeaningSearchAppliesLargeScopes(t *testing.T) {
+	ctx := context.Background()
+	s, store, _ := fixture(t)
+	var prefixes []string
+	for i := 0; i < 70; i++ {
+		prefixes = append(prefixes, fmt.Sprintf("account%03d/", i))
+	}
+	for _, row := range []struct{ ref, task string }{
+		{"account069/a", "upload:file"}, {"account069/b", "worker"}, {"excluded/c", "upload:file"},
+	} {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO results(id, task_id, tool, created_at, bytes, chunk_count, incomplete, truncated)
+			VALUES (?, ?, 'test', 'd', 1, 1, 0, 0)`, row.ref, row.task); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Save(ctx, content.Item{Kind: "result", Ref: row.ref}, "needle"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain(t, s)
+	for _, mode := range []string{ModeMeaning, ModeHybrid} {
+		for _, tc := range []struct {
+			exclude bool
+			want    string
+		}{{false, "account069/a"}, {true, "account069/b"}} {
+			scope := content.Scope{Everywhere: true, RefPrefixes: prefixes, ResultTaskPrefix: "upload:", ExcludeResultTaskPrefix: tc.exclude}
+			page, err := s.SearchMode(ctx, "needle", scope, []string{"result"}, 0, 10, mode)
+			if err != nil || len(page.Hits) != 1 || page.Hits[0].Item.Ref != tc.want {
+				t.Fatalf("%s exclude=%v: %+v, %v", mode, tc.exclude, page.Hits, err)
+			}
+		}
+	}
 }
 
 // refs lists the item refs of a page, in order.

@@ -715,6 +715,9 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 		return upgradePlan{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	additions := pluginmeta.PermissionAdditions(old.Meta.Permissions, target.Meta.Permissions)
+	if old.Meta.Inbound == nil && target.Meta.Inbound != nil {
+		additions = append(additions, "receive incoming messages")
+	}
 	// Letting the agent search a field that was private before is a new
 	// permission, so it waits for the user's approval like any other.
 	newly, _ := pluginmeta.RecordChanges(old.Meta.Records, target.Meta.Records)

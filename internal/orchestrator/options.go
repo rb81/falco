@@ -153,7 +153,7 @@ func WithRecordSearch(r RecordSearcher) LoopOption {
 }
 
 // LibraryReader gives the chat agent tool access to the user's Library. The
-// visible set is decided by the caller from the chat's workspace.
+// chat tools use the global visible set; workspace links only organize files.
 type LibraryReader interface {
 	// LibraryAvailable reports whether the Library has any file at all.
 	LibraryAvailable(ctx context.Context) bool

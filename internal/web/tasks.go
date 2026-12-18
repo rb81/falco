@@ -7,6 +7,7 @@ package web
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -401,7 +402,7 @@ func (s *Server) searchResults(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "enter a search term of up to 200 bytes")
 		return
 	}
-	page, err := s.d.Gateway.SearchResults(r.Context(), q, intParam(r, "offset", 0, 0, 1<<20), intParam(r, "limit", 10, 1, 20))
+	page, err := s.d.Gateway.SearchResults(r.Context(), q, intParam(r, "offset", 0, 0, math.MaxInt), intParam(r, "limit", 10, 1, 20))
 	if err != nil {
 		s.fail(w, http.StatusBadRequest, "the search could not run; try simpler words")
 		return

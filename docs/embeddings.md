@@ -34,6 +34,12 @@ the model file itself. An optional inference provider can be used instead (see
 Vectors live in `content_vectors` (one row per chunk and piece) and are deleted with their chunk. They are a
 cache: clearing them loses nothing.
 
+Search ranks all matching keyword and meaning chunk IDs before paging, so
+hybrid pages use the same candidate set and ranking while the index and search
+mode and query embeddings stay unchanged. Ties use chunk ID. Only the selected
+page's text is loaded. Ranking needs memory proportional to the number of
+matching chunks.
+
 ## Settings (stored in `embed_settings`)
 
 | Setting | Default | Notes |
@@ -71,9 +77,10 @@ and search work as before. A provider on your own machine (for example Ollama)
 is still a provider: consent applies to it too.
 
 **Consent.** Text leaves the engine, so nothing is sent until the user has
-ticked a box and confirmed a dialog that lists what is sent: chat messages,
-worker results and fetched pages, text of uploaded files, plugin record content
-fields, sender, subject and text of accepted mail, and each search question. The
+ticked a box and confirmed a dialog that lists what is sent: worker results and
+fetched pages, text of uploaded files, plugin record content fields, sender,
+subject and text of accepted mail, and each content search question. Chat
+transcripts are keyword-only and are not sent for embedding. The
 statement agreed to and the time are stored with the settings
 (`provider_consent`, `provider_consent_at`). Consent is checked again before
 every batch and every search; without it the worker fails with no request.

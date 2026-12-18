@@ -34,7 +34,7 @@ const (
 	MaxNameBytes = 255
 	// UploadPrefix starts the task ID of a result that holds an upload's
 	// text, so a result can be traced back to its attachment.
-	UploadPrefix = "upload:"
+	UploadPrefix = results.UploadTaskPrefix
 )
 
 // Kind says how an attachment is used.
@@ -93,7 +93,8 @@ type Store struct {
 	results *results.Store
 }
 
-// NewStore returns a store over db that saves PDF text in rs.
+// NewStore returns a store over db that saves PDF text using rs. Both must
+// refer to the same database.
 func NewStore(db *sql.DB, rs *results.Store) *Store { return &Store{db: db, results: rs} }
 
 // sniff decides what a file is from its first bytes.
@@ -168,41 +169,49 @@ func (s *Store) Add(ctx context.Context, conversationID, name string, data []byt
 	a := Attachment{ID: id, ConversationID: conversationID, Name: cleanName(name), Kind: kind, MIME: mime,
 		Size: len(data), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	var blob []byte
+	var text string
 	switch kind {
 	case Image:
 		blob = data
 	case PDF:
-		text, pages, err := ExtractPDF(ctx, data)
+		var pages int
+		text, pages, err = ExtractPDF(ctx, data)
 		if err != nil {
 			return Attachment{}, err
 		}
-		saved, err := s.results.Save(ctx, results.Input{TaskID: UploadPrefix + id, Tool: "pdf_text", Text: text})
+		a.Pages = pages
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Attachment{}, fmt.Errorf("begin attachment save: %w", err)
+	}
+	defer tx.Rollback()
+	if kind == PDF {
+		saved, err := s.results.SaveTx(ctx, tx, results.Input{TaskID: UploadPrefix + id, Tool: "pdf_text", Text: text})
 		if err != nil {
 			return Attachment{}, fmt.Errorf("save document text: %w", err)
 		}
-		a.Pages, a.ResultID = pages, saved.ID
+		a.ResultID = saved.ID
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO attachments
+	inserted, err := tx.ExecContext(ctx, `INSERT INTO attachments
 		(id, conversation_id, name, kind, mime, size, sha256, pages, result_id, data, created_at)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)`,
 		a.ID, a.ConversationID, a.Name, string(a.Kind), a.MIME, a.Size, hex.EncodeToString(sum[:]), a.Pages, a.ResultID,
-		blob, a.CreatedAt, conversationID); err != nil {
-		s.dropResult(ctx, a.ResultID)
+		blob, a.CreatedAt, conversationID)
+	if err != nil {
 		return Attachment{}, fmt.Errorf("save attachment: %w", err)
 	}
-	var have int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM attachments WHERE id = ?`, a.ID).Scan(&have); err != nil || have == 0 {
-		s.dropResult(ctx, a.ResultID)
+	n, err := inserted.RowsAffected()
+	if err != nil {
+		return Attachment{}, fmt.Errorf("check attachment save: %w", err)
+	}
+	if n != 1 {
 		return Attachment{}, ErrNotFound
 	}
-	return a, nil
-}
-
-// dropResult removes the text result of an upload that was not kept.
-func (s *Store) dropResult(ctx context.Context, resultID string) {
-	if resultID != "" {
-		_, _ = s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM results WHERE id = ?`, resultID)
+	if err := tx.Commit(); err != nil {
+		return Attachment{}, fmt.Errorf("commit attachment: %w", err)
 	}
+	return a, nil
 }
 
 const columns = `id, conversation_id, COALESCE(inbox_id, 0), name, kind, mime, size, pages, result_id, created_at`
@@ -315,14 +324,31 @@ func (s *Store) ForInbox(ctx context.Context, inboxIDs []int64) (map[int64][]Att
 
 // Remove deletes a file that was not sent yet, with its stored text.
 func (s *Store) Remove(ctx context.Context, conversationID, id string) error {
-	a, err := s.Meta(ctx, id)
-	if err != nil || a.ConversationID != conversationID || a.InboxID != 0 {
+	if !ValidID(id) {
 		return ErrNotFound
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM attachments WHERE id = ? AND inbox_id IS NULL`, id); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin attachment removal: %w", err)
+	}
+	defer tx.Rollback()
+	var resultID string
+	err = tx.QueryRowContext(ctx, `DELETE FROM attachments WHERE id = ? AND conversation_id = ? AND inbox_id IS NULL
+		RETURNING result_id`, id, conversationID).Scan(&resultID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
 		return fmt.Errorf("remove attachment: %w", err)
 	}
-	s.dropResult(ctx, a.ResultID)
+	if resultID != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM results WHERE id = ?`, resultID); err != nil {
+			return fmt.Errorf("remove document text: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit attachment removal: %w", err)
+	}
 	return nil
 }
 

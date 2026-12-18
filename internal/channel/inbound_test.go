@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/content"
 	"falco/internal/guardian"
 	"falco/internal/pluginrt"
 )
@@ -173,6 +174,137 @@ func TestInboundFlow(t *testing.T) {
 	}
 	if out, err = f.exec(t, OpGetMessage, `{"id":3}`); err != nil || len(f.notes) != 2 {
 		t.Fatalf("released message: %v %s %d", err, out, len(f.notes))
+	}
+}
+
+// TestBlockedSenderCannotBeRead checks direct worker tools and index restoration
+// follow contact changes without a restart or release of quarantined mail.
+func TestBlockedSenderCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t, `{"cursor":"end","more":false,"messages":[`+
+		msg("1", "eve@example.com", "acceptedpangolin")+`,`+
+		msg("2", "eve@example.com", "verdict:malicious quarantinepangolin")+`]}`)
+	f.approve(t, "eve@example.com")
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.client.store.Contacts.FindDetail(ctx, "email", "eve@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.store.Contacts.SetDetail(ctx, d.ID, StatusBlocked, false); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.exec(t, OpListMessages, `{}`)
+	if err != nil || strings.Contains(out, "Sub 1") || strings.Contains(out, "eve@example.com") {
+		t.Fatalf("blocked sender listed to worker: %s %v", out, err)
+	}
+	if _, err := f.exec(t, OpGetMessage, `{"id":1}`); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("blocked sender readable to worker: %v", err)
+	}
+	if err := f.client.store.Contacts.SetDetail(ctx, d.ID, StatusApproved, false); err != nil {
+		t.Fatal(err)
+	}
+	out, err = f.exec(t, OpGetMessage, `{"id":1}`)
+	if err != nil || !strings.Contains(out, "acceptedpangolin") {
+		t.Fatalf("unblocked accepted mail: %s %v", out, err)
+	}
+	hits, err := content.New(f.client.store.db).Search(ctx, "acceptedpangolin", content.Scope{Everywhere: true}, []string{"mail"}, 0, 10)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("unblocked mail not reindexed: %+v %v", hits, err)
+	}
+	if _, err := f.exec(t, OpGetMessage, `{"id":2}`); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("unblocking released held mail: %v", err)
+	}
+	hits, err = content.New(f.client.store.db).Search(ctx, "quarantinepangolin", content.Scope{Everywhere: true}, []string{"mail"}, 0, 10)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("unblocking indexed held mail: %+v %v", hits, err)
+	}
+}
+
+// TestReceivedListFiltersBeforeLimit keeps blocked recent mail from hiding
+// older readable mail on a bounded list.
+func TestReceivedListFiltersBeforeLimit(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t)
+	for _, from := range []string{"allowed@example.com", "blocked@example.com"} {
+		if _, err := f.client.store.CreateMessage(ctx, Message{
+			PluginID: "testmail", InstanceID: "mail", Direction: "in", Status: MsgReceived,
+			Subject: from, Body: "hello", IdempotencyKey: NewKey(),
+			Recipients: []Recipient{{Identifier: from, IdentifierType: "email", Role: "from"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, _, err := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", "blocked@example.com", "", contacts.SourceUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.store.Contacts.SetDetail(ctx, d.ID, StatusBlocked, false); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.exec(t, OpListMessages, `{"limit":1}`)
+	if err != nil || !strings.Contains(out, "allowed@example.com") || strings.Contains(out, "blocked@example.com") {
+		t.Fatalf("list filtered after limit: %s %v", out, err)
+	}
+}
+
+// TestUnblockRollsBackWhenReindexFails keeps the sender blocked if restoring
+// historical accepted text fails, rather than reporting a partial success.
+func TestUnblockRollsBackWhenReindexFails(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t, `{"cursor":"end","more":false,"messages":[`+msg("1", "eve@example.com", "hello")+`]}`)
+	f.approve(t, "eve@example.com")
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.client.store.Contacts.FindDetail(ctx, "email", "eve@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.store.Contacts.SetDetail(ctx, d.ID, StatusBlocked, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.store.db.ExecContext(ctx, `CREATE TRIGGER fail_mail_restore BEFORE INSERT ON content_items
+		BEGIN SELECT RAISE(ABORT, 'restore failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.store.Contacts.SetDetail(ctx, d.ID, StatusApproved, false); err == nil {
+		t.Fatal("unblocking succeeded despite failed indexing")
+	}
+	d, err = f.client.store.Contacts.GetDetail(ctx, d.ID)
+	if err != nil || d.Status != StatusBlocked {
+		t.Fatalf("failed unblock changed contact: %+v %v", d, err)
+	}
+}
+
+// TestDirectMailRequiresPluginApproval checks stored tool approval cannot
+// authorize an instance whose current plugin digest has not been approved.
+func TestDirectMailRequiresPluginApproval(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t, `{"cursor":"end","more":false,"messages":[`+msg("1", "eve@example.com", "hello")+`]}`)
+	f.approve(t, "eve@example.com")
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.store.db.ExecContext(ctx, `UPDATE plugin_instances SET approved_digest = zeroblob(32) WHERE id = 'mail'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []struct{ op, args string }{
+		{OpListMessages, `{}`}, {OpGetMessage, `{"id":1}`},
+	} {
+		if _, err := f.exec(t, call.op, call.args); !errors.Is(err, ErrToolDenied) {
+			t.Errorf("worker %s without plugin approval: %v", call.op, err)
+		}
+		if _, err := f.client.Perform(ctx, "mail", call.op, []byte(call.args), ""); !errors.Is(err, ErrToolDenied) {
+			t.Errorf("core %s without plugin approval: %v", call.op, err)
+		}
+	}
+	if err := f.store.ApproveInstance(ctx, "mail", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.exec(t, OpGetMessage, `{"id":1}`); err != nil || !strings.Contains(out, "hello") {
+		t.Fatalf("approved mail unreadable: %s %v", out, err)
 	}
 }
 

@@ -37,9 +37,11 @@ retrieval uses `Everywhere` where workspace links are organizational rather
 than access controls. The filter lives in `ScopeFilter`, which vector search
 also uses, so both paths agree.
 
-`RefPrefixes` narrows a search to items whose ref starts with one of up to 64
-prefixes (matched as plain text, not a pattern). A source uses it to stay inside
-what it owns; plugin records use it to search only eligible plugin instances.
+`RefPrefixes` narrows a search to items whose ref starts with one of the
+prefixes (matched as plain text, not a pattern). A source builds this list from
+eligible local instances; plugin records and mail use it to enforce eligibility.
+Result searches can also filter by a literal task-ID prefix, or its complement,
+before ranking and paging.
 
 ## Limits
 

@@ -47,17 +47,16 @@ var (
 
 // ConsentText is the statement the user agrees to. It is stored with the
 // setting, so what was agreed to stays on record even if the wording changes.
-const ConsentText = "Text from my chats, worker results, uploaded files, plugin records and accepted mail, and every search question, " +
+const ConsentText = "Text from worker results, uploaded files, plugin records and accepted mail, and every content search question, " +
 	"is sent to the provider I chose so it can be turned into embeddings. It leaves the built-in engine, and the provider's own terms apply."
 
 // ConsentKinds lists what is sent, in the words shown in the confirm dialog.
 var ConsentKinds = []string{
-	"Chat messages",
 	"Worker results and fetched pages",
 	"Text of files you upload",
 	"Content fields of plugin records",
 	"Sender, subject and text of accepted mail",
-	"Each search question you or the agent run",
+	"Each content search question you or the agent run",
 }
 
 const (

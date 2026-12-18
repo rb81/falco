@@ -177,6 +177,71 @@ func TestLinkAndRemove(t *testing.T) {
 	}
 }
 
+// TestPDFTransactions checks failed saves and removals leave no partial data.
+func TestPDFTransactions(t *testing.T) {
+	ctx := context.Background()
+	s, db, conv := setup(t)
+	assertCounts := func(want int) {
+		t.Helper()
+		for _, table := range []string{"attachments", "results", "content_items", "content_chunks"} {
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count); err != nil || count != want {
+				t.Fatalf("%s count = %d, want %d: %v", table, count, want, err)
+			}
+		}
+	}
+	if _, err := s.Add(ctx, "missing", "x.pdf", makePDF("missing conversation")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing conversation: %v", err)
+	}
+	assertCounts(0)
+	if _, err := db.Exec(`CREATE TRIGGER reject_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER reject_result_delete BEFORE DELETE ON results BEGIN SELECT RAISE(ABORT, 'rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(ctx, conv, "x.pdf", makePDF("rejected")); err == nil {
+		t.Fatal("attachment insert succeeded")
+	}
+	assertCounts(0)
+	if _, err := db.Exec(`DROP TRIGGER reject_attachment`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER reject_result BEFORE INSERT ON results BEGIN SELECT RAISE(ABORT, 'rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(ctx, conv, "x.pdf", makePDF("rejected")); err == nil {
+		t.Fatal("result insert succeeded")
+	}
+	assertCounts(0)
+	if _, err := db.Exec(`DROP TRIGGER reject_result`); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := s.Add(ctx, conv, "x.pdf", makePDF("durable text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(1)
+	if err := s.Remove(ctx, conv, doc.ID); err == nil {
+		t.Fatal("result deletion succeeded")
+	}
+	assertCounts(1)
+	if _, err := s.Meta(ctx, doc.ID); err != nil {
+		t.Fatalf("attachment lost after failed removal: %v", err)
+	}
+	chunks, err := s.results.Read(ctx, doc.ResultID, 1, 1)
+	if err != nil || len(chunks) != 1 || !strings.Contains(chunks[0].Text, "durable text") {
+		t.Fatalf("result lost after failed removal: %v, %v", chunks, err)
+	}
+	if _, err := db.Exec(`DROP TRIGGER reject_result_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(ctx, conv, doc.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertCounts(0)
+}
+
 // TestImagesAreShrunk checks that a large image is scaled down to fit a model
 // request, and that an image with too many pixels is refused.
 func TestImagesAreShrunk(t *testing.T) {

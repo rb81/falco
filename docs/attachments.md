@@ -7,6 +7,7 @@ Users can attach images and PDFs to a chat message (paperclip, drag and drop). F
 - At most 8 files per message and 20 MiB per file. The file type is decided by its bytes, never its name or declared type.
 - Images (PNG, JPEG, GIF, WebP) are decoded with a 30 megapixel cap. Large images are shrunk and re-encoded to at most 200 KiB, because providers cap request size (about 1 MB).
 - PDFs are turned into text (`ledongthuc/pdf`) with limits: 500 pages, 2 MiB of text, 30 seconds, and panics are caught. Scanned PDFs with no text are refused. The text is stored as a result (`pdf_text`) with one `--- page N ---` marker per page.
+- PDF metadata, result and searchable text are saved together in one database transaction. Removing an unsent PDF also removes its result and text in one transaction.
 - Names are cleaned of paths and control characters.
 
 ## Flow

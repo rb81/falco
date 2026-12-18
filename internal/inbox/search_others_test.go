@@ -18,10 +18,12 @@ func TestSearchOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer db.Close()
 	if _, err := db.ExecContext(ctx, `INSERT INTO workspaces(id, name, name_key, created_at, updated_at) VALUES ('w1', 'W', 'w', 'd', 'd')`); err != nil {
 		t.Fatal(err)
 	}
+
 	var ids [4]string
 	for i := range ids {
 		if ids[i], err = inbox.CreateConversation(ctx, db); err != nil {
@@ -64,5 +66,39 @@ func TestSearchOthers(t *testing.T) {
 	}
 	if _, err := inbox.ReadAround(ctx, db, "missing", other, hits[1].ID, 0, 0); err == nil {
 		t.Fatal("read accepted an unknown current chat")
+	}
+}
+
+// TestSearchChatsFallbackPages keeps the fallback rule consistent across pages.
+func TestSearchChatsFallbackPages(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	id, err := inbox.CreateConversation(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"apple one", "banana two", "apple three"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, content, created_at) VALUES (?, 'user', ?, 'd')`, id, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := inbox.SearchChats(ctx, db, id, false, "apple banana", 0, 2)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("first fallback page: %v, %v", first, err)
+	}
+	second, err := inbox.SearchChats(ctx, db, id, false, "apple banana", 2, 2)
+	if err != nil || len(second) != 1 || second[0].ID == first[0].ID || second[0].ID == first[1].ID {
+		t.Fatalf("second fallback page: %v, %v", second, err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, content, created_at) VALUES (?, 'user', 'apple banana', 'd')`, id); err != nil {
+		t.Fatal(err)
+	}
+	second, err = inbox.SearchChats(ctx, db, id, false, "apple banana", 1, 2)
+	if err != nil || len(second) != 0 {
+		t.Fatalf("all-word results must not fall back on later pages: %v, %v", second, err)
 	}
 }

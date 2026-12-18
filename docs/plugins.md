@@ -65,7 +65,8 @@ added and reviewed), `UpgradeInstances` moves each
 instance and migrates its settings with the plugin's `upgrades` rules (see
 `plugin-metadata.md`). It moves an instance by itself only when the new version
 asks for no permission beyond the old one; the approval is then pinned to the
-new digest. If the new version asks for more, the instance keeps working on its
+new digest. Adding inbound message receiving also requires explicit approval.
+If the new version asks for more, the instance keeps working on its
 old version. `PendingUpgrade` lists what the update adds in plain words, and
 `ApplyUpgrade` moves the instance once the user agrees. This works the same for
 every adapter: the model providers, tool servers, calendars and channels pages

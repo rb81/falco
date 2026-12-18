@@ -6,12 +6,14 @@ package channel
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"falco/internal/content"
 	"falco/internal/embed"
 	"falco/internal/mailindex"
+	"falco/internal/plugins"
 )
 
 // keywordSearch is a MailSearcher over the content store's keyword search.
@@ -23,12 +25,54 @@ func (k keywordSearch) SearchMode(ctx context.Context, q string, scope content.S
 	if err != nil {
 		return embed.Page{}, err
 	}
+
 	var p embed.Page
 	p.Mode = "keyword"
 	for _, h := range hits {
 		p.Hits = append(p.Hits, embed.Hit{ItemID: h.ItemID, Item: h.Item, Number: h.Number, Text: h.Text, Via: "keyword"})
 	}
 	return p, nil
+}
+
+// TestMailSearchIncludesAllEligibleAccounts keeps every approved account in scope.
+func TestMailSearchIncludesAllEligibleAccounts(t *testing.T) {
+	ctx := context.Background()
+	f := mailFixture(t)
+	want := make(map[int64]bool)
+	for i := 0; i < 70; i++ {
+		id := fmt.Sprintf("account%03d", i)
+		if _, err := f.store.CreateInstance(ctx, plugins.CreateInstanceInput{ID: id, PluginID: "testmail", PluginVersion: "1.0.0",
+			Name: id, Enabled: true, Deletable: true, Access: "read", ApprovePermissions: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.client.Sync(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		messageID, err := f.client.store.CreateMessage(ctx, Message{
+			PluginID: "testmail", InstanceID: id, Direction: "in", Status: MsgReceived,
+			Subject: id, Body: "allaccountpangolin", IdempotencyKey: NewKey(),
+			Recipients: []Recipient{{Identifier: "eve@example.com", IdentifierType: "email", Role: "from"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < 69 {
+			want[messageID] = true
+		}
+	}
+	if err := f.store.SetEnabled(ctx, "account069", false); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.client.SearchMail(ctx, "allaccountpangolin", 0, 100, "keyword")
+	if err != nil || len(page.Hits) != len(want) {
+		t.Fatalf("search: %+v, %v", page, err)
+	}
+	for _, hit := range page.Hits {
+		if !want[hit.MessageID] || hit.InstanceID == "account069" {
+			t.Fatalf("unexpected or repeated message: %+v", hit)
+		}
+		delete(want, hit.MessageID)
+	}
 }
 
 // mailFixture polls three messages: one accepted, one the guardian
@@ -93,6 +137,26 @@ func TestMailSearchLifecycle(t *testing.T) {
 	}
 	if ids := search(t, f, "narwhal"); len(ids) != 0 {
 		t.Fatalf("rejected mail searchable: %v", ids)
+	}
+}
+
+// TestMailSearchRecheckErrors distinguishes an inaccessible message from a failed lookup.
+func TestMailSearchRecheckErrors(t *testing.T) {
+	ctx := context.Background()
+	f := mailFixture(t)
+	db := f.client.store.db
+	if _, err := db.ExecContext(ctx, `UPDATE channel_messages SET status = 'quarantined' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.client.SearchMail(ctx, "pangolin", 0, 10, "keyword")
+	if err != nil || len(page.Hits) != 0 {
+		t.Fatalf("inaccessible stale hit: %+v, %v", page, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE channel_messages SET status = 'received', recipients_json = 'invalid' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.SearchMail(ctx, "pangolin", 0, 10, "keyword"); err == nil {
+		t.Fatal("message lookup error was silently omitted")
 	}
 }
 

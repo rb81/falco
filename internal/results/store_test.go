@@ -207,6 +207,7 @@ func TestSaveMediaAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = store.Close() })
 	if _, err := store.db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 		t.Fatal(err)
@@ -237,5 +238,119 @@ func TestSaveMediaAtomic(t *testing.T) {
 	_ = store.db.QueryRowContext(ctx, `SELECT count(*) FROM results`).Scan(&after)
 	if after != count {
 		t.Fatalf("a rejected save left %d results", after-count)
+	}
+}
+
+// TestResultLimitKeepsMediaFooter checks saved and reopened metadata against
+// the exact UTF-8 content at the default and hard result size limits.
+func TestResultLimitKeepsMediaFooter(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		maxBytes  int
+		truncated bool
+	}{
+		{"default", DefaultMaxBytes, false},
+		{"hard", maxResultBytes, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			limits := Limits{ChunkBytes: maxChunkBytes, MaxBytes: tc.maxBytes}
+			path := filepath.Join(t.TempDir(), "results.db")
+			store, err := Open(ctx, path, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+				t.Fatal(err)
+			}
+			png := []byte("\x89PNG\r\n\x1a\nxx")
+			prepared, err := artifacts.Prepare([]artifacts.Item{{Data: png}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			footerSize := len(mediaNote(prepared))
+			input := strings.Repeat("x", tc.maxBytes-4) + "😀"
+			expectedText := input
+			if tc.truncated {
+				input = strings.Repeat("x", tc.maxBytes-footerSize-1) + "😀" + strings.Repeat("y", footerSize-3)
+				expectedText = strings.Repeat("x", tc.maxBytes-footerSize-1)
+			}
+			saved, err := store.Save(ctx, Input{TaskID: "worker", Text: input, Media: []artifacts.Item{{Data: png}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(saved.Artifacts) != 1 {
+				t.Fatalf("artifacts: %+v", saved.Artifacts)
+			}
+			footer := mediaNote([]artifacts.Prepared{{Meta: saved.Artifacts[0]}})
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store, err = Open(ctx, path, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			var all strings.Builder
+			for start := 1; start <= saved.ChunkCount; start += maxPageSize {
+				chunks, err := store.Read(ctx, saved.ID, start, maxPageSize)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, chunk := range chunks {
+					all.WriteString(chunk.Text)
+				}
+			}
+			text := all.String()
+			info, err := store.Info(ctx, saved.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contentInfo, err := store.content.Find(ctx, Kind, saved.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text != expectedText+footer || !utf8.ValidString(text) || len(text) > content.HardMaxBytes ||
+				saved.Bytes != len(text) || info.Bytes != len(text) || contentInfo.Bytes != len(text) ||
+				saved.ChunkCount != info.ChunkCount || info.ChunkCount != contentInfo.ChunkCount ||
+				saved.Truncated != tc.truncated || info.Truncated != tc.truncated ||
+				saved.Incomplete != tc.truncated || info.Incomplete != tc.truncated {
+				t.Fatalf("bad result: saved=%+v info=%+v content=%+v stored bytes=%d",
+					saved, info, contentInfo, len(text))
+			}
+		})
+	}
+}
+
+// TestSearchOrigin checks that filtering happens before search pagination.
+func TestSearchOrigin(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, ":memory:", Limits{ChunkBytes: 64, MaxBytes: 128})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var uploadIDs, otherIDs []string
+	for _, task := range []string{"worker1", UploadTaskPrefix + "one", "worker2", UploadTaskPrefix + "two"} {
+		saved, err := store.Save(ctx, Input{TaskID: task, Text: "falcon"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(task, UploadTaskPrefix) {
+			uploadIDs = append(uploadIDs, saved.ID)
+		} else {
+			otherIDs = append(otherIDs, saved.ID)
+		}
+	}
+	for _, tc := range []struct {
+		upload bool
+		ids    []string
+	}{{true, uploadIDs}, {false, otherIDs}} {
+		for offset, id := range tc.ids {
+			hits, err := store.SearchOrigin(ctx, "falcon", offset, 1, tc.upload)
+			if err != nil || len(hits) != 1 || hits[0].ResultID != id {
+				t.Fatalf("upload=%v offset=%d: %v, %v", tc.upload, offset, hits, err)
+			}
+		}
 	}
 }

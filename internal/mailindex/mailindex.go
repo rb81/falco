@@ -29,14 +29,17 @@ import (
 // Kind is the content kind of an indexed message.
 const Kind = "mail"
 
-// acceptedSQL is the one definition of "may be indexed", written against the
-// message table aliased "m". Backfill, counting and Sync all use it.
-const acceptedSQL = `m.direction = 'in' AND m.status = 'received'
-	AND EXISTS (SELECT 1 FROM plugin_instances p WHERE p.id = m.instance_id)
+// ReceivedSQL defines agent-readable received mail against message alias "m".
+// Direct readers and indexing share it so blocking applies to every path.
+const ReceivedSQL = `m.direction = 'in' AND m.status = 'received'
 	AND NOT EXISTS (SELECT 1 FROM contact_details d
 		WHERE d.status = 'blocked'
 		AND d.identifier_type = json_extract(m.recipients_json, '$[0].identifier_type')
 		AND d.identifier = json_extract(m.recipients_json, '$[0].identifier'))`
+
+// acceptedSQL also excludes deleted accounts from the search index.
+const acceptedSQL = ReceivedSQL + `
+	AND EXISTS (SELECT 1 FROM plugin_instances p WHERE p.id = m.instance_id)`
 
 // Ref is the content ref of a message: its account and its number.
 func Ref(instance string, id int64) string { return instance + "/" + strconv.FormatInt(id, 10) }
@@ -127,6 +130,40 @@ func PurgeSenderTx(ctx context.Context, tx dbtx, identifierType, identifier stri
 		AND json_extract(m.recipients_json, '$[0].identifier_type') = ? AND json_extract(m.recipients_json, '$[0].identifier') = ?)`,
 		Kind, identifierType, identifier)
 	return wrap(err)
+}
+
+// RestoreSenderTx reindexes accepted historical mail when a sender is unblocked.
+// The status change and restored text commit together; held mail stays excluded.
+func RestoreSenderTx(ctx context.Context, tx *sql.Tx, identifierType, identifier string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT m.id FROM channel_messages m WHERE `+acceptedSQL+`
+		AND json_extract(m.recipients_json, '$[0].identifier_type') = ?
+		AND json_extract(m.recipients_json, '$[0].identifier') = ?`, identifierType, identifier)
+	if err != nil {
+		return wrap(err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return wrap(err)
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	closeErr := rows.Close()
+	if err != nil {
+		return wrap(err)
+	}
+	if closeErr != nil {
+		return wrap(closeErr)
+	}
+	for _, id := range ids {
+		if _, err := SyncTx(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // wrap adds context to a database error.

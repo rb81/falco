@@ -5,6 +5,7 @@ package contacts
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -136,6 +137,13 @@ func (s *Store) SetDetail(ctx context.Context, id int64, status string, approver
 		return err
 	}
 	defer tx.Rollback()
+	var previous, typ, ident string
+	if err := tx.QueryRowContext(ctx, `SELECT status, identifier_type, identifier FROM contact_details WHERE id = ?`, id).Scan(&previous, &typ, &ident); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE contact_details SET status = ?, is_approver = ?, updated_at = ? WHERE id = ?`, status, flag, now(), id)
 	if err != nil {
 		return err
@@ -145,11 +153,11 @@ func (s *Store) SetDetail(ctx context.Context, id int64, status string, approver
 	}
 	// Blocking a sender removes their mail from the search index at once.
 	if status == Blocked {
-		var typ, ident string
-		if err := tx.QueryRowContext(ctx, `SELECT identifier_type, identifier FROM contact_details WHERE id = ?`, id).Scan(&typ, &ident); err != nil {
+		if err := mailindex.PurgeSenderTx(ctx, tx, typ, ident); err != nil {
 			return err
 		}
-		if err := mailindex.PurgeSenderTx(ctx, tx, typ, ident); err != nil {
+	} else if previous == Blocked {
+		if err := mailindex.RestoreSenderTx(ctx, tx, typ, ident); err != nil {
 			return err
 		}
 	}

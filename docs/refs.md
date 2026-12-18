@@ -10,7 +10,7 @@ The chat draws a full-width card: item type on top, then title, subtitle and a t
 
 | Type | ID is | Shows |
 | --- | --- | --- |
-| `message` | a channel message id | subject, parties, body. Mail that was quarantined or discarded is never shown. |
+| `message` | a channel message id | subject, parties, body. Inbound mail must be received and its sender must not be blocked. |
 | `contact` | a person id | name, details, notes |
 | `file` | an attachment or Library file id | name, size, pages or status; images are shown inline |
 
