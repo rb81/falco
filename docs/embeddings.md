@@ -26,7 +26,8 @@ the model file itself. An optional inference provider can be used instead (see
 4. A chunk the engine rejects (for example too long) is retried alone and, if it
    is rejected again, marked `failed` with the reason. Empty text is `skipped`.
    Any other error (engine down, model missing) leaves chunks `pending` and the
-   worker waits ten seconds. Text longer than 12,000 bytes is cut before
+   worker waits ten seconds. The built-in engine embeds only the first 3,600 bytes
+   of a chunk (two pieces) and a provider the first 12,000; the rest is cut before
    embedding; keyword search still sees all of it.
 
 Vectors live in `content_vectors` and are deleted with their chunk. They are a
@@ -38,8 +39,8 @@ cache: clearing them loses nothing.
 | --- | --- | --- |
 | Enabled | on | Off stops the queue and unloads the engine; vectors stay. |
 | Paused | off | **Pause** stops indexing at once (the batch in flight is cancelled, its chunks stay queued) and unloads the engine. Search keeps using the vectors already stored. **Resume** carries on. |
-| Model | Qwen3 Embedding 0.6B (Q8) | The catalogue is in `model.go`: Qwen3 Embedding 0.6B (Apache-2.0), Jina Embeddings v5 Text Small (**CC-BY-NC-4.0, non-commercial use only**) and the optional multilingual Granite Embedding 311M R2 (Apache-2.0, the lightest). |
-| Vector size | 768 | 1024 (not Granite), 768, 512, 384 (Granite), 256 or 128. Smaller is cheaper to store and search. |
+| Model | Granite Embedding 97M Multilingual R2 (Q8) | The catalogue is in `model.go`; all three are Apache-2.0 and small: the 97M multilingual (52 languages, default), Granite Small English R2 (47M, fastest) and Granite English R2 (149M, more accurate in English). They take no query or document prefix and use CLS pooling. |
+| Vector size | 384 | The model's own size (384; 768 for Granite English R2). None of these models lists shorter cuts, so there is no choice. |
 | Threads | 2 | CPU cores for day-to-day indexing. |
 | Re-index threads | 4 | Used while a full rebuild runs. |
 | Provider | local | `local` or `inference`, see [Inference provider](#inference-provider). |
@@ -129,7 +130,7 @@ pinned size and SHA-256 before using it (a mismatch deletes the file):
 | Part | From | Size | Kept in |
 | --- | --- | --- | --- |
 | Engine: the official prebuilt llama.cpp CPU release `b13368` for Linux x86-64 or ARM64 | `github.com/ggml-org/llama.cpp` releases | see `runtime.go` | `<data>/runtime/b13368-cpu/` |
-| The chosen model, a Q8_0 GGUF file with a pinned SHA-256 (see `model.go`) | `huggingface.co` | 350 to 640 MB | `<data>/models/embeddings/` |
+| The chosen model, a Q8_0 GGUF file with a pinned SHA-256 (see `model.go`) | `huggingface.co` | 50 to 160 MB | `<data>/models/embeddings/` |
 
 From the engine archive Falco unpacks only `llama-server`, its licence and its
 shared libraries (an allow-list of names; nothing else is written, and links
@@ -156,15 +157,16 @@ Other setups:
 ## Cost
 
 Figures say where they come from. Nothing here is a promise for other hardware.
-The built-in models differ in size: Qwen3 (0.6B) and Jina (677M) need roughly
-twice the compute per token of Granite (311M), the light choice. Speed has not
-been re-measured for this engine setup; the live rate and time left are on the
-Search index page.
+The built-in models are small (47M to 149M parameters) so that indexing is
+light on the CPU: cost grows with model size times the text read, so a model
+twice the size is about twice as slow. For the same reason only the first two
+pieces of a chunk are embedded. Speed has not been measured for this engine
+setup; the live rate and time left are on the Search index page.
 
 | What | Figure | Source |
 | --- | --- | --- |
-| Memory while the engine is loaded | about 450 MB (Granite) to 700 MB; unloaded after five idle minutes | rough, by model size |
-| Model on disk | 350 MB (Granite) to 640 MB | pinned file sizes |
+| Memory while the engine is loaded | about 150 to 300 MB; unloaded after five idle minutes | rough, by model size |
+| Model on disk | 50 to 160 MB | pinned file sizes |
 | Storage per vector | 4 bytes times the size: 3,072 bytes at 768, 1,024 at 256 | by construction |
 | Database growth per chunk with a vector, text excluded | about 4.2 KB at 768 and 1.5 KB at 256 (includes the chunk row and indexes) | `BenchmarkVectorStorage`, 5,000 chunks, one run |
 | Meaning-search scan over 10,000 vectors | about 46 ms at 768 and 20 ms at 256 (read, unpack, compare) | `BenchmarkScan`, 12th Gen Intel i7-12700, one search at a time |
@@ -257,7 +259,15 @@ The plugin record store (content versus private data fields) is the next step.
 
 ## Upgrading
 
-Schema v44 moves existing installs to the Qwen3 default at 768 numbers and 2
-threads, drops the old remote-provider and hardware settings, clears all
+Schema v44 moves existing installs to the new engine at 2 threads, drops the old remote-provider and hardware settings, clears all
 vectors and queues every chunk again, so the index is rebuilt once. The old
-remote API key is deleted at start-up. Keyword search works meanwhile.
+remote API key is deleted at start-up. Keyword search works meanwhile. Schema v45 then replaces any retired model with
+the default and re-indexes once more (a setup that uses an inference provider
+keeps its vectors).
+
+## Why not other models
+
+Granite 311M multilingual is left out: its tokenizer is derived from Gemma and
+IBM notes the Gemma terms apply to it. Qwen3 0.6B and Jina v5 small are about
+4 to 7 times larger than the default and too slow on a CPU; Jina is also
+non-commercial (CC-BY-NC-4.0).

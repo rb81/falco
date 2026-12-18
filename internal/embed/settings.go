@@ -147,6 +147,10 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 	}
 	if u.Model != nil {
 		st.Model = *u.Model
+		// A new model starts at its own default size unless a size is given.
+		if m, ok := Lookup(st.Model); ok && u.Dims == nil {
+			st.Dims = m.DefaultDims
+		}
 	}
 	if u.Dims != nil {
 		st.Dims = *u.Dims

@@ -209,10 +209,10 @@ func TestRealEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, _ := Shorten(vecs[0], 256)
-	a, _ := Shorten(vecs[1], 256)
-	b, _ := Shorten(vecs[2], 256)
-	if len(vecs[0]) != 1024 || Dot(q, a) <= Dot(q, b) {
+	q, _ := Shorten(vecs[0], m.DefaultDims)
+	a, _ := Shorten(vecs[1], m.DefaultDims)
+	b, _ := Shorten(vecs[2], m.DefaultDims)
+	if len(vecs[0]) != m.DefaultDims || Dot(q, a) <= Dot(q, b) {
 		t.Fatalf("ranking wrong: %d dims, %v vs %v", len(vecs[0]), Dot(q, a), Dot(q, b))
 	}
 }

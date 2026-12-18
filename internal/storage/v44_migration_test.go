@@ -49,7 +49,8 @@ func TestUpgradeToV44ResetsEmbeddings(t *testing.T) {
 		Scan(&model, &dims, &threads, &reindex, &gen, &reindexing, &paused, &provider); err != nil {
 		t.Fatal(err)
 	}
-	if model != "qwen3-embedding-0.6b-q8" || dims != 768 || threads != 2 || reindex != 6 || gen != 8 || reindexing != 1 || paused != 1 || provider != "local" {
+	// Version 45 then retires the model version 44 chose, so the generation moves twice.
+	if model != embedDefaultModel || dims != embedDefaultDims || threads != 2 || reindex != 6 || gen != 9 || reindexing != 1 || paused != 1 || provider != "local" {
 		t.Fatalf("settings = %s %d %d %d %d %d %d %s", model, dims, threads, reindex, gen, reindexing, paused, provider)
 	}
 	var vectors, pending int

@@ -8,35 +8,34 @@ import (
 	"unicode/utf8"
 )
 
-// TestPrepare checks the exact text each model reads for each kind.
+// TestPrepare checks the exact text a model reads for each kind: the Granite
+// models take no prefix, a title is flattened and kept short, and a model with
+// prefixes gets them.
 func TestPrepare(t *testing.T) {
-	jina, _ := Lookup("jina-embeddings-v5-text-small-q8")
-	if got := jina.Prepare(Query, "ignored", "why late?"); got != "Query: why late?" {
+	m, _ := Lookup(DefaultModelID())
+	if got := m.Prepare(Query, "ignored", "why late?"); got != "why late?" {
 		t.Fatalf("query: %q", got)
 	}
-	if got := jina.Prepare(Document, "", "body"); got != "Document: body" {
+	if got := m.Prepare(Document, "", "body"); got != "body" {
 		t.Fatalf("untitled: %q", got)
 	}
-	if got := jina.Prepare(Document, "a\nb  c", "body"); got != "Document: a b c\n\nbody" {
+	if got := m.Prepare(Document, "a\nb  c", "body"); got != "a b c\n\nbody" {
 		t.Fatalf("titled: %q", got)
 	}
-	qwen, _ := Lookup("qwen3-embedding-0.6b-q8")
-	if got := qwen.Prepare(Query, "", "q"); !strings.HasPrefix(got, "Instruct: ") || !strings.HasSuffix(got, "\nQuery:q") {
-		t.Fatalf("qwen query: %q", got)
-	}
-	if got := qwen.Prepare(Document, "", "body"); got != "body" {
-		t.Fatalf("qwen document must have no prefix: %q", got)
-	}
-	long := qwen.Prepare(Document, strings.Repeat("é", 200), "x")
+	long := m.Prepare(Document, strings.Repeat("é", 200), "x")
 	if title := strings.TrimSuffix(long, "\n\nx"); len(title) > maxTitleBytes {
 		t.Fatalf("title not cut: %d", len(title))
+	}
+	p := Model{QueryPrefix: "Query: ", DocPrefix: "Document: "}
+	if p.Prepare(Query, "", "q") != "Query: q" || p.Prepare(Document, "", "d") != "Document: d" {
+		t.Fatal("prefixes not applied")
 	}
 }
 
 // TestCatalogue checks every model is well formed: a pinned hash and size, a
 // known pooling, and a default size that the model supports.
 func TestCatalogue(t *testing.T) {
-	if len(Models()) != 3 || DefaultModelID() != "qwen3-embedding-0.6b-q8" {
+	if len(Models()) != 3 || DefaultModelID() != "granite-embedding-97m-multilingual-r2-q8" {
 		t.Fatalf("unexpected catalogue: %d models, default %s", len(Models()), DefaultModelID())
 	}
 	for _, m := range Models() {

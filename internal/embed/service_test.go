@@ -91,15 +91,17 @@ func fixture(t *testing.T) (*Service, *content.Store, *stubEngine) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	dir := t.TempDir()
-	m, _ := Lookup(DefaultModelID())
-	f, err := os.Create(filepath.Join(dir, m.File))
-	if err != nil {
-		t.Fatal(err)
+	// Every catalogue model has a sparse file of its pinned size.
+	for _, m := range Models() {
+		f, err := os.Create(filepath.Join(dir, m.File))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(m.Bytes); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
 	}
-	if err := f.Truncate(m.Bytes); err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
 	eng := &stubEngine{}
 	return New(db, dir, eng), content.New(db), eng
 }
@@ -130,7 +132,8 @@ func TestQueueEmbedsPendingChunks(t *testing.T) {
 	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "b"}, "   "); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Configure(ctx, Update{Dims: ptr(256)}); err != nil {
+	// A model with another size starts a re-index, which uses the higher thread count.
+	if _, err := s.Configure(ctx, Update{Model: ptr("granite-embedding-english-r2-q8")}); err != nil {
 		t.Fatal(err)
 	}
 	drain(t, s)
@@ -145,7 +148,7 @@ func TestQueueEmbedsPendingChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, _ := Unpack(blob)
-	if model != DefaultModelID() || dims != 256 || len(v) != 256 || Dot(v, v) < 0.999 || Dot(v, v) > 1.001 {
+	if model != "granite-embedding-english-r2-q8" || dims != 768 || len(v) != 768 || Dot(v, v) < 0.999 || Dot(v, v) > 1.001 {
 		t.Fatalf("stored vector: %s %d %d %v", model, dims, len(v), Dot(v, v))
 	}
 	// The size change above started a re-index, which uses the higher count.
@@ -280,7 +283,7 @@ func TestSettingsRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	drain(t, s)
-	for _, bad := range []Update{{Model: ptr("nope")}, {Dims: ptr(100)}, {Threads: ptr(0)}, {ReindexThreads: ptr(99)}} {
+	for _, bad := range []Update{{Model: ptr("nope")}, {Dims: ptr(100)}, {Dims: ptr(256)}, {Threads: ptr(0)}, {ReindexThreads: ptr(99)}} {
 		if _, err := s.Configure(ctx, bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%+v accepted: %v", bad, err)
 		}
@@ -293,7 +296,7 @@ func TestSettingsRules(t *testing.T) {
 	if c, _ := s.Counts(ctx); c.Done != 1 {
 		t.Fatalf("thread change cleared vectors: %+v", c)
 	}
-	st, err = s.Configure(ctx, Update{Dims: ptr(512)})
+	st, err = s.Configure(ctx, Update{Model: ptr("granite-embedding-small-english-r2-q8")})
 	if err != nil || !st.Reindexing || st.Generation != start.Generation+1 {
 		t.Fatalf("size change: %+v, %v", st, err)
 	}
@@ -351,7 +354,7 @@ func TestMissingModelWaits(t *testing.T) {
 	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(s.dir, "Qwen3-Embedding-0.6B-Q8_0.gguf")); err != nil {
+	if err := os.Remove(filepath.Join(s.dir, "granite-embedding-97m-multilingual-r2-Q8_0.gguf")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.step(ctx); err == nil || !strings.Contains(err.Error(), "missing") {
@@ -391,7 +394,7 @@ func TestDownloadChecksHash(t *testing.T) {
 	if _, err := os.Stat(s.ModelPath(bad)); err == nil {
 		t.Fatal("bad file left on disk")
 	}
-	if entries, _ := os.ReadDir(s.dir); len(entries) != 2 {
+	if entries, _ := os.ReadDir(s.dir); len(entries) != len(Models())+1 { // the fixture files plus the good download
 		t.Fatalf("leftover files: %v", entries)
 	}
 	plain := good

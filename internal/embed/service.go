@@ -27,8 +27,10 @@ const (
 	// much cheaper than one long one (the cost of reading grows faster than the
 	// length) and the engine can then run with a small window.
 	pieceBytes = 1800
-	// maxEmbedBytes is how much of one chunk is embedded; the rest is still found by keyword search.
-	maxEmbedBytes = 12000
+	// maxEmbedBytes is how much of one chunk the built-in engine embeds (two
+	// pieces). Cost grows with the text read, so the cap keeps indexing quick;
+	// the rest of a long chunk is still found by keyword search.
+	maxEmbedBytes = 2 * pieceBytes
 	// retryDelay is how long the worker waits after a transient failure.
 	retryDelay = 10 * time.Second
 	// pollDelay is how often an idle worker looks for new chunks.

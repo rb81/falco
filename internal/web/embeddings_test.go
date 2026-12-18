@@ -74,8 +74,8 @@ func TestEmbeddingsEndpoints(t *testing.T) {
 	if code, st = call(t, s, "POST", "/api/embeddings/clear", ""); code != 200 || !st.Reindexing {
 		t.Fatalf("clear: %d %+v", code, st)
 	}
-	if code, st = call(t, s, "PUT", "/api/embeddings", `{"dims":256}`); code != 200 || st.Dims != 256 || !st.Reindexing {
-		t.Fatalf("dims change must start a re-index: %d %+v", code, st)
+	if code, st = call(t, s, "PUT", "/api/embeddings", `{"model":"granite-embedding-english-r2-q8"}`); code != 200 || st.Dims != 768 || !st.Reindexing {
+		t.Fatalf("model change must start a re-index: %d %+v", code, st)
 	}
 }
 
