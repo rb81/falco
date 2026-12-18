@@ -1,6 +1,6 @@
 # Library
 
-The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument). Each file is turned into text, split into chunks and made searchable by keyword and by meaning. Nothing is sent to an agent or a worker on its own: they find and read file text only through tools, and the text is untrusted data.
+The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument). Each file is turned into text, split into chunks and made searchable by keyword and by meaning. Files are not sent to an agent or worker by default: chats can find and read them through tools, and a workspace can explicitly select references or full text for its chats. Workspace file text is untrusted data; workers never receive it automatically.
 
 ## Converter (`internal/docconv`)
 
@@ -29,7 +29,7 @@ Table `library_files` (migration 42) keeps the original bytes, so a file can be 
 
 - **Limits:** 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per file. Usage against the quota is shown to the user. Names are labels only (folders and control characters are removed); they are never used as paths.
 - **Type** is decided by the bytes. Unsupported and legacy files are refused on upload.
-- **Duplicates:** the same bytes (SHA-256) are stored once. A second upload returns the existing file and uses no extra quota. It adds the asked-for workspace to the file's tags (a global file stays global; a global request makes the file global). The reply has `duplicate: true` and `tags_changed`, and the UI says "Already in your Library – added to <workspace>".
+- **Duplicates:** the same bytes (SHA-256) are stored once. A second upload returns the existing file and uses no extra quota. It adds the asked-for workspace to the file's tags (a global file stays global; a global request makes the file global). The reply has `duplicate: true` and `tags_changed`. When a workspace upload finds an existing global file, the UI says it remains global and no workspace link or context mode was added.
 - **Statuses:** `queued` → `converting` → `ready`, or `failed` with a readable reason. A background loop converts one file at a time; a file left `converting` by a restart is queued again. Once `ready`, the text is saved as a content item (kind `library`), and the existing embedding queue makes it searchable by meaning; keyword search works at once. The page shows meaning coverage (embedded chunks of all chunks) instead of a separate status.
 - **Re-index** queues the file again and replaces its text, chunks and vectors.
 - **Delete** removes the original, text, chunks and vectors in one transaction. A conversion that finishes after a delete is dropped.
@@ -40,13 +40,32 @@ A file is **global** (no tags) or tagged with **one or more workspaces**. There 
 
 Removing a file's last tag never deletes or globalises it silently: the API needs `when_last` (see below). Migration v43 moved the old single workspace column into the tag table without loss.
 
+Each workspace/file link has its own context mode: **Reference** (the default)
+or **Full text**. Reference mode adds a short file reference to chats in that
+workspace; the chat agent can use the existing Library tools to find and read
+the file. Full text adds the complete extracted text to those chats as labelled
+untrusted data. Existing links migrate to Reference. A link shared by several
+workspaces can use a different mode in each one. Unlinking a file or deleting
+its workspace removes that link's mode. Deleting the file removes all its links
+and modes.
+
+Full text is included only after conversion succeeds and only when extraction
+retained the complete text. Missing text, queued or converting files, failed
+conversion and truncated text return an explicit error before the model call;
+the system does not substitute a reference or shorten selected text. If the
+combined prompt context exceeds the configured budget, the chat turn fails
+before the model call. Re-indexing keeps the selected mode but pauses full-text
+context until the replacement extraction is ready. Library context is added
+only to chats in the selected workspace and is never handed to workers
+automatically.
+
 ### Deleting a workspace
 
 Deleting a workspace keeps its files and removes its tag. Files with no remaining tags become global.
 
 ## Agent tools
 
-Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Library text is never put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Chats can search, list and read all files, including those tagged with other workspaces. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text.
+Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Other than workspace files explicitly set to Full text, Library text is not put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Chats can search, list and read all files, including those tagged with other workspaces. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text.
 
 ## API and page
 
@@ -68,4 +87,4 @@ The Library page (sidebar, below Contacts) is laid out like Tasks and Contacts: 
 
 The Library table and a `ref:file/ID` chat card offer the original for download; PDF and text files can also be viewed. Downloads use `nosniff` and a restrictive content security policy.
 
-The workspace settings dialog also has a **Library files** section. It lists that workspace's files with their status and chips, adds files tagged with the workspace, moves a global file in, makes a file global, removes the file from this workspace (a last tag asks: make it global, or delete), and deletes files. Chats can access all Library files.
+The workspace settings dialog also has a **Library files** section. It pages through all of that workspace's linked files (200 per page) with their status, chips and context-mode controls. It adds files tagged with the workspace, moves a global file in, makes a file global, removes the file from this workspace (a last tag asks: make it global, or delete), and deletes files. Chats can access all Library files.

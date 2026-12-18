@@ -40,7 +40,11 @@ function sse(events) {
 }
 
 const messages = [
-  { id: 1, kind: "user", content: "Hello" },
+  { id: 1, kind: "user", content: "Hello", attachments: [
+    { id: "a".repeat(32), name: "notes.pdf", kind: "pdf", pages: 1, provenance: "original" },
+    { id: "b".repeat(32), name: "old.png", kind: "image", provenance: "processed" },
+    { id: "c".repeat(32), name: "old.pdf", kind: "pdf", provenance: "unavailable", text_available: false },
+  ] },
   { id: 2, kind: "assistant", content: "Let me check." },
   { id: 3, kind: "call", content: "{}" },
   { id: 4, kind: "tool", content: "{}" },
@@ -57,6 +61,12 @@ w.api = async (method, p) => {
   const stop = await w.chatView(root, "c1");
   await tick(200);
   const replies = [...root.querySelectorAll(".msg-assistant:not(.live)")];
+  const chips = [...root.querySelectorAll(".file-chip")];
+  check(chips.length === 3, "attachment chips appear");
+  check(chips[0].querySelector('a[href$="/content?view=1"]') && chips[0].querySelector('a[download]'), "PDF original has view and download controls");
+  check(chips[1].textContent.includes("Processed image; original not retained") && chips[1].querySelector('a[href$="?download=1"]').textContent.includes("processed image"), "historical image labels its processed download");
+  check(chips[2].textContent.includes("Original not retained") && !chips[2].querySelector("a"), "historical PDF explains missing original");
+  check(chips[2].textContent.includes("Extracted text unavailable"), "missing PDF text is reported separately");
   check(replies.length === 2, "both replies are drawn, got " + replies.length);
   check(!replies[0].querySelector(".actions"), "a reply before a tool step has no buttons");
   const labels = [...replies[1].querySelectorAll(".actions button")].map((b) => b.getAttribute("aria-label"));

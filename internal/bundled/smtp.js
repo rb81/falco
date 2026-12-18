@@ -2,7 +2,7 @@
 ---
 id: smtp
 name: Email (SMTP)
-version: 1.2.1
+version: 1.3.0
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
@@ -11,6 +11,7 @@ adapter: channel
 purpose: Send email through any SMTP server with a user name and password, using a TLS connection only.
 identifiers: [email]
 replies: true
+attachments: true
 pair_group: email
 permissions:
   helpers: [tcp, log, crypto, time]
@@ -62,7 +63,9 @@ settings:
     type: string
     required: false
 skill: |
-  This channel sends plain-text email. Give each recipient an email address and
+  This channel sends email with a plain-text body and optional original file
+  references from Library, chat attachments or artifacts (8 files, 20 MiB total).
+  Never provide file paths or bytes. Give each recipient an email address and
   optionally a name and a role (to, cc or bcc). At least one recipient must be
   "to". Messages to people who are not yet approved contacts are held until the
   user approves them, so tell the user when a message is waiting. Never put
@@ -83,6 +86,8 @@ skill: |
 // A request may also carry reply_ref: the space separated <message ids> of the
 // conversation being answered. The last one becomes In-Reply-To and all of them
 // References, so mail programs keep the reply in the same thread.
+// Optional attachments contain {token, name, mime, size}. Tokens authorize
+// bounded host-side base64 writes for this call, never arbitrary file access.
 // The password never reaches this code. The core writes it into the AUTH
 // command itself, and only after TLS is active.
 //
@@ -212,7 +217,7 @@ async function command(c, line, ok, what) {
 // ---------------------------------------------------------------- message
 
 // buildMessage turns the adapter's message into RFC 5322 text.
-function buildMessage(req, from, domain) {
+function buildMessage(req, from, domain, boundary) {
   const rec = req.recipients;
   const list = (role) => rec.filter((r) => r.role === role)
     .map((r) => displayName(r.name) + '<' + plainAddress(r.identifier) + '>').join(', ');
@@ -232,10 +237,54 @@ function buildMessage(req, from, domain) {
     h.push('References: ' + ids.slice(-10).join(' '));
   }
   h.push('MIME-Version: 1.0');
+  if (boundary) {
+    h.push('Content-Type: multipart/mixed; boundary="' + boundary + '"');
+    return h.join('\r\n') + '\r\n\r\n--' + boundary + '\r\n' +
+      'Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n' +
+      wrap(base64(utf8Bytes(String(req.body || '')))) + '\r\n';
+  }
   h.push('Content-Type: text/plain; charset=utf-8');
   h.push('Content-Transfer-Encoding: base64');
   // The base64 body has no dots at the start of a line, so no dot-stuffing is needed.
   return h.join('\r\n') + '\r\n\r\n' + wrap(base64(utf8Bytes(String(req.body || '')))) + '\r\n';
+}
+
+// checkedFiles rejects unsafe metadata before any network connection is opened.
+function checkedFiles(value) {
+  const files = value === undefined || value === null ? [] : value;
+  if (!Array.isArray(files) || files.length > 8) fail('invalid', 'at most 8 attachments are allowed');
+  let total = 0;
+  for (const f of files) {
+    if (!f || typeof f.token !== 'string' || !/^[0-9]{1,2}$/.test(f.token) ||
+        typeof f.name !== 'string' || !f.name.trim() || /[\x00-\x1f\x7f/\\]/.test(f.name) ||
+        utf8Bytes(f.name).length > 255 ||
+        typeof f.mime !== 'string' || !/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(f.mime) ||
+        f.mime.length > 255 || !Number.isSafeInteger(f.size) || f.size < 0 || f.size > 20 * 1024 * 1024) {
+      fail('invalid', 'invalid attachment metadata');
+    }
+    total += f.size;
+  }
+  if (total > 20 * 1024 * 1024) fail('invalid', 'attachments exceed 20 MiB in total');
+  return files;
+}
+
+// filenameParameter preserves UTF-8 filenames using RFC 2231 parameter encoding.
+function filenameParameter(name) {
+  return "filename*=UTF-8''" + encodeURIComponent(name).replace(/['()*]/g,
+    (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
+// writeFiles streams approved chunks through the host without growing the JS heap.
+async function writeFiles(c, files, boundary) {
+  for (const f of files) {
+    await c.write('\r\n--' + boundary + '\r\nContent-Type: ' + f.mime +
+      '\r\nContent-Disposition: attachment;\r\n ' + filenameParameter(f.name) +
+      '\r\nContent-Transfer-Encoding: base64\r\n\r\n');
+    for (let offset = 0; offset < f.size; offset += 57 * 1024) {
+      await c.write({ attachment: f.token, offset, length: Math.min(57 * 1024, f.size - offset) });
+    }
+  }
+  await c.write('\r\n--' + boundary + '--\r\n');
 }
 
 // send runs one complete SMTP session.
@@ -248,7 +297,10 @@ async function send(req) {
     if (r.role !== 'to' && r.role !== 'cc' && r.role !== 'bcc') fail('invalid', 'unknown recipient role');
     plainAddress(r.identifier);
   }
-  const message = buildMessage(req, from, domain);
+  const files = checkedFiles(req.attachments);
+  const boundary = files.length ? 'falco_' + Array.from(crypto.randomBytes(18))
+    .map((b) => b.toString(16).padStart(2, '0')).join('') : '';
+  const message = buildMessage(req, from, domain, boundary);
 
   let c;
   try {
@@ -274,8 +326,11 @@ async function send(req) {
     // One refused recipient stops the whole message, so nobody gets a partial send.
     for (const r of req.recipients) await command(c, 'RCPT TO:<' + r.identifier + '>', [250, 251], 'recipient ' + short(r.identifier, 80));
     await command(c, 'DATA', [354], 'DATA');
-    await c.write(message + '\r\n.\r\n');
+    await c.write(message);
+    if (files.length) await writeFiles(c, files, boundary);
+    // A failed marker write can still have reached the server; never assume a retry is safe.
     sent = true;
+    await c.write('\r\n.\r\n');
     const done = expect(await reply(c), [250], 'the message was not accepted');
     try { await c.write('QUIT\r\n'); } catch (e) { /* the message is already accepted */ }
     return { provider_ref: short(done.text, 160) };

@@ -51,7 +51,8 @@ func searchOthers(ctx context.Context, db *sql.DB, current, match string, afterI
 		FROM conversation_turns_fts f
 		JOIN conversation_turns t ON t.id = f.rowid
 		JOIN conversations c ON c.id = t.conversation_id
-		WHERE conversation_turns_fts MATCH ? AND t.id > ? AND t.kind NOT IN ('call', 'tool')
+		WHERE conversation_turns_fts MATCH ? AND t.id > ? AND t.kind IN ('user','assistant','review')
+		AND coalesce(t.name,'')='' AND (t.kind<>'assistant' OR trim(t.content)<>'NO_REPLY')
 		AND c.id != ?
 		ORDER BY t.id LIMIT ?`, SearchMaxExcerptBytes+1, SearchMaxExcerptBytes,
 		match, afterID, current, limit)

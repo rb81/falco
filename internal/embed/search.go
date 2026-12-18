@@ -61,6 +61,19 @@ func (s *Service) Search(ctx context.Context, query string, scope content.Scope,
 	return s.SearchMode(ctx, query, scope, kinds, offset, limit, ModeHybrid)
 }
 
+// MeaningChunkIDs returns the complete meaning ranking without loading text.
+// A nil ranking means meaning is unavailable and callers should use keywords.
+func (s *Service) MeaningChunkIDs(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string, error) {
+	if !utf8.ValidString(query) || len(query) > content.MaxQueryBytes || len(strings.Fields(query)) == 0 {
+		return nil, "", fmt.Errorf("%w: search query", content.ErrInvalid)
+	}
+	if _, _, err := content.ScopeFilter(scope, kinds); err != nil {
+		return nil, "", err
+	}
+	ids, note := s.meaning(ctx, query, scope, kinds)
+	return ids, note, nil
+}
+
 // SearchMode finds chunks for a question. kinds limits the sources; offset and
 // limit page the list (limit at most content.MaxPage). When meaning is asked
 // for but cannot be used, keyword results are returned with a note.
@@ -239,9 +252,10 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 
 // Meaning search states, as MeaningStatus reports them.
 const (
-	MeaningOff      = "off"
-	MeaningBuilding = "building"
-	MeaningReady    = "ready"
+	MeaningOff         = "off"
+	MeaningBuilding    = "building"
+	MeaningReady       = "ready"
+	MeaningUnavailable = "unavailable"
 )
 
 // MeaningStatus is a short answer to "can search use meaning right now?".
@@ -249,23 +263,29 @@ const (
 // for their vectors, so meaning search is partial) or ready. Pending is the
 // number of chunks still waiting.
 type MeaningStatus struct {
-	State   string `json:"state"`
-	Pending int    `json:"pending,omitempty"`
+	State     string `json:"state"`
+	Pending   int    `json:"pending,omitempty"`
+	Failed    int    `json:"failed,omitempty"`
+	Skipped   int    `json:"skipped,omitempty"`
+	Truncated int    `json:"truncated,omitempty"`
 }
 
-// MeaningStatus reads the settings and the pending count, which is one cheap
-// query. A failed read reports off, because then meaning search is not used.
+// MeaningStatus reports coverage and distinguishes read failures from off.
 func (s *Service) MeaningStatus(ctx context.Context) MeaningStatus {
-	st, err := readSettings(ctx, s.db)
-	if err != nil || !st.Enabled {
-		return MeaningStatus{State: MeaningOff}
-	}
-	counts, err := s.Counts(ctx)
+	status, err := s.Status(ctx)
 	if err != nil {
+		return MeaningStatus{State: MeaningUnavailable}
+	}
+	if !status.Settings.Enabled {
 		return MeaningStatus{State: MeaningOff}
 	}
-	if counts.Pending > 0 || st.Reindexing {
-		return MeaningStatus{State: MeaningBuilding, Pending: counts.Pending}
+	st, counts := status.Settings, status.Counts
+	if (st.UsesProvider() && (st.ProviderConsentAt == 0 || st.ProviderConsent != ConsentText || s.prov == nil)) ||
+		(!st.UsesProvider() && (!status.ModelReady || !status.EngineReady)) || status.Engine == "error" || status.LastError != "" {
+		return MeaningStatus{State: MeaningUnavailable, Pending: counts.Pending + status.ChatPending + status.SourcePending, Failed: counts.Failed + status.ChatFailed + status.SourceFailed, Skipped: counts.Skipped + status.ChatSkipped, Truncated: status.SourceTruncated}
+	}
+	if counts.Pending > 0 || status.ChatPending > 0 || status.SourcePending > 0 || counts.Failed > 0 || status.ChatFailed > 0 || status.SourceFailed > 0 || counts.Skipped > 0 || status.ChatSkipped > 0 || status.SourceTruncated > 0 || st.Reindexing {
+		return MeaningStatus{State: MeaningBuilding, Pending: counts.Pending + status.ChatPending + status.SourcePending, Failed: counts.Failed + status.ChatFailed + status.SourceFailed, Skipped: counts.Skipped + status.ChatSkipped, Truncated: status.SourceTruncated}
 	}
 	return MeaningStatus{State: MeaningReady}
 }

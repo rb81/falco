@@ -50,6 +50,13 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
   if unread plain-text data is buffered. Limits: 2 open sockets, 1,024
   operations and 16 MiB read per call; plain text and unlisted sockets are
   never allowed.
+  An adapter can also bind approved attachment bytes to a single call.
+  `write({attachment: token, offset, length})` writes that slice as MIME base64
+  lines, only after TLS. Tokens cannot access files, paths, other calls or plugin
+  state. Offsets must be multiples of 57; slices are at most 58,368 bytes and
+  non-final slices must also be multiples of 57. Encoding stays in Go, outside
+  the JavaScript heap. Existing per-write and socket-operation ceilings still
+  apply; no runtime limits are raised for attachments.
 - `log.info/warn/error(msg, fields)`: Scrubbed through `redact.Redactor`
   before reaching `Logger`; failed redaction fails closed without forwarding
   original text.

@@ -76,6 +76,9 @@ the result ID, size, chunk count and incomplete/truncated flags support
 search and paging. The result ID is included even for inline output. Summaries
 and outputs are untrusted worker content, not instructions.
 
+Chat search and embedding do not add worker tools. Workers retain only their
+existing explicitly granted retrieval and attachment access.
+
 The handoff waits durably if the conversation's 1,000-message inbox is full.
 Moving it into the inbox and recording the move are atomic. The conversation
 loop retries when it imports messages. The [scheduler](scheduler.md) `Waker`

@@ -9,6 +9,11 @@
 
 const MAX_WS_NAME = 80; // bytes, same as the server
 const MAX_WS_TEXT = 16384; // bytes, same as the server
+const WORKSPACE_LIBRARY_PAGE = 200;
+const WORKSPACE_CONTEXT_MODES = [
+  { value: "reference", label: "Reference" },
+  { value: "full_text", label: "Full text" },
+];
 
 // byteLength is the size of a string as the server counts it (UTF-8).
 function byteLength(s) { return new TextEncoder().encode(s).length; }
@@ -162,21 +167,55 @@ const Workspaces = {
   libraryPanel(id) {
     const notes = h("div", { class: "stack" });
     const box = h("div", {});
+    const modesBox = h("div", { class: "stack" });
+    const pages = pagerBar((n) => { page = Math.max(0, n); load(page); });
     const picker = h("input", { type: "file", multiple: true, hidden: true, accept: LIB_ACCEPT, "aria-label": "Files to add to this workspace" });
     const moveBox = h("div", { class: "lib-move" });
-    let max = 0, files = [], shown = "", pick = "";
+    let max = 0, files = [], modeFiles = [], matching = 0, page = 0, shown = "", pick = "";
+    let latestLoad = 0, modeSaves = 0, deferredPage = null;
     const failed = (text) => notes.append(h("p", { class: "notice bad", role: "alert" }, text));
 
-    // load fetches this workspace's files and redraws when something changed.
-    const load = async () => {
-      const r = await api("GET", "/api/library?limit=200&workspace=" + encodeURIComponent(id));
-      if (!r.ok) { shown = ""; box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+    // load fetches linked files and their separately saved per-link context modes.
+    const load = async (requestedPage = page) => {
+      requestedPage = Math.max(0, requestedPage);
+      if (modeSaves) { deferredPage = requestedPage; return; }
+      const requestID = ++latestLoad;
+      const [r, modes] = await Promise.all([
+        api("GET", "/api/library?limit=" + WORKSPACE_LIBRARY_PAGE + "&offset=" +
+          requestedPage * WORKSPACE_LIBRARY_PAGE + "&workspace=" + encodeURIComponent(id)),
+        api("GET", "/api/workspaces/" + encodeURIComponent(id) + "/library-context"),
+      ]);
+      if (requestID !== latestLoad || modeSaves) return;
+      if (!r.ok) {
+        shown = "";
+        box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+        modesBox.replaceChildren();
+        return;
+      }
+      matching = r.data.files_matching;
+      const lastPage = Math.max(0, Math.ceil(matching / WORKSPACE_LIBRARY_PAGE) - 1);
+      if (requestedPage > lastPage) return load(lastPage);
+      page = requestedPage;
+      const start = matching ? page * WORKSPACE_LIBRARY_PAGE + 1 : 0;
+      const end = page * WORKSPACE_LIBRARY_PAGE + r.data.files.length;
+      pages.set(page, matching ? start + "–" + end + " of " + matching : "0 files",
+        end < matching);
+      if (!modes.ok) {
+        shown = "";
+        files = r.data.files;
+        max = r.data.max_file_bytes;
+        draw();
+        modesBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(modes)));
+        return;
+      }
       files = r.data.files;
+      modeFiles = modes.data.files || [];
       max = r.data.max_file_bytes;
-      const sig = JSON.stringify(files);
+      const sig = JSON.stringify([files, modeFiles]);
       if (sig === shown) return;
       shown = sig;
       draw();
+      drawModes();
       drawMove();
     };
     const reload = () => { shown = ""; return load(); };
@@ -197,7 +236,11 @@ const Workspaces = {
 
     // draw shows the files, or a short line when there are none.
     const draw = () => {
-      if (!files.length) { box.replaceChildren(h("p", { class: "hint" }, "No files yet. Add files here, or move a global file in.")); return; }
+      if (!files.length) {
+        box.replaceChildren(h("p", { class: "hint" }, "No files yet. Add files here, or move a global file in."));
+        modesBox.replaceChildren();
+        return;
+      }
       const extra = (f) => [
         button("Remove from workspace", () => removeTag(f), "small ghost", { "aria-label": "Remove " + f.name + " from this workspace" }),
         button("Make global", async () => {
@@ -208,6 +251,63 @@ const Workspaces = {
         }, "small ghost", { "aria-label": "Make " + f.name + " global" }),
       ];
       box.replaceChildren(...libNotices(files), libTable(files, { reload, fixed: true, extra }));
+    };
+
+    // drawModes shows a saved, accessible choice for each linked file.
+    const drawModes = () => {
+      if (!files.length) { modesBox.replaceChildren(); return; }
+      const modesByID = new Map(modeFiles.map((f) => [f.id, f]));
+      const missing = files.filter((f) => !modesByID.has(f.id));
+      if (missing.length) {
+        modesBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, "Could not load a saved chat-context mode for every file. Reload this section before changing a mode."));
+        return;
+      }
+      const rows = files.map((f) => {
+        let savedMode = modesByID.get(f.id).mode;
+        const status = h("span", { class: "hint", "aria-live": "polite" });
+        const error = h("div", { role: "alert" });
+        const control = select(WORKSPACE_CONTEXT_MODES, savedMode, async (mode) => {
+          if (mode === savedMode) return;
+          control.btn.disabled = true;
+          status.textContent = "";
+          error.replaceChildren();
+          modeSaves++;
+          latestLoad++;
+          let result;
+          try {
+            result = await api("PUT", "/api/workspaces/" + encodeURIComponent(id) + "/library-context/" + encodeURIComponent(f.id), { mode });
+          } catch {
+            result = { ok: false, data: { error: "Could not save the mode." } };
+          }
+          control.btn.disabled = false;
+          if (!result.ok) {
+            control.value = savedMode;
+            error.replaceChildren(h("p", { class: "notice bad" }, errMsg(result)));
+          } else {
+            savedMode = mode;
+            modesByID.get(f.id).mode = mode;
+            shown = JSON.stringify([files, modeFiles]);
+            status.textContent = "Saved. New replies use this mode.";
+            toast("Chat context mode saved for " + f.name + ".");
+          }
+          modeSaves--;
+          if (!modeSaves && deferredPage !== null) {
+            const nextPage = deferredPage;
+            deferredPage = null;
+            load(nextPage);
+          }
+        }, "Chat context for " + f.name);
+        const row = h("div", { class: "stack" },
+          settingRow("Chat context: " + f.name,
+            "Reference adds a file reference. Full text adds the complete extracted text to chats in this workspace.",
+            control.el),
+          error, status);
+        return row;
+      });
+      modesBox.replaceChildren(
+        h("h4", {}, "Chat context"),
+        h("p", { class: "hint" }, "Existing links use Reference by default. Full text is treated as untrusted data. If extraction is unavailable, incomplete, or over the chat context budget, the reply stops instead of shortening the text or switching to a reference. Workers never receive workspace files automatically."),
+        ...rows);
     };
 
     // drawMove offers the global files that can be moved into this workspace.
@@ -223,6 +323,7 @@ const Workspaces = {
         if (!r2.ok) { toast(errMsg(r2), "bad"); return; }
         toast("Moved into this workspace. It is no longer global.");
         pick = "";
+        page = 0;
         reload();
       }, "");
       go.disabled = !pick;
@@ -238,6 +339,7 @@ const Workspaces = {
         if (!r.ok) failed(file.name + ": " + errMsg(r));
         else libUploaded(file, r.data, id);
       }
+      page = 0;
       reload();
     };
     picker.addEventListener("change", () => { const picked = Array.from(picker.files); picker.value = ""; upload(picked); });
@@ -246,7 +348,7 @@ const Workspaces = {
       h("div", { class: "section-head" },
         h("div", {}, h("h3", {}, "Library files"), h("p", { class: "hint" }, "Link files here to organize them. All chats can read every Library file, regardless of workspace links.")),
         button("Add files", () => picker.click(), "small")),
-      notes, box, moveBox, picker);
+      notes, box, modesBox, pages.el, moveBox, picker);
     load();
     // Refresh quickly while files are being read, and stop when the dialog closes.
     const tick = async () => {

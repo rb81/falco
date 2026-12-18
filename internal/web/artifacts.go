@@ -62,13 +62,18 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not read the artifact", http.StatusInternalServerError)
 		return
 	}
+	mimeType, kind, sniffErr := artifacts.Sniff(data)
+	if sniffErr != nil || mimeType != meta.MIME || kind != meta.Kind {
+		http.NotFound(w, r)
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", meta.MIME)
 	h.Set("Content-Length", strconv.Itoa(len(data)))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", artifactCSP)
 	h.Set("Content-Disposition", "inline; filename=\"artifact-"+meta.ID+"\"")
-	h.Set("Cache-Control", "private, max-age=3600, immutable")
+	h.Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)

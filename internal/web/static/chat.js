@@ -699,6 +699,12 @@ async function chatView(root, convId) {
     return h("span", { class: "file-chip" },
       f.kind === "image" ? h("img", { src: "/api/attachments/" + f.id, alt: "", width: 24, height: 24 }) : icon("clip"),
       h("span", { class: "file-name" }, label),
+      f.provenance === "processed" ? h("span", { class: "hint" }, "Processed image; original not retained") : null,
+      f.provenance === "processed" ? h("a", { class: "btn small", href: "/api/attachments/" + f.id + "?download=1", download: "processed-" + f.name, "aria-label": "Download processed image " + f.name }, "Download processed image") : null,
+      f.provenance === "unavailable" ? h("span", { class: "hint" }, "Original not retained") : null,
+      f.kind === "pdf" && f.text_available === false ? h("span", { class: "hint" }, "Extracted text unavailable") : null,
+      f.provenance === "original" && f.kind === "pdf" ? h("a", { class: "btn small", href: "/api/attachments/" + f.id + "/content?view=1", target: "_blank", rel: "noopener noreferrer" }, "View") : null,
+      f.provenance === "original" ? h("a", { class: "btn small", href: "/api/attachments/" + f.id + "/content", download: f.name, "aria-label": "Download " + f.name }, "Download") : null,
       onRemove ? iconButton("x", "Remove " + f.name, onRemove, "mini") : null);
   }
 

@@ -45,7 +45,10 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 ## API (all under `/api`, JSON)
 
 - Workspaces: `GET|POST workspaces`, `GET|PUT|DELETE workspaces/{id}`,
-  `PUT conversations/{id}/workspace` (`{"workspace_id": id|null}`). Chat list
+  `GET workspaces/{id}/library-context`,
+  `PUT workspaces/{id}/library-context/{fileID}` (`{"mode":"reference"}` or
+  `{"mode":"full_text"}`), `PUT conversations/{id}/workspace`
+  (`{"workspace_id": id|null}`). Chat list
   rows carry `workspace_id`; `POST conversations` takes an optional
   `workspace_id`. Bulk, all or nothing, at most 200 distinct chat ids per
   request: `POST conversations/bulk/move` (`{"ids": [...], "workspace_id":
@@ -133,6 +136,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   suggestions for the Agent tab's location box. It works offline; typed text is
   still accepted and validated by the normal location rules.
 - Library: `library` (GET list with usage, POST raw file body with `name` and `workspace` in the query), `library/search`, `library/{id}` (PUT tags: `workspaces`, `global` or `remove_workspace` with `when_last`; DELETE), `library/{id}/content` (download or preview), `library/{id}/reindex`; see [library](library.md). Workspace deletion keeps Library files.
+- Attachments: `attachments/{id}` previews model images; `attachments/{id}/content` downloads retained originals or previews a PDF with `?view=1`. Historical originals may be unavailable; see [attachments](attachments.md).
 - Tasks: `workers/{id}/resume` (continue a limit-hit or interrupted task), `workers` (newest first, at most 50; each row has `number`, `chat_id`,
   `chat_title`, `status`, `created_at` and `brief`, the first 140 characters of the goal with secrets removed; `q` searches the goal and chat name, or a task number such as `#12`, up to 100 characters; `status` is `active`, `done` or `problem`; bad input is a 400), `workers/{id}`
   (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,

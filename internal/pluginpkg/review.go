@@ -202,6 +202,9 @@ func checkVoice(ctx context.Context, p *Package, r *Review, add func(string, str
 // inside the user's network.
 func permissionRows(m *pluginmeta.Metadata, add func(string, string, ...any)) []Row {
 	var rows []Row
+	if m.Attachments {
+		rows = append(rows, Row{"attachments", "Can send referenced Library files, original chat attachments and generated artifacts to approved contacts without another confirmation. Other recipients require your approval.", "high"})
+	}
 	label := settingLabels(m)
 	for _, d := range m.Permissions.Destinations {
 		if d.FromSetting != nil {

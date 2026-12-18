@@ -151,6 +151,11 @@ A plugin with `adapter: channel` also declares:
 
 - `replies` (optional, channel only): `true` when `send` accepts a `reply_ref`; the
   adapter then offers an `in_reply_to` field (see [channels](channels.md#replies)).
+- `attachments` (optional, channel only): `true` when `send` supports typed
+  original-file references. The adapter validates and snapshots them; the plugin
+  receives metadata and call-scoped transport tokens, not paths or raw bytes.
+  Package review discloses this file-sending authority. Adding it in an upgrade
+  requires approval.
 - `inbound` (optional): lets the plugin receive messages. `scale` lists 2–5
   verdicts, most severe first (`malicious`, `undetermined`, `benign`). `checks`
   is a list of 1–16 short statements the [guardian](guardian.md) compares each

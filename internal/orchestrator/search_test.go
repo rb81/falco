@@ -45,6 +45,11 @@ func (f *fakeMailSearch) SearchMail(context.Context, string, int, int, string) (
 // indexedResultSearch exercises the indexed gateway path without a model.
 type indexedResultSearch struct{ store *content.Store }
 
+// MeaningChunkIDs reports that this keyword-only searcher has no vectors.
+func (s indexedResultSearch) MeaningChunkIDs(context.Context, string, content.Scope, []string) ([]int64, string, error) {
+	return nil, "", nil
+}
+
 // SearchMode applies the supplied scope before returning a keyword page.
 func (s indexedResultSearch) SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, _ string) (embed.Page, error) {
 	hits, err := s.store.Search(ctx, query, scope, kinds, offset, limit+1)
@@ -410,7 +415,7 @@ func TestSearchReportsWhatWasNotCovered(t *testing.T) {
 	f := newSearchFixture(t)
 	out := f.search(t, `{"query":"needle","limit":5}`)
 	if len(out.NotCovered) != 1 || !strings.Contains(out.NotCovered[0], "library") || !strings.Contains(out.NotCovered[0], "research") ||
-		strings.Contains(out.NotCovered[0], "all_chats") {
+		!strings.Contains(out.NotCovered[0], "all_chats") {
 		t.Fatalf("not_covered: %v", out.NotCovered)
 	}
 	if out := f.search(t, `{"query":"needle","mode":"keyword","limit":5}`); len(out.NotCovered) != 0 {
@@ -619,6 +624,11 @@ func (s statusSearcher) MeaningStatus(context.Context) embed.MeaningStatus { ret
 
 type plainSearcher struct{}
 
+// MeaningChunkIDs reports that this searcher has no vectors.
+func (plainSearcher) MeaningChunkIDs(context.Context, string, content.Scope, []string) ([]int64, string, error) {
+	return nil, "", nil
+}
+
 func (plainSearcher) SearchMode(context.Context, string, content.Scope, []string, int, int, string) (embed.Page, error) {
 	return embed.Page{Mode: embed.ModeKeyword}, nil
 }
@@ -642,7 +652,7 @@ func TestSearchReportsMeaningStatus(t *testing.T) {
 		if out.MeaningSearch == nil || *out.MeaningSearch != c.status {
 			t.Fatalf("%s: meaning_search %#v", c.status.State, out.MeaningSearch)
 		}
-		if len(out.NotCovered) != 1 || !strings.Contains(out.NotCovered[0], c.note) || !strings.Contains(out.NotCovered[0], "research") {
+		if len(out.NotCovered) < 1 || !strings.Contains(out.NotCovered[0], c.note) || !strings.Contains(out.NotCovered[0], "research") {
 			t.Fatalf("%s: not_covered %v", c.status.State, out.NotCovered)
 		}
 	}

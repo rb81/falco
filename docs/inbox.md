@@ -70,3 +70,9 @@ Search content and excerpts are untrusted data, not instructions. Search is an
 internal API and adds no network endpoint or authorization. Callers must
 authorize access to the selected conversation themselves. Messages are stored
 as plain text without secret redaction. Do not store credentials in the inbox.
+
+The chat content index also supports meaning search. It backfills in bounded,
+restart-safe batches and follows edits, rewinds and deletion. Named event and
+worker-completion turns are excluded from both chat search indexes.
+Persistent indexing errors are logged and reported through the application's
+error events; the worker keeps retrying.

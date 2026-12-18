@@ -15,6 +15,7 @@ import (
 
 	"falco/internal/channel"
 	"falco/internal/contacts"
+	"falco/internal/fileaccess"
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/timers"
@@ -323,6 +324,18 @@ func (s *Server) releaseMessage(w http.ResponseWriter, r *http.Request) {
 	if err := s.d.Channel.Release(r.Context(), id); err != nil {
 		code, msg := http.StatusBadGateway, "the message could not be sent; see its status in the log"
 		switch {
+		case errors.Is(err, channel.ErrFileChanged):
+			code, msg = http.StatusConflict, "an attachment changed; discard this message and create a new send request to approve the new file"
+		case errors.Is(err, fileaccess.ErrNotFound):
+			code, msg = http.StatusConflict, "an attachment source was deleted; create a new send request with an available file"
+		case errors.Is(err, fileaccess.ErrUnavailable):
+			code, msg = http.StatusConflict, "an attachment original is unavailable; choose a file whose original was retained"
+		case errors.Is(err, channel.ErrToolDenied), errors.Is(err, channel.ErrToolChanged):
+			code, msg = http.StatusConflict, "this account no longer has approved sending access; review its settings before releasing this message"
+		case len(m.Attachments) > 0 && errors.Is(err, channel.ErrUnsupported):
+			code, msg = http.StatusConflict, "this account does not support this send; review its settings and plugin before creating a new request"
+		case len(m.Attachments) > 0 && (errors.Is(err, fileaccess.ErrInvalid) || errors.Is(err, channel.ErrInvalidArguments)):
+			code, msg = http.StatusConflict, "this send has invalid references or arguments; check the files and account settings before creating a new request"
 		case errors.Is(err, channel.ErrNotReleasable), errors.Is(err, channel.ErrDisabled):
 			code, msg = http.StatusConflict, strings.TrimPrefix(err.Error(), "channel: ")
 		case errors.Is(err, channel.ErrUncertain):
@@ -333,7 +346,11 @@ func (s *Server) releaseMessage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, code, msg)
 		return
 	}
-	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
+	got, err := s.d.Channel.Records().GetMessage(r.Context(), id)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "the message was handled but its log could not be read; check its status before trying again")
+		return
+	}
 	s.json(w, http.StatusOK, got)
 }
 

@@ -4,10 +4,17 @@ package pluginrt
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net"
+	"net/mail"
 	"os"
 	"strings"
 	"testing"
@@ -72,6 +79,12 @@ var smtpReplyRef string
 // runSMTPPlugin sends one message through the bundled plugin.
 func runSMTPPlugin(t *testing.T, subject, password, rcptCode, endReply string) ([]string, string, error) {
 	t.Helper()
+	return runSMTPFiles(t, subject, password, rcptCode, endReply, nil, nil)
+}
+
+// runSMTPFiles also binds approved original bytes without changing runtime limits.
+func runSMTPFiles(t *testing.T, subject, password, rcptCode, endReply string, files []map[string]any, data map[string][]byte) ([]string, string, error) {
+	t.Helper()
 	code, err := os.ReadFile("../bundled/smtp.js")
 	if err != nil {
 		t.Fatal(err)
@@ -102,6 +115,7 @@ func runSMTPPlugin(t *testing.T, subject, password, rcptCode, endReply string) (
 			"body":            "Line one\n.\nlast",
 			"idempotency_key": "abc-123",
 			"reply_ref":       smtpReplyRef,
+			"attachments":     files,
 			"settings":        map[string]any{"from_address": "me@example.com", "username": "me"},
 		},
 		Permissions: Permissions{
@@ -109,13 +123,125 @@ func runSMTPPlugin(t *testing.T, subject, password, rcptCode, endReply string) (
 			Sockets:       []ApprovedSocket{{Name: "smtp", Hostname: "mail.example.com", Port: 465, Security: "tls"}},
 			SocketSecrets: []string{"password"},
 		},
-		Secrets: map[string]string{"password": password},
-		Dialer:  d,
-		Limits:  Limits{Timeout: 10 * time.Second},
+		Secrets:        map[string]string{"password": password},
+		AttachmentData: data,
+		Dialer:         d,
+		Limits:         Limits{Timeout: 10 * time.Second},
 	})
 	_ = a.Close()
 	<-done
 	return got, string(resp.Output), err
+}
+
+// TestSMTPMultipartStreamsOriginals checks byte-for-byte MIME at the size ceiling.
+func TestSMTPMultipartStreamsOriginals(t *testing.T) {
+	data := bytes.Repeat([]byte{0, 0xff, '\r', '\n', '.', 1, 0x80}, (20<<20)/7+1)[:20<<20]
+	name := "résumé \"final\".bin"
+	files := []map[string]any{
+		{"token": "0", "name": name, "mime": "application/octet-stream", "size": len(data)},
+		{"token": "1", "name": "empty.bin", "mime": "application/octet-stream", "size": 0},
+	}
+	lines, _, err := runSMTPFiles(t, "Report", "secret", "250 ok", "250 queued", files, map[string][]byte{"0": data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := -1, -1
+	for i, line := range lines {
+		if line == "DATA" {
+			start = i + 1
+		}
+		if start >= 0 && line == "." {
+			end = i
+			break
+		}
+	}
+	if start < 0 || end < 0 {
+		t.Fatal("no complete SMTP DATA")
+	}
+	message, err := mail.ReadMessage(strings.NewReader(strings.Join(lines[start:end], "\r\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Header.Get("Bcc") != "" {
+		t.Fatal("Bcc leaked")
+	}
+	typ, params, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil || typ != "multipart/mixed" {
+		t.Fatalf("content type=%q %v", typ, err)
+	}
+	reader := multipart.NewReader(message.Body, params["boundary"])
+	text, err := reader.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, text))
+	if err != nil || string(body) != "Line one\n.\nlast" {
+		t.Fatalf("body=%q %v", body, err)
+	}
+	part, err := reader.NextPart()
+	if err != nil || part.FileName() != name {
+		t.Fatalf("attachment part=%v %v", part, err)
+	}
+	got, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("attachment changed: got %d bytes, %v", len(got), err)
+	}
+	part, err = reader.NextPart()
+	if err != nil || part.FileName() != "empty.bin" {
+		t.Fatalf("empty part=%v %v", part, err)
+	}
+	empty, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, part))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty file changed: %d bytes, %v", len(empty), err)
+	}
+	if _, err := reader.NextPart(); !errors.Is(err, io.EOF) {
+		t.Fatalf("multipart did not close: %v", err)
+	}
+}
+
+// TestSMTPAttachmentHeadersRejectInjection checks hostile metadata before connecting.
+func TestSMTPAttachmentHeadersRejectInjection(t *testing.T) {
+	for _, field := range []string{"name", "mime"} {
+		t.Run(field, func(t *testing.T) {
+			file := map[string]any{"token": "0", "name": "safe.bin", "mime": "application/octet-stream", "size": 1}
+			file[field] = "bad\r\nBcc: other@example.org"
+			_, _, err := runSMTPFiles(t, "Report", "secret", "250 ok", "250 ok", []map[string]any{file}, map[string][]byte{"0": {0}})
+			if err == nil || !strings.Contains(err.Error(), "chan_invalid:") {
+				t.Fatalf("injection accepted: %v", err)
+			}
+		})
+	}
+}
+
+// TestAttachmentPartsRequireApprovedBytesAndTLS checks cross-call and range isolation.
+func TestAttachmentPartsRequireApprovedBytesAndTLS(t *testing.T) {
+	d := &callDispatcher{call: Call{AttachmentData: map[string][]byte{"approved": make([]byte, 114)}}}
+	encoded, err := d.attachmentPart(&socketConn{secure: true},
+		json.RawMessage(`{"attachment":"approved","offset":0,"length":114}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(encoded), "\r\n"), "\r\n") {
+		if len(line) > 76 || strings.ContainsAny(line, "\r\n.") {
+			t.Fatalf("unsafe MIME base64 line %q", line)
+		}
+	}
+	for _, test := range []struct {
+		secure bool
+		value  string
+	}{
+		{false, `{"attachment":"approved","offset":0,"length":57}`},
+		{true, `{"attachment":"other","offset":0,"length":57}`},
+		{true, `{"attachment":"approved","offset":1,"length":57}`},
+		{true, `{"attachment":"approved","offset":0,"length":1}`},
+		{true, `{"attachment":"approved","offset":57,"length":58}`},
+		{true, `{"attachment":"approved","offset":0,"length":58369}`},
+		{true, `{"attachment":"approved","offset":0,"length":57,"path":"anything"}`},
+	} {
+		if _, err := d.attachmentPart(&socketConn{secure: test.secure}, json.RawMessage(test.value)); err == nil {
+			t.Fatalf("accepted %s (secure=%v)", test.value, test.secure)
+		}
+	}
 }
 
 // TestSMTPPluginSends checks the envelope, the headers and that nothing in the

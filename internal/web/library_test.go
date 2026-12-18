@@ -94,6 +94,11 @@ func (s *pagingSearcher) SearchMode(ctx context.Context, query string, scope con
 	return s.service.SearchMode(ctx, query, scope, kinds, offset, limit, mode)
 }
 
+// MeaningChunkIDs delegates semantic identifier lookup to the embedding service.
+func (s *pagingSearcher) MeaningChunkIDs(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string, error) {
+	return s.service.MeaningChunkIDs(ctx, query, scope, kinds)
+}
+
 // TestLibraryAPI follows a file through every endpoint.
 func TestLibraryAPI(t *testing.T) {
 	ctx := context.Background()

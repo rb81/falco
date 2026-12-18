@@ -25,8 +25,12 @@ Indexing happens in the same database transaction as the status change.
 | Account or plugin deleted | the account's chunks and vectors removed |
 
 A background backfill indexes mail that already exists, newest first, in small
-batches. It is safe to repeat. The Search index page shows "Received mail
-indexed X of Y".
+batches. It is safe to repeat and retries failures without a restart. Failures
+are recorded without message text and shown in Search index coverage; deleted,
+blocked or no longer eligible messages do not count as failures. The Search
+index page shows "Received mail indexed X of Y".
+Errors that prevent a backfill pass are logged and reported through the
+application's error events, and the worker retries.
 
 ## Agent access
 

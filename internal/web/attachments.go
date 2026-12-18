@@ -6,11 +6,14 @@
 package web
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 
+	"falco/internal/artifacts"
 	"falco/internal/attachments"
 )
 
@@ -19,20 +22,27 @@ func (s *Server) attachmentRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/conversations/{id}/attachments", s.uploadAttachment)
 	m.HandleFunc("DELETE /api/conversations/{id}/attachments/{aid}", s.deleteAttachment)
 	m.HandleFunc("GET /api/attachments/{id}", s.getAttachment)
+	m.HandleFunc("GET /api/attachments/{id}/content", s.getAttachmentOriginal)
 }
 
 // attachmentJSON is the public description of one attachment (no bytes).
 type attachmentJSON struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Kind  string `json:"kind"`
-	Size  int    `json:"size"`
-	Pages int    `json:"pages,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	Size          int    `json:"size"`
+	Pages         int    `json:"pages,omitempty"`
+	Provenance    string `json:"provenance"`
+	TextAvailable bool   `json:"text_available"`
 }
 
 // toAttachmentJSON converts stored metadata; the name is redacted like any shown text.
 func (s *Server) toAttachmentJSON(a attachments.Attachment) attachmentJSON {
-	return attachmentJSON{ID: a.ID, Name: s.redact(a.Name), Kind: string(a.Kind), Size: a.Size, Pages: a.Pages}
+	size := a.Size
+	if a.Provenance == "original" {
+		size = a.OriginalSize
+	}
+	return attachmentJSON{ID: a.ID, Name: s.redact(a.Name), Kind: string(a.Kind), Size: size, Pages: a.Pages, Provenance: a.Provenance, TextAvailable: a.TextAvailable}
 }
 
 // uploadAttachment stores one file for a conversation and answers with its description.
@@ -96,13 +106,60 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not read the attachment", http.StatusInternalServerError)
 		return
 	}
+	mimeType, kind, sniffErr := artifacts.Sniff(data)
+	if sniffErr != nil || kind != artifacts.Image || mimeType != a.MIME {
+		http.NotFound(w, r)
+		return
+	}
 	h := w.Header()
-	h.Set("Content-Type", a.MIME)
+	contentType := a.MIME
+	disposition := "inline; filename=\"attachment-" + a.ID + "\""
+	if r.URL.Query().Get("download") == "1" {
+		contentType = "application/octet-stream"
+		disposition = mime.FormatMediaType("attachment", map[string]string{"filename": "processed-" + a.Name})
+	}
+	h.Set("Content-Type", contentType)
 	h.Set("Content-Length", strconv.Itoa(len(data)))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", artifactCSP)
-	h.Set("Content-Disposition", "inline; filename=\"attachment-"+a.ID+"\"")
-	h.Set("Cache-Control", "private, max-age=3600, immutable")
+	h.Set("Content-Disposition", disposition)
+	h.Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
+}
+
+// getAttachmentOriginal serves retained bytes as a download or a sandboxed PDF preview.
+func (s *Server) getAttachmentOriginal(w http.ResponseWriter, r *http.Request) {
+	if s.d.Attachments == nil {
+		http.NotFound(w, r)
+		return
+	}
+	a, data, err := s.d.Attachments.Original(r.Context(), r.PathValue("id"))
+	if errors.Is(err, attachments.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, attachments.ErrUnavailable) {
+		http.Error(w, "original not retained", http.StatusGone)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not read the attachment", http.StatusInternalServerError)
+		return
+	}
+	contentType, disposition := "application/octet-stream", "attachment"
+	if r.URL.Query().Get("view") == "1" && a.Kind == attachments.PDF && a.MIME == "application/pdf" && bytes.HasPrefix(data, []byte("%PDF-")) {
+		contentType, disposition = "application/pdf", "inline"
+	}
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Length", strconv.Itoa(len(data)))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", artifactCSP)
+	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": a.Name}))
+	h.Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"falco/internal/content"
+	"falco/internal/mailindex"
 )
 
 const (
@@ -108,6 +109,8 @@ func (s *Service) Run(ctx context.Context) {
 		case busy:
 			s.setErr(nil)
 			continue
+		default:
+			s.setErr(nil)
 		}
 		select {
 		case <-ctx.Done():
@@ -366,6 +369,11 @@ type Status struct {
 	ETASeconds int
 	// LastError is the latest transient problem, such as a missing model file.
 	LastError string
+	// ChatPending, ChatFailed and ChatSkipped describe source indexing before embedding.
+	ChatPending, ChatFailed, ChatSkipped int
+	// SourcePending and SourceFailed include mail and Library awaiting extraction.
+	SourcePending, SourceFailed, SourceTruncated int
+	MailFailed                                   int
 }
 
 // Status gathers the settings, counts, engine state and progress.
@@ -379,6 +387,35 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	out := Status{Settings: st, Counts: counts, Download: s.Downloading()}
+	if err := s.db.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM chat_index_queue WHERE state='pending') +
+ (SELECT count(*) FROM conversation_turns t, chat_index_progress p WHERE p.id=1 AND t.id>p.cursor AND t.id<=p.boundary
+  AND t.kind IN ('user','assistant','review') AND coalesce(t.name,'')='' AND (t.kind<>'assistant' OR trim(t.content)<>'NO_REPLY')
+  AND NOT EXISTS (SELECT 1 FROM chat_index_queue q WHERE q.turn_id=t.id)),
+ (SELECT count(*) FROM chat_index_queue WHERE state='failed'),
+ (SELECT count(*) FROM chat_index_queue WHERE state='skipped')`).Scan(&out.ChatPending, &out.ChatFailed, &out.ChatSkipped); err != nil {
+		return Status{}, fmt.Errorf("count chat indexing: %w", err)
+	}
+	indexed, total, err := mailindex.Counts(ctx, s.db)
+	if err != nil {
+		return Status{}, err
+	}
+	mailFailed, err := mailindex.FailureCount(ctx, s.db)
+	if err != nil {
+		return Status{}, err
+	}
+	out.SourcePending = max(0, total-indexed-mailFailed)
+	out.MailFailed = mailFailed
+	var pending int
+	if err := s.db.QueryRowContext(ctx, `SELECT coalesce(sum(status IN ('queued','converting')),0),
+ coalesce(sum(status='failed'),0),
+ (SELECT count(*) FROM content_items WHERE truncated<>0) +
+ coalesce(sum(truncated<>0 AND NOT EXISTS (SELECT 1 FROM content_items i WHERE i.kind='library' AND i.ref=library_files.id AND i.truncated<>0)),0)
+ FROM library_files`).Scan(&pending, &out.SourceFailed, &out.SourceTruncated); err != nil {
+		return Status{}, fmt.Errorf("count library indexing: %w", err)
+	}
+	out.SourcePending += pending
+	out.SourceFailed += mailFailed
 	out.Engine, out.Detail = s.engine.State()
 	out.EngineReady, out.EngineSupported = s.EngineReady(), s.EngineSupported()
 	if m, ok := Lookup(st.Model); ok {
@@ -424,7 +461,7 @@ func (s *Service) activate(ctx context.Context, st Settings) (*active, error) {
 			return nil, err
 		}
 		s.engine.Stop()
-		return &active{emb: p, provider: true, document: prepareProviderDocument, query: func(t string) string { return t }, prepare: func(int) {}}, nil
+		return &active{emb: p, provider: true, split: true, document: prepareProviderDocument, query: func(t string) string { return t }, prepare: func(int) {}}, nil
 	}
 	model, ok := Lookup(st.Model)
 	if !ok {

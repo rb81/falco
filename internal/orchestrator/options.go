@@ -163,7 +163,8 @@ type LibraryReader interface {
 }
 
 // WithLibrary adds the library area to the chat agent's search tool and enables
-// its read_library and list_library tools. Library text is never added to a prompt on its own.
+// its read_library and list_library tools. It does not inject file text; selected
+// workspace context is loaded separately by the loop.
 func WithLibrary(r LibraryReader) LoopOption {
 	return func(l *Loop) { l.library = r }
 }
@@ -184,6 +185,7 @@ func WithMailSearch(m MailSearcher) LoopOption {
 // Searcher finds content by meaning and keyword. The embedding service is one.
 type Searcher interface {
 	SearchMode(ctx context.Context, query string, scope content.Scope, kinds []string, offset, limit int, mode string) (embed.Page, error)
+	MeaningChunkIDs(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string, error)
 }
 
 // MeaningReporter is an optional part of a Searcher: it says whether meaning

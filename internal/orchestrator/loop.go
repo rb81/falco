@@ -16,6 +16,7 @@ import (
 
 	"falco/internal/inbox"
 	"falco/internal/instructions"
+	"falco/internal/library"
 	"falco/internal/results"
 	"falco/internal/skills"
 	"falco/internal/storage"
@@ -72,6 +73,9 @@ type ConversationRequest struct {
 	// workspace, empty when it has none. It is user configuration like
 	// UserInstructions and goes to the chat agent only, never to workers.
 	WorkspaceInstructions string
+	// WorkspaceLibraryContext holds references and selected full-text files for
+	// this chat's workspace. Full text is untrusted source data and chat-only.
+	WorkspaceLibraryContext string
 	// Context is the current date, time and place note, built per request.
 	Context string
 	// VoiceInstructions is the fixed core text added while voice mode is on
@@ -125,21 +129,22 @@ type LoopConfig struct {
 
 // Loop combines a durable conversation, the gateway and an injected model.
 type Loop struct {
-	db           *sql.DB
-	gateway      *Gateway
-	model        ConversationModel
-	instructions *instructions.Store
-	workspaces   *workspaces.Store
-	config       LoopConfig
-	skills       *skills.Store
-	attachments  *attachments.Store
-	skillTools   map[string]string
-	summarizer   ctxprune.Summarizer
-	summaries    ctxprune.SummaryStore
-	timers       *timers.Service
-	recordSearch RecordSearcher
-	library      LibraryReader
-	mailSearch   MailSearcher
+	db               *sql.DB
+	gateway          *Gateway
+	model            ConversationModel
+	instructions     *instructions.Store
+	workspaces       *workspaces.Store
+	config           LoopConfig
+	skills           *skills.Store
+	attachments      *attachments.Store
+	skillTools       map[string]string
+	workspaceLibrary *library.Store
+	summarizer       ctxprune.Summarizer
+	summaries        ctxprune.SummaryStore
+	timers           *timers.Service
+	recordSearch     RecordSearcher
+	library          LibraryReader
+	mailSearch       MailSearcher
 	// voice reports whether voice mode is on for a conversation; voiceText is
 	// the fixed instruction used then. Both are set by trusted configuration.
 	voice     func(conversationID string) bool
@@ -183,7 +188,8 @@ func NewLoop(ctx context.Context, db *sql.DB, gateway *Gateway, model Conversati
 	}
 	l := &Loop{
 		db: db, gateway: gateway, model: model,
-		instructions: instructions.New(db), workspaces: workspaces.New(db), config: config,
+		instructions: instructions.New(db), workspaces: workspaces.New(db),
+		workspaceLibrary: library.New(db), config: config,
 	}
 	for _, option := range options {
 		option(l)
@@ -249,6 +255,10 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if err != nil {
 			return "", fmt.Errorf("load workspace instructions: %w", err)
 		}
+		workspaceID, err := l.workspaces.WorkspaceOf(runCtx, id)
+		if err != nil {
+			return "", fmt.Errorf("load conversation workspace: %w", err)
+		}
 		voiceText := ""
 		if l.voice != nil && l.voice(id) {
 			voiceText = l.voiceText
@@ -262,9 +272,47 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if l.autopilot != nil && l.autopilot(id) {
 			autopilotText = l.autopilotText
 		}
-		instructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) + len(workspaceText) + len(voiceText) + len(autopilotText)
+		baseInstructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) +
+			len(workspaceText) + len(voiceText) + len(autopilotText)
+		workspaceLibraryContext := ""
+		if workspaceID != "" {
+			workspaceFiles, err := l.workspaceLibrary.WorkspaceFiles(runCtx, workspaceID)
+			if err != nil {
+				return "", fmt.Errorf("list workspace Library context: %w", err)
+			}
+			if len(workspaceFiles) > 0 {
+				promptBytes, textBytes, err := workspaceLibraryContextSize(workspaceFiles)
+				if err != nil {
+					return "", err
+				}
+				remaining := l.config.MaxContextBytes - baseInstructionBytes - len(workspaceLibraryContextName)
+				if promptBytes > remaining {
+					return "", fmt.Errorf("%w: selected workspace Library context requires %d bytes; %d remain",
+						ErrLoopLimit, promptBytes+len(workspaceLibraryContextName), l.config.MaxContextBytes-baseInstructionBytes)
+				}
+				textBudget := remaining - (promptBytes - textBytes)
+				workspaceFiles, err = l.workspaceLibrary.WorkspaceContextWithBudget(runCtx, workspaceID, textBudget)
+				if err != nil {
+					return "", fmt.Errorf("load workspace Library context: %w", err)
+				}
+				workspaceLibraryContext, err = formatWorkspaceLibraryContext(workspaceFiles)
+				if err != nil {
+					return "", err
+				}
+				if len(workspaceLibraryContext)+len(workspaceLibraryContextName) > l.config.MaxContextBytes-baseInstructionBytes {
+					return "", fmt.Errorf("%w: selected workspace Library context exceeds the conversation budget", ErrLoopLimit)
+				}
+			}
+		}
+		instructionBytes := baseInstructionBytes
+		if workspaceLibraryContext != "" {
+			instructionBytes += len(workspaceLibraryContext) + len(workspaceLibraryContextName)
+		}
 		messageBudget := l.config.MaxContextBytes - instructionBytes
 		if messageBudget < 1 {
+			if workspaceLibraryContext != "" {
+				return "", fmt.Errorf("%w: selected workspace Library context and instructions exceed the conversation budget", ErrLoopLimit)
+			}
 			return "", fmt.Errorf("%w: user instructions exceed conversation context", ErrLoopLimit)
 		}
 		if _, err := l.importInboxWithBudget(runCtx, id, messageBudget, instructionBytes); err != nil {
@@ -284,7 +332,8 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 		turn, err := l.model.Next(runCtx, ConversationRequest{
 			UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText,
-			Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
+			WorkspaceLibraryContext: workspaceLibraryContext,
+			Messages:                messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 		})
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {

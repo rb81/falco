@@ -22,6 +22,9 @@ The fixed policy tells the agent to use a card whenever it shows or asks about a
 - `GET /api/refs/{type}/{id}` returns the card with secrets redacted. Unknown types, bad ids and missing items all give the same 404.
 - Text is bounded (preview 160 characters, body 20000 bytes) and the browser draws everything as plain text, never HTML.
 - A card whose item was deleted shows "no longer available".
+- File cards offer downloads only for retained originals. Historical image
+  previews are identified as processed copies; historical PDFs may have text
+  but no original. An ambiguous file ID present in both sources is rejected.
 - This is separate from generated media (`artifact:ID`, see `artifacts.md`).
 
 To add a type, register a source in `internal/app/refs.go` and an icon in `refs.js`.

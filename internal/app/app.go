@@ -13,6 +13,7 @@ import (
 	"falco/internal/records"
 	"falco/internal/recordsearch"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"falco/internal/channel"
 	"falco/internal/ctxprune"
 	"falco/internal/embed"
+	"falco/internal/fileaccess"
 	"falco/internal/guardian"
 	"falco/internal/inbox"
 	"falco/internal/inference"
@@ -328,6 +330,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.tools, a.skills = rt, skillStore
 	attStore := attachments.NewStore(db, rs)
 	a.attachments = attStore
+	chn.SetFiles(fileaccess.New(a.Library, attStore, artifacts.NewStore(db)))
 	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools, workers: ws, files: attStore},
 		rt.disp, skillStore, rt.associations(), 64, settings.LoopThreshold, runner.WithRedactorSource(redactor))
 	if err != nil {
@@ -448,11 +451,26 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(7)
+	wg.Add(8)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
+	go func() {
+		defer wg.Done()
+		inbox.RunChatIndex(ctx, a.DB, func(error) {
+			const message = "Chat search indexing failed; retrying."
+			log.Print(message)
+			a.Hub.SetError("", message)
+		})
+	}()
 	// Index mail received before search existed; later mail is indexed as it arrives.
-	go func() { defer wg.Done(); mailindex.Run(ctx, a.DB, time.Second) }()
+	go func() {
+		defer wg.Done()
+		mailindex.RunRetrying(ctx, a.DB, time.Second, 10*time.Second, func(error) {
+			const message = "Mail search indexing failed; retrying."
+			log.Print(message)
+			a.Hub.SetError("", message)
+		})
+	}()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()

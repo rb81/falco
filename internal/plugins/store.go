@@ -718,6 +718,9 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 	if old.Meta.Inbound == nil && target.Meta.Inbound != nil {
 		additions = append(additions, "receive incoming messages")
 	}
+	if !old.Meta.Attachments && target.Meta.Attachments {
+		additions = append(additions, "send file attachments")
+	}
 	// Letting the agent search a field that was private before is a new
 	// permission, so it waits for the user's approval like any other.
 	newly, _ := pluginmeta.RecordChanges(old.Meta.Records, target.Meta.Records)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/attachments"
 	"falco/internal/channel"
 	"falco/internal/contacts"
 	"falco/internal/inbox"
@@ -154,5 +155,12 @@ func TestFileRefResolvesLibraryFiles(t *testing.T) {
 	}
 	if _, err := fileCard(ctx, nil, nil, f.ID); !errors.Is(err, refs.ErrNotFound) {
 		t.Fatalf("no library: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO attachments(id, conversation_id, name, kind, mime, size, sha256, data, created_at)
+		VALUES (?, 'c1', 'collision.png', 'image', 'image/png', 1, ?, x'01', 'now')`, f.ID, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fileCard(ctx, attachments.NewStore(db, nil), lib, f.ID); !errors.Is(err, refs.ErrNotFound) {
+		t.Fatalf("ambiguous file id: %v", err)
 	}
 }

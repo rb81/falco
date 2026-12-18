@@ -109,7 +109,14 @@ function libTagsDialog(f) {
 // "" for global.
 function libUploaded(file, data, workspace) {
   if (!data.duplicate) { toast("Added " + file.name + ". It is being read."); return; }
-  if (!data.tags_changed) { toast(file.name + " is already in the Library.", "info"); return; }
+  if (!data.tags_changed) {
+    if (workspace && data.file.global) {
+      toast(file.name + " is already in the Library and remains global; no workspace link or context mode was added.", "info");
+    } else {
+      toast(file.name + " is already in the Library.", "info");
+    }
+    return;
+  }
   const where = data.file.global ? "now global" : "added to " + (Workspaces.nameOf(workspace) || "that workspace");
   toast("Already in your Library \u2013 " + where, "info");
 }

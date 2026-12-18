@@ -47,11 +47,12 @@ var (
 
 // ConsentText is the statement the user agrees to. It is stored with the
 // setting, so what was agreed to stays on record even if the wording changes.
-const ConsentText = "Text from worker results, uploaded files, plugin records and accepted mail, and every content search question, " +
+const ConsentText = "Chat messages, assistant responses and review notes, text from worker results, uploaded files, plugin records and accepted mail, and every content search question, " +
 	"is sent to the provider I chose so it can be turned into embeddings. It leaves the built-in engine, and the provider's own terms apply."
 
 // ConsentKinds lists what is sent, in the words shown in the confirm dialog.
 var ConsentKinds = []string{
+	"Chat messages, assistant responses and review notes",
 	"Worker results and fetched pages",
 	"Text of files you upload",
 	"Content fields of plugin records",
@@ -123,9 +124,11 @@ func providerTag(instance, model string) string {
 
 // providerEmbedder is the Embedder for a provider.
 type providerEmbedder struct {
-	prov     Provider
-	instance string
-	model    string
+	prov       Provider
+	instance   string
+	model      string
+	service    *Service
+	generation int64
 }
 
 // Embed sends the texts in small groups and returns one vector per text, in
@@ -133,6 +136,14 @@ type providerEmbedder struct {
 func (p *providerEmbedder) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
 	out := make([][]float32, 0, len(inputs))
 	for start := 0; start < len(inputs); start += providerBatch {
+		st, err := readSettings(ctx, p.service.db)
+		if err != nil {
+			return nil, err
+		}
+		if !st.Enabled || !st.UsesProvider() || st.ProviderInstance != p.instance || st.ProviderModel != p.model ||
+			st.Generation != p.generation || st.ProviderConsentAt == 0 || st.ProviderConsent != ConsentText {
+			return nil, ErrConsent
+		}
 		end := min(len(inputs), start+providerBatch)
 		cut := make([]string, 0, end-start)
 		for _, in := range inputs[start:end] {
@@ -156,13 +167,13 @@ func (s *Service) providerEmbedder(st Settings) (*providerEmbedder, error) {
 	if !st.UsesProvider() {
 		return nil, errors.New("no provider is selected")
 	}
-	if st.ProviderConsentAt == 0 || st.ProviderDims == 0 {
+	if st.ProviderConsentAt == 0 || st.ProviderConsent != ConsentText || st.ProviderDims == 0 {
 		return nil, ErrConsent
 	}
 	if s.prov == nil {
 		return nil, ErrNoProvider
 	}
-	return &providerEmbedder{prov: s.prov, instance: st.ProviderInstance, model: st.ProviderModel}, nil
+	return &providerEmbedder{prov: s.prov, instance: st.ProviderInstance, model: st.ProviderModel, service: s, generation: st.Generation}, nil
 }
 
 // prepareProviderDocument is the text sent for a stored chunk: the title, if

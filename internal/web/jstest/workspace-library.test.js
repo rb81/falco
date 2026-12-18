@@ -33,6 +33,10 @@ const mine = { id: "m1", name: "brief.pdf", format: "pdf", status: "ready", size
 const global = { id: "g1", name: "handbook.txt", format: "text", status: "ready", size: 10, global: true, workspaces: [], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" };
 let inWs = [mine], inGlobal = [global];
 let dup = null;
+const contextModes = new Map([["m1", "reference"], ["s1", "reference"]]);
+let failNextModeSave = false;
+let deferPageOne = false, releasePageOne = null, pageOneStarted = () => {};
+let deferModes = false, releaseModes = null, modesStarted = () => {};
 const calls = [];
 const ev = (code) => new vm.Script(code).runInContext(ctx);
 ev('Workspaces.list = [{ id: "w1", name: "Work" }, { id: "w2", name: "Home" }]');
@@ -41,10 +45,33 @@ inWs.push(shared);
 w.api = async (method, url, body) => {
   calls.push([method, url, body]);
   if (method === "GET") {
+    if (url === "/api/workspaces/w1/library-context") {
+      const response = { ok: true, data: { files: inWs.map((f) => ({ id: f.id, name: f.name, format: f.format, status: f.status, mode: contextModes.get(f.id) || "reference" })) } };
+      if (deferModes) {
+        deferModes = false;
+        modesStarted();
+        return new Promise((resolve) => { releaseModes = () => resolve(response); });
+      }
+      return response;
+    }
     const list = url.includes("workspace=global") ? inGlobal : inWs;
-    return { ok: true, data: { files: list, files_matching: list.length, files_total: 2, max_file_bytes: 100 } };
+    const query = new URLSearchParams(url.split("?")[1] || "");
+    const offset = Number(query.get("offset") || 0), limit = Number(query.get("limit") || 200);
+    const response = { ok: true, data: { files: list.slice(offset, offset + limit), files_matching: list.length, files_total: inWs.length + inGlobal.length, max_file_bytes: 100 } };
+    if (deferPageOne && offset === 200) {
+      deferPageOne = false;
+      pageOneStarted();
+      return new Promise((resolve) => { releasePageOne = () => resolve(response); });
+    }
+    return response;
   }
   if (method === "PUT") {
+    if (url.startsWith("/api/workspaces/w1/library-context/")) {
+      if (failNextModeSave) { failNextModeSave = false; return { ok: false, status: 500, data: { error: "Could not save the mode." } }; }
+      const id = url.split("/").pop();
+      contextModes.set(id, body.mode);
+      return { ok: true, data: { file_id: id, mode: body.mode } };
+    }
     const id = url.split("/").pop();
     if (body.global) { inGlobal = inGlobal.concat(inWs.filter((f) => f.id === id)); inWs = inWs.filter((f) => f.id !== id); }
     else if (body.workspaces) { inGlobal.filter((f) => f.id === id).forEach((f) => { f.global = false; f.workspaces = body.workspaces; }); inWs = inWs.concat(inGlobal.filter((f) => f.id === id)); inGlobal = inGlobal.filter((f) => f.id !== id); }
@@ -67,13 +94,39 @@ w.confirmDialog = async () => true;
   w.document.getElementById("root").append(el);
   await tick();
   check(el.querySelector("h3").textContent === "Library files", "section is titled");
-  check(calls[0][1] === "/api/library?limit=200&workspace=w1", "lists only this workspace: " + calls[0][1]);
+  check(calls[0][1] === "/api/library?limit=200&offset=0&workspace=w1", "lists the first page of this workspace: " + calls[0][1]);
   const rows = el.querySelectorAll("tbody tr");
   check(rows.length === 2 && rows[0].textContent.includes("brief.pdf") && rows[0].textContent.includes("Ready"), "file rows with status");
   const chipText = (row) => [...row.querySelectorAll(".tag-chip")].map((c) => c.textContent).join("|");
   check(chipText(rows[0]) === "Work" && chipText(rows[1]) === "Work|Home", "tags are shown as chips: " + chipText(rows[1]));
   check(!el.querySelector('button[role="combobox"][aria-label^="Available to"]'), "no workspace picker per row");
   check(el.querySelector('input[type="file"]') && [...el.querySelectorAll("button")].some((b) => b.textContent === "Add files"), "add files control");
+  check(el.querySelector('button[role="combobox"][aria-label="Chat context for brief.pdf"]').textContent.includes("Reference"),
+    "saved default mode is a labelled, accessible choice");
+  check(el.textContent.includes("untrusted data") && el.textContent.includes("Workers never receive workspace files"),
+    "mode explanation describes untrusted text and worker isolation");
+
+  // Changing a mode saves it and announces the new saved state.
+  const chooseMode = (file, label) => {
+    const btn = el.querySelector('button[role="combobox"][aria-label="Chat context for ' + file + '"]');
+    btn.click();
+    const opt = [...el.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === label);
+    opt.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+    opt.click();
+  };
+  chooseMode("brief.pdf", "Full text");
+  await tick();
+  check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/workspaces/w1/library-context/m1" && c[2].mode === "full_text"),
+    "mode choice is persisted for its workspace link");
+  check(el.querySelector('button[role="combobox"][aria-label="Chat context for brief.pdf"]').textContent.includes("Full text") &&
+    el.textContent.includes("Saved. New replies use this mode."), "saved mode remains visible and announced");
+
+  // A failed mode save restores the last saved value and shows an inline error.
+  failNextModeSave = true;
+  chooseMode("brief.pdf", "Reference");
+  await tick();
+  check(el.querySelector('button[role="combobox"][aria-label="Chat context for brief.pdf"]').textContent.includes("Full text") &&
+    el.querySelector('[role="alert"]').textContent.includes("Could not save the mode."), "failed mode save reverts with an inline error");
 
   // Upload is tagged with this workspace.
   const input = el.querySelector('input[type="file"]');
@@ -110,6 +163,18 @@ w.confirmDialog = async () => true;
   input.dispatchEvent(new w.Event("change"));
   await tick();
   check(toasts.includes("Already in your Library \u2013 added to Work"), "duplicate toast: " + JSON.stringify(toasts));
+  dup = null;
+
+  // A duplicate global file stays global instead of claiming a workspace link.
+  const linkUpdates = calls.filter((c) => c[0] === "PUT" && c[1].startsWith("/api/library/")).length;
+  dup = { duplicate: true, tags_changed: false, file: { ...global, global: true, workspaces: [] } };
+  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  input.dispatchEvent(new w.Event("change"));
+  await tick();
+  check(toasts.some((text) => text.includes("remains global; no workspace link or context mode was added")),
+    "duplicate global upload truthfully reports that workspace context was not added");
+  check(calls.filter((c) => c[0] === "PUT" && c[1].startsWith("/api/library/")).length === linkUpdates,
+    "duplicate global upload does not silently change its tags");
   dup = null;
 
   // Delete a file outright.
@@ -161,6 +226,78 @@ w.confirmDialog = async () => true;
   calls.length = 0;
   await openDelete();
   check(asked === "Delete this workspace?" && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1"), "workspace deletion keeps files with a plain confirmation");
+
+  // Every linked file remains manageable beyond the first 200-file page.
+  inWs = Array.from({ length: 401 }, (_, i) => ({
+    id: "page-" + i, name: "page-" + String(i + 1).padStart(3, "0") + ".txt",
+    format: "text", status: "ready", size: 10, global: false, workspaces: ["w1"],
+    chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z",
+  }));
+  contextModes.clear();
+  for (const f of inWs) contextModes.set(f.id, "reference");
+  const scheduledTicks = [];
+  const nativeSetTimeout = w.setTimeout.bind(w);
+  w.setTimeout = (callback, delay, ...args) => {
+    if (delay === 3000 || delay === 15000) { scheduledTicks.push(callback); return scheduledTicks.length; }
+    return nativeSetTimeout(callback, delay, ...args);
+  };
+  const paged = ev("Workspaces").libraryPanel("w1");
+  w.document.getElementById("root").append(paged);
+  await tick();
+  check(paged.querySelectorAll("tbody tr").length === 200 &&
+    paged.querySelector(".pager-status").textContent === "1–200 of 401",
+  "first page shows its range and does not hide linked files");
+  paged.querySelector('.pager button[aria-label="Next page"]').click();
+  await tick();
+  check(paged.querySelectorAll("tbody tr").length === 200 &&
+    paged.querySelector(".pager-status").textContent === "201–400 of 401" &&
+    paged.querySelector('button[role="combobox"][aria-label="Chat context for page-201.txt"]'),
+  "next page exposes linked files and their context modes");
+
+  // A delayed poll for page two must not replace the later page-three view.
+  let startPagePoll;
+  const pagePollStarted = new Promise((resolve) => { startPagePoll = resolve; });
+  pageOneStarted = startPagePoll;
+  deferPageOne = true;
+  Object.defineProperty(w.document, "hidden", { configurable: true, value: false });
+  const pollPageTwo = scheduledTicks.shift()();
+  await pagePollStarted;
+  paged.querySelector('.pager button[aria-label="Next page"]').click();
+  await tick();
+  check(paged.querySelectorAll("tbody tr").length === 1 &&
+    paged.textContent.includes("page-401.txt") &&
+    paged.querySelector(".pager-status").textContent === "401–401 of 401",
+  "later page request updates the list first");
+  releasePageOne();
+  await pollPageTwo;
+  await tick();
+  check(paged.querySelectorAll("tbody tr").length === 1 &&
+    paged.textContent.includes("page-401.txt") &&
+    paged.querySelector(".pager-status").textContent === "401–401 of 401",
+  "older poll response cannot overwrite the user's later page");
+
+  // A poll that captured old modes before a save cannot repaint them afterward.
+  let startModePoll;
+  const modePollStarted = new Promise((resolve) => { startModePoll = resolve; });
+  modesStarted = startModePoll;
+  deferModes = true;
+  const pollOldModes = scheduledTicks.shift()();
+  await modePollStarted;
+  const lastMode = paged.querySelector('button[role="combobox"][aria-label="Chat context for page-401.txt"]');
+  lastMode.click();
+  const fullText = [...paged.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === "Full text");
+  fullText.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+  fullText.click();
+  await tick();
+  check(calls.some((c) => c[0] === "PUT" &&
+    c[1] === "/api/workspaces/w1/library-context/page-400" && c[2].mode === "full_text"),
+  "context mode remains savable for files beyond the first page");
+  releaseModes();
+  await pollOldModes;
+  await tick();
+  check(paged.querySelector('button[role="combobox"][aria-label="Chat context for page-401.txt"]').textContent.includes("Full text") &&
+    paged.textContent.includes("Saved. New replies use this mode."),
+  "pre-save poll cannot repaint the saved mode or clear its feedback");
 
   console.log("workspace-library.test.js: " + n + " checks passed");
   process.exit(0);

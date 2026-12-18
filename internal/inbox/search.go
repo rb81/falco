@@ -63,7 +63,7 @@ func Search(ctx context.Context, db *sql.DB, conversationID, query string, after
 		length(CAST(t.content AS BLOB)) > ?
 		FROM conversation_turns_fts f JOIN conversation_turns t ON t.id = f.rowid
 		WHERE conversation_turns_fts MATCH ? AND t.conversation_id = ? AND t.id > ?
-		AND t.kind NOT IN ('call', 'tool')
+		AND t.kind IN ('user', 'assistant', 'review') AND coalesce(t.name, '') = '' AND (t.kind <> 'assistant' OR trim(t.content) <> 'NO_REPLY')
 		ORDER BY t.id LIMIT ?`, SearchMaxExcerptBytes+1, SearchMaxExcerptBytes,
 		strings.Join(words, " AND "), conversationID, afterID, limit)
 	if err != nil {

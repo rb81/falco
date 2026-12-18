@@ -306,12 +306,12 @@ func (s *Server) sameOriginAPI(next http.Handler) http.Handler {
 	})
 }
 
-// mediaFetch reports whether r is a plain read of an artifact made by the page
-// itself. An <img> or <audio> element cannot add the marker header, so for
-// this one read-only path the browser's own Fetch Metadata header stands in
-// for it: it must say the request came from this same origin.
+// mediaFetch permits same-origin browser media and file links, which cannot
+// add the API marker header. The session gate still applies.
 func (s *Server) mediaFetch(r *http.Request) bool {
-	return r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/artifacts/") || strings.HasPrefix(r.URL.Path, "/api/attachments/")) &&
+	libraryContent := strings.HasPrefix(r.URL.Path, "/api/library/") && strings.HasSuffix(r.URL.Path, "/content") &&
+		!strings.Contains(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/library/"), "/content"), "/")
+	return r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/artifacts/") || strings.HasPrefix(r.URL.Path, "/api/attachments/") || libraryContent) &&
 		r.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 

@@ -16,6 +16,7 @@ import (
 	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
+	"falco/internal/timers"
 	"falco/internal/toolpolicy"
 )
 
@@ -112,7 +113,24 @@ func (c *Client) Perform(ctx context.Context, instanceID, op string, args []byte
 	if !ok || !pluginmeta.AccessAllows(Adapter, inst.Access, class) {
 		return "", ErrToolDenied
 	}
+	if err := c.checkOperation(ctx, inst, p, op); err != nil {
+		return "", err
+	}
 	return c.run(ctx, inst, p, op, args, key)
+}
+
+// checkOperation repeats the stored tool-approval gate for deferred operations.
+func (c *Client) checkOperation(ctx context.Context, inst plugins.Instance, p plugins.Plugin, op string) error {
+	tools, err := Tools(inst.ID, inst.Name, inst.Access, p.Meta)
+	if err != nil {
+		return err
+	}
+	for _, tool := range tools {
+		if tool.Name == op {
+			return c.checkApproved(ctx, inst, p, tool)
+		}
+	}
+	return ErrToolDenied
 }
 
 // Schedulable reports whether an operation of the instance may be scheduled:
@@ -252,9 +270,10 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 			Name           string `json:"name"`
 			Role           string `json:"role"`
 		} `json:"recipients"`
-		Subject   string `json:"subject"`
-		Body      string `json:"body"`
-		InReplyTo int64  `json:"in_reply_to"`
+		Subject     string        `json:"subject"`
+		Body        string        `json:"body"`
+		InReplyTo   int64         `json:"in_reply_to"`
+		Attachments []fileRequest `json:"attachments"`
 	}
 	if err := decodeStrict(args, &in); err != nil {
 		return Message{}, invalid("%v", err)
@@ -264,6 +283,12 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 	}
 	if in.InReplyTo > 0 && !p.Meta.Replies {
 		return Message{}, invalid("this channel cannot send replies")
+	}
+	if len(in.Attachments) > 0 && !p.Meta.Attachments {
+		return Message{}, invalid("this channel cannot send attachments")
+	}
+	if len(in.Attachments) > MaxSendFiles {
+		return Message{}, invalid("at most %d attachments are allowed", MaxSendFiles)
 	}
 	if len(in.Recipients) == 0 || len(in.Recipients) > MaxRecipients {
 		return Message{}, invalid("give between 1 and %d recipients", MaxRecipients)
@@ -275,6 +300,10 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 		return Message{}, err
 	}
 	m := Message{PluginID: inst.PluginID, InstanceID: inst.ID, Direction: "out", Subject: in.Subject, Body: in.Body, ReplyTo: in.InReplyTo}
+	for _, file := range in.Attachments {
+		m.Attachments = append(m.Attachments, SendFile{Source: file.Source, ID: file.ID, Name: file.Name,
+			MIME: file.MIME, SHA256: file.SHA256, expectedSize: file.Size})
+	}
 	seen := map[string]bool{}
 	hasTo := false
 	for _, r := range in.Recipients {
@@ -348,6 +377,14 @@ func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plug
 	if err := c.checkReply(ctx, p, &m); err != nil {
 		return nil, err
 	}
+	if err := c.resolveFiles(ctx, m.Attachments); err != nil {
+		return nil, err
+	}
+	if timerID := timers.TimerID(ctx); timerID > 0 && len(m.Attachments) > 0 {
+		if err := c.store.loadFileData(ctx, "channel_timer_files", "timer_id", timerID, m.Attachments); err != nil {
+			return nil, err
+		}
+	}
 	approved := true
 	for _, r := range m.Recipients {
 		ct, _, err := c.store.Contacts.Touch(ctx, inst.PluginID, inst.ID, r.IdentifierType, r.Identifier, r.Name, contacts.SourceOutbound)
@@ -398,9 +435,12 @@ func (c *Client) checkReply(ctx context.Context, p plugins.Plugin, m *Message) e
 	if m.ReplyTo == 0 {
 		return nil
 	}
-	parent, err := c.store.GetMessage(ctx, m.ReplyTo)
-	if err != nil || parent.Direction != "in" || parent.Status != MsgReceived {
+	parent, err := c.store.GetReceivedMessage(ctx, m.ReplyTo)
+	if errors.Is(err, ErrNotFound) {
 		return invalid("there is no received message with that id")
+	}
+	if err != nil {
+		return err
 	}
 	if parent.InstanceID != m.InstanceID {
 		_, pp, err := c.instance(ctx, parent.InstanceID)
@@ -458,12 +498,20 @@ func (c *Client) Test(ctx context.Context, instanceID, identifier string) (any, 
 // uncertain and never retried automatically.
 func (c *Client) deliver(ctx context.Context, inst plugins.Instance, m Message) (any, error) {
 	req := map[string]any{"recipients": m.Recipients, "subject": m.Subject, "body": m.Body, "idempotency_key": m.IdempotencyKey}
+	metadata, files, err := c.transportFiles(ctx, m)
+	if err != nil {
+		recordErr := c.store.SetMessage(context.WithoutCancel(ctx), m.ID, []string{MsgSending}, MsgFailed, "", err.Error())
+		return nil, errors.Join(err, recordErr)
+	}
+	if len(metadata) > 0 {
+		req["attachments"] = metadata
+	}
 	if m.ReplyTo > 0 {
 		if parent, err := c.store.GetMessage(ctx, m.ReplyTo); err == nil && parent.ProviderRef != "" {
 			req["reply_ref"] = parent.ProviderRef
 		}
 	}
-	raw, err := c.invoke(ctx, inst, OpSend, req)
+	raw, err := c.invokeWithFiles(ctx, inst, OpSend, req, c.opts.CallTimeout, files)
 	// The outcome is recorded even if the caller's context ended meanwhile.
 	rec := context.WithoutCancel(ctx)
 	if err != nil {
@@ -471,26 +519,26 @@ func (c *Client) deliver(ctx context.Context, inst plugins.Instance, m Message) 
 		if errors.Is(err, ErrUncertain) || errors.Is(err, ErrTimeout) || errors.Is(err, context.Canceled) {
 			status = MsgUncertain
 		}
-		_ = c.store.SetMessage(rec, m.ID, []string{MsgSending}, status, "", err.Error())
-		return nil, err
+		recordErr := c.store.SetMessage(rec, m.ID, []string{MsgSending}, status, "", err.Error())
+		return nil, errors.Join(err, recordErr)
 	}
 	var out struct {
 		ProviderRef string `json:"provider_ref"`
 	}
 	if err := decodeStrict(raw, &out); err != nil || len(out.ProviderRef) > 200 || !utf8.ValidString(out.ProviderRef) {
-		_ = c.store.SetMessage(rec, m.ID, []string{MsgSending}, MsgUncertain, "", "the provider reply was not understood")
-		return nil, fmt.Errorf("%w: send reply", ErrMalformed)
+		recordErr := c.store.SetMessage(rec, m.ID, []string{MsgSending}, MsgUncertain, "", "the provider reply was not understood")
+		return nil, errors.Join(ErrUncertain, fmt.Errorf("%w: send reply", ErrMalformed), recordErr)
 	}
 	if err := c.store.SetMessage(rec, m.ID, []string{MsgSending}, MsgSent, out.ProviderRef, ""); err != nil {
-		return nil, err
+		return nil, errors.Join(ErrUncertain, fmt.Errorf("record accepted send: %w", err))
 	}
 	return map[string]any{"message_id": m.ID, "status": MsgSent}, nil
 }
 
 // Release sends a held message after the user approved it. It needs every
 // recipient to be an approved contact now, and moves the message out of "held"
-// atomically so two clicks cannot send twice. The user's decision stands even
-// if the instance's access level has since been lowered.
+// atomically so two clicks cannot send twice. Current access, plugin approval
+// and attachment availability are checked before accepting the decision.
 func (c *Client) Release(ctx context.Context, id int64) error {
 	m, err := c.store.GetMessage(ctx, id)
 	if err != nil {
@@ -502,12 +550,24 @@ func (c *Client) Release(ctx context.Context, id int64) error {
 	if m.Status != MsgHeld {
 		return fmt.Errorf("%w: it is %s", ErrNotReleasable, m.Status)
 	}
-	inst, _, err := c.instance(ctx, m.InstanceID)
+	inst, p, err := c.instance(ctx, m.InstanceID)
 	if err != nil {
 		return fmt.Errorf("%w: its channel is not installed", ErrNotReleasable)
 	}
 	if !inst.Enabled {
 		return ErrDisabled
+	}
+	if inst.ApprovedDigest != inst.PluginDigest || !pluginmeta.AccessAllows(Adapter, inst.Access, pluginmeta.ClassSend) {
+		return ErrToolDenied
+	}
+	if err := c.checkOperation(ctx, inst, p, OpSend); err != nil {
+		return err
+	}
+	if len(m.Attachments) > 0 && !p.Meta.Attachments {
+		return ErrUnsupported
+	}
+	if err := c.resolveFiles(ctx, m.Attachments); err != nil {
+		return err
 	}
 	for _, r := range m.Recipients {
 		ct, _, err := c.store.Contacts.Touch(ctx, m.PluginID, m.InstanceID, r.IdentifierType, r.Identifier, "", contacts.SourceOutbound)

@@ -59,3 +59,12 @@ and refs, and out-of-range pages are refused with `ErrInvalid`. Stored text is
 untrusted data: whatever shows it to a model must say so.
 
 Vectors, hybrid search and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)); accepted mail under kind `mail` ([mail-search.md](mail-search.md)); Library files under kind `library` ([library.md](library.md)).
+
+Chat user and assistant turns and user-written review notes use kind `chat`,
+with the turn ID as ref and conversation ID as thread. A durable bounded worker
+backfills older turns while their existing keyword index remains available.
+Edits, rewinds and deletion remove old chunks and vectors; changed turns queue
+again. Empty, invalid and oversized turns are reported rather than silently
+claimed as indexed. Events, worker handoff notices, the `NO_REPLY` sentinel, calls and tool results are
+not indexed as chat text. Contact notes belong to the contacts store; skills,
+preferences and instructions are configuration, not general content sources.

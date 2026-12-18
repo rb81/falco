@@ -13,10 +13,33 @@ A workspace groups chats and gives the chat agent extra instructions in them.
 ## What the agent sees
 
 Order: fixed policy, core, personality, general instructions, then the
-workspace instructions as a separate labelled message. They are user
-configuration: they cannot approve tools or widen permissions. They count in
-the context budget like other instruction text, and are read again on every
-model call.
+workspace instructions and selected Library context as separate labelled
+messages. Workspace instructions are user configuration: they cannot approve
+tools or widen permissions. Library references identify files that the chat
+agent can access through its existing authenticated Library tools; Full text
+adds the complete extracted text as untrusted source data, never as instructions.
+Both are read again on every model call and count against the context budget.
+
+## Library files in chats
+
+Every workspace/file link has an independent **Reference** or **Full text**
+mode in the workspace settings. Reference is the default, including for links
+that existed before this setting. Reference mode adds a compact file reference;
+Full text adds all of the extracted text. A shared file can use different modes
+in different workspaces.
+
+Full text fails before inference if conversion is queued, active or failed, if
+the extracted text is missing or incomplete, or if the selected context does not
+fit the configured budget. It is never truncated or silently replaced by a
+reference. Re-indexing preserves the chosen mode but pauses Full text until the
+new extraction is ready. Unlinking a file or deleting its workspace removes
+that link's mode; deleting the file removes all its links and modes. A chat with no workspace gets no
+workspace Library context; moving a chat changes its context on its next model
+call. Workers never receive workspace files automatically.
+
+The Library files section explains both modes and provides a labelled,
+keyboard-operable choice for each linked file. A successful change is saved
+immediately; failures stay visible beside the choice.
 
 ## Workers never see them
 
@@ -56,4 +79,5 @@ succeeds or changes nothing. Moving one chat at a time still works from the chat
 header.
 
 The workspace settings dialog has a Library files section to add, remove and re-tag the workspace's files; see [library](library.md).
-Links organize files; all chats can read every Library file.
+Links organize files and choose what chats in that workspace receive; all
+chats can still read every Library file through the existing tools.

@@ -49,7 +49,7 @@ async function searchTab(box) {
   }
 
   const model = () => d.models.find((m) => m.id === d.model) || d.models[0];
-  const working = () => d.enabled && !d.paused && (d.pending > 0 || d.reindexing) && d.engine !== "error";
+  const working = () => d.enabled && !d.paused && (d.pending > 0 || d.chat_pending > 0 || d.source_pending > 0 || d.reindexing) && d.engine !== "error";
   const remote = () => d.provider === "inference";
   const downloading = () => d.download && !d.download.finished;
 
@@ -72,13 +72,13 @@ async function searchTab(box) {
     if (remote()) {
       return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
         body: [settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
-          h("p", { class: "notice warn" }, "An inference provider is in use: the text listed below is sent to it to be embedded. Switch back to this computer to stop that.")] });
+          h("p", { class: "notice warn" }, d.provider_consent_valid ? "An inference provider is in use: the text listed below is sent to it to be embedded. Switch back to this computer to stop that." : "Provider requests are blocked until you renew consent below.")] });
     }
     return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
       body: [
         settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
         h("div", { class: "form-grid" }, field("Model", pick.el, m.name + ", " + searchSize(m.bytes) + ", " + m.licence + (m.note ? ". " + m.note : ".")), field("Vector size", dimsPick.el, "The default suits most people.")),
-        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Only content that agents and workers may search is embedded, including the sender, subject and text of mail you have accepted (never held or rejected mail); secrets and plugin settings are not.")] });
+        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Searchable content includes accepted mail; held or rejected mail and plugin settings are excluded. Content is not automatically redacted.")] });
   }
 
   // modelCard shows whether the engine and the model file are on disk and
@@ -119,17 +119,25 @@ async function searchTab(box) {
     let pillEl;
     if (!d.enabled) pillEl = pill("Off");
     else if (d.paused) pillEl = pill("Paused", "warn");
+    else if ((remote() && !d.provider_consent_valid) || (!remote() && (!d.engine_ready || !model().present))) pillEl = pill("Unavailable", "warn");
     else if (d.engine === "error") pillEl = pill("Problem", "bad");
     else if (d.reindexing) pillEl = pill("Re-indexing", "info");
-    else if (d.pending > 0) pillEl = pill("Indexing", "info");
+    else if (d.failed || d.skipped || d.chat_failed || d.chat_skipped || d.source_failed || d.source_truncated) pillEl = pill("Incomplete", "warn");
+    else if (d.pending > 0 || d.chat_pending > 0 || d.source_pending > 0) pillEl = pill("Indexing", "info");
     else pillEl = pill("Up to date", "ok");
     const body = [
       h("div", { class: "status-line" }, pillEl, h("span", { class: "hint" }, done + " of " + total + " pieces embedded" + (bits.length ? " · " + bits.join(" · ") : ""))),
       d.enabled && total ? h("progress", { max: total, value: done, "aria-label": "Indexing progress" }) : null,
       d.engine === "error" ? h("p", { class: "notice bad", role: "alert" }, "The embedding engine could not run: " + (d.detail || d.last_error || "unknown reason") + ". Search uses keywords until it works.") : null,
       d.enabled && d.engine !== "error" && d.last_error ? h("p", { class: "notice warn", role: "status" }, d.last_error) : null,
-      d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + " pieces could not be embedded. They are still found by keyword. " + Object.entries(d.failures || {}).map(([k, n]) => n + "× " + k).join("; ")) : null,
+      d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + " pieces could not be embedded. They are still found by keyword.") : null,
+      d.chat_failed ? h("p", { class: "notice warn", role: "status" }, d.chat_failed + " chat turns could not be indexed for meaning search.") : null,
+      (d.failed || d.chat_failed) && Object.keys(d.failures || {}).length ? h("p", { class: "hint" }, Object.entries(d.failures).map(([k, n]) => n + "× " + k).join("; ")) : null,
+      d.mail_failed ? h("p", { class: "notice warn", role: "status" }, d.mail_failed + " accepted messages could not be indexed. Falco will retry them.") : null,
+      d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null,
       settingsFacts([["Pieces stored", String(d.total)], ["Embedded", String(d.done)], ["Waiting", String(d.pending)], ["Empty, skipped", String(d.skipped)], ["Failed", String(d.failed)],
+        ["Chat turns waiting", String(d.chat_pending)], ["Chat turns skipped", String(d.chat_skipped)], ["Chat turns failed", String(d.chat_failed)],
+        ["Other sources waiting", String(d.source_pending)], ["Other sources failed", String(d.source_failed)], ["Sources truncated", String(d.source_truncated)],
         ["Received mail indexed", d.mail_indexed + " of " + d.mail_total]])];
     const clear = button("Clear embeddings", async (e) => {
       if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
@@ -140,7 +148,7 @@ async function searchTab(box) {
       ? button(d.paused ? "Resume" : "Pause", (e) => act(e.currentTarget, "…", "PUT", "/api/embeddings", { paused: !d.paused }, d.paused ? "Indexing resumed." : "Indexing paused. Search keeps using what is already embedded."), "")
       : null;
     const foot = [clear, pause,
-      d.failed ? button("Retry failed", (e) => act(e.currentTarget, "…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null];
+      d.failed || d.chat_failed || d.mail_failed ? button("Retry failed", (e) => act(e.currentTarget, "…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null];
     return card({ title: "Index", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 
@@ -165,7 +173,9 @@ async function searchTab(box) {
   // leaves this computer only after the user has run the test, ticked the box
   // and confirmed.
   function providerCard() {
-    const stateLine = remote()
+    const stateLine = remote() && !d.provider_consent_valid
+      ? h("p", { class: "notice warn", role: "status" }, "Consent must be renewed before chat text or search questions can be sent. Test the provider and agree below, or switch back to this computer.")
+      : remote()
       ? h("div", { class: "status-line" }, pill("Inference provider", "warn"), h("span", { class: "hint" }, "Text is sent to " + d.provider_instance + " (" + d.provider_model + "). Agreed " + new Date(d.provider_consent_at * 1000).toLocaleDateString() + "."))
       : h("div", { class: "status-line" }, pill("This computer", "ok"), h("span", { class: "hint" }, "Nothing is sent anywhere. This is the default."));
     const out = slotEl();
@@ -221,13 +231,13 @@ async function searchTab(box) {
     }, "");
     const form = h("form", { class: "stack", "aria-label": "Inference embedding provider" },
       h("div", { class: "form-grid" }, provSlot, modelSlot),
-      out, h("div", { class: "notice warn" }, h("p", {}, "If you use this, text leaves this computer and goes to the provider. Check that you trust it, even if it runs on your own network:"), kinds), agree.el,
+      out, h("div", { class: "notice warn" }, h("p", {}, "Text leaves this computer and goes to the provider without automatic redaction. Check that you trust it, even if it runs on your own network:"), kinds), agree.el,
       h("div", { class: "record-actions" }, test, save));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const ok = await confirmDialog("Send your text to this provider?", "Text will leave this computer: " + d.consent_kinds.join("; ") + ". Everything already indexed is cleared and embedded again by the provider. Keyword search keeps working meanwhile.", "Send text and re-index", true);
+      const ok = await confirmDialog("Send your text to this provider?", "Text will leave this computer: " + d.consent_kinds.join("; ") + ". Changing provider or model clears existing embeddings. Keyword search keeps working.", "Send text", true);
       if (!ok) return;
-      await act(save, "Saving…", "PUT", "/api/embeddings", { provider: "inference", choice: { instance, model: modelName, consent: agree.box.checked } }, "Provider saved. Re-indexing started.");
+      await act(save, "Saving…", "PUT", "/api/embeddings", { provider: "inference", choice: { instance, model: modelName, consent: agree.box.checked } }, "Provider settings saved.");
     });
     const back = remote() ? button("Switch back to this computer", async (e) => {
       if (await confirmDialog("Stop sending text?", "Your agreement is withdrawn. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true)) {

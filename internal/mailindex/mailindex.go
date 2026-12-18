@@ -209,6 +209,10 @@ func Backfill(ctx context.Context, db *sql.DB, before int64, limit int) (done, f
 		}
 		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, 0, 0, wrap(err)
+	}
 	if err := rows.Close(); err != nil {
 		return 0, 0, 0, wrap(err)
 	}
@@ -218,8 +222,15 @@ func Backfill(ctx context.Context, db *sql.DB, before int64, limit int) (done, f
 		}
 		lowest = id
 		if err := syncOne(ctx, db, id); err != nil {
+			if _, saveErr := db.ExecContext(ctx, `INSERT INTO mail_index_failures(message_id,reason) VALUES(?,'could not index accepted mail')
+ ON CONFLICT(message_id) DO UPDATE SET reason=excluded.reason`, id); saveErr != nil {
+				return done, failed, lowest, wrap(saveErr)
+			}
 			failed++
 			continue
+		}
+		if _, err := db.ExecContext(ctx, `DELETE FROM mail_index_failures WHERE message_id=?`, id); err != nil {
+			return done, failed, lowest, wrap(err)
 		}
 		done++
 	}
@@ -229,18 +240,51 @@ func Backfill(ctx context.Context, db *sql.DB, before int64, limit int) (done, f
 // Run indexes all existing accepted mail in the background, in small steps with
 // a pause between them so chat and the embedding queue are not starved, then
 // returns. The chunks it creates are embedded by the normal queue.
-func Run(ctx context.Context, db *sql.DB, pause time.Duration) {
+func Run(ctx context.Context, db *sql.DB, pause time.Duration) error {
 	var cursor int64
 	for {
 		_, _, lowest, err := Backfill(ctx, db, cursor, BatchSize)
-		if err != nil || lowest == 0 {
-			return
+		if err != nil {
+			return err
+		}
+		if lowest == 0 {
+			return nil
 		}
 		cursor = lowest
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-time.After(pause):
+		}
+	}
+}
+
+// FailureCount reports unresolved backfill failures for currently eligible mail.
+func FailureCount(ctx context.Context, db *sql.DB) (int, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM mail_index_failures f JOIN channel_messages m ON m.id=f.message_id
+ WHERE `+acceptedSQL+` AND NOT EXISTS (SELECT 1 FROM content_items i WHERE i.kind=? AND i.ref=m.instance_id || '/' || m.id)`, Kind).Scan(&n)
+	return n, wrap(err)
+}
+
+// RunRetrying repeats bounded backfill passes so transient failures recover
+// without an application restart. Permanent failures remain visible in status.
+func RunRetrying(ctx context.Context, db *sql.DB, pause, retry time.Duration, report func(error)) {
+	reported := false
+	for ctx.Err() == nil {
+		err := Run(ctx, db, pause)
+		if err != nil && ctx.Err() == nil && !reported {
+			if report != nil {
+				report(err)
+			}
+			reported = true
+		} else if err == nil {
+			reported = false
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retry):
 		}
 	}
 }

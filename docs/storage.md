@@ -63,6 +63,14 @@ Version 31 adds `channel_messages.auth` (the sender checks a plugin reported; em
 Version 30 adds `channel_messages.reply_to` (the received message a reply answers) and `inbox_messages.event` (1 for an event; see [inbox](inbox.md)).
 
 Version 29 adds `attachments` (uploaded files; see [attachments](attachments.md)) and `worker_attachments` (the files handed to a worker).
+
+Version 47 adds durable chat-index progress and queue tables, source-change
+triggers and mail-index failure reporting. Version 48 adds per-workspace Library
+link modes, defaulting existing links to `reference`. Version 49 adds
+`attachment_originals`, separate from model images and PDF text. Historical files
+have no original row; deleting an attachment removes it. Version 50 stores
+immutable outgoing file bytes beside messages and timers. Snapshot writes share
+their owner's transaction and snapshots are deleted with that owner.
 Version 20 lets `model_roles` hold a `guardian` role, adds the message states
 `quarantined` and `received` and a `verdict` column to `channel_messages`, and
 adds `channel_cursors` (one saved fetch position per instance, deleted with it).

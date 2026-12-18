@@ -144,4 +144,13 @@ func TestEmbeddingProviderEndpoints(t *testing.T) {
 	if code, st = call(t, s, "PUT", "/api/embeddings", strings.Replace(save, "%s", "true", 1)); code != 200 || st.Provider != "inference" || st.ProviderInstance != "p1" || st.ProviderDims != 4 || !st.Reindexing {
 		t.Fatalf("tested save: %d %+v", code, st)
 	}
+	if !st.ProviderConsentValid || !strings.Contains(st.ConsentText, "Chat") {
+		t.Fatalf("current consent not reported: %+v", st)
+	}
+	if _, err := s.d.DB.Exec(`UPDATE embed_settings SET provider_consent='earlier categories'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, st = call(t, s, "GET", "/api/embeddings", ""); code != 200 || st.ProviderConsentValid {
+		t.Fatalf("stale consent not reported: %d %+v", code, st)
+	}
 }

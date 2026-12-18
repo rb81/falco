@@ -45,6 +45,7 @@ func TestChannelMetadata(t *testing.T) {
 		"port not integer":   strings.Replace(channelHead+channelBody, "name: port, label: Port, type: integer", "name: port, label: Port, type: string", 1),
 		"secret unbound":     strings.Replace(channelHead+channelBody, "  socket_secrets: [password]\n", "", 1),
 		"actions elsewhere":  strings.Replace(channelHead, "adapter: channel", "adapter: calendar", 1) + "permissions:\n  helpers: [log]\nactions: []\n",
+		"files elsewhere":    strings.Replace(channelHead, "adapter: channel", "adapter: calendar", 1) + "permissions:\n  helpers: [log]\nattachments: true\n",
 	}
 	for name, src := range bad {
 		t.Run(name, func(t *testing.T) {

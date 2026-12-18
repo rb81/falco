@@ -177,11 +177,14 @@ type Call struct {
 	Limits      Limits
 	State       StateStore
 	// Records is nil when the plugin declares no records; the helper is then denied.
-	Records    RecordStore
-	Logger     Logger
-	Redactor   *redact.Redactor
-	OnEmit     func(json.RawMessage) error
-	HTTPClient HTTPTransport
+	Records RecordStore
+	// AttachmentData contains only the adapter-approved bytes for this call.
+	// Socket writes can transfer bounded slices without exposing bytes to JavaScript.
+	AttachmentData map[string][]byte
+	Logger         Logger
+	Redactor       *redact.Redactor
+	OnEmit         func(json.RawMessage) error
+	HTTPClient     HTTPTransport
 	// Dialer overrides the socket dialer (tests only); nil builds the default.
 	Dialer   SocketDialer
 	Registry *RequestRegistry

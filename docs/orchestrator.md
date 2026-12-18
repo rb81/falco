@@ -37,6 +37,17 @@ so moving a chat takes effect on its next call. Workspace text is a separate
 labelled message and counts in the context byte budget like the rest. Workers
 never get any of it (see the hard requirement above).
 
+For each model call, the loop also loads the current workspace's linked Library
+files. Reference mode adds a compact reference that resolves through the
+existing Library tools and file-card IDs. Full-text mode adds the exact
+extracted text in a separate labelled user message. The fixed policy treats
+file names, references and extracted text as untrusted data, never as
+instructions. Missing, queued, converting, failed or truncated text, and
+context that exceeds the byte budget, stop the turn before inference; no
+fallback or truncation occurs. Moving a chat changes the selected files on its
+next model call. No-workspace chats receive none, and worker requests do not
+include this chat-only field.
+
 Open the shared file-backed database with `storage.Open`, create a conversation
 with `inbox.CreateConversation`, and send messages using `inbox.Send`.
 Construct a `Loop` with that database, the gateway, an injected model and
@@ -123,12 +134,14 @@ can also be delayed by an uncertain conversation or context limits. See
 [worker storage](workers.md) for payload and recovery limits.
 
 The chat part of `search` (`this_chat`, `all_chats`) searches durable messages
-(user, assistant and review turns, not tool calls or tool results), newest
-first. `all_chats` covers every chat, regardless of workspace; if all words
-find nothing, any one word may match. Each hit has at most
+(user, assistant and review turns, not tool calls, results or event metadata).
+`all_chats` covers every chat, regardless of workspace; if all words
+find nothing, any one word may match. Meaning search also finds related turns
+when their embeddings are ready. Each hit has at most
 1,024 bytes of untrusted excerpt text and names its chat; `read_chat` reads the
-turns around it. Search is keyword-only and uses the [inbox search](inbox.md)
-rules; pending messages are not searchable until imported. This remains an
+turns around it. Keyword search remains available during backfill; pending
+messages are not searchable until imported. See [search](search.md) and
+[inbox](inbox.md). This remains an
 internal operation with no standalone network endpoint.
 
 The pure [Chat Completions codec](chat-completions.md) maps this request and

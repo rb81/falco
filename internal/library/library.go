@@ -558,8 +558,8 @@ const maxTags = 200
 
 // SetWorkspaces replaces a file's tags with the given workspaces. An empty
 // list makes the file global. Global and workspace tags never coexist: a
-// global file has no tag rows. Search scope reads the tags, so the change
-// applies at once with no re-indexing.
+// global file has no tag rows. Search visibility checks these tags directly,
+// so changes apply without re-indexing. Existing links keep their context modes.
 func (s *Store) SetWorkspaces(ctx context.Context, id string, workspaces []string) error {
 	if len(workspaces) > maxTags {
 		return ErrInvalid
@@ -583,11 +583,37 @@ func (s *Store) SetWorkspaces(ctx context.Context, id string, workspaces []strin
 	if err := fileExists(ctx, tx, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM library_file_workspaces WHERE file_id = ?`, id); err != nil {
-		return fmt.Errorf("tag library file: %w", err)
+	rows, err := tx.QueryContext(ctx, `SELECT workspace_id FROM library_file_workspaces WHERE file_id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("read library file tags: %w", err)
+	}
+	var current []string
+	for rows.Next() {
+		var workspace string
+		if err := rows.Scan(&workspace); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read library file tags: %w", err)
+		}
+		current = append(current, workspace)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read library file tags: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("read library file tags: %w", err)
+	}
+	for _, workspace := range current {
+		if seen[workspace] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM library_file_workspaces WHERE file_id = ? AND workspace_id = ?`, id, workspace); err != nil {
+			return fmt.Errorf("untag library file: %w", err)
+		}
 	}
 	for _, w := range ids {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO library_file_workspaces(file_id, workspace_id) VALUES (?, ?)`, id, w); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_file_workspaces(file_id, workspace_id) VALUES (?, ?)
+			ON CONFLICT(file_id, workspace_id) DO NOTHING`, id, w); err != nil {
 			return fmt.Errorf("tag library file: %w", err)
 		}
 	}

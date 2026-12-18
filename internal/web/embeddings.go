@@ -55,17 +55,25 @@ type embedStateJSON struct {
 	Download        *embedDownload   `json:"download"`
 	// MailIndexed and MailTotal count accepted received mail that is searchable
 	// and that exists; the gap is what the background backfill still has to do.
-	MailIndexed int `json:"mail_indexed"`
-	MailTotal   int `json:"mail_total"`
+	MailIndexed     int `json:"mail_indexed"`
+	MailTotal       int `json:"mail_total"`
+	ChatPending     int `json:"chat_pending"`
+	ChatFailed      int `json:"chat_failed"`
+	ChatSkipped     int `json:"chat_skipped"`
+	SourcePending   int `json:"source_pending"`
+	SourceFailed    int `json:"source_failed"`
+	SourceTruncated int `json:"source_truncated"`
+	MailFailed      int `json:"mail_failed"`
 	// Provider is "local" or "inference". The inference fields name the chosen
 	// provider (an inference plugin instance) and its model.
-	Provider          string   `json:"provider"`
-	ProviderInstance  string   `json:"provider_instance"`
-	ProviderModel     string   `json:"provider_model"`
-	ProviderDims      int      `json:"provider_dims"`
-	ProviderConsentAt int64    `json:"provider_consent_at"`
-	ConsentText       string   `json:"consent_text"`
-	ConsentKinds      []string `json:"consent_kinds"`
+	Provider             string   `json:"provider"`
+	ProviderInstance     string   `json:"provider_instance"`
+	ProviderModel        string   `json:"provider_model"`
+	ProviderDims         int      `json:"provider_dims"`
+	ProviderConsentAt    int64    `json:"provider_consent_at"`
+	ProviderConsentValid bool     `json:"provider_consent_valid"`
+	ConsentText          string   `json:"consent_text"`
+	ConsentKinds         []string `json:"consent_kinds"`
 }
 
 // embedProviderJSON names one inference provider that can embed.
@@ -134,6 +142,10 @@ func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 		Failures: failures, Engine: st.Engine, EngineReady: st.EngineReady, EngineSupported: st.EngineSupported, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
 		Models: []embedModelJSON{}, Provider: st.Settings.Provider, ProviderInstance: st.Settings.ProviderInstance, ProviderModel: st.Settings.ProviderModel,
 		ProviderDims: st.Settings.ProviderDims, ProviderConsentAt: st.Settings.ProviderConsentAt,
+		ProviderConsentValid: st.Settings.ProviderConsentAt != 0 && st.Settings.ProviderConsent == embed.ConsentText,
+		ChatPending:          st.ChatPending, ChatFailed: st.ChatFailed, ChatSkipped: st.ChatSkipped,
+		SourcePending: st.SourcePending, SourceFailed: st.SourceFailed, SourceTruncated: st.SourceTruncated,
+		MailFailed:  st.MailFailed,
 		ConsentText: embed.ConsentText, ConsentKinds: embed.ConsentKinds,
 	}
 	for _, m := range embed.Models() {

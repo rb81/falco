@@ -16,6 +16,7 @@ plugin. The adapter owns the rules; the plugin only talks to one provider.
 
 - `send` (class send): `recipients` (each `identifier`, optional `identifier_type`
   and `name`, `role` of `to`, `cc` or `bcc`), `subject`, `body`.
+  Plugins declaring `attachments: true` also accept the typed file references below.
 - `list_contacts` (class read): approved contacts only. `add_contact`,
   `edit_contact` and `delete_contact` (class write; edits and deletes wait for
   user approval). See [contacts](contacts.md).
@@ -50,6 +51,29 @@ approve things for the user (used by later features).
 This also applies to messages sent by a timer, so a scheduled message cannot
 reach someone the user has not approved.
 
+## Outgoing files
+
+Each optional `attachments` entry has `source` (`library`, `attachment` or
+`artifact`) and a string `id`. Paths and arbitrary bytes are rejected. Optional
+`name`, `mime`, `size` and `sha256` bind a request to expected metadata; the
+adapter resolves the original and computes its digest itself. Processed-only
+or unavailable historical originals cannot be sent.
+
+The limits are **8 files, 20 MiB per file and 20 MiB total**, measured before
+MIME encoding. A provider may impose a lower limit; base64 adds about a third
+to the transfer size. Review lists the exact filenames, byte counts and media types.
+Message creation stores the metadata and immutable bytes in one transaction.
+Timer creation likewise pins metadata and stores snapshots atomically with the
+timer. Before transport the adapter rechecks current source availability,
+metadata, digest, limits, contacts, access level and plugin/tool approval.
+A missing or changed source stops the send; it is never silently replaced.
+Create a new request to approve changed content.
+
+Held messages also recheck current access and approval when released. Lowering
+access, disabling an account or revoking approval stops their delivery.
+Snapshots remain in the message history; discarding or an uncertain result
+never starts a replacement send.
+
 Contacts and the message log are kept when the instance or plugin is removed.
 Everything else of the plugin is deleted.
 
@@ -69,6 +93,14 @@ maps: `chan_auth:`, `chan_rejected:`, `chan_unsupported:`, `chan_malformed:`,
 `send` receives `{recipients, subject, body, idempotency_key, settings}` (plus
 `reply_ref` for a [reply](#replies)) and returns `{provider_ref}`. An action receives `{args, settings}`. An action marked
 `schedulable` may be run by a [timer](timers.md).
+
+For attachments the plugin receives `attachments: [{token, name, mime, size}]`.
+Tokens authorize only that call's approved snapshots; they are not source ids
+or paths. The socket helper writes bounded base64 slices without putting file
+bytes into JavaScript memory (see [plugin runtime](plugin-runtime.md)).
+Adding attachment support during a plugin upgrade requires renewed approval.
+If the plugin build changes after a file send is validated, transport stops
+rather than passing those files to the replacement build.
 
 ## Receiving
 
@@ -94,7 +126,7 @@ Rules the adapter enforces, whatever the plugin says:
   untrusted. Approved workers may call these tools when granted them. Worker
   calls recheck the instance's current plugin digest approval as well as enabled
   state, access level and stored tool approval. Core operations also recheck
-  plugin approval, enabled state and access level.
+  plugin approval, enabled state, access level and stored tool approval.
 - Accepted mail is also searchable with the `email` area of `search` ([search.md](search.md), [mail-search.md](mail-search.md)), under the same access rules.
 - A quarantined message is invisible to the agent. The user can release it,
   discard it or block the sender on the Review page.
@@ -153,7 +185,7 @@ fall back to the subject.
 
 ## The `smtp` plugin
 
-Optional; install it in Settings → Plugins. It sends plain-text email over SMTP
+Optional; install it in Settings → Plugins. It sends email with a plain-text body and optional file attachments over SMTP
 with implicit TLS (port 465) or STARTTLS (587) and AUTH PLAIN. Plain connections
 are impossible. The password is written into the AUTH command by the core and is
 never visible to plugin code. Subject and names are encoded so they cannot add
@@ -162,6 +194,14 @@ sets `In-Reply-To` and `References` from the reference (only well-formed message
 ids, at most ten). A refused recipient stops
 the whole message. If the connection fails after the end-of-message marker, the
 result is `uncertain`.
+
+Attachments use `multipart/mixed`, RFC 2045 base64 lines (at most 76 characters),
+RFC 2046 boundaries and RFC 2231 UTF-8 filenames. Bytes are streamed in bounded
+host-side chunks under unchanged runtime memory and socket limits. Bcc addresses
+appear only in the SMTP envelope, never message headers. Failure while writing
+the final marker or awaiting an acknowledgement is treated conservatively;
+uncertain sends must be checked, not automatically retried. Incoming IMAP file
+ingestion is not supported.
 
 ## The `imap` plugin
 

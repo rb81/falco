@@ -61,11 +61,12 @@ function refViewer(card) {
   return openDialog(kind.name, (done) => h("div", { class: "dialog-body ref-view" },
     h("h3", { class: "ref-heading" }, card.title),
     card.fields && card.fields.length ? h("dl", { class: "facts" }, card.fields.flatMap((f) => [h("dt", {}, f.label), h("dd", {}, f.value)])) : null,
-    card.media && card.media.kind === "image" ? h("img", { class: "artifact-large", src: card.media.url, alt: card.media.name }) : null,
+    card.media && card.media.kind === "image" && (card.media.preview_url || card.media.url) ? h("img", { class: "artifact-large", src: card.media.preview_url || card.media.url, alt: card.media.name }) : null,
     card.body ? h("pre", { class: "msg-text ref-body" }, card.body) : null,
     card.truncated ? h("p", { class: "hint" }, "Only the first part is shown.") : null,
     dialogFoot(
-      card.media && card.media.preview_url ? h("a", { class: "btn", href: card.media.preview_url, target: "_blank", rel: "noopener noreferrer" }, "View") : null,
+      card.media && card.media.kind !== "image" && card.media.preview_url ? h("a", { class: "btn", href: card.media.preview_url, target: "_blank", rel: "noopener noreferrer" }, "View") : null,
       card.media && card.media.url ? h("a", { class: "btn", href: card.media.url, download: card.media.name }, icon("download"), h("span", {}, "Download")) : null,
+      card.media && card.media.kind === "image" && !card.media.url && card.media.preview_url ? h("a", { class: "btn", href: card.media.preview_url + "?download=1", download: "processed-" + card.media.name }, "Download processed image") : null,
       button("Close", () => done(null), "primary"))), true);
 }

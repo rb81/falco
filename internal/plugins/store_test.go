@@ -555,6 +555,45 @@ func TestUpgradeInboundNeedsApproval(t *testing.T) {
 	}
 }
 
+// TestUpgradeAttachmentsNeedsApproval keeps file-sending authority behind consent.
+func TestUpgradeAttachmentsNeedsApproval(t *testing.T) {
+	ctx := t.Context()
+	store, _ := newPluginFixture(t)
+	source := notesPlugin("1.0.0", "content")
+	if _, err := store.InstallBuiltIn(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "mail", PluginID: "notes", PluginVersion: "1.0.0", Name: "Mail",
+		Enabled: true, Deletable: true, Access: "send", ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Replace(source, "version: 1.0.0", "version: 1.1.0", 1)
+	next = strings.Replace(next, "\nrecords:", "\nattachments: true\nrecords:", 1)
+	if _, err := store.InstallBuiltIn(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpgradeInstances(ctx, "notes", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.GetInstance(ctx, "mail")
+	if err != nil || inst.PluginVersion != "1.0.0" {
+		t.Fatalf("attachment upgrade bypassed approval: %+v %v", inst, err)
+	}
+	pending, err := store.PendingUpgrade(ctx, "mail")
+	if err != nil || pending == nil || !strings.Contains(strings.Join(pending.Additions, " "), "send file attachments") {
+		t.Fatalf("missing file approval notice: %+v %v", pending, err)
+	}
+	if err := store.ApplyUpgrade(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err = store.GetInstance(ctx, "mail")
+	if err != nil || inst.PluginVersion != "1.1.0" || inst.ApprovedDigest != inst.PluginDigest {
+		t.Fatalf("approved attachment upgrade: %+v %v", inst, err)
+	}
+}
+
 // TestBlockedUpgradeIsReported checks that an instance whose saved settings do
 // not fit the new version is reported as blocked instead of staying behind
 // silently, and that ApplyUpgrade refuses it.

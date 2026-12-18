@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 
+	"falco/internal/library"
 	"falco/internal/workspaces"
 )
 
@@ -25,6 +26,66 @@ func (s *Server) workspaceRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/workspaces/{id}", s.deleteWorkspace)
 	m.HandleFunc("PUT /api/conversations/{id}/workspace", s.setConversationWorkspace)
 	m.HandleFunc("POST /api/conversations/bulk/move", s.moveConversations)
+	m.HandleFunc("GET /api/workspaces/{id}/library-context", s.workspaceLibraryContext)
+	m.HandleFunc("PUT /api/workspaces/{id}/library-context/{fileID}", s.setWorkspaceLibraryContextMode)
+}
+
+// workspaceLibraryFailure maps a context-mode store error to an HTTP response.
+func (s *Server) workspaceLibraryFailure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, library.ErrWorkspace), errors.Is(err, library.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "workspace or linked file not found")
+	case errors.Is(err, library.ErrInvalid):
+		s.fail(w, http.StatusBadRequest, "mode must be reference or full_text")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not read or save workspace Library context")
+	}
+}
+
+// workspaceLibraryContext lists this workspace's Library links and saved modes.
+func (s *Server) workspaceLibraryContext(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.workspaceFromPath(w, r)
+	if !ok {
+		return
+	}
+	if s.d.Library == nil {
+		s.fail(w, http.StatusServiceUnavailable, "Library is unavailable")
+		return
+	}
+	files, err := s.d.Library.WorkspaceFiles(r.Context(), ws.ID)
+	if err != nil {
+		s.workspaceLibraryFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"files": files})
+}
+
+// setWorkspaceLibraryContextMode changes the mode of one linked Library file.
+func (s *Server) setWorkspaceLibraryContextMode(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.workspaceFromPath(w, r)
+	if !ok {
+		return
+	}
+	fileID := r.PathValue("fileID")
+	if !workspaceID.MatchString(fileID) {
+		s.fail(w, http.StatusNotFound, "workspace or linked file not found")
+		return
+	}
+	if s.d.Library == nil {
+		s.fail(w, http.StatusServiceUnavailable, "Library is unavailable")
+		return
+	}
+	var in struct {
+		Mode library.ContextMode `json:"mode"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if err := s.d.Library.SetWorkspaceFileMode(r.Context(), ws.ID, fileID, in.Mode); err != nil {
+		s.workspaceLibraryFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"file_id": fileID, "mode": in.Mode})
 }
 
 // workspaceJSON is the wire form of a workspace. The list leaves the

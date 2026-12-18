@@ -20,6 +20,7 @@ package channel
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,6 +81,8 @@ type Options struct {
 	Notify func(ctx context.Context, title, text string) error
 	// Search finds indexed mail for SearchMail. Without it mail search is off.
 	Search MailSearcher
+	// Files resolves typed references to original bytes; nil refuses attachments.
+	Files FileResolver
 }
 
 // Client runs channel operations for stored plugin instances. It implements
@@ -109,6 +112,9 @@ func New(engine pluginrt.Engine, store *plugins.Store, policy *toolpolicy.Store,
 // Records returns the contact and message store.
 func (c *Client) Records() *Store { return c.store }
 
+// SetFiles wires the shared file resolver before the client starts serving calls.
+func (c *Client) SetFiles(files FileResolver) { c.opts.Files = files }
+
 // instance loads an instance and its plugin, checking it is a channel.
 func (c *Client) instance(ctx context.Context, instanceID string) (plugins.Instance, plugins.Plugin, error) {
 	inst, err := c.plugins.GetInstance(ctx, instanceID)
@@ -132,12 +138,21 @@ func (c *Client) invoke(ctx context.Context, inst plugins.Instance, op string, r
 
 // invokeFor is invoke with its own time limit, for calls that wait for news.
 func (c *Client) invokeFor(ctx context.Context, inst plugins.Instance, op string, req map[string]any, timeout time.Duration) ([]byte, error) {
+	return c.invokeWithFiles(ctx, inst, op, req, timeout, nil)
+}
+
+// invokeWithFiles binds approved bytes to this call only, never plugin state.
+func (c *Client) invokeWithFiles(ctx context.Context, inst plugins.Instance, op string, req map[string]any, timeout time.Duration, files map[string][]byte) ([]byte, error) {
 	call, settings, err := c.plugins.RuntimeConfig(ctx, inst.ID)
 	if err != nil {
 		if errors.Is(err, plugins.ErrUnapproved) {
 			return nil, ErrDisabled
 		}
 		return nil, err
+	}
+	// A concurrent upgrade must not receive files validated for another build.
+	if len(files) > 0 && sha256.Sum256([]byte(call.Code)) != inst.PluginDigest {
+		return nil, ErrToolChanged
 	}
 	req["settings"] = settings
 	call.Operation = op
@@ -147,6 +162,7 @@ func (c *Client) invokeFor(ctx context.Context, inst plugins.Instance, op string
 	call.Logger = c.opts.Logger
 	call.HTTPClient = c.opts.HTTPClient
 	call.Dialer = c.opts.Dialer
+	call.AttachmentData = files
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := c.engine.Call(ctx, call)

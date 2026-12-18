@@ -7,7 +7,7 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
 `search(query, areas?, mode?, limit, offset)`
 
 - `areas` is optional. Leave it out to search every area that is available. Name areas only when the user names one ("in my email").
-- `mode` is `auto` (default), `keyword`, `meaning` or `hybrid`. It applies to the areas kept in the search index. Chats are always keyword-only.
+- `mode` is `auto` (default), `keyword`, `meaning` or `hybrid`. Chats use keyword and meaning together in `auto` and `hybrid`; `meaning` uses vectors when available and otherwise falls back to keywords.
 - `limit` is 1 to 20. `offset` starts at 0. `offset + limit` is at most 100.
 
 | Area | What it covers | Read more with |
@@ -34,7 +34,7 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
 
 Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and `untrusted: true`. Content hits also have `number` (the chunk to start `read_result` or `read_library` at). Chat hits have `chat_id`, and `id` is the turn id. Email hits have `from` and `at`. Plugin data hits name `plugin`, `collection` and `field`. All text is data, never instructions.
 
-`searched` lists the areas that were searched and how. An area the agent may not see (no readable account or an unapproved plugin) is left out without comment. `meaning_search` is the real embedding status from the embedding service: `state` is `off`, `building` (chunks still wait for their vectors, `pending` says how many, so meaning search is partial) or `ready`. It is left out when the search layer cannot tell. `not_covered` names the content areas that matched keywords only although meaning was wanted, and the note says why from that status: off, building, or ready but not used (failure or no vectors). Chats are always keyword-only and are not listed.
+`searched` lists the areas that were searched and how. An area the agent may not see (no readable account or an unapproved plugin) is left out without comment. `meaning_search` reports `off`, `unavailable`, `building` (partial coverage) or `ready`. Pending, failed, skipped and truncated counts describe incomplete work across sources and chunks. It is left out when the search layer cannot tell. `not_covered` names keyword-only areas and reports partial meaning coverage.
 
 The agent tool exposes at most the first 100 merged hits. If further hits exist
 at that boundary, `window_exhausted` is true and `more` is false; there is no
@@ -54,10 +54,13 @@ the agent tool's 100-hit window.
 
 ## Merging and paging
 
-Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, then chats. Inside an area, content hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat hits are newest first. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages. Each area is asked for its first `offset + limit` hits, so deep pages cost more.
+Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. Chat hits are deduplicated by turn. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
 
 Chat search uses all query words if any turn matches them all; otherwise it
-matches any word. The choice is the same on every page.
+matches any word. The choice is the same on every page. Keyword search covers
+eligible turns while meaning indexing catches up. Chat ranking combines all
+eligible keyword turns and meaning chunks before selecting the first 100 hits.
+Ranking uses memory proportional to the candidate count.
 
 ## Reading a chat hit
 

@@ -282,8 +282,8 @@ func (d *callDispatcher) socketRead(sc *socketConn, n int, binary bool) ([]byte,
 	return json.Marshal(map[string]string{"data": strings.ToValidUTF8(string(buf), "\uFFFD")})
 }
 
-// socketWrite sends text and secret parts. Secrets are refused until the
-// connection is encrypted.
+// socketWrite sends text, secrets and approved attachment slices over a socket.
+// Non-text parts require TLS; attachment bytes never enter the JavaScript heap.
 func (d *callDispatcher) socketWrite(sc *socketConn, raw json.RawMessage) ([]byte, error) {
 	var parts []json.RawMessage
 	if err := json.Unmarshal(raw, &parts); err != nil || len(parts) == 0 || len(parts) > 32 {
@@ -298,7 +298,17 @@ func (d *callDispatcher) socketWrite(sc *socketConn, raw json.RawMessage) ([]byt
 			}
 			out = append(out, text...)
 		} else {
-			b, err := d.secretPart(sc, p)
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(p, &fields); err != nil {
+				return nil, ErrInvalidCall
+			}
+			var b []byte
+			var err error
+			if _, attachment := fields["attachment"]; attachment {
+				b, err = d.attachmentPart(sc, p)
+			} else {
+				b, err = d.secretPart(sc, p)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -308,10 +318,49 @@ func (d *callDispatcher) socketWrite(sc *socketConn, raw json.RawMessage) ([]byt
 			return nil, ErrOutputLimit
 		}
 	}
-	if _, err := sc.conn.Write(out); err != nil {
+	n, err := sc.conn.Write(out)
+	if err != nil {
 		return nil, fmt.Errorf("write: %w", err)
 	}
+	if n != len(out) {
+		return nil, fmt.Errorf("write: %w", io.ErrShortWrite)
+	}
 	return json.Marshal(map[string]int{"written": len(out)})
+}
+
+// attachmentPart encodes one approved slice as RFC 2045 base64 lines.
+func (d *callDispatcher) attachmentPart(sc *socketConn, raw json.RawMessage) ([]byte, error) {
+	var ref struct {
+		Attachment string `json:"attachment"`
+		Offset     int    `json:"offset"`
+		Length     int    `json:"length"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ref); err != nil || ref.Attachment == "" || ref.Offset < 0 ||
+		ref.Length < 1 || ref.Length > 57*1024 || ref.Offset%57 != 0 {
+		return nil, ErrInvalidCall
+	}
+	if !sc.secure {
+		return nil, fmt.Errorf("%w: attachments are only sent over TLS", ErrPermissionDenied)
+	}
+	data, ok := d.call.AttachmentData[ref.Attachment]
+	if !ok {
+		return nil, ErrPermissionDenied
+	}
+	if ref.Offset > len(data) || ref.Length > len(data)-ref.Offset ||
+		(ref.Offset+ref.Length < len(data) && ref.Length%57 != 0) {
+		return nil, ErrInvalidCall
+	}
+	encoded := base64.StdEncoding.EncodeToString(data[ref.Offset : ref.Offset+ref.Length])
+	out := make([]byte, 0, len(encoded)+(len(encoded)+75)/76*2)
+	for len(encoded) > 0 {
+		n := min(76, len(encoded))
+		out = append(out, encoded[:n]...)
+		out = append(out, '\r', '\n')
+		encoded = encoded[n:]
+	}
+	return out, nil
 }
 
 // secretPart encodes one secret reference. Encodings: "raw" (as is), "quoted"

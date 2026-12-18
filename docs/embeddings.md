@@ -28,8 +28,8 @@ the model file itself. An optional inference provider can be used instead (see
 4. A chunk the engine rejects (for example too long) is retried alone and, if it
    is rejected again, marked `failed` with the reason. Empty text is `skipped`.
    Any other error (engine down, model missing) leaves chunks `pending` and the
-   worker waits ten seconds. A provider is sent the first 12,000 bytes of a
-   chunk, cut before embedding; keyword search still sees all of it.
+   worker waits ten seconds. Both local and provider embeddings split longer
+   chunks into pieces, so the tail is not silently omitted.
 
 Vectors live in `content_vectors` (one row per chunk and piece) and are deleted with their chunk. They are a
 cache: clearing them loses nothing.
@@ -77,15 +77,17 @@ and search work as before. A provider on your own machine (for example Ollama)
 is still a provider: consent applies to it too.
 
 **Consent.** Text leaves the engine, so nothing is sent until the user has
-ticked a box and confirmed a dialog that lists what is sent: worker results and
+ticked a box and confirmed a dialog that lists what is sent: chat messages,
+assistant responses and review notes, worker results and
 fetched pages, text of uploaded files, plugin record content fields, sender,
-subject and text of accepted mail, and each content search question. Chat
-transcripts are keyword-only and are not sent for embedding. The
+subject and text of accepted mail, and each content search question. The
 statement agreed to and the time are stored with the settings
 (`provider_consent`, `provider_consent_at`). Consent is checked again before
-every batch and every search; without it the worker fails with no request.
-Held, rejected or blocked mail and secrets are never indexed, so they are never
-sent.
+every request and every search; without it the worker fails with no request.
+Existing provider consent that did not list chats must be renewed after a fresh
+provider test; local indexing does not need consent.
+Held, rejected or blocked mail and plugin settings are excluded. Searchable
+content is not automatically redacted; avoid putting secrets in it.
 
 **Test before saving.** `POST /api/embeddings/provider/test` sends one fixed
 sample (no user content) to the chosen provider and model. It reports latency,
@@ -96,7 +98,7 @@ Estimates are rough.
 
 **Sizes and limits.** A provider's vector must have exactly the tested size; a
 chunk answered with another size is marked `failed`, never stored. Requests go
-four chunks at a time, each cut to 12,000 bytes. Vectors carry a tag made from
+four pieces at a time, each bounded to 12,000 bytes. Vectors carry a tag made from
 the provider and model, so vectors from different providers, models or sizes
 are never mixed. Changing the provider or model clears the vectors and
 re-embeds with progress; keyword search works meanwhile. If the provider
@@ -234,7 +236,7 @@ the keyword result alone, `Mode` is `keyword`, and a short `Note` says why when
 it is a fault (never raw engine output). Vectors obey the same scope rules as
 keywords: both build their filter with `content.ScopeFilter`.
 
-The agent's `search` tool uses it for every area except chats ([search](search.md)) and
+The agent's `search` tool uses it for indexed areas, including chats ([search](search.md)), and
 reports the `Mode` of each area. `SearchMode` takes a mode: `auto` (the default: meaning only when it is
 ready, else keywords), `keyword` (never runs the engine; best for exact names
 and codes), `meaning`, or `hybrid` (both, merged by reciprocal rank; what
@@ -245,11 +247,9 @@ below.
 ### Meaning status
 
 `Service.MeaningStatus` answers "can search use meaning right now?" with one
-cheap query: `off` (embeddings are switched off), `building` (chunks are still
-`pending`, or a re-index is running, so meaning search is partial; `pending`
-is the count) or `ready`. The agent's `search` tool shows it as
-`meaning_search` and uses it to explain `not_covered` ([search](search.md)). A
-failed read counts as `off`.
+summary: `off`, `unavailable` (including a status read failure), `building` (pending, failed, skipped or
+truncated sources or chunks, or a re-index), or `ready`. The agent's `search` tool shows it as
+`meaning_search` and uses it to explain `not_covered` ([search](search.md)).
 
 ## The settings page
 

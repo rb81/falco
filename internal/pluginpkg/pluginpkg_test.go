@@ -167,6 +167,21 @@ func TestInspectCleanPlugin(t *testing.T) {
 	}
 }
 
+// TestInspectAttachmentAuthority discloses file-sending power before installation.
+func TestInspectAttachmentAuthority(t *testing.T) {
+	head := strings.Replace(header, "adapter: inference", "adapter: channel\nidentifiers: [email]\nattachments: true", 1)
+	review := inspect(t, open(t, head, "export default { async send() { return {provider_ref: 'sent'}; } }"), nil)
+	if review.Blocked {
+		t.Fatalf("channel review was blocked: %+v", review.Findings)
+	}
+	for _, row := range review.Permissions {
+		if row.Kind == "attachments" && row.Risk == "high" && strings.Contains(row.Detail, "without another confirmation") {
+			return
+		}
+	}
+	t.Fatalf("file-sending authority was not disclosed: %+v", review.Permissions)
+}
+
 // TestInspectMetadataRules checks required provenance and the other metadata policy.
 func TestInspectMetadataRules(t *testing.T) {
 	cases := map[string]struct{ head, text string }{

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"falco/internal/library"
@@ -92,5 +93,64 @@ func TestWorkspaceDeleteKeepsLibrary(t *testing.T) {
 	}
 	if u, _ := lib.Usage(ctx); u.Files != 3 {
 		t.Fatalf("files after workspace delete: %+v", u)
+	}
+}
+
+// TestWorkspaceLibraryContextRoutes checks saved defaults, validated updates and missing links.
+func TestWorkspaceLibraryContextRoutes(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ws := workspaces.New(db)
+	lib := library.New(db)
+	s := &Server{d: Deps{DB: db, Workspaces: ws, Library: lib}}
+	mux := http.NewServeMux()
+	s.workspaceRoutes(mux)
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	workspace, err := ws.Create(ctx, "Work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, _, err := lib.Add(ctx, "notes.txt", []byte("workspace source"), workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/workspaces/" + workspace.ID + "/library-context"
+	list := do("GET", base, "")
+	var got struct {
+		Files []library.WorkspaceFile `json:"files"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &got); err != nil || list.Code != http.StatusOK ||
+		len(got.Files) != 1 || got.Files[0].ID != file.ID || got.Files[0].Mode != library.ContextReference {
+		t.Fatalf("default context mode: %d %s (%v)", list.Code, list.Body, err)
+	}
+	update := base + "/" + file.ID
+	if rec := do("PUT", update, `{"mode":"unexpected"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid mode: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do("PUT", base+"/00000000000000000000000000000000", `{"mode":"full_text"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("unlinked file: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do("PUT", update, `{"mode":"full_text"}`); rec.Code != http.StatusOK {
+		t.Fatalf("save mode: %d %s", rec.Code, rec.Body)
+	}
+	list = do("GET", base, "")
+	if err := json.Unmarshal(list.Body.Bytes(), &got); err != nil || list.Code != http.StatusOK ||
+		len(got.Files) != 1 || got.Files[0].Mode != library.ContextFullText {
+		t.Fatalf("saved context mode: %d %s (%v)", list.Code, list.Body, err)
+	}
+	if rec := do("GET", "/api/workspaces/00000000000000000000000000000000/library-context", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown workspace: %d %s", rec.Code, rec.Body)
 	}
 }

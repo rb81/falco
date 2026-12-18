@@ -1,6 +1,6 @@
 // Package attachments stores the files a user attaches to a chat message.
-// Two kinds are accepted: images (kept as bytes) and PDFs (only the extracted
-// text is kept, as a stored result the agent can read in parts). The kind is
+// Images and PDFs retain their original bytes; images also have a model copy
+// and PDFs have extracted text stored as a result. The kind is
 // decided from the bytes, never from the file name or a claimed type. Files
 // are data only: nothing here executes them. See docs/attachments.md.
 package attachments
@@ -56,6 +56,8 @@ var (
 	ErrTooMany = errors.New("too many attachments")
 	// ErrNotFound means no usable attachment has the given ID.
 	ErrNotFound = errors.New("attachment not found")
+	// ErrUnavailable means the historical attachment has no retained original.
+	ErrUnavailable = errors.New("attachment original unavailable")
 )
 
 // Attachment describes a stored file without its bytes.
@@ -72,6 +74,13 @@ type Attachment struct {
 	Pages     int    `json:"pages,omitempty"`
 	ResultID  string `json:"result_id,omitempty"`
 	CreatedAt string `json:"created_at"`
+	// Provenance describes available bytes: original, processed or unavailable.
+	Provenance string `json:"provenance"`
+	// OriginalSize and OriginalMIME describe retained bytes, when available.
+	OriginalSize int    `json:"original_size,omitempty"`
+	OriginalMIME string `json:"original_mime,omitempty"`
+	// TextAvailable reports whether a PDF's extracted result still exists.
+	TextAvailable bool `json:"text_available"`
 }
 
 // Picture is an image's bytes with its media type, ready to send to a model.
@@ -145,8 +154,8 @@ func newID() (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// Add checks and stores one uploaded file for a conversation. An image keeps
-// its bytes. A PDF has its text extracted and saved as a result; a PDF with
+// Add checks and stores one uploaded file for a conversation. It preserves the
+// original separately from the model image. A PDF with
 // no text (for example a scan) is refused with a clear error.
 func (s *Store) Add(ctx context.Context, conversationID, name string, data []byte) (Attachment, error) {
 	if len(data) < 1 || len(data) > MaxBytes {
@@ -156,6 +165,7 @@ func (s *Store) Add(ctx context.Context, conversationID, name string, data []byt
 	if err != nil {
 		return Attachment{}, err
 	}
+	original, originalMIME := data, mime
 	if kind == Image {
 		if data, mime, err = prepareImage(data, mime); err != nil {
 			return Attachment{}, err
@@ -167,7 +177,8 @@ func (s *Store) Add(ctx context.Context, conversationID, name string, data []byt
 	}
 	sum := sha256.Sum256(data)
 	a := Attachment{ID: id, ConversationID: conversationID, Name: cleanName(name), Kind: kind, MIME: mime,
-		Size: len(data), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		Size: len(data), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Provenance: "original",
+		OriginalSize: len(original), OriginalMIME: originalMIME}
 	var blob []byte
 	var text string
 	switch kind {
@@ -192,6 +203,7 @@ func (s *Store) Add(ctx context.Context, conversationID, name string, data []byt
 			return Attachment{}, fmt.Errorf("save document text: %w", err)
 		}
 		a.ResultID = saved.ID
+		a.TextAvailable = true
 	}
 	inserted, err := tx.ExecContext(ctx, `INSERT INTO attachments
 		(id, conversation_id, name, kind, mime, size, sha256, pages, result_id, data, created_at)
@@ -208,21 +220,59 @@ func (s *Store) Add(ctx context.Context, conversationID, name string, data []byt
 	if n != 1 {
 		return Attachment{}, ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO attachment_originals(attachment_id, mime, data) VALUES (?, ?, ?)`, a.ID, originalMIME, original); err != nil {
+		return Attachment{}, fmt.Errorf("save attachment original: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return Attachment{}, fmt.Errorf("commit attachment: %w", err)
 	}
 	return a, nil
 }
 
-const columns = `id, conversation_id, COALESCE(inbox_id, 0), name, kind, mime, size, pages, result_id, created_at`
+const columns = `id, conversation_id, COALESCE(inbox_id, 0), name, kind, mime, size, pages, result_id, created_at,
+	CASE WHEN EXISTS (SELECT 1 FROM attachment_originals WHERE attachment_id = attachments.id) THEN 'original' WHEN kind = 'image' THEN 'processed' ELSE 'unavailable' END,
+	COALESCE((SELECT length(data) FROM attachment_originals WHERE attachment_id = attachments.id), 0),
+	COALESCE((SELECT mime FROM attachment_originals WHERE attachment_id = attachments.id), ''),
+	CASE WHEN kind = 'pdf' AND EXISTS (
+		SELECT 1 FROM results r JOIN content_items i ON i.kind = 'result' AND i.ref = r.id
+		WHERE r.id = attachments.result_id AND r.chunk_count > 0
+		AND r.chunk_count = (SELECT count(*) FROM content_chunks c WHERE c.item_id = i.id)
+	) THEN 1 ELSE 0 END`
 
 // scan reads one row of columns.
 func scan(row interface{ Scan(...any) error }) (Attachment, error) {
 	var a Attachment
 	var kind string
-	err := row.Scan(&a.ID, &a.ConversationID, &a.InboxID, &a.Name, &kind, &a.MIME, &a.Size, &a.Pages, &a.ResultID, &a.CreatedAt)
+	err := row.Scan(&a.ID, &a.ConversationID, &a.InboxID, &a.Name, &kind, &a.MIME, &a.Size, &a.Pages, &a.ResultID, &a.CreatedAt, &a.Provenance, &a.OriginalSize, &a.OriginalMIME, &a.TextAvailable)
 	a.Kind = Kind(kind)
 	return a, err
+}
+
+// Original returns only retained original bytes, never a historical model copy.
+func (s *Store) Original(ctx context.Context, id string) (Attachment, []byte, error) {
+	if !ValidID(id) {
+		return Attachment{}, nil, ErrNotFound
+	}
+	var a Attachment
+	var kind string
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT `+columns+`,
+		(SELECT data FROM attachment_originals WHERE attachment_id = attachments.id)
+		FROM attachments WHERE id = ?`, id).
+		Scan(&a.ID, &a.ConversationID, &a.InboxID, &a.Name, &kind, &a.MIME, &a.Size, &a.Pages, &a.ResultID, &a.CreatedAt, &a.Provenance, &a.OriginalSize, &a.OriginalMIME, &a.TextAvailable, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Attachment{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return Attachment{}, nil, fmt.Errorf("read attachment original: %w", err)
+	}
+	a.Kind = Kind(kind)
+	if a.Provenance != "original" || len(data) == 0 || a.OriginalMIME == "" {
+		return a, nil, ErrUnavailable
+	}
+	a.Size = len(data)
+	a.MIME = a.OriginalMIME
+	return a, data, nil
 }
 
 // Meta returns an attachment's description, or ErrNotFound.

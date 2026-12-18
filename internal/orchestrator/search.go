@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
+	"falco/internal/content"
 	"falco/internal/embed"
 	"falco/internal/inbox"
 	"falco/internal/library"
@@ -240,33 +242,117 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 		if chatsAll {
 			area = areaAllChats
 		}
-		hits, more, err := collect(depth, func(offset, n int) ([]SearchAreaHit, bool, int, error) {
-			turns, err := inbox.SearchChats(ctx, l.db, conversationID, chatsAll, a.Query, offset, n+1)
-			if err != nil {
-				return nil, false, 0, err
-			}
-			more := len(turns) > n
-			turns = turns[:min(len(turns), n)]
-			out := make([]SearchAreaHit, len(turns))
-			for i, h := range turns {
-				out[i] = SearchAreaHit{Area: area, ID: strconv.FormatInt(h.ID, 10), Title: h.Title, Excerpt: h.Excerpt,
-					ExcerptTruncated: h.Truncated, ChatID: h.ConversationID}
-			}
-			return out, more, offset + len(turns), nil
-		})
+		r, err := l.searchChatArea(ctx, conversationID, chatsAll, area, a.Query, a.Mode, depth)
 		if err != nil {
 			return SearchOutput{}, err
 		}
-		add(area, areaHits{hits, more, embed.ModeKeyword, ""})
+		add(area, r)
 	}
 	out := mergeAreas(found, order, a.Areas, a.Mode, a.Offset, a.Limit, l.gateway.meaningStatus(ctx))
 	return out, nil
 }
 
+// searchChatArea combines the durable turn keyword index with indexed meaning
+// hits, keeping one result per turn and retaining keyword coverage during backfill.
+func (l *Loop) searchChatArea(ctx context.Context, current string, all bool, area, query, mode string, depth int) (areaHits, error) {
+	turns, err := inbox.SearchChatIDs(ctx, l.db, current, all, query)
+	if err != nil {
+		return areaHits{}, err
+	}
+	type rankedChat struct {
+		id    int64
+		chunk int64
+		score float64
+	}
+	merged := map[int64]*rankedChat{}
+	r := areaHits{mode: embed.ModeKeyword}
+	meaningUsed := false
+	if mode != embed.ModeKeyword && l.gateway.search != nil {
+		scope := content.Scope{Everywhere: true}
+		if !all {
+			scope.Thread = current
+		}
+		ids, note, err := l.gateway.search.MeaningChunkIDs(ctx, query, scope, []string{inbox.ChatContentKind})
+		if err != nil {
+			return areaHits{}, err
+		}
+		r.note = note
+		if ids != nil {
+			meaningUsed = true
+			refs, err := inbox.ChatChunkRefs(ctx, l.db, ids, current, all)
+			if err != nil {
+				return areaHits{}, err
+			}
+			for _, chunk := range ids {
+				id, ok := refs[chunk]
+				if !ok || merged[id] != nil {
+					continue
+				}
+				merged[id] = &rankedChat{id: id, chunk: chunk, score: 1 / float64(61+len(merged))}
+			}
+		}
+	}
+	if meaningUsed {
+		r.mode = embed.ModeHybrid
+		if mode == embed.ModeMeaning {
+			r.mode = embed.ModeMeaning
+		}
+	}
+	if !meaningUsed || mode != embed.ModeMeaning {
+		for i, id := range turns {
+			if existing := merged[id]; existing != nil {
+				existing.score += 1 / float64(61+i)
+			} else {
+				merged[id] = &rankedChat{id: id, score: 1 / float64(61+i)}
+			}
+		}
+	}
+	list := make([]*rankedChat, 0, len(merged))
+	for _, h := range merged {
+		list = append(list, h)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].score != list[j].score {
+			return list[i].score > list[j].score
+		}
+		return list[i].id > list[j].id
+	})
+	selected := list[:min(depth, len(list))]
+	ids, chunkIDs := make([]int64, 0, len(selected)), make([]int64, 0, len(selected))
+	for _, h := range selected {
+		ids = append(ids, h.id)
+		if h.chunk != 0 {
+			chunkIDs = append(chunkIDs, h.chunk)
+		}
+	}
+	hits, err := inbox.ChatHitsByID(ctx, l.db, ids, current, all)
+	if err != nil {
+		return areaHits{}, err
+	}
+	chunks, err := content.New(l.db).ChunksByID(ctx, chunkIDs)
+	if err != nil {
+		return areaHits{}, err
+	}
+	for _, h := range selected {
+		turn, ok := hits[h.id]
+		if !ok {
+			continue
+		}
+		text, truncated := turn.Excerpt, turn.Truncated
+		if chunk, ok := chunks[h.chunk]; ok {
+			text, truncated = excerpt(chunk.Text, inbox.SearchMaxExcerptBytes)
+		}
+		r.hits = append(r.hits, SearchAreaHit{Area: area, ID: strconv.FormatInt(h.id, 10), Title: turn.Title,
+			Excerpt: text, ExcerptTruncated: truncated, ChatID: turn.ConversationID})
+	}
+	r.more = len(list) > depth
+	return r, nil
+}
+
 // mergeAreas interleaves the areas' lists round-robin in the fixed area order:
 // every area's best hit, then every area's second best, and so on. Scores of
 // different areas cannot be compared, so rank within an area is what counts,
-// and the order never depends on timing. Chats arrive newest first.
+// and the order never depends on timing.
 func mergeAreas(found map[string]areaHits, order, named []string, requested string, offset, limit int, meaning *embed.MeaningStatus) SearchOutput {
 	out := SearchOutput{Hits: []SearchAreaHit{}, Searched: []SearchedArea{}, MeaningSearch: meaning, Untrusted: true, Notice: searchNotice}
 	slices.SortFunc(order, func(x, y string) int { return slices.Index(searchAreas, x) - slices.Index(searchAreas, y) })
@@ -297,7 +383,7 @@ func mergeAreas(found map[string]areaHits, order, named []string, requested stri
 		switch {
 		case r.note != "":
 			notes = append(notes, name+": "+r.note)
-		case r.mode == embed.ModeKeyword && requested != embed.ModeKeyword && name != areaThisChat && name != areaAllChats:
+		case r.mode == embed.ModeKeyword && requested != embed.ModeKeyword:
 			notReady = append(notReady, name)
 		}
 	}
@@ -305,6 +391,9 @@ func mergeAreas(found map[string]areaHits, order, named []string, requested stri
 		out.NotCovered = append(out.NotCovered, keywordOnlyNote(meaning)+strings.Join(notReady, ", ")+".")
 	}
 	out.NotCovered = append(out.NotCovered, notes...)
+	if meaning != nil && requested != embed.ModeKeyword && meaning.State == embed.MeaningBuilding {
+		out.NotCovered = append(out.NotCovered, fmt.Sprintf("Meaning coverage is partial: %d items or chunks waiting, %d failed, %d skipped and %d truncated.", meaning.Pending, meaning.Failed, meaning.Skipped, meaning.Truncated))
+	}
 	if offset < len(merged) {
 		out.Hits = merged[offset:min(len(merged), offset+limit)]
 	}
@@ -335,6 +424,8 @@ func keywordOnlyNote(meaning *embed.MeaningStatus) string {
 		return "Meaning search is off," + tail
 	case meaning.State == embed.MeaningBuilding:
 		return "Meaning search is still being built (" + strconv.Itoa(meaning.Pending) + " chunks waiting), so results may be partial;" + tail
+	case meaning.State == embed.MeaningUnavailable:
+		return "Meaning search is unavailable," + tail
 	}
 	return "Meaning search is ready but was not used (it failed or found no vectors)," + tail
 }

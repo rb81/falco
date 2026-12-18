@@ -3,6 +3,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"falco/internal/library"
 )
 
 // TestAttachmentFlow uploads a picture, sends it with a message, checks the
@@ -65,9 +68,64 @@ func TestAttachmentFlow(t *testing.T) {
 		res.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("serve picture: %d", res.StatusCode)
 	}
+	contentPath := "/api/attachments/" + att.ID + "/content"
+	if res, body := c.raw("GET", contentPath, map[string]string{"Sec-Fetch-Site": "same-origin"}, ""); res.StatusCode != http.StatusOK ||
+		!bytes.Equal([]byte(body), buf.Bytes()) || res.Header.Get("Content-Type") != "application/octet-stream" ||
+		!strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment;") || res.Header.Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("original download: %d %v", res.StatusCode, res.Header)
+	}
+	req, _ := http.NewRequest("GET", c.base+contentPath, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	unauth, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated original: %d", unauth.StatusCode)
+	}
+	libFile, _, err := library.New(s.app.db).Add(context.Background(), "notes.txt", []byte("hello"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	libPath := "/api/library/" + libFile.ID + "/content"
+	if res, body := c.raw("GET", libPath, map[string]string{"Sec-Fetch-Site": "same-origin"}, ""); res.StatusCode != http.StatusOK || body != "hello" {
+		t.Fatalf("same-origin library download: %d", res.StatusCode)
+	}
+	req, _ = http.NewRequest("GET", c.base+libPath, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	unauth, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated library download: %d", unauth.StatusCode)
+	}
+	if res, _ := c.raw("GET", contentPath, map[string]string{"Sec-Fetch-Site": "cross-site"}, ""); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin original: %d", res.StatusCode)
+	}
+	if _, err := s.app.db.Exec(`DELETE FROM attachment_originals WHERE attachment_id = ?`, att.ID); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := c.raw("GET", contentPath, hdr, ""); res.StatusCode != http.StatusGone {
+		t.Fatalf("historical original: %d", res.StatusCode)
+	}
+	if res, body := c.raw("GET", "/api/attachments/"+att.ID+"?download=1", hdr, ""); res.StatusCode != http.StatusOK ||
+		!bytes.Equal([]byte(body), buf.Bytes()) || res.Header.Get("Content-Type") != "application/octet-stream" ||
+		!strings.Contains(res.Header.Get("Content-Disposition"), "processed-dot.png") {
+		t.Fatalf("historical processed download: %d %v", res.StatusCode, res.Header)
+	}
+	card := c.must(http.StatusOK, "GET", "/api/refs/file/"+att.ID, nil)
+	if !strings.Contains(card, "processed image available") || strings.Contains(card, contentPath) {
+		t.Fatalf("historical reference: %s", card)
+	}
 	c.must(http.StatusNoContent, "DELETE", "/api/conversations/"+conv.ID, nil)
 	if res, _ := c.raw("GET", "/api/attachments/"+att.ID, hdr, ""); res.StatusCode != http.StatusNotFound {
 		t.Fatalf("picture survived its conversation: %d", res.StatusCode)
+	}
+	if res, _ := c.raw("GET", contentPath, hdr, ""); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("original survived its conversation: %d", res.StatusCode)
 	}
 }
 

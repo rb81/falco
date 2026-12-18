@@ -70,6 +70,26 @@ type Performer interface {
 	Schedulable(ctx context.Context, instanceID, op string) bool
 }
 
+// Prepared holds validated arguments and optional adapter-owned snapshots.
+// Save runs inside the timer insert transaction, so neither can survive alone.
+type Prepared struct {
+	Args []byte
+	Save func(context.Context, *sql.Tx, int64) error
+}
+
+// Preparer lets an adapter pin deferred data before a timer is accepted.
+type Preparer interface {
+	Prepare(context.Context, string, string, []byte) (Prepared, error)
+}
+
+type timerIDKey struct{}
+
+// TimerID identifies the currently executing persisted timer, or zero otherwise.
+func TimerID(ctx context.Context) int64 {
+	id, _ := ctx.Value(timerIDKey{}).(int64)
+	return id
+}
+
 // Options configure a Service.
 type Options struct {
 	// Notify tells a conversation something (a reminder, or a timer problem).
@@ -160,6 +180,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
 		return Timer{}, fmt.Errorf("%w: repeat interval must be at least %d minutes", ErrInvalid, int(MinEvery/time.Minute))
 	}
 	op, args := in.Operation, string(in.Args)
+	var prepared Prepared
 	if in.InstanceID == "" {
 		if in.ConversationID == "" || strings.TrimSpace(in.Text) == "" || len(in.Text) > MaxText || !utf8.ValidString(in.Text) {
 			return Timer{}, fmt.Errorf("%w: a reminder needs a conversation and text up to %d bytes", ErrInvalid, MaxText)
@@ -175,9 +196,25 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
 		if s.perf == nil || !s.perf.Schedulable(ctx, in.InstanceID, op) {
 			return Timer{}, fmt.Errorf("%w: %q cannot be scheduled on this instance", ErrInvalid, op)
 		}
+		if preparer, ok := s.perf.(Preparer); ok {
+			var err error
+			prepared, err = preparer.Prepare(ctx, in.InstanceID, op, in.Args)
+			if err != nil {
+				return Timer{}, err
+			}
+			if len(prepared.Args) > MaxArgsBytes || json.Unmarshal(prepared.Args, &obj) != nil || obj == nil {
+				return Timer{}, fmt.Errorf("%w: prepared arguments exceed the timer limit", ErrInvalid)
+			}
+			args = string(prepared.Args)
+		}
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Timer{}, err
+	}
+	defer tx.Rollback()
 	var pending int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM timers WHERE status = 'pending'`).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM timers WHERE status = 'pending'`).Scan(&pending); err != nil {
 		return Timer{}, err
 	}
 	if pending >= MaxPending {
@@ -188,13 +225,24 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
 		inst = in.InstanceID
 	}
 	ts := stamp(now)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, created_at, updated_at)
+	res, err := tx.ExecContext(ctx, `INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, '', ?, ?, ?)`,
 		inst, in.ConversationID, op, args, title, stamp(in.RunAt), in.EverySeconds, in.CreatedBy, ts, ts)
 	if err != nil {
 		return Timer{}, err
 	}
-	id, _ := res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Timer{}, err
+	}
+	if prepared.Save != nil {
+		if err := prepared.Save(ctx, tx, id); err != nil {
+			return Timer{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Timer{}, err
+	}
 	s.Kick()
 	return s.Get(ctx, id)
 }
@@ -335,7 +383,8 @@ func (s *Service) fire(ctx context.Context, t Timer) {
 	} else if s.perf == nil {
 		runErr = errors.New("no adapter can run scheduled operations")
 	} else {
-		_, runErr = s.perf.Perform(ctx, t.InstanceID, t.Operation, t.Args, fmt.Sprintf("timer-%d-%s", t.ID, t.RunAt))
+		runCtx := context.WithValue(ctx, timerIDKey{}, t.ID)
+		_, runErr = s.perf.Perform(runCtx, t.InstanceID, t.Operation, t.Args, fmt.Sprintf("timer-%d-%s", t.ID, t.RunAt))
 	}
 	switch {
 	case runErr == nil:

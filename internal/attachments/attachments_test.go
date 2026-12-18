@@ -116,6 +116,65 @@ func TestAddKinds(t *testing.T) {
 	}
 }
 
+// TestOriginalsAndHistoricalCopies checks byte fidelity and truthful old-file status.
+func TestOriginalsAndHistoricalCopies(t *testing.T) {
+	ctx := context.Background()
+	s, db, conv := setup(t)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"large.png", encodePNG(700, 700, true)},
+		{"doc.pdf", makePDF("original text")},
+	} {
+		a, err := s.Add(ctx, conv, tc.name, tc.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, original, err := s.Original(ctx, a.ID)
+		if err != nil || meta.Provenance != "original" || !bytes.Equal(original, tc.data) || meta.Size != len(tc.data) {
+			t.Fatalf("%s original: %+v %v", tc.name, meta, err)
+		}
+		if a.Kind == Image {
+			_, model, err := s.Get(ctx, a.ID)
+			if err != nil || bytes.Equal(model, tc.data) {
+				t.Fatalf("model copy was not transformed: %v", err)
+			}
+		} else {
+			if !meta.TextAvailable {
+				t.Fatal("new PDF text was not reported")
+			}
+			if _, err := db.Exec(`DELETE FROM content_items WHERE kind = 'result' AND ref = ?`, a.ResultID); err != nil {
+				t.Fatal(err)
+			}
+			meta, original, err = s.Original(ctx, a.ID)
+			if err != nil || meta.TextAvailable || !bytes.Equal(original, tc.data) {
+				t.Fatalf("missing PDF text must not hide original: %+v %v", meta, err)
+			}
+		}
+		if _, err := db.Exec(`DELETE FROM attachment_originals WHERE attachment_id = ?`, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		meta, err = s.Meta(ctx, a.ID)
+		want := "unavailable"
+		if a.Kind == Image {
+			want = "processed"
+		}
+		if err != nil || meta.Provenance != want {
+			t.Fatalf("historical metadata: %+v %v", meta, err)
+		}
+		if _, _, err := s.Original(ctx, a.ID); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("historical original: %v", err)
+		}
+		if err := s.Remove(ctx, conv, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.Original(ctx, a.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("deleted original: %v", err)
+		}
+	}
+}
+
 // TestExtractPDF checks text, scans and damaged files.
 func TestExtractPDF(t *testing.T) {
 	ctx := context.Background()

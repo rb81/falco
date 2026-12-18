@@ -17,7 +17,7 @@ const dir = path.join(__dirname, "..", "static");
 const dom = new JSDOM('<!doctype html><body><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { runScripts: "outside-only" });
 const w = dom.window;
 const ctx = dom.getInternalVMContext();
-for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-updates.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-plugins.js"]) {
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-updates.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-plugins.js", "pages.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
 let n = 0;
@@ -103,6 +103,24 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   check(rows.length === 2 && !wbox.querySelector("table"), "worker presets are cards");
   check(/general/.test(text(rows[0])) && /Built-in/.test(text(rows[0])) && /Default/.test(text(rows[0])) && rows[0].querySelectorAll(".card-foot").length === 0, "the default, built-in worker is first and has no actions");
   check(/fast/.test(text(rows[1])) && /m-1/.test(text(rows[1])) && rows[1].querySelector("dl.facts") && [...rows[1].querySelectorAll(".card-foot button")].map((b) => b.textContent).join() === "Remove,Edit", "preset card shows its name, model, details and actions");
+  let decided;
+  const held = w.heldCard({
+    id: 7, subject: "Report", body: "Please review", created_at: new Date().toISOString(),
+    recipients: [{ identifier: "person@example.com" }],
+    attachments: [{ source: "library", id: "file-1", name: "<img src=x>.pdf", size: 1234, mime: "application/pdf" }],
+  }, (ok) => { decided = ok; });
+  w.document.body.append(held);
+  check(text(held).includes("<img src=x>.pdf") && !held.querySelector("img") &&
+    /1,234 bytes; application\/pdf/.test(text(held)), "approval shows escaped exact filenames, byte counts and types");
+  check(/changed or deleted source stops the send/.test(text(held)), "approval explains file-change failure");
+  w.api = async () => ({ ok: false, status: 409, data: { error: "Attachment changed" } });
+  const send = [...held.querySelectorAll("button")].find((b) => b.textContent === "Approve and send");
+  send.focus();
+  check(w.document.activeElement === send, "attachment approval uses a focusable native action");
+  send.click();
+  await tick();
+  check(decided === false && held.querySelector('[role="alert"]') &&
+    !send.disabled, "failed approval stays open, announces its error and reenables actions");
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

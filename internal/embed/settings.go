@@ -205,7 +205,7 @@ func (s *Service) applyProvider(st *Settings, c *ProviderChoice) error {
 	if c.Instance == "" || len(c.Instance) > maxInstanceBytes || model == "" || len(model) > maxModelBytes {
 		return ErrInvalid
 	}
-	if c.Instance == st.ProviderInstance && model == st.ProviderModel && st.ProviderConsentAt != 0 && st.UsesProvider() {
+	if c.Instance == st.ProviderInstance && model == st.ProviderModel && st.ProviderConsentAt != 0 && st.ProviderConsent == ConsentText && st.UsesProvider() {
 		return nil
 	}
 	if !c.Consent {
@@ -258,8 +258,22 @@ func (s *Service) Clear(ctx context.Context) error {
 
 // RetryFailed queues the failed chunks again.
 func (s *Service) RetryFailed(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `UPDATE content_chunks SET embed_state = 'pending', embed_reason = '' WHERE embed_state = 'failed'`); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE content_chunks SET embed_state = 'pending', embed_reason = '' WHERE embed_state = 'failed'`); err != nil {
 		return fmt.Errorf("retry failed chunks: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_index_queue SET state='pending', reason='' WHERE state='failed'`); err != nil {
+		return fmt.Errorf("retry failed chat turns: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mail_index_failures`); err != nil {
+		return fmt.Errorf("retry failed mail: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	s.wakeUp()
 	return nil
@@ -281,7 +295,10 @@ func (s *Service) Counts(ctx context.Context) (Counts, error) {
 // FailureReasons lists why chunks failed, most common first, so the settings
 // page can say what went wrong without listing every chunk.
 func (s *Service) FailureReasons(ctx context.Context) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT embed_reason, count(*) FROM content_chunks WHERE embed_state = 'failed' GROUP BY embed_reason`)
+	rows, err := s.db.QueryContext(ctx, `SELECT reason, sum(n) FROM (
+ SELECT embed_reason AS reason, count(*) AS n FROM content_chunks WHERE embed_state = 'failed' GROUP BY embed_reason
+ UNION ALL SELECT reason, count(*) FROM chat_index_queue WHERE state='failed' GROUP BY reason
+ ) GROUP BY reason`)
 	if err != nil {
 		return nil, fmt.Errorf("read failures: %w", err)
 	}

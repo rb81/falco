@@ -6,6 +6,7 @@
 package web
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"mime"
@@ -40,7 +41,9 @@ func (s *Server) getLibraryOriginal(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("view") == "1" {
 		switch f.Format {
 		case "pdf":
-			contentType, disposition = "application/pdf", "inline"
+			if bytes.HasPrefix(data, []byte("%PDF-")) {
+				contentType, disposition = "application/pdf", "inline"
+			}
 		case "text":
 			contentType, disposition = "text/plain; charset=utf-8", "inline"
 		}
@@ -158,9 +161,9 @@ func (s *Server) listLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 // addLibraryFile stores one uploaded file. A file already held (same bytes) is
-// answered with the existing one and duplicate set; the requested workspace is
-// added to its tags (a global request makes it global) and tags_changed says
-// whether that changed anything. No extra space is used.
+// answered with the existing one and duplicate set. A requested workspace is
+// added unless that file is already global; a global request makes it global.
+// tags_changed says whether its tags changed. No extra space is used.
 func (s *Server) addLibraryFile(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(r.Body)
 	if err != nil {

@@ -67,6 +67,12 @@ w.api = async (method, url, body) => {
   check(fileDialog.querySelector('a[download][href="/api/library/f1/content"]'), "chat file card has a download link");
   fileDialog.querySelector("button.primary").click();
 
+  w.refViewer({ type: "file", title: "old.png", media: { kind: "image", name: "old.png", preview_url: "/api/attachments/a" } });
+  const oldDialog = w.document.querySelector("dialog");
+  check(oldDialog.querySelector('img[src="/api/attachments/a"]'), "historical image preview is shown");
+  check(oldDialog.querySelector('a[href="/api/attachments/a?download=1"]').textContent.includes("processed image"), "historical download is labelled as processed");
+  oldDialog.querySelector("button.primary").click();
+
   // "Used in" is one button whose text is the value.
   const scope = (row) => row.querySelector(".scope-text").textContent;
   check(scope(rows[0]) === "Global", "global file shows Global");
@@ -113,7 +119,8 @@ w.api = async (method, url, body) => {
   w.libUploaded({ name: "a.pdf" }, { duplicate: false, tags_changed: false, file: {} }, "w1");
   check(toasts[0] === "Already in your Library \u2013 added to Work", "duplicate toast names the workspace: " + toasts[0]);
   check(toasts[1] === "Already in your Library \u2013 now global", "duplicate toast for global: " + toasts[1]);
-  check(toasts[2] === "a.pdf is already in the Library.", "unchanged duplicate toast");
+  check(toasts[2] === "a.pdf is already in the Library and remains global; no workspace link or context mode was added.",
+    "unchanged global duplicate reports that it was not linked");
   check(toasts[3].startsWith("Added a.pdf"), "new file toast");
 
   list = [];

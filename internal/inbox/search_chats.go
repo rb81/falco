@@ -85,7 +85,7 @@ func searchChats(ctx context.Context, db *sql.DB, current string, all bool, matc
 		FROM conversation_turns_fts f
 		JOIN conversation_turns t ON t.id = f.rowid
 		JOIN conversations c ON c.id = t.conversation_id
-		WHERE conversation_turns_fts MATCH ? AND t.kind NOT IN ('call', 'tool') AND `+where+`
+		WHERE conversation_turns_fts MATCH ? AND t.kind IN ('user', 'assistant', 'review') AND coalesce(t.name, '') = '' AND (t.kind <> 'assistant' OR trim(t.content) <> 'NO_REPLY') AND `+where+`
 		ORDER BY t.id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search conversations: %w", err)

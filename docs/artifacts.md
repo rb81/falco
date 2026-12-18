@@ -59,8 +59,9 @@ fails as unsupported.
 
 Requires a session. Sends the stored type, `X-Content-Type-Options: nosniff`,
 `Content-Disposition: inline` (only allow-listed image/audio ever reach it),
-and `Content-Security-Policy: default-src 'none'; sandbox`. Unknown, malformed
-or unlisted IDs return 404. `<img>`/`<audio>` cannot add the page's marker
+and `Content-Security-Policy: default-src 'none'; sandbox`. Responses are not
+cached; the stored bytes are checked against the type again when served. Unknown,
+malformed or unlisted IDs return 404. `<img>`/`<audio>` cannot add the page's marker
 header, so this one read-only path accepts `Sec-Fetch-Site: same-origin` instead.
 The page policy gains `media-src 'self'`.
 

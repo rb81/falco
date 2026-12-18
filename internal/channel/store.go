@@ -65,6 +65,7 @@ type Message struct {
 	Recipients  []Recipient `json:"recipients"`
 	Subject     string      `json:"subject"`
 	Body        string      `json:"body"`
+	Attachments []SendFile  `json:"attachments,omitempty"`
 	ThreadID    string      `json:"thread_id,omitempty"`
 	ProviderRef string      `json:"provider_ref,omitempty"`
 	// ReplyTo is the id of the received message an outgoing message answers (0 for none).
@@ -99,12 +100,12 @@ func NewKey() string {
 	return hex.EncodeToString(b)
 }
 
-const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at`
+const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at, attachments_json`
 
 func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	var m Message
-	var rec string
-	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.ReplyTo, &m.Auth, &m.CreatedAt, &m.UpdatedAt)
+	var rec, files string
+	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.ReplyTo, &m.Auth, &m.CreatedAt, &m.UpdatedAt, &files)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -113,6 +114,9 @@ func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	}
 	if err := json.Unmarshal([]byte(rec), &m.Recipients); err != nil {
 		return m, fmt.Errorf("channel: stored recipients: %w", err)
+	}
+	if err := json.Unmarshal([]byte(files), &m.Attachments); err != nil {
+		return m, fmt.Errorf("channel: stored attachments: %w", err)
 	}
 	return m, nil
 }
@@ -125,6 +129,10 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	files, err := json.Marshal(m.Attachments)
+	if err != nil {
+		return 0, err
+	}
 	ts := now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -132,8 +140,8 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, m.Auth, ts, ts)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, string(files), m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, m.Auth, ts, ts)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return 0, ErrDuplicate
@@ -142,6 +150,9 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
+		return 0, err
+	}
+	if err := saveFilesTx(ctx, tx, "channel_message_files", "message_id", id, m.Attachments); err != nil {
 		return 0, err
 	}
 	// Accepted mail is indexed in the same transaction as the row.

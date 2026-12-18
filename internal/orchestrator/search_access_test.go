@@ -42,6 +42,11 @@ export default {};
 // keywordOnly answers record searches from the keyword index alone.
 type keywordOnly struct{ c *content.Store }
 
+// MeaningChunkIDs reports that this keyword-only searcher has no vectors.
+func (keywordOnly) MeaningChunkIDs(context.Context, string, content.Scope, []string) ([]int64, string, error) {
+	return nil, "", nil
+}
+
 // SearchMode runs a plain keyword search so the test needs no embedding engine.
 func (k keywordOnly) SearchMode(ctx context.Context, q string, scope content.Scope, kinds []string, offset, limit int, _ string) (embed.Page, error) {
 	hits, err := k.c.Search(ctx, q, scope, kinds, offset, limit)

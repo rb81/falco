@@ -15,7 +15,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 46
+const CurrentSchemaVersion = 50
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -314,6 +314,18 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV46(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV47(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV48(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV49(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV50(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.

@@ -134,13 +134,44 @@ func fileCard(ctx context.Context, store *attachments.Store, lib *library.Store,
 	if err != nil {
 		return refs.Card{}, err
 	}
-	c := refs.Card{Title: a.Name, Fields: []refs.Field{{Label: "Type", Value: a.MIME}, {Label: "Size", Value: fmt.Sprintf("%d KB", (a.Size+1023)/1024)}}}
-	media := &refs.Media{Kind: "file", Name: a.Name, Size: a.Size}
+	// A bare file marker cannot safely choose between colliding source IDs.
+	if lib != nil {
+		_, libErr := lib.Get(ctx, id)
+		if libErr == nil {
+			return refs.Card{}, refs.ErrNotFound
+		}
+		if !errors.Is(libErr, library.ErrNotFound) {
+			return refs.Card{}, libErr
+		}
+	}
+	fileMIME, fileSize := a.MIME, a.Size
+	if a.Provenance == "original" {
+		fileMIME, fileSize = a.OriginalMIME, a.OriginalSize
+	}
+	c := refs.Card{Title: a.Name, Fields: []refs.Field{{Label: "Type", Value: fileMIME}, {Label: "Size", Value: fmt.Sprintf("%d KB", (fileSize+1023)/1024)}}}
+	media := &refs.Media{Kind: "file", Name: a.Name, Size: fileSize}
+	switch a.Provenance {
+	case "original":
+		c.Fields = append(c.Fields, refs.Field{Label: "Original", Value: "Available"})
+		media.URL = "/api/attachments/" + a.ID + "/content"
+	case "processed":
+		c.Fields = append(c.Fields, refs.Field{Label: "Original", Value: "Not retained; processed image available"})
+	default:
+		c.Fields = append(c.Fields, refs.Field{Label: "Original", Value: "Not retained"})
+	}
 	if a.Kind == attachments.Image {
-		media.Kind, media.URL = "image", "/api/attachments/"+a.ID
+		media.Kind, media.PreviewURL = "image", "/api/attachments/"+a.ID
 		c.Subtitle = "Image"
 	} else {
 		c.Subtitle = fmt.Sprintf("PDF, %d pages", a.Pages)
+		textStatus := "Unavailable"
+		if a.TextAvailable {
+			textStatus = "Available"
+		}
+		c.Fields = append(c.Fields, refs.Field{Label: "Extracted text", Value: textStatus})
+		if media.URL != "" {
+			media.PreviewURL = media.URL + "?view=1"
+		}
 	}
 	c.Media = media
 	return c, nil

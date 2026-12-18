@@ -69,7 +69,7 @@ func TestUpgradeToV43MovesLibraryTags(t *testing.T) {
 		t.Fatalf("other kinds must keep their workspace, got %q", got)
 	}
 	// Tag rows follow file and workspace deletion.
-	if _, err := db.Exec(`INSERT INTO library_file_workspaces VALUES ('file-glob', 'w1')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO library_file_workspaces(file_id, workspace_id) VALUES ('file-glob', 'w1')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`DELETE FROM library_files WHERE id = 'file-glob'`); err != nil {

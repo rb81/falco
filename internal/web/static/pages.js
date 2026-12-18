@@ -60,6 +60,11 @@ function heldCard(m, onChange, onLater) {
         h("dt", {}, "To"), h("dd", {}, m.recipients.map(personLabel).join(", ")),
         h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
       h("pre", { class: "msg-text" }, m.body),
+      m.attachments && m.attachments.length ? h("div", { class: "stack" },
+        h("h3", {}, "Attachments"),
+        h("ul", {}, ...m.attachments.map((f) => h("li", {},
+          f.name + " (" + f.size.toLocaleString() + " bytes; " + f.mime + ")"))),
+        h("p", { class: "hint" }, "These exact files will be sent. A changed or deleted source stops the send.")) : null,
       h("p", { class: "hint" }, "Approving adds the recipients to your contacts and sends the message."),
     ],
     foot: [

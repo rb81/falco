@@ -44,7 +44,7 @@ const (
 
 // sendSchema describes the standard message shape for a plugin that
 // understands the given identifier types.
-func sendSchema(types []string, replies bool) map[string]any {
+func sendSchema(types []string, replies, attachments bool) map[string]any {
 	s := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -73,6 +73,24 @@ func sendSchema(types []string, replies bool) map[string]any {
 	if replies {
 		s["properties"].(map[string]any)["in_reply_to"] = map[string]any{"type": "integer", "minimum": 1,
 			"description": "Id of a received message this answers, so it stays in that conversation. The subject defaults to Re: and the original subject."}
+	}
+	if attachments {
+		s["properties"].(map[string]any)["attachments"] = map[string]any{
+			"type": "array", "maxItems": MaxSendFiles,
+			"description": "Original file references, never paths or file bytes. At most 20 MiB in total.",
+			"items": map[string]any{
+				"type": "object", "additionalProperties": false,
+				"properties": map[string]any{
+					"source": map[string]any{"type": "string", "enum": []string{"library", "attachment", "artifact"}},
+					"id":     map[string]any{"type": "string", "minLength": 1, "maxLength": 256},
+					"name":   map[string]any{"type": "string", "maxLength": 255},
+					"mime":   map[string]any{"type": "string"},
+					"size":   map[string]any{"type": "integer", "minimum": 0, "maximum": MaxSendFileBytes},
+					"sha256": map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
+				},
+				"required": []string{"source", "id"},
+			},
+		}
 	}
 	return s
 }
@@ -169,7 +187,7 @@ func Tools(instanceID, instanceName, level string, meta pluginmeta.Metadata) ([]
 				"detail_id": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"person_id"}, "additionalProperties": false}},
 		{OpSend, pluginmeta.ClassSend,
 			"Send a message. Messages to approved contacts go out at once. A message to anyone else is held until the user approves it.",
-			sendSchema(types, meta.Replies)},
+			sendSchema(types, meta.Replies, meta.Attachments)},
 	}
 	if meta.Inbound != nil {
 		if meta.Inbound.ReceiveOnly {

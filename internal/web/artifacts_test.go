@@ -97,10 +97,15 @@ func TestMediaFetchAuthority(t *testing.T) {
 	if !s.sameOriginOK(mk("GET", "/api/artifacts/abc", "same-origin")) {
 		t.Error("same-origin media read refused")
 	}
+	if !s.sameOriginOK(mk("GET", "/api/library/abc/content", "same-origin")) {
+		t.Error("same-origin library download refused")
+	}
 	for name, r := range map[string]*http.Request{
 		"cross-site":   mk("GET", "/api/artifacts/abc", "cross-site"),
 		"no metadata":  mk("GET", "/api/artifacts/abc", ""),
 		"other path":   mk("GET", "/api/status", "same-origin"),
+		"library list": mk("GET", "/api/library", "same-origin"),
+		"nested path":  mk("GET", "/api/library/abc/other/content", "same-origin"),
 		"write method": mk("POST", "/api/artifacts/abc", "same-origin"),
 	} {
 		if s.sameOriginOK(r) {
