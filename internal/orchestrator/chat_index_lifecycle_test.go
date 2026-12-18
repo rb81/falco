@@ -3,10 +3,30 @@ package orchestrator
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"falco/internal/inbox"
 )
+
+// TestWorkerCompletionSearchExcerptShowsTheMatch checks exact chat lookups can
+// identify matching text late in a worker-completion turn.
+func TestWorkerCompletionSearchExcerptShowsTheMatch(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	text := strings.Repeat("background ", 150) + "Abu Dhabi"
+	if _, err := f.loop.db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id,kind,name,content,created_at)
+		VALUES(?,'user','worker_completion',?,'d')`, f.conv, text); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.IndexChatsBatch(ctx, f.loop.db); err != nil {
+		t.Fatal(err)
+	}
+	out := f.search(t, `{"query":"Abu Dhabi","areas":["all_chats"],"mode":"keyword","limit":10}`)
+	if len(out.Hits) != 1 || !strings.Contains(out.Hits[0].Excerpt, "Abu Dhabi") || !out.Hits[0].ExcerptTruncated {
+		t.Fatalf("worker completion match excerpt: %+v", out.Hits)
+	}
+}
 
 // TestChatIndexRewindResendDelete removes old search data and indexes a resend.
 func TestChatIndexRewindResendDelete(t *testing.T) {

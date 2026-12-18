@@ -105,6 +105,7 @@ func TestChatIndexExclusions(t *testing.T) {
 	}
 	for _, row := range []struct{ kind, name, text string }{
 		{"call", "", "control metadata"}, {"user", "event", "internal event"},
+		{"user", "worker_completion", "workercompletionsearchtoken"},
 		{"assistant", "", "NO_REPLY"},
 		{"user", "", ""}, {"assistant", "", string([]byte{0xff})},
 	} {
@@ -124,6 +125,32 @@ func TestChatIndexExclusions(t *testing.T) {
 		if err != nil || len(hits) != 0 {
 			t.Fatalf("control search %s: %v %v", q, hits, err)
 		}
+	}
+	hits, err := inbox.SearchChats(ctx, db, chat, false, "workercompletionsearchtoken", 0, 10)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("worker completion search: %v %v", hits, err)
+	}
+	var completionID int64
+	if err := db.QueryRowContext(ctx, `SELECT id FROM conversation_turns WHERE conversation_id=? AND name='worker_completion'`, chat).Scan(&completionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE conversation_turns SET content='replacementcompletionsearchtoken' WHERE id=?`, completionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.IndexChatsBatch(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{"workercompletionsearchtoken": 0, "replacementcompletionsearchtoken": 1} {
+		hits, err := inbox.SearchChats(ctx, db, chat, false, query, 0, 10)
+		if err != nil || len(hits) != want {
+			t.Fatalf("updated completion search for %q: %v %v", query, hits, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM conversation_turns WHERE id=?`, completionID); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := inbox.SearchChats(ctx, db, chat, false, "replacementcompletionsearchtoken", 0, 10); err != nil || len(hits) != 0 {
+		t.Fatalf("deleted worker completion remained searchable: %v %v", hits, err)
 	}
 }
 

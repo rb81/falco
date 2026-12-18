@@ -174,7 +174,7 @@ func TestSearchBoundsAndFailures(t *testing.T) {
 	}
 }
 
-// TestSearchEmbeddedNUL preserves prefixes and bounds across NUL and UTF-8.
+// TestSearchEmbeddedNUL keeps short content and bounded excerpts valid across NUL and UTF-8.
 func TestSearchEmbeddedNUL(t *testing.T) {
 	ctx := context.Background()
 	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "nul.db"))
@@ -200,7 +200,7 @@ func TestSearchEmbeddedNUL(t *testing.T) {
 	if err != nil || len(hits) != 3 {
 		t.Fatalf("embedded NUL search: %#v, %v", hits, err)
 	}
-	if hits[0].Excerpt != prefix || !hits[0].Truncated || !utf8.ValidString(hits[0].Excerpt) {
+	if hits[0].Excerpt != "needle" || !hits[0].Truncated || !utf8.ValidString(hits[0].Excerpt) {
 		t.Fatalf("UTF-8 boundary excerpt: %#v", hits[0])
 	}
 	if hits[1].Excerpt != exact || hits[1].Truncated {
@@ -210,7 +210,7 @@ func TestSearchEmbeddedNUL(t *testing.T) {
 		t.Fatalf("short excerpt: %#v", hits[2])
 	}
 	hits, err = inbox.Search(ctx, db, id, "after", 0, 10)
-	if err != nil || len(hits) != 2 || hits[0].Excerpt != prefix || hits[1].Excerpt != short {
+	if err != nil || len(hits) != 2 || !strings.Contains(hits[0].Excerpt, "after") || hits[1].Excerpt != short {
 		t.Fatalf("search after embedded NUL: %#v, %v", hits, err)
 	}
 }

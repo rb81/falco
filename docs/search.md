@@ -8,6 +8,7 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
 
 - `areas` is optional. Leave it out to search every area that is available. Name areas only when the user names one ("in my email").
 - `mode` is `auto` (default), `keyword`, `meaning` or `hybrid`. Chats use keyword and meaning together in `auto` and `hybrid`; `meaning` uses vectors when available and otherwise falls back to keywords.
+- For a chat or conversation lookup, use only `all_chats`; use `keyword` for literal terms. Ignore a hit that only repeats the current request. Chat-hit excerpts include context around matching terms. Read the best earlier hit with `read_chat` to verify it, then stop once confirmed.
 - `limit` is 1 to 20. `offset` starts at 0. `offset + limit` is at most 100.
 
 | Area | What it covers | Read more with |
@@ -58,9 +59,10 @@ Scores of different areas cannot be compared, so the answer is merged round-robi
 
 Chat search uses all query words if any turn matches them all; otherwise it
 matches any word. The choice is the same on every page. Keyword search covers
-eligible turns while meaning indexing catches up. Chat ranking combines all
-eligible keyword turns and meaning chunks before selecting the first 100 hits.
-Ranking uses memory proportional to the candidate count.
+eligible user, assistant, review and worker-completion turns while meaning
+indexing catches up. Chat ranking combines all eligible keyword turns and
+meaning chunks before selecting the first 100 hits. Ranking uses memory
+proportional to the candidate count.
 
 ## Reading a chat hit
 

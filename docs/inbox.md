@@ -72,7 +72,8 @@ authorize access to the selected conversation themselves. Messages are stored
 as plain text without secret redaction. Do not store credentials in the inbox.
 
 The chat content index also supports meaning search. It backfills in bounded,
-restart-safe batches and follows edits, rewinds and deletion. Named event and
-worker-completion turns are excluded from both chat search indexes.
+restart-safe batches and follows edits, rewinds and deletion. Named events are
+excluded from both chat search indexes; worker-completion turns are searchable
+as untrusted chat text.
 Persistent indexing errors are logged and reported through the application's
 error events; the worker keeps retrying.

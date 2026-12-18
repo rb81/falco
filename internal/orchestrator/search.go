@@ -325,7 +325,7 @@ func (l *Loop) searchChatArea(ctx context.Context, current string, all bool, are
 			chunkIDs = append(chunkIDs, h.chunk)
 		}
 	}
-	hits, err := inbox.ChatHitsByID(ctx, l.db, ids, current, all)
+	hits, err := inbox.ChatHitsByID(ctx, l.db, ids, current, all, query)
 	if err != nil {
 		return areaHits{}, err
 	}

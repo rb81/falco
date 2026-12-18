@@ -10,7 +10,7 @@ import (
 	"falco/internal/inbox"
 )
 
-// TestChatMeaningAndDeletion verifies semantic matching, scope and vector removal.
+// TestChatMeaningAndDeletion verifies semantic worker-completion search, scope and vector removal.
 func TestChatMeaningAndDeletion(t *testing.T) {
 	ctx := context.Background()
 	s, _, engine := fixture(t)
@@ -24,7 +24,8 @@ func TestChatMeaningAndDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id,kind,content,created_at) VALUES(?,'assistant','invoice tomorrow','d')`, first)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id,kind,name,content,created_at)
+		VALUES(?,'user','worker_completion','invoice tomorrow','d')`, first)
 	if err != nil {
 		t.Fatal(err)
 	}

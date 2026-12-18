@@ -11,7 +11,8 @@ import (
 	"unicode/utf8"
 )
 
-const eligibleChatSQL = `t.kind IN ('user','assistant','review') AND coalesce(t.name,'')=''
+const eligibleChatSQL = `t.kind IN ('user','assistant','review')
+ AND (coalesce(t.name,'')='' OR (t.kind='user' AND t.name='worker_completion'))
  AND (t.kind<>'assistant' OR trim(t.content)<>'NO_REPLY')`
 
 // SearchChatIDs returns every keyword-matching turn in newest-first order.
@@ -19,12 +20,9 @@ func SearchChatIDs(ctx context.Context, db *sql.DB, current string, all bool, qu
 	if !validChatArgs(current) || !utf8.ValidString(query) || len(query) > SearchMaxQueryBytes || strings.ContainsRune(query, 0) {
 		return nil, errors.New("invalid conversation search query")
 	}
-	words := strings.Fields(query)
+	words := ftsTerms(query)
 	if len(words) == 0 || len(words) > SearchMaxTerms {
 		return nil, errors.New("invalid conversation search terms")
-	}
-	for i, word := range words {
-		words[i] = `"` + strings.ReplaceAll(word, `"`, `""`) + `"`
 	}
 	var exists bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?)`, current).Scan(&exists); err != nil {
@@ -92,20 +90,32 @@ func ChatChunkRefs(ctx context.Context, db *sql.DB, ids []int64, current string,
 	return out, nil
 }
 
-// ChatHitsByID loads bounded excerpts for selected live turns only.
-func ChatHitsByID(ctx context.Context, db *sql.DB, ids []int64, current string, all bool) (map[int64]SearchHit, error) {
+// ChatHitsByID loads bounded excerpts around matching terms for selected turns.
+func ChatHitsByID(ctx context.Context, db *sql.DB, ids []int64, current string, all bool, query string) (map[int64]SearchHit, error) {
 	out := make(map[int64]SearchHit, len(ids))
 	if len(ids) == 0 {
 		return out, nil
+	}
+	words := ftsTerms(query)
+	if len(words) == 0 || len(words) > SearchMaxTerms {
+		return nil, errors.New("invalid conversation search terms")
 	}
 	part, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT t.id,t.kind,substr(CAST(t.content AS BLOB),1,?),
+	rows, err := db.QueryContext(ctx, `SELECT t.id,t.kind,CASE
+ WHEN length(CAST(t.content AS BLOB)) > ? THEN coalesce(
+  (SELECT snippet(conversation_turns_fts,0,'','','...',32) FROM conversation_turns_fts
+   WHERE rowid=t.id AND conversation_turns_fts MATCH ?),
+  (SELECT snippet(conversation_turns_fts,0,'','','...',32) FROM conversation_turns_fts
+   WHERE rowid=t.id AND conversation_turns_fts MATCH ?),
+  substr(CAST(t.content AS BLOB),1,?))
+ ELSE CAST(t.content AS BLOB) END,
  length(CAST(t.content AS BLOB))>?,t.conversation_id,coalesce(c.title,'')
  FROM json_each(?) j JOIN conversation_turns t ON t.id=j.value JOIN conversations c ON c.id=t.conversation_id
  WHERE `+eligibleChatSQL+` AND (? OR t.conversation_id=?)`,
+		SearchMaxExcerptBytes, strings.Join(words, " AND "), strings.Join(words, " OR "),
 		SearchMaxExcerptBytes+1, SearchMaxExcerptBytes, string(part), all, current)
 	if err != nil {
 		return nil, fmt.Errorf("read chat hits: %w", err)

@@ -554,10 +554,27 @@ func searchHitStillStored(ctx context.Context, db contextReader, h SearchAreaHit
 		if err != nil || h.ChatID == "" {
 			return false, nil
 		}
+		query := `SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE id = ? AND conversation_id = ?`
+		args := []any{turn, h.ChatID}
+		parts := 0
+		for _, part := range strings.Split(h.Excerpt, "...") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			query += ` AND instr(CAST(content AS BLOB), CAST(? AS BLOB)) > 0`
+			args = append(args, part)
+			parts++
+		}
+		if parts == 0 {
+			return false, nil
+		}
 		var found bool
-		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE id = ? AND conversation_id = ?
-			AND instr(CAST(content AS BLOB), CAST(? AS BLOB)) > 0)`, turn, h.ChatID, h.Excerpt).Scan(&found)
-		return found, err
+		err = db.QueryRowContext(ctx, query+`)`, args...).Scan(&found)
+		if err != nil {
+			return false, err
+		}
+		return found, nil
 	}
 	kind := "result"
 	if h.Area == areaLibrary {

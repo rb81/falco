@@ -32,20 +32,18 @@ func validChatArgs(current string) bool {
 }
 
 // SearchChats finds matching turns, newest first. With all false it searches
-// only the current chat. With all true it searches every chat. Tool
-// calls and results are skipped, as in Search. All words must match; when that
-// finds nothing, any one word may. offset and limit page the list.
+// only the current chat. With all true it searches every chat. Tool calls,
+// results and named events are skipped, as in Search. Worker completions are
+// searchable as untrusted chat text. All words must match; when that finds
+// nothing, any one word may. offset and limit page the list.
 func SearchChats(ctx context.Context, db *sql.DB, current string, all bool, query string, offset, limit int) ([]SearchHit, error) {
 	if !validChatArgs(current) || !utf8.ValidString(query) || len(query) > SearchMaxQueryBytes ||
 		strings.ContainsRune(query, 0) || offset < 0 || limit < 1 || limit > SearchMaxPage {
 		return nil, errors.New("invalid conversation search query or page")
 	}
-	words := strings.Fields(query)
+	words := ftsTerms(query)
 	if len(words) == 0 || len(words) > SearchMaxTerms {
 		return nil, errors.New("invalid conversation search terms")
-	}
-	for i, word := range words {
-		words[i] = `"` + strings.ReplaceAll(word, `"`, `""`) + `"`
 	}
 	var exists bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, current).Scan(&exists); err != nil {
@@ -72,20 +70,23 @@ func SearchChats(ctx context.Context, db *sql.DB, current string, all bool, quer
 // searchChats runs one full-text match, newest turn first.
 func searchChats(ctx context.Context, db *sql.DB, current string, all bool, match string, offset, limit int) ([]SearchHit, error) {
 	where := "t.conversation_id = ?"
-	args := []any{SearchMaxExcerptBytes + 1, SearchMaxExcerptBytes, match}
+	args := []any{SearchMaxExcerptBytes, SearchMaxExcerptBytes, match}
 	if all {
 		where = "1 = 1"
 	} else {
 		args = append(args, current)
 	}
 	args = append(args, limit, offset)
-	// Slice bytes instead of TEXT so embedded NULs do not cut the excerpt short.
-	rows, err := db.QueryContext(ctx, `SELECT t.id, t.kind, substr(CAST(t.content AS BLOB), 1, ?),
+	rows, err := db.QueryContext(ctx, `SELECT t.id, t.kind,
+		CASE WHEN length(CAST(t.content AS BLOB)) > ? THEN snippet(conversation_turns_fts, 0, '', '', '...', 32)
+		 ELSE CAST(t.content AS BLOB) END,
 		length(CAST(t.content AS BLOB)) > ?, c.id, c.title
 		FROM conversation_turns_fts f
 		JOIN conversation_turns t ON t.id = f.rowid
 		JOIN conversations c ON c.id = t.conversation_id
-		WHERE conversation_turns_fts MATCH ? AND t.kind IN ('user', 'assistant', 'review') AND coalesce(t.name, '') = '' AND (t.kind <> 'assistant' OR trim(t.content) <> 'NO_REPLY') AND `+where+`
+		WHERE conversation_turns_fts MATCH ? AND t.kind IN ('user', 'assistant', 'review')
+		AND (coalesce(t.name, '') = '' OR (t.kind = 'user' AND t.name = 'worker_completion'))
+		AND (t.kind <> 'assistant' OR trim(t.content) <> 'NO_REPLY') AND `+where+`
 		ORDER BY t.id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search conversations: %w", err)

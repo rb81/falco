@@ -390,7 +390,9 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err := s.db.QueryRowContext(ctx, `SELECT
  (SELECT count(*) FROM chat_index_queue WHERE state='pending') +
  (SELECT count(*) FROM conversation_turns t, chat_index_progress p WHERE p.id=1 AND t.id>p.cursor AND t.id<=p.boundary
-  AND t.kind IN ('user','assistant','review') AND coalesce(t.name,'')='' AND (t.kind<>'assistant' OR trim(t.content)<>'NO_REPLY')
+  AND t.kind IN ('user','assistant','review')
+  AND (coalesce(t.name,'')='' OR (t.kind='user' AND t.name='worker_completion'))
+  AND (t.kind<>'assistant' OR trim(t.content)<>'NO_REPLY')
   AND NOT EXISTS (SELECT 1 FROM chat_index_queue q WHERE q.turn_id=t.id)),
  (SELECT count(*) FROM chat_index_queue WHERE state='failed'),
  (SELECT count(*) FROM chat_index_queue WHERE state='skipped')`).Scan(&out.ChatPending, &out.ChatFailed, &out.ChatSkipped); err != nil {

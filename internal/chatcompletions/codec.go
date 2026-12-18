@@ -86,7 +86,8 @@ const identityPolicy = " You are one assistant acting for the user. Workers are 
 
 // searchPolicy keeps the agent from looping on searches. A search finds only
 // words that are really there, so repeating it with new wording rarely helps.
-const searchPolicy = " The search tool covers everything, so name areas only when the user names one. Use one or two key words. If two searches find nothing, say so and ask " +
+const searchPolicy = " Omit areas to search everything, but choose only the named source when the user asks about one. For a chat or conversation lookup, use all_chats; " +
+	"use keyword mode for literal terms. Ignore a hit that only repeats the current request; read the best earlier chat hit with read_chat to verify it, and stop once confirmed instead of trying synonyms. Use one or two key words. If two searches find nothing, say so and ask " +
 	"the user rather than trying more wordings."
 
 // delegationPolicy is added for the orchestrator only. It stops the habit of

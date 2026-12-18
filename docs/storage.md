@@ -70,7 +70,9 @@ link modes, defaulting existing links to `reference`. Version 49 adds
 `attachment_originals`, separate from model images and PDF text. Historical files
 have no original row; deleting an attachment removes it. Version 50 stores
 immutable outgoing file bytes beside messages and timers. Snapshot writes share
-their owner's transaction and snapshots are deleted with that owner.
+their owner's transaction and snapshots are deleted with that owner. Version 51
+adds worker-completion turns to the keyword and meaning chat indexes, including
+a backfill for existing conversations.
 Version 20 lets `model_roles` hold a `guardian` role, adds the message states
 `quarantined` and `received` and a `verdict` column to `channel_messages`, and
 adds `channel_cursors` (one saved fetch position per instance, deleted with it).

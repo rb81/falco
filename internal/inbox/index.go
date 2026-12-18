@@ -34,19 +34,22 @@ func IndexChatsBatch(ctx context.Context, db *sql.DB) (bool, error) {
 		return false, err
 	}
 	if cursor < boundary {
-		rows, err := tx.QueryContext(ctx, `SELECT id, kind, coalesce(name,''), (kind<>'assistant' OR trim(content)<>'NO_REPLY') FROM conversation_turns WHERE id>? AND id<=? ORDER BY id LIMIT 64`, cursor, boundary)
+		rows, err := tx.QueryContext(ctx, `SELECT id,
+ (kind<>'assistant' OR trim(content)<>'NO_REPLY'),
+ (kind IN ('user','assistant','review') AND (coalesce(name,'')='' OR (kind='user' AND name='worker_completion')))
+ FROM conversation_turns WHERE id>? AND id<=? ORDER BY id LIMIT 64`, cursor, boundary)
 		if err != nil {
 			return false, err
 		}
 		type turn struct {
 			id         int64
-			kind, name string
 			visible    bool
+			searchable bool
 		}
 		var turns []turn
 		for rows.Next() {
 			var t turn
-			if err := rows.Scan(&t.id, &t.kind, &t.name, &t.visible); err != nil {
+			if err := rows.Scan(&t.id, &t.visible, &t.searchable); err != nil {
 				rows.Close()
 				return false, err
 			}
@@ -59,7 +62,7 @@ func IndexChatsBatch(ctx context.Context, db *sql.DB) (bool, error) {
 		}
 		for _, t := range turns {
 			cursor = t.id
-			if (t.kind == "user" || t.kind == "assistant" || t.kind == "review") && t.name == "" && t.visible {
+			if t.searchable && t.visible {
 				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO chat_index_queue(turn_id)
  SELECT ? WHERE NOT EXISTS (SELECT 1 FROM content_items WHERE kind='chat' AND ref=CAST(? AS TEXT))`, t.id, t.id); err != nil {
 					return false, err

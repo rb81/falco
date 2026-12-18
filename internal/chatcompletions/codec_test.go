@@ -872,6 +872,11 @@ func TestPoliciesKeepAssistantAndUserApart(t *testing.T) {
 	if !strings.Contains(string(body), "third person") {
 		t.Fatal("orchestrator policy lacks the brief-writing rule")
 	}
+	if !strings.Contains(string(body), "For a chat or conversation lookup, use all_chats") ||
+		!strings.Contains(string(body), "Ignore a hit that only repeats the current request") ||
+		!strings.Contains(string(body), "stop once confirmed instead of trying synonyms") {
+		t.Fatal("orchestrator policy lacks focused chat-search guidance")
+	}
 	if !strings.Contains(string(body), "Workers cannot read or list Library files") ||
 		!strings.Contains(string(body), "tell it to attach by setting the source to library") ||
 		!strings.Contains(string(body), "never put the file's contents in the email body") {
