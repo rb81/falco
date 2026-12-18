@@ -176,6 +176,32 @@ func TestToolsFollowAccessLevel(t *testing.T) {
 	}
 }
 
+// TestSendToolExplainsLibraryReferences checks that senders know Library files
+// can be attached by ID without exposing their contents.
+func TestSendToolExplainsLibraryReferences(t *testing.T) {
+	f, _ := fileFixture(t)
+	inst, p, err := f.client.instance(context.Background(), "mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := Tools(inst.ID, inst.Name, inst.Access, p.Meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools {
+		if tool.Name == OpSend {
+			definition := string(tool.Definition)
+			for _, phrase := range []string{"set source to library", "without reading it", "Do not copy file contents"} {
+				if !strings.Contains(definition, phrase) {
+					t.Errorf("send tool description missing %q: %s", phrase, definition)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("send tool was not exposed")
+}
+
 // TestSendHoldsUnknownThenReleases checks the approval flow end to end.
 func TestSendHoldsUnknownThenReleases(t *testing.T) {
 	f := newFixture(t, pluginmeta.AccessSend)

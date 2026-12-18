@@ -58,6 +58,9 @@ Each optional `attachments` entry has `source` (`library`, `attachment` or
 `name`, `mime`, `size` and `sha256` bind a request to expected metadata; the
 adapter resolves the original and computes its digest itself. Processed-only
 or unavailable historical originals cannot be sent.
+Workers cannot read or list Library files, but they can attach a Library
+original by ID when the chat agent provides that ID. The file contents do not
+need to be copied into the worker brief or message body.
 
 The limits are **8 files, 20 MiB per file and 20 MiB total**, measured before
 MIME encoding. A provider may impose a lower limit; base64 adds about a third

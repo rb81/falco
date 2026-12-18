@@ -65,7 +65,7 @@ Deleting a workspace keeps its files and removes its tag. Files with no remainin
 
 ## Agent tools
 
-Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Other than workspace files explicitly set to Full text, Library text is not put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Chats can search, list and read all files, including those tagged with other workspaces. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text.
+Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Other than workspace files explicitly set to Full text, Library text is not put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Chats can search, list and read all files, including those tagged with other workspaces. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text. When sending a Library original by email, the chat agent can give a worker the file ID to attach by reference; the worker does not need its contents.
 
 ## API and page
 

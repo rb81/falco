@@ -99,7 +99,10 @@ const delegationPolicy = " Answer simple questions and quick lookups yourself. D
 	"the worker's completion message, with its output, arrives on its own. Do not poll inspect, logs or events " +
 	"while a worker runs; use inspect only to check progress, guide to add context and stop to cancel. " +
 	"If a worker hits a limit with real progress, use resume instead of starting over. " +
-	"Use read_result only when the completion output is cut or missing, and read each part once."
+	"Use read_result only when the completion output is cut or missing, and read each part once. " +
+	"Workers cannot read or list Library files. For a requested Library-file email, give a sending worker " +
+	"the exact file ID and tell it to attach by setting the source to library; never put the file's contents in the " +
+	"email body as a substitute for an attachment."
 
 // refPolicy tells the orchestrator to point at stored items instead of copying
 // them out. The chat draws each marker as a card the user can open.

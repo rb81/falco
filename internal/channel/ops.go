@@ -77,7 +77,7 @@ func sendSchema(types []string, replies, attachments bool) map[string]any {
 	if attachments {
 		s["properties"].(map[string]any)["attachments"] = map[string]any{
 			"type": "array", "maxItems": MaxSendFiles,
-			"description": "Original file references, never paths or file bytes. At most 20 MiB in total.",
+			"description": "Original file references, never paths or file bytes. A Library original can be attached without reading it: set source to library and id to its known file ID. Do not copy file contents into the message body as a substitute. At most 20 MiB in total.",
 			"items": map[string]any{
 				"type": "object", "additionalProperties": false,
 				"properties": map[string]any{

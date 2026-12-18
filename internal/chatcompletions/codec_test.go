@@ -872,6 +872,11 @@ func TestPoliciesKeepAssistantAndUserApart(t *testing.T) {
 	if !strings.Contains(string(body), "third person") {
 		t.Fatal("orchestrator policy lacks the brief-writing rule")
 	}
+	if !strings.Contains(string(body), "Workers cannot read or list Library files") ||
+		!strings.Contains(string(body), "tell it to attach by setting the source to library") ||
+		!strings.Contains(string(body), "never put the file's contents in the email body") {
+		t.Fatal("orchestrator policy lacks the Library attachment delegation rule")
+	}
 	if !strings.Contains(workerRolePolicy, "different people") {
 		t.Fatal("worker policy lacks the assistant/user rule")
 	}
