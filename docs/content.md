@@ -31,10 +31,11 @@ time; until a source moves, it keeps its own tables.
 ## Scope
 
 Every item carries a workspace (empty means global) and an optional thread.
-`Search` enforces the scope in the query: a workspace sees its own items plus
-global items. Only `Everywhere` widens that. This is tested, so one workspace
-cannot read another's content by accident. The rule lives in `ScopeFilter`, which
-the vector search in `docs/embeddings.md` uses too, so both paths agree.
+`Search` applies the supplied filter: a workspace filter includes its own
+items and global items, while `Everywhere` includes all workspaces. Agent
+retrieval uses `Everywhere` where workspace links are organizational rather
+than access controls. The filter lives in `ScopeFilter`, which vector search
+also uses, so both paths agree.
 
 `RefPrefixes` narrows a search to items whose ref starts with one of up to 64
 prefixes (matched as plain text, not a pattern). A source uses it to stay inside

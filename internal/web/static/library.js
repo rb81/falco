@@ -57,8 +57,7 @@ function libStatus(f) {
   return LIB_STATUS[f.status] || ["", f.status, ""];
 }
 
-// libScopeText says in words where a file is used: "Global" (every chat) or the
-// workspace names.
+// libScopeText names a file's workspace links, or "Global" when it has none.
 function libScopeText(f) {
   if (f.global) return "Global";
   return f.workspaces.map((id) => Workspaces.nameOf(id) || "Deleted workspace").join(", ");
@@ -72,13 +71,11 @@ function libTags(f) {
   return h("ul", { class: "tag-chips", "aria-label": "Used in" }, names);
 }
 
-// libTagsDialog lets the user choose who can use a file: Global, or any number
-// of workspaces. Choosing Global clears and disables the workspace boxes, since
-// a global file is already in every workspace. It resolves true after a save.
+// libTagsDialog lets the user choose workspace links or clear them.
 function libTagsDialog(f) {
   return openDialog("Where " + f.name + " is used", (done) => {
     const slot = h("div", {});
-    const globalBox = checkbox("Global (every chat)", f.global);
+    const globalBox = checkbox("Global (no workspace links)", f.global);
     const boxes = Workspaces.list.map((w) => ({ id: w.id, box: checkbox(w.name, !f.global && f.workspaces.includes(w.id)) }));
     const save = h("button", { type: "submit", class: "btn primary" }, "Save");
     const sync = () => {
@@ -99,7 +96,7 @@ function libTagsDialog(f) {
       const body = globalBox.box.checked ? { global: true } : { workspaces: picked };
       const r = await busy(save, "Saving…", () => api("PUT", "/api/library/" + f.id, body));
       if (!r.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
-      toast(body.global ? f.name + " is now global." : f.name + " is now available in " + picked.map((id) => Workspaces.nameOf(id) || "a workspace").join(", ") + ".");
+      toast(body.global ? f.name + " is now global." : f.name + " is now linked to " + picked.map((id) => Workspaces.nameOf(id) || "a workspace").join(", ") + ".");
       done(true);
     });
     return form;
@@ -126,7 +123,7 @@ function libTable(files, opts) {
   // The "Used in" value is itself the button that changes it, so there is no
   // separate Change button to read next to it.
   const scope = (f) => h("button", {
-    type: "button", class: "btn small ghost scope-btn", title: f.global ? "Global files are available in every chat." : null,
+    type: "button", class: "btn small ghost scope-btn", title: f.global ? "This file has no workspace links." : null,
     "aria-label": "Used in " + libScopeText(f) + ". Change where " + f.name + " is used",
     onclick: async () => { if (await libTagsDialog(f)) opts.reload(); },
   }, h("span", { class: "scope-text" }, libScopeText(f)), icon("down"));
@@ -243,7 +240,7 @@ async function libraryView(root) {
 
   const filesBox = h("div", { class: "stack" });
   root.replaceChildren(h("div", { class: "page" },
-    pageHead("Library", "Reference files your agent can search and read. It only uses files from its own workspace and global ones.", add),
+    pageHead("Library", "Reference files your agent can search and read from any chat.", add),
     notes, drop, searchCard, results,
     h("section", { class: "stack" }, filesHead, filesBox), picker));
 

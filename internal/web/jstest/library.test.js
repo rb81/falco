@@ -43,6 +43,7 @@ w.api = async (method, url, body) => {
   stop();
   const text = root.textContent.replace(/\s+/g, " ");
   check(root.querySelector("h1").textContent === "Library", "page head");
+  check(text.includes("from any chat") && !text.includes("own workspace"), "file access is described accurately");
   check(/2\.1 KiB|2 KiB/.test(text) && text.includes("of 1 GiB used"), "files heading says used of quota");
   check(text.includes("2 files"), "file count");
   const rows = root.querySelectorAll("tbody tr");
@@ -90,7 +91,7 @@ w.api = async (method, url, body) => {
   dlg.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
   await new Promise((r) => setTimeout(r, 20));
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/f1" && JSON.stringify(c[2]) === '{"workspaces":["w1","w2"]}'), "saving sends the workspace list: " + JSON.stringify(calls.filter((c) => c[0] === "PUT")));
-  check(!w.document.querySelector("dialog") && toasts.some((t) => t.includes("available in Work, Home")), "dialog closes and a toast says where");
+  check(!w.document.querySelector("dialog") && toasts.some((t) => t.includes("linked to Work, Home")), "dialog closes and a toast names the links");
 
   // Choosing Global sends global:true and clears the boxes.
   rows[1].querySelector('button.scope-btn').click();

@@ -74,7 +74,7 @@ before its final answer.
 | `read_result` | `result_id`, `start`, `count` |
 | `search` | `query`, `limit`, optional `areas` (`this_chat`, `all_chats`, `email`, `library`, `attachments`, `research`, `plugin_data`), `mode`, `offset`; one tool for everything, see [search](search.md) |
 | `read_chat` | `chat_id`, `turn_id`, optional `before`, `after` (0 to 4); turns around a chat hit of `search` |
-| `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; chat's workspace plus global files; only when the Library has a ready file; see [library](library.md)) |
+| `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; all Library files, regardless of workspace; only when the Library has a ready file; see [library](library.md)) |
 | `list_library` | `offset`, `limit` (1 to 50; same visibility) |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `timer_list` | `limit` |
