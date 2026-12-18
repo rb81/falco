@@ -1,10 +1,9 @@
 // This file is the chat agent's one `search` tool and its companion `read_chat`.
 // `search` looks in every area the agent may see at once and merges the hits.
 // It adds no access of its own: each area is asked through the same door, with
-// the same visibility rules, as before (the Library by workspace, mail through
-// the channel adapter, plugin data through the record search, chats by
-// workspace). An area the agent may not see is silently left out. See
-// docs/search.md.
+// the same visibility rules, as before: the Library by workspace, mail through
+// the channel adapter, plugin data through the record search, and all chats.
+// An area the agent may not see is silently left out. See docs/search.md.
 package orchestrator
 
 import (
@@ -442,8 +441,7 @@ type ChatPage struct {
 	Notice    string     `json:"notice"`
 }
 
-// readChatTool returns the turns around a hit of the chat search. The chat
-// must be this one or share its workspace, the rule the search itself follows.
+// readChatTool returns the turns around a hit of the chat search.
 func (l *Loop) readChatTool(ctx context.Context, conversationID string, raw []byte) (ChatPage, error) {
 	var a struct {
 		ChatID string `json:"chat_id"`

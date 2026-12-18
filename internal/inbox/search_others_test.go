@@ -10,7 +10,7 @@ import (
 	"falco/internal/storage"
 )
 
-// TestSearchOthers checks workspace scoping, the skipped kinds, titles and the
+// TestSearchOthers checks cross-workspace search, skipped kinds, titles and the
 // fall back from all words to any word.
 func TestSearchOthers(t *testing.T) {
 	ctx := context.Background()
@@ -48,18 +48,21 @@ func TestSearchOthers(t *testing.T) {
 	add(inWorkspace, "user", "lego in another workspace")
 	add(noWorkspace, "assistant", "lego and trains")
 	hits, err := inbox.SearchOthers(ctx, db, current, "lego", 0, 10)
-	if err != nil || len(hits) != 2 || hits[0].ConversationID != other || hits[0].Title != "Toys" ||
-		hits[1].ConversationID != noWorkspace {
+	if err != nil || len(hits) != 3 || hits[0].ConversationID != other || hits[0].Title != "Toys" ||
+		hits[1].ConversationID != inWorkspace || hits[2].ConversationID != noWorkspace {
 		t.Fatalf("other chats: %#v, %v", hits, err)
 	}
 	hits, err = inbox.SearchOthers(ctx, db, current, "lego robots trains", 0, 10)
-	if err != nil || len(hits) != 2 {
+	if err != nil || len(hits) != 3 {
 		t.Fatalf("any-word fallback: %#v, %v", hits, err)
 	}
-	if hits, err = inbox.SearchOthers(ctx, db, inWorkspace, "lego", 0, 10); err != nil || len(hits) != 0 {
-		t.Fatalf("workspace chat sees only its own workspace: %#v, %v", hits, err)
+	if hits, err = inbox.SearchOthers(ctx, db, inWorkspace, "lego", 0, 10); err != nil || len(hits) != 3 {
+		t.Fatalf("workspace chat sees other chats: %#v, %v", hits, err)
 	}
 	if _, err := inbox.SearchOthers(ctx, db, "missing", "lego", 0, 10); err == nil {
 		t.Fatal("unknown chat accepted")
+	}
+	if _, err := inbox.ReadAround(ctx, db, "missing", other, hits[1].ID, 0, 0); err == nil {
+		t.Fatal("read accepted an unknown current chat")
 	}
 }

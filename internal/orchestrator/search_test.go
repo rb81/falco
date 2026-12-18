@@ -179,9 +179,9 @@ func TestSearchWorkspaceRules(t *testing.T) {
 	}
 }
 
-// TestSearchChatsFollowWorkspace checks all_chats reaches chats of the same
-// workspace only, and this_chat only the current chat.
-func TestSearchChatsFollowWorkspace(t *testing.T) {
+// TestSearchChatsAcrossWorkspaces checks all_chats reaches every workspace,
+// while this_chat reaches only the current chat.
+func TestSearchChatsAcrossWorkspaces(t *testing.T) {
 	ctx := context.Background()
 	f := newSearchFixture(t)
 	db := f.loop.db
@@ -210,11 +210,11 @@ func TestSearchChatsFollowWorkspace(t *testing.T) {
 	for _, h := range out.Hits {
 		got[h.ChatID] = true
 	}
-	if len(out.Hits) != 2 || !got[f.conv] || !got[sameScope] || got[otherScope] {
+	if len(out.Hits) != 3 || !got[f.conv] || !got[sameScope] || !got[otherScope] {
 		t.Fatalf("all_chats: %#v", out.Hits)
 	}
 	// Newest first.
-	if out.Hits[0].ChatID != sameScope {
+	if out.Hits[0].ChatID != otherScope {
 		t.Fatalf("order: %#v", out.Hits)
 	}
 	out = f.search(t, `{"query":"needle","areas":["this_chat"],"limit":10}`)
@@ -342,7 +342,7 @@ func TestOldSearchToolsAreGone(t *testing.T) {
 	}
 }
 
-// TestReadChat checks reading around a hit, bounds, and the workspace rule.
+// TestReadChat checks reading around a hit, bounds, and cross-workspace reads.
 func TestReadChat(t *testing.T) {
 	ctx := context.Background()
 	f := newSearchFixture(t)
@@ -370,7 +370,7 @@ func TestReadChat(t *testing.T) {
 	if _, err := read(hit.ChatID, hit.ID, 5, 0); err == nil {
 		t.Error("accepted too many turns")
 	}
-	// A chat of another workspace cannot be read.
+	// A chat in another workspace can also be read.
 	other, err := inbox.CreateConversation(ctx, f.loop.db)
 	if err != nil {
 		t.Fatal(err)
@@ -388,8 +388,8 @@ func TestReadChat(t *testing.T) {
 	if err := f.loop.db.QueryRowContext(ctx, `SELECT min(id) FROM conversation_turns WHERE conversation_id = ?`, other).Scan(&turn); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := read(other, fmt.Sprint(turn), 0, 0); err == nil {
-		t.Error("read a chat of another workspace")
+	if page, err := read(other, fmt.Sprint(turn), 0, 0); err != nil || len(page.Turns) != 1 || page.Turns[0].Text != "secret needle" {
+		t.Fatalf("read a chat of another workspace: %#v, %v", page, err)
 	}
 	// A turn id of this chat paired with another chat id does not leak either.
 	if _, err := read(other, hit.ID, 0, 0); err == nil {

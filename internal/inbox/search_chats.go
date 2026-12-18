@@ -32,8 +32,7 @@ func validChatArgs(current string) bool {
 }
 
 // SearchChats finds matching turns, newest first. With all false it searches
-// only the current chat. With all true it searches every chat of the current
-// chat's workspace (or the chats without one), the current chat included. Tool
+// only the current chat. With all true it searches every chat. Tool
 // calls and results are skipped, as in Search. All words must match; when that
 // finds nothing, any one word may. offset and limit page the list.
 func SearchChats(ctx context.Context, db *sql.DB, current string, all bool, query string, offset, limit int) ([]SearchHit, error) {
@@ -65,9 +64,10 @@ func SearchChats(ctx context.Context, db *sql.DB, current string, all bool, quer
 // searchChats runs one full-text match, newest turn first.
 func searchChats(ctx context.Context, db *sql.DB, current string, all bool, match string, offset, limit int) ([]SearchHit, error) {
 	where := "t.conversation_id = ?"
-	args := []any{SearchMaxExcerptBytes + 1, SearchMaxExcerptBytes, match, current}
+	args := []any{SearchMaxExcerptBytes + 1, SearchMaxExcerptBytes, match}
 	if all {
-		where = "(t.conversation_id = ? OR c.workspace_id IS (SELECT workspace_id FROM conversations WHERE id = ?))"
+		where = "1 = 1"
+	} else {
 		args = append(args, current)
 	}
 	args = append(args, limit, offset)
@@ -114,17 +114,17 @@ func cutText(text string, limit int, truncated bool) (string, bool) {
 }
 
 // ReadAround returns up to before turns before and after turns after the turn
-// turnID, with that turn itself, from chat chatID in time order. The chat must
-// be the current one or share its workspace, the same rule as SearchChats, and
-// the turn must belong to it. Tool calls and results are skipped.
+// turnID, with that turn itself, from chat chatID in time order. Both chats
+// must exist and the turn must belong to the requested chat. Tool calls and
+// results are skipped.
 func ReadAround(ctx context.Context, db *sql.DB, current, chatID string, turnID int64, before, after int) ([]Turn, error) {
 	if !validChatArgs(current) || !validChatArgs(chatID) || turnID < 1 ||
 		before < 0 || before > ReadMaxAround || after < 0 || after > ReadMaxAround {
 		return nil, errors.New("invalid chat read")
 	}
 	var allowed bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ?1 AND
-		(c.id = ?2 OR c.workspace_id IS (SELECT workspace_id FROM conversations WHERE id = ?2)))
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)
+		AND EXISTS(SELECT 1 FROM conversations WHERE id = ?2)
 		AND EXISTS(SELECT 1 FROM conversation_turns WHERE id = ?3 AND conversation_id = ?1 AND kind NOT IN ('call', 'tool'))`,
 		chatID, current, turnID).Scan(&allowed); err != nil {
 		return nil, fmt.Errorf("check chat: %w", err)

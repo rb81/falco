@@ -11,8 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-// SearchOthers searches the other chats in the same workspace as current (or
-// the chats without a workspace, when current has none). Hits carry the chat's
+// SearchOthers searches the user's other chats. Hits carry the chat's
 // id and title. Like Search it skips tool calls and results. All the words must
 // match; when that finds nothing, any one word may match, so a loosely worded
 // query still returns something. The exclusive afterID cursor is the ID of the
@@ -44,7 +43,7 @@ func SearchOthers(ctx context.Context, db *sql.DB, current, query string, afterI
 	return searchOthers(ctx, db, current, strings.Join(words, " OR "), afterID, limit)
 }
 
-// searchOthers runs one full-text match over the other chats of the workspace.
+// searchOthers runs one full-text match over the other chats.
 func searchOthers(ctx context.Context, db *sql.DB, current, match string, afterID int64, limit int) ([]SearchHit, error) {
 	// Slice bytes instead of TEXT so embedded NULs do not cut the excerpt short.
 	rows, err := db.QueryContext(ctx, `SELECT t.id, t.kind, substr(CAST(t.content AS BLOB), 1, ?),
@@ -53,9 +52,9 @@ func searchOthers(ctx context.Context, db *sql.DB, current, match string, afterI
 		JOIN conversation_turns t ON t.id = f.rowid
 		JOIN conversations c ON c.id = t.conversation_id
 		WHERE conversation_turns_fts MATCH ? AND t.id > ? AND t.kind NOT IN ('call', 'tool')
-		AND c.id != ? AND c.workspace_id IS (SELECT workspace_id FROM conversations WHERE id = ?)
+		AND c.id != ?
 		ORDER BY t.id LIMIT ?`, SearchMaxExcerptBytes+1, SearchMaxExcerptBytes,
-		match, afterID, current, current, limit)
+		match, afterID, current, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search other conversations: %w", err)
 	}

@@ -44,7 +44,7 @@ Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and
 - Email: only accounts the agent may read, through the channel adapter; each hit is checked again against the message log; held or blocked mail never appears.
 - Plugin data: only enabled, approved instances whose adapter allows records and access level allows reading; only `content` fields, re-checked against the current schema.
 - Attachments and research: the whole result store, as the older results search did.
-- Chats: the current chat and the chats of the same workspace (or without a workspace). `read_chat` follows the same rule.
+- Chats: all chats, regardless of workspace. `read_chat` follows the same rule.
 
 ## Merging and paging
 
@@ -52,4 +52,4 @@ Scores of different areas cannot be compared, so the answer is merged round-robi
 
 ## Reading a chat hit
 
-`read_chat(chat_id, turn_id, before?, after?)` returns the turn and up to 4 turns on each side (text capped at 4,000 bytes per turn; tool calls and results are skipped). The chat must be the current one or share its workspace.
+`read_chat(chat_id, turn_id, before?, after?)` returns the turn and up to 4 turns on each side (text capped at 4,000 bytes per turn; tool calls and results are skipped). The turn must belong to the specified chat.
