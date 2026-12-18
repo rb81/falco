@@ -27,10 +27,10 @@ const (
 	// much cheaper than one long one (the cost of reading grows faster than the
 	// length) and the engine can then run with a small window.
 	pieceBytes = 1800
-	// maxEmbedBytes is how much of one chunk the built-in engine embeds (two
-	// pieces). Cost grows with the text read, so the cap keeps indexing quick;
-	// the rest of a long chunk is still found by keyword search.
-	maxEmbedBytes = 2 * pieceBytes
+	// maxEmbedBytes is the most of one chunk that is embedded. It equals the
+	// largest chunk the content store allows, so nothing is left out: meaning
+	// search must see all of a text, not only its start.
+	maxEmbedBytes = 64 << 10
 	// retryDelay is how long the worker waits after a transient failure.
 	retryDelay = 10 * time.Second
 	// pollDelay is how often an idle worker looks for new chunks.
@@ -263,21 +263,20 @@ func (s *Service) embedBatch(ctx context.Context, st Settings, act *active, batc
 	if len(vecs) != len(inputs) {
 		return fmt.Errorf("the embedder returned %d vectors for %d texts", len(vecs), len(inputs))
 	}
-	_, dims := st.Active()
-	joined := make([][]float32, len(batch))
+	perChunk := make([][][]float32, len(batch))
 	at := 0
 	for i, n := range pieces {
-		joined[i] = joinPieces(vecs[at:at+n], dims)
+		perChunk[i] = vecs[at : at+n]
 		at += n
 	}
-	return s.store(ctx, st, batch, joined)
+	return s.store(ctx, st, batch, perChunk)
 }
 
 // store writes the vectors and marks the chunks done in one transaction. If
 // the settings were cleared or changed since the batch was claimed (the
 // generation moved), the batch is discarded: its vectors belong to the old
 // settings.
-func (s *Service) store(ctx context.Context, st Settings, batch []chunk, vecs [][]float32) error {
+func (s *Service) store(ctx context.Context, st Settings, batch []chunk, vecs [][][]float32) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin store: %w", err)
@@ -292,7 +291,17 @@ func (s *Service) store(ctx context.Context, st Settings, batch []chunk, vecs []
 	}
 	tag, dims := st.Active()
 	for i, c := range batch {
-		v, err := fitVector(vecs[i], dims, st.UsesProvider())
+		// Every piece of the chunk keeps its own vector, so a search can match the
+		// one passage that is relevant instead of a blurred average of all.
+		fitted := make([][]float32, 0, len(vecs[i]))
+		var err error
+		for _, raw := range vecs[i] {
+			var v []float32
+			if v, err = fitVector(raw, dims, st.UsesProvider()); err != nil {
+				break
+			}
+			fitted = append(fitted, v)
+		}
 		if err != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE content_chunks SET embed_state = 'failed', embed_reason = ? WHERE id = ?`, err.Error(), c.id); err != nil {
 				return err
@@ -308,9 +317,14 @@ func (s *Service) store(ctx context.Context, st Settings, batch []chunk, vecs []
 		if n, _ := res.RowsAffected(); n == 0 {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO content_vectors(chunk_id, model, dims, vec) VALUES (?, ?, ?, ?)`,
-			c.id, tag, dims, Pack(v)); err != nil {
-			return fmt.Errorf("store vector: %w", err)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM content_vectors WHERE chunk_id = ?`, c.id); err != nil {
+			return fmt.Errorf("replace vectors: %w", err)
+		}
+		for piece, v := range fitted {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO content_vectors(chunk_id, piece, model, dims, vec) VALUES (?, ?, ?, ?, ?)`,
+				c.id, piece, tag, dims, Pack(v)); err != nil {
+				return fmt.Errorf("store vector: %w", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -470,26 +484,4 @@ func splitPieces(text string, size, limit int) []string {
 		out = append(out, piece)
 	}
 	return out
-}
-
-// joinPieces makes one vector for a chunk from the vectors of its pieces: each
-// is cut to dims and scaled to length one, then they are averaged and scaled
-// again. One piece gives the same vector as before. A piece that cannot be cut
-// (too short, or not a number) makes the whole chunk's vector unusable, which
-// store reports as a failed chunk.
-func joinPieces(vecs [][]float32, dims int) []float32 {
-	if len(vecs) == 1 {
-		return vecs[0]
-	}
-	sum := make([]float32, dims)
-	for _, v := range vecs {
-		n, err := Shorten(v, dims)
-		if err != nil {
-			return v
-		}
-		for i, x := range n {
-			sum[i] += x
-		}
-	}
-	return sum
 }

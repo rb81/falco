@@ -77,18 +77,6 @@ func TestSplitPieces(t *testing.T) {
 	}
 }
 
-// TestJoinPieces checks pieces are averaged into one unit vector.
-func TestJoinPieces(t *testing.T) {
-	v := joinPieces([][]float32{{1, 0}, {0, 1}}, 2)
-	n, _ := Shorten(v, 2)
-	if math.Abs(float64(n[0])-math.Sqrt2/2) > 1e-6 || math.Abs(float64(n[1])-math.Sqrt2/2) > 1e-6 {
-		t.Fatalf("average = %v", n)
-	}
-	if one := joinPieces([][]float32{{3, 4}}, 2); one[0] != 3 {
-		t.Fatalf("a single piece must pass through: %v", one)
-	}
-}
-
 // TestShorten checks that a cut vector is scaled back to length one and that
 // bad input is refused.
 func TestShorten(t *testing.T) {

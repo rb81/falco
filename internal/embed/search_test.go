@@ -6,6 +6,7 @@ package embed
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"falco/internal/content"
@@ -149,5 +150,39 @@ func TestMeaningStatus(t *testing.T) {
 	}
 	if got := s.MeaningStatus(ctx); got.State != MeaningOff {
 		t.Fatalf("off: %+v", got)
+	}
+}
+
+// TestLongChunkKeepsOneVectorPerPiece checks that all of a long chunk is
+// embedded, one vector per piece, and that a passage at the very end is found
+// by meaning even though the start of the chunk says nothing about it.
+func TestLongChunkKeepsOneVectorPerPiece(t *testing.T) {
+	ctx := context.Background()
+	s, store, eng := fixture(t)
+	eng.topics = map[string]int{"invoice": 1, "hiking": 2}
+	long := strings.Repeat("Notes about hiking and weather. ", 160) + "\n\nThe invoice is due on 14 January."
+	// One 8000-byte chunk, as worker results use, so it holds several pieces.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := content.SaveTx(ctx, tx, content.Item{Kind: "note", Ref: "long"}, long, content.Options{ChunkBytes: 8000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	_ = store
+	drain(t, s)
+	var chunks, vectors int
+	if err := s.db.QueryRow(`SELECT (SELECT count(*) FROM content_chunks), (SELECT count(*) FROM content_vectors)`).Scan(&chunks, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if want := len(splitPieces(long, pieceBytes, maxEmbedBytes)); chunks != 1 || vectors != want || want < 3 {
+		t.Fatalf("chunks %d, vectors %d, want %d pieces", chunks, vectors, want)
+	}
+	p, err := s.Search(ctx, "when must I pay the bill", content.Scope{}, nil, 0, 5)
+	if err != nil || len(p.Hits) != 1 || p.Hits[0].Via != "meaning" {
+		t.Fatalf("late passage not found by meaning: %+v, %v", p, err)
 	}
 }

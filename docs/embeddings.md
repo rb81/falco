@@ -19,18 +19,19 @@ the model file itself. An optional inference provider can be used instead (see
    builds the model's input (title and text for a passage, a search prefix for a
    question) and asks the engine for vectors. The built-in engine reads about
    1,800 bytes at a time, so a longer chunk is cut at natural breaks into
-   pieces; their vectors are averaged into one for the chunk.
+   pieces. Every piece is embedded and keeps its own vector, so meaning search
+   sees all of a chunk and matches the one passage that is relevant (a chunk
+   scores as its best piece).
 3. Each vector is cut to the chosen size, scaled to length one, and stored with
    its model and size. The vector and the `done` mark are written in one
    transaction, so a restart never loses or doubles work.
 4. A chunk the engine rejects (for example too long) is retried alone and, if it
    is rejected again, marked `failed` with the reason. Empty text is `skipped`.
    Any other error (engine down, model missing) leaves chunks `pending` and the
-   worker waits ten seconds. The built-in engine embeds only the first 3,600 bytes
-   of a chunk (two pieces) and a provider the first 12,000; the rest is cut before
-   embedding; keyword search still sees all of it.
+   worker waits ten seconds. A provider is sent the first 12,000 bytes of a
+   chunk, cut before embedding; keyword search still sees all of it.
 
-Vectors live in `content_vectors` and are deleted with their chunk. They are a
+Vectors live in `content_vectors` (one row per chunk and piece) and are deleted with their chunk. They are a
 cache: clearing them loses nothing.
 
 ## Settings (stored in `embed_settings`)
@@ -159,15 +160,15 @@ Other setups:
 Figures say where they come from. Nothing here is a promise for other hardware.
 The built-in models are small (47M to 149M parameters) so that indexing is
 light on the CPU: cost grows with model size times the text read, so a model
-twice the size is about twice as slow. For the same reason only the first two
-pieces of a chunk are embedded. Speed has not been measured for this engine
+twice the size is about twice as slow. Nothing is left out to save time: all
+text of every chunk is embedded. Speed has not been measured for this engine
 setup; the live rate and time left are on the Search index page.
 
 | What | Figure | Source |
 | --- | --- | --- |
 | Memory while the engine is loaded | about 150 to 300 MB; unloaded after five idle minutes | rough, by model size |
 | Model on disk | 50 to 160 MB | pinned file sizes |
-| Storage per vector | 4 bytes times the size: 3,072 bytes at 768, 1,024 at 256 | by construction |
+| Storage per vector | 4 bytes times the size: 1,536 bytes at 384, 3,072 at 768. A chunk has one vector per 1,800 bytes of text, so an 8,000-byte chunk holds about five | by construction |
 | Database growth per chunk with a vector, text excluded | about 4.2 KB at 768 and 1.5 KB at 256 (includes the chunk row and indexes) | `BenchmarkVectorStorage`, 5,000 chunks, one run |
 | Meaning-search scan over 10,000 vectors | about 46 ms at 768 and 20 ms at 256 (read, unpack, compare) | `BenchmarkScan`, 12th Gen Intel i7-12700, one search at a time |
 | Inference provider | latency, vector size and a time estimate for the current chunks | the Test button, measured live against your provider |
@@ -263,7 +264,9 @@ Schema v44 moves existing installs to the new engine at 2 threads, drops the old
 vectors and queues every chunk again, so the index is rebuilt once. The old
 remote API key is deleted at start-up. Keyword search works meanwhile. Schema v45 then replaces any retired model with
 the default and re-indexes once more (a setup that uses an inference provider
-keeps its vectors).
+keeps its vectors). Schema v46 gives each piece its own vector (a piece number in
+`content_vectors`) and re-indexes local setups once more, so long chunks are
+fully covered.
 
 ## Why not other models
 

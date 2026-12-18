@@ -10,7 +10,7 @@ import (
 )
 
 // upgradeFrom44 builds a version 44 database with one embedded chunk and the
-// given settings, reopens it so version 45 runs, and returns the result.
+// given settings, reopens it so the later steps run, and returns the result.
 func upgradeFrom44(t *testing.T, model, provider string) (m string, dims, gen, vectors, pending int) {
 	t.Helper()
 	ctx := context.Background()
@@ -46,15 +46,16 @@ func upgradeFrom44(t *testing.T, model, provider string) (m string, dims, gen, v
 // gets the new default and a full re-index.
 func TestV45RetiredLocalModelIsReplaced(t *testing.T) {
 	m, dims, gen, vectors, pending := upgradeFrom44(t, "qwen3-embedding-0.6b-q8", "local")
-	if m != embedDefaultModel || dims != embedDefaultDims || gen != 4 || vectors != 0 || pending != 1 {
+	if m != embedDefaultModel || dims != embedDefaultDims || gen != 5 || vectors != 0 || pending != 1 {
 		t.Fatalf("got %s %d gen %d vectors %d pending %d", m, dims, gen, vectors, pending)
 	}
 }
 
-// TestV45CurrentModelIsKept checks a setup already on a current model is untouched.
+// TestV45CurrentModelIsKept checks a setup already on a current model keeps its model and size.
 func TestV45CurrentModelIsKept(t *testing.T) {
 	m, dims, gen, vectors, pending := upgradeFrom44(t, "granite-embedding-english-r2-q8", "local")
-	if m != "granite-embedding-english-r2-q8" || dims != 768 || gen != 3 || vectors != 1 || pending != 0 {
+	// Version 46 then re-indexes every local setup once, so the generation moves by one.
+	if m != "granite-embedding-english-r2-q8" || dims != 768 || gen != 4 || vectors != 0 || pending != 1 {
 		t.Fatalf("got %s %d gen %d vectors %d pending %d", m, dims, gen, vectors, pending)
 	}
 }

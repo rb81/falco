@@ -175,7 +175,21 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 		id    int64
 		score float32
 	}
+	// A chunk has one vector per piece; it scores as its best piece.
+	best := map[int64]float32{}
 	var top []scored
+	trim := func() {
+		top = top[:0]
+		for id, sc := range best {
+			top = append(top, scored{id, sc})
+		}
+		sort.Slice(top, func(i, j int) bool {
+			if top[i].score != top[j].score {
+				return top[i].score > top[j].score
+			}
+			return top[i].id < top[j].id
+		})
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT v.chunk_id, v.vec FROM content_vectors v JOIN content_chunks c ON c.id = v.chunk_id
 		JOIN content_items i ON i.id = c.item_id WHERE `+strings.Join(where, " AND "), args...)
 	if err != nil {
@@ -192,11 +206,16 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 		if err != nil || len(v) != len(q) {
 			continue
 		}
-		top = append(top, scored{id, Dot(q, v)})
+		if sc := Dot(q, v); sc > best[id] || !has(best, id) {
+			best[id] = sc
+		}
 		// Keep memory bounded on a big index: trim to the best few hundred now and then.
-		if len(top) >= 4*depth+1024 {
-			sort.Slice(top, func(i, j int) bool { return top[i].score > top[j].score })
-			top = top[:depth]
+		if len(best) >= 4*depth+1024 {
+			trim()
+			best = map[int64]float32{}
+			for _, t := range top[:min(len(top), depth)] {
+				best[t.id] = t.score
+			}
 		}
 	}
 	err = rows.Err()
@@ -204,12 +223,7 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	if err != nil {
 		return nil, unavailable
 	}
-	sort.Slice(top, func(i, j int) bool {
-		if top[i].score != top[j].score {
-			return top[i].score > top[j].score
-		}
-		return top[i].id < top[j].id
-	})
+	trim()
 	top = top[:min(len(top), depth)]
 	ids := make([]int64, len(top))
 	for i, t := range top {
@@ -260,3 +274,6 @@ func (s *Service) MeaningStatus(ctx context.Context) MeaningStatus {
 	}
 	return MeaningStatus{State: MeaningReady}
 }
+
+// has reports whether the map holds a score for id (a score can be negative or zero).
+func has(m map[int64]float32, id int64) bool { _, ok := m[id]; return ok }
