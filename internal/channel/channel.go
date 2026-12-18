@@ -182,6 +182,10 @@ func mapError(ctx context.Context, err error) error {
 		return ctx.Err()
 	}
 	msg := err.Error()
+	// Later tags can be quoted provider text, not the plugin's actual outcome.
+	first := len(msg)
+	var outcome error
+	var detail string
 	for _, k := range []struct {
 		prefix string
 		err    error
@@ -190,9 +194,12 @@ func mapError(ctx context.Context, err error) error {
 		{"chan_malformed:", ErrMalformed}, {"chan_rate_limited:", ErrRateLimited}, {"chan_server:", ErrServer},
 		{"chan_uncertain:", ErrUncertain}, {"chan_invalid:", ErrInvalidArguments},
 	} {
-		if i := strings.Index(msg, k.prefix); i >= 0 {
-			return fmt.Errorf("%w: %s", k.err, boundedDetail(msg[i+len(k.prefix):]))
+		if i := strings.Index(msg, k.prefix); i >= 0 && i < first {
+			first, outcome, detail = i, k.err, msg[i+len(k.prefix):]
 		}
+	}
+	if outcome != nil {
+		return fmt.Errorf("%w: %s", outcome, boundedDetail(detail))
 	}
 	if errors.Is(err, pluginrt.ErrOutputLimit) {
 		return fmt.Errorf("%w: reply too large", ErrMalformed)

@@ -324,6 +324,37 @@ func TestIdempotencyAndOutcomes(t *testing.T) {
 	}
 }
 
+// Quoted provider text must not replace the outer outcome or allow a repeat send.
+func TestProviderTextPreservesSendOutcome(t *testing.T) {
+	for _, test := range []struct {
+		message string
+		want    error
+		status  string
+	}{
+		{"chan_uncertain: unexpected final reply: chan_server: unknown", ErrUncertain, MsgUncertain},
+		{"chan_uncertain: unexpected final reply: chan_auth: unknown", ErrUncertain, MsgUncertain},
+		{"chan_server: 499 not accepted: chan_uncertain: quoted text", ErrServer, MsgFailed},
+	} {
+		t.Run(test.message, func(t *testing.T) {
+			f := newFixture(t, pluginmeta.AccessSend)
+			f.approve(t, "ann@example.com")
+			f.eng.reply = func(pluginrt.Call) (json.RawMessage, error) {
+				return nil, errors.New("plugin execution error: " + test.message)
+			}
+			if _, err := f.client.Perform(t.Context(), "mail", OpSend, []byte(sendArgs), "outcome"); !errors.Is(err, test.want) {
+				t.Fatalf("outcome = %v, want %v", err, test.want)
+			}
+			message, err := f.client.store.MessageByKey(t.Context(), "outcome")
+			if err != nil || message.Status != test.status {
+				t.Fatalf("stored outcome = %+v, %v", message, err)
+			}
+			if _, err := f.client.Perform(t.Context(), "mail", OpSend, []byte(sendArgs), "outcome"); err != nil || f.eng.count() != 1 {
+				t.Fatalf("repeat send = %v; calls=%d", err, f.eng.count())
+			}
+		})
+	}
+}
+
 // TestHeldMessageRemembersConversation checks a message a worker holds is tied
 // to the chat the worker came from, so the approval request can appear there.
 func TestHeldMessageRemembersConversation(t *testing.T) {

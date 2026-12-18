@@ -188,12 +188,17 @@ fall back to the subject.
 Optional; install it in Settings → Plugins. It sends email with a plain-text body and optional file attachments over SMTP
 with implicit TLS (port 465) or STARTTLS (587) and AUTH PLAIN. Plain connections
 are impossible. The password is written into the AUTH command by the core and is
-never visible to plugin code. Subject and names are encoded so they cannot add
-headers, and all bytes of the body are base64 encoded. It declares `replies` and
+never visible to plugin code. Non-ASCII subjects and display names use RFC 2047
+encoded words of at most 75 characters, split at UTF-8 character boundaries and
+folded across header lines. Subjects cannot contain line breaks, and all bytes
+of the body are base64 encoded. It declares `replies` and
 sets `In-Reply-To` and `References` from the reference (only well-formed message
 ids, at most ten). A refused recipient stops
 the whole message. If the connection fails after the end-of-message marker, the
-result is `uncertain`.
+result is `uncertain`. After the message terminator, only the supported `250`
+reply records acceptance. Explicit 4xx/5xx replies record failure; unexpected
+replies, including other 2xx/3xx codes, record `uncertain` rather than inviting
+a resend.
 
 Attachments use `multipart/mixed`, RFC 2045 base64 lines (at most 76 characters),
 RFC 2046 boundaries and RFC 2231 UTF-8 filenames. Bytes are streamed in bounded

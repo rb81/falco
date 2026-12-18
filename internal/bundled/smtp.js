@@ -2,7 +2,7 @@
 ---
 id: smtp
 name: Email (SMTP)
-version: 1.3.0
+version: 1.3.1
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
@@ -147,13 +147,38 @@ function wrap(s) {
   return lines.join('\r\n');
 }
 
-// header makes a safe header value: no line breaks, and non-ASCII text turned
-// into an RFC 2047 encoded word.
+// header rejects injected line breaks and encodes non-ASCII text as RFC 2047 words.
 function header(value) {
   const v = String(value);
   if (/[\r\n\0]/.test(v)) fail('invalid', 'a header contains a line break');
   if (!/[^\x20-\x7e]/.test(v)) return v;
-  return '=?UTF-8?B?' + base64(utf8Bytes(v)) + '?=';
+  const bytes = utf8Bytes(v), words = [];
+  for (let start = 0; start < bytes.length;) {
+    // 45 bytes encode to a 72-character word; never split a UTF-8 character.
+    let end = Math.min(start + 45, bytes.length);
+    while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
+    words.push('=?UTF-8?B?' + base64(bytes.slice(start, end)) + '?=');
+    start = end;
+  }
+  return words.join(' ');
+}
+
+// foldHeader wraps at existing spaces without splitting encoded words or addresses.
+function foldHeader(value) {
+  const words = value.split(' ');
+  let out = words[0], column = out.length;
+  for (const word of words.slice(1)) {
+    if (column + 1 + word.length > 76) {
+      out += '\r\n ';
+      column = 1;
+    } else {
+      out += ' ';
+      column++;
+    }
+    out += word;
+    column += word.length;
+  }
+  return out;
 }
 
 // displayName makes a name safe to put before an address in a header.
@@ -239,14 +264,14 @@ function buildMessage(req, from, domain, boundary) {
   h.push('MIME-Version: 1.0');
   if (boundary) {
     h.push('Content-Type: multipart/mixed; boundary="' + boundary + '"');
-    return h.join('\r\n') + '\r\n\r\n--' + boundary + '\r\n' +
+    return h.map(foldHeader).join('\r\n') + '\r\n\r\n--' + boundary + '\r\n' +
       'Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n' +
       wrap(base64(utf8Bytes(String(req.body || '')))) + '\r\n';
   }
   h.push('Content-Type: text/plain; charset=utf-8');
   h.push('Content-Transfer-Encoding: base64');
   // The base64 body has no dots at the start of a line, so no dot-stuffing is needed.
-  return h.join('\r\n') + '\r\n\r\n' + wrap(base64(utf8Bytes(String(req.body || '')))) + '\r\n';
+  return h.map(foldHeader).join('\r\n') + '\r\n\r\n' + wrap(base64(utf8Bytes(String(req.body || '')))) + '\r\n';
 }
 
 // checkedFiles rejects unsafe metadata before any network connection is opened.
@@ -308,7 +333,7 @@ async function send(req) {
   } catch (e) {
     fail('server', 'could not connect: ' + short(e && e.message || e, 160));
   }
-  let sent = false; // true once the end-of-message marker has been written
+  let sent = false; // true once writing the end-of-message marker is attempted
   try {
     expect(await reply(c), [220], 'greeting');
     let caps = await command(c, 'EHLO ' + domain, [250], 'EHLO');
@@ -331,12 +356,16 @@ async function send(req) {
     // A failed marker write can still have reached the server; never assume a retry is safe.
     sent = true;
     await c.write('\r\n.\r\n');
-    const done = expect(await reply(c), [250], 'the message was not accepted');
+    const done = await reply(c);
+    if (done.code !== 250 && (done.code < 400 || done.code >= 600)) {
+      fail('uncertain', 'unexpected final reply (' + done.code + '): ' + done.text);
+    }
+    expect(done, [250], 'the message was not accepted');
     try { await c.write('QUIT\r\n'); } catch (e) { /* the message is already accepted */ }
     return { provider_ref: short(done.text, 160) };
   } catch (e) {
     const msg = String(e && e.message || e);
-    if (sent && !/^chan_(auth|rejected|rate_limited|server|unsupported):/.test(msg)) {
+    if (sent && !/^chan_(auth|rejected|rate_limited|server|unsupported|uncertain):/.test(msg)) {
       fail('uncertain', 'no clear answer after the message was sent: ' + short(msg, 120));
     }
     if (/^chan_/.test(msg)) throw e;

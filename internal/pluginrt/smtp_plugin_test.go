@@ -16,9 +16,12 @@ import (
 	"net"
 	"net/mail"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // fakeSMTP serves one session. rcptCode is the reply to RCPT TO and endReply
@@ -85,6 +88,23 @@ func runSMTPPlugin(t *testing.T, subject, password, rcptCode, endReply string) (
 // runSMTPFiles also binds approved original bytes without changing runtime limits.
 func runSMTPFiles(t *testing.T, subject, password, rcptCode, endReply string, files []map[string]any, data map[string][]byte) ([]string, string, error) {
 	t.Helper()
+	return runSMTPRequest(t, map[string]any{
+		"recipients": []map[string]any{
+			{"identifier": "bob@example.org", "name": "Bob \"B\" Müller", "role": "to"},
+			{"identifier": "hidden@example.org", "role": "bcc"},
+		},
+		"subject":         subject,
+		"body":            "Line one\n.\nlast",
+		"idempotency_key": "abc-123",
+		"reply_ref":       smtpReplyRef,
+		"attachments":     files,
+		"settings":        map[string]any{"from_address": "me@example.com", "username": "me"},
+	}, password, rcptCode, endReply, data)
+}
+
+// runSMTPRequest allows header fixtures to vary without changing transport limits.
+func runSMTPRequest(t *testing.T, request map[string]any, password, rcptCode, endReply string, data map[string][]byte) ([]string, string, error) {
+	t.Helper()
 	code, err := os.ReadFile("../bundled/smtp.js")
 	if err != nil {
 		t.Fatal(err)
@@ -106,18 +126,7 @@ func runSMTPFiles(t *testing.T, subject, password, rcptCode, endReply string, fi
 	d.conns <- a
 	resp, err := newTestEngine(t).Call(context.Background(), Call{
 		PluginID: "smtp", InstanceID: "i", Code: string(code), Operation: "send",
-		Request: map[string]any{
-			"recipients": []map[string]any{
-				{"identifier": "bob@example.org", "name": "Bob \"B\" Müller", "role": "to"},
-				{"identifier": "hidden@example.org", "role": "bcc"},
-			},
-			"subject":         subject,
-			"body":            "Line one\n.\nlast",
-			"idempotency_key": "abc-123",
-			"reply_ref":       smtpReplyRef,
-			"attachments":     files,
-			"settings":        map[string]any{"from_address": "me@example.com", "username": "me"},
-		},
+		Request: request,
 		Permissions: Permissions{
 			Helpers:       []string{"tcp", "log", "crypto", "time"},
 			Sockets:       []ApprovedSocket{{Name: "smtp", Hostname: "mail.example.com", Port: 465, Security: "tls"}},
@@ -283,12 +292,97 @@ func TestSMTPPluginErrors(t *testing.T) {
 		{"temporary", "secret", "451 try later", "250 ok", "chan_rate_limited:"},
 		{"uncertain", "secret", "250 ok", "", "chan_uncertain:"},
 		{"refused after data", "secret", "250 ok", "554 spam", "chan_rejected:"},
+		{"temporary after data", "secret", "250 ok", "451 try later", "chan_rate_limited:"},
+		{"unknown negative after data", "secret", "250 ok", "499 not accepted", "chan_server:"},
+		{"unexpected success after data", "secret", "250 ok", "251 forwarded", "chan_uncertain:"},
+		{"unexpected intermediate after data", "secret", "250 ok", "354 continue", "chan_uncertain:"},
+		{"invalid class after data", "secret", "250 ok", "600 invalid", "chan_uncertain:"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			_, _, err := runSMTPPlugin(t, "Hi", c.password, c.rcpt, c.end)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("want %s, got %v", c.want, err)
+			}
+		})
+	}
+}
+
+// Encoded words must fit RFC 2047, preserve UTF-8 boundaries and decode losslessly.
+func TestSMTPPluginFoldsUnicodeHeaders(t *testing.T) {
+	encodedWord := regexp.MustCompile(`=\?UTF-8\?B\?[^?]+\?=`)
+	for _, test := range []struct {
+		name   string
+		prefix int
+		char   string
+	}{
+		{"two-byte boundary", 44, "\u00e9"},
+		{"three-byte boundary", 43, "\u754c"},
+		{"four-byte boundary", 42, "\U0001f600"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			name := strings.Repeat("a", test.prefix) + strings.TrimSpace(strings.Repeat(test.char+" Name ", 15))
+			subject := name + strings.Repeat(" extra", 10)
+			lines, _, err := runSMTPRequest(t, map[string]any{
+				"subject": subject, "body": "Hello",
+				"settings": map[string]any{"from_address": "me@example.com", "from_name": name, "username": "me"},
+				"recipients": []map[string]any{
+					{"identifier": "bob@example.org", "name": name, "role": "to"},
+					{"identifier": "other@example.org", "name": name, "role": "to"},
+					{"identifier": "copy@example.org", "name": name, "role": "cc"},
+				},
+			}, "secret", "250 ok", "250 queued", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := slices.Index(lines, "DATA")
+			if start < 0 {
+				t.Fatal("no SMTP DATA")
+			}
+			for _, line := range lines[start+1:] {
+				if line == "" {
+					break
+				}
+				if len(line) > 76 {
+					t.Errorf("header line has %d characters, want at most 76", len(line))
+				}
+			}
+			message, err := mail.ReadMessage(strings.NewReader(strings.Join(lines[start+1:], "\r\n")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoder mime.WordDecoder
+			for _, field := range []string{"Subject", "From", "To", "Cc"} {
+				value := message.Header.Get(field)
+				words := encodedWord.FindAllString(value, -1)
+				if len(words) < 2 {
+					t.Errorf("%s was not split into encoded words", field)
+				}
+				for _, word := range words {
+					if len(word) > 75 {
+						t.Errorf("%s encoded word has %d characters, want at most 75", field, len(word))
+					}
+					decoded, err := decoder.Decode(word)
+					if err != nil || !utf8.ValidString(decoded) {
+						t.Errorf("%s has a broken encoded word: %v", field, err)
+					}
+				}
+			}
+			if decoded, err := decoder.DecodeHeader(message.Header.Get("Subject")); err != nil || decoded != subject {
+				t.Errorf("subject roundtrip = %q, %v", decoded, err)
+			}
+			for field, expected := range map[string][]string{
+				"From": {"me@example.com"}, "To": {"bob@example.org", "other@example.org"}, "Cc": {"copy@example.org"},
+			} {
+				addresses, err := message.Header.AddressList(field)
+				if err != nil || len(addresses) != len(expected) {
+					t.Fatalf("%s addresses = %v, %v", field, addresses, err)
+				}
+				for i, address := range addresses {
+					if address.Name != name || address.Address != expected[i] {
+						t.Errorf("%s address changed: %+v", field, address)
+					}
+				}
 			}
 		})
 	}
