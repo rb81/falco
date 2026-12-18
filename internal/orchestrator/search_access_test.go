@@ -126,8 +126,8 @@ func TestSearchPluginDataIsContentOnly(t *testing.T) {
 	}
 }
 
-// TestSearchWorkspaceScopingOfRealSources checks plugin data and Library files
-// are reachable regardless of the chat's workspace.
+// TestSearchWorkspaceScopingOfRealSources checks eligible plugin data and
+// Library files from chats in no, matching and other workspaces.
 func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 	ctx := context.Background()
 	f := newRealFixture(t)
@@ -136,31 +136,60 @@ func TestSearchWorkspaceScopingOfRealSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := library.New(f.loop.db)
-	if _, _, err := lib.Add(ctx, "other.txt", []byte("needle in other.txt"), other.ID); err != nil {
+	files := map[string]string{
+		"global.txt": "", "member.txt": f.w.ID, "other.txt": other.ID,
+	}
+	fileIDs := make(map[string]string, len(files))
+	for name, workspace := range files {
+		file, _, err := lib.Add(ctx, name, []byte("matrixlibrary searchable text from "+name), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fileIDs[name] = file.ID
+		if _, err := lib.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workspaces := []struct {
+		name string
+		id   string
+	}{
+		{"no workspace", ""},
+		{"matching workspace", f.w.ID},
+		{"other workspace", other.ID},
+	}
+	for _, current := range workspaces {
+		if err := f.ws.SetConversation(ctx, f.conv, current.id); err != nil {
+			t.Fatal(err)
+		}
+		out := f.search(t, `{"query":"recipe","areas":["plugin_data"],"limit":10}`)
+		if len(out.Hits) != 3 || !strings.Contains(ids(out), "elsewhere") || !strings.Contains(ids(out), "in-workspace") {
+			t.Errorf("%s plugin data: %#v", current.name, out.Hits)
+		}
+		out = f.search(t, `{"query":"matrixlibrary","areas":["library"],"mode":"keyword","limit":10}`)
+		if len(out.Hits) != len(files) {
+			t.Errorf("%s Library search: %#v", current.name, out.Hits)
+		}
+		raw, _, err := f.loop.dispatchForConversation(ctx, f.conv, "list_library", []byte(`{"limit":10}`))
+		if err != nil {
+			t.Errorf("%s Library list: %s %v", current.name, raw, err)
+			continue
+		}
+		for name, id := range fileIDs {
+			if !strings.Contains(raw, id) {
+				t.Errorf("%s Library list missed %s: %s", current.name, name, raw)
+			}
+		}
+	}
+	if err := f.ws.SetConversation(ctx, f.conv, other.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lib.Step(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// No workspace: every record and Library file.
-	out := f.search(t, `{"query":"recipe","areas":["plugin_data"],"limit":10}`)
-	if len(out.Hits) != 3 || !strings.Contains(ids(out), "elsewhere") {
-		t.Fatalf("no workspace, records: %#v", out.Hits)
-	}
-	out = f.search(t, `{"query":"needle","areas":["library"],"limit":10}`)
-	if len(out.Hits) != 3 {
-		t.Fatalf("no workspace, library: %#v", out.Hits)
-	}
-	if err := f.ws.SetConversation(ctx, f.conv, f.w.ID); err != nil {
-		t.Fatal(err)
-	}
-	out = f.search(t, `{"query":"recipe","areas":["plugin_data"],"limit":10}`)
-	if len(out.Hits) != 3 || !strings.Contains(ids(out), "elsewhere") || !strings.Contains(ids(out), "in-workspace") {
-		t.Fatalf("in the workspace: %#v", out.Hits)
-	}
-	out = f.search(t, `{"query":"needle","areas":["library"],"limit":10}`)
-	if len(out.Hits) != 3 {
-		t.Fatalf("library in the workspace: %#v", out.Hits)
+	for _, id := range fileIDs {
+		raw, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_library",
+			[]byte(`{"file_id":"`+id+`","start":1,"count":1}`))
+		if err != nil || !strings.Contains(raw, "matrixlibrary searchable text from") {
+			t.Errorf("read Library file %s from another workspace: %s %v", id, raw, err)
+		}
 	}
 }
 

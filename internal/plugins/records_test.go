@@ -100,6 +100,46 @@ func TestRuntimeConfigRejectsLegacyRecords(t *testing.T) {
 	}
 }
 
+// TestRuntimeConfigRejectsLegacyRecordCollisions verifies a refused migration
+// leaves same-key records and their searchable copies intact in every scope.
+func TestRuntimeConfigRejectsLegacyRecordCollisions(t *testing.T) {
+	st, rs, c := recordsFixture(t)
+	ctx := context.Background()
+	schema := pluginmeta.Records{"notes": {Fields: map[string]pluginmeta.RecordField{
+		"body": {Class: pluginmeta.ClassContentField, Type: pluginmeta.TypeString},
+	}}}
+	values := map[string]string{
+		"old-workspace-a": "collisionalpha",
+		"old-workspace-b": "collisionbeta",
+		"":                "collisionglobal",
+	}
+	for workspace, body := range values {
+		bound, err := rs.Bind("n1", workspace, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bound.Put(ctx, "notes", "same-key", map[string]any{"body": body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := st.RuntimeConfig(ctx, "n1"); err == nil || !strings.Contains(err.Error(), "migration") {
+		t.Fatalf("colliding legacy records must fail closed, got %v", err)
+	}
+	var rows int
+	if err := st.db.QueryRow(`SELECT count(*) FROM plugin_records WHERE instance_id = 'n1' AND id = 'same-key'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != len(values) {
+		t.Fatalf("record rows after refused migration: got %d, want %d", rows, len(values))
+	}
+	for _, body := range values {
+		hits, err := c.Search(ctx, body, content.Scope{Everywhere: true}, nil, 0, 10)
+		if err != nil || len(hits) != 1 {
+			t.Errorf("searchable copy %q after refused migration: %d hits, %v", body, len(hits), err)
+		}
+	}
+}
+
 func TestUpgradeFieldClassChange(t *testing.T) {
 	st, rs, c := recordsFixture(t)
 	ctx := context.Background()

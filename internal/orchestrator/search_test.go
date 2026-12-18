@@ -138,6 +138,46 @@ func TestSearchAllAreasByDefault(t *testing.T) {
 	}
 }
 
+// TestSearchRetrievalMatrixAcrossWorkspaceContexts checks every search area
+// from chats with no workspace, a matching workspace and another workspace.
+func TestSearchRetrievalMatrixAcrossWorkspaceContexts(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	other, err := f.ws.Create(ctx, "Other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspaces := []struct {
+		name string
+		id   string
+	}{
+		{"no workspace", ""},
+		{"matching workspace", f.w.ID},
+		{"other workspace", other.ID},
+	}
+	want := map[string]int{
+		"library": 2, "attachments": 1, "research": 1, "email": 1,
+		"plugin_data": 1, "all_chats": 1,
+	}
+	for _, current := range workspaces {
+		if err := f.ws.SetConversation(ctx, f.conv, current.id); err != nil {
+			t.Fatal(err)
+		}
+		out := f.search(t, `{"query":"needle","limit":20}`)
+		got := make(map[string]int)
+		for _, hit := range out.Hits {
+			got[hit.Area]++
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s retrieval matrix: got %v, want %v", current.name, got, want)
+		}
+		out = f.search(t, `{"query":"needle","areas":["this_chat"],"limit":5}`)
+		if len(out.Hits) != 1 || out.Hits[0].ChatID != f.conv {
+			t.Errorf("%s this_chat: %#v", current.name, out.Hits)
+		}
+	}
+}
+
 // TestSearchNamedAreas checks each area on its own, and that the upload split
 // of the result store is by origin.
 func TestSearchNamedAreas(t *testing.T) {
