@@ -1,9 +1,13 @@
 // Falco web UI: the chat list in the sidebar, the "seen" marker and the
-// helpers the chat screen shares with it. The list also has a select mode: a
-// Select button shows a checkbox on every chat (Shift-click picks a range) and
-// on every workspace heading (picks that workspace's chats), with a bar to move
-// the picked chats to a workspace or delete them in one go.
+// helpers the chat screen shares with it. Right-clicking a chat (or pressing the
+// Menu key on it) opens a menu to select, move or delete it. The list also has
+// a select mode, started from that menu or by a long press on a chat: every chat
+// gets a checkbox (Shift-click picks a range) and every workspace heading one
+// (picks that workspace's chats), with a bar to move the picked chats to a
+// workspace or delete them in one go. Done or Escape leaves the mode.
 "use strict";
+
+const LONG_PRESS_MS = 500; // how long a touch must stay down to start select mode
 
 let agentName = "Falco"; // display name of the assistant; updated from settings
 
@@ -49,8 +53,52 @@ const Convs = {
   // and order is the chat ids as drawn, top to bottom, in groups that are open.
   mode: false, picked: new Set(), anchor: "", order: [],
 
-  // mount puts the list into the sidebar element and starts light polling.
-  mount(box) { this.box = box; Workspaces.restore(); },
+  // mount puts the list into the sidebar element and wires the gestures that
+  // work on any chat link: right-click / Menu key (context menu), a long press
+  // (starts select mode) and Escape (leaves it).
+  mount(box) {
+    this.box = box;
+    Workspaces.restore();
+    const chatOf = (e) => e.target.closest && e.target.closest("a.conv[data-conv]");
+    let press = null;
+    const cancel = () => { clearTimeout(press && press.timer); press = null; };
+    box.addEventListener("pointerdown", (e) => {
+      const a = chatOf(e);
+      if (!a || e.pointerType === "mouse" || e.button > 0) return;
+      cancel();
+      press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+        press = null;
+        this.held = true;
+        setTimeout(() => { this.held = false; }, 700);
+        if (navigator.vibrate) navigator.vibrate(10);
+        this.startSelect(a.getAttribute("data-conv"));
+      }, LONG_PRESS_MS) };
+    });
+    box.addEventListener("pointermove", (e) => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancel(); });
+    for (const t of ["pointerup", "pointercancel", "pointerleave"]) box.addEventListener(t, cancel);
+    // The lift after a long press must not open the chat, and phones that also
+    // send a context-menu event after the press must not open the menu.
+    box.addEventListener("click", (e) => { if (this.held) { e.preventDefault(); e.stopPropagation(); } }, true);
+    box.addEventListener("contextmenu", (e) => {
+      if (this.held) { e.preventDefault(); return; }
+      const a = chatOf(e);
+      if (!a) return;
+      e.preventDefault();
+      this.menu(a, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : a);
+    });
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.mode) { e.preventDefault(); this.setMode(false); } });
+  },
+
+  // menu opens the actions for one chat. at is where to put it (a point, or the
+  // chat link when it was opened from the keyboard).
+  menu(link, at) {
+    const id = link.getAttribute("data-conv");
+    contextMenu(at, "Chat actions", [
+      { label: "Select chat", icon: "checks", onclick: () => this.startSelect(id) },
+      { label: "Move to workspace…", icon: "folder", onclick: () => this.moveChats([id]) },
+      { label: "Delete chat", icon: "trash", danger: true, onclick: () => this.deleteChats([id]) },
+    ], link);
+  },
 
   // load fetches the list again and redraws it.
   async load() {
@@ -87,20 +135,11 @@ const Convs = {
     const loose = chats.filter((c) => !c.workspace_id || !Workspaces.nameOf(c.workspace_id));
     this.order = Workspaces.list.filter((w) => !Workspaces.shut.has(w.id)).flatMap((w) => chats.filter((c) => c.workspace_id === w.id)).concat(loose).map((c) => c.id);
     const looseBox = this.groupBox("chats outside any workspace", loose, "");
-    fill(this.box, this.toolbar(), this.mode ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), (w, list) => this.groupBox(w.name, list, w.id)),
+    fill(this.box, this.mode ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), (w, list) => this.groupBox(w.name, list, w.id)),
       loose.length && Workspaces.list.length ? h("div", { class: "side-head-row loose-head" }, looseBox, h("h2", { class: "side-label" }, "No workspace")) : null,
       loose.length ? h("ul", { class: "conv-list", "aria-label": "Chats outside any workspace" }, loose.map((c) => h("li", {}, this.link(c))))
         : (this.list.length ? null : h("p", { class: "conv-empty" }, "Your chats will appear here.")));
     if (keep) [...this.box.querySelectorAll("a, input")].find((a) => keyOf(a) === keep)?.focus();
-  },
-
-  // toolbar is the "Chats" row at the top of the list. Its Select button (a
-  // word, not an icon) starts select mode and, while it is on, ends it.
-  toolbar() {
-    const b = button(this.mode ? "Done" : "Select", () => this.setMode(!this.mode), "small ghost");
-    b.setAttribute("aria-pressed", String(this.mode));
-    b.setAttribute("aria-label", this.mode ? "Done selecting chats" : "Select chats to move or delete");
-    return h("div", { class: "side-head-row chats-head" }, h("h2", { class: "side-label" }, "Chats"), b);
   },
 
   // groupBox is the checkbox that picks or clears every chat of one workspace
@@ -116,7 +155,16 @@ const Convs = {
     return box;
   },
 
-  // setMode turns select mode on or off. Leaving it forgets the picks.
+  // startSelect turns select mode on with one chat already picked.
+  startSelect(id) {
+    this.setMode(true);
+    this.picked.add(id);
+    this.anchor = id;
+    this.draw();
+  },
+
+  // setMode turns select mode on or off. Leaving it forgets the picks and puts
+  // focus back on the open chat (or the first one).
   setMode(on) {
     this.mode = on;
     this.picked = new Set();
@@ -124,7 +172,7 @@ const Convs = {
     this.sig = "";
     this.draw();
     if (on) this.box.querySelector(".bulk-bar")?.focus();
-    else this.box.querySelector(".chats-head [aria-pressed]")?.focus();
+    else (this.box.querySelector("a.conv.current") || this.box.querySelector("a.conv"))?.focus();
   },
 
   // choose picks or clears one chat. With Shift held it applies the same choice
@@ -147,30 +195,31 @@ const Convs = {
     this.draw();
   },
 
-  // bar is the action bar shown in select mode: how many are picked, with
-  // Clear, Move to workspace and Delete. Picking many at once is done with the
-  // checkbox on each workspace heading.
+  // bar is the action bar shown in select mode: how many are picked, a Done
+  // button, and Move and Delete. Picking many at once is done with the checkbox
+  // on each workspace heading.
   bar() {
     const n = this.picked.size;
-    const move = button("Move", () => this.bulkMove(), "small");
-    const del = button("Delete", () => this.bulkDelete(), "small danger");
+    const move = button("Move", () => this.moveChats([...this.picked]), "small");
+    const del = button("Delete", () => this.deleteChats([...this.picked]), "small danger");
     move.disabled = del.disabled = n === 0;
     return h("div", { class: "bulk-bar", role: "group", "aria-label": "Manage chats", tabindex: "-1" },
-      h("p", { class: "bulk-count", "aria-live": "polite" }, n === 0 ? "Pick chats, or a whole workspace" : n === 1 ? "1 chat selected" : n + " chats selected"),
-      h("div", { class: "bulk-actions" }, move, del, n ? button("Clear", () => { this.picked = new Set(); this.anchor = ""; this.draw(); this.box.querySelector(".bulk-bar")?.focus(); }, "small ghost") : null));
+      h("div", { class: "bulk-top" },
+        h("p", { class: "bulk-count", "aria-live": "polite" }, n === 0 ? "Pick chats, or a whole workspace" : n === 1 ? "1 chat selected" : n + " chats selected"),
+        button("Done", () => this.setMode(false), "small ghost")),
+      h("div", { class: "bulk-actions" }, move, del));
   },
 
-  // bulkMove asks for a workspace and moves every picked chat there.
-  async bulkMove() {
-    const ids = [...this.picked];
+  // moveChats asks for a workspace and moves the given chats there. It is used
+  // by the bar (the picked chats) and by the chat menu (one chat).
+  async moveChats(ids) {
     if (!ids.length) return;
     if (await Workspaces.moveMany(ids)) { this.picked = new Set(); this.anchor = ""; this.sig = ""; await this.load(); }
   },
 
-  // bulkDelete confirms, with the count, then deletes every picked chat. If the
+  // deleteChats confirms, with the count, then deletes the given chats. If the
   // open chat is among them the view returns to a new chat.
-  async bulkDelete() {
-    const ids = [...this.picked];
+  async deleteChats(ids) {
     if (!ids.length) return;
     const noun = ids.length === 1 ? "1 chat" : ids.length + " chats";
     if (!await confirmDialog("Delete " + noun + "?", "The " + (ids.length === 1 ? "chat and its messages are" : "chats and their messages are") + " removed for good, and any running reply is stopped. This cannot be undone.", "Delete " + noun, true)) return;

@@ -1,5 +1,6 @@
-// Node test for the sidebar's select mode (chat-list.js): the Select button in
-// the Chats row, checkboxes named by chat title, Shift-click ranges, the
+// Node test for the sidebar's select mode (chat-list.js): no Chats/Select row,
+// the right-click menu (Select chat, Move, Delete), a long press that starts
+// select mode, Escape and Done, checkboxes named by chat title, Shift-click ranges, the
 // per-workspace checkboxes (one group at a time, never everything), the bulk
 // bar's Move (a list of places) and Delete calls with the right ids, the delete
 // confirmation with its count, and Done. It needs the jsdom package; without it the test prints
@@ -52,20 +53,57 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
   ev("Convs").list = chats;
   ev("Convs").draw();
   const convs = ev("Convs");
-  const toggle = () => box.querySelector('.chats-head button[aria-pressed]');
-  check(toggle() && toggle().textContent === "Select" && toggle().getAttribute("aria-pressed") === "false" && !box.querySelector(".bulk-bar"), "normal mode: a Select button in the Chats row, no bar");
-  check(!box.querySelector(".side-head-row .icon-btn svg path[d*='M2 12l5 5']"), "no double-check icon");
+  const bar = () => box.querySelector(".bulk-bar");
+  const pt = (type, props) => new w.MouseEvent(type, Object.assign({ bubbles: true, cancelable: true }, props));
+  check(!box.querySelector(".chats-head") && !/Select/.test(box.textContent) && !bar(), "normal mode: no Chats row, no Select button, no bar");
   check(box.querySelectorAll("a.conv").length === 5, "normal mode: chats are links");
 
-  toggle().click();
-  check(toggle().textContent === "Done" && toggle().getAttribute("aria-pressed") === "true" && box.querySelector(".bulk-bar"), "select mode shows the bar");
+  // Right-click opens a menu with the three actions; "Select chat" starts select mode with that chat ticked.
+  const link = (id) => box.querySelector('a.conv[data-conv="' + id + '"]');
+  const ctx = link("c").dispatchEvent(pt("contextmenu", { clientX: 10, clientY: 10 }));
+  const menu = () => w.document.querySelector('[role="menu"]');
+  check(ctx === false && menu() && [...menu().querySelectorAll('[role="menuitem"]')].map((b) => b.textContent).join("|") === "Select chat|Move to workspace…|Delete chat", "right-click opens the chat menu");
+  w.document.dispatchEvent(pt("pointerdown", {}));
+  check(!menu(), "a click elsewhere closes the menu");
+  link("c").dispatchEvent(pt("contextmenu", { clientX: 10, clientY: 10 }));
+  [...menu().querySelectorAll("button")].find((b) => b.textContent === "Select chat").click();
+  check(convs.mode && [...convs.picked].join() === "c" && bar() && !menu(), "Select chat starts select mode with that chat picked");
+  bar().dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  check(!convs.mode && !bar(), "Escape leaves select mode");
+
+  // A long press (touch) starts select mode; a short one does not; the lift does not open the chat.
+  const touch = (el) => Object.defineProperty(el, "pointerType", { value: "touch" });
+  const press = (id) => { const e = new w.MouseEvent("pointerdown", { bubbles: true, clientX: 5, clientY: 5 }); touch(e); link(id).dispatchEvent(e); };
+  press("d");
+  link("d").dispatchEvent(pt("pointerup", {}));
+  await new Promise((r) => setTimeout(r, 600));
+  check(!convs.mode, "a short touch does not start select mode");
+  press("d");
+  await new Promise((r) => setTimeout(r, 600));
+  check(convs.mode && [...convs.picked].join() === "d", "a long press starts select mode with that chat picked");
+  const lift = pt("click", {});
+  box.dispatchEvent(lift);
+  check(lift.defaultPrevented, "the lift after a long press is swallowed");
+  await new Promise((r) => setTimeout(r, 800));
+
+  // Single-chat Delete from the menu confirms with "1 chat".
+  convs.setMode(false);
+  link("e").dispatchEvent(pt("contextmenu", { clientX: 10, clientY: 10 }));
+  [...menu().querySelectorAll("button")].find((b) => b.textContent === "Delete chat").click();
+  await tick(); await tick();
+  check(confirmed && confirmed[0] === "Delete 1 chat?" && calls.some((c) => c[1] === "/api/conversations/bulk/delete" && c[2].ids.join() === "e"), "menu Delete confirms and deletes one chat");
+  calls.length = 0;
+
+  convs.startSelect("a");
+  convs.setMode(false);
+  convs.setMode(true);
+  check(convs.mode && bar() && !box.querySelector("a.conv"), "select mode shows the bar");
   const boxes = () => [...box.querySelectorAll("input.conv-check:not(.group-check)")];
   check(boxes().length === 5 && !box.querySelector("a.conv"), "every chat has a checkbox and none is a link");
   check(boxes()[0].closest("label").textContent.includes("Alpha"), "a checkbox is named by its chat title");
-  const bar = () => box.querySelector(".bulk-bar");
   const btn = (label) => [...bar().querySelectorAll("button")].find((b) => b.textContent === label);
   check(btn("Move").disabled && btn("Delete").disabled, "actions are off with nothing picked");
-  check(!btn("Select all") && !btn("Clear"), "no global Select all, and nothing to clear yet");
+  check(!btn("Select all"), "no global Select all");
   check(/Pick chats, or a whole workspace/.test(bar().textContent), "bar says how to pick");
   const groupBox = (key) => box.querySelector('input.group-check[data-group="' + key + '"]');
   check(groupBox("w1") && /Select all 2 chats in Work/.test(groupBox("w1").getAttribute("aria-label")) && groupBox("none") && /Select all 3 chats/.test(groupBox("none").getAttribute("aria-label")), "each group has a labelled checkbox");
@@ -90,10 +128,8 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
   check([...convs.picked].sort().join() === "c,d,e" && !groupBox("w1").checked, "clicking a ticked group clears just that group");
   click("e");
   check(groupBox("none").indeterminate === true && !groupBox("none").checked, "a partly picked group shows half-ticked");
-  check(btn("Clear"), "Clear appears once something is picked");
-  btn("Clear").click();
-  check(convs.picked.size === 0, "Clear empties the selection");
 
+  convs.picked = new Set();
   // Ticking a collapsed group opens it so the picks are visible.
   ev("Workspaces.shut.add('w1')");
   convs.sig = ""; convs.draw();
@@ -137,8 +173,8 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
   const del = calls.find((c) => c[1] === "/api/conversations/bulk/delete");
   check(del && del[2].ids.join() === "c,d,e", "bulk delete sends the picked ids");
 
-  // Done leaves the mode and returns focus to the Select button.
-  toggle().click();
+  // Done leaves the mode.
+  btn("Done").click();
   check(!bar() && box.querySelectorAll("a.conv").length === 5 && convs.picked.size === 0, "Done returns to the normal list");
   console.log("chat-select.test.js: " + n + " checks passed");
   process.exit(0);

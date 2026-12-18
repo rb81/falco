@@ -41,15 +41,16 @@ Tests: `internal/workspaces`, `internal/storage`, `internal/orchestrator`,
 
 ## Managing many chats
 
-The **Select** button in the sidebar's Chats row turns on select mode (it
-becomes **Done**). Every chat gets a checkbox (Shift-click picks a range), and
+Right-click a chat (or press the Menu key on it) for **Select chat**, **Move to
+workspace…** and **Delete chat**. A long press on a chat (touch) also starts
+select mode. Every chat then gets a checkbox (Shift-click picks a range), and
 each workspace heading, and the "No workspace" heading, gets a checkbox that
 picks or clears just that group's chats (half-ticked when only some are
 picked; ticking a collapsed group opens it). There is no pick-everything
-button, so a move or delete always covers what you chose. The bar above the
-list shows the count with **Move**, **Delete** (after a confirmation that
-states the count) and **Clear**. Move opens a dialog with a list of places
-("No workspace" and each workspace) to choose from.
+button, so a move or delete always covers what you chose. The bar at the top of
+the list shows the count with **Done** (or press Escape), **Move** and **Delete**
+(after a confirmation that states the count). Move opens a dialog with a list of
+places ("No workspace" and each workspace) to choose from.
 Moves and deletes go through the bulk endpoints, so a batch either fully
 succeeds or changes nothing. Moving one chat at a time still works from the chat
 header.

@@ -87,17 +87,26 @@ hidden; below 480 px the status light keeps only its dot (its text stays for
 screen readers). Per-chat autopilot is an icon button whose dot is hollow when
 off and green when on, so it never needs a text label.
 
-## Select mode (sidebar)
+## Chat actions and select mode (sidebar)
 
-The Chats row at the top of the list has a text button, **Select**, that
-becomes **Done** while the mode is on (a word, not an icon). Checkboxes appear
-on the chats and, one per group, on each workspace heading and the "No
-workspace" heading; a group checkbox picks that group only and is half-ticked
-for a partial pick. There is deliberately no global "select all". A bar
-above the list shows the count with Move, Delete and Clear. Move opens a
-dialog with a radio list of places (`.dest` rows, never a dropdown). Destructive
-actions confirm with the count in the dialog title and button. Focus moves to
-the bar when the mode starts and back to the Select button when it ends.
+The list has no "Chats" or "Select" row; it starts with the workspaces. Actions
+on a chat are found by gesture, not by a permanent button:
+
+- **Right-click** a chat (or the Menu key / Shift+F10 on a focused one) opens a
+  context menu (`contextMenu` in `ui-components.js`): **Select chat**, **Move to
+  workspace…**, **Delete chat**. It uses the same popup and keys as
+  `menuButton`.
+- **Long press** (touch or pen, 500 ms) on a chat starts select mode with that
+  chat ticked; the lift does not open the chat.
+
+In select mode checkboxes appear on the chats and, one per group, on each
+workspace heading and the "No workspace" heading; a group checkbox picks that
+group only and is half-ticked for a partial pick. There is deliberately no
+global "select all". A bar at the top of the list shows the count and a **Done**
+button, with Move and Delete below. Move opens a dialog with a radio list of
+places (`.dest` rows, never a dropdown). Destructive actions confirm with the
+count in the dialog title and button. Focus moves to the bar when the mode
+starts; **Done** or Escape ends it and focus returns to the open chat.
 
 ## Settings navigation
 

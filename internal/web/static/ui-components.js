@@ -163,6 +163,40 @@ function menuButton(iconName, label, items, cls) {
   return h("span", { class: "menu-wrap" }, btn, menu);
 }
 
+// contextMenu opens a small action menu at a point (a right-click) or beside an
+// element (the keyboard's Menu key). at is {x, y} or an element; items are as
+// for menuButton. It uses the same popup and keys as menuButton: arrows move,
+// Escape returns focus to returnTo, Tab or a click elsewhere closes it, and the
+// chosen action runs after the menu closes.
+function contextMenu(at, label, items, returnTo) {
+  const menu = h("div", { role: "menu", class: "menu", id: nextId("menu"), "aria-label": label, popover: "manual", hidden: true });
+  document.body.append(menu);
+  const trigger = at.getBoundingClientRect ? at : { getBoundingClientRect: () => ({ left: at.x, right: at.x, top: at.y, bottom: at.y }) };
+  const pop = popup(menu, { fit: true });
+  const rows = () => [...menu.querySelectorAll('[role="menuitem"]')];
+  const outside = (e) => { if (!menu.contains(e.target)) close(false); };
+  function close(refocus) {
+    pop.hide();
+    document.removeEventListener("pointerdown", outside, true);
+    menu.remove();
+    if (refocus && returnTo && returnTo.isConnected) returnTo.focus();
+  }
+  menu.replaceChildren(...items.map((it) => h("button", {
+    type: "button", role: "menuitem", tabindex: "-1", class: "menu-item" + (it.danger ? " danger" : ""),
+    onclick: () => { close(true); it.onclick(); },
+  }, it.icon ? icon(it.icon) : null, h("span", {}, it.label))));
+  pop.show(trigger);
+  document.addEventListener("pointerdown", outside, true);
+  rows()[0].focus();
+  menu.addEventListener("keydown", (e) => {
+    const all = rows(), i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to !== undefined) { e.preventDefault(); all[(to + all.length) % all.length].focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") close(false);
+  });
+}
+
 // ---- form pieces -----------------------------------------------------------
 
 // field wraps a control with a visible label and an optional hint. The label
