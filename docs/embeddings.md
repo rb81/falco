@@ -161,8 +161,10 @@ Figures say where they come from. Nothing here is a promise for other hardware.
 The built-in models are small (47M to 149M parameters) so that indexing is
 light on the CPU: cost grows with model size times the text read, so a model
 twice the size is about twice as slow. Nothing is left out to save time: all
-text of every chunk is embedded. Speed has not been measured for this engine
-setup; the live rate and time left are on the Search index page.
+text of every chunk is embedded. One user-reported run of the default model on a
+desktop CPU, with the default 2 threads (4 while re-indexing), indexed about 3.3 to 3.7
+chunks per second with no sustained CPU load; treat it as one data point. The
+live rate and time left are on the Search index page.
 
 | What | Figure | Source |
 | --- | --- | --- |
