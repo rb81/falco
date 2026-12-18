@@ -16,3 +16,6 @@ func killGroup(cmd *exec.Cmd) {
 		_ = cmd.Process.Kill()
 	}
 }
+
+// lowerPriority does nothing on this system.
+func lowerPriority(*exec.Cmd) {}

@@ -9,15 +9,17 @@ or not ready.
 
 **Privacy.** By default embeddings run on this machine. No text is sent to any
 other service. The only network use is an optional, user-started download of
-the model file itself. An optional remote provider exists (see
-[Remote provider](#remote-provider)); it is off by default and needs consent.
+the model file itself. An optional inference provider can be used instead (see
+[Inference provider](#inference-provider)); it is off by default and needs consent.
 
 ## How it works
 
 1. Saving content creates chunks with state `pending`.
 2. One worker (`Service.Run`) takes the newest pending chunks, eight at a time,
    builds the model's input (title and text for a passage, a search prefix for a
-   question) and asks the engine for vectors.
+   question) and asks the engine for vectors. The built-in engine reads about
+   1,800 bytes at a time, so a longer chunk is cut at natural breaks into
+   pieces; their vectors are averaged into one for the chunk.
 3. Each vector is cut to the chosen size, scaled to length one, and stored with
    its model and size. The vector and the `done` mark are written in one
    transaction, so a restart never loses or doubles work.
@@ -36,11 +38,11 @@ cache: clearing them loses nothing.
 | --- | --- | --- |
 | Enabled | on | Off stops the queue and unloads the engine; vectors stay. |
 | Paused | off | **Pause** stops indexing at once (the batch in flight is cancelled, its chunks stay queued) and unloads the engine. Search keeps using the vectors already stored. **Resume** carries on. |
-| Model | EmbeddingGemma 2 (Q8) | The catalogue is in `model.go`. |
-| Vector size | 768 | 768, 512, 256 or 128. Smaller is cheaper to store and search. |
-| Threads | 4 | CPU cores for day-to-day indexing. |
+| Model | Qwen3 Embedding 0.6B (Q8) | The catalogue is in `model.go`: Qwen3 Embedding 0.6B (Apache-2.0), Jina Embeddings v5 Text Small (**CC-BY-NC-4.0, non-commercial use only**) and the optional multilingual Granite Embedding 311M R2 (Apache-2.0, the lightest). |
+| Vector size | 768 | 1024 (not Granite), 768, 512, 384 (Granite), 256 or 128. Smaller is cheaper to store and search. |
+| Threads | 2 | CPU cores for day-to-day indexing. |
 | Re-index threads | 4 | Used while a full rebuild runs. |
-| Provider | local | `local` or `remote`, see [Remote provider](#remote-provider). |
+| Provider | local | `local` or `inference`, see [Inference provider](#inference-provider). |
 
 Changing the model, the vector size or the provider clears all vectors and queues every chunk
 again in one transaction (a rebuild). Changing threads or turning embeddings
@@ -54,54 +56,56 @@ has moved.
 ready, download progress, speed over the last two minutes and an estimate of
 the time left.
 
-## Remote provider
+## Inference provider
 
-Off by default. Any service that speaks the common embeddings JSON protocol
-(`POST` with `input` and `model`, answer `data[].embedding`) can be used instead
-of the local engine. Code: `internal/embed/remote.go`. It sits behind the same
-`Embedder` interface, so the queue and search work as before.
+Off by default. Instead of the local engine, an inference provider that is
+already set up in Falco (see [inference](inference.md)) can embed the text. The
+page lists the providers that can embed and the models each offers; the
+provider's address, key and network approvals stay in the inference module, and
+the index never holds them. Code: `internal/embed/provider.go` (the queue side)
+and `internal/inference/embed.go` (the adapter operations `embed` and
+`embedding_models`). It sits behind the same `Embedder` interface, so the queue
+and search work as before. A provider on your own machine (for example Ollama)
+is still a provider: consent applies to it too.
 
-**Consent.** Text leaves the device, so nothing is sent until the user has
+**Consent.** Text leaves the engine, so nothing is sent until the user has
 ticked a box and confirmed a dialog that lists what is sent: chat messages,
 worker results and fetched pages, text of uploaded files, plugin record content
 fields, sender, subject and text of accepted mail, and each search question. The
 statement agreed to and the time are stored with the settings
-(`remote_consent`, `remote_consent_at`). Consent is checked again before every
-batch and every search; without it the worker fails with no request and no key
-is read. Held, rejected or blocked mail and secrets are never indexed, so they
-are never sent.
+(`provider_consent`, `provider_consent_at`). Consent is checked again before
+every batch and every search; without it the worker fails with no request.
+Held, rejected or blocked mail and secrets are never indexed, so they are never
+sent.
 
-**Test before saving.** `POST /api/embeddings/remote/test` sends one fixed
-sample (no user content) with the address, model and key typed on the page. It
-reports latency, the vector size and, for the current chunk count, an estimate:
-tokens (about a quarter of the bytes), time (batches times the measured
-latency) and cost (only when a price per million tokens is entered). Saving is
-accepted only for exactly the address and model that passed in the last 15
+**Test before saving.** `POST /api/embeddings/provider/test` sends one fixed
+sample (no user content) to the chosen provider and model. It reports latency,
+the vector size and a time estimate for the current chunk count. Saving is
+accepted only for exactly the provider and model that passed in the last 15
 minutes, and the vector size is taken from that test, not from the browser.
-Estimates are rough; the provider's own bill is what counts.
+Estimates are rough.
 
-**Keys and egress.** The API key goes into the [secrets store](secrets.md)
-(scope `embeddings`) and is never returned by the API (the state only says
-whether one is stored), logged or put in an error. Requests go through
-[httpegress](http-egress.md): https only, public hosts, only the saved host and
-port, no redirects, no proxies.
-
-**Sizes.** A provider's vector must have exactly the size seen in the test; a
-chunk answered with another size is marked `failed`, never stored. Vectors carry
-a tag made from the address and model, so vectors from different providers,
-models or sizes are never mixed. Changing the provider, address or model clears
-the vectors and re-embeds with progress; keyword search works meanwhile.
+**Sizes and limits.** A provider's vector must have exactly the tested size; a
+chunk answered with another size is marked `failed`, never stored. Requests go
+four chunks at a time, each cut to 12,000 bytes. Vectors carry a tag made from
+the provider and model, so vectors from different providers, models or sizes
+are never mixed. Changing the provider or model clears the vectors and
+re-embeds with progress; keyword search works meanwhile. If the provider
+refuses an input for good, that chunk is marked `failed`; other errors leave it
+queued.
 
 **Back to local.** Choosing the local provider withdraws consent at once: the
-stored consent and key are deleted, provider vectors are cleared and the local
-engine rebuilds them. Choosing the provider again needs a new test and consent.
+stored consent is deleted, provider vectors are cleared and the local engine
+rebuilds them. Choosing a provider again needs a new test and consent.
 
 ## The engine
 
 Falco starts llama.cpp's `llama-server` as a child process, only when there is
-work, and unloads it after five idle minutes. It is started with `--embeddings
---pooling mean`, loopback only, offline, no web page, one request at a time and
-the chosen thread count. What is enforced:
+work, and unloads it after five idle minutes. It is the CPU-only build, started
+with `--embeddings`, the model's pooling, loopback only, offline, no web page,
+one request at a time, a 2,048-token window and the chosen thread count. It
+runs at low scheduling priority (nice 10 on Unix), so the rest of the machine
+stays responsive while it works. What is enforced:
 
 - the model file must match its pinned SHA-256 (checked at every start), and the
   engine archive matched its pinned hash when it was downloaded (an own binary is
@@ -113,7 +117,8 @@ the chosen thread count. What is enforced:
 - a failed start is retried with a growing delay (5 seconds up to 5 minutes).
 
 What is not enforced: a memory ceiling or a network ban for the child. Both
-depend on the container Falco runs in. Expect about 480 MB of memory while loaded.
+depend on the container Falco runs in. Expect 450 to 700 MB of memory while
+loaded, depending on the model.
 
 ### Setting up
 
@@ -123,8 +128,8 @@ pinned size and SHA-256 before using it (a mismatch deletes the file):
 
 | Part | From | Size | Kept in |
 | --- | --- | --- | --- |
-| Engine: the official prebuilt llama.cpp Vulkan release `b13368` (built from commit `7b923e60`) for Linux x86-64 or ARM64 | `github.com/ggml-org/llama.cpp` releases | 24 to 29 MB | `<data>/runtime/b13368-vulkan/` |
-| Model `embeddinggemma-2-Q8_0.gguf` (Apache-2.0), SHA-256 `2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135` | `huggingface.co` | about 310 MB | `<data>/models/embeddings/` |
+| Engine: the official prebuilt llama.cpp CPU release `b13368` for Linux x86-64 or ARM64 | `github.com/ggml-org/llama.cpp` releases | see `runtime.go` | `<data>/runtime/b13368-cpu/` |
+| The chosen model, a Q8_0 GGUF file with a pinned SHA-256 (see `model.go`) | `huggingface.co` | 350 to 640 MB | `<data>/models/embeddings/` |
 
 From the engine archive Falco unpacks only `llama-server`, its licence and its
 shared libraries (an allow-list of names; nothing else is written, and links
@@ -143,7 +148,7 @@ Other setups:
   and start Falco with `-embed-server /path/to/llama-server` (optionally
   `-embed-server-sha256 <hash of that binary>`). An own binary replaces the
   engine download. It can be built from llama.cpp with
-  `cmake -B build -DLLAMA_CURL=OFF && cmake --build build --target llama-server -j`.
+  `cmake -B build -DLLAMA_CURL=OFF -DGGML_VULKAN=OFF && cmake --build build --target llama-server -j`.
 - **Updating the engine:** the pinned tag and hashes live in `runtime.go`; a new
   Falco release moves them, and the page then offers the engine download
   again. Until it is downloaded, search uses keywords only.
@@ -151,23 +156,25 @@ Other setups:
 ## Cost
 
 Figures say where they come from. Nothing here is a promise for other hardware.
+The built-in models differ in size: Qwen3 (0.6B) and Jina (677M) need roughly
+twice the compute per token of Granite (311M), the light choice. Speed has not
+been re-measured for this engine setup; the live rate and time left are on the
+Search index page.
 
 | What | Figure | Source |
 | --- | --- | --- |
-| Embedding speed, local engine | about 1.7 chunks/s on 2 cores, 3.3 on 4 (1000-character chunks), roughly linear in cores; 10,000 chunks take about 1.6 hours on 2 cores | measured once on one host during development |
-| Memory while the engine is loaded | about 480 MB; unloaded after five idle minutes | same measurement |
-| Model and engine on disk | about 310 MB and 24 to 29 MB | pinned file sizes |
+| Memory while the engine is loaded | about 450 MB (Granite) to 700 MB; unloaded after five idle minutes | rough, by model size |
+| Model on disk | 350 MB (Granite) to 640 MB | pinned file sizes |
 | Storage per vector | 4 bytes times the size: 3,072 bytes at 768, 1,024 at 256 | by construction |
 | Database growth per chunk with a vector, text excluded | about 4.2 KB at 768 and 1.5 KB at 256 (includes the chunk row and indexes) | `BenchmarkVectorStorage`, 5,000 chunks, one run |
 | Meaning-search scan over 10,000 vectors | about 46 ms at 768 and 20 ms at 256 (read, unpack, compare) | `BenchmarkScan`, 12th Gen Intel i7-12700, one search at a time |
-| Remote provider | latency, vector size and an estimate of time and cost for the current chunks | the Test button, measured live against your provider |
+| Inference provider | latency, vector size and a time estimate for the current chunks | the Test button, measured live against your provider |
 
 Run the benchmarks with
 `go test ./internal/embed -run xxx -bench . -benchtime 1x`. They need no model
-and do not measure the embedding engine itself; no CPU or latency figure for
-the engine was re-measured on a 2-core container, so none is claimed beyond
-the one above. The live speed, time left and counts are on the Search index
-page (`Status`).
+and do not measure the embedding engine itself, so no engine speed is claimed beyond
+the engine. The live speed, time left and counts are on the Search index page
+(`Status`).
 
 Backups: vectors live in the same SQLite database as everything else, so they
 enlarge it and any backup of it. At 768 numbers, 100,000 chunks add roughly
@@ -175,33 +182,16 @@ enlarge it and any backup of it. At 768 numbers, 100,000 chunks add roughly
 shrink a backup, choose a smaller vector size or press **Clear** and back up
 while the index is empty (search then uses keywords until it is rebuilt, which
 takes the time above). Restoring a backup that includes vectors works at once;
-one without them only needs the rebuild. Remote-provider vectors are stored the
-same way, and the API key is not part of the vectors.
+one without them only needs the rebuild. Provider vectors are stored the
+same way.
 
-## GPU
+## CPU only
 
-The engine is the Vulkan build, so one download covers both cases. With a GPU
-and its Vulkan driver visible it uses the GPU; otherwise it runs on the CPU.
-Settings > System > Search index > Hardware shows which, using the engine's own
-`--list-devices`, and lets you choose **CPU only**. When no GPU is found, the
-page says what is usually missing, read from the machine:
-
-- **No device:** in a container, pass the render device in (Podman:
-  `--device /dev/dri`).
-- **Device not openable:** give the container the device's group (Podman:
-  `--group-add keep-groups`).
-- **No Vulkan driver:** the image needs the Vulkan loader and your GPU's driver
-  (Debian: `libvulkan1 mesa-vulkan-drivers`; Intel and AMD GPUs use Mesa).
-
-If the engine will not start with the GPU, or fails or stops answering during a
-batch (a server error, a crash, or no reply within four minutes), Falco switches
-to the CPU, repeats that batch there, keeps using the CPU, and shows the reason
-(with the end of the engine's log) on the page until the choice changes. On the
-GPU path the engine's window is capped at 4096 tokens, because a very large
-window makes small graphics chips reserve a huge scratch area. The
-GPU path is local, like everything else here. NVIDIA's proprietary driver is
-not covered by this build; use CPU only there. The GPU speed-up depends on the
-hardware and has not been measured on every setup. Threads apply to the CPU path.
+The engine is the CPU build on purpose. A GPU adds a driver stack, heavy
+start-up and contention with the desktop, and for models this small it does not
+pay off. Three things keep the load low: short pieces (about 1,800 bytes) in a
+small window, two threads by default, and low process priority. Raise threads
+on the settings page if you want indexing faster.
 
 ## Limits
 
@@ -256,10 +246,18 @@ switch, the model and vector size, the model file with a Download button (the
 host is shown first; nothing is fetched until it is pressed), the progress,
 rate and time left, failures, and the actions Pause or Resume, Clear and Retry failed.
 Changing the model or vector size asks for confirmation, because it clears the
-vectors and rebuilds them. The Embedding provider card holds the remote option
-(address, model, key, price, Test, consent box and confirm dialog). The page is part of the core and is not reachable by
+vectors and rebuilds them. The Embedding provider card holds the inference
+option (provider and model lists, Test, consent box and confirm dialog;
+`GET /api/embeddings/providers`, `GET /api/embeddings/providers/{id}/models`). The page is part of the core and is not reachable by
 plugins.
 
 ## Not here yet
 
 The plugin record store (content versus private data fields) is the next step.
+
+## Upgrading
+
+Schema v44 moves existing installs to the Qwen3 default at 768 numbers and 2
+threads, drops the old remote-provider and hardware settings, clears all
+vectors and queues every chunk again, so the index is rebuilt once. The old
+remote API key is deleted at start-up. Keyword search works meanwhile.

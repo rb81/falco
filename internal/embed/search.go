@@ -145,7 +145,7 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	}
 	act, err := s.activate(ctx, st)
 	if err != nil {
-		if st.Remote() {
+		if st.UsesProvider() {
 			return nil, unavailable
 		}
 		return nil, "the embedding model or engine is not installed"
@@ -167,7 +167,7 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	if err != nil || len(raw) != 1 {
 		return nil, unavailable
 	}
-	q, err := fitVector(raw[0], dims, act.remote)
+	q, err := fitVector(raw[0], dims, act.provider)
 	if err != nil {
 		return nil, unavailable
 	}

@@ -32,7 +32,6 @@ type stubEngine struct {
 	// the dimension of every topic word it contains, so related texts match.
 	topics  map[string]int
 	stopped bool
-	cpuOnly bool
 }
 
 // Embed answers one vector of 768 values per input.
@@ -77,8 +76,7 @@ func (e *stubEngine) Embed(ctx context.Context, in []string) ([][]float32, error
 
 func (e *stubEngine) SetThreads(n int)          { e.mu.Lock(); e.threads = n; e.mu.Unlock() }
 func (e *stubEngine) SetModel(path, sha string) {}
-func (e *stubEngine) SetCPUOnly(on bool)        { e.mu.Lock(); e.cpuOnly = on; e.mu.Unlock() }
-func (e *stubEngine) Note() string              { return "" }
+func (e *stubEngine) SetPooling(string)         {}
 func (e *stubEngine) State() (string, string)   { return "ready", "" }
 func (e *stubEngine) Stop()                     { e.mu.Lock(); e.stopped = true; e.mu.Unlock() }
 
@@ -93,7 +91,7 @@ func fixture(t *testing.T) (*Service, *content.Store, *stubEngine) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	dir := t.TempDir()
-	m, _ := Lookup("embeddinggemma-2-q8")
+	m, _ := Lookup(DefaultModelID())
 	f, err := os.Create(filepath.Join(dir, m.File))
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +145,7 @@ func TestQueueEmbedsPendingChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, _ := Unpack(blob)
-	if model != "embeddinggemma-2-q8" || dims != 256 || len(v) != 256 || Dot(v, v) < 0.999 || Dot(v, v) > 1.001 {
+	if model != DefaultModelID() || dims != 256 || len(v) != 256 || Dot(v, v) < 0.999 || Dot(v, v) > 1.001 {
 		t.Fatalf("stored vector: %s %d %d %v", model, dims, len(v), Dot(v, v))
 	}
 	// The size change above started a re-index, which uses the higher count.
@@ -287,15 +285,16 @@ func TestSettingsRules(t *testing.T) {
 			t.Fatalf("%+v accepted: %v", bad, err)
 		}
 	}
+	start, _ := s.GetSettings(ctx)
 	st, err := s.Configure(ctx, Update{Threads: ptr(3)})
-	if err != nil || st.Reindexing || st.Generation != 1 {
+	if err != nil || st.Reindexing || st.Generation != start.Generation {
 		t.Fatalf("thread change: %+v, %v", st, err)
 	}
 	if c, _ := s.Counts(ctx); c.Done != 1 {
 		t.Fatalf("thread change cleared vectors: %+v", c)
 	}
 	st, err = s.Configure(ctx, Update{Dims: ptr(512)})
-	if err != nil || !st.Reindexing || st.Generation != 2 {
+	if err != nil || !st.Reindexing || st.Generation != start.Generation+1 {
 		t.Fatalf("size change: %+v, %v", st, err)
 	}
 	if c, _ := s.Counts(ctx); c.Pending != 1 || c.Done != 0 {
@@ -312,7 +311,7 @@ func TestSettingsRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ = s.GetSettings(ctx)
-	if !st.Enabled || st.Generation != 3 || !st.Reindexing {
+	if !st.Enabled || st.Generation != start.Generation+2 || !st.Reindexing {
 		t.Fatalf("after clear: %+v", st)
 	}
 	if busy, err := s.step(ctx); err != nil || !busy {
@@ -352,7 +351,7 @@ func TestMissingModelWaits(t *testing.T) {
 	if _, err := store.Save(ctx, content.Item{Kind: "note", Ref: "a"}, "text"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(s.dir, "embeddinggemma-2-Q8_0.gguf")); err != nil {
+	if err := os.Remove(filepath.Join(s.dir, "Qwen3-Embedding-0.6B-Q8_0.gguf")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.step(ctx); err == nil || !strings.Contains(err.Error(), "missing") {

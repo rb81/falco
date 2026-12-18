@@ -1,9 +1,10 @@
 // This file installs the embedding engine (llama.cpp's llama-server) so nobody
-// has to build it. Falco downloads the official prebuilt Vulkan release for
-// this machine from the project's GitHub releases. It holds the CPU code for
-// every common processor and, when a GPU with a Vulkan driver is visible, can
-// use that instead (see accel.go); with no GPU it simply runs on the CPU. checks its pinned size and
+// has to build it. Falco downloads the official prebuilt CPU release for this
+// machine from the project's GitHub releases, checks its pinned size and
 // SHA-256, and unpacks only the files the engine needs into the data folder.
+// The engine runs on the CPU only, which keeps it small and predictable; people
+// who want a GPU use an inference provider (for example a local model server)
+// as the embedding provider instead.
 // The pinned tag is built from the same source commit the engine was tested
 // with. An operator can still point Falco at their own binary (see
 // ConfigureRuntime); then nothing is downloaded for the engine. Only Linux on
@@ -39,10 +40,10 @@ const runtimeTag = "b13368"
 
 // runtimes lists the pinned archives by GOARCH (Linux only).
 var runtimes = map[string]Runtime{
-	"amd64": {Tag: runtimeTag + "-vulkan", Bytes: 29003767, SHA256: "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5",
-		URL: "https://github.com/ggml-org/llama.cpp/releases/download/" + runtimeTag + "/llama-" + runtimeTag + "-bin-ubuntu-vulkan-x64.tar.gz"},
-	"arm64": {Tag: runtimeTag + "-vulkan", Bytes: 24392530, SHA256: "fc115b1915440b027e787cbeb323afca71c79f461ac3e264f0df744b0c4f31be",
-		URL: "https://github.com/ggml-org/llama.cpp/releases/download/" + runtimeTag + "/llama-" + runtimeTag + "-bin-ubuntu-vulkan-arm64.tar.gz"},
+	"amd64": {Tag: runtimeTag + "-cpu", Bytes: 24501903, SHA256: "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83",
+		URL: "https://github.com/ggml-org/llama.cpp/releases/download/" + runtimeTag + "/llama-" + runtimeTag + "-bin-ubuntu-x64.tar.gz"},
+	"arm64": {Tag: runtimeTag + "-cpu", Bytes: 19904357, SHA256: "d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580",
+		URL: "https://github.com/ggml-org/llama.cpp/releases/download/" + runtimeTag + "/llama-" + runtimeTag + "-bin-ubuntu-arm64.tar.gz"},
 }
 
 // Limits on what an archive may unpack to, so a bad archive cannot fill the disk.

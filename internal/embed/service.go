@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -21,8 +20,15 @@ import (
 )
 
 const (
-	// batchSize is how many chunks are sent to the engine at once.
+	// batchSize is how many chunks are taken from the queue at once.
 	batchSize = 8
+	// pieceBytes is the size the built-in engine reads in one go. Long chunks are
+	// split into pieces of about this size, because reading many short texts is
+	// much cheaper than one long one (the cost of reading grows faster than the
+	// length) and the engine can then run with a small window.
+	pieceBytes = 1800
+	// maxEmbedBytes is how much of one chunk is embedded; the rest is still found by keyword search.
+	maxEmbedBytes = 12000
 	// retryDelay is how long the worker waits after a transient failure.
 	retryDelay = 10 * time.Second
 	// pollDelay is how often an idle worker looks for new chunks.
@@ -37,8 +43,7 @@ type Engine interface {
 	Embedder
 	SetThreads(n int)
 	SetModel(path, sha string)
-	SetCPUOnly(on bool)
-	Note() string
+	SetPooling(pooling string)
 	State() (state, detail string)
 	Stop()
 }
@@ -59,15 +64,9 @@ type Service struct {
 	lastErr string
 	done    []time.Time        // when recent chunks finished, for the speed figure
 	cancel  context.CancelFunc // stops the batch in flight, if any
-	// devices are the GPUs the engine at devicesFor reported (see accel.go).
-	devices    []string
-	devicesFor string
-	devicesAt  time.Time
 
-	// keys holds the provider's API key; egress, when set, replaces the real
-	// egress client (tests); tested is the last passed provider test.
-	keys   KeyStore
-	egress func(*url.URL) (Doer, error)
+	// prov reaches the inference module; tested is the last passed provider test.
+	prov   Provider
 	tested testedProvider
 }
 
@@ -232,9 +231,17 @@ func (s *Service) mark(ctx context.Context, id int64, state, reason string) erro
 // rest; a chunk that is rejected alone is marked failed. Any other error is
 // returned so the batch stays queued.
 func (s *Service) embedBatch(ctx context.Context, st Settings, act *active, batch []chunk) error {
-	inputs := make([]string, len(batch))
-	for i, c := range batch {
-		inputs[i] = act.document(c.title, c.text)
+	var inputs []string
+	var pieces []int // how many inputs each chunk contributed
+	for _, c := range batch {
+		parts := []string{c.text}
+		if act.split {
+			parts = splitPieces(c.text, pieceBytes, maxEmbedBytes)
+		}
+		for _, p := range parts {
+			inputs = append(inputs, act.document(c.title, p))
+		}
+		pieces = append(pieces, len(parts))
 	}
 	vecs, err := act.emb.Embed(ctx, inputs)
 	if errors.Is(err, ErrRejected) && len(batch) > 1 {
@@ -251,7 +258,17 @@ func (s *Service) embedBatch(ctx context.Context, st Settings, act *active, batc
 	if err != nil {
 		return err
 	}
-	return s.store(ctx, st, batch, vecs)
+	if len(vecs) != len(inputs) {
+		return fmt.Errorf("the embedder returned %d vectors for %d texts", len(vecs), len(inputs))
+	}
+	_, dims := st.Active()
+	joined := make([][]float32, len(batch))
+	at := 0
+	for i, n := range pieces {
+		joined[i] = joinPieces(vecs[at:at+n], dims)
+		at += n
+	}
+	return s.store(ctx, st, batch, joined)
 }
 
 // store writes the vectors and marks the chunks done in one transaction. If
@@ -273,7 +290,7 @@ func (s *Service) store(ctx context.Context, st Settings, batch []chunk, vecs []
 	}
 	tag, dims := st.Active()
 	for i, c := range batch {
-		v, err := fitVector(vecs[i], dims, st.Remote())
+		v, err := fitVector(vecs[i], dims, st.UsesProvider())
 		if err != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE content_chunks SET embed_state = 'failed', embed_reason = ? WHERE id = ?`, err.Error(), c.id); err != nil {
 				return err
@@ -333,12 +350,6 @@ type Status struct {
 	ETASeconds int
 	// LastError is the latest transient problem, such as a missing model file.
 	LastError string
-	// Hardware says which GPUs the engine sees and what it runs on. Note is set
-	// when a GPU start failed and the CPU took over.
-	Hardware Hardware
-	Note     string
-	// RemoteHasKey says a provider key is stored; the key itself is never returned.
-	RemoteHasKey bool
 }
 
 // Status gathers the settings, counts, engine state and progress.
@@ -354,15 +365,11 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	out := Status{Settings: st, Counts: counts, Download: s.Downloading()}
 	out.Engine, out.Detail = s.engine.State()
 	out.EngineReady, out.EngineSupported = s.EngineReady(), s.EngineSupported()
-	if !st.Remote() {
-		out.Hardware, out.Note = s.Hardware(ctx, st), s.engine.Note()
-	}
 	if m, ok := Lookup(st.Model); ok {
 		out.ModelReady = s.FileState(m).Present
 	}
-	if st.Remote() {
+	if st.UsesProvider() {
 		out.ModelReady, out.EngineReady, out.EngineSupported = true, true, true
-		out.RemoteHasKey = s.hasKey(ctx)
 	}
 	s.mu.Lock()
 	out.LastError = s.lastErr
@@ -382,10 +389,12 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 // the provider, and how texts are prepared for it.
 type active struct {
 	emb      Embedder
-	remote   bool
+	provider bool
+	// split is true for the built-in engine: long chunks are cut into pieces.
+	split    bool
 	document func(title, text string) string
 	query    func(text string) string
-	// prepare readies a local engine (threads, device, model file); a provider needs nothing.
+	// prepare readies the built-in engine (threads, model file); a provider needs nothing.
 	prepare func(threads int)
 }
 
@@ -393,13 +402,13 @@ type active struct {
 // run. For a provider this is where consent is enforced (see remoteEmbedder);
 // for the local engine it checks the model file and the engine binary.
 func (s *Service) activate(ctx context.Context, st Settings) (*active, error) {
-	if st.Remote() {
-		r, err := s.remoteEmbedder(ctx, st)
+	if st.UsesProvider() {
+		p, err := s.providerEmbedder(st)
 		if err != nil {
 			return nil, err
 		}
 		s.engine.Stop()
-		return &active{emb: r, remote: true, document: prepareRemoteDocument, query: func(t string) string { return t }, prepare: func(int) {}}, nil
+		return &active{emb: p, provider: true, document: prepareProviderDocument, query: func(t string) string { return t }, prepare: func(int) {}}, nil
 	}
 	model, ok := Lookup(st.Model)
 	if !ok {
@@ -411,22 +420,74 @@ func (s *Service) activate(ctx context.Context, st Settings) (*active, error) {
 	if !s.EngineReady() {
 		return nil, errors.New("the embedding engine is not installed; download it on the Search index page")
 	}
-	return &active{emb: s.engine,
+	return &active{emb: s.engine, split: true,
 		document: func(title, text string) string { return model.Prepare(Document, title, text) },
 		query:    func(text string) string { return model.Prepare(Query, "", text) },
 		prepare: func(threads int) {
 			s.engine.SetThreads(threads)
-			s.engine.SetCPUOnly(st.Accelerator == AcceleratorCPU)
 			s.engine.SetModel(s.ModelPath(model), model.SHA256)
+			s.engine.SetPooling(model.Pooling)
 		}}, nil
 }
 
-// fitVector makes a vector ready to store. A local vector may be cut to a
-// shorter size; a provider's vector must already have exactly the size the
-// provider was tested with, so sizes are never mixed.
-func fitVector(v []float32, dims int, remote bool) ([]float32, error) {
-	if remote && len(v) != dims {
+// fitVector makes a vector ready to store. A vector from the built-in engine
+// may be cut to a shorter size; a provider's vector must already have exactly
+// the size the provider was tested with, so sizes are never mixed.
+func fitVector(v []float32, dims int, provider bool) ([]float32, error) {
+	if provider && len(v) != dims {
 		return nil, fmt.Errorf("the provider returned %d numbers, expected %d", len(v), dims)
 	}
 	return Shorten(v, dims)
+}
+
+// splitPieces cuts text into pieces of at most size bytes, preferring to break
+// at a blank line, then a line break, then a space, and never inside a
+// character. Only the first limit bytes are used. Short text is one piece.
+func splitPieces(text string, size, limit int) []string {
+	text = cutUTF8(text, limit)
+	var out []string
+	for len(text) > size {
+		cut := size
+		window := text[:size]
+		for _, sep := range []string{"\n\n", "\n", " "} {
+			// Only break in the second half, so pieces are not tiny.
+			if i := strings.LastIndex(window, sep); i >= size/2 {
+				cut = i + len(sep)
+				break
+			}
+		}
+		for cut > 0 && text[cut]&0xC0 == 0x80 {
+			cut--
+		}
+		if piece := strings.TrimSpace(text[:cut]); piece != "" {
+			out = append(out, piece)
+		}
+		text = text[cut:]
+	}
+	if piece := strings.TrimSpace(text); piece != "" || len(out) == 0 {
+		out = append(out, piece)
+	}
+	return out
+}
+
+// joinPieces makes one vector for a chunk from the vectors of its pieces: each
+// is cut to dims and scaled to length one, then they are averaged and scaled
+// again. One piece gives the same vector as before. A piece that cannot be cut
+// (too short, or not a number) makes the whole chunk's vector unusable, which
+// store reports as a failed chunk.
+func joinPieces(vecs [][]float32, dims int) []float32 {
+	if len(vecs) == 1 {
+		return vecs[0]
+	}
+	sum := make([]float32, dims)
+	for _, v := range vecs {
+		n, err := Shorten(v, dims)
+		if err != nil {
+			return v
+		}
+		for i, x := range n {
+			sum[i] += x
+		}
+	}
+	return sum
 }

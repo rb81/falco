@@ -23,17 +23,13 @@ type embedModelJSON struct {
 	MemoryMB int    `json:"memory_mb"`
 	Host     string `json:"host"`
 	Present  bool   `json:"present"`
+	Note     string `json:"note"`
 }
 
 // embedStateJSON is everything the page shows.
 type embedStateJSON struct {
 	Enabled         bool             `json:"enabled"`
 	Paused          bool             `json:"paused"`
-	Accelerator     string           `json:"accelerator"`
-	Devices         []string         `json:"devices"`
-	RunningOn       string           `json:"running_on"`
-	GPUHelp         string           `json:"gpu_help"`
-	Note            string           `json:"note"`
 	Model           string           `json:"model"`
 	Dims            int              `json:"dims"`
 	Threads         int              `json:"threads"`
@@ -61,27 +57,31 @@ type embedStateJSON struct {
 	// and that exists; the gap is what the background backfill still has to do.
 	MailIndexed int `json:"mail_indexed"`
 	MailTotal   int `json:"mail_total"`
-	// Provider is "local" or "remote". The remote fields describe the optional
-	// provider; the API key is never returned, only whether one is stored.
-	Provider        string   `json:"provider"`
-	RemoteURL       string   `json:"remote_url"`
-	RemoteModel     string   `json:"remote_model"`
-	RemoteDims      int      `json:"remote_dims"`
-	RemoteHasKey    bool     `json:"remote_has_key"`
-	RemoteConsentAt int64    `json:"remote_consent_at"`
-	ConsentText     string   `json:"consent_text"`
-	ConsentKinds    []string `json:"consent_kinds"`
+	// Provider is "local" or "inference". The inference fields name the chosen
+	// provider (an inference plugin instance) and its model.
+	Provider          string   `json:"provider"`
+	ProviderInstance  string   `json:"provider_instance"`
+	ProviderModel     string   `json:"provider_model"`
+	ProviderDims      int      `json:"provider_dims"`
+	ProviderConsentAt int64    `json:"provider_consent_at"`
+	ConsentText       string   `json:"consent_text"`
+	ConsentKinds      []string `json:"consent_kinds"`
+}
+
+// embedProviderJSON names one inference provider that can embed.
+type embedProviderJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // embedTestJSON is the answer to a provider test.
 type embedTestJSON struct {
-	Host      string   `json:"host"`
-	Dims      int      `json:"dims"`
-	LatencyMS int64    `json:"latency_ms"`
-	Chunks    int      `json:"chunks"`
-	Tokens    int64    `json:"tokens"`
-	Seconds   int      `json:"seconds"`
-	Cost      *float64 `json:"cost"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Dims      int    `json:"dims"`
+	LatencyMS int64  `json:"latency_ms"`
+	Chunks    int    `json:"chunks"`
+	Seconds   int    `json:"seconds"`
 }
 
 // embedDownload is the progress of the model download, if one ran lately.
@@ -97,7 +97,9 @@ type embedDownload struct {
 func (s *Server) embedRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/embeddings", s.getEmbeddings)
 	m.HandleFunc("PUT /api/embeddings", s.putEmbeddings)
-	m.HandleFunc("POST /api/embeddings/remote/test", s.testEmbeddingProvider)
+	m.HandleFunc("GET /api/embeddings/providers", s.listEmbeddingProviders)
+	m.HandleFunc("GET /api/embeddings/providers/{id}/models", s.listEmbeddingProviderModels)
+	m.HandleFunc("POST /api/embeddings/provider/test", s.testEmbeddingProvider)
 	m.HandleFunc("POST /api/embeddings/download", s.embedAction(func(r *http.Request) error {
 		st, err := s.d.Embed.GetSettings(r.Context())
 		if err != nil {
@@ -126,18 +128,17 @@ func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 		failures = nil
 	}
 	out := embedStateJSON{
-		Enabled: st.Settings.Enabled, Paused: st.Settings.Paused, Accelerator: st.Settings.Accelerator, Devices: append([]string{}, st.Hardware.Devices...),
-		RunningOn: st.Hardware.RunningOn, GPUHelp: st.Hardware.Help, Note: st.Note, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
+		Enabled: st.Settings.Enabled, Paused: st.Settings.Paused, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
 		ReindexThreads: st.Settings.ReindexThreads, Reindexing: st.Settings.Reindexing,
 		Total: st.Counts.Total, Done: st.Counts.Done, Pending: st.Counts.Pending, Skipped: st.Counts.Skipped, Failed: st.Counts.Failed,
 		Failures: failures, Engine: st.Engine, EngineReady: st.EngineReady, EngineSupported: st.EngineSupported, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
-		Models: []embedModelJSON{}, Provider: st.Settings.Provider, RemoteURL: st.Settings.RemoteURL, RemoteModel: st.Settings.RemoteModel,
-		RemoteDims: st.Settings.RemoteDims, RemoteHasKey: st.RemoteHasKey, RemoteConsentAt: st.Settings.RemoteConsentAt,
+		Models: []embedModelJSON{}, Provider: st.Settings.Provider, ProviderInstance: st.Settings.ProviderInstance, ProviderModel: st.Settings.ProviderModel,
+		ProviderDims: st.Settings.ProviderDims, ProviderConsentAt: st.Settings.ProviderConsentAt,
 		ConsentText: embed.ConsentText, ConsentKinds: embed.ConsentKinds,
 	}
 	for _, m := range embed.Models() {
 		out.Models = append(out.Models, embedModelJSON{ID: m.ID, Name: m.Name, Licence: m.Licence, Bytes: m.Bytes, Dims: m.Dims,
-			MemoryMB: m.MemoryMB, Host: m.Host(), Present: s.d.Embed.FileState(m).Present})
+			MemoryMB: m.MemoryMB, Host: m.Host(), Present: s.d.Embed.FileState(m).Present, Note: m.Note})
 	}
 	if rt, ok := s.d.Embed.Runtime(); ok {
 		out.EngineBytes, out.EngineHost, out.EngineManaged = rt.Bytes, rt.Host(), s.d.Embed.ManagesEngine()
@@ -158,29 +159,26 @@ func (s *Server) putEmbeddings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusNotFound, "the search index is not available")
 		return
 	}
-	var in embed.Update
 	var body struct {
 		Enabled        *bool   `json:"enabled"`
 		Paused         *bool   `json:"paused"`
-		Accelerator    *string `json:"accelerator"`
 		Model          *string `json:"model"`
 		Dims           *int    `json:"dims"`
 		Threads        *int    `json:"threads"`
 		ReindexThreads *int    `json:"reindex_threads"`
 		Provider       *string `json:"provider"`
-		Remote         *struct {
-			URL     string  `json:"url"`
-			Model   string  `json:"model"`
-			APIKey  *string `json:"api_key"`
-			Consent bool    `json:"consent"`
-		} `json:"remote"`
+		Choice         *struct {
+			Instance string `json:"instance"`
+			Model    string `json:"model"`
+			Consent  bool   `json:"consent"`
+		} `json:"choice"`
 	}
 	if !s.readJSON(w, r, &body) {
 		return
 	}
-	in = embed.Update{Enabled: body.Enabled, Paused: body.Paused, Accelerator: body.Accelerator, Model: body.Model, Dims: body.Dims, Threads: body.Threads, ReindexThreads: body.ReindexThreads, Provider: body.Provider}
-	if r := body.Remote; r != nil {
-		in.Remote = &embed.RemoteUpdate{URL: r.URL, Model: r.Model, APIKey: r.APIKey, Consent: r.Consent}
+	in := embed.Update{Enabled: body.Enabled, Paused: body.Paused, Model: body.Model, Dims: body.Dims, Threads: body.Threads, ReindexThreads: body.ReindexThreads, Provider: body.Provider}
+	if c := body.Choice; c != nil {
+		in.Choice = &embed.ProviderChoice{Instance: c.Instance, Model: c.Model, Consent: c.Consent}
 	}
 	if _, err := s.d.Embed.Configure(r.Context(), in); err != nil {
 		switch {
@@ -188,8 +186,10 @@ func (s *Server) putEmbeddings(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, http.StatusBadRequest, "agree to send text to the provider first")
 		case errors.Is(err, embed.ErrNotTested):
 			s.fail(w, http.StatusConflict, "test the provider with these exact settings first")
+		case errors.Is(err, embed.ErrNoProvider):
+			s.fail(w, http.StatusConflict, "no inference provider can embed text")
 		case errors.Is(err, embed.ErrInvalid):
-			s.fail(w, http.StatusBadRequest, "unknown model, vector size, thread count or provider address")
+			s.fail(w, http.StatusBadRequest, "unknown model, vector size, thread count or provider")
 		default:
 			s.fail(w, http.StatusInternalServerError, "could not save the settings")
 		}
@@ -198,34 +198,74 @@ func (s *Server) putEmbeddings(w http.ResponseWriter, r *http.Request) {
 	s.getEmbeddings(w, r)
 }
 
+// listEmbeddingProviders names the inference providers that can embed text.
+func (s *Server) listEmbeddingProviders(w http.ResponseWriter, r *http.Request) {
+	if s.d.Embed == nil {
+		s.fail(w, http.StatusNotFound, "the search index is not available")
+		return
+	}
+	list, err := s.d.Embed.Providers(r.Context())
+	if err != nil && !errors.Is(err, embed.ErrNoProvider) {
+		s.fail(w, http.StatusBadGateway, "could not list the providers")
+		return
+	}
+	out := []embedProviderJSON{}
+	for _, p := range list {
+		out = append(out, embedProviderJSON{ID: p.ID, Name: p.Name})
+	}
+	s.json(w, http.StatusOK, out)
+}
+
+// listEmbeddingProviderModels lists the embedding models a provider offers. An
+// empty list is fine: the page then lets the user type a model name.
+func (s *Server) listEmbeddingProviderModels(w http.ResponseWriter, r *http.Request) {
+	if s.d.Embed == nil {
+		s.fail(w, http.StatusNotFound, "the search index is not available")
+		return
+	}
+	models, err := s.d.Embed.ProviderModels(r.Context(), r.PathValue("id"))
+	if errors.Is(err, embed.ErrNoProvider) {
+		s.fail(w, http.StatusNotFound, "that provider cannot embed text")
+		return
+	}
+	if err != nil {
+		s.fail(w, http.StatusBadGateway, "could not list the provider's models")
+		return
+	}
+	if models == nil {
+		models = []string{}
+	}
+	s.json(w, http.StatusOK, models)
+}
+
 // testEmbeddingProvider tries a provider with a fixed sample (no user content)
-// and reports latency, vector size and an estimate for the current index. The
-// typed key is used for this one call and not stored.
+// and reports latency, vector size and a time estimate for the current index.
 func (s *Server) testEmbeddingProvider(w http.ResponseWriter, r *http.Request) {
 	if s.d.Embed == nil {
 		s.fail(w, http.StatusNotFound, "the search index is not available")
 		return
 	}
 	var body struct {
-		URL             string  `json:"url"`
-		Model           string  `json:"model"`
-		APIKey          string  `json:"api_key"`
-		PricePerMillion float64 `json:"price_per_million"`
+		Instance string `json:"instance"`
+		Model    string `json:"model"`
 	}
 	if !s.readJSON(w, r, &body) {
 		return
 	}
-	res, err := s.d.Embed.TestRemote(r.Context(), embed.TestRequest{URL: body.URL, Model: body.Model, APIKey: body.APIKey, PricePerMillion: body.PricePerMillion})
-	if errors.Is(err, embed.ErrInvalid) {
-		s.fail(w, http.StatusBadRequest, "enter an https address, a model name and a price of zero or more")
+	res, err := s.d.Embed.TestProvider(r.Context(), body.Instance, body.Model)
+	switch {
+	case errors.Is(err, embed.ErrInvalid):
+		s.fail(w, http.StatusBadRequest, "choose a provider and a model")
 		return
-	}
-	if err != nil {
-		// The messages come from the embed package and never hold the key or the reply.
+	case errors.Is(err, embed.ErrNoProvider):
+		s.fail(w, http.StatusConflict, "no inference provider can embed text")
+		return
+	case err != nil:
+		// The messages come from the embed package and never hold a key or the reply.
 		s.fail(w, http.StatusBadGateway, "the test failed: "+err.Error())
 		return
 	}
-	s.json(w, http.StatusOK, embedTestJSON{Host: res.Host, Dims: res.Dims, LatencyMS: res.LatencyMS, Chunks: res.Chunks, Tokens: res.Tokens, Seconds: res.Seconds, Cost: res.Cost})
+	s.json(w, http.StatusOK, embedTestJSON{Provider: res.Provider, Model: res.Model, Dims: res.Dims, LatencyMS: res.LatencyMS, Chunks: res.Chunks, Seconds: res.Seconds})
 }
 
 // embedAction wraps an action on the index and answers with the new state.

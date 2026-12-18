@@ -16,7 +16,7 @@ provider. The adapter checks everything that goes in and comes out.
 
 ## Plugin contract
 
-The plugin exports `chat` (and optionally `list_models`).
+The plugin exports `chat` (and optionally `list_models`, and the embedding operations below).
 
 `chat` input: `model`, `messages` (`role`, `content`, optional `name`,
 `tool_calls`, `tool_call_id`), `tools` (`name`, `description`, `input_schema`, optional `strict`),
@@ -30,6 +30,26 @@ only). Secret values never reach the plugin; the host adds the
 `chat` output is either `{message:{content, tool_calls, reasoning?},
 finish_reason, usage:{input_tokens, output_tokens}}` or
 `{error:{code, message, retryable}}`.
+
+### Embeddings
+
+A plugin that declares the `embeddings` capability may also export two
+operations. They let other parts of Falco (today the search index, see
+[embeddings](embeddings.md)) use the same provider without a second set of
+connection details.
+
+- `embed`: input `model` and `input` (1 to 8 non-empty texts) plus `settings` and
+  `configured_secrets`. Output `{vectors: [[number, ...], ...]}` with one vector per text,
+  in order, or `{error:{code, message, retryable}}`.
+- `embedding_models`: output `{models: [{id, name?}, ...]}`, the models that look
+  like embedding models. The plugin may fall back to its whole model list.
+
+`Client.Embed(ctx, model, inputs)` and `Client.ListEmbeddingModels(ctx)` call them.
+`Embed` takes at most 8 texts of 12,000 bytes each, valid UTF-8, and checks the
+answer: one vector per text, 1 to 4096 finite numbers each, and the same size
+for every vector. Both fail with `ErrUnsupported` when the plugin does not
+declare `embeddings` or lacks the operation, and plugin errors are redacted like
+any other call. `Client.HasEmbeddings(ctx)` tells whether an instance can be used.
 
 While streaming, the plugin calls `ctx.emit({type:"text"|"reasoning", delta})`.
 Pass a callback with `inference.WithStream(ctx, fn)` to receive them.

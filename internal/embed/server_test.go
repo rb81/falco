@@ -11,10 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,10 +23,6 @@ import (
 
 // TestMain switches to the stand-in server when started as the engine.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "--list-devices" {
-		fmt.Println("Available devices:\n  Vulkan0: Test GPU (RPL) (14000 MiB, 13000 MiB free)")
-		return
-	}
 	if len(os.Args) > 1 && os.Args[1] == "--embeddings" {
 		fakeEngine()
 		return
@@ -42,17 +39,12 @@ func fakeEngine() {
 	for _, name := range []string{"pooling", "host", "c", "b", "ub", "threads", "parallel", "m"} {
 		fs.String(name, "", "")
 	}
-	device := fs.String("device", "", "")
+	fs.String("device", "", "")
 	fs.Bool("embeddings", false, "")
 	fs.Bool("no-webui", false, "")
 	fs.Bool("offline", false, "")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
-	}
-	// A model whose name says "gpufail" stands for a broken GPU driver: the
-	// engine only starts when the GPU is switched off.
-	if m := fs.Lookup("m"); strings.Contains(m.Value.String(), "gpufail") && *device != "none" {
-		os.Exit(4)
 	}
 	key, err := os.ReadFile(*keyFile)
 	if err != nil {
@@ -60,14 +52,11 @@ func fakeEngine() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	// /args lets a test see exactly how the engine was started.
+	mux.HandleFunc("/args", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(strings.Join(os.Args[1:], " "))) })
 	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+string(key) {
 			w.WriteHeader(401)
-			return
-		}
-		// A model named "gpu500" stands for a GPU that starts but then errors.
-		if strings.Contains(fs.Lookup("m").Value.String(), "gpu500") && *device != "none" {
-			w.WriteHeader(500)
 			return
 		}
 		var in struct{ Input []string }
@@ -211,7 +200,7 @@ func TestRealEngine(t *testing.T) {
 	}
 	s := NewServer(ServerConfig{Binary: bin, ModelPath: model, ModelSHA256: hashOf(t, model), Threads: 2})
 	t.Cleanup(s.Stop)
-	m, _ := Lookup("embeddinggemma-2-q8")
+	m, _ := Lookup(DefaultModelID())
 	vecs, err := s.Embed(context.Background(), []string{
 		m.Prepare(Query, "", "when do I have to pay Acme?"),
 		m.Prepare(Document, "", "The invoice from Acme Corp is due on 14 January."),
@@ -223,60 +212,38 @@ func TestRealEngine(t *testing.T) {
 	q, _ := Shorten(vecs[0], 256)
 	a, _ := Shorten(vecs[1], 256)
 	b, _ := Shorten(vecs[2], 256)
-	if len(vecs[0]) != 768 || Dot(q, a) <= Dot(q, b) {
+	if len(vecs[0]) != 1024 || Dot(q, a) <= Dot(q, b) {
 		t.Fatalf("ranking wrong: %d dims, %v vs %v", len(vecs[0]), Dot(q, a), Dot(q, b))
 	}
 }
 
-// TestServerFallsBackToCPU checks that a start that fails with the GPU is
-// retried on the CPU, that the fallback is remembered and explained, and that
-// CPU-only mode never touches the GPU.
-func TestServerFallsBackToCPU(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	model := filepath.Join(t.TempDir(), "gpufail.gguf")
-	if err := os.WriteFile(model, []byte("weights"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s := NewServer(ServerConfig{Binary: exe, ModelPath: model, ModelSHA256: hashOf(t, model), Threads: 1})
-	t.Cleanup(s.Stop)
+// TestServerStartsCPUOnlyWithModelPooling checks the engine is started with the
+// model's pooling, a small one-slot window, and no GPU.
+func TestServerStartsCPUOnlyWithModelPooling(t *testing.T) {
+	s := testServer(t)
+	s.SetPooling("last")
 	if _, err := s.Embed(context.Background(), []string{"hello"}); err != nil {
-		t.Fatalf("fallback: %v", err)
+		t.Fatal(err)
 	}
-	if !strings.Contains(s.Note(), "CPU is used instead") {
-		t.Fatalf("note %q", s.Note())
-	}
-	// Switching the GPU choice clears the note; CPU only starts cleanly.
-	s.SetCPUOnly(true)
-	if s.Note() != "" {
-		t.Fatalf("note kept: %q", s.Note())
-	}
-	if _, err := s.Embed(context.Background(), []string{"hello"}); err != nil || s.Note() != "" {
-		t.Fatalf("cpu only: %v %q", err, s.Note())
-	}
-}
-
-// TestServerSwitchesToCPUWhenGPUErrors checks a GPU that starts but then fails
-// a request makes the engine fall back to the CPU and answer the same batch.
-func TestServerSwitchesToCPUWhenGPUErrors(t *testing.T) {
-	exe, err := os.Executable()
+	s.mu.Lock()
+	port := s.proc.port
+	s.mu.Unlock()
+	resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/args")
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := filepath.Join(t.TempDir(), "gpu500.gguf")
-	if err := os.WriteFile(model, []byte("weights"), 0o600); err != nil {
-		t.Fatal(err)
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	args := string(raw)
+	for _, want := range []string{"--pooling last", "--device none", "-c 2048", "-ub 2048", "--parallel 1"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("engine arguments %q lack %q", args, want)
+		}
 	}
-	s := NewServer(ServerConfig{Binary: exe, ModelPath: model, ModelSHA256: hashOf(t, model), Threads: 1})
-	t.Cleanup(s.Stop)
-	out, err := s.Embed(context.Background(), []string{"hello"})
-	if err != nil || len(out) != 1 {
-		t.Fatalf("batch not answered after the switch: %v", err)
-	}
-	if !strings.Contains(s.Note(), "CPU is used instead") {
-		t.Fatalf("note %q", s.Note())
+	// A new pooling restarts the engine on next use.
+	s.SetPooling("cls")
+	if st, _ := s.State(); st == "ready" {
+		t.Fatal("engine kept running with the old pooling")
 	}
 }
 

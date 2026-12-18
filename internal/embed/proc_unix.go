@@ -19,3 +19,11 @@ func killGroup(cmd *exec.Cmd) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+// lowerPriority makes the started child run at a politer scheduling priority.
+// It is best effort: if the system refuses, the engine just runs normally.
+func lowerPriority(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, enginePriority)
+	}
+}

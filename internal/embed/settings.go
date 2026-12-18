@@ -17,13 +17,6 @@ import (
 // ErrInvalid means a setting is out of range or names an unknown model.
 var ErrInvalid = errors.New("invalid embedding settings")
 
-// The accelerator choices: automatic uses a GPU when the engine finds one;
-// CPU keeps the engine off the GPU.
-const (
-	AcceleratorAuto = "auto"
-	AcceleratorCPU  = "cpu"
-)
-
 // Settings is the stored configuration.
 type Settings struct {
 	// Enabled turns the background queue on. Off stops the work and unloads the
@@ -32,10 +25,9 @@ type Settings struct {
 	// Paused stops indexing without turning anything off: vectors already
 	// stored keep working for search, and the queue waits to be resumed.
 	Paused bool
-	// Accelerator is AcceleratorAuto or AcceleratorCPU.
-	Accelerator string
-	Model       string
-	Dims        int
+	// Model and Dims describe the built-in engine and are kept while a provider is used.
+	Model string
+	Dims  int
 	// Threads is the number of CPU cores used day to day.
 	Threads int
 	// ReindexThreads is used instead while a full rebuild is running.
@@ -44,27 +36,27 @@ type Settings struct {
 	Generation int64
 	// Reindexing is true from a rebuild until the queue is empty again.
 	Reindexing bool
-	// Provider is ProviderLocal (the default) or ProviderRemote. Model and
-	// Dims always describe the local engine and are kept while a provider is used.
+	// Provider is ProviderLocal (the default) or ProviderInference.
 	Provider string
-	// RemoteURL, RemoteModel and RemoteDims describe the provider; the key is
-	// in the secrets store. RemoteConsent is the statement the user agreed to
-	// and RemoteConsentAt when (Unix seconds); zero means no consent.
-	RemoteURL, RemoteModel string
-	RemoteDims             int
-	RemoteConsent          string
-	RemoteConsentAt        int64
+	// ProviderInstance is the inference provider (a plugin instance) and
+	// ProviderModel its embedding model; ProviderDims is the vector size found
+	// by the test. ProviderConsent is the statement the user agreed to and
+	// ProviderConsentAt when (Unix seconds); zero means no consent.
+	ProviderInstance, ProviderModel string
+	ProviderDims                    int
+	ProviderConsent                 string
+	ProviderConsentAt               int64
 }
 
-// Remote reports whether the provider is the active source of vectors.
-func (st Settings) Remote() bool { return st.Provider == ProviderRemote }
+// UsesProvider reports whether an inference provider is the active source of vectors.
+func (st Settings) UsesProvider() bool { return st.Provider == ProviderInference }
 
 // Active names the vectors in use: the tag and size stored with them. Search
 // and the queue only ever use vectors that match, so vectors from another
 // provider, model or size are never mixed in.
 func (st Settings) Active() (string, int) {
-	if st.Remote() {
-		return remoteTag(st.RemoteURL, st.RemoteModel), st.RemoteDims
+	if st.UsesProvider() {
+		return providerTag(st.ProviderInstance, st.ProviderModel), st.ProviderDims
 	}
 	return st.Model, st.Dims
 }
@@ -73,24 +65,22 @@ func (st Settings) Active() (string, int) {
 type Update struct {
 	Enabled        *bool
 	Paused         *bool
-	Accelerator    *string
 	Model          *string
 	Dims           *int
 	Threads        *int
 	ReindexThreads *int
-	// Provider switches between ProviderLocal and ProviderRemote.
+	// Provider switches between ProviderLocal and ProviderInference.
 	Provider *string
-	// Remote carries the provider details; see RemoteUpdate.
-	Remote *RemoteUpdate
+	// Choice carries the provider details; see ProviderChoice.
+	Choice *ProviderChoice
 }
 
-// RemoteUpdate sets or changes the provider. Choosing it, or changing its
-// address or model, needs Consent and a passed test (see TestRemote); the
-// vector size comes from that test. APIKey nil keeps the stored key.
-type RemoteUpdate struct {
-	URL, Model string
-	APIKey     *string
-	Consent    bool
+// ProviderChoice sets or changes the provider. Choosing it, or changing the
+// provider or model, needs Consent and a passed test (see TestProvider); the
+// vector size comes from that test.
+type ProviderChoice struct {
+	Instance, Model string
+	Consent         bool
 }
 
 // Counts says where the chunks stand.
@@ -111,10 +101,10 @@ type queryer interface {
 // readSettings reads the one settings row.
 func readSettings(ctx context.Context, q queryer) (Settings, error) {
 	var st Settings
-	err := q.QueryRowContext(ctx, `SELECT enabled, paused, accelerator, model, dims, threads, reindex_threads, generation, reindexing,
-		provider, remote_url, remote_model, remote_dims, remote_consent, remote_consent_at
-		FROM embed_settings WHERE id = 1`).Scan(&st.Enabled, &st.Paused, &st.Accelerator, &st.Model, &st.Dims, &st.Threads, &st.ReindexThreads, &st.Generation, &st.Reindexing,
-		&st.Provider, &st.RemoteURL, &st.RemoteModel, &st.RemoteDims, &st.RemoteConsent, &st.RemoteConsentAt)
+	err := q.QueryRowContext(ctx, `SELECT enabled, paused, model, dims, threads, reindex_threads, generation, reindexing,
+		provider, provider_instance, provider_model, provider_dims, provider_consent, provider_consent_at
+		FROM embed_settings WHERE id = 1`).Scan(&st.Enabled, &st.Paused, &st.Model, &st.Dims, &st.Threads, &st.ReindexThreads, &st.Generation, &st.Reindexing,
+		&st.Provider, &st.ProviderInstance, &st.ProviderModel, &st.ProviderDims, &st.ProviderConsent, &st.ProviderConsentAt)
 	if err != nil {
 		return Settings{}, fmt.Errorf("read embedding settings: %w", err)
 	}
@@ -124,23 +114,6 @@ func readSettings(ctx context.Context, q queryer) (Settings, error) {
 // Configure applies a change. A new model or vector size clears the vectors and
 // queues every chunk again, as one step, so search never mixes old and new.
 func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
-	// The key is stored before the transaction (the secrets store uses the same
-	// database) and only once consent and a passed test are known; a key left
-	// behind by a later failure is unused.
-	if u.Remote != nil && u.Remote.APIKey != nil {
-		if !u.Remote.Consent {
-			return Settings{}, ErrConsent
-		}
-		if _, ok := s.passedTest(u.Remote.URL, strings.TrimSpace(u.Remote.Model)); !ok {
-			return Settings{}, ErrNotTested
-		}
-		if s.keys == nil {
-			return Settings{}, errors.New("no place to store the API key")
-		}
-		if err := s.keys.Set(ctx, keyScope, keyName, []byte(*u.Remote.APIKey)); err != nil {
-			return Settings{}, errors.New("the API key could not be stored")
-		}
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Settings{}, fmt.Errorf("begin settings change: %w", err)
@@ -151,21 +124,19 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 		return Settings{}, err
 	}
 	old := st
-	withdrawn := false
 	if u.Provider != nil {
-		if *u.Provider != ProviderLocal && *u.Provider != ProviderRemote {
+		if *u.Provider != ProviderLocal && *u.Provider != ProviderInference {
 			return Settings{}, ErrInvalid
 		}
-		// Going back to local withdraws consent at once.
-		if *u.Provider == ProviderLocal && st.Remote() {
-			st.Provider, st.RemoteConsent, st.RemoteConsentAt, st.RemoteDims = ProviderLocal, "", 0, 0
-			withdrawn = true
+		// Going back to the built-in engine withdraws consent at once.
+		if *u.Provider == ProviderLocal && st.UsesProvider() {
+			st.Provider, st.ProviderConsent, st.ProviderConsentAt, st.ProviderDims = ProviderLocal, "", 0, 0
 		}
-		if *u.Provider == ProviderRemote {
-			st.Provider = ProviderRemote
+		if *u.Provider == ProviderInference {
+			st.Provider = ProviderInference
 		}
 	}
-	if err := s.applyRemote(&st, u.Remote); err != nil {
+	if err := s.applyProvider(&st, u.Choice); err != nil {
 		return Settings{}, err
 	}
 	if u.Enabled != nil {
@@ -173,9 +144,6 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 	}
 	if u.Paused != nil {
 		st.Paused = *u.Paused
-	}
-	if u.Accelerator != nil {
-		st.Accelerator = *u.Accelerator
 	}
 	if u.Model != nil {
 		st.Model = *u.Model
@@ -190,7 +158,7 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 		st.ReindexThreads = *u.ReindexThreads
 	}
 	model, ok := Lookup(st.Model)
-	if (st.Accelerator != AcceleratorAuto && st.Accelerator != AcceleratorCPU) || !ok || !model.ValidDims(st.Dims) || st.Threads < 1 || st.Threads > 64 || st.ReindexThreads < 1 || st.ReindexThreads > 64 {
+	if !ok || !model.ValidDims(st.Dims) || st.Threads < 1 || st.Threads > 64 || st.ReindexThreads < 1 || st.ReindexThreads > 64 {
 		return Settings{}, ErrInvalid
 	}
 	oldTag, oldDims := old.Active()
@@ -201,18 +169,15 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 		}
 		st.Generation, st.Reindexing = old.Generation+1, true
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE embed_settings SET enabled = ?, paused = ?, accelerator = ?, model = ?, dims = ?, threads = ?, reindex_threads = ?,
+	if _, err := tx.ExecContext(ctx, `UPDATE embed_settings SET enabled = ?, paused = ?, model = ?, dims = ?, threads = ?, reindex_threads = ?,
 		generation = ?, reindexing = ?,
-		provider = ?, remote_url = ?, remote_model = ?, remote_dims = ?, remote_consent = ?, remote_consent_at = ? WHERE id = 1`,
-		st.Enabled, st.Paused, st.Accelerator, st.Model, st.Dims, st.Threads, st.ReindexThreads, st.Generation, st.Reindexing,
-		st.Provider, st.RemoteURL, st.RemoteModel, st.RemoteDims, st.RemoteConsent, st.RemoteConsentAt); err != nil {
+		provider = ?, provider_instance = ?, provider_model = ?, provider_dims = ?, provider_consent = ?, provider_consent_at = ? WHERE id = 1`,
+		st.Enabled, st.Paused, st.Model, st.Dims, st.Threads, st.ReindexThreads, st.Generation, st.Reindexing,
+		st.Provider, st.ProviderInstance, st.ProviderModel, st.ProviderDims, st.ProviderConsent, st.ProviderConsentAt); err != nil {
 		return Settings{}, fmt.Errorf("save embedding settings: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return Settings{}, fmt.Errorf("commit settings change: %w", err)
-	}
-	if withdrawn && s.keys != nil {
-		_ = s.keys.Delete(ctx, keyScope, keyName)
 	}
 	if st.Paused || !st.Enabled || newTag != oldTag {
 		s.interrupt()
@@ -221,34 +186,33 @@ func (s *Service) Configure(ctx context.Context, u Update) (Settings, error) {
 	return st, nil
 }
 
-// applyRemote validates and applies provider details to st. A new provider,
-// address or model needs consent and a passed test for exactly those values;
-// the vector size is taken from the test. A bare key change needs the consent
-// already on record.
-func (s *Service) applyRemote(st *Settings, r *RemoteUpdate) error {
-	if st.Remote() && r == nil && st.RemoteConsentAt == 0 {
-		// Choosing the provider without saying where it is.
+// applyProvider validates and applies provider details to st. A new provider
+// or model needs consent and a passed test for exactly those values; the vector
+// size is taken from the test. Choosing the provider without saying which one
+// needs consent already on record.
+func (s *Service) applyProvider(st *Settings, c *ProviderChoice) error {
+	if st.UsesProvider() && c == nil && st.ProviderConsentAt == 0 {
 		return ErrConsent
 	}
-	if r == nil {
+	if c == nil {
 		return nil
 	}
-	model := strings.TrimSpace(r.Model)
-	if _, err := parseRemoteURL(r.URL); err != nil || model == "" || len(model) > maxModelBytes {
+	model := strings.TrimSpace(c.Model)
+	if c.Instance == "" || len(c.Instance) > maxInstanceBytes || model == "" || len(model) > maxModelBytes {
 		return ErrInvalid
 	}
-	if r.URL == st.RemoteURL && model == st.RemoteModel && st.RemoteConsentAt != 0 && st.Remote() {
+	if c.Instance == st.ProviderInstance && model == st.ProviderModel && st.ProviderConsentAt != 0 && st.UsesProvider() {
 		return nil
 	}
-	if !r.Consent {
+	if !c.Consent {
 		return ErrConsent
 	}
-	dims, ok := s.passedTest(r.URL, model)
+	dims, ok := s.passedTest(c.Instance, model)
 	if !ok {
 		return ErrNotTested
 	}
-	st.Provider, st.RemoteURL, st.RemoteModel, st.RemoteDims = ProviderRemote, r.URL, model, dims
-	st.RemoteConsent, st.RemoteConsentAt = ConsentText, time.Now().Unix()
+	st.Provider, st.ProviderInstance, st.ProviderModel, st.ProviderDims = ProviderInference, c.Instance, model, dims
+	st.ProviderConsent, st.ProviderConsentAt = ConsentText, time.Now().Unix()
 	return nil
 }
 

@@ -212,7 +212,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	a.Results = rs
 	a.closers = append(a.closers, rs.Close)
-	model, _ := embed.Lookup("embeddinggemma-2-q8")
+	model, _ := embed.Lookup(embed.DefaultModelID())
 	engineRoot := filepath.Join(o.DataDir, "runtime")
 	engineBinary := o.EmbedServer
 	if engineBinary == "" {
@@ -220,10 +220,11 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	embedEngine := embed.NewServer(embed.ServerConfig{Binary: engineBinary, BinarySHA256: o.EmbedServerSHA256,
 		ModelPath: filepath.Join(o.DataDir, "models", "embeddings", model.File), ModelSHA256: model.SHA256,
-		Threads: 4, Idle: 5 * time.Minute})
+		Threads: 2, Idle: 5 * time.Minute})
 	a.Embed = embed.New(db, filepath.Join(o.DataDir, "models", "embeddings"), embedEngine)
 	a.Embed.ConfigureRuntime(engineRoot, o.EmbedServer)
-	a.Embed.SetKeys(sec)
+	// The old remote-provider key is no longer used; remove it if it is still there.
+	_ = sec.Delete(ctx, "embeddings", "remote-api-key")
 	a.recordSearch = recordsearch.New(pluginStore, a.Embed)
 	a.Library = library.New(db)
 	a.Library.SetSearcher(a.Embed)
@@ -278,6 +279,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, err
 	}
 	guardSrc.resolver = resolver
+	a.Embed.SetProvider(&embedProvider{store: pluginStore, resolver: resolver})
 	instr := instructions.New(db)
 	// Every model call gets a fresh date, time and place note.
 	resolver.Context = func(c context.Context) string {

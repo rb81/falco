@@ -23,8 +23,7 @@ func (idleEngine) SetThreads(int)                                       {}
 func (idleEngine) SetModel(string, string)                              {}
 func (idleEngine) State() (string, string)                              { return "off", "" }
 func (idleEngine) Stop()                                                {}
-func (idleEngine) SetCPUOnly(bool)                                      {}
-func (idleEngine) Note() string                                         { return "" }
+func (idleEngine) SetPooling(string)                                    {}
 
 // embedServer builds a bare server around a real service and database.
 func embedServer(t *testing.T) *Server {
@@ -66,12 +65,6 @@ func TestEmbeddingsEndpoints(t *testing.T) {
 	if code, _ = call(t, s, "PUT", "/api/embeddings", `{"model":"nope"}`); code != 400 {
 		t.Fatalf("unknown model: %d", code)
 	}
-	if code, _ = call(t, s, "PUT", "/api/embeddings", `{"accelerator":"quantum"}`); code != 400 {
-		t.Fatalf("unknown accelerator: %d", code)
-	}
-	if code, st = call(t, s, "PUT", "/api/embeddings", `{"accelerator":"cpu"}`); code != 200 || st.Accelerator != "cpu" {
-		t.Fatalf("cpu only: %d %+v", code, st)
-	}
 	if code, _ = call(t, s, "PUT", "/api/embeddings", `{"threads":0}`); code != 400 {
 		t.Fatalf("zero threads: %d", code)
 	}
@@ -93,26 +86,62 @@ func TestEmbeddingsUnavailable(t *testing.T) {
 	}
 }
 
+// fakeProvider is an inference provider with one instance and two models.
+type fakeProvider struct{}
+
+func (fakeProvider) Providers(context.Context) ([]embed.ProviderInfo, error) {
+	return []embed.ProviderInfo{{ID: "p1", Name: "Provider one"}}, nil
+}
+func (fakeProvider) Models(context.Context, string) ([]string, error) {
+	return []string{"m1", "m2"}, nil
+}
+func (fakeProvider) Embed(_ context.Context, _, _ string, in []string) ([][]float32, error) {
+	out := make([][]float32, len(in))
+	for i := range in {
+		out[i] = []float32{1, 0, 0, 0}
+	}
+	return out, nil
+}
+
 // TestEmbeddingProviderEndpoints checks the provider is off by default, that
-// saving it needs a passed test and consent, and that a bad address is refused
-// before any request. The state never carries a key.
+// providers and models are listed, that saving needs consent and a passed test,
+// and that the state changes once both are given.
 func TestEmbeddingProviderEndpoints(t *testing.T) {
 	s := embedServer(t)
+	s.d.Embed.SetProvider(fakeProvider{})
 	code, st := call(t, s, "GET", "/api/embeddings", "")
-	if code != 200 || st.Provider != "local" || st.RemoteConsentAt != 0 || st.RemoteHasKey || len(st.ConsentKinds) == 0 || st.ConsentText == "" {
+	if code != 200 || st.Provider != "local" || st.ProviderConsentAt != 0 || len(st.ConsentKinds) == 0 || st.ConsentText == "" {
 		t.Fatalf("default: %d %+v", code, st)
 	}
-	save := `{"provider":"remote","remote":{"url":"https://embed.example.test/v1/embeddings","model":"m","api_key":"sk-secret-1","consent":%s}}`
+	raw := func(method, path, body string) (int, string) {
+		mux := http.NewServeMux()
+		s.embedRoutes(mux)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		mux.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := raw("GET", "/api/embeddings/providers", ""); code != 200 || !strings.Contains(body, `"p1"`) {
+		t.Fatalf("providers: %d %s", code, body)
+	}
+	if code, body := raw("GET", "/api/embeddings/providers/p1/models", ""); code != 200 || !strings.Contains(body, `"m2"`) {
+		t.Fatalf("models: %d %s", code, body)
+	}
+	save := `{"provider":"inference","choice":{"instance":"p1","model":"m1","consent":%s}}`
 	if code, _ = call(t, s, "PUT", "/api/embeddings", strings.Replace(save, "%s", "true", 1)); code != 409 {
 		t.Fatalf("untested save: %d", code)
 	}
 	if code, _ = call(t, s, "PUT", "/api/embeddings", strings.Replace(save, "%s", "false", 1)); code != 400 {
 		t.Fatalf("no consent: %d", code)
 	}
-	if code, _ = call(t, s, "POST", "/api/embeddings/remote/test", `{"url":"http://embed.example.test/e","model":"m"}`); code != 400 {
-		t.Fatalf("plain http test: %d", code)
+	if code, body := raw("POST", "/api/embeddings/provider/test", `{"instance":"","model":""}`); code != 400 {
+		t.Fatalf("empty test: %d %s", code, body)
 	}
-	if code, st = call(t, s, "GET", "/api/embeddings", ""); st.Provider != "local" || st.RemoteHasKey {
-		t.Fatalf("state changed by refused saves: %d %+v", code, st)
+	if code, body := raw("POST", "/api/embeddings/provider/test", `{"instance":"p1","model":"m1"}`); code != 200 || !strings.Contains(body, `"dims":4`) {
+		t.Fatalf("test: %d %s", code, body)
+	}
+	if code, st = call(t, s, "PUT", "/api/embeddings", strings.Replace(save, "%s", "true", 1)); code != 200 || st.Provider != "inference" || st.ProviderInstance != "p1" || st.ProviderDims != 4 || !st.Reindexing {
+		t.Fatalf("tested save: %d %+v", code, st)
 	}
 }

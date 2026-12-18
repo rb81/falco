@@ -40,10 +40,14 @@ type Embedder interface {
 // Trying the same text again will not help, unlike a connection failure.
 var ErrRejected = errors.New("the embedding engine rejected the text")
 
-// MaxInputBytes is the longest text sent to the engine. Longer chunks are cut,
-// which keeps a very large chunk setting inside the model's window. The text
-// is still found by keyword search in full.
-const MaxInputBytes = 12000
+// MaxInputBytes is the longest single text sent to the engine, a little above
+// the piece size the service cuts chunks to. It keeps every text inside the
+// engine's small window even when the caller sends something longer.
+const MaxInputBytes = 2200
+
+// enginePriority is the "nice" value the engine runs with (higher is more
+// polite), so indexing yields to whatever the user is doing on the machine.
+const enginePriority = 10
 
 // ServerConfig says what to run and how. Hashes are lowercase hex SHA-256; an
 // empty BinarySHA256 skips the binary check (the model hash is always checked).
@@ -55,11 +59,11 @@ type ServerConfig struct {
 	Threads      int
 	// Idle is how long the engine stays loaded without work. Zero means never.
 	Idle time.Duration
-	// ContextTokens is the window passed to the engine.
+	// ContextTokens is the window passed to the engine; it must hold the
+	// longest text (MaxInputBytes) and is used as the batch size too.
 	ContextTokens int
-	// CPUOnly keeps the engine off the GPU. Otherwise it uses a GPU when the
-	// engine finds one and runs on the CPU when it does not.
-	CPUOnly bool
+	// Pooling is how the model combines token vectors: "last", "cls" or "mean".
+	Pooling string
 }
 
 // Server supervises one llama-server process.
@@ -72,13 +76,9 @@ type Server struct {
 	retryAfter time.Time
 	backoff    time.Duration
 	lastErr    string
-	// gpuFailed is set when the engine would not start with a GPU but did on
-	// the CPU; later starts then skip the GPU. note says so for the page.
-	gpuFailed bool
-	note      string
-	idle      *time.Timer
-	busy      int // batches in flight; the idle timer never stops a busy engine
-	client    *http.Client
+	idle       *time.Timer
+	busy       int // batches in flight; the idle timer never stops a busy engine
+	client     *http.Client
 }
 
 // proc is one running child.
@@ -89,28 +89,19 @@ type proc struct {
 	workdir string
 	done    chan struct{}
 	stderr  *tail
-	// gpu is true when the engine was started with the GPU allowed.
-	gpu bool
 }
 
 // errFault marks a failure of the engine itself (a server error, a crash or no
-// answer in time), as opposed to a text it refused. On the GPU path it makes
-// Falco switch to the CPU.
+// answer in time), as opposed to a text it refused.
 var errFault = errors.New("the embedding engine failed")
-
-// gpuCallTimeout bounds one batch on the GPU path. A GPU that hangs would
-// otherwise stall indexing for the full client timeout.
-const gpuCallTimeout = 4 * time.Minute
-
-// gpuWindow caps the engine's window on the GPU path. A very large window
-// makes the GPU reserve a huge scratch area that small graphics chips cannot
-// serve well; chunks are far shorter than this.
-const gpuWindow = 4096
 
 // NewServer returns a supervisor. Nothing starts until the first Embed.
 func NewServer(cfg ServerConfig) *Server {
 	if cfg.ContextTokens == 0 {
-		cfg.ContextTokens = 8192
+		cfg.ContextTokens = 2048
+	}
+	if cfg.Pooling == "" {
+		cfg.Pooling = "mean"
 	}
 	return &Server{cfg: cfg, client: &http.Client{Timeout: 10 * time.Minute}}
 }
@@ -127,23 +118,17 @@ func (s *Server) SetThreads(n int) {
 	s.stopLocked()
 }
 
-// SetCPUOnly turns the GPU off or on. A running engine is restarted on next use.
-func (s *Server) SetCPUOnly(on bool) {
+// SetPooling changes how the engine combines token vectors. A running engine
+// is restarted on next use.
+func (s *Server) SetPooling(p string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if on == s.cfg.CPUOnly {
+	if p == "" || p == s.cfg.Pooling {
 		return
 	}
-	s.cfg.CPUOnly, s.gpuFailed, s.note = on, false, ""
+	s.cfg.Pooling = p
 	s.retryAfter, s.backoff = time.Time{}, 0
 	s.stopLocked()
-}
-
-// Note says when the engine fell back to the CPU after a GPU start failed.
-func (s *Server) Note() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.note
 }
 
 // SetModel changes the model file and its pinned hash. A running engine is
@@ -234,27 +219,8 @@ func (s *Server) Embed(ctx context.Context, inputs []string) ([][]float32, error
 		return nil, err
 	}
 	out, err := s.call(ctx, p, inputs)
-	if err != nil && p.gpu && errors.Is(err, errFault) && ctx.Err() == nil {
-		// The GPU path broke: switch to the CPU and try the batch again.
-		s.fallBack(p, err)
-		if p, err = s.ensure(ctx); err == nil {
-			out, err = s.call(ctx, p, inputs)
-		}
-	}
 	s.touch()
 	return out, err
-}
-
-// fallBack turns the GPU off after p failed on it, stops p, and records why.
-func (s *Server) fallBack(p *proc, cause error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.proc != p {
-		return
-	}
-	s.gpuFailed = true
-	s.note = "The GPU failed while embedding, so the CPU is used instead: " + cause.Error()
-	s.stopLocked()
 }
 
 // idleStop unloads the engine when the idle timer fires, unless a batch is
@@ -292,11 +258,6 @@ func (s *Server) call(ctx context.Context, p *proc, inputs []string) ([][]float3
 	body, err := json.Marshal(map[string]any{"input": cut, "model": "embedding"})
 	if err != nil {
 		return nil, err
-	}
-	if p.gpu {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, gpuCallTimeout)
-		defer cancel()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/v1/embeddings", bytes.NewReader(body))
 	if err != nil {
@@ -359,23 +320,10 @@ func (s *Server) ensure(ctx context.Context) (*proc, error) {
 		return nil, fmt.Errorf("embedding engine failed to start, retrying in %s: %s", wait.Round(time.Second), detail)
 	}
 	cfg := s.cfg
-	run := cfg
-	run.CPUOnly = cfg.CPUOnly || s.gpuFailed
 	s.starting = true
 	s.mu.Unlock()
 
-	p, err := s.start(ctx, run)
-	fellBack := ""
-	if err != nil && !run.CPUOnly && ctx.Err() == nil {
-		// A GPU driver that misbehaves must not take indexing down: try the CPU once.
-		first := err
-		run.CPUOnly = true
-		if p, err = s.start(ctx, run); err == nil {
-			fellBack = "The GPU could not be used, so the CPU is used instead: " + first.Error()
-		} else {
-			err = first
-		}
-	}
+	p, err := s.start(ctx, cfg)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -396,9 +344,6 @@ func (s *Server) ensure(ctx context.Context) (*proc, error) {
 		s.retryAfter = time.Now().Add(s.backoff)
 		s.lastErr = err.Error()
 		return nil, err
-	}
-	if fellBack != "" {
-		s.gpuFailed, s.note = true, fellBack
 	}
 	s.proc, s.backoff, s.lastErr, s.retryAfter = p, 0, "", time.Time{}
 	return p, nil
@@ -437,18 +382,14 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 		_ = os.RemoveAll(workdir)
 		return nil, err
 	}
-	ctxTokens := cfg.ContextTokens
-	if !cfg.CPUOnly && ctxTokens > gpuWindow {
-		ctxTokens = gpuWindow
-	}
-	window := strconv.Itoa(ctxTokens)
-	args := []string{"--embeddings", "--pooling", "mean", "--host", "127.0.0.1", "--port", strconv.Itoa(port),
+	window := strconv.Itoa(cfg.ContextTokens)
+	// One slot and a window that holds one text: the texts are short, so the
+	// engine never reserves memory for a long one. --device none keeps it off
+	// any GPU a build might find; the engine is CPU-only by design.
+	args := []string{"--embeddings", "--pooling", cfg.Pooling, "--host", "127.0.0.1", "--port", strconv.Itoa(port),
 		"--api-key-file", keyFile, "--no-webui", "--offline",
 		"-c", window, "-b", window, "-ub", window,
-		"--threads", strconv.Itoa(max(1, cfg.Threads)), "--parallel", "1", "-m", cfg.ModelPath}
-	if cfg.CPUOnly {
-		args = append(args, "--device", "none")
-	}
+		"--threads", strconv.Itoa(max(1, cfg.Threads)), "--parallel", "1", "-m", cfg.ModelPath, "--device", "none"}
 	cmd := exec.Command(cfg.Binary, args...)
 	cmd.Dir = workdir
 	// No Falco secrets reach the child: it gets only what it needs to run.
@@ -465,7 +406,8 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 		}
 		return nil, fmt.Errorf("start embedding engine: %w", err)
 	}
-	p := &proc{cmd: cmd, port: port, key: key, workdir: workdir, done: make(chan struct{}), stderr: errs, gpu: !cfg.CPUOnly}
+	lowerPriority(cmd)
+	p := &proc{cmd: cmd, port: port, key: key, workdir: workdir, done: make(chan struct{}), stderr: errs}
 	go func() { _ = cmd.Wait(); close(p.done) }()
 	if err := s.waitReady(ctx, p); err != nil {
 		killGroup(cmd)

@@ -1,9 +1,9 @@
 // Falco web UI: the Search index tab of the settings screen. Falco cuts all
 // stored text into pieces, and can also turn each piece into numbers (an
 // embedding) so a search finds passages by meaning. That happens on this
-// computer with a model it downloads once; no text is sent to any service
-// unless the user chooses the optional remote provider, which needs a passed
-// test and explicit consent. This page shows and controls it: on or off, which
+// computer with a small model it downloads once; no text is sent to any
+// service unless the user chooses an inference provider already set up in
+// Falco, which needs a passed test and explicit consent. This page shows and controls it: on or off, which
 // model or provider, progress, and the actions to download, clear, rebuild and
 // retry. See docs/embeddings.md.
 "use strict";
@@ -50,8 +50,7 @@ async function searchTab(box) {
 
   const model = () => d.models.find((m) => m.id === d.model) || d.models[0];
   const working = () => d.enabled && !d.paused && (d.pending > 0 || d.reindexing) && d.engine !== "error";
-  const remote = () => d.provider === "remote";
-  const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
+  const remote = () => d.provider === "inference";
   const downloading = () => d.download && !d.download.finished;
 
   // switchCard holds the on/off switch, the model choice and the privacy line.
@@ -73,12 +72,12 @@ async function searchTab(box) {
     if (remote()) {
       return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
         body: [settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
-          h("p", { class: "notice warn" }, "A remote provider is in use: the text listed below is sent to " + hostOf(d.remote_url) + " to be embedded. Switch back to this computer to stop that.")] });
+          h("p", { class: "notice warn" }, "An inference provider is in use: the text listed below is sent to it to be embedded. Switch back to this computer to stop that.")] });
     }
     return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
       body: [
         settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
-        h("div", { class: "form-grid" }, field("Model", pick.el, m.name + ", " + searchSize(m.bytes) + ", " + m.licence + "."), field("Vector size", dimsPick.el, "The default suits most people.")),
+        h("div", { class: "form-grid" }, field("Model", pick.el, m.name + ", " + searchSize(m.bytes) + ", " + m.licence + (m.note ? ". " + m.note : ".")), field("Vector size", dimsPick.el, "The default suits most people.")),
         h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Only content that agents and workers may search is embedded, including the sender, subject and text of mail you have accepted (never held or rejected mail); secrets and plugin settings are not.")] });
   }
 
@@ -145,26 +144,12 @@ async function searchTab(box) {
     return card({ title: "Index", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 
-  // hardwareCard says whether the engine runs on a GPU or the CPU and lets the
-  // user keep it off the GPU. The device list comes from the engine itself.
-  function hardwareCard() {
-    if (!d.running_on) return null;
-    const pick = select([{ value: "auto", label: "Automatic (use the GPU if there is one)" }, { value: "cpu", label: "CPU only" }], d.accelerator,
-      (v) => act(h("span"), "…", "PUT", "/api/embeddings", { accelerator: v }, "Saved. The engine restarts on its next use."), "Hardware");
-    const found = d.devices.length ? d.devices.join(", ") : "No GPU found.";
-    return card({ title: "Hardware", hint: "A GPU, when the computer has one, can embed several times faster. It stays on this computer; nothing is sent anywhere.",
-      body: [h("div", { class: "status-line" }, pill(d.running_on, d.running_on === "GPU" ? "ok" : "info"), h("span", { class: "hint" }, found)),
-        field("Use", pick.el, "Choose CPU only if the GPU causes problems."),
-        d.note ? h("p", { class: "notice warn", role: "status" }, d.note) : null,
-        !d.devices.length && d.accelerator === "auto" && d.gpu_help ? h("p", { class: "notice info" }, d.gpu_help) : null] });
-  }
-
   // speedCard sets how many processor threads indexing may use.
   function speedCard() {
     const normal = input("number", d.threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
     const rebuild = input("number", d.reindex_threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
     const save = h("button", { type: "submit", class: "btn primary" }, "Save");
-    const form = h("form", {}, card({ title: "Speed", hint: "Threads are processor cores, used when the engine runs on the CPU. More is faster and uses more of the computer.",
+    const form = h("form", {}, card({ title: "Speed", hint: "Threads are processor cores. The engine runs at low priority, so fewer is gentler on the computer and more is faster.",
       body: h("div", { class: "form-grid" }, field("Threads while working normally", normal, "Used for new content and for search questions."), field("Threads while re-indexing", rebuild, "Used after a model change or a rebuild.")),
       foot: save }));
     form.addEventListener("submit", (e) => {
@@ -175,61 +160,89 @@ async function searchTab(box) {
   }
 
 
-  // providerCard is the optional remote provider. Text leaves this computer
-  // only after the user has run the test, ticked the box and confirmed.
+  // providerCard is the optional inference provider. It reuses a provider set up
+  // in the inference settings and lists the models that provider offers. Text
+  // leaves this computer only after the user has run the test, ticked the box
+  // and confirmed.
   function providerCard() {
     const stateLine = remote()
-      ? h("div", { class: "status-line" }, pill("Remote provider", "warn"), h("span", { class: "hint" }, "Text is sent to " + hostOf(d.remote_url) + ". Agreed " + new Date(d.remote_consent_at * 1000).toLocaleDateString() + "."))
+      ? h("div", { class: "status-line" }, pill("Inference provider", "warn"), h("span", { class: "hint" }, "Text is sent to " + d.provider_instance + " (" + d.provider_model + "). Agreed " + new Date(d.provider_consent_at * 1000).toLocaleDateString() + "."))
       : h("div", { class: "status-line" }, pill("This computer", "ok"), h("span", { class: "hint" }, "Nothing is sent anywhere. This is the default."));
     const out = slotEl();
-    const url = input("url", remote() ? d.remote_url : "", { placeholder: "https://api.example.com/v1/embeddings", maxlength: "2048" });
-    const mdl = input("text", remote() ? d.remote_model : "", { maxlength: "200" });
-    const key = input("password", "", { autocomplete: "new-password", placeholder: d.remote_has_key ? "Saved. Leave empty to keep it." : "" });
-    const price = input("number", "", { min: "0", step: "any", inputmode: "decimal", placeholder: "Optional, for the cost estimate" });
     const agree = checkbox(d.consent_text, false);
     const kinds = h("ul", {}, d.consent_kinds.map((k) => h("li", {}, k)));
     const save = h("button", { type: "submit", class: "btn primary", disabled: true }, remote() ? "Save changes" : "Use this provider");
-    let tested = false;
-    const sync = () => { save.disabled = !(tested && agree.box.checked); };
+    const provSlot = h("div", {}), modelSlot = h("div", {});
+    let tested = false, instance = remote() ? d.provider_instance : "", modelName = remote() ? d.provider_model : "";
+    const sync = () => { save.disabled = !(tested && agree.box.checked && instance && modelName); };
     const stale = () => { tested = false; sync(); setSlot(out); };
-    for (const el of [url, mdl]) el.addEventListener("input", stale);
     agree.box.addEventListener("change", sync);
+
+    // showModels lists what the chosen provider offers; if it offers nothing
+    // that can be listed, the model name is typed instead.
+    async function showModels() {
+      modelSlot.replaceChildren();
+      if (!instance) return;
+      const r = await api("GET", "/api/embeddings/providers/" + encodeURIComponent(instance) + "/models");
+      const names = r.ok ? r.data : [];
+      if (names.length) {
+        if (!names.includes(modelName)) modelName = names[0];
+        const pick = select(names.map((n) => ({ value: n, label: n })), modelName, (v) => { modelName = v; stale(); }, "Embedding model");
+        modelSlot.replaceChildren(field("Model", pick.el, "The embedding models this provider offers."));
+      } else {
+        const typed = input("text", modelName, { maxlength: "200" });
+        typed.addEventListener("input", () => { modelName = typed.value.trim(); stale(); });
+        modelSlot.replaceChildren(field("Model name", typed, "The provider did not list models. Type the name as it names it."));
+      }
+      stale();
+    }
+
+    // showProviders lists the inference providers that can embed text.
+    async function showProviders() {
+      const r = await api("GET", "/api/embeddings/providers");
+      const list = r.ok ? r.data : [];
+      if (!list.length) {
+        provSlot.replaceChildren(h("p", { class: "notice info" }, "No inference provider can embed text yet. Add one under Inference, then come back."));
+        return;
+      }
+      if (!list.some((p) => p.id === instance)) instance = list[0].id;
+      const pick = select(list.map((p) => ({ value: p.id, label: p.name })), instance, (v) => { instance = v; modelName = ""; showModels(); }, "Provider");
+      provSlot.replaceChildren(field("Provider", pick.el, "Providers are set up once, under Inference."));
+      showModels();
+    }
+    showProviders();
+
     const test = button("Test", async (e) => {
-      const r = await busy(e.currentTarget, "Testing…", () => api("POST", "/api/embeddings/remote/test",
-        { url: url.value.trim(), model: mdl.value.trim(), api_key: key.value, price_per_million: price.value === "" ? 0 : Number(price.value) }));
+      const r = await busy(e.currentTarget, "Testing…", () => api("POST", "/api/embeddings/provider/test", { instance, model: modelName }));
       if (!r.ok) { tested = false; sync(); failIn(out, errMsg(r)); return; }
       const t = r.data;
-      const cost = t.cost == null ? "Cost: enter a price per million tokens to estimate it." : "Estimated cost: about " + t.cost.toFixed(4) + " in the price's currency.";
       tested = true; sync();
-      setSlot(out, h("p", { class: "notice ok", role: "status" }, "Works. " + t.dims + " numbers per piece, " + t.latency_ms + " ms for one request. Indexing " + t.chunks + " pieces (about " + t.tokens + " tokens) would take roughly " + Math.max(1, Math.round(t.seconds / 60)) + " min. " + cost + " Only a fixed sample was sent, none of your content."));
+      setSlot(out, h("p", { class: "notice ok", role: "status" }, "Works. " + t.dims + " numbers per piece, " + t.latency_ms + " ms for one request. Indexing " + t.chunks + " pieces would take roughly " + Math.max(1, Math.round(t.seconds / 60)) + " min. Only a fixed sample was sent, none of your content."));
     }, "");
-    const form = h("form", { class: "stack", "aria-label": "Remote embedding provider" },
-      h("div", { class: "form-grid" }, field("Address", url, "The provider's embeddings endpoint (https only)."), field("Model name", mdl, "As the provider names it."),
-        field("API key", key, "Stored encrypted on this computer and never shown again."), field("Price per million tokens", price, "Used only for the estimate.")),
-      out, h("div", { class: "notice warn" }, h("p", {}, "If you use this, text leaves this computer. It is sent to the address above:"), kinds), agree.el,
+    const form = h("form", { class: "stack", "aria-label": "Inference embedding provider" },
+      h("div", { class: "form-grid" }, provSlot, modelSlot),
+      out, h("div", { class: "notice warn" }, h("p", {}, "If you use this, text leaves this computer and goes to the provider. Check that you trust it, even if it runs on your own network:"), kinds), agree.el,
       h("div", { class: "record-actions" }, test, save));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const ok = await confirmDialog("Send your text to " + hostOf(url.value.trim()) + "?", "Text will leave this computer: " + d.consent_kinds.join("; ") + ". Everything already indexed is cleared and embedded again by the provider. Keyword search keeps working meanwhile.", "Send text and re-index", true);
+      const ok = await confirmDialog("Send your text to this provider?", "Text will leave this computer: " + d.consent_kinds.join("; ") + ". Everything already indexed is cleared and embedded again by the provider. Keyword search keeps working meanwhile.", "Send text and re-index", true);
       if (!ok) return;
-      const body = { provider: "remote", remote: { url: url.value.trim(), model: mdl.value.trim(), consent: agree.box.checked } };
-      if (key.value) body.remote.api_key = key.value;
-      if (await act(save, "Saving…", "PUT", "/api/embeddings", body, "Provider saved. Re-indexing started.")) key.value = "";
+      await act(save, "Saving…", "PUT", "/api/embeddings", { provider: "inference", choice: { instance, model: modelName, consent: agree.box.checked } }, "Provider saved. Re-indexing started.");
     });
     const back = remote() ? button("Switch back to this computer", async (e) => {
-      if (await confirmDialog("Stop sending text?", "Your agreement is withdrawn and the saved key is deleted. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true)) {
+      if (await confirmDialog("Stop sending text?", "Your agreement is withdrawn. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true)) {
         await act(e.currentTarget, "Switching…", "PUT", "/api/embeddings", { provider: "local" }, "Switched back. Nothing is sent anywhere now.");
       }
     }, "") : null;
-    return card({ title: "Embedding provider", hint: "Optional. Use an online service instead of the model on this computer.",
+    return card({ title: "Embedding provider", hint: "Optional. Use an inference provider you already set up instead of the model on this computer.",
       body: [stateLine, form], foot: back });
   }
 
-  // cachedProvider keeps the provider form across the two-second refreshes so
-  // typing is not lost; it is rebuilt only when the saved provider changes.
+  // providerView keeps the provider form across the two-second refreshes so
+  // choices are not lost; it is rebuilt only when the saved provider changes.
   let providerKey = "", providerEl = null;
   function providerView() {
-    const k = [d.provider, d.remote_url, d.remote_model, d.remote_has_key, d.remote_consent_at].join("|");
+    const k = [d.provider, d.provider_instance, d.provider_model, d.provider_consent_at].join("|");
     if (k !== providerKey || !providerEl) { providerKey = k; providerEl = providerCard(); }
     return providerEl;
   }
@@ -237,7 +250,7 @@ async function searchTab(box) {
   // draw rebuilds the page from the latest state and schedules the next poll.
   function draw() {
     clearTimeout(timer);
-    holder.replaceChildren(switchCard(), providerView(), remote() ? null : modelCard(), indexCard(), remote() ? null : hardwareCard(), speedCard());
+    holder.replaceChildren(switchCard(), providerView(), remote() ? null : modelCard(), indexCard(), speedCard());
     if (downloading() || working()) timer = setTimeout(refresh, 2000);
   }
   box.replaceChildren(holder);

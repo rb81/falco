@@ -71,7 +71,8 @@ func TestUpgradeToV40AddsRecordTable(t *testing.T) {
 
 // TestUpgradeToV41AddsProviderColumns upgrades a version 40 database and
 // checks the provider is local with no consent by default and that the
-// provider value is constrained.
+// provider value is constrained. (Version 44 later renames the provider
+// columns, so the final state is read through their new names.)
 func TestUpgradeToV41AddsProviderColumns(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "v41.db")
@@ -79,7 +80,7 @@ func TestUpgradeToV41AddsProviderColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []string{"provider", "remote_url", "remote_model", "remote_dims", "remote_consent", "remote_consent_at"} {
+	for _, c := range []string{"provider", "provider_instance", "provider_model", "provider_dims", "provider_consent", "provider_consent_at"} {
 		if _, err := db.Exec(`ALTER TABLE embed_settings DROP COLUMN ` + c); err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +95,7 @@ func TestUpgradeToV41AddsProviderColumns(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	var provider string
 	var consent int64
-	if err := db.QueryRow(`SELECT provider, remote_consent_at FROM embed_settings`).Scan(&provider, &consent); err != nil || provider != "local" || consent != 0 {
+	if err := db.QueryRow(`SELECT provider, provider_consent_at FROM embed_settings`).Scan(&provider, &consent); err != nil || provider != "local" || consent != 0 {
 		t.Fatalf("defaults: %q %d %v", provider, consent, err)
 	}
 	if _, err := db.Exec(`UPDATE embed_settings SET provider = 'other'`); err == nil {

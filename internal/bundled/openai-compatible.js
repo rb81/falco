@@ -2,13 +2,13 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.7.1
+version: 1.8.0
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
 licence: Apache-2.0
 adapter: inference
-purpose: Chat with any endpoint that speaks the OpenAI Chat Completions protocol, such as OpenAI, OpenRouter or a local model server.
+purpose: Chat and create embeddings with any endpoint that speaks the OpenAI protocol, such as OpenAI, OpenRouter or a local model server.
 permissions:
   helpers: [http, log]
   destinations:
@@ -29,7 +29,7 @@ settings:
     label: API key
     help: Optional. Sent only to the Base URL as a Bearer token. Leave empty for servers without authentication.
     type: secret
-capabilities: [tools, streaming, vision, image_output, audio_output]
+capabilities: [tools, streaming, vision, image_output, audio_output, embeddings]
 reference_models: true
 presets:
   - id: openrouter
@@ -89,6 +89,8 @@ options:
 // Operations (called by Falco's inference adapter):
 //   chat        - one Chat Completions turn, streamed or not.
 //   list_models - GET {base_url}/models.
+//   embed       - POST {base_url}/embeddings for a few texts; returns one vector per text.
+//   embedding_models - the models that look like embedding models (see below).
 //   reference_models - the model facts Falco shows (size, price, features):
 //                      the provider's own list first, then OpenRouter's public
 //                      list as the fallback and to fill in what the provider
@@ -567,7 +569,86 @@ function hasFacts(m) {
   return Boolean(m.context_length || m.prompt_price || m.completion_price);
 }
 
+// Names that mark an embedding model in a list that does not say so itself.
+const EMBEDDING_NAME = /embed|(^|[\/:_-])(bge|e5|gte|minilm|mpnet|nomic|mxbai|arctic|jina|granite-emb|snowflake)([\/:_.-]|$)/i;
+const MAX_EMBED_INPUTS = 8;
+const MAX_EMBED_CHARS = 100000; // all texts of one embed call together
+
+// Keeps the models whose names look like embedding models. A list with no such
+// name is returned whole, so a provider that names its models differently can
+// still be used (the user then picks one and the test checks it).
+function embeddingModels(models) {
+  const hits = models.filter(function (m) { return EMBEDDING_NAME.test(m.id); });
+  return { models: hits.length > 0 ? hits : models };
+}
+
+// True when the base URL points at OpenRouter, which has a dedicated list of
+// its embedding models.
+function isOpenRouter(settings) {
+  return /^https:\/\/openrouter\.ai(\/|$)/i.test(String(settings.base_url));
+}
+
+// Checks an embed request. Returns an error object, or null when acceptable.
+function checkEmbed(input) {
+  for (const key of Object.keys(input)) {
+    if (["settings", "configured_secrets", "model", "input"].indexOf(key) < 0) return fail("unsupported_field", "unknown request field " + key, false);
+  }
+  if (typeof input.model !== "string" || input.model === "") return fail("invalid_request", "model is required", false);
+  if (!Array.isArray(input.input) || input.input.length < 1 || input.input.length > MAX_EMBED_INPUTS ||
+      input.input.some(function (t) { return typeof t !== "string" || t === ""; })) {
+    return fail("invalid_request", "input must hold 1 to " + MAX_EMBED_INPUTS + " non-empty texts", false);
+  }
+  if (input.input.reduce(function (n, t) { return n + t.length; }, 0) > MAX_EMBED_CHARS) return fail("request_too_large", "texts are too long", false);
+  return null;
+}
+
 export default {
+  // Creates embeddings for a few texts and returns {vectors: [[...], ...]} in
+  // the order of the texts, or an error object.
+  async embed(input) {
+    const problem = checkEmbed(input);
+    if (problem) return problem;
+    let res;
+    try {
+      res = await http.request({
+        method: "POST",
+        url: endpoint(input.settings, "/embeddings"),
+        headers: buildHeaders(input, "application/json"),
+        body: JSON.stringify({ model: input.model, input: input.input, encoding_format: "float" }),
+      });
+    } catch (e) {
+      return transportError(e);
+    }
+    if (res.status !== 200) return httpError(res.status, res.body);
+    let parsed;
+    try { parsed = JSON.parse(res.body); } catch (_) { return fail("bad_response", "response is not JSON", false); }
+    const data = parsed && Array.isArray(parsed.data) ? parsed.data : null;
+    if (!data || data.length !== input.input.length) return fail("bad_response", "the reply does not hold one vector per text", false);
+    const vectors = new Array(data.length).fill(null);
+    for (let i = 0; i < data.length; i++) {
+      const d = data[i];
+      const at = d && typeof d.index === "number" ? d.index : i;
+      if (!d || !Number.isInteger(at) || at < 0 || at >= vectors.length || vectors[at] !== null ||
+          !Array.isArray(d.embedding) || d.embedding.length === 0 ||
+          d.embedding.some(function (x) { return typeof x !== "number" || !isFinite(x); })) {
+        return fail("bad_response", "the reply has a bad index or vector", false);
+      }
+      vectors[at] = d.embedding;
+    }
+    return { vectors: vectors };
+  },
+
+  // Lists the models that look like embedding models. OpenRouter's own list is
+  // used when it answers; otherwise the endpoint's model list is filtered by name.
+  async embedding_models(input) {
+    if (isOpenRouter(input.settings)) {
+      const own = await fetchModels(endpoint(input.settings, "/embeddings/models"), buildHeaders(input, "application/json"));
+      if (!own.error && own.models.length > 0) return own;
+    }
+    const all = await fetchModels(endpoint(input.settings, "/models"), buildHeaders(input, "application/json"));
+    return all.error ? all : embeddingModels(all.models);
+  },
+
   // Sends one chat turn and returns the neutral response or an error object.
   async chat(input, ctx) {
     const problem = checkRequest(input);
