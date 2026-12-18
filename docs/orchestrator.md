@@ -59,14 +59,24 @@ conversation has idle status; a missing conversation returns
 `HasPending` and `PendingConversations` tell a caller which conversations
 have undelivered messages or worker completions.
 
-Each model response is either one answer or one JSON-object call. The allowed
+Each model response is either one answer or up to 16 JSON-object calls. The allowed
 names and argument fields are listed below. Every request includes independent,
 bounded tool descriptors with descriptions and JSON input schemas. Required
 fields, field types and unknown fields are validated before dispatch; the
 gateway applies additional state and value limits.
 
+Batch calls run in their original order, one at a time, without an intervening
+model call. All names, IDs and JSON-object shapes are checked before the first
+operation; tool-specific fields and live permissions are checked at each
+dispatch. Each operation uses one tool-call slot, while the response uses only
+one model-call slot. A tool error or newly imported inbox message discards the
+remaining batch so the model can reconsider. Stops and limits also discard it.
+Undispatched calls exist only in memory and are never replayed after recovery.
+The existing persist-before-effect and unknown-outcome recovery rules apply
+separately to each dispatched call.
+
 When a model writes text and also calls a tool, the text is saved as its own
-`assistant` turn just before the `call` turn, so it stays in the conversation
+`assistant` turn just before the first `call` turn, so it stays in the conversation
 and is replayed to the model. A run can therefore contain assistant turns
 before its final answer.
 

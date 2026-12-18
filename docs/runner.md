@@ -15,11 +15,20 @@ exclusive application ownership. `SetLoopThreshold` and `SetAssociations`
 change the loop threshold and the tool associations of a running runner; they
 apply to the next step.
 
-Each model turn requests one tool or returns a final output and summary.
+Each model turn requests up to 16 tools or returns a final output and summary.
+Calls in a batch run sequentially through the same permission, stop, loop and
+budget checks as individual calls. The runner checks all names, IDs and
+JSON-object arguments before the first call; tool-specific validation stays
+with the dispatcher. It does not call the model between successful batch calls.
+New guidance, newly loaded skill text or a tool error discards the remaining
+calls and asks the model again. Stops, limits and recovery also discard
+undispatched calls; batches are not durable queues.
 Workers are given a built-in `finish` tool (strict `output` and `summary`
 string arguments, also in the wrap-up turn), so the answer is schema-checked
 wherever tool calling is. It is never run; the call becomes the result, and the
-name is reserved. If a model replies in text instead, the codec finds the
+name is reserved. In a batch it must be last, counts toward the 16-call response
+ceiling, and completes only after all preceding tools succeed without an
+interruption. It does not use a worker tool-call slot. If a model replies in text instead, the codec finds the
 `{output, summary}` object anywhere in it (after opening remarks, inside a code
 block, with extra fields or a missing summary); plain text becomes the output
 and the summary is taken from its start. The
@@ -124,7 +133,9 @@ placeholder tells the worker to use `read_result` to bring it back.
 
 Each request tells the model how many tool calls are left, and asks it to
 finish soon when few remain. When the budget is spent the runner makes one last
-call with no tools and asks for the completion JSON. A valid answer completes
+call with no tools and asks for the completion JSON, unless a trailing batch
+completion is already available. Unexecuted tools in an oversized batch are
+discarded when the budget is spent. A valid answer completes
 the worker normally; otherwise the worker ends as `limit_reached` with its
 progress text, so a worker that used all its calls still returns what it found.
 The same wrap-up happens when less than 45 seconds of the time budget remain

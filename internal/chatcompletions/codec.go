@@ -449,8 +449,9 @@ func DecodeConversationResponse(data []byte, request orchestrator.ConversationRe
 		}
 		return orchestrator.ConversationTurn{Answer: *choice.Message.Content}, nil
 	case "tool_calls":
-		if len(choice.Message.ToolCalls) != 1 {
-			return orchestrator.ConversationTurn{}, responseError(ErrUnsupportedResponse, "exactly one tool call is supported")
+		calls, err := decodeToolCalls(choice.Message.ToolCalls, conversationAllowed(request.Tools), maxConversationArgument)
+		if err != nil {
+			return orchestrator.ConversationTurn{}, err
 		}
 		// Models often narrate before calling a tool. The text is returned as
 		// narration so it stays in the conversation. Invalid text is ignored.
@@ -458,14 +459,16 @@ func DecodeConversationResponse(data []byte, request orchestrator.ConversationRe
 		if text := choice.Message.Content; text != nil && validText(*text, maxConversationAnswer) {
 			narration = strings.TrimSpace(*text)
 		}
-		call, err := decodeToolCall(choice.Message.ToolCalls[0], conversationAllowed(request.Tools), maxConversationArgument)
-		if err != nil {
-			return orchestrator.ConversationTurn{}, err
+		turn := orchestrator.ConversationTurn{Narration: narration}
+		for _, call := range calls {
+			turn.Calls = append(turn.Calls, orchestrator.ConversationCall{
+				ToolCallID: call.ID, Name: call.Function.Name, Arguments: []byte(call.Function.Arguments),
+			})
 		}
-		return orchestrator.ConversationTurn{
-			Call:      &orchestrator.ConversationCall{ToolCallID: choice.Message.ToolCalls[0].ID, Name: call.Name, Arguments: []byte(call.Arguments)},
-			Narration: narration,
-		}, nil
+		if len(turn.Calls) == 1 {
+			turn.Call, turn.Calls = &turn.Calls[0], nil
+		}
+		return turn, nil
 	default:
 		return orchestrator.ConversationTurn{}, unsupportedFinish(choice.FinishReason)
 	}
@@ -835,33 +838,40 @@ func DecodeWorkerResponse(data []byte, allowedTools []string) (runner.Turn, erro
 		}
 		return runner.Turn{Complete: &runner.Completion{Output: output, Summary: summary}}, nil
 	case "tool_calls":
-		if len(choice.Message.ToolCalls) != 1 {
-			return runner.Turn{}, responseError(ErrUnsupportedResponse, "exactly one tool call is supported")
-		}
 		allowedNames := stringSet(append(append([]string{}, allowedTools...), finishTool))
-		call, err := decodeToolCall(choice.Message.ToolCalls[0], allowedNames, maxWorkerArguments)
+		calls, err := decodeToolCalls(choice.Message.ToolCalls, allowedNames, maxWorkerArguments)
 		if err != nil {
 			return runner.Turn{}, err
 		}
-		if call.Name == finishTool {
-			output, summary, ok := parseCompletion(call.Arguments)
-			if !ok {
-				return runner.Turn{}, responseError(ErrMalformedResponse, "finish needs a non-empty answer")
+		turn := runner.Turn{}
+		for i, call := range calls {
+			if call.Function.Name == finishTool {
+				if i != len(calls)-1 {
+					return runner.Turn{}, responseError(ErrMalformedResponse, "finish must be the last call")
+				}
+				output, summary, ok := parseCompletion(call.Function.Arguments)
+				if !ok {
+					return runner.Turn{}, responseError(ErrMalformedResponse, "finish needs a non-empty answer")
+				}
+				turn.Complete = &runner.Completion{Output: output, Summary: summary}
+			} else {
+				turn.Calls = append(turn.Calls, runner.ToolCall{ToolCallID: call.ID,
+					Name: call.Function.Name, Arguments: []byte(call.Function.Arguments)})
 			}
-			return runner.Turn{Complete: &runner.Completion{Output: output, Summary: summary}}, nil
 		}
-		partial := ""
+		if len(turn.Calls) == 0 {
+			return turn, nil
+		}
 		if choice.Message.Content != nil {
-			partial = *choice.Message.Content
+			turn.Partial = *choice.Message.Content
 		}
-		if !validText(partial, maxWorkerHistoryBytes) {
+		if !validText(turn.Partial, maxWorkerHistoryBytes) {
 			return runner.Turn{}, responseError(ErrMalformedResponse, "invalid partial output")
 		}
-		return runner.Turn{Call: &runner.ToolCall{
-			ToolCallID: choice.Message.ToolCalls[0].ID,
-			Name:       call.Name,
-			Arguments:  []byte(call.Arguments),
-		}, Partial: partial}, nil
+		if len(turn.Calls) == 1 && turn.Complete == nil {
+			turn.Call, turn.Calls = &turn.Calls[0], nil
+		}
+		return turn, nil
 	default:
 		return runner.Turn{}, unsupportedFinish(choice.FinishReason)
 	}
@@ -921,6 +931,24 @@ func parseResponse(data []byte, maxBytes int) (chatResponse, chatChoice, error) 
 		return chatResponse{}, chatChoice{}, responseError(ErrMalformedResponse, "invalid completion choice")
 	}
 	return response, choice, nil
+}
+
+// decodeToolCalls validates the whole bounded batch before any call can execute.
+func decodeToolCalls(calls []chatToolCall, allowed map[string]bool, maxArguments int) ([]chatToolCall, error) {
+	if len(calls) == 0 || len(calls) > 16 {
+		return nil, responseError(ErrMalformedResponse, "tool call count must be between 1 and 16")
+	}
+	seen := make(map[string]bool, len(calls))
+	for _, call := range calls {
+		if _, err := decodeToolCall(call, allowed, maxArguments); err != nil {
+			return nil, err
+		}
+		if seen[call.ID] {
+			return nil, responseError(ErrMalformedResponse, "duplicate tool-call ID")
+		}
+		seen[call.ID] = true
+	}
+	return calls, nil
 }
 
 // decodeToolCall validates one function call against the names in its request.

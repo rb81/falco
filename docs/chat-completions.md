@@ -66,15 +66,22 @@ The `finish` tool is marked `strict`, and one-shot requests carry a
 `response_format` (the same `output`/`summary` schema). Both are only asks: the
 inference adapter drops them for plugins or models that do not support them.
 Worker final output uses a JSON object with exactly `output` and `summary`
-string fields. A worker tool call may include partial assistant text; an
-orchestrator tool call may not, because its turn type has no such field.
+string fields. A worker tool call may include partial assistant text;
+orchestrator calls may include narration, saved once before the first call.
 
 Requests are capped at 4 MiB. The codec preserves existing context, message,
 argument and output ceilings and rejects malformed or unsupported response
 shapes through `ErrMalformedResponse`, `ErrUnsupportedResponse` and
-`ErrResponseLimit`. It accepts one choice and one tool call at most; streaming,
-refusals, deprecated function calls and non-stop finish reasons are not
-represented. The codec itself has no service endpoint or network integration.
+`ErrResponseLimit`. It accepts one choice with text or up to 16 tool calls.
+Requests still set `parallel_tool_calls=false`; if a provider returns a batch,
+the conversation loop and runner execute its calls sequentially, not in parallel.
+The codec checks every call's name, ID and JSON-object arguments before returning
+any of them. IDs must be distinct within the batch. Tool-specific argument and
+permission checks still happen at dispatch. A worker's `finish` may only be the
+last call and becomes a completion after the preceding tools succeed.
+Streaming, refusals, deprecated function calls and finish reasons other than
+`stop` or `tool_calls` are not represented. The codec itself has no service
+endpoint or network integration.
 
 Provider-issued tool-call IDs are retained on both the durable orchestrator
 call and its matching tool result, and are replayed unchanged in later
@@ -86,14 +93,16 @@ plus loaded skill IDs, versions, text and preferences, authorized index and
 reload-placeholder JSON, and both the
 assistant-call and tool-response copies of each ID.
 
-Pre-ID conversation transcripts and injected models that omit an ID remain
-usable. Falco assigns `falco-turn-{turn ID}` for a conversation call and
+Pre-ID conversation transcripts and injected single-call models that omit an ID
+remain usable. Conversation batches require explicit IDs. Falco assigns
+`falco-turn-{turn ID}` for a single conversation call and
 `falco-worker-call-{call number}` for a worker call. The conversation fallback
 is based on the durable turn ID, and the worker fallback on call order. If a
 provider ID already uses a fallback value, Falco appends `-local-N` to the
 generated fallback rather than rewriting the provider ID. Legacy rows remain
 unchanged; their effective fallback is resolved consistently for the current
 transcript.
+Worker batches reserve all explicit provider IDs before assigning local IDs.
 IDs must be nonempty, valid UTF-8, at most 256 bytes and contain no control
 characters; the codec does not trim or rewrite valid provider IDs.
 
@@ -103,6 +112,12 @@ collides with an earlier call is rejected before that operation is dispatched.
 There is no lossless way to repair a transcript that already contains repeated
 provider IDs without changing provider data; such a history needs review before
 it can be replayed.
+
+Batches are replayed as adjacent single-call/result pairs with their original
+IDs. Only a call about to run is persisted; undispatched calls stay in memory.
+Interruption, failure, limits or recovery discard the remainder rather than
+replaying stale actions. See [orchestrator](orchestrator.md) and
+[runner](runner.md) for their respective boundaries.
 
 The protocol mapping follows the
 [OpenAI Chat Completions API reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/)

@@ -38,7 +38,7 @@ var ErrLimited = errors.New("worker reached a limit")
 // ErrStopped reports that a worker stopped after an explicit request.
 var ErrStopped = errors.New("worker was stopped")
 
-// Model produces one tool request or a final answer per call.
+// Model produces ordered tool requests or a final answer per call.
 type Model interface {
 	Next(context.Context, Request) (Turn, error)
 }
@@ -108,9 +108,11 @@ type Completion struct {
 	Media []artifacts.Item
 }
 
-// Turn contains exactly one tool call or completion, optional partial output and optional reasoning.
+// Turn contains calls to execute in order or a completion, with optional text.
 type Turn struct {
-	Call      *ToolCall
+	Call *ToolCall
+	// Calls cannot be combined with Call. Complete may follow the batch.
+	Calls     []ToolCall
 	Complete  *Completion
 	Partial   string
 	Reasoning string

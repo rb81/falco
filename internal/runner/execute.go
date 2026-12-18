@@ -25,6 +25,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	historyBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
 	var calls, seq int
 	var recent []string
+	var pending []Turn
 	// A worker handed files can read their stored text even without other tools.
 	fileIDs, _ := r.workers.AttachmentIDs(ctx, worker.ID)
 	canRead := len(worker.Definition.Tools) > 0 || len(fileIDs) > 0
@@ -39,6 +40,9 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		if stopped {
 			return outcome{status: workers.Stopped, output: progress.String(), cause: ErrStopped}
+		}
+		if len(guidanceIDs) > 0 || len(skillState.pending) > 0 {
+			pending = nil
 		}
 		if err := ctx.Err(); err != nil {
 			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
@@ -107,13 +111,17 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			skillState.pending = nil
 			return modelErr
 		}
-		if len(skillIndex) > 0 {
+		if len(pending) > 0 && (!request.WrapUp || pending[0].Complete != nil) {
+			turn, pending = pending[0], pending[1:]
+		} else if len(skillIndex) > 0 {
+			pending = nil
 			names := make([]string, 0, len(skillIndex))
 			for _, entry := range skillIndex {
 				names = append(names, entry.Tool)
 			}
 			err = r.dispatcher.WithAuthorizedNames(ctx, worker.ID, names, infer)
 		} else {
+			pending = nil
 			err = infer()
 		}
 		if !utf8.ValidString(turn.Partial) {
@@ -140,6 +148,14 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		if err := ctx.Err(); err != nil {
 			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: err}
+		}
+		if len(turn.Calls) > 0 {
+			batch, batchErr := expandCallBatch(turn, def.Tools, usedCallIDs, calls)
+			if batchErr != nil {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: batchErr}
+			}
+			turn = batch[0]
+			pending = append(batch[1:], pending...)
 		}
 		if turn.Reasoning != "" {
 			if !utf8.ValidString(turn.Reasoning) {
@@ -264,6 +280,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), cause: ErrLimited}
 		}
 		if callErr != nil {
+			pending = nil
 			if errors.Is(callErr, ErrLimited) {
 				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: callErr}
 			}
@@ -304,6 +321,61 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			}
 		}
 	}
+}
+
+// expandCallBatch validates all calls before execution and makes single-call
+// turns so the normal stop, permission, budget and result checks stay in use.
+func expandCallBatch(turn Turn, tools []string, used map[string]struct{}, calls int) ([]Turn, error) {
+	count := len(turn.Calls)
+	if turn.Complete != nil {
+		count++
+	}
+	if turn.Call != nil || len(turn.Calls) == 0 || count > 16 {
+		return nil, errors.New("model returned an invalid call batch")
+	}
+	reserved := make(map[string]struct{}, len(used)+len(turn.Calls))
+	for id := range used {
+		reserved[id] = struct{}{}
+	}
+	for _, call := range turn.Calls {
+		if call.ToolCallID == "" {
+			continue
+		}
+		if !toolcallid.Valid(call.ToolCallID) {
+			return nil, errors.New("model returned an invalid tool-call ID")
+		}
+		if _, exists := reserved[call.ToolCallID]; exists {
+			return nil, toolcallid.ErrCollision
+		}
+		reserved[call.ToolCallID] = struct{}{}
+	}
+	batch := make([]Turn, 0, len(turn.Calls)+1)
+	for i, call := range turn.Calls {
+		if !allowed(tools, call.Name) {
+			return nil, errors.New("invalid or unauthorized tool call")
+		}
+		args, err := canonicalArgs(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		call.Arguments = args
+		if call.ToolCallID == "" {
+			call.ToolCallID = toolcallid.UniqueWorkerFallback(calls+i+1, reserved)
+			reserved[call.ToolCallID] = struct{}{}
+		}
+		batch = append(batch, Turn{Call: &call})
+	}
+	if turn.Complete != nil {
+		final := turn.Complete
+		if !utf8.ValidString(final.Output) || !utf8.ValidString(final.Summary) ||
+			strings.TrimSpace(final.Output) == "" || strings.TrimSpace(final.Summary) == "" ||
+			len(final.Output) > maxOutputBytes || len(final.Summary) > maxSummaryBytes {
+			return nil, errors.New("model returned an invalid completion")
+		}
+		batch = append(batch, Turn{Complete: final})
+	}
+	batch[0].Reasoning = turn.Reasoning
+	return batch, nil
 }
 
 // maxToolFailures is how many tool calls in a row may fail before the worker

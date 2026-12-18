@@ -100,9 +100,11 @@ type ConversationCall struct {
 	Arguments  []byte
 }
 
-// ConversationTurn contains exactly one internal call or final answer.
+// ConversationTurn contains calls to execute in order, or a final answer.
 type ConversationTurn struct {
-	Call   *ConversationCall
+	Call *ConversationCall
+	// Calls is a batch; it cannot be combined with Call or Answer.
+	Calls  []ConversationCall
 	Answer string
 	// Narration is optional text the model wrote before a call. It is kept in
 	// the conversation so the user can read it and the model sees it again.
@@ -241,6 +243,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 	}()
 	var modelCalls, toolCalls int
 	var recent []string
+	var pending []ConversationCall
 	for {
 		settings, err := l.instructions.Get(runCtx)
 		if err != nil {
@@ -315,26 +318,44 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 			return "", fmt.Errorf("%w: user instructions exceed conversation context", ErrLoopLimit)
 		}
-		if _, err := l.importInboxWithBudget(runCtx, id, messageBudget, instructionBytes); err != nil {
+		imported, err := l.importInboxWithBudget(runCtx, id, messageBudget, instructionBytes)
+		if err != nil {
 			return "", err
+		}
+		if imported > 0 {
+			pending = nil
 		}
 		messages, err := l.contextMessagesWithBudget(runCtx, id, messageBudget, instructionBytes)
 		if err != nil {
 			return "", err
 		}
-		if modelCalls >= l.config.MaxModelCalls {
-			return "", spentError("model calls")
+		var turn ConversationTurn
+		if len(pending) > 0 {
+			turn.Call = &pending[0]
+			pending = pending[1:]
+		} else {
+			if modelCalls >= l.config.MaxModelCalls {
+				return "", spentError("model calls")
+			}
+			modelCalls++
+			tools, toolsErr := l.tools(runCtx)
+			if toolsErr != nil {
+				return "", toolsErr
+			}
+			turn, err = l.model.Next(runCtx, ConversationRequest{
+				UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText,
+				WorkspaceLibraryContext: workspaceLibraryContext,
+				Messages:                messages, Tools: tools, Images: l.newestImages(runCtx, messages),
+			})
+			if err == nil && len(turn.Calls) > 0 {
+				err = l.validateCallBatch(runCtx, id, turn)
+				if err == nil {
+					turn.Call = &turn.Calls[0]
+					pending = turn.Calls[1:]
+					turn.Calls = nil
+				}
+			}
 		}
-		modelCalls++
-		tools, err := l.tools(runCtx)
-		if err != nil {
-			return "", err
-		}
-		turn, err := l.model.Next(runCtx, ConversationRequest{
-			UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText,
-			WorkspaceLibraryContext: workspaceLibraryContext,
-			Messages:                messages, Tools: tools, Images: l.newestImages(runCtx, messages),
-		})
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 				return "", spentError("time")
@@ -391,6 +412,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				runCtx, id, owner, "assistant", "", turn.Narration, "", nil, messageBudget, instructionBytes,
 			)
 			if errors.Is(err, errInterrupted) {
+				pending = nil
 				continue
 			}
 			if err != nil {
@@ -401,6 +423,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			runCtx, id, owner, kind, name, content, callID, precondition, messageBudget, instructionBytes,
 		)
 		if errors.Is(err, errInterrupted) {
+			pending = nil
 			continue
 		}
 		if err != nil {
@@ -442,7 +465,35 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 			return "", fmt.Errorf("internal operation failed: %w", callErr)
 		}
+		if callErr != nil {
+			pending = nil
+		}
 	}
+}
+
+// validateCallBatch rejects malformed or colliding calls before any batch
+// operation runs. Per-call permission and budget checks still run at dispatch.
+func (l *Loop) validateCallBatch(ctx context.Context, id string, turn ConversationTurn) error {
+	if turn.Call != nil || turn.Answer != "" || len(turn.Calls) > 16 {
+		return errors.New("model returned an invalid call batch")
+	}
+	_, used, err := conversationCallIDs(ctx, l.db, id)
+	if err != nil {
+		return err
+	}
+	for _, call := range turn.Calls {
+		if !toolcallid.Valid(call.ToolCallID) {
+			return errors.New("model returned an invalid batch tool-call ID")
+		}
+		if _, exists := used[call.ToolCallID]; exists {
+			return toolcallid.ErrCollision
+		}
+		used[call.ToolCallID] = struct{}{}
+		if _, err := l.canonicalCall(call.Name, call.Arguments); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // canonicalCall validates and normalizes a bounded JSON object for loop detection.
