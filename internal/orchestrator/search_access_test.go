@@ -234,6 +234,10 @@ func TestSearchSharedLibraryFile(t *testing.T) {
 	if out := find(); len(out.Hits) != 1 {
 		t.Fatalf("non-member chat: %#v", out.Hits)
 	}
+	raw, _, err = f.loop.dispatchForConversation(ctx, f.conv, "list_library", []byte(`{"limit":10}`))
+	if err != nil || !strings.Contains(raw, file.ID) {
+		t.Fatalf("list from non-member chat: %s %v", raw, err)
+	}
 	if _, _, err := f.loop.dispatchForConversation(ctx, f.conv, "read_library", []byte(`{"file_id":"`+file.ID+`","start":1,"count":1}`)); err != nil {
 		t.Fatalf("non-member read: %v", err)
 	}

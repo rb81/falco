@@ -402,15 +402,15 @@ const tagged = `EXISTS (SELECT 1 FROM library_file_workspaces t WHERE t.file_id 
 // global is the SQL for "file f has no tag".
 const global = `NOT EXISTS (SELECT 1 FROM library_file_workspaces t WHERE t.file_id = f.id)`
 
-// Visible limits a listing to what a chat may see. The zero value is the
-// "no workspace" chat: global files only.
+// Visible limits a listing or read to a workspace view. Chat tools use All
+// because workspace tags organize files rather than restrict access.
 type Visible struct {
-	// Workspace adds that workspace's files to the global ones.
+	// Workspace adds that workspace's files to the global ones unless Only is set.
 	Workspace string
-	// All shows every file (the Library page, which belongs to the user).
+	// All shows every file, as used by chat tools and the Library page.
 	All bool
-	// Only narrows the listing to exactly one tag: the Workspace's own files, or
-	// the global ones when Workspace is empty. It is for the settings screens.
+	// Only narrows the listing to exactly one tag: Workspace's files, or the
+	// global ones when Workspace is empty. It is for settings screens.
 	Only bool
 }
 

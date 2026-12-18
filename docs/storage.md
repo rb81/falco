@@ -1,8 +1,9 @@
-<!-- Describes shared SQLite migrations and result storage. -->
-# Results storage
+<!-- Describes shared SQLite storage and migrations. -->
+# SQLite storage
 
-The results package stores result metadata and text in SQLite. It is an
-internal component; no application or user interface is available yet.
+The shared storage package opens the SQLite database and applies migrations.
+Worker result metadata is stored there, while result text is kept in the
+content store; see [results](results.md) and [content](content.md).
 
 Each result belongs to a task and records its source tool, creation time,
 stored byte count, chunk count and completion state. Text is split into
@@ -15,10 +16,10 @@ exceeding the chunk count returns an error without saving a partial record.
 
 `Info` returns metadata; `Read` retrieves numbered chunks; `Search` matches
 literal keyword terms using SQLite FTS5. Search results and reads are limited
-to 100 chunks per call and support paging. Search is keyword-only. Save and
-indexing happen in one transaction. This package does not yet expose deletion,
-embedding search, access control, backups or a UI. Conversation transcript
-search is described in the [message inbox](inbox.md).
+to 100 chunks per call and support paging. `results` is an internal package;
+the content store provides keyword indexing, and the embedding service adds
+meaning search in the background. Conversation transcript search is described
+in the [message inbox](inbox.md).
 
 The shared storage package opens the database and applies migrations
 atomically. Version 25 adds `voice_prefs` (one row of voice choices); version 40 adds `plugin_records` (see [plugin records](plugin-records.md#storage)); version 39 adds `agent_thoughts` and `thought_prefs` (see [orchestrator](orchestrator.md#agent-thoughts)); version 2 adds worker records; version 3 moves worker guidance to

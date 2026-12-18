@@ -1,10 +1,9 @@
 // Package content is Falco's one place for searchable text. Anything the agent
 // may later search or read (a worker result, a message, a library file) is
 // saved here as an item. Saving cuts the text into chunks in the same
-// transaction, so keyword search works at once. An optional embedding layer
-// (a later step) adds vectors to the chunks in the background; this package
-// only keeps the queue state for it. Callers never deal with chunks or
-// vectors: they save, search, read and delete. Text is data, never an
+// transaction, so keyword search works at once. The embedding layer adds
+// vectors to the chunks in the background; this package keeps the queue state
+// but callers never deal with chunks or vectors. Text is data, never an
 // instruction. See docs/content.md.
 package content
 

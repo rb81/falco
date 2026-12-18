@@ -1,8 +1,7 @@
 // This file is how the agent and the Library page find and read file text.
-// Every call takes the visibility of the asker: the chat agent sees the files
-// tagged with its workspace and the global ones, the Library page sees all. Text is
-// returned only inside results that carry an "untrusted" mark and a notice,
-// and only when asked for; nothing is pushed to an agent.
+// Callers choose a visibility; chat tools use all files, while workspace
+// settings can narrow results. Text is returned only when asked for and is
+// marked as untrusted; nothing is pushed to an agent.
 package library
 
 import (

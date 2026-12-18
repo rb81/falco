@@ -124,14 +124,12 @@ can also be delayed by an uncertain conversation or context limits. See
 
 The chat part of `search` (`this_chat`, `all_chats`) searches durable messages
 (user, assistant and review turns, not tool calls or tool results), newest
-first. `all_chats` covers the chats of the same workspace (or the chats without
-one); if all words find nothing, any one word may match. Each hit has at most
+first. `all_chats` covers every chat, regardless of workspace; if all words
+find nothing, any one word may match. Each hit has at most
 1,024 bytes of untrusted excerpt text and names its chat; `read_chat` reads the
 turns around it. Search is keyword-only and uses the [inbox search](inbox.md)
 rules; pending messages are not searchable until imported. This remains an
-internal operation with no network endpoint.
-Future application integration must enforce conversation authorization and
-secret redaction before exposing search or its results.
+internal operation with no standalone network endpoint.
 
 The pure [Chat Completions codec](chat-completions.md) maps this request and
 turn contract to bounded non-streaming protocol JSON. It does not choose a
