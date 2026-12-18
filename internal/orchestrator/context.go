@@ -533,17 +533,6 @@ func reloadableHit(h SearchAreaHit) bool {
 	return false
 }
 
-// reloadHint tells the model how to read a pruned hit again.
-func reloadHint(area string) string {
-	switch area {
-	case areaLibrary:
-		return "use read_library with id and number."
-	case areaThisChat, areaAllChats:
-		return "use read_chat with chat_id and id."
-	}
-	return "use read_result with id and number."
-}
-
 // searchHitStillStored checks the stored text still begins with, or for a chat
 // turn still contains, the excerpt the model saw, so a pruned hit is never
 // pointed at text that changed or is gone.
@@ -669,8 +658,9 @@ func resultPlaceholder(name, arguments, content string) (string, bool) {
 				return "", false
 			}
 			reloadable++
-			out.Hits[i].Excerpt = "Excerpt omitted from context; " + reloadHint(out.Hits[i].Area)
-			out.Hits[i].ExcerptTruncated = true
+			text, truncated := excerpt(out.Hits[i].Excerpt, 240)
+			out.Hits[i].Excerpt = text
+			out.Hits[i].ExcerptTruncated = out.Hits[i].ExcerptTruncated || truncated
 		}
 		if reloadable == 0 {
 			return "", false

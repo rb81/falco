@@ -519,10 +519,8 @@ func TestReadChat(t *testing.T) {
 	}
 }
 
-// TestContextPrunesSearchOutput checks old `search` answers lose the excerpts
-// that can be read again (stored results, library files, chat turns), keep
-// those that cannot (mail, plugin data), and that the stored history is
-// untouched.
+// TestContextPrunesSearchOutput checks old answers retain short excerpts and
+// stored history is untouched when reloadable excerpts are shortened.
 func TestContextPrunesSearchOutput(t *testing.T) {
 	ctx := context.Background()
 	f := newSearchFixture(t)
@@ -594,8 +592,11 @@ func TestContextPrunesSearchOutput(t *testing.T) {
 				t.Fatalf("%s excerpt must stay: %#v", h.Area, h)
 			}
 		default:
-			if !strings.HasPrefix(h.Excerpt, "Excerpt omitted") || !h.ExcerptTruncated || h.ID == "" {
-				t.Fatalf("%s excerpt not pruned: %#v", h.Area, h)
+			if !strings.Contains(h.Excerpt, "needle") || len(h.Excerpt) > 240 || h.ID == "" {
+				t.Fatalf("%s excerpt not retained: %#v", h.Area, h)
+			}
+			if h.Area == areaAllChats && strings.HasPrefix(h.Excerpt, "needle padding") && !h.ExcerptTruncated {
+				t.Fatalf("long chat excerpt not marked truncated: %#v", h)
 			}
 		}
 	}
@@ -610,6 +611,32 @@ func TestContextPrunesSearchOutput(t *testing.T) {
 		if m.Kind == "tool" && m.Name == "search" && m.Content != raw {
 			t.Fatal("stored search answer was changed")
 		}
+	}
+}
+
+// TestSearchPlaceholderKeepsExcerpt checks pruning retains a bounded UTF-8 excerpt.
+func TestSearchPlaceholderKeepsExcerpt(t *testing.T) {
+	original := SearchOutput{Hits: []SearchAreaHit{
+		{Area: areaLibrary, ID: "file", Number: 1, Excerpt: strings.Repeat("é", 200)},
+		{Area: areaAllChats, ID: "1", ChatID: "chat", Excerpt: "short excerpt"},
+	}}
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeholder, ok := resultPlaceholder("search", `{"query":"topic","mode":"meaning","limit":2}`, string(raw))
+	if !ok {
+		t.Fatal("search result was not recognized")
+	}
+	var result SearchOutput
+	if err := json.Unmarshal([]byte(placeholder), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Hits[0].Excerpt != strings.Repeat("é", 120) || !result.Hits[0].ExcerptTruncated {
+		t.Fatalf("long excerpt: %+v", result.Hits[0])
+	}
+	if result.Hits[1].Excerpt != "short excerpt" || result.Hits[1].ExcerptTruncated {
+		t.Fatalf("short excerpt: %+v", result.Hits[1])
 	}
 }
 
