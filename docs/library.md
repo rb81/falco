@@ -25,7 +25,7 @@ Chat attachments use the same PDF reader (`attachments.ExtractPDF`).
 
 ## Storage and indexing (`internal/library`)
 
-Table `library_files` (migration 42) keeps the original bytes, so a file can be re-indexed without uploading it again. There is no endpoint that returns the original.
+Table `library_files` (migration 42) keeps the original bytes, so a file can be re-indexed, viewed or downloaded without uploading it again.
 
 - **Limits:** 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per file. Usage against the quota is shown to the user. Names are labels only (folders and control characters are removed); they are never used as paths.
 - **Type** is decided by the bytes. Unsupported and legacy files are refused on upload.
@@ -57,6 +57,7 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 | `GET /api/library?offset&limit&workspace` | files (newest first, at most 500), `files_total`, `files_matching`, `bytes`, `quota`, `max_file_bytes`. `workspace` is a workspace id (only its files) or `global` (only global files); without it every file is listed |
 | `POST /api/library?name&workspace` | 201 with the file, or 200 with `duplicate: true`; `tags_changed` says whether a duplicate gained a tag |
 | `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword or meaning |
+| `GET /api/library/{id}/content` | downloads the original; `?view=1` previews PDF and text files, and downloads other formats |
 | `PUT /api/library/{id}` | body is exactly one of `{"workspaces":["id",...]}` (replace the tags), `{"global":true}`, or `{"remove_workspace":"id","when_last":"delete"}` (or `"global"`). Answers `{"file":...,"deleted":bool}`. Removing a file's only tag without `when_last` is 409 |
 | `POST /api/library/{id}/reindex` | queues the file again |
 | `DELETE /api/library/{id}` | removes the file |
@@ -65,6 +66,6 @@ Files in lists carry `global` and `workspaces` (ids). Errors: 413 too large, 415
 
 The Library page (sidebar, below Contacts) is laid out like Tasks and Contacts: a page head with Add files, a drop zone with the workspace to add to, a Search card (exact words, meaning or automatic), and a Files section whose heading shows the file count and space used against the quota. Each table row shows the name, status (Queued, Processing, Ready, Failed; Indexing while search by meaning is still being prepared; hover for what each means), type, size, **Used in** (one button whose text is the value, Global or the workspace names; it opens a checkbox group where Global clears and disables the workspace boxes) and actions: Delete, plus **Try again** on failed files only. Failed, cut-short and orphaned files get a notice above the table. The page refreshes while files are being processed.
 
-The agent can cite a Library file in chat as `ref:file/ID`; the card shows its name, type, size and status (the original is not offered for download).
+The Library table and a `ref:file/ID` chat card offer the original for download; PDF and text files can also be viewed. Downloads use `nosniff` and a restrictive content security policy.
 
 The workspace settings dialog also has a **Library files** section. It lists that workspace's files with their status and chips, adds files tagged with the workspace, moves a global file in, makes a file global, removes the file from this workspace (a last tag asks: make it global, or delete), and deletes files. Chats can access all Library files.

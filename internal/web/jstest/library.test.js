@@ -19,7 +19,7 @@ const w = dom.window;
 const ctx = dom.getInternalVMContext();
 w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); }; // jsdom lacks it
 w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
-for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "library.js"]) {
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "library.js", "refs.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
 let n = 0;
@@ -52,10 +52,19 @@ w.api = async (method, url, body) => {
   check(rows[1].textContent.includes("Failed"), "failed status shown");
   check(root.textContent.includes("bad.docx: Password protected"), "failure reason shown in a notice");
   check(rows[0].querySelector('button[aria-label="Delete report.pdf"]') && !rows[0].querySelector('button[aria-label^="Try processing"]'), "a ready file has Delete but no retry");
+  check(rows[0].querySelector('a[aria-label="View report.pdf"]').getAttribute("href") === "/api/library/f1/content?view=1", "PDF has a view link");
+  check(rows[0].querySelector('a[download]').getAttribute("href") === "/api/library/f1/content", "file has a download link");
+  check(!rows[1].querySelector('a[aria-label="View bad.docx"]') && rows[1].querySelector('a[download]'), "Office files download without an inline preview");
   check(rows[1].querySelector('button[aria-label="Try processing bad.docx again"]'), "a failed file has a labelled Try again");
   check(!text.includes("Reading") && !text.includes("Change"), "no vague Reading or Change wording");
   check(root.querySelector(".dropzone") && root.querySelector('input[type="file"]'), "drop zone and file picker exist");
   check(root.querySelector('[role="search"]'), "search form exists");
+
+  w.refViewer({ type: "file", title: "report.pdf", media: { kind: "file", name: "report.pdf", url: "/api/library/f1/content", preview_url: "/api/library/f1/content?view=1" } });
+  const fileDialog = w.document.querySelector("dialog");
+  check(fileDialog.querySelector('a[href="/api/library/f1/content?view=1"]'), "chat file card has a view link");
+  check(fileDialog.querySelector('a[download][href="/api/library/f1/content"]'), "chat file card has a download link");
+  fileDialog.querySelector("button.primary").click();
 
   // "Used in" is one button whose text is the value.
   const scope = (row) => row.querySelector(".scope-text").textContent;

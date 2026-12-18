@@ -143,8 +143,7 @@ func fileCard(ctx context.Context, store *attachments.Store, lib *library.Store,
 	return c, nil
 }
 
-// libraryCard describes a Library file: its name, type, size and whether the
-// agent can read it yet. The original is not offered for download.
+// libraryCard describes a Library file and links to its stored original.
 func libraryCard(ctx context.Context, lib *library.Store, id string) (refs.Card, error) {
 	if lib == nil {
 		return refs.Card{}, refs.ErrNotFound
@@ -157,9 +156,13 @@ func libraryCard(ctx context.Context, lib *library.Store, id string) (refs.Card,
 		return refs.Card{}, err
 	}
 	status := map[string]string{"ready": "Ready", "failed": "Failed: " + f.Reason, "converting": "Processing", "queued": "Queued"}[f.Status]
+	media := &refs.Media{Kind: "file", Name: f.Name, Size: int(f.Size), URL: "/api/library/" + f.ID + "/content"}
+	if f.Format == "pdf" || f.Format == "text" {
+		media.PreviewURL = media.URL + "?view=1"
+	}
 	return refs.Card{
 		Title: f.Name, Subtitle: "Library file",
 		Fields: []refs.Field{{Label: "Type", Value: strings.ToUpper(f.Format)}, {Label: "Size", Value: fmt.Sprintf("%d KB", (f.Size+1023)/1024)}, {Label: "Status", Value: status}},
-		Media:  &refs.Media{Kind: "file", Name: f.Name, Size: int(f.Size)},
+		Media:  media,
 	}, nil
 }

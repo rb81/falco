@@ -135,6 +135,9 @@ func TestFileRefResolvesLibraryFiles(t *testing.T) {
 	if err != nil || c.Title != "notes.txt" || c.Subtitle != "Library file" || c.Media == nil || c.Media.Kind != "file" {
 		t.Fatalf("library card: %+v, %v", c, err)
 	}
+	if c.Media.URL != "/api/library/"+f.ID+"/content" || c.Media.PreviewURL != c.Media.URL+"?view=1" {
+		t.Fatalf("library links: %+v", c.Media)
+	}
 	if _, err := fileCard(ctx, nil, lib, "nope"); !errors.Is(err, refs.ErrNotFound) {
 		t.Fatalf("unknown id: %v", err)
 	}

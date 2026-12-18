@@ -7,12 +7,8 @@
 // Rules this package enforces:
 //   - limits: 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per
 //     file, and the same bytes are stored once (dedupe by hash);
-//   - scope: a file is global (no tags) or tagged with one or more workspaces,
-//     kept as rows of library_file_workspaces. A chat in workspace W sees the
-//     files tagged W and the global ones; a chat with no workspace sees global
-//     files only. Scope is applied in every read, so a tool cannot reach other
-//     files. The indexed text carries no tag, so changing tags needs no
-//     re-indexing (content.ScopeFilter reads the tag table for this kind);
+//   - workspace tags are kept as rows of library_file_workspaces. Callers may
+//     filter listings by tag, while chat tools can reach every Library file;
 //   - nothing is sent to an agent or worker on its own, and file text is
 //     always labelled untrusted data;
 //   - deleting a file removes the original, its text, chunks and vectors in
@@ -338,6 +334,21 @@ func (s *Store) Get(ctx context.Context, id string) (File, error) {
 		return File{}, err
 	}
 	return files[0], nil
+}
+
+// Original returns a file's stored bytes and the metadata needed to serve them.
+func (s *Store) Original(ctx context.Context, id string) (File, []byte, error) {
+	var f File
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, format, size, data FROM library_files WHERE id = ?`, id).
+		Scan(&f.ID, &f.Name, &f.Format, &f.Size, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return File{}, nil, fmt.Errorf("read library original: %w", err)
+	}
+	return f, data, nil
 }
 
 // WorkspaceRef names one workspace a file is tagged with.

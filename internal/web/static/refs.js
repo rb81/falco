@@ -65,6 +65,7 @@ function refViewer(card) {
     card.body ? h("pre", { class: "msg-text ref-body" }, card.body) : null,
     card.truncated ? h("p", { class: "hint" }, "Only the first part is shown.") : null,
     dialogFoot(
-      card.media && card.media.kind === "image" ? h("a", { class: "btn", href: card.media.url, download: card.media.name }, icon("download"), h("span", {}, "Download")) : null,
+      card.media && card.media.preview_url ? h("a", { class: "btn", href: card.media.preview_url, target: "_blank", rel: "noopener noreferrer" }, "View") : null,
+      card.media && card.media.url ? h("a", { class: "btn", href: card.media.url, download: card.media.name }, icon("download"), h("span", {}, "Download")) : null,
       button("Close", () => done(null), "primary"))), true);
 }

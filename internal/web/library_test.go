@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -117,6 +118,58 @@ func TestLibraryAPI(t *testing.T) {
 	}
 	if code, _ = do("DELETE", "/api/library/"+id, ""); code != 404 {
 		t.Fatalf("delete twice: %d", code)
+	}
+}
+
+// TestLibraryOriginal checks safe downloads and text previews of stored bytes.
+func TestLibraryOriginal(t *testing.T) {
+	_, lib, _ := libraryHarness(t)
+	f, _, err := lib.Add(context.Background(), `report".txt`, []byte("<script>alert(1)</script>"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{d: Deps{Library: lib}}
+	mux := http.NewServeMux()
+	s.libraryRoutes(mux)
+	request := func(method, path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		return rec
+	}
+	path := "/api/library/" + f.ID + "/content"
+	for _, tc := range []struct {
+		path, contentType, disposition string
+	}{
+		{path, "application/octet-stream", "attachment"},
+		{path + "?view=1", "text/plain; charset=utf-8", "inline"},
+	} {
+		r := request("GET", tc.path)
+		if r.Code != http.StatusOK || r.Body.String() != "<script>alert(1)</script>" ||
+			r.Header().Get("Content-Type") != tc.contentType ||
+			!strings.HasPrefix(r.Header().Get("Content-Disposition"), tc.disposition+";") ||
+			r.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			r.Header().Get("Content-Security-Policy") != artifactCSP ||
+			r.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("original %s: %d %#v %q", tc.path, r.Code, r.Header(), r.Body.String())
+		}
+		_, params, err := mime.ParseMediaType(r.Header().Get("Content-Disposition"))
+		if err != nil || params["filename"] != f.Name {
+			t.Fatalf("filename: %q, %v", r.Header().Get("Content-Disposition"), err)
+		}
+	}
+	pdf, _, err := lib.Add(context.Background(), "sample.pdf", []byte("%PDF-1.4\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := request("GET", "/api/library/"+pdf.ID+"/content?view=1"); r.Code != http.StatusOK ||
+		r.Header().Get("Content-Type") != "application/pdf" || !strings.HasPrefix(r.Header().Get("Content-Disposition"), "inline;") {
+		t.Fatalf("PDF preview: %d %#v", r.Code, r.Header())
+	}
+	if r := request("HEAD", path); r.Code != http.StatusOK || r.Body.Len() != 0 {
+		t.Fatalf("HEAD: %d %q", r.Code, r.Body.String())
+	}
+	if r := request("GET", "/api/library/missing/content"); r.Code != http.StatusNotFound {
+		t.Fatalf("missing file: %d", r.Code)
 	}
 }
 

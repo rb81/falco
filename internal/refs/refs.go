@@ -42,10 +42,11 @@ type Field struct {
 // Media is a file the card can show. Kind "image" is drawn in the dialog;
 // anything else is offered as a plain note. URL is always a same-origin path.
 type Media struct {
-	Kind string `json:"kind"`
-	URL  string `json:"url,omitempty"`
-	Name string `json:"name"`
-	Size int    `json:"size,omitempty"`
+	Kind       string `json:"kind"`
+	URL        string `json:"url,omitempty"`
+	PreviewURL string `json:"preview_url,omitempty"`
+	Name       string `json:"name"`
+	Size       int    `json:"size,omitempty"`
 }
 
 // Card is the neutral description of one item. Every text is plain text: the

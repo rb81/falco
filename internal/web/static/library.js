@@ -89,9 +89,9 @@ function libTagsDialog(f) {
     for (const b of boxes) b.box.box.addEventListener("change", sync);
     sync();
     const form = h("form", { class: "dialog-body" }, slot,
-      h("fieldset", { class: "group stack" }, h("legend", {}, "Chats that can use this file"),
+      h("fieldset", { class: "group stack" }, h("legend", {}, "Workspace links"),
         globalBox.el, boxes.map((b) => b.box.el),
-        h("p", { class: "hint" }, "Chats in a chosen workspace can read the file. Global files are available in every chat. To stop sharing a file, delete it.")),
+        h("p", { class: "hint" }, "All chats can search and read Library files. Workspace links organise them.")),
       dialogFoot(button("Cancel", () => done(null), "ghost"), save));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -150,7 +150,10 @@ function libTable(files, opts) {
     { label: "Type", cls: "muted", cell: (f) => LIB_TYPES[f.format] || f.format },
     { label: "Size", cls: "num", cell: (f) => libSize(f.size) },
     { label: "Used in", cell: (f) => (opts.fixed ? libTags(f) : scope(f)) },
-    { label: "Actions", cls: "actions", cell: (f) => [opts.extra ? opts.extra(f) : null, retry(f), remove(f)] },
+    { label: "Actions", cls: "actions", cell: (f) => [
+      f.format === "pdf" || f.format === "text" ? h("a", { class: "btn small ghost", href: "/api/library/" + f.id + "/content?view=1", target: "_blank", rel: "noopener noreferrer", "aria-label": "View " + f.name }, "View") : null,
+      h("a", { class: "btn small ghost", href: "/api/library/" + f.id + "/content", download: f.name, "aria-label": "Download " + f.name }, "Download"),
+      opts.extra ? opts.extra(f) : null, retry(f), remove(f)] },
   ];
   return dataTable(cols, files, { caption: "Library files" });
 }

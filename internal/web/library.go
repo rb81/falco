@@ -1,13 +1,14 @@
 // This file serves the Library API: adding, listing, searching, re-indexing,
 // retagging and deleting the user's reference files. A file is global or
 // tagged with one or more workspaces. The body of an upload is the raw file;
-// its name and optional workspace travel in the query. There is
-// no endpoint that returns an original file. See docs/library.md.
+// its name and optional workspace travel in the query. Originals can be
+// downloaded or viewed safely. See docs/library.md.
 package web
 
 import (
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,9 +22,40 @@ func (s *Server) libraryRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/library", s.listLibrary)
 	m.HandleFunc("POST /api/library", s.addLibraryFile)
 	m.HandleFunc("GET /api/library/search", s.searchLibrary)
+	m.HandleFunc("GET /api/library/{id}/content", s.getLibraryOriginal)
 	m.HandleFunc("PUT /api/library/{id}", s.tagLibraryFile)
 	m.HandleFunc("DELETE /api/library/{id}", s.deleteLibraryFile)
 	m.HandleFunc("POST /api/library/{id}/reindex", s.reindexLibraryFile)
+}
+
+// getLibraryOriginal sends the original as a download, or safely previews text
+// and PDF files when explicitly requested.
+func (s *Server) getLibraryOriginal(w http.ResponseWriter, r *http.Request) {
+	f, data, err := s.d.Library.Original(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	contentType, disposition := "application/octet-stream", "attachment"
+	if r.URL.Query().Get("view") == "1" {
+		switch f.Format {
+		case "pdf":
+			contentType, disposition = "application/pdf", "inline"
+		case "text":
+			contentType, disposition = "text/plain; charset=utf-8", "inline"
+		}
+	}
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Length", strconv.Itoa(len(data)))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", artifactCSP)
+	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
+	h.Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
 }
 
 // libraryFileJSON is the public description of one file (no bytes, no text).
@@ -152,8 +184,7 @@ func (s *Server) addLibraryFile(w http.ResponseWriter, r *http.Request) {
 	s.json(w, status, map[string]any{"file": s.toLibraryJSON(up.File), "duplicate": up.Duplicate, "tags_changed": up.TagsChanged})
 }
 
-// searchLibrary searches all files by keyword, meaning or both. The page sees
-// every file; the agent tools see only a chat's workspace plus global files.
+// searchLibrary searches all files by keyword, meaning or both.
 func (s *Server) searchLibrary(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	offset, limit := 0, 10
