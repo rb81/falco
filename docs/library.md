@@ -42,7 +42,7 @@ Removing a file's last tag never deletes or globalises it silently: the API need
 
 ### Deleting a workspace
 
-The user must choose what happens to the files that belong only to this workspace: delete them, or keep them as global files. Files shared with other workspaces just lose this tag, with no question. The API refuses the delete with 409 until `?library=delete` or `?library=promote` is given (only needed when some file belongs only to it; `GET /api/workspaces/{id}` reports `library_files`).
+Deleting a workspace keeps its files and removes its tag. Files with no remaining tags become global.
 
 ## Agent tools
 

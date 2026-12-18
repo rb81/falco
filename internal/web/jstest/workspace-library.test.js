@@ -3,7 +3,7 @@
 // uploads tagged with the workspace (and tells about duplicates), moves a global
 // file in, shows tag chips, removes this workspace's tag from a shared file at
 // once and from a file's last tag only after a delete-or-global choice, makes a
-// file global, deletes one, and asks about orphaned files when the workspace is deleted. It needs the jsdom package; without it the test prints
+// file global, deletes one, and keeps files when the workspace is deleted. It needs the jsdom package; without it the test prints
 // "skipped" and passes.
 "use strict";
 const fs = require("fs");
@@ -141,7 +141,7 @@ w.confirmDialog = async () => true;
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/g1" && c[2].remove_workspace === "w1" && c[2].when_last === "global"), "choice is sent as when_last");
 
-  // Deleting the workspace: only files that belong to it alone need a choice.
+  // Deleting the workspace keeps its files and uses one confirmation.
   ev("globalThis.Convs = { load() {} }");
   let orphans = 2;
   const base = w.api;
@@ -156,20 +156,11 @@ w.confirmDialog = async () => true;
     [...w.document.querySelectorAll("dialog button")].find((b) => b.textContent === "Delete workspace").click();
     await tick(); await tick();
   };
-  await openDelete();
-  let dlgs = [...w.document.querySelectorAll("dialog")];
-  let ask = dlgs[dlgs.length - 1];
-  check(ask.textContent.includes("2 Library files belong only to this workspace") && ask.textContent.includes("shared with other workspaces just leave"), "delete asks about the orphaned files: " + ask.textContent);
-  [...ask.querySelectorAll("button")].find((b) => b.textContent === "Keep files as global").click();
-  await tick(); await tick();
-  check(calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1?library=promote"), "promote choice is sent");
-  [...w.document.querySelectorAll("dialog")].forEach((d) => d.remove());
-  orphans = 0;
   let asked = "";
   w.confirmDialog = async (t) => { asked = t; return true; };
   calls.length = 0;
   await openDelete();
-  check(asked === "Delete this workspace?" && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1"), "no orphaned files: plain confirm, no library choice");
+  check(asked === "Delete this workspace?" && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1"), "workspace deletion keeps files with a plain confirmation");
 
   console.log("workspace-library.test.js: " + n + " checks passed");
   process.exit(0);

@@ -67,7 +67,7 @@ export default {
 - Plugin calls see **only** their own scope: a call in workspace W reads and
   writes W's records; a call without a workspace reads and writes global ones.
   The same id can exist once per scope.
-- Deleting a workspace deletes its records. Removing a plugin or an instance
+- Deleting a workspace keeps its records. Removing a plugin or an instance
   deletes all of its records and their search entries.
 
 ## Storage

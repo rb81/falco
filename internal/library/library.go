@@ -667,8 +667,7 @@ const orphans = `id IN (SELECT t.file_id FROM library_file_workspaces t WHERE t.
 	AND NOT EXISTS (SELECT 1 FROM library_file_workspaces o WHERE o.file_id = t.file_id AND o.workspace_id <> t.workspace_id))`
 
 // CountWorkspace counts the files that deleting a workspace would leave with
-// no tag, in a transaction or not. Workspace deletion asks the user what to do
-// with them. Files with other tags only lose this one and are not counted.
+// no tag, in a transaction or not. Files with other tags are not counted.
 func CountWorkspace(ctx context.Context, q querier, workspace string) (int, error) {
 	var n int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM library_files WHERE `+orphans, workspace).Scan(&n); err != nil {
@@ -679,8 +678,7 @@ func CountWorkspace(ctx context.Context, q querier, workspace string) (int, erro
 
 // PurgeWorkspaceTx deletes the files tagged only with a workspace, with their
 // text and vectors, and removes the workspace's tag from the others. Workspace
-// deletion calls it, before the workspace row goes, when the user chose to
-// delete.
+// callers can use it when the files themselves should be deleted.
 func PurgeWorkspaceTx(ctx context.Context, tx *sql.Tx, workspace string) error {
 	if _, err := deleteTx(ctx, tx, orphans, workspace); err != nil {
 		return err
@@ -689,8 +687,8 @@ func PurgeWorkspaceTx(ctx context.Context, tx *sql.Tx, workspace string) error {
 }
 
 // PromoteWorkspaceTx makes the files tagged only with a workspace global and
-// removes the workspace's tag from the others. Workspace deletion calls it,
-// before the workspace row goes, when the user chose to keep the files.
+// removes the workspace's tag from the others. Workspace deletion calls it
+// before deleting the workspace row.
 func PromoteWorkspaceTx(ctx context.Context, tx *sql.Tx, workspace string) error {
 	// Dropping the tag of an orphan leaves it with no rows, which is global.
 	return dropTagsTx(ctx, tx, workspace)

@@ -160,18 +160,15 @@ func (s *Server) updateWorkspace(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, toWorkspace(ws, true))
 }
 
-// deleteWorkspace removes a workspace; its conversations are kept with no
-// workspace. If the workspace has library files, the query must say
-// library=delete (delete them) or library=promote (keep them as global files);
-// without it the request is refused with 409 and nothing is changed.
+// deleteWorkspace removes a workspace but keeps its chats and Library files.
 func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	ws, ok := s.workspaceFromPath(w, r)
 	if !ok {
 		return
 	}
 	choice := workspaces.LibraryChoice(r.URL.Query().Get("library"))
-	if choice != workspaces.LibraryUnset && choice != workspaces.LibraryDelete && choice != workspaces.LibraryPromote {
-		s.fail(w, http.StatusBadRequest, "library must be delete or promote")
+	if choice != workspaces.LibraryUnset && choice != workspaces.LibraryPromote {
+		s.fail(w, http.StatusBadRequest, "workspace deletion keeps Library files")
 		return
 	}
 	if err := s.d.Workspaces.Delete(r.Context(), ws.ID, choice); err != nil {

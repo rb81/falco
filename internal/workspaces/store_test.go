@@ -137,10 +137,9 @@ func TestLimit(t *testing.T) {
 	}
 }
 
-// TestDeleteRemovesWorkspaceRecords checks that deleting a
-// workspace removes the plugin records made in it (and their search copy) and
-// leaves other workspaces and global records alone.
-func TestDeleteRemovesWorkspaceRecords(t *testing.T) {
+// TestDeleteKeepsWorkspaceRecords checks that deleting a workspace preserves
+// plugin records and their search copy, including colliding record IDs.
+func TestDeleteKeepsWorkspaceRecords(t *testing.T) {
 	s, ctx, newConv := open(t)
 	digest := strings.Repeat("d", 32)
 	for _, q := range []string{
@@ -167,8 +166,8 @@ func TestDeleteRemovesWorkspaceRecords(t *testing.T) {
 	var rows, items int
 	s.db.QueryRow(`SELECT count(*) FROM plugin_records`).Scan(&rows)
 	s.db.QueryRow(`SELECT count(*) FROM content_items`).Scan(&items)
-	if rows != 2 || items != 0 {
-		t.Fatalf("records %d (want 2), items %d (want 0)", rows, items)
+	if rows != 3 || items != 1 {
+		t.Fatalf("records %d (want 3), items %d (want 1)", rows, items)
 	}
 	conv := newConv()
 	if err := s.SetConversation(ctx, conv, other.ID); err != nil {
@@ -182,9 +181,8 @@ func TestDeleteRemovesWorkspaceRecords(t *testing.T) {
 	}
 }
 
-// TestDeleteLibraryChoice checks that a workspace with library files is only
-// deleted after an explicit choice, and that each choice does what it says.
-func TestDeleteLibraryChoice(t *testing.T) {
+// TestDeleteKeepsLibraryFiles checks workspace deletion never deletes files.
+func TestDeleteKeepsLibraryFiles(t *testing.T) {
 	s, ctx, _ := open(t)
 	lib := library.New(s.db)
 	setup := func(name string) (string, string) {
@@ -206,16 +204,16 @@ func TestDeleteLibraryChoice(t *testing.T) {
 	if n, err := s.LibraryFiles(ctx, w); err != nil || n != 1 {
 		t.Fatalf("count %d %v", n, err)
 	}
-	if err := s.Delete(ctx, w, LibraryUnset); !errors.Is(err, ErrLibraryChoice) {
-		t.Fatalf("no choice: %v", err)
-	}
 	if err := s.Delete(ctx, w, LibraryChoice("maybe")); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad choice: %v", err)
+	}
+	if err := s.Delete(ctx, w, LibraryDelete); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("delete files option: %v", err)
 	}
 	if _, err := s.Get(ctx, w); err != nil {
 		t.Fatalf("workspace must survive a refused delete: %v", err)
 	}
-	if err := s.Delete(ctx, w, LibraryPromote); err != nil {
+	if err := s.Delete(ctx, w, LibraryUnset); err != nil {
 		t.Fatal(err)
 	}
 	got, err := lib.Get(ctx, f)
@@ -226,20 +224,7 @@ func TestDeleteLibraryChoice(t *testing.T) {
 		t.Fatalf("promoted file must be global: %+v", p)
 	}
 
-	w, f = setup("goners")
-	if err := s.Delete(ctx, w, LibraryDelete); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := lib.Get(ctx, f); !errors.Is(err, library.ErrNotFound) {
-		t.Fatalf("deleted file remains: %v", err)
-	}
-	var items int
-	s.db.QueryRow(`SELECT count(*) FROM content_items WHERE kind = 'library' AND workspace = ?`, w).Scan(&items)
-	if items != 0 {
-		t.Fatalf("%d items remain", items)
-	}
-
-	// A workspace without files needs no choice.
+	// A workspace without files can also be deleted.
 	empty, _ := s.Create(ctx, "empty", "")
 	if err := s.Delete(ctx, empty.ID, LibraryUnset); err != nil {
 		t.Fatal(err)
@@ -247,8 +232,7 @@ func TestDeleteLibraryChoice(t *testing.T) {
 }
 
 // TestDeleteSharedLibraryFile checks a file tagged with another workspace too
-// needs no choice and keeps living, while the deleted workspace's own files
-// still do.
+// keeps living and retains its other workspace link.
 func TestDeleteSharedLibraryFile(t *testing.T) {
 	s, ctx, _ := open(t)
 	lib := library.New(s.db)
@@ -274,7 +258,10 @@ func TestDeleteSharedLibraryFile(t *testing.T) {
 	if n, _ := s.LibraryFiles(ctx, b.ID); n != 1 {
 		t.Fatalf("now b alone holds it: %d", n)
 	}
-	if err := s.Delete(ctx, b.ID, LibraryUnset); !errors.Is(err, ErrLibraryChoice) {
-		t.Fatalf("last owner needs a choice: %v", err)
+	if err := s.Delete(ctx, b.ID, LibraryUnset); err != nil {
+		t.Fatalf("delete last workspace: %v", err)
+	}
+	if got, err := lib.Get(ctx, shared.ID); err != nil || len(got.Workspaces) != 0 {
+		t.Fatalf("file remains unlinked: %+v %v", got, err)
 	}
 }

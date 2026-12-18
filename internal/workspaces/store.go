@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"falco/internal/library"
-	"falco/internal/records"
 	"fmt"
 	"strings"
 	"time"
@@ -186,14 +185,10 @@ func (s *Store) Update(ctx context.Context, id, name, instructions string) (Work
 	return s.Get(ctx, id)
 }
 
-// Delete removes a workspace. Its conversations are kept and move to none.
-// The move is explicit, so it does not depend on the foreign-key setting. If
-// the workspace has library files, files must say to delete them or keep them
-// as global files; otherwise nothing is changed and ErrLibraryChoice is returned.
-// Only files tagged with this workspace alone need the choice: a file that has
-// other workspaces just loses this tag.
+// Delete removes a workspace while keeping its conversations, Library files
+// and plugin records. A Library file simply loses the deleted workspace tag.
 func (s *Store) Delete(ctx context.Context, id string, files LibraryChoice) error {
-	if files != LibraryUnset && files != LibraryDelete && files != LibraryPromote {
+	if files != LibraryUnset && files != LibraryPromote {
 		return ErrInvalid
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -201,24 +196,10 @@ func (s *Store) Delete(ctx context.Context, id string, files LibraryChoice) erro
 		return fmt.Errorf("delete workspace: %w", err)
 	}
 	defer tx.Rollback()
-	owned, err := library.CountWorkspace(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if owned > 0 && files == LibraryUnset {
-		return ErrLibraryChoice
-	}
 	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?`, id); err != nil {
 		return fmt.Errorf("delete workspace: %w", err)
 	}
-	// Library files go first, while their tag rows still say which files this
-	// workspace alone owns; deleting the workspace row would drop the tags.
-	if files == LibraryPromote {
-		err = library.PromoteWorkspaceTx(ctx, tx, id)
-	} else {
-		err = library.PurgeWorkspaceTx(ctx, tx, id)
-	}
-	if err != nil {
+	if err := library.PromoteWorkspaceTx(ctx, tx, id); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM workspaces WHERE id = ?`, id)
@@ -227,11 +208,6 @@ func (s *Store) Delete(ctx context.Context, id string, files LibraryChoice) erro
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
-	}
-	// Plugin records made in the workspace go with it, so they cannot
-	// resurface under a new workspace or linger without an owner.
-	if err := records.PurgeWorkspaceTx(ctx, tx, id); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

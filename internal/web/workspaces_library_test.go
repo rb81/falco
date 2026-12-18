@@ -1,4 +1,4 @@
-// Tests the workspace delete choice for library files at the API level.
+// Tests that deleting a workspace keeps its Library files.
 package web
 
 import (
@@ -14,9 +14,8 @@ import (
 	"falco/internal/workspaces"
 )
 
-// TestWorkspaceDeleteLibraryChoice checks the 409 without a choice, the 400
-// for a bad value, the file count on GET, and both choices.
-func TestWorkspaceDeleteLibraryChoice(t *testing.T) {
+// TestWorkspaceDeleteKeepsLibrary checks linked files survive workspace deletion.
+func TestWorkspaceDeleteKeepsLibrary(t *testing.T) {
 	ctx := context.Background()
 	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
 	if err != nil {
@@ -52,14 +51,14 @@ func TestWorkspaceDeleteLibraryChoice(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.LibraryFiles == nil || *got.LibraryFiles != 1 {
 		t.Fatalf("count: %d %s", rec.Code, rec.Body)
 	}
-	if rec := do("DELETE", "/api/workspaces/"+id); rec.Code != 409 {
-		t.Fatalf("no choice: %d", rec.Code)
-	}
 	if rec := do("DELETE", "/api/workspaces/"+id+"?library=maybe"); rec.Code != 400 {
 		t.Fatalf("bad choice: %d", rec.Code)
 	}
-	if rec := do("DELETE", "/api/workspaces/"+id+"?library=promote"); rec.Code != 204 {
-		t.Fatalf("promote: %d", rec.Code)
+	if rec := do("DELETE", "/api/workspaces/"+id+"?library=delete"); rec.Code != 400 {
+		t.Fatalf("delete files choice: %d", rec.Code)
+	}
+	if rec := do("DELETE", "/api/workspaces/"+id); rec.Code != 204 {
+		t.Fatalf("delete workspace: %d", rec.Code)
 	}
 	if u, _ := lib.Usage(ctx); u.Files != 1 {
 		t.Fatalf("promoted file missing: %+v", u)
@@ -88,10 +87,10 @@ func TestWorkspaceDeleteLibraryChoice(t *testing.T) {
 		t.Fatalf("files before the delete choice: %+v", u)
 	}
 	id = make1("beta")
-	if rec := do("DELETE", "/api/workspaces/"+id+"?library=delete"); rec.Code != 204 {
+	if rec := do("DELETE", "/api/workspaces/"+id); rec.Code != 204 {
 		t.Fatalf("delete: %d", rec.Code)
 	}
-	if u, _ := lib.Usage(ctx); u.Files != 2 {
-		t.Fatalf("files after delete choice: %+v", u)
+	if u, _ := lib.Usage(ctx); u.Files != 3 {
+		t.Fatalf("files after workspace delete: %+v", u)
 	}
 }

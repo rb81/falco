@@ -132,7 +132,7 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 - Places: `GET places` returns `{places: [...]}`, the bundled "City, Country"
   suggestions for the Agent tab's location box. It works offline; typed text is
   still accepted and validated by the normal location rules.
-- Library: `library` (GET list with usage, POST raw file body with `name` and `workspace` in the query), `library/search`, `library/{id}` (PUT tags: `workspaces`, `global` or `remove_workspace` with `when_last`; DELETE), `library/{id}/reindex`; see [library](library.md). Workspace delete takes `?library=delete|promote` when some Library file belongs only to the workspace.
+- Library: `library` (GET list with usage, POST raw file body with `name` and `workspace` in the query), `library/search`, `library/{id}` (PUT tags: `workspaces`, `global` or `remove_workspace` with `when_last`; DELETE), `library/{id}/content` (download or preview), `library/{id}/reindex`; see [library](library.md). Workspace deletion keeps Library files.
 - Tasks: `workers/{id}/resume` (continue a limit-hit or interrupted task), `workers` (newest first, at most 50; each row has `number`, `chat_id`,
   `chat_title`, `status`, `created_at` and `brief`, the first 140 characters of the goal with secrets removed; `q` searches the goal and chat name, or a task number such as `#12`, up to 100 characters; `status` is `active`, `done` or `problem`; bad input is a 400), `workers/{id}`
   (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,

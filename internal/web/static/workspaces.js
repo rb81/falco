@@ -126,16 +126,8 @@ const Workspaces = {
       text.addEventListener("input", update);
       update();
       const del = button("Delete workspace", async () => {
-        // Only files this workspace alone holds need a choice, so ask the server now:
-        // the panel may have changed tags since the dialog opened.
-        const fresh = await api("GET", "/api/workspaces/" + id);
-        const files = fresh.ok ? fresh.data.library_files || 0 : 0;
-        let choice = "";
-        if (files > 0) {
-          choice = await this.libraryChoice(files);
-          if (!choice) return;
-        } else if (!await confirmDialog("Delete this workspace?", "The chats in it are kept and move to no workspace. Its instructions are deleted.", "Delete workspace", true)) return;
-        const d = await api("DELETE", "/api/workspaces/" + id + (choice ? "?library=" + choice : ""));
+        if (!await confirmDialog("Delete this workspace?", "Its chats and Library files are kept. Its instructions are deleted.", "Delete workspace", true)) return;
+        const d = await api("DELETE", "/api/workspaces/" + id);
         if (!d.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(d))); return; }
         done("deleted");
       }, "ghost danger");
@@ -276,18 +268,6 @@ const Workspaces = {
         button("Cancel", () => done(null), "ghost"),
         button("Make it global", () => done("global"), "primary"),
         button("Delete the file", () => done("delete"), "danger"))));
-  },
-
-  // libraryChoice asks what happens to the Library files that only this
-  // workspace holds (count of them). There is no default: it resolves "delete", "promote" or null when cancelled.
-  libraryChoice(count) {
-    const noun = count === 1 ? "1 Library file belongs" : count.toLocaleString() + " Library files belong";
-    return openDialog("Delete this workspace?", (done) => h("div", { class: "dialog-body" },
-      h("p", {}, noun + " only to this workspace. Files shared with other workspaces just leave this one. The chats in it are kept and move to no workspace. Choose what happens to the files that belong only here."),
-      h("div", { class: "row end" },
-        button("Cancel", () => done(null), "ghost"),
-        button("Keep files as global", () => done("promote"), "primary"),
-        button("Delete files too", () => done("delete"), "danger"))));
   },
 
   // move opens a dialog to put a chat in a workspace or take it out of one.
