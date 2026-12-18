@@ -163,7 +163,7 @@ light on the CPU: cost grows with model size times the text read, so a model
 twice the size is about twice as slow. Nothing is left out to save time: all
 text of every chunk is embedded. One user-reported run of the default model on a
 desktop CPU, with the default 2 threads (4 while re-indexing), indexed about 3.3 to 3.7
-chunks per second with no sustained CPU load; treat it as one data point. The
+chunks per second, and the CPU did not visibly strain; treat it as one data point. The
 live rate and time left are on the Search index page.
 
 | What | Figure | Source |
