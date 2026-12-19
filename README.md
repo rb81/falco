@@ -76,8 +76,8 @@ There is no email recovery, so keep it safe.
   with **Cancel**. See [timers](docs/timers.md).
 - **Memory**: a bank of things the agent was told to keep or chose to keep.
   Falco suggests the few that may matter with each message. Only the agent sees
-  them, never workers. Review, edit, promote, archive or delete them in
-  the Memory page. See [memory](docs/memory.md).
+  them, never workers. Review, edit, promote, archive or delete them on
+  the Memory page; the suggestion settings are in Settings > Memory. See [memory](docs/memory.md).
 - **Voice mode**: talk to the agent and hear short spoken replies. Speech
   recognition and voices are small open models that run in your browser after a
   one-time, hash-checked download; no audio goes to any third party. See

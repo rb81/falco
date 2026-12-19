@@ -1,10 +1,13 @@
-// Falco web UI: the Memory page (#/memory, in the main navigation). It shows the agent's
-// memory bank: what the agent chose or was told to remember. The owner can
-// search, add, edit, promote, demote, archive, restore and permanently delete
-// memories, approve memories saved after the agent read outside content, and
-// control how many suggestions reach the agent. Only the agent sees memories;
-// workers never do. See docs/memory.md and docs/design-language.md.
+// Falco web UI: the memory bank. The Memory page (#/memory, in the main
+// navigation) lists what the agent chose or was told to remember as a table:
+// the owner can search, add, edit, promote, demote, archive, restore and
+// permanently delete memories, and approve those saved after the agent read
+// outside content. The suggestion settings are a separate card on the
+// Settings > Memory tab. Only the agent sees memories; workers never do. See
+// docs/memory.md and docs/design-language.md.
 "use strict";
+
+const MEMORY_PAGE = 25; // rows per page; the server pages at the same size
 
 // memoryExpiry says in words when a memory ends.
 function memoryExpiry(m) {
@@ -16,124 +19,164 @@ function memoryWeightText(w) {
   return w > 0 ? "Promoted" : w < 0 ? "Demoted" : "Neutral";
 }
 
+// memoryEnded is true when a memory's end date has passed.
+function memoryEnded(m) {
+  return !!m.expires_at && new Date(m.expires_at) < new Date();
+}
+
 // memoryForm opens a dialog to add or edit a memory. mem is null when adding.
+// save(body) returns the API reply; the dialog closes when it succeeds.
 function memoryForm(mem, save) {
-  const title = input("text", mem ? mem.title : "", { maxlength: 120 });
-  const event = textarea(mem ? mem.event : "", 3);
+  const title = input("text", mem ? mem.title : "", { maxlength: 120, "aria-label": "Title" });
   const desc = textarea(mem ? mem.description : "", 4);
   const when = textarea(mem ? mem.when_to_recall : "", 3);
+  const event = textarea(mem ? mem.event : "", 3);
   const was = mem ? (mem.expires_at ? mem.expires_at.slice(0, 10) : "forever") : "forever";
   const exp = input("text", was);
   const slot = slotEl();
-  openDialog(mem ? "Edit memory" : "Add a memory", (close) => h("div", { class: "stack" },
-    field("Title", title), field("What happened", event, "The event or context this memory comes from."),
-    field("What to remember", desc), field("When to recall it", when, "Say when the agent should bring this up."),
-    field("Keep for", exp, "forever, a length such as 30 days or 1 year, or a date as YYYY-MM-DD."), slot,
-    dialogFoot(button("Cancel", close, ""), button("Save", async (e) => {
+  return openDialog(mem ? "Edit memory" : "Add a memory", (close) => h("div", { class: "dialog-body" },
+    field("Title", title),
+    field("What to remember", desc),
+    field("When to recall it", when, "Say when the agent should bring this up."),
+    field("Keep for", exp, "forever, a length such as 30 days or 1 year, or a date as YYYY-MM-DD."),
+    field("What happened (optional)", event, "The event or context this memory comes from."),
+    slot,
+    dialogFoot(button("Cancel", close, "ghost"), button("Save", async (e) => {
       const r = await busy(e.currentTarget, "Saving…", () => save({ title: title.value, event: event.value, description: desc.value, when_to_recall: when.value, expires: mem && exp.value.trim() === was ? "keep" : exp.value }));
-      if (r.ok) close(); else failIn(slot, errMsg(r));
-    }, "primary"))));
+      if (r.ok) close(true); else failIn(slot, errMsg(r));
+    }, "primary"))), true);
 }
 
-// memoryView is the Memory page: a title and intro, then the memory bank.
+// memoryDetail opens a read-only dialog with everything about one memory.
+// onEdit and onDelete are called after the dialog closes.
+function memoryDetail(m, onEdit, onDelete) {
+  const facts = [["What to remember", m.description], ["When to recall it", m.when_to_recall || "Not set"]];
+  if (m.event) facts.push(["What happened", m.event]);
+  facts.push(["Keep for", memoryExpiry(m)], ["Weight", memoryWeightText(m.weight)], ["Saved by", m.origin + (m.source ? " · " + m.source : "")], ["Status", m.status]);
+  return openDialog(m.title, (close) => h("div", { class: "dialog-body" },
+    m.external ? h("p", { class: "notice warn", role: "status" }, "Saved after the agent read outside content.") : null,
+    memoryEnded(m) ? h("p", { class: "notice warn", role: "status" }, "This memory has ended. Edit its expiry before restoring it.") : null,
+    settingsFacts(facts),
+    h("div", { class: "row" }, button("Delete", () => { close(); onDelete(); }, "ghost danger"), h("span", { class: "spacer" }),
+      button("Close", close, "ghost"), button("Edit", () => { close(); onEdit(); }, "primary"))), true);
+}
+
+// memoryDelete confirms and deletes one memory. It returns true when deleted.
+async function memoryDelete(m) {
+  const ok = await confirmDialog("Delete this memory for good?", "The memory, its older versions and its search entries are deleted. Older backups of Falco still hold it, and search keeps no readable copy afterwards. This cannot be undone.", "Delete", true);
+  if (!ok) return false;
+  const r = await api("DELETE", "/api/memory/" + m.id);
+  toast(r.ok ? "Deleted." : errMsg(r), r.ok ? undefined : "bad");
+  return r.ok;
+}
+
+// memorySettingsTab is the Settings > Memory tab: the suggestion switch and
+// the number of suggestions per message.
+async function memorySettingsTab(box) {
+  const r = await api("GET", "/api/memory?status=active");
+  if (!r.ok) { box.replaceChildren(errorNote(errMsg(r))); return; }
+  const d = r.data;
+  const save = (enabled, n) => api("PUT", "/api/memory/settings", { enabled, suggestions: n });
+  const sw = switchEl("Memory suggestions", d.enabled, async (on) => {
+    const res = await save(on, d.suggestions);
+    if (!res.ok) { toast(errMsg(res), "bad"); return false; }
+    d.enabled = on;
+    toast(on ? "Suggestions are on." : "Suggestions are off. The agent can still search its memories.");
+  });
+  const pick = select([1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: String(n) })), String(d.suggestions), async (v) => {
+    const res = await save(d.enabled, Number(v));
+    if (!res.ok) { toast(errMsg(res), "bad"); pick.value = String(d.suggestions); return; }
+    d.suggestions = Number(v);
+    toast("Saved.");
+  }, "Suggestions per message");
+  box.replaceChildren(card({ title: "Suggestions", hint: "With every message, Falco looks for memories that may matter and tells the agent about a few.",
+    body: [settingRow("Suggest memories", "When off, the agent only finds memories by searching.", sw.el),
+      field("Suggestions per message", pick.el),
+      h("p", { class: "notice info" }, "Only your agent sees memories. Workers never do; the agent decides what to pass on. Memories are searched on this computer unless you chose a provider for search by meaning. Manage the memories themselves on the Memory page."),
+      h("div", { class: "row" }, h("a", { class: "btn", href: "#/memory" }, "Open the Memory page"))] }));
+}
+
+// memoryView is the Memory page: a title, a search and filter row and one
+// page of memories as a table.
 async function memoryView(root) {
   const box = h("div", {});
+  let status = "active", offset = 0, lastQuery = "";
+  const pages = pagerBar((n) => { offset = Math.max(0, n) * MEMORY_PAGE; load(); });
+  const q = input("search", "", { maxlength: 100, placeholder: "Search by title or text", id: "memory-search" });
+  const filter = select([{ value: "active", label: "Active" }, { value: "pending", label: "Waiting for approval" }, { value: "archived", label: "Archived" }],
+    "active", (v) => { status = v; load(); }, "Show");
+  const add = button("Add a memory", () => memoryForm(null, async (b) => { const r = await api("POST", "/api/memory", b); if (r.ok) { toast("Saved."); load(); } return r; }), "primary");
+  const bar = h("div", { class: "toolbar", role: "search" },
+    h("div", { class: "field grow" }, h("label", { for: "memory-search" }, "Search memories"), q),
+    h("div", { class: "field" }, h("span", { class: "label" }, "Show"), filter.el));
   root.replaceChildren(h("div", { class: "page" },
-    pageHead("Memory", "What your agent chose or was told to remember. Only the agent sees these notes; it brings them up when they matter.", null), box));
-  await memoryTab(box);
-  return null;
-}
+    pageHead("Memory", "What your agent chose or was told to remember. Only the agent sees these notes. Ended memories are deleted after 30 days, and memories saved after reading outside content wait here for your approval.", add),
+    bar, box));
 
-// memoryTab draws the memory bank and redraws it after each change.
-async function memoryTab(box) {
-  const state = { status: "active", q: "", offset: 0 };
-  const holder = h("div", { class: "stack-lg" });
-  box.replaceChildren(holder);
-  let d = null;
-
-  // load fetches the current page of memories.
-  async function load() {
-    const p = new URLSearchParams({ status: state.status, q: state.q, offset: String(state.offset) });
-    const r = await api("GET", "/api/memory?" + p.toString());
-    if (!r.ok) { holder.replaceChildren(errorNote(errMsg(r))); return; }
-    d = r.data;
-    draw();
-  }
-
-  // act sends one change, shows a toast and reloads.
-  async function act(btn, label, method, path, body, done) {
-    const r = await busy(btn, label, () => api(method, path, body));
+  // change runs one change, tells the owner and reloads the list.
+  async function change(btn, method, path, body, done) {
+    const r = btn ? await busy(btn, "…", () => api(method, path, body)) : await api(method, path, body);
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
     if (done) toast(done);
-    await load();
+    load();
   }
+  const edit = (m) => memoryForm(m, async (b) => { const r = await api("PUT", "/api/memory/" + m.id, b); if (r.ok) { toast("Saved."); load(); } return r; });
+  const remove = async (m) => { if (await memoryDelete(m)) load(); };
 
-  // settingsCard holds the on/off switch and the number of suggestions.
-  function settingsCard() {
-    const save = (enabled, n) => api("PUT", "/api/memory/settings", { enabled, suggestions: n });
-    const sw = switchEl("Memory suggestions", d.enabled, async (on) => {
-      const r = await save(on, d.suggestions);
-      if (!r.ok) { toast(errMsg(r), "bad"); return false; }
-      d.enabled = on;
-      toast(on ? "Suggestions are on." : "Suggestions are off. The agent can still search its memories.");
-    });
-    const pick = select([1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: String(n) })), String(d.suggestions), async (v) => {
-      const r = await save(d.enabled, Number(v));
-      if (!r.ok) { toast(errMsg(r), "bad"); pick.value = String(d.suggestions); return; }
-      d.suggestions = Number(v);
-      toast("Saved.");
-    }, "Suggestions per message");
-    return card({ title: "Suggestions", hint: "With every message, Falco looks for memories that may matter and tells the agent about a few.",
-      body: [settingRow("Suggest memories", "When off, the agent only finds memories by searching.", sw.el),
-        field("Suggestions per message", pick.el),
-        h("p", { class: "notice info" }, "Only your agent sees memories. Workers never do; the agent decides what to pass on. Memories are searched on this computer unless you chose a provider for search by meaning.")] });
-  }
-
-  // rowOf draws one memory with its actions.
-  function rowOf(m) {
-    const tags = [pill(memoryWeightText(m.weight), m.weight > 0 ? "ok" : ""), pill(memoryExpiry(m), "")];
-    if (m.external) tags.push(pill("From outside content", "warn"));
-    const edit = button("Edit", () => memoryForm(m, async (b) => { const r = await api("PUT", "/api/memory/" + m.id, b); if (r.ok) { toast("Saved."); load(); } return r; }), "");
-    const acts = [];
-    if (m.status === "pending") {
-      acts.push(edit, button("Reject", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/archive", null, "Rejected."), ""),
-        button("Approve", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/approve", null, "Approved."), "primary"));
-    } else if (m.status === "active") {
-      acts.push(edit,
-        button("Demote", (e) => act(e.currentTarget, "…", "PUT", "/api/memory/" + m.id + "/weight", { weight: Math.max(-2, m.weight - 1) }), ""),
-        button("Promote", (e) => act(e.currentTarget, "…", "PUT", "/api/memory/" + m.id + "/weight", { weight: Math.min(2, m.weight + 1) }), ""),
-        button("Archive", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/archive", null, "Archived."), "primary"));
+  // actionsOf gives a row its buttons: a decision for pending memories, and a
+  // menu of the other actions.
+  function actionsOf(m) {
+    const post = (what, done) => (e) => change(e.currentTarget, "POST", "/api/memory/" + m.id + "/" + what, null, done);
+    const weight = (w) => () => change(null, "PUT", "/api/memory/" + m.id + "/weight", { weight: w });
+    const items = [{ label: "Edit", onclick: () => edit(m) }];
+    if (m.status === "active") {
+      if (m.weight < 2) items.push({ label: "Promote", onclick: weight(m.weight + 1) });
+      if (m.weight > -2) items.push({ label: "Demote", onclick: weight(m.weight - 1) });
+      items.push({ label: "Archive", onclick: () => change(null, "POST", "/api/memory/" + m.id + "/archive", null, "Archived.") });
+    } else if (m.status === "archived") {
+      items.push({ label: "Restore", onclick: () => change(null, "POST", "/api/memory/" + m.id + "/restore", null, "Restored.") });
     } else {
-      acts.push(edit, button("Restore", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/restore", null, "Restored."), "primary"));
+      items.push({ label: "Reject", onclick: () => change(null, "POST", "/api/memory/" + m.id + "/archive", null, "Rejected.") });
     }
-    // A destructive action sits alone at the far left of the foot.
-    const del = button("Delete", async (e) => {
-      const ok = await confirmDialog("Delete this memory for good?", "The memory, its older versions and its search entries are deleted. Older backups of Falco still hold it, and search keeps no readable copy afterwards. This cannot be undone.", "Delete", true);
-      if (ok) await act(e.currentTarget, "…", "DELETE", "/api/memory/" + m.id, null, "Deleted.");
-    }, "ghost danger");
-    acts.unshift(del, h("span", { class: "spacer" }));
-    return card({ title: m.title, hint: m.origin + (m.source ? " · " + m.source : ""), status: pill(m.status, m.status === "pending" ? "warn" : ""),
-      body: [h("p", {}, m.description), m.status === "archived" && m.expires_at && new Date(m.expires_at) < new Date() ? h("p", { class: "notice warn", role: "status" }, "This memory has ended. Edit its expiry before restoring it.") : null, m.event ? h("p", { class: "hint" }, "What happened: " + m.event) : null,
-        m.when_to_recall ? h("p", { class: "hint" }, "Recall when: " + m.when_to_recall) : null, h("div", { class: "row" }, tags)],
-      foot: acts });
+    items.push({ label: "Delete", danger: true, onclick: () => remove(m) });
+    return [m.status === "pending" ? button("Approve", post("approve", "Approved."), "primary small", { "aria-label": "Approve " + m.title }) : null,
+      menuButton("more", "Actions for " + m.title, items)];
   }
 
-  // draw builds the whole page from the last reply.
-  function draw() {
-    const c = d.counts || {};
-    const tabs = ["active", "pending", "archived"].map((s) => button(s[0].toUpperCase() + s.slice(1) + " (" + (c[s] || 0) + ")",
-      () => { state.status = s; state.offset = 0; load(); }, s === state.status ? "primary" : ""));
-    const search = input("search", state.q, { "aria-label": "Search memories", placeholder: "Search memories" });
-    search.addEventListener("keydown", (e) => { if (e.key === "Enter") { state.q = search.value; state.offset = 0; load(); } });
-    const list = d.memories.length ? d.memories.map(rowOf) : [emptyCard("layers", "No memories here", state.status === "active" ? "Memories appear when you or the agent save one." : "Nothing in this list.")];
-    const pager = [];
-    if (state.offset > 0) pager.push(button("Previous", () => { state.offset = Math.max(0, state.offset - 25); load(); }, ""));
-    if (d.more) pager.push(button("Next", () => { state.offset += 25; load(); }, ""));
-    holder.replaceChildren(settingsCard(),
-      sectionHead("Memories", "Archived memories are deleted automatically after " + d.grace_days + " days. Memories saved after reading outside content wait here for your approval.",
-        button("Add a memory", () => memoryForm(null, async (b) => { const r = await api("POST", "/api/memory", b); if (r.ok) { toast("Saved."); load(); } return r; }), "primary")),
-      h("div", { class: "row" }, tabs, search), h("div", { class: "stack" }, list), pager.length ? h("div", { class: "row end" }, pager) : null);
-  }
+  // untilOf says when a memory ends, with a pill once it has.
+  const untilOf = (m) => memoryEnded(m) ? pill("Ended", "warn") : memoryExpiry(m);
 
+  // load fetches one page and redraws the table. A page past the end steps back.
+  async function load() {
+    const words = q.value.trim();
+    if (words + "|" + status !== lastQuery) { offset = 0; lastQuery = words + "|" + status; }
+    const r = await api("GET", "/api/memory?" + new URLSearchParams({ status, q: words, offset: String(offset) }).toString());
+    if (!r.ok) { box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+    const list = r.data.memories || [];
+    if (!list.length && offset > 0) { offset = Math.max(0, offset - MEMORY_PAGE); return load(); }
+    if (!list.length) {
+      const narrowed = words || status !== "active";
+      box.replaceChildren(h("div", { class: "table-wrap" }, narrowed
+        ? emptyState("layers", "No memories here", "Try other words, or show another list.")
+        : emptyState("layers", "No memories yet", "Memories appear when you or the agent save one.")));
+      return;
+    }
+    const table = dataTable([
+      { label: "Memory", cls: "main", cell: (m) => [m.title, m.external ? pill("Outside content", "warn") : null] },
+      { label: "Recall when", cls: "text", cell: (m) => m.when_to_recall || "" },
+      { label: "Until", cls: "muted", cell: untilOf },
+      { label: "Weight", cell: (m) => m.weight ? pill(memoryWeightText(m.weight), m.weight > 0 ? "ok" : "") : "" },
+      { label: "Actions", cls: "actions", cell: actionsOf },
+    ], list, { onOpen: (m) => memoryDetail(m, () => edit(m), () => remove(m)), caption: "Memories" });
+    const pending = (r.data.counts || {}).pending || 0;
+    const total = (r.data.counts || {})[status];
+    const hasNext = !!r.data.more;
+    pages.set(offset / MEMORY_PAGE, (offset + 1) + "–" + (offset + list.length) + (!words && total ? " of " + total : ""), hasNext);
+    table.append(pages.el);
+    box.replaceChildren(pending && status !== "pending" ? h("p", { class: "notice warn", role: "status" }, pending + (pending === 1 ? " memory is" : " memories are") + " waiting for your approval. Choose “Waiting for approval” to review.") : null, table);
+  }
+  let pause = null;
+  q.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(load, 250); });
   await load();
+  return () => clearTimeout(pause);
 }
