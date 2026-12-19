@@ -3,7 +3,7 @@
 The memory bank holds what the agent was told to keep, or decided to keep.
 It is separate from search, which already lets the agent find past chats and
 other content. Package: `internal/memory`. Tool: `memory`
-(`internal/orchestrator/memory_tool.go`). Page: Settings > Memory.
+(`internal/orchestrator/memory_tool.go`). Page: Memory (main navigation, `#/memory`).
 
 **Only the agent sees memories.** Workers never get the tool or the notes. The
 agent decides what to pass on in its instructions to a worker.

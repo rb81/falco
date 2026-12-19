@@ -1,4 +1,4 @@
-// Falco web UI: the Memory tab of the settings screen. It shows the agent's
+// Falco web UI: the Memory page (#/memory, in the main navigation). It shows the agent's
 // memory bank: what the agent chose or was told to remember. The owner can
 // search, add, edit, promote, demote, archive, restore and permanently delete
 // memories, approve memories saved after the agent read outside content, and
@@ -35,7 +35,16 @@ function memoryForm(mem, save) {
     }, "primary"))));
 }
 
-// memoryTab draws the page and redraws it after each change.
+// memoryView is the Memory page: a title and intro, then the memory bank.
+async function memoryView(root) {
+  const box = h("div", {});
+  root.replaceChildren(h("div", { class: "page" },
+    pageHead("Memory", "What your agent chose or was told to remember. Only the agent sees these notes; it brings them up when they matter.", null), box));
+  await memoryTab(box);
+  return null;
+}
+
+// memoryTab draws the memory bank and redraws it after each change.
 async function memoryTab(box) {
   const state = { status: "active", q: "", offset: 0 };
   const holder = h("div", { class: "stack-lg" });

@@ -23,6 +23,10 @@ w.api = async (m, p) => { sent.push(m + " " + p); return { ok: true, data: { mem
   [...box.querySelectorAll("button")].find((b) => b.textContent === "Approve").click();
   await new Promise((r) => setTimeout(r, 20));
   if (!sent.includes("POST /api/memory/7/approve")) throw new Error("approve not sent: " + sent);
+  w.pageHead = (title, lede) => w.h("div", {}, w.h("h1", {}, title), w.h("p", {}, lede));
+  const root = w.document.createElement("main");
+  await w.memoryView(root);
+  if (!root.querySelector(".page h1") || !root.textContent.includes("Memory") || !root.textContent.includes("Web tip")) throw new Error("memory page not drawn: " + root.textContent);
   console.log("ok: memory tab");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
