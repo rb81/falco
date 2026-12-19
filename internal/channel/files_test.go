@@ -87,6 +87,24 @@ func TestSendFilesBindValidatedPlugin(t *testing.T) {
 	}
 }
 
+// Models sometimes send array fields as JSON text; that is repaired, not refused.
+func TestSendAcceptsArraysSentAsJSONText(t *testing.T) {
+	f, _ := fileFixture(t)
+	f.approve(t, "ann@example.com")
+	args := `{"recipients":"[{\"identifier\":\"ann@example.com\"}]","body":"x","attachments":"[{\"source\":\"library\",\"id\":\"file-1\"}]"}`
+	if _, err := f.exec(t, OpSend, args); err != nil {
+		t.Fatal(err)
+	}
+	if f.eng.count() != 1 || len(f.eng.calls[0].AttachmentData) != 1 {
+		t.Fatal("repaired send did not carry the attachment")
+	}
+	for _, bad := range []string{`{"recipients":"nonsense","body":"x"}`, `{"recipients":"[1]","body":"x"}`} {
+		if _, err := f.exec(t, OpSend, bad); !errors.Is(err, ErrInvalidArguments) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}
+
 func TestHeldFilesRejectChangesAndSurviveClientRestart(t *testing.T) {
 	f, files := fileFixture(t)
 	if _, err := f.exec(t, OpSend, fileArgs("library")); err != nil {

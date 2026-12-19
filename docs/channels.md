@@ -58,6 +58,8 @@ Each optional `attachments` entry has `source` (`library`, `attachment` or
 `name`, `mime`, `size` and `sha256` bind a request to expected metadata; the
 adapter resolves the original and computes its digest itself. Processed-only
 or unavailable historical originals cannot be sent.
+Models sometimes send `recipients` or `attachments` as a string holding JSON
+text. The adapter unwraps such a string into the array, then validates it as usual.
 Workers cannot read or list Library files, but they can attach a Library
 original by ID when the chat agent provides that ID. The file contents do not
 need to be copied into the worker brief or message body.

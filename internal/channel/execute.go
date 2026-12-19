@@ -263,8 +263,40 @@ func decodeStrict(raw []byte, v any) error {
 	return nil
 }
 
+// unwrapArrayStrings repairs a common model mistake: sending an array field as
+// a string holding JSON text. Only the named top-level fields are touched, and
+// only when the string itself parses as a JSON array; the result still goes
+// through the same strict validation as any other input.
+func unwrapArrayStrings(raw []byte, fields ...string) []byte {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return raw
+	}
+	changed := false
+	for _, name := range fields {
+		var text string
+		if json.Unmarshal(top[name], &text) != nil {
+			continue
+		}
+		text = strings.TrimSpace(text)
+		if strings.HasPrefix(text, "[") && json.Valid([]byte(text)) {
+			top[name] = json.RawMessage(text)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(top)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 // parseSend validates a send request and returns the normalised message.
 func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, error) {
+	args = unwrapArrayStrings(args, "recipients", "attachments")
 	var in struct {
 		Recipients []struct {
 			Identifier     string `json:"identifier"`
