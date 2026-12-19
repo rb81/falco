@@ -35,6 +35,7 @@ inserted with Go template placeholders: `{{.title}}`, `{{if .x}}…{{end}}`,
 functions. Values are escaped for their place (text, attribute, URL, CSS). A
 template never contains data. The card has no border of its own, since the
 chat draws one; use the design tokens (see [design language](design-language.md)).
+The frame already has 16 px padding, so a template adds no outer padding. The card is at most 480 px wide and never taller than wide, so a template should stay compact; anything taller scrolls.
 Links must be `https` and open in a new tab: a template with any other fixed link is
 refused, and a link filled from data is dropped unless it is `https`.
 
