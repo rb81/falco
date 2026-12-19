@@ -17,7 +17,8 @@ function cardSourceName(c) {
 // cardEl draws one card. The iframe allows no scripts; popups are allowed only
 // so links (which the frame opens in a new tab) can work. The frame is same-origin
 // (safe because no script can run in it) only so the page can measure it: a card
-// with no declared height (stored as 1600) is sized to its content, never taller than wide.
+// is sized to its content (height too, unless declared; 1600 means none), never wider than the
+// chat area or taller than its own width.
 function cardEl(c, alt) {
   const label = (alt || c.label || "").trim() || "Card";
   const frame = h("iframe", {
@@ -25,17 +26,22 @@ function cardEl(c, alt) {
     sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer",
   });
   const box = h("div", { class: "card-box" }, frame);
-  if (c.height < 1600) box.style.setProperty("--card-h", c.height + "px");
-  else {
-    const fit = () => {
-      // The body's own height: the page's scrollHeight never drops below the
-      // frame's current height, so it could not shrink a card to its content.
-      const doc = frame.contentDocument;
-      if (doc && doc.body) box.style.setProperty("--card-h", Math.ceil(doc.body.getBoundingClientRect().height) + 2 + "px");
-    };
-    frame.addEventListener("load", fit);
-    if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(box);
-  }
+  const fit = () => {
+    const doc = frame.contentDocument;
+    if (!doc || !doc.body) return;
+    // Width: lay the body out on one line to learn the width the content wants,
+    // then use it, never wider than the chat area (the frame scrolls beyond that).
+    doc.body.style.width = "max-content";
+    const want = Math.ceil(doc.body.getBoundingClientRect().width) + 2;
+    doc.body.style.width = "";
+    box.style.setProperty("--card-w", Math.min(want, box.clientWidth) + "px");
+    // Height: the body's own height at that width (the page's scrollHeight never
+    // drops below the frame's height). An explicit height (below 1600) wins.
+    if (c.height < 1600) box.style.setProperty("--card-h", c.height + "px");
+    else box.style.setProperty("--card-h", Math.ceil(doc.body.getBoundingClientRect().height) + 2 + "px");
+  };
+  frame.addEventListener("load", fit);
+  if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(box);
   return h("figure", { class: "card-widget" }, box,
     h("figcaption", { class: "card-caption" }, h("span", { class: "card-label" }, label), h("span", {}, cardSourceName(c))));
 }
