@@ -137,7 +137,7 @@ A widget is a card an agent or plugin made, drawn inside the chat. The core
 draws the container; the card only supplies the inside.
 
 - **Container**: a sandboxed frame with a `--line` hairline and `--r-3` radius,
-  at most 480 wide, and never taller than it is wide (1:1). Content that is
+  as wide as the chat column, and never taller than its own width (1:1). Content that is
   longer scrolls inside the frame with a thin scrollbar.
 - **Height**: as tall as the content (up to 1:1) unless the author sets one.
 - **Caption**: under the frame, one discreet line with the label and the source
