@@ -37,7 +37,10 @@ There is no email recovery, so keep it safe.
 
 - **Chat**: Enter sends, Shift+Enter adds a new line. **Stop** ends a reply in
   progress. Hover a message for **Copy**, **Edit and resend** and **Retry**.
-  Rename or delete a chat from its header.
+  Rename or delete a chat from its header. Deleting removes the chat, its
+  background tasks and their history for good; records kept by plugins, such as
+  sent mail, stay. Deleting many chats runs in the background with a progress
+  bar. Details: [docs/chat-deletion.md](docs/chat-deletion.md).
 - **Workspaces**: group chats in the sidebar. Each workspace can have its own
   instructions for the agent in its chats (never for workers). Create one with
   **+** next to *Workspaces*, start a chat in it, move a chat with the folder

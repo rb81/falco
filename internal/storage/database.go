@@ -37,7 +37,8 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	// first and writes later fails at once with "database is locked" when another
 	// handle (such as a background worker) writes in between, and busy_timeout
 	// cannot help in that case.
-	dsn += "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
+	// secure_delete overwrites deleted content with zeros instead of leaving it in free pages.
+	dsn += "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=secure_delete(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
@@ -48,6 +49,19 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// Compact rewrites the database file so that free pages, which may still hold
+// text from deleted data, are removed. It also empties the write-ahead log if
+// one is used. It can take a while on a large database and blocks other
+// writers meanwhile, so callers run it after a deletion, not on every change.
+func Compact(ctx context.Context, db *sql.DB) error {
+	// The checkpoint only applies in write-ahead mode; its failure is harmless.
+	_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	if _, err := db.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("compact database: %w", err)
+	}
+	return nil
 }
 
 // DatabasePath returns SQLite's main file path, or an empty string for memory.

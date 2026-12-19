@@ -103,6 +103,16 @@ func (l *LiveLoop) Delete(ctx context.Context, id string) error {
 	return l.current().Delete(ctx, id)
 }
 
+// Orphans lists deleted chats that still have data stored.
+func (l *LiveLoop) Orphans(ctx context.Context) ([]string, error) {
+	return l.current().Orphans(ctx)
+}
+
+// PurgeOrphan removes the data a deleted chat left behind.
+func (l *LiveLoop) PurgeOrphan(ctx context.Context, id string) error {
+	return l.current().PurgeOrphan(ctx, id)
+}
+
 // Rewind drops a user message and everything after it.
 func (l *LiveLoop) Rewind(ctx context.Context, id string, turn int64) (string, error) {
 	return l.current().Rewind(ctx, id, turn)

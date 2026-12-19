@@ -31,11 +31,28 @@ immediate.
 - Records that plugins own: sent or received messages, contact changes and timers
   set up by a plugin. They lose their chat link and the plugin manages them from there.
 
+## Leaving no trace in the file
+
+The database zeroes deleted content as it goes (`secure_delete`), and after a
+deletion job the file is compacted (`VACUUM`), so removed text does not stay in
+free pages. Compacting blocks other writes for a moment on a large database.
+
+## Data from chats deleted by older versions
+
+Older versions removed only the chat and left its background tasks, summaries
+and markers. Those tasks lost their link to the chat, so they appear as finished
+tasks that belong to no chat (the task list shows them as "Untitled chat"). A task
+made without any chat looks the same, which is why the removal is a button you
+press, not automatic. **Settings → Advanced → Data from deleted chats** shows how many
+leftover items remain and removes them with the same job and progress as a normal
+delete (`GET`/`POST /api/deletions/leftover`). Nothing is removed without
+asking.
+
 **Not covered**
 - Memories the agent saved keep a short text reference like `chat 1a2b3c4d`; they
   are user data, managed on the memory page.
-- Deleted text can stay in free database pages, or in backups and copies you made,
-  until the file is rewritten.
+- Backups and copies of the database file that you made yourself.
+- The finished job list keeps only chat ids, for a day.
 
 `TestDeleteChatLeavesNothing` (`internal/app`) scans the whole database for the
 deleted chat's ids and text, so a new table that stores chat data must be added

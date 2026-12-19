@@ -101,7 +101,12 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .side-head-row { display: flex; align-items: center; justify-content: space-between; padding-right: var(--s1); }
 .side-head-tools { display: flex; align-items: center; gap: var(--s1); }
 .bulk-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3); margin: 0 var(--s2) var(--s2); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-2); }
-.bulk-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.bulk-actions { display: flex; gap: var(--s3); }
+.bulk-actions .grow { flex: 1; min-height: 36px; }
+.bulk-bar > .btn { align-self: flex-start; }
+.bulk-bar progress { max-width: none; }
+.bulk-fail { margin: 0 var(--s2) var(--s2); }
+.bulk-fail ul { margin: var(--s1) 0 0; padding-left: var(--s4); font-size: var(--t-sm); color: var(--muted); }
 .bulk-top { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .loose-head { justify-content: flex-start; gap: var(--s2); padding-left: var(--s2); }
 .loose-head .side-label { padding-left: 0; }
@@ -117,7 +122,7 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .dest-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .bulk-count { margin: 0; font-size: var(--t-sm); font-weight: 600; }
 .conv.pick { cursor: pointer; }
-.conv.picked { background: var(--accent-soft); }
+.conv.picked { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); font-weight: 500; }
 .conv-check { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .grp-head { display: flex; align-items: center; gap: 2px; }
 .grp-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); min-height: 32px; background: none; border: 0; border-radius: var(--r-2); padding: var(--s1) var(--s2); cursor: pointer; color: var(--text); text-align: left; font-weight: 500; }

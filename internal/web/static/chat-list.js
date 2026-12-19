@@ -3,8 +3,8 @@
 // Menu key on it) opens a menu to select, move or delete it. The list also has
 // a select mode, started from that menu or by a long press on a chat: every chat
 // gets a checkbox (Shift-click picks a range) and every workspace heading one
-// (picks that workspace's chats), with a bar to move the picked chats to a
-// workspace or delete them in one go. Done or Escape leaves the mode.
+// (picks that workspace's chats), with a panel to select all, move the picked chats
+// to a workspace or delete them in one go (with a progress bar and a Retry for failures). Done or Escape leaves the mode.
 "use strict";
 
 const LONG_PRESS_MS = 500; // how long a touch must stay down to start select mode
@@ -125,7 +125,7 @@ const Convs = {
   draw() {
     if (!this.box) return;
     if (this.mode) for (const id of this.picked) if (!this.list.some((c) => c.id === id)) this.picked.delete(id);
-    const sig = (this.job ? this.job.pending + "/" + this.job.total : "") + Workspaces.sig() + "|" + this.current + "|" + this.mode + "|" + [...this.picked].join(",") + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id, c.updated_at]));
+    const sig = (this.job ? this.job.pending + "/" + this.job.total : "") + (this.report ? "r" + this.report.id : "") + Workspaces.sig() + "|" + this.current + "|" + this.mode + "|" + [...this.picked].join(",") + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id, c.updated_at]));
     if (sig === this.sig) return;
     this.sig = sig;
     const focused = document.activeElement;
@@ -195,19 +195,30 @@ const Convs = {
     this.draw();
   },
 
-  // bar is the action bar shown in select mode: how many are picked, a Done
-  // button, and Move and Delete. Picking many at once is done with the checkbox
-  // on each workspace heading.
+  // bar is the panel shown in select mode. Top row: a short count ("3
+  // selected" or "Select chats") and a bordered Done button. Second row: a
+  // Select all / Clear toggle. Last row: Move and Delete (with the count) at
+  // full width. Picking a whole workspace is also possible with its heading box.
   bar() {
     const n = this.picked.size;
-    const move = button("Move", () => this.moveChats([...this.picked]), "small");
-    const del = button("Delete", () => this.deleteChats([...this.picked]), "small danger");
+    const all = this.order.length > 0 && this.order.every((id) => this.picked.has(id));
+    const move = button("Move", () => this.moveChats([...this.picked]), "grow");
+    const del = button(n ? "Delete " + n : "Delete", () => this.deleteChats([...this.picked]), "grow danger");
     move.disabled = del.disabled = n === 0;
+    const toggle = button(all ? "Clear selection" : "Select all", () => this.chooseAll(!all), "small ghost", { disabled: this.order.length === 0 });
     return h("div", { class: "bulk-bar", role: "group", "aria-label": "Manage chats", tabindex: "-1" },
       h("div", { class: "bulk-top" },
-        h("p", { class: "bulk-count", "aria-live": "polite" }, n === 0 ? "Pick chats, or a whole workspace" : n === 1 ? "1 chat selected" : n + " chats selected"),
-        button("Done", () => this.setMode(false), "small ghost")),
+        h("p", { class: "bulk-count", "aria-live": "polite" }, n === 0 ? "Select chats" : n + " selected"),
+        button("Done", () => this.setMode(false), "small")),
+      toggle,
       h("div", { class: "bulk-actions" }, move, del));
+  },
+
+  // chooseAll picks (or clears) every chat that is on screen, in open groups.
+  chooseAll(on) {
+    this.picked = on ? new Set(this.order) : new Set();
+    this.anchor = "";
+    this.draw();
   },
 
   // moveChats asks for a workspace and moves the given chats there. It is used
@@ -233,9 +244,11 @@ const Convs = {
 
   // watch follows a deletion job: it shows the progress bar and polls the
   // server until nothing is pending. The job runs on the server, so it also
-  // survives a reload: resume() picks it up again.
+  // survives a reload: resume() picks it up again. If some chats failed, the
+  // failures stay on screen (this.report) with a Retry button.
   async watch(job) {
     this.job = job;
+    this.report = null;
     this.sig = "";
     while (job && job.pending > 0) {
       this.draw();
@@ -246,8 +259,9 @@ const Convs = {
     }
     this.job = null;
     this.sig = "";
-    if (job && job.failed) toast(job.failed + " of " + job.total + " chats could not be deleted.", "bad");
-    else if (job) toast(job.total === 1 ? "Deleted 1 chat." : "Deleted " + job.total + " chats.");
+    if (job && job.failures && job.failures.length) this.report = job;
+    else if (job && job.failed) toast(job.failed + " of " + job.total + " chats could not be deleted.", "bad");
+    else if (job && !job.cancelled) toast(job.total === 1 ? "Deleted 1 chat." : "Deleted " + job.total + " chats.");
     await this.load();
   },
 
@@ -260,14 +274,35 @@ const Convs = {
     if (live && !this.job) this.watch(live);
   },
 
-  // progress is the bar shown while chats are being deleted.
+  // progress is the panel shown while chats are being deleted ("Deleting n of
+  // N…", a progress bar and Cancel), or, after a job with failures, a notice
+  // that lists the chats that could not be deleted with Retry and Dismiss.
   progress() {
     const j = this.job;
-    if (!j) return null;
+    if (!j) return this.failedNotice();
     const done = j.total - j.pending;
     const bar = h("progress", { max: String(j.total), value: String(done), "aria-label": "Deleting chats" });
-    const cancel = button("Cancel", async () => { await api("POST", "/api/deletions/" + j.id + "/cancel"); }, "small ghost");
+    const cancel = button("Cancel", async () => { cancel.disabled = true; await api("POST", "/api/deletions/" + j.id + "/cancel"); }, "small");
     return h("div", { class: "bulk-bar", role: "status" }, h("p", { class: "bulk-count" }, "Deleting " + done + " of " + j.total + "…"), bar, cancel);
+  },
+
+  // failedNotice lists the chats of the last job that could not be deleted.
+  // Retry sends just those ids again as a new job.
+  failedNotice() {
+    const rep = this.report;
+    if (!rep) return null;
+    const ids = rep.failures.map((f) => f.id);
+    const retry = button("Retry", async () => {
+      retry.disabled = true;
+      const r = await api("POST", "/api/conversations/bulk/delete", { ids });
+      if (!r.ok) { toast(errMsg(r), "bad"); retry.disabled = false; return; }
+      this.watch(r.data);
+    }, "small");
+    const dismiss = button("Dismiss", () => { this.report = null; this.sig = ""; this.draw(); }, "small ghost");
+    return h("div", { class: "notice bad bulk-fail", role: "alert" },
+      h("div", {}, h("strong", {}, ids.length === 1 ? "1 chat could not be deleted" : ids.length + " chats could not be deleted"),
+        h("ul", {}, rep.failures.map((f) => h("li", {}, this.titleOf(f.id) + (f.error ? ": " + f.error : ""))))),
+      h("div", { class: "row" }, retry, dismiss));
   },
 
   // recent returns the chats with the most recently active first, whatever

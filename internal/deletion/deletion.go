@@ -14,9 +14,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"falco/internal/orchestrator"
+	"falco/internal/storage"
 )
 
 // ErrNotFound means a chat or a job does not exist.
@@ -38,6 +40,9 @@ const (
 type Chats interface {
 	Stop(id string) bool
 	Delete(ctx context.Context, id string) error
+	// Orphans lists deleted chats that still have data; PurgeOrphan removes it.
+	Orphans(ctx context.Context) ([]string, error)
+	PurgeOrphan(ctx context.Context, id string) error
 }
 
 // Failure is a chat that could not be deleted, with a short reason.
@@ -75,6 +80,30 @@ func New(db *sql.DB, chats Chats, onDeleted func(id string)) *Service {
 // Start stores a job for the given distinct chats and wakes the runner. If any
 // chat does not exist it returns ErrNotFound and stores nothing.
 func (s *Service) Start(ctx context.Context, ids []string) (Job, error) {
+	return s.start(ctx, ids, true)
+}
+
+// CountOrphans reports how many deleted chats still have data stored.
+func (s *Service) CountOrphans(ctx context.Context) (int, error) {
+	ids, err := s.chats.Orphans(ctx)
+	return len(ids), err
+}
+
+// StartOrphans stores a job that removes the data of deleted chats. It returns
+// ErrNotFound when there is nothing to remove.
+func (s *Service) StartOrphans(ctx context.Context) (Job, error) {
+	ids, err := s.chats.Orphans(ctx)
+	if err != nil {
+		return Job{}, err
+	}
+	if len(ids) == 0 {
+		return Job{}, ErrNotFound
+	}
+	return s.start(ctx, ids, false)
+}
+
+// start stores the job. With mustExist it refuses chats that do not exist.
+func (s *Service) start(ctx context.Context, ids []string, mustExist bool) (Job, error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
 		return Job{}, fmt.Errorf("make job id: %w", err)
@@ -89,12 +118,14 @@ func (s *Service) Start(ctx context.Context, ids []string) (Job, error) {
 		return Job{}, fmt.Errorf("start deletion: %w", err)
 	}
 	for _, chat := range ids {
-		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, chat).Scan(&exists); err != nil {
-			return Job{}, fmt.Errorf("start deletion: %w", err)
-		}
-		if !exists {
-			return Job{}, ErrNotFound
+		if mustExist {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, chat).Scan(&exists); err != nil {
+				return Job{}, fmt.Errorf("start deletion: %w", err)
+			}
+			if !exists {
+				return Job{}, ErrNotFound
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO deletion_items(job_id, conversation_id, state) VALUES (?, ?, 'pending')`, id, chat); err != nil {
 			return Job{}, fmt.Errorf("start deletion: %w", err)
@@ -207,6 +238,7 @@ func (s *Service) Cancel(ctx context.Context, id string) (Job, error) {
 func (s *Service) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		s.prune(ctx)
+		removed := 0
 		for ctx.Err() == nil {
 			job, chat, err := s.next(ctx)
 			if err != nil {
@@ -217,6 +249,13 @@ func (s *Service) Run(ctx context.Context) {
 				break
 			}
 			s.remove(ctx, job, chat)
+			removed++
+		}
+		if removed > 0 && ctx.Err() == nil {
+			// Reclaim the space so deleted text does not linger in free pages.
+			if err := storage.Compact(ctx, s.db); err != nil {
+				log.Printf("deletion: %v", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -253,9 +292,19 @@ func (s *Service) remove(ctx context.Context, job, chat string) {
 	itemCtx, cancel := context.WithTimeout(ctx, itemTimeout)
 	defer cancel()
 	s.chats.Stop(chat)
-	err := s.chats.Delete(itemCtx, chat)
+	var err error
+	if strings.HasPrefix(chat, orchestrator.WorkerPrefix) {
+		// A leftover background task, not a chat.
+		err = s.chats.PurgeOrphan(itemCtx, chat)
+	} else {
+		err = s.chats.Delete(itemCtx, chat)
+	}
+	if errors.Is(err, orchestrator.ErrConversationNotFound) {
+		// The chat is already gone; clear any data it left behind.
+		err = s.chats.PurgeOrphan(itemCtx, chat)
+	}
 	switch {
-	case err == nil, errors.Is(err, orchestrator.ErrConversationNotFound):
+	case err == nil:
 		s.finish(job, chat, "done", "")
 		if s.onDeleted != nil {
 			s.onDeleted(chat)

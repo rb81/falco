@@ -103,15 +103,18 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
   check(boxes()[0].closest("label").textContent.includes("Alpha"), "a checkbox is named by its chat title");
   const btn = (label) => [...bar().querySelectorAll("button")].find((b) => b.textContent === label);
   check(btn("Move").disabled && btn("Delete").disabled, "actions are off with nothing picked");
-  check(!btn("Select all"), "no global Select all");
-  check(/Pick chats, or a whole workspace/.test(bar().textContent), "bar says how to pick");
+  check(/Select chats/.test(bar().textContent) && btn("Done").className.includes("btn") && !btn("Done").className.includes("ghost"), "header says Select chats; Done is bordered (not ghost)");
+  btn("Select all").click();
+  check(convs.picked.size === 5 && btn("Delete 5") && btn("Clear selection") && /5 selected/.test(bar().textContent), "Select all picks every chat and Delete shows the count");
+  btn("Clear selection").click();
+  check(convs.picked.size === 0, "Clear selection empties the picks");
   const groupBox = (key) => box.querySelector('input.group-check[data-group="' + key + '"]');
   check(groupBox("w1") && /Select all 2 chats in Work/.test(groupBox("w1").getAttribute("aria-label")) && groupBox("none") && /Select all 3 chats/.test(groupBox("none").getAttribute("aria-label")), "each group has a labelled checkbox");
 
   // Click one, then Shift-click another to pick the range between them.
   const click = (id, shift) => { const b = boxes().find((x) => x.dataset.conv === id); b.dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: !!shift })); };
   click("c");
-  check([...convs.picked].join() === "c" && /1 chat selected/.test(bar().textContent), "one chat picked");
+  check([...convs.picked].join() === "c" && /1 selected/.test(bar().textContent), "one chat picked");
   click("e", true);
   check([...convs.picked].sort().join() === "c,d,e", "Shift-click picks the range: " + [...convs.picked]);
   click("d");
@@ -167,11 +170,28 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
 
   // Delete asks first and states the count.
   convs.picked = new Set(["c", "d", "e"]); convs.sig = ""; convs.draw();
-  btn("Delete").click();
+  btn("Delete 3").click();
   await tick(); await tick();
   check(confirmed && confirmed[0] === "Delete 3 chats?" && confirmed[2] === "Delete 3 chats", "confirmation states the count: " + JSON.stringify(confirmed));
   const del = calls.find((c) => c[1] === "/api/conversations/bulk/delete");
   check(del && del[2].ids.join() === "c,d,e", "bulk delete sends the picked ids");
+
+  // Progress: a <progress> with text and Cancel; then failures with Retry.
+  convs.job = { id: "j1", total: 3, pending: 2, done: 1, failed: 0, cancelled: false, failures: [] };
+  convs.sig = ""; convs.draw();
+  const pr = box.querySelector("progress");
+  check(pr && pr.max === 3 && pr.value === 1 && /Deleting 1 of 3…/.test(box.textContent) && [...box.querySelectorAll("button")].some((b) => b.textContent === "Cancel"), "progress bar, text and Cancel while deleting");
+  convs.job = null;
+  calls.length = 0;
+  convs.report = { id: "j1", total: 3, pending: 0, done: 2, failed: 1, cancelled: false, failures: [{ id: "d", error: "busy" }] };
+  convs.sig = ""; convs.draw();
+  const fail = box.querySelector(".notice.bad");
+  check(fail && /Delta: busy/.test(fail.textContent), "failure notice lists the failed chat");
+  [...fail.querySelectorAll("button")].find((b) => b.textContent === "Retry").click();
+  await tick();
+  const rt = calls.find((c) => c[1] === "/api/conversations/bulk/delete");
+  check(rt && rt[2].ids.join() === "d", "Retry re-posts only the failed ids");
+  convs.job = null; convs.report = null; convs.sig = ""; convs.draw();
 
   // Done leaves the mode.
   btn("Done").click();

@@ -26,6 +26,10 @@ type fakeChats struct {
 
 func (f *fakeChats) Stop(string) bool { return false }
 
+func (f *fakeChats) Orphans(context.Context) ([]string, error) { return nil, nil }
+
+func (f *fakeChats) PurgeOrphan(context.Context, string) error { return nil }
+
 func (f *fakeChats) Delete(ctx context.Context, id string) error {
 	if f.gate != nil {
 		select {

@@ -129,3 +129,67 @@ func TestDeleteChatLeavesNothing(t *testing.T) {
 		t.Fatal("deleting one chat removed another")
 	}
 }
+
+// TestCleanLeftoverData removes the data an older delete left behind: a chat
+// row is dropped by hand while its workers, summaries and markers stay, then
+// the clean-up job must remove all of it and leave other chats alone.
+func TestCleanLeftoverData(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	db := s.app.DB
+	ctx := context.Background()
+	const marker, worker, now = "LEFTOVER-MARKER-TEXT", "w0000000000000000000000000000002", "2026-01-01T00:00:00Z"
+	var chat, keep struct{ ID string }
+	decode(t, c.must(http.StatusCreated, "POST", "/api/conversations", nil), &chat)
+	decode(t, c.must(http.StatusCreated, "POST", "/api/conversations", nil), &keep)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at, summary)
+		VALUES (?, ?, '', 'm', '[]', 1, 1, 'completed', ?, ?, ?)`, worker, marker, now, now, marker)
+	exec(`INSERT INTO worker_origins(worker_id, conversation_id) VALUES (?, ?)`, worker, chat.ID)
+	exec(`INSERT INTO context_summaries(key, scope, text, created_at) VALUES ('k1', ?, ?, ?)`, "worker:"+worker, marker, now)
+	exec(`INSERT INTO notifications(kind, title, body, link, conversation_id, created_at) VALUES ('reply', ?, ?, '', ?, ?)`, marker, marker, chat.ID, now)
+	exec(`INSERT INTO conversation_seen(conversation_id, turn_id) VALUES (?, 1)`, chat.ID)
+	// A finished task with no chat, as the old delete left it.
+	const loose = "w0000000000000000000000000000003"
+	exec(`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at, summary)
+		VALUES (?, ?, '', 'm', '[]', 1, 1, 'completed', ?, ?, ?)`, loose, marker, now, now, marker)
+	// Simulate the old delete: only the chat row goes.
+	exec(`PRAGMA foreign_keys = OFF`)
+	exec(`DELETE FROM conversations WHERE id = ?`, chat.ID)
+	exec(`DELETE FROM worker_origins WHERE worker_id = ?`, worker)
+	exec(`PRAGMA foreign_keys = ON`)
+
+	var n struct{ Chats int }
+	decode(t, c.must(http.StatusOK, "GET", "/api/deletions/leftover", nil), &n)
+	if n.Chats != 3 { // the chat's markers, its unlinked task and the loose task
+		t.Fatalf("leftover items: %d", n.Chats)
+	}
+	var job struct{ ID string }
+	decode(t, c.must(http.StatusAccepted, "POST", "/api/deletions/leftover", nil), &job)
+	eventually(t, "the clean-up job", func() bool {
+		var st struct{ Pending, Done int }
+		decode(t, c.must(http.StatusOK, "GET", "/api/deletions/"+job.ID, nil), &st)
+		return st.Pending == 0 && st.Done == 3
+	})
+	// The job's own list of ids is kept for a day so progress can be read.
+	got := leakScan(t, db, chat.ID, worker, loose, marker)
+	delete(got, "deletion_items.conversation_id")
+	if len(got) != 0 {
+		t.Fatalf("leftover data remains: %v", got)
+	}
+	decode(t, c.must(http.StatusOK, "GET", "/api/deletions/leftover", nil), &n)
+	if n.Chats != 0 {
+		t.Fatalf("leftover chats after clean-up: %d", n.Chats)
+	}
+	c.must(http.StatusNotFound, "POST", "/api/deletions/leftover", nil)
+	if _, ok := convWorkspaces(t, c)[keep.ID]; !ok {
+		t.Fatal("clean-up removed another chat")
+	}
+}

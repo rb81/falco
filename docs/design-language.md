@@ -101,12 +101,20 @@ on a chat are found by gesture, not by a permanent button:
 
 In select mode checkboxes appear on the chats and, one per group, on each
 workspace heading and the "No workspace" heading; a group checkbox picks that
-group only and is half-ticked for a partial pick. There is deliberately no
-global "select all". A bar at the top of the list shows the count and a **Done**
-button, with Move and Delete below. Move opens a dialog with a radio list of
-places (`.dest` rows, never a dropdown). Destructive actions confirm with the
-count in the dialog title and button. Focus moves to the bar when the mode
-starts; **Done** or Escape ends it and focus returns to the open chat.
+group only and is half-ticked for a partial pick. A panel at the top of the list
+has a header row with a short count ("Select chats" / "3 selected") and a
+bordered **Done** button, a **Select all** / **Clear selection** toggle for the
+chats on screen, and a full-width row with **Move** and **Delete n** (danger,
+count included). Picked rows get the accent tint plus an accent edge. Move
+opens a dialog with a radio list of places (`.dest` rows, never a dropdown).
+Destructive actions confirm with the count in the dialog title and button.
+Focus moves to the panel when the mode starts; **Done** or Escape ends it and
+focus returns to the open chat.
+
+While chats are deleted the panel shows "Deleting n of N…", a `<progress>`
+(its native progressbar role) and **Cancel**. If the job ends with failures, an
+inline `.notice.bad` lists the chats that failed and offers **Retry** (sends only
+those ids again) and **Dismiss**.
 
 ## Settings navigation
 

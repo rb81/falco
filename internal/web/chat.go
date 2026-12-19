@@ -52,6 +52,8 @@ func (s *Server) chatRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/conversations/{id}", s.deleteConversation)
 	m.HandleFunc("POST /api/conversations/bulk/delete", s.deleteConversations)
 	m.HandleFunc("GET /api/deletions", s.listDeletions)
+	m.HandleFunc("GET /api/deletions/leftover", s.leftover)
+	m.HandleFunc("POST /api/deletions/leftover", s.cleanLeftover)
 	m.HandleFunc("GET /api/deletions/{id}", s.getDeletion)
 	m.HandleFunc("POST /api/deletions/{id}/cancel", s.cancelDeletion)
 	m.HandleFunc("POST /api/conversations/{id}/rewind", s.rewind)
@@ -654,6 +656,37 @@ func (s *Server) listDeletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+// leftover reports how many deleted chats still have data stored.
+func (s *Server) leftover(w http.ResponseWriter, r *http.Request) {
+	if s.d.Deletions == nil {
+		s.json(w, http.StatusOK, map[string]int{"chats": 0})
+		return
+	}
+	n, err := s.d.Deletions.CountOrphans(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not check for leftover data")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]int{"chats": n})
+}
+
+// cleanLeftover starts a job that removes the data of already deleted chats.
+func (s *Server) cleanLeftover(w http.ResponseWriter, r *http.Request) {
+	if s.d.Deletions == nil {
+		s.fail(w, http.StatusServiceUnavailable, "deleting chats is not available")
+		return
+	}
+	job, err := s.d.Deletions.StartOrphans(r.Context())
+	switch {
+	case err == nil:
+		s.json(w, http.StatusAccepted, job)
+	case errors.Is(err, deletion.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "nothing to clean up")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not start the clean-up")
+	}
 }
 
 // getDeletion returns the progress of one deletion job.
