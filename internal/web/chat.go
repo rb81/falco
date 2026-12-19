@@ -658,7 +658,8 @@ func (s *Server) listDeletions(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, map[string]any{"jobs": jobs})
 }
 
-// leftover reports how many deleted chats still have data stored.
+// leftover reports how many leftover items remain: deleted chats that still
+// have data stored and finished tasks that belong to no chat.
 func (s *Server) leftover(w http.ResponseWriter, r *http.Request) {
 	if s.d.Deletions == nil {
 		s.json(w, http.StatusOK, map[string]int{"chats": 0})
@@ -672,7 +673,7 @@ func (s *Server) leftover(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, map[string]int{"chats": n})
 }
 
-// cleanLeftover starts a job that removes the data of already deleted chats.
+// cleanLeftover starts a job that removes all leftover items.
 func (s *Server) cleanLeftover(w http.ResponseWriter, r *http.Request) {
 	if s.d.Deletions == nil {
 		s.fail(w, http.StatusServiceUnavailable, "deleting chats is not available")

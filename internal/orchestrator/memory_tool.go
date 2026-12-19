@@ -6,7 +6,7 @@
 // Trust rule: a memory the agent adds or edits is kept as "pending", for the
 // owner to approve, whenever the conversation since the owner's last message
 // has handled anything other than the owner's own words and a few safe tools
-// (the memory tool itself, timers, cards, skills). Pending memories are never
+// (the memory tool itself, worker_profiles, timers, cards, skills). Pending memories are never
 // shown to the agent or suggested. The rule is decided here from the stored
 // conversation, not by the model.
 package orchestrator

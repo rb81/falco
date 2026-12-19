@@ -205,6 +205,51 @@ func TestLifecycle(t *testing.T) {
 	}
 }
 
+// TestArchivedExpiredTextEdit allows editing the text of an expired archived
+// memory while it keeps its unchanged past expiry, refuses a new expiry in the
+// past, and keeps restore blocked until the expiry is renewed.
+func TestArchivedExpiredTextEdit(t *testing.T) {
+	s, _, db := setup(t)
+	ctx := context.Background()
+	base := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return base }
+	ends := base.Add(48 * time.Hour)
+	m, err := s.Add(ctx, memory.Input{Title: "Trip", Description: "Flight on Friday", ExpiresAt: &ends}, memory.Owner, memory.Active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := base.Add(72 * time.Hour)
+	s.Now = func() time.Time { return later }
+	if _, err := s.GetActive(ctx, m.ID); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatal("ended memory must be hidden and archived")
+	}
+	archived, err := s.Get(ctx, m.ID)
+	if err != nil || archived.Status != memory.Archived || contentCount(t, db) != 0 {
+		t.Fatalf("expected archived: %+v %v", archived, err)
+	}
+	// A text-only edit keeps the unchanged past expiry.
+	edited, err := s.Update(ctx, m.ID, memory.Input{Title: "Trip", Description: "Flight moved to Friday evening", ExpiresAt: &ends}, false)
+	if err != nil || edited.Status != memory.Archived || edited.ExpiresAt == nil || !edited.ExpiresAt.Equal(ends) || edited.Description != "Flight moved to Friday evening" {
+		t.Fatalf("text-only edit: %+v %v", edited, err)
+	}
+	// A new expiry in the past is still refused.
+	otherPast := base.Add(24 * time.Hour)
+	if _, err := s.Update(ctx, m.ID, memory.Input{Title: "Trip", Description: "Flight moved", ExpiresAt: &otherPast}, false); !errors.Is(err, memory.ErrInvalid) {
+		t.Fatalf("new past expiry: %v", err)
+	}
+	// Restore still waits for a renewed expiry.
+	if _, err := s.Restore(ctx, m.ID); !errors.Is(err, memory.ErrInvalid) {
+		t.Fatalf("restore before renewing: %v", err)
+	}
+	renewed := later.Add(30 * 24 * time.Hour)
+	if _, err := s.Update(ctx, m.ID, memory.Input{Title: "Trip", Description: "Flight moved", ExpiresAt: &renewed}, false); err != nil {
+		t.Fatalf("renew expiry: %v", err)
+	}
+	if _, err := s.Restore(ctx, m.ID); err != nil || contentCount(t, db) != 1 {
+		t.Fatalf("restore after renewing: %v", err)
+	}
+}
+
 // TestSweep archives ended memories, hides them, and purges them after the grace period.
 func TestSweep(t *testing.T) {
 	s, _, db := setup(t)

@@ -146,8 +146,8 @@ func clean(name, v string, max int, required bool) (string, error) {
 	return v, nil
 }
 
-// check validates and trims every field of an input.
-func (in Input) check(now time.Time) (Input, error) {
+// fields validates and trims the text fields of an input, without checking the expiry.
+func (in Input) fields() (Input, error) {
 	var err error
 	if in.Title, err = clean("title", in.Title, MaxTitle, true); err != nil {
 		return in, err
@@ -164,10 +164,35 @@ func (in Input) check(now time.Time) (Input, error) {
 	if in.Source, err = clean("source", in.Source, MaxSource, false); err != nil {
 		return in, err
 	}
+	return in, nil
+}
+
+// checkExpiry refuses an expiry that is already in the past.
+func (in Input) checkExpiry(now time.Time) error {
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(now) {
-		return in, fmt.Errorf("%w: expires is in the past", ErrInvalid)
+		return fmt.Errorf("%w: expires is in the past", ErrInvalid)
+	}
+	return nil
+}
+
+// check validates and trims every field of an input.
+func (in Input) check(now time.Time) (Input, error) {
+	in, err := in.fields()
+	if err != nil {
+		return in, err
+	}
+	if err := in.checkExpiry(now); err != nil {
+		return in, err
 	}
 	return in, nil
+}
+
+// sameExpiry reports whether two expiry times name the same instant.
+func sameExpiry(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }
 
 // text is what search sees: natural sentences, so meaning search works well.
@@ -322,9 +347,12 @@ func expired(m Memory, now time.Time) bool {
 // as a version. When pending is true (the agent edited it while handling
 // outside content) the memory goes back to Pending and leaves search until the
 // owner approves it. An archived memory may be edited, so its expiry can be renewed before it is restored.
+// An expired archived memory may keep its unchanged past expiry while its text
+// is edited; a new expiry in the past is still refused, and restoring still
+// waits for a future expiry.
 func (s *Service) Update(ctx context.Context, id int64, in Input, pending bool) (Memory, error) {
 	now := s.now()
-	in, err := in.check(now)
+	in, err := in.fields()
 	if err != nil {
 		return Memory{}, err
 	}
@@ -336,6 +364,12 @@ func (s *Service) Update(ctx context.Context, id int64, in Input, pending bool) 
 	old, err := get(ctx, tx, id)
 	if err != nil {
 		return Memory{}, err
+	}
+	keepsPastExpiry := old.Status == Archived && expired(old, now) && sameExpiry(in.ExpiresAt, old.ExpiresAt)
+	if !keepsPastExpiry {
+		if err := in.checkExpiry(now); err != nil {
+			return Memory{}, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO memory_versions(memory_id, title, event, description, recall_when, changed_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		id, old.Title, old.Event, old.Description, old.RecallWhen, now.Format(stamp)); err != nil {

@@ -131,8 +131,10 @@ func TestDeleteChatLeavesNothing(t *testing.T) {
 }
 
 // TestCleanLeftoverData removes the data an older delete left behind: a chat
-// row is dropped by hand while its workers, summaries and markers stay, then
-// the clean-up job must remove all of it and leave other chats alone.
+// row is dropped by hand while its workers, summaries, thoughts, markers and
+// reminders stay, then the clean-up job must remove all of it and leave other
+// chats alone. Local reminders are deleted; plugin-owned records stay and are
+// unlinked. Deletion job rows are not counted as leftovers.
 func TestCleanLeftoverData(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
@@ -160,6 +162,27 @@ func TestCleanLeftoverData(t *testing.T) {
 	const loose = "w0000000000000000000000000000003"
 	exec(`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at, summary)
 		VALUES (?, ?, '', 'm', '[]', 1, 1, 'completed', ?, ?, ?)`, loose, marker, now, now, marker)
+	// Each new leftover source alone, so discovery of each is checked.
+	thoughtOnly, summaryOnly, timerOnly := "c-thought-only", "c-summary-only", "c-timer-only"
+	pluginTimerOnly, channelOnly, contactOnly := "c-plugin-timer-only", "c-channel-only", "c-contact-only"
+	exec(`INSERT INTO plugins(id, version, adapter, digest, source, metadata_json, built_in, created_at)
+		VALUES ('leftover-plugin', '1', 'channel', zeroblob(32), '', '{}', 0, ?)`, now)
+	exec(`INSERT INTO plugin_instances(id, plugin_id, plugin_version, name, enabled, deletable, settings_json, approved_digest, created_at, updated_at)
+		VALUES ('leftover-inst', 'leftover-plugin', '1', 'Leftover', 1, 1, '{}', zeroblob(32), ?, ?)`, now, now)
+	exec(`INSERT INTO agent_thoughts(conversation_id, turn_id, text, created_at) VALUES (?, 1, ?, ?)`, thoughtOnly, marker, now)
+	exec(`INSERT INTO context_summaries(key, scope, text, created_at) VALUES ('k2', ?, ?, ?)`, "conversation:"+summaryOnly, marker, now)
+	exec(`INSERT INTO timers(conversation_id, operation, args_json, title, run_at, status, detail, created_by, created_at, updated_at)
+		VALUES (?, 'reminder', '{}', ?, ?, 'pending', '', 'agent', ?, ?)`, timerOnly, marker, now, now, now)
+	exec(`INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, status, detail, created_by, created_at, updated_at)
+		VALUES ('leftover-inst', ?, 'send', '{}', 'plugin timer', ?, 'pending', '', 'agent', ?, ?)`, pluginTimerOnly, now, now, now)
+	exec(`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref,
+		idempotency_key, detail, created_at, updated_at, conversation_id) VALUES ('leftover-plugin', 'leftover-inst', 'out', 'sent', '[]', 's', 'mail body', '[]', '', '', 'leftover-idem', '', ?, ?, ?)`, now, now, channelOnly)
+	exec(`INSERT INTO contact_changes(action, person_id, summary, changes_json, status, plugin_id, created_at, conversation_id) VALUES ('edit', 1, 'contact change', '{}', 'pending', 'leftover-plugin', ?, ?)`, now, contactOnly)
+	// A deletion job row names a chat too, but it is the job's own record and
+	// must not be discovered as leftover chat data.
+	ghostJob := strings.Repeat("j", 32)
+	exec(`INSERT INTO deletion_jobs(id, created_at) VALUES (?, '2099-01-01T00:00:00Z')`, ghostJob)
+	exec(`INSERT INTO deletion_items(job_id, conversation_id, state) VALUES (?, 'c-job-row', 'done')`, ghostJob)
 	// Simulate the old delete: only the chat row goes.
 	exec(`PRAGMA foreign_keys = OFF`)
 	exec(`DELETE FROM conversations WHERE id = ?`, chat.ID)
@@ -168,7 +191,7 @@ func TestCleanLeftoverData(t *testing.T) {
 
 	var n struct{ Chats int }
 	decode(t, c.must(http.StatusOK, "GET", "/api/deletions/leftover", nil), &n)
-	if n.Chats != 3 { // the chat's markers, its unlinked task and the loose task
+	if n.Chats != 9 { // the chat, its unlinked task, the loose task and six single-source leftovers
 		t.Fatalf("leftover items: %d", n.Chats)
 	}
 	var job struct{ ID string }
@@ -176,17 +199,39 @@ func TestCleanLeftoverData(t *testing.T) {
 	eventually(t, "the clean-up job", func() bool {
 		var st struct{ Pending, Done int }
 		decode(t, c.must(http.StatusOK, "GET", "/api/deletions/"+job.ID, nil), &st)
-		return st.Pending == 0 && st.Done == 3
+		return st.Pending == 0 && st.Done == 9
 	})
 	// The job's own list of ids is kept for a day so progress can be read.
-	got := leakScan(t, db, chat.ID, worker, loose, marker)
+	got := leakScan(t, db, chat.ID, worker, loose, thoughtOnly, summaryOnly, timerOnly, pluginTimerOnly, channelOnly, contactOnly, marker)
 	delete(got, "deletion_items.conversation_id")
 	if len(got) != 0 {
 		t.Fatalf("leftover data remains: %v", got)
 	}
+	// Local reminders are deleted; plugin records stay, unlinked.
+	var kept, linked int
+	exec2 := func(q string, dst *int, args ...any) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, q, args...).Scan(dst); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec2(`SELECT count(*) FROM timers WHERE conversation_id = ?`, &kept, timerOnly)
+	exec2(`SELECT count(*) FROM timers WHERE title = 'plugin timer' AND conversation_id = ''`, &linked)
+	if kept != 0 || linked != 1 {
+		t.Fatalf("timers after clean-up: local %d, plugin %d", kept, linked)
+	}
+	exec2(`SELECT count(*) FROM channel_messages WHERE body = 'mail body' AND conversation_id = ''`, &linked)
+	exec2(`SELECT count(*) FROM contact_changes WHERE summary = 'contact change' AND conversation_id = ''`, &kept)
+	if kept != 1 || linked != 1 {
+		t.Fatalf("plugin records after clean-up: channel %d, contact %d", linked, kept)
+	}
+	exec2(`SELECT count(*) FROM deletion_items WHERE conversation_id = 'c-job-row'`, &kept)
+	if kept != 1 {
+		t.Fatalf("deletion job row was removed: %d", kept)
+	}
 	decode(t, c.must(http.StatusOK, "GET", "/api/deletions/leftover", nil), &n)
 	if n.Chats != 0 {
-		t.Fatalf("leftover chats after clean-up: %d", n.Chats)
+		t.Fatalf("leftover items after clean-up: %d", n.Chats)
 	}
 	c.must(http.StatusNotFound, "POST", "/api/deletions/leftover", nil)
 	if _, ok := convWorkspaces(t, c)[keep.ID]; !ok {

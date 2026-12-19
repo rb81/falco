@@ -21,7 +21,7 @@ immediate.
 **Removed**
 - Messages, run state, pending messages, thoughts, cards, files uploaded to
   the chat (and their extracted text), the "seen" marker, notifications, autopilot
-  settings, usage rows, reminders and the chat's context summaries.
+  settings, usage rows, local reminders and the chat's context summaries.
 - Every worker the chat started: its events, call logs, results (and their search
   text and vectors), artifacts, summaries, cards and usage rows.
 - Queued or running workers are stopped first. If one does not stop in time the
@@ -29,7 +29,8 @@ immediate.
 
 **Kept, but unlinked from the chat**
 - Records that plugins own: sent or received messages, contact changes and timers
-  set up by a plugin. They lose their chat link and the plugin manages them from there.
+  set up by a plugin. They keep their data, lose their chat link and the plugin
+  manages them from there.
 
 ## Leaving no trace in the file
 
@@ -39,14 +40,22 @@ free pages. Compacting blocks other writes for a moment on a large database.
 
 ## Data from chats deleted by older versions
 
-Older versions removed only the chat and left its background tasks, summaries
-and markers. Those tasks lost their link to the chat, so they appear as finished
-tasks that belong to no chat (the task list shows them as "Untitled chat"). A task
-made without any chat looks the same, which is why the removal is a button you
-press, not automatic. **Settings → Advanced → Data from deleted chats** shows how many
-leftover items remain and removes them with the same job and progress as a normal
+Older versions removed only the chat and left its background tasks, context
+summaries, thoughts, markers, local reminders and links from plugin records.
+Those tasks lost their link to the chat, so they appear as finished tasks that
+belong to no chat (the task list shows them as "Untitled chat"). A task made
+without any chat looks the same, which is why the removal is a button you press,
+not automatic. Clean-up deletes thoughts, conversation summaries and local
+reminders; plugin-owned records such as sent mail, contact changes and plugin
+timers stay and are unlinked, just as in a normal delete. Rows of deletion jobs
+are not counted as leftovers and are left to expire.
+
+**Settings → Advanced → Data from deleted chats** shows how many leftover
+items remain (finished tasks that belong to no chat, plus deleted chats that
+still have data) and removes them with the same job and progress as a normal
 delete (`GET`/`POST /api/deletions/leftover`). Nothing is removed without
-asking.
+asking. If checking the job's progress fails, the page keeps the job and offers
+Retry instead of reporting success.
 
 **Not covered**
 - Memories the agent saved keep a short text reference like `chat 1a2b3c4d`; they

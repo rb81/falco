@@ -103,12 +103,14 @@ func (l *LiveLoop) Delete(ctx context.Context, id string) error {
 	return l.current().Delete(ctx, id)
 }
 
-// Orphans lists deleted chats that still have data stored.
+// Orphans lists leftover items: deleted chats that still have data stored and
+// finished tasks that belong to no chat.
 func (l *LiveLoop) Orphans(ctx context.Context) ([]string, error) {
 	return l.current().Orphans(ctx)
 }
 
-// PurgeOrphan removes the data a deleted chat left behind.
+// PurgeOrphan removes one leftover item: the data a deleted chat left behind,
+// or a finished task that belongs to no chat. It does nothing for a live chat.
 func (l *LiveLoop) PurgeOrphan(ctx context.Context, id string) error {
 	return l.current().PurgeOrphan(ctx, id)
 }

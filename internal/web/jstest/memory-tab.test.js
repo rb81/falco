@@ -34,8 +34,22 @@ const must = (c, msg) => { if (!c) throw new Error(msg); };
   await wait();
   must(sent.includes("POST /api/memory/7/approve"), "approve not sent: " + sent);
 
+  // A row that opens a record is focusable and works with Enter and Space;
+  // a key press inside a row button does not open the row.
+  const row = page.querySelector("tbody tr");
+  must(row.getAttribute("tabindex") === "0", "record row is not focusable");
+  row.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  must(w.document.querySelector("dialog"), "Enter did not open the row");
+  w.document.querySelector("dialog").remove();
+  row.dispatchEvent(new w.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+  must(w.document.querySelector("dialog"), "Space did not open the row");
+  w.document.querySelector("dialog").remove();
+  const approve = [...page.querySelectorAll("button")].find((b) => b.textContent === "Approve");
+  approve.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  must(!w.document.querySelector("dialog"), "a row button's key press opened the row");
+
   // Clicking a row opens a read-only detail dialog with padding.
-  page.querySelector("tbody tr").click();
+  row.click();
   const dlg = w.document.querySelector("dialog");
   must(dlg && dlg.querySelector(".dialog-body") && dlg.textContent.includes("Body 7"), "no detail dialog");
   dlg.remove();

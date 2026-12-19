@@ -200,7 +200,9 @@ opts)`), the same one used by Tasks. One record per row, one line per row,
 each fact in its own column: name first (600), then status pill, then plain
 facts, then actions. Long text is cut with an ellipsis and shown in full in the
 detail dialog. Do not stack facts on two lines inside a cell. Below 680 px
-each row becomes a labelled block.
+each row becomes a labelled block. A row that opens its record (`onOpen`) is
+focusable and opens with Enter or Space; links, buttons and fields inside the
+row keep their own activation.
 
 When several short states share a column (for example Approved and Approver),
 use `stateIcon(name, label, kind)` instead of pills, and `iconButton` for row
@@ -229,6 +231,7 @@ into a table and hide the rest behind a details button.
 | Something you just did failed | Inline notice next to the control, plus `toast(text, "bad")` if it is out of view |
 | A problem that stays until fixed | Inline `.notice` (`bad`, `warn`, `info`) at the top of the card body |
 | An ongoing state | `statusLight`, `pill` or text |
+| A failed progress check | Inline `.notice.bad` with Retry to resume watching the job; never report success while work is unfinished |
 | Happened while you were away | The notification bell |
 
 Toasts have four kinds (`ok`, `info`, `warn`, `bad`), an icon, words and a

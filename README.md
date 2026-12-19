@@ -85,6 +85,8 @@ There is no email recovery, so keep it safe.
 - **Settings**
   - **Voice**: pick the speech models, voice and speed; download or delete models.
   - **Agent**: the name, description, personality and standing rules.
+  - **Memory**: the suggestion switch and how many memories are suggested with
+    each message. Manage the memories themselves on the Memory page.
   - **Models**: providers, the main model, the default worker model, and named
     worker models. A one-shot preset can make **images or audio**; the files are
     saved with the task and shown in the chat and on the Tasks page. See

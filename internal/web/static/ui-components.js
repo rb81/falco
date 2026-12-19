@@ -49,20 +49,28 @@ function settingRow(label, hint, control) {
 // per row, each fact in its own column. columns is [{label, cls, cell(item)}]
 // where cls is main (name, grows, bold), text (long text, cut with an
 // ellipsis), muted, num or actions (right-aligned buttons). opts: onOpen(item)
-// makes rows clickable, caption names the table for screen readers, and
-// pageSize (a number) splits a long list into pages with Previous and Next
-// buttons; a list that fits on one page shows no pager.
+// makes rows clickable and keyboard-operable (Enter or Space opens the record;
+// nested links, buttons and fields keep their own activation), caption names
+// the table for screen readers, and pageSize (a number) splits a long list into
+// pages with Previous and Next buttons; a list that fits on one page shows no pager.
 function dataTable(columns, items, opts) {
   opts = opts || {};
   const head = h("tr", {}, columns.map((c) => h("th", { scope: "col", class: c.cls ? "col-" + c.cls : "" },
     c.cls === "actions" ? h("span", { class: "sr-only" }, c.label || "Actions") : c.label)));
   const rowOf = (item) => {
-    const tr = h("tr", { class: opts.onOpen ? "clickable" : "" }, columns.map((c) => {
+    const tr = h("tr", { class: opts.onOpen ? "clickable" : "", tabindex: opts.onOpen ? "0" : null }, columns.map((c) => {
       const v = c.cell(item);
       return h("td", { class: c.cls ? "col-" + c.cls : "", "data-label": c.cls === "actions" || c.cls === "main" ? null : c.label },
         c.cls === "actions" ? h("div", { class: "cell-actions" }, v) : v);
     }));
-    if (opts.onOpen) tr.addEventListener("click", (e) => { if (!e.target.closest("a, button")) opts.onOpen(item); });
+    if (opts.onOpen) {
+      tr.addEventListener("click", (e) => { if (!e.target.closest("a, button, input, select, textarea")) opts.onOpen(item); });
+      tr.addEventListener("keydown", (e) => {
+        if (e.target !== tr || e.repeat || (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar")) return;
+        e.preventDefault();
+        opts.onOpen(item);
+      });
+    }
     return tr;
   };
   const body = h("tbody", {});

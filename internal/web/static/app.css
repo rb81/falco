@@ -364,6 +364,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .table .cell-actions { display: inline-flex; gap: var(--s1); justify-content: flex-end; }
 .table tr.clickable { cursor: pointer; }
 .table tr.clickable:hover { background: var(--hover); }
+.table tr.clickable:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .table .sub { display: block; font-weight: 400; color: var(--muted); font-size: var(--t-sm); }
 .table-empty { padding: 0; }
 .dialog .table td { white-space: normal; }

@@ -40,7 +40,8 @@ const (
 type Chats interface {
 	Stop(id string) bool
 	Delete(ctx context.Context, id string) error
-	// Orphans lists deleted chats that still have data; PurgeOrphan removes it.
+	// Orphans lists leftover items: deleted chats that still have data and
+	// finished tasks that belong to no chat. PurgeOrphan removes one item.
 	Orphans(ctx context.Context) ([]string, error)
 	PurgeOrphan(ctx context.Context, id string) error
 }
@@ -83,13 +84,14 @@ func (s *Service) Start(ctx context.Context, ids []string) (Job, error) {
 	return s.start(ctx, ids, true)
 }
 
-// CountOrphans reports how many deleted chats still have data stored.
+// CountOrphans reports how many leftover items remain (deleted chats with
+// stored data and finished tasks that belong to no chat).
 func (s *Service) CountOrphans(ctx context.Context) (int, error) {
 	ids, err := s.chats.Orphans(ctx)
 	return len(ids), err
 }
 
-// StartOrphans stores a job that removes the data of deleted chats. It returns
+// StartOrphans stores a job that removes all leftover items. It returns
 // ErrNotFound when there is nothing to remove.
 func (s *Service) StartOrphans(ctx context.Context) (Job, error) {
 	ids, err := s.chats.Orphans(ctx)

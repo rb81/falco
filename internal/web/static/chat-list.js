@@ -47,7 +47,7 @@ function convIcon(c) {
 }
 
 const Convs = {
-  list: [], current: "", box: null, timer: null, sig: "",
+  list: [], current: "", box: null, timer: null, sig: "", jobError: "", listError: "",
   // Select mode: mode is on while chats can be picked, picked holds the chosen
   // chat ids, anchor is the last one clicked (the start of a Shift-click range)
   // and order is the chat ids as drawn, top to bottom, in groups that are open.
@@ -125,7 +125,7 @@ const Convs = {
   draw() {
     if (!this.box) return;
     if (this.mode) for (const id of this.picked) if (!this.list.some((c) => c.id === id)) this.picked.delete(id);
-    const sig = (this.job ? this.job.pending + "/" + this.job.total : "") + (this.report ? "r" + this.report.id : "") + Workspaces.sig() + "|" + this.current + "|" + this.mode + "|" + [...this.picked].join(",") + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id, c.updated_at]));
+    const sig = (this.job ? this.job.pending + "/" + this.job.total : "") + (this.jobError ? "e" + this.jobError : "") + (this.listError ? "l" + this.listError : "") + (this.report ? "r" + this.report.id : "") + Workspaces.sig() + "|" + this.current + "|" + this.mode + "|" + [...this.picked].join(",") + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id, c.updated_at]));
     if (sig === this.sig) return;
     this.sig = sig;
     const focused = document.activeElement;
@@ -244,46 +244,86 @@ const Convs = {
 
   // watch follows a deletion job: it shows the progress bar and polls the
   // server until nothing is pending. The job runs on the server, so it also
-  // survives a reload: resume() picks it up again. If some chats failed, the
+  // survives a reload: resume() picks it up again. If a status check fails it
+  // keeps the job and shows an inline error with Retry (which resumes watching
+  // the same job) instead of claiming success. If some chats failed, the
   // failures stay on screen (this.report) with a Retry button.
-  async watch(job) {
+  async watch(job, immediate) {
     this.job = job;
+    this.jobError = "";
     this.report = null;
     this.sig = "";
-    while (job && job.pending > 0) {
+    while (this.job && this.job.id === job.id && this.job.pending > 0) {
       this.draw();
-      await new Promise((ok) => setTimeout(ok, 700));
+      if (!immediate) await new Promise((ok) => setTimeout(ok, 700));
+      immediate = false;
+      if (!this.job || this.job.id !== job.id) return;
       const r = await api("GET", "/api/deletions/" + job.id);
-      if (!r.ok) break;
+      if (!this.job || this.job.id !== job.id) return;
+      if (!r.ok) {
+        this.jobError = errMsg(r);
+        this.sig = "";
+        this.draw();
+        return;
+      }
       job = this.job = r.data;
     }
+    const done = this.job;
+    if (!done) return;
     this.job = null;
+    this.jobError = "";
     this.sig = "";
-    if (job && job.failures && job.failures.length) this.report = job;
-    else if (job && job.failed) toast(job.failed + " of " + job.total + " chats could not be deleted.", "bad");
-    else if (job && !job.cancelled) toast(job.total === 1 ? "Deleted 1 chat." : "Deleted " + job.total + " chats.");
+    if (done.failures && done.failures.length) this.report = done;
+    else if (done.failed) toast(done.failed + " of " + done.total + " chats could not be deleted.", "bad");
+    else if (done.pending === 0 && !done.cancelled) toast(done.total === 1 ? "Deleted 1 chat." : "Deleted " + done.total + " chats.");
     await this.load();
   },
 
   // resume starts following a deletion job that is still running, for
-  // example after the page was reloaded.
+  // example after the page was reloaded. A failed check shows a notice with
+  // Retry rather than failing silently.
   async resume() {
     const r = await api("GET", "/api/deletions");
-    const jobs = r.ok ? (r.data.jobs || r.data || []) : [];
+    if (!r.ok) {
+      this.listError = errMsg(r);
+      this.sig = "";
+      this.draw();
+      return;
+    }
+    this.listError = "";
+    const jobs = r.data.jobs || r.data || [];
     const live = Array.isArray(jobs) ? jobs.find((j) => j.pending > 0) : null;
-    if (live && !this.job) this.watch(live);
+    if (live && !this.job) { this.watch(live); return; }
+    this.sig = "";
+    this.draw();
   },
 
   // progress is the panel shown while chats are being deleted ("Deleting n of
-  // N…", a progress bar and Cancel), or, after a job with failures, a notice
-  // that lists the chats that could not be deleted with Retry and Dismiss.
+  // N…", a progress bar and Cancel), a notice with Retry when checking the
+  // job fails, or, after a job with failures, a notice that lists the chats
+  // that could not be deleted with Retry and Dismiss.
   progress() {
     const j = this.job;
-    if (!j) return this.failedNotice();
-    const done = j.total - j.pending;
-    const bar = h("progress", { max: String(j.total), value: String(done), "aria-label": "Deleting chats" });
-    const cancel = button("Cancel", async () => { cancel.disabled = true; await api("POST", "/api/deletions/" + j.id + "/cancel"); }, "small");
-    return h("div", { class: "bulk-bar", role: "status" }, h("p", { class: "bulk-count" }, "Deleting " + done + " of " + j.total + "…"), bar, cancel);
+    if (j && this.jobError) {
+      const retry = button("Retry", () => { retry.disabled = true; this.jobError = ""; this.sig = ""; this.watch(j, true); }, "small", { "aria-label": "Retry checking deletion progress" });
+      return h("div", { class: "notice bad bulk-fail", role: "alert" },
+        h("div", {}, h("strong", {}, "Could not check the deletion progress"),
+          h("p", {}, this.jobError + " The deletion is still running on the server.")),
+        h("div", { class: "row" }, retry));
+    }
+    if (j) {
+      const done = j.total - j.pending;
+      const bar = h("progress", { max: String(j.total), value: String(done), "aria-label": "Deleting chats" });
+      const cancel = button("Cancel", async () => { cancel.disabled = true; await api("POST", "/api/deletions/" + j.id + "/cancel"); }, "small");
+      return h("div", { class: "bulk-bar", role: "status" }, h("p", { class: "bulk-count" }, "Deleting " + done + " of " + j.total + "…"), bar, cancel);
+    }
+    const failed = this.failedNotice();
+    if (failed) return failed;
+    if (!this.listError) return null;
+    const retry = button("Retry", () => { retry.disabled = true; this.listError = ""; this.sig = ""; this.resume(); }, "small", { "aria-label": "Retry checking for deletions" });
+    return h("div", { class: "notice bad bulk-fail", role: "alert" },
+      h("div", {}, h("strong", {}, "Could not check for running deletions"), h("p", {}, this.listError)),
+      h("div", { class: "row" }, retry));
   },
 
   // failedNotice lists the chats of the last job that could not be deleted.

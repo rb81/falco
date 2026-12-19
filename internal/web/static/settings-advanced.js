@@ -47,31 +47,53 @@ async function advancedTab(box) {
 }
 
 // leftoverCard offers to remove data that chats deleted by older versions left
-// behind (their workers, summaries and markers). It shows how many deleted
-// chats still have data, starts the clean-up job and follows its progress.
+// behind (their workers, summaries, thoughts, markers, local reminders and
+// links from plugin records). It shows how many leftover items remain, starts
+// the clean-up job and follows its progress. A failed status check keeps the
+// job and offers Retry, which resumes following it, and never reports success.
 async function leftoverCard() {
   const out = slotEl();
   const btn = h("button", { type: "button", class: "btn" }, "Remove data from deleted chats");
   const show = (n) => {
     btn.disabled = n === 0;
     setSlot(out, h("p", { class: "hint" }, n === 0 ? "No data is left over from deleted chats."
-      : n + (n === 1 ? " leftover item" : " leftover items") + " found: finished background tasks that belong to no chat, and data of chats that no longer exist. Records kept by plugins, such as sent mail, are not touched."));
+      : n + (n === 1 ? " leftover item" : " leftover items") + " found: finished background tasks that belong to no chat, and data of chats that no longer exist. Plugin records stay, unlinked from the deleted chat."));
   };
   const count = async () => { const r = await api("GET", "/api/deletions/leftover"); if (r.ok) show(r.data.chats); };
+
+  const pollFailed = (job, message) => {
+    btn.disabled = true;
+    const retry = button("Retry", () => { retry.disabled = true; follow(job, true); }, "small", { "aria-label": "Retry checking clean-up progress" });
+    const dismiss = button("Dismiss", () => { btn.disabled = false; count(); }, "small ghost");
+    setSlot(out, h("div", { class: "notice bad", role: "alert" },
+      h("div", {}, h("strong", {}, "Could not check the clean-up progress"),
+        h("p", {}, message + " The clean-up is still running on the server.")),
+      h("div", { class: "row" }, retry, dismiss)));
+  };
+
+  // follow watches one clean-up job. immediate skips the first delay when Retry resumes it.
+  const follow = async (start, immediate) => {
+    let job = start;
+    btn.disabled = true;
+    let wait = !immediate;
+    while (job && job.pending > 0) {
+      if (wait) await new Promise((ok) => setTimeout(ok, 700));
+      wait = true;
+      const s = await api("GET", "/api/deletions/" + job.id);
+      if (!s.ok) { pollFailed(job, errMsg(s)); return; }
+      job = s.data;
+    }
+    btn.disabled = false;
+    toast(job && job.failed ? job.failed + " could not be removed." : "Removed.", job && job.failed ? "bad" : undefined);
+    await count();
+  };
+
   btn.addEventListener("click", async () => {
     if (!await confirmDialog("Remove data from deleted chats?", "This removes it for good. It cannot be undone.", "Remove", true)) return;
     const r = await busy(btn, "Removing…", () => api("POST", "/api/deletions/leftover"));
     if (!r.ok) { failIn(out, errMsg(r)); return; }
-    let job = r.data;
-    while (job.pending > 0) {
-      await new Promise((ok) => setTimeout(ok, 700));
-      const s = await api("GET", "/api/deletions/" + job.id);
-      if (!s.ok) break;
-      job = s.data;
-    }
-    toast(job.failed ? job.failed + " could not be removed." : "Removed.", job.failed ? "bad" : undefined);
-    await count();
+    await follow(r.data, false);
   });
   await count();
-  return card({ title: "Data from deleted chats", hint: "Older versions kept a chat's background tasks and summaries when the chat was deleted.", body: out, foot: btn });
+  return card({ title: "Data from deleted chats", hint: "Older versions kept a chat's background tasks, summaries, thoughts and markers when the chat was deleted.", body: out, foot: btn });
 }

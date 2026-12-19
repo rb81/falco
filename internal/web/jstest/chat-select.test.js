@@ -193,6 +193,42 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
   check(rt && rt[2].ids.join() === "d", "Retry re-posts only the failed ids");
   convs.job = null; convs.report = null; convs.sig = ""; convs.draw();
 
+  // A failed progress poll keeps the job, shows Retry and never reports success.
+  const oldApi = w.api;
+  let pollFail = true;
+  const pollJob = { id: "j2", total: 2, pending: 2, done: 0, failed: 0, cancelled: false, failures: [] };
+  w.api = async (method, url, body) => {
+    if (url === "/api/deletions/j2") return pollFail
+      ? { ok: false, status: 500, data: { error: "server down" } }
+      : { ok: true, status: 200, data: Object.assign({}, pollJob, { pending: 0, done: 2 }) };
+    return oldApi(method, url, body);
+  };
+  const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => t.textContent);
+  convs.sig = "";
+  const watching = convs.watch(pollJob);
+  await new Promise((r) => setTimeout(r, 760));
+  await watching;
+  check(convs.job && convs.job.id === "j2" && /server down/.test(convs.jobError), "a failed poll keeps the job and its error");
+  const pollNotice = box.querySelector(".notice.bad");
+  check(pollNotice && /server down/.test(pollNotice.textContent) && [...pollNotice.querySelectorAll("button")].some((b) => b.textContent === "Retry"), "failed poll shows Retry");
+  check(!toasts().some((t) => /Deleted/.test(t)), "a failed poll never reports success");
+  pollFail = false;
+  [...pollNotice.querySelectorAll("button")].find((b) => b.textContent === "Retry").click();
+  await tick(); await tick();
+  check(!convs.job && !convs.jobError && toasts().some((t) => /Deleted 2 chats/.test(t)), "Retry resumes the same job and reports success when done");
+
+  // A failed resume check also shows Retry instead of failing silently.
+  w.api = async (method, url) => url === "/api/deletions"
+    ? { ok: false, status: 500, data: { error: "offline" } }
+    : oldApi(method, url);
+  convs.job = null; convs.sig = "";
+  await convs.resume();
+  const resumeNotice = box.querySelector(".notice.bad");
+  check(convs.listError === "offline" && resumeNotice && /offline/.test(resumeNotice.textContent) &&
+    [...resumeNotice.querySelectorAll("button")].some((b) => b.textContent === "Retry"), "failed resume offers Retry");
+  w.api = oldApi;
+  convs.listError = ""; convs.jobError = ""; convs.job = null; convs.report = null; convs.sig = ""; convs.draw();
+
   // Done leaves the mode.
   btn("Done").click();
   check(!bar() && box.querySelectorAll("a.conv").length === 5 && convs.picked.size === 0, "Done returns to the normal list");

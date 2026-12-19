@@ -1,6 +1,6 @@
 // This file is the short-lived memory cache. When memories are suggested with a
 // user message, their full text is kept here for that conversation so the agent
-// can open one at once with memory_read. The cache is capped in entries and
+// can open one at once with the memory tool's read action. The cache is capped in entries and
 // bytes, keeps the newest and most relevant memories, and forgets a memory the
 // moment it is edited, archived or deleted. It lives in process memory only.
 package memory

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"falco/internal/memory"
 	"falco/internal/storage"
@@ -122,6 +123,31 @@ func TestMemoryEditKeepsExpiryAndSource(t *testing.T) {
 	}
 	if code, body := memCall(m, "PUT", "/api/memory/1", `{"title":"T3","description":"D","expires":"forever"}`); code != 200 || !strings.Contains(body, `"status":"archived"`) {
 		t.Fatalf("archived edit: %d %s", code, body)
+	}
+}
+
+// TestMemoryArchivedExpiredKeepExpiry checks a text-only edit of an expired
+// archived memory via the page API can keep its old expiry with "keep", while
+// restore still refuses until the expiry is renewed.
+func TestMemoryArchivedExpiredKeepExpiry(t *testing.T) {
+	s, m := memoryServer(t)
+	base := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+	s.d.Memory.Now = func() time.Time { return base }
+	ends := base.Add(48 * time.Hour)
+	saved, err := s.d.Memory.Add(context.Background(), memory.Input{Title: "Trip", Description: "Flight", ExpiresAt: &ends}, memory.Owner, memory.Active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.d.Memory.Now = func() time.Time { return base.Add(72 * time.Hour) }
+	if _, err := s.d.Memory.GetActive(context.Background(), saved.ID); err == nil {
+		t.Fatal("expired memory should be archived")
+	}
+	code, body := memCall(m, "PUT", "/api/memory/1", `{"title":"Trip","description":"Flight moved","expires":"keep"}`)
+	if code != 200 || !strings.Contains(body, `"status":"archived"`) {
+		t.Fatalf("keep on archived: %d %s", code, body)
+	}
+	if code, _ = memCall(m, "POST", "/api/memory/1/restore", ``); code != 400 {
+		t.Fatalf("restore before renewing: %d", code)
 	}
 }
 

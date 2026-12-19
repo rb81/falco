@@ -32,8 +32,10 @@ One tool, `memory`, with an `action`: `list`, `search` (keyword),
 can archive but never delete; only the owner can delete, from the page. Omitted
 fields on `update` keep their old values, including the expiry. The tool
 needs a conversation and refuses without one. The owner may edit archived
-memories (for example to renew the expiry before restoring). The on/off switch
-controls suggestions only; the tool stays available.
+memories (for example to renew the expiry before restoring). A text-only edit
+of an expired archived memory may keep its unchanged past expiry; restoring
+still waits for a future expiry, and a new expiry in the past is refused. The
+on/off switch controls suggestions only; the tool stays available.
 
 ## Trust
 

@@ -1,6 +1,8 @@
 // This file finds and removes data left behind by chats that were deleted
-// before deletion removed everything a chat owns (workers, summaries, seen
-// markers and so on). Such rows point at a chat that no longer exists.
+// before deletion removed everything a chat owns (workers, summaries, thoughts,
+// seen markers, local reminders and links from plugin records). Such rows
+// point at a chat that no longer exists. Deletion job rows are left out: they
+// are the jobs' own record of what to remove and are pruned after a day.
 package orchestrator
 
 import (
@@ -11,10 +13,12 @@ import (
 )
 
 // orphanSources are the tables whose rows name a chat by id. A chat id that
-// appears in one of them but not in conversations is an orphan.
+// appears in one of them but not in conversations is an orphan. deletion_items
+// is deliberately excluded: its rows record deletion jobs, not chat data.
 var orphanSources = []string{
 	"worker_origins", "conversation_seen", "notifications", "conversation_autopilot",
 	"conversation_turns", "conversation_runs", "inbox_messages", "attachments", "cards", "model_usage",
+	"agent_thoughts", "timers", "channel_messages", "contact_changes",
 }
 
 // WorkerPrefix marks a leftover id that names a background task instead of a
@@ -42,6 +46,8 @@ var workerTables = []string{
 // stored, plus finished background tasks that belong to no chat (marked with
 // WorkerPrefix). Older versions removed a chat's link to its tasks but kept
 // the tasks; a task made without a chat looks the same, so the user decides.
+// Conversation summaries name their chat in scope ("conversation:<id>") rather
+// than in a conversation_id column, so they are checked separately.
 func (l *Loop) Orphans(ctx context.Context) ([]string, error) {
 	found := map[string]bool{}
 	for _, table := range orphanSources {
@@ -65,7 +71,27 @@ func (l *Loop) Orphans(ctx context.Context) ([]string, error) {
 			return nil, fmt.Errorf("find leftover data: %w", err)
 		}
 	}
-	rows, err := l.db.QueryContext(ctx, `SELECT id FROM workers WHERE status NOT IN ('queued', 'running')
+	rows, err := l.db.QueryContext(ctx, `SELECT DISTINCT substr(scope, 14) FROM context_summaries
+		WHERE scope LIKE 'conversation:%' AND length(scope) > 13
+		AND substr(scope, 14) NOT IN (SELECT id FROM conversations)`)
+	if err != nil {
+		if !strings.Contains(err.Error(), "no such table") {
+			return nil, fmt.Errorf("find leftover data: %w", err)
+		}
+	} else {
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("find leftover data: %w", err)
+			}
+			found[id] = true
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("find leftover data: %w", err)
+		}
+	}
+	rows, err = l.db.QueryContext(ctx, `SELECT id FROM workers WHERE status NOT IN ('queued', 'running')
 		AND id NOT IN (SELECT worker_id FROM worker_origins)`)
 	if err != nil {
 		return nil, fmt.Errorf("find leftover tasks: %w", err)
@@ -90,11 +116,19 @@ func (l *Loop) Orphans(ctx context.Context) ([]string, error) {
 }
 
 // PurgeOrphan removes what is left of a chat that no longer exists. It uses
-// the same cleanup as a normal delete, so it is safe to run again, and it
-// does nothing for a chat that still exists.
+// the same cleanup as a normal delete, so it is safe to run again. It checks
+// that the chat is really gone before stopping anything, so calling it for a
+// live chat never stops that chat's workers or touches its data.
 func (l *Loop) PurgeOrphan(ctx context.Context, id string) error {
 	if worker, ok := strings.CutPrefix(id, WorkerPrefix); ok {
 		return l.purgeWorker(ctx, worker)
+	}
+	var exists bool
+	if err := l.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return fmt.Errorf("purge leftover data: %w", err)
+	}
+	if exists {
+		return nil
 	}
 	if err := l.stopWorkers(ctx, []string{id}); err != nil {
 		return err
@@ -104,7 +138,6 @@ func (l *Loop) PurgeOrphan(ctx context.Context, id string) error {
 		return fmt.Errorf("purge leftover data: %w", err)
 	}
 	defer tx.Rollback()
-	var exists bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, id).Scan(&exists); err != nil {
 		return fmt.Errorf("purge leftover data: %w", err)
 	}
