@@ -222,7 +222,7 @@ const Convs = {
   async deleteChats(ids) {
     if (!ids.length) return;
     const noun = ids.length === 1 ? "1 chat" : ids.length + " chats";
-    if (!await confirmDialog("Delete " + noun + "?", "The " + (ids.length === 1 ? "chat and its messages are" : "chats and their messages are") + " removed for good, and any running reply is stopped. This cannot be undone.", "Delete " + noun, true)) return;
+    if (!await confirmDialog("Delete " + noun + "?", "The " + (ids.length === 1 ? "chat, its messages and its workers are" : "chats, their messages and their workers are") + " removed for good, and anything still running is stopped. Records kept by plugins, such as sent mail, stay. This cannot be undone.", "Delete " + noun, true)) return;
     const r = await api("POST", "/api/conversations/bulk/delete", { ids });
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
     toast("Deleted " + noun + ".");

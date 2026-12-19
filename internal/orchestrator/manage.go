@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -65,24 +66,111 @@ func (l *Loop) SetTitle(ctx context.Context, id, title string) error {
 	return nil
 }
 
-// deleteRows removes every row stored for one conversation inside tx.
+// workersOf selects the ids of the workers a chat started.
+const workersOf = `SELECT worker_id FROM worker_origins WHERE conversation_id = ?1`
+
+// deleteRows removes everything a chat owns inside tx: its messages and
+// state, its workers with their logs, results, files and summaries, and
+// anything searchable made from them. Records that plugins created (sent or
+// received messages, contact changes, plugin timers) are only unlinked from
+// the chat. It returns ErrBusy while one of the chat's workers is still queued
+// or running. It can be repeated safely, so a deletion that was cut short can
+// simply run again.
 func deleteRows(ctx context.Context, tx *sql.Tx, id string) error {
+	var active int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workers WHERE status IN ('queued', 'running')
+		AND id IN (`+workersOf+`)`, id).Scan(&active); err != nil {
+		return fmt.Errorf("delete conversation: %w", err)
+	}
+	if active > 0 {
+		return ErrBusy
+	}
+	// Rows are removed by worker subquery, so the origins go last. The links
+	// between tables are checked when the transaction ends.
 	for _, q := range []string{
-		`DELETE FROM worker_handoffs WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
-		`DELETE FROM artifacts WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
-		`DELETE FROM results WHERE task_id IN (SELECT 'upload:' || id FROM attachments WHERE conversation_id = ?)`,
-		`DELETE FROM attachments WHERE conversation_id = ?`,
-		`DELETE FROM cards WHERE conversation_id = ?`,
-		`DELETE FROM worker_origins WHERE conversation_id = ?`,
-		`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?`,
-		`DELETE FROM agent_thoughts WHERE conversation_id = ?`,
-		`DELETE FROM conversation_turns WHERE conversation_id = ?`,
-		`DELETE FROM inbox_messages WHERE conversation_id = ?`,
-		`DELETE FROM conversation_runs WHERE conversation_id = ?`,
-		`DELETE FROM conversations WHERE id = ?`,
+		`PRAGMA defer_foreign_keys = ON`,
+		`DELETE FROM context_summary_sources WHERE summary_id IN (SELECT id FROM context_summaries
+			WHERE scope = 'conversation:' || ?1 OR scope IN (SELECT 'worker:' || worker_id FROM worker_origins WHERE conversation_id = ?1))`,
+		`DELETE FROM context_summaries WHERE scope = 'conversation:' || ?1
+			OR scope IN (SELECT 'worker:' || worker_id FROM worker_origins WHERE conversation_id = ?1)`,
+		`DELETE FROM worker_handoffs WHERE worker_id IN (` + workersOf + `)`,
+		`DELETE FROM artifacts WHERE worker_id IN (` + workersOf + `)`,
+		`DELETE FROM results WHERE task_id IN (` + workersOf + `)`,
+		`DELETE FROM results WHERE task_id IN (SELECT 'upload:' || id FROM attachments WHERE conversation_id = ?1)`,
+		`DELETE FROM attachments WHERE conversation_id = ?1`,
+		`DELETE FROM cards WHERE conversation_id = ?1 OR worker_id IN (` + workersOf + `)`,
+		`DELETE FROM worker_attachments WHERE worker_id IN (` + workersOf + `)`,
+		`DELETE FROM worker_events WHERE worker_id IN (` + workersOf + `)`,
+		`DELETE FROM worker_call_logs WHERE worker_id IN (` + workersOf + `)`,
+		`DELETE FROM model_usage WHERE conversation_id = ?1 OR worker_id IN (` + workersOf + `)`,
+		`DELETE FROM inbox_messages WHERE worker_id IN (` + workersOf + `)`,
+		`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?1`,
+		`DELETE FROM agent_thoughts WHERE conversation_id = ?1`,
+		`DELETE FROM conversation_turns WHERE conversation_id = ?1`,
+		`DELETE FROM inbox_messages WHERE conversation_id = ?1`,
+		`DELETE FROM conversation_runs WHERE conversation_id = ?1`,
+		`DELETE FROM conversation_seen WHERE conversation_id = ?1`,
+		`DELETE FROM conversation_autopilot WHERE conversation_id = ?1`,
+		`DELETE FROM notifications WHERE conversation_id = ?1`,
+		// Reminders belong to the chat; timers a plugin set up stay and lose the link.
+		`DELETE FROM timers WHERE conversation_id = ?1 AND COALESCE(instance_id, '') = ''`,
+		`UPDATE timers SET conversation_id = '' WHERE conversation_id = ?1`,
+		`UPDATE channel_messages SET conversation_id = '' WHERE conversation_id = ?1`,
+		`UPDATE contact_changes SET conversation_id = '' WHERE conversation_id = ?1`,
+		`DELETE FROM workers WHERE id IN (` + workersOf + `)`,
+		`DELETE FROM worker_origins WHERE conversation_id = ?1`,
+		`DELETE FROM conversations WHERE id = ?1`,
 	} {
-		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+		// Some stores create their tables on first use; a missing table holds nothing to remove.
+		if _, err := tx.ExecContext(ctx, q, sqlArgs(q, id)...); err != nil && !strings.Contains(err.Error(), "no such table") {
 			return fmt.Errorf("delete conversation: %w", err)
+		}
+	}
+	return nil
+}
+
+// sqlArgs gives a statement its chat id, or nothing for statements without one.
+func sqlArgs(q, id string) []any {
+	if strings.Contains(q, "?") {
+		return []any{id}
+	}
+	return nil
+}
+
+// stopWorkers asks every queued or running worker of the given chats to stop
+// and waits a few seconds for them to finish, so their rows can be removed.
+// Workers that are still active afterwards make the delete answer ErrBusy.
+func (l *Loop) stopWorkers(ctx context.Context, ids []string) error {
+	for attempt := 0; attempt < 40; attempt++ {
+		active := []string{}
+		for _, id := range ids {
+			rows, err := l.db.QueryContext(ctx, `SELECT id FROM workers WHERE status IN ('queued', 'running')
+				AND id IN (`+workersOf+`)`, id)
+			if err != nil {
+				return fmt.Errorf("find workers: %w", err)
+			}
+			for rows.Next() {
+				var w string
+				if err := rows.Scan(&w); err != nil {
+					rows.Close()
+					return fmt.Errorf("find workers: %w", err)
+				}
+				active = append(active, w)
+			}
+			if err := rows.Close(); err != nil {
+				return fmt.Errorf("find workers: %w", err)
+			}
+		}
+		if len(active) == 0 || l.gateway == nil {
+			return nil
+		}
+		for _, w := range active {
+			_ = l.gateway.Stop(ctx, w) // already stopping is fine
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
 		}
 	}
 	return nil
@@ -90,6 +178,9 @@ func deleteRows(ctx context.Context, tx *sql.Tx, id string) error {
 
 // Delete removes a conversation and everything stored for it.
 func (l *Loop) Delete(ctx context.Context, id string) error {
+	if err := l.stopWorkers(ctx, []string{id}); err != nil {
+		return err
+	}
 	return l.withSlot(ctx, id, func(tx *sql.Tx) error { return deleteRows(ctx, tx, id) })
 }
 
@@ -98,6 +189,9 @@ func (l *Loop) Delete(ctx context.Context, id string) error {
 // it took and changes nothing (ErrConversationNotFound or ErrBusy). The ids must
 // be distinct.
 func (l *Loop) DeleteMany(ctx context.Context, ids []string) error {
+	if err := l.stopWorkers(ctx, ids); err != nil {
+		return err
+	}
 	owners := make(map[string]string, len(ids))
 	releaseAll := func() {
 		bg := context.WithoutCancel(ctx)
