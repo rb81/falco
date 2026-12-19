@@ -87,10 +87,10 @@ func TestConversationModelThroughCodec(t *testing.T) {
 	if err != nil || turn.Answer != "hi there" {
 		t.Fatalf("turn %+v err %v", turn, err)
 	}
-	// finish_reason "length" has no safe mapping, so the codec refuses it.
+	// A reply cut at the output limit is kept, with a note.
 	reply = `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":"cut"}}],"usage":{}}`
-	if _, err := m.Next(context.Background(), conversationRequest()); err == nil {
-		t.Fatal("truncated reply accepted")
+	if turn, err := m.Next(context.Background(), conversationRequest()); err != nil || !strings.HasPrefix(turn.Answer, "cut") {
+		t.Fatalf("truncated reply: %+v %v", turn, err)
 	}
 }
 

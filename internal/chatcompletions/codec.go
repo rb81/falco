@@ -470,6 +470,15 @@ func DecodeConversationResponse(data []byte, request orchestrator.ConversationRe
 			turn.Call, turn.Calls = &turn.Calls[0], nil
 		}
 		return turn, nil
+	case "length":
+		// The provider cut the reply at its output limit. Cut text is still
+		// useful, so it is kept with a note; a cut tool call or an empty reply
+		// cannot be used, and the error says why.
+		text := choice.Message.Content
+		if len(choice.Message.ToolCalls) != 0 || text == nil || !validText(*text, maxConversationAnswer) || strings.TrimSpace(*text) == "" {
+			return orchestrator.ConversationTurn{}, responseError(ErrUnsupportedResponse, "the reply hit the model's output limit before it finished (finish_reason length); try again with a shorter request or a higher output limit")
+		}
+		return orchestrator.ConversationTurn{Answer: strings.TrimRight(*text, " \t\r\n") + "\n\n*The reply was cut off at the model's output limit.*"}, nil
 	default:
 		return orchestrator.ConversationTurn{}, unsupportedFinish(choice.FinishReason)
 	}

@@ -458,7 +458,8 @@ func TestDecodeConversationResponseRejectsUnsupportedAndMalformedOutput(t *testi
 		{"missing tool call ID", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","function":{"name":"list","arguments":"{}"}}]}}]}`, ErrMalformedResponse},
 		{"control in tool call ID", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"bad\nid","type":"function","function":{"name":"list","arguments":"{}"}}]}}]}`, ErrMalformedResponse},
 		{"duplicate calls", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"list","arguments":"{}"}},{"id":"c1","type":"function","function":{"name":"list","arguments":"{}"}}]}}]}`, ErrMalformedResponse},
-		{"length finish", `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}`, ErrUnsupportedResponse},
+		{"length finish, empty", `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":""}}]}`, ErrUnsupportedResponse},
+		{"length finish, cut tool call", `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"list","arguments":"{\"li"}}]}}]}`, ErrUnsupportedResponse},
 		{"missing index", `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`, ErrMalformedResponse},
 	}
 	for _, test := range tests {
@@ -1059,5 +1060,14 @@ func TestEncodeEventMessage(t *testing.T) {
 	bad := orchestrator.ConversationRequest{Messages: []orchestrator.ConversationMessage{{ID: 1, Kind: "event", Name: "event", Content: "x"}}}
 	if _, err := EncodeConversation("m", bad); err == nil {
 		t.Fatal("an event without an inbox id was accepted")
+	}
+}
+
+// TestDecodeConversationKeepsCutText checks that a reply cut at the output
+// limit is kept, with a note, instead of failing the whole run.
+func TestDecodeConversationKeepsCutText(t *testing.T) {
+	turn, err := DecodeConversationResponse([]byte(`{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}`), orchestrator.ConversationRequest{})
+	if err != nil || !strings.HasPrefix(turn.Answer, "partial") || !strings.Contains(turn.Answer, "cut off") {
+		t.Fatalf("turn %+v err %v", turn, err)
 	}
 }
