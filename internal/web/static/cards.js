@@ -15,17 +15,27 @@ function cardSourceName(c) {
 }
 
 // cardEl draws one card. The iframe allows no scripts; popups are allowed only
-// so links (which the frame opens in a new tab) can work.
+// so links (which the frame opens in a new tab) can work. The frame is same-origin
+// (safe because no script can run in it) only so the page can measure it: a card
+// with no declared height (stored as 1600) is sized to its content, never taller than wide.
 function cardEl(c, alt) {
   const label = (alt || c.label || "").trim() || "Card";
   const frame = h("iframe", {
     class: "card-frame", src: "/api/cards/" + c.id + "/frame", title: label, loading: "lazy",
-    sandbox: "allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer",
+    sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer",
   });
   const box = h("div", { class: "card-box" }, frame);
-  box.style.setProperty("--card-h", c.height + "px");
+  if (c.height < 1600) box.style.setProperty("--card-h", c.height + "px");
+  else {
+    const fit = () => {
+      const doc = frame.contentDocument;
+      if (doc && doc.documentElement) box.style.setProperty("--card-h", doc.documentElement.scrollHeight + 2 + "px");
+    };
+    frame.addEventListener("load", fit);
+    if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(box);
+  }
   return h("figure", { class: "card-widget" }, box,
-    h("figcaption", { class: "card-foot" }, h("span", { class: "card-label" }, label), h("span", { class: "hint" }, cardSourceName(c))));
+    h("figcaption", { class: "card-caption" }, h("span", { class: "card-label" }, label), h("span", {}, cardSourceName(c))));
 }
 
 // cardBook remembers the cards of one conversation, keyed by ID, so a marker

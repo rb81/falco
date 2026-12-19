@@ -34,14 +34,15 @@ template never contains data. The card has no border of its own, since the
 chat draws one; use the design tokens (see [design language](design-language.md)).
 Links must be `https` and open in a new tab.
 
-Limits: template 32 KiB, data 64 KiB, output 256 KiB, height 40 to 1600 px.
+Limits: template 32 KiB, data 64 KiB, output 256 KiB, height 40 to 1600 px. Leave the height out to fit the card to its content.
 
 ## Drawing
 
 The page loads `/api/cards/{id}/frame` in an iframe with `sandbox="allow-popups
-allow-popups-to-escape-sandbox"` (no scripts, no same-origin access) and a CSP
-that allows no network. The frame is never taller than it is wide; longer content
-scrolls. A marker is drawn only if its ID is in the conversation's card list
+allow-popups-to-escape-sandbox allow-same-origin"` (no scripts, so nothing in the card can run; same-origin
+only lets the page measure the card) and a CSP that allows no network. A card
+without a declared height is as tall as its content, and no frame is taller than
+it is wide; longer content scrolls. The label and source sit under the frame as a small muted line. A marker is drawn only if its ID is in the conversation's card list
 (`GET /api/conversations/{id}/cards`), so a reply cannot point at another chat's card.
 
 ## What this does and does not guarantee

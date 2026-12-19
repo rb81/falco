@@ -139,8 +139,9 @@ draws the container; the card only supplies the inside.
 - **Container**: a sandboxed frame with a `--line` hairline and `--r-3` radius,
   at most 480 wide, and never taller than it is wide (1:1). Content that is
   longer scrolls inside the frame with a thin scrollbar.
-- **Foot**: the label and the source ("Written by the assistant" or the plugin
-  name), `--t-sm` muted.
+- **Height**: as tall as the content (up to 1:1) unless the author sets one.
+- **Caption**: under the frame, one discreet line with the label and the source
+  ("Written by the assistant" or the plugin name), `--t-xs` muted, no band.
 - **Inside the card**: no border, outline, shadow or background fill around the
   card itself; the container provides them. Use the design tokens
   (`var(--text)`, `var(--muted)`, `var(--line)`, `var(--s1)`..`var(--s5)`, `var(--r-2)`,

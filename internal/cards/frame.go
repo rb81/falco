@@ -11,12 +11,13 @@ import "strings"
 // inside a frame of this site. Inline styles are allowed because the card's
 // own CSS is inline.
 const FrameCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; " +
-	"frame-ancestors 'self'; sandbox allow-popups allow-popups-to-escape-sandbox"
+	"frame-ancestors 'self'; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"
 
 // FrameSandbox is the sandbox attribute the chat puts on the frame. It has no
-// allow-scripts and no allow-same-origin: the card is inert and has no access
-// to the page, its cookies or its storage. Popups let links open a new tab.
-const FrameSandbox = "allow-popups allow-popups-to-escape-sandbox"
+// allow-scripts, so nothing in the card can run and it cannot reach the page,
+// its cookies or its storage. allow-same-origin only lets the chat read the
+// card's height to size it. Popups let links open a new tab.
+const FrameSandbox = "allow-same-origin allow-popups allow-popups-to-escape-sandbox"
 
 // baseStyle is the card page's own style. A card builds on it and should not
 // need to reset anything.

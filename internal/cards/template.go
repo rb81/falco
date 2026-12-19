@@ -29,7 +29,9 @@ const (
 	MaxRenderBytes   = 256 << 10
 	MinHeight        = 40
 	MaxHeight        = 1600
-	DefaultHeight    = 240
+	// AutoHeight is stored when no height was declared. Any frame this tall
+	// would be cut to a square anyway, so the chat reads it as "fit the content".
+	AutoHeight = MaxHeight
 )
 
 // ErrInvalid marks a template or data the cards package refuses.

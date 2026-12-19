@@ -203,6 +203,14 @@ async function chatView(root, convId) {
     jump.hidden = nearBottom();
   }
   thread.addEventListener("scroll", () => { S.stick = nearBottom(); jump.hidden = S.stick; });
+  // When the thread or its content changes size (a status line appears, a
+  // notice above the composer opens), stay at the bottom so the last line is
+  // never left behind the composer.
+  if (typeof ResizeObserver === "function") {
+    const keep = new ResizeObserver(() => scrollDown());
+    keep.observe(thread);
+    keep.observe(inner);
+  }
 
   // ---- problems, rename and delete ---------------------------------------
 

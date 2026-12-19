@@ -106,9 +106,19 @@ function renderMarkdown(src, media, refs, card) {
     if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
       flush();
       const ordered = /^\s*\d+\./.test(line);
+      const itemRe = ordered ? /^\s*\d+\.\s+/ : /^\s*[-*]\s+/;
       const items = [];
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(h("li", {}, inlineMd(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ""))));
-      root.append(h(ordered ? "ol" : "ul", {}, items));
+      // Blank lines between items do not end the list, so "1. a", blank, "2. b"
+      // stays one numbered list instead of restarting at 1.
+      for (;;) {
+        while (i < lines.length && itemRe.test(lines[i])) items.push(h("li", {}, inlineMd(lines[i++].replace(itemRe, ""))));
+        let j = i;
+        while (j < lines.length && lines[j].trim() === "") j++;
+        if (j > i && j < lines.length && itemRe.test(lines[j])) { i = j; continue; }
+        break;
+      }
+      const start = ordered ? parseInt(line, 10) : 1;
+      root.append(h(ordered ? "ol" : "ul", start > 1 ? { start } : {}, items));
       continue;
     }
     if (/^>\s?/.test(line)) {

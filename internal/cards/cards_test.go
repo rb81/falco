@@ -135,8 +135,8 @@ func TestFrame(t *testing.T) {
 			t.Errorf("CSP lacks %q", want)
 		}
 	}
-	if strings.Contains(FrameSandbox, "allow-scripts") || strings.Contains(FrameSandbox, "allow-same-origin") {
-		t.Fatal("sandbox must stay closed")
+	if strings.Contains(FrameSandbox, "allow-scripts") {
+		t.Fatal("scripts must never be allowed in a card")
 	}
 }
 

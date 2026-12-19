@@ -91,10 +91,11 @@ func NewService(db *sql.DB, plugins PluginSource, origin func(ctx context.Contex
 	return &Service{db: db, plugins: plugins, origin: origin, redact: redact}
 }
 
-// clampHeight keeps a declared height within the allowed range.
+// clampHeight keeps a declared height within the allowed range. 0 means the
+// author set none and becomes AutoHeight.
 func clampHeight(h int) int {
 	if h == 0 {
-		return DefaultHeight
+		return AutoHeight
 	}
 	return min(max(h, MinHeight), MaxHeight)
 }
