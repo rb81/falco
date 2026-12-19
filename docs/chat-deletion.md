@@ -4,6 +4,20 @@ Deleting a chat removes the chat and everything made in it. One function
 (`deleteRows` in `internal/orchestrator/manage.go`) does it in a single
 transaction per chat, so it can safely run again if it was cut short.
 
+## Several chats at once
+
+Deleting more than one chat starts a background job (`internal/deletion`). The
+chats to delete are stored first, then removed one by one; a crash or restart
+resumes the job where it stopped. Chats waiting to be removed are hidden from
+the list. The sidebar shows a progress bar with Cancel; chats already removed
+stay removed. A chat that cannot be deleted (for example a worker that will not
+stop) is marked failed, and the rest carry on.
+
+API: `POST /api/conversations/bulk/delete` (answers 202 with the job),
+`GET /api/deletions`, `GET /api/deletions/{id}`, `POST /api/deletions/{id}/cancel`.
+Finished jobs are forgotten after a day. Deleting one chat from its menu is
+immediate.
+
 **Removed**
 - Messages, run state, pending messages, thoughts, cards, files uploaded to
   the chat (and their extracted text), the "seen" marker, notifications, autopilot

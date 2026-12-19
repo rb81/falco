@@ -31,6 +31,7 @@ import (
 	"falco/internal/cards"
 	"falco/internal/channel"
 	"falco/internal/ctxprune"
+	"falco/internal/deletion"
 	"falco/internal/embed"
 	"falco/internal/fileaccess"
 	"falco/internal/guardian"
@@ -101,6 +102,7 @@ type App struct {
 	Library *library.Store
 	// Records is the plugin record store, shared with the settings page.
 	Records    *records.Store
+	deletions  *deletion.Service
 	channel    *channel.Client
 	receiver   *channel.Receiver
 	db         *sql.DB
@@ -447,10 +449,11 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	a.Scheduler = sched
 
+	a.deletions = deletion.New(db, a.Loop, a.Hub.ClearError)
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
+		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {
@@ -465,7 +468,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(8)
+	wg.Add(9)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	go func() {
@@ -485,6 +488,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string
 			a.Hub.SetError("", message)
 		})
 	}()
+	go func() { defer wg.Done(); a.deletions.Run(ctx) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()

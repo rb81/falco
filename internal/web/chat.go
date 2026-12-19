@@ -16,6 +16,7 @@ import (
 
 	"falco/internal/attachments"
 	"falco/internal/autopilot"
+	"falco/internal/deletion"
 	"falco/internal/inbox"
 	"falco/internal/orchestrator"
 )
@@ -50,6 +51,9 @@ func (s *Server) chatRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/conversations/{id}", s.renameConversation)
 	m.HandleFunc("DELETE /api/conversations/{id}", s.deleteConversation)
 	m.HandleFunc("POST /api/conversations/bulk/delete", s.deleteConversations)
+	m.HandleFunc("GET /api/deletions", s.listDeletions)
+	m.HandleFunc("GET /api/deletions/{id}", s.getDeletion)
+	m.HandleFunc("POST /api/deletions/{id}/cancel", s.cancelDeletion)
 	m.HandleFunc("POST /api/conversations/{id}/rewind", s.rewind)
 }
 
@@ -199,7 +203,7 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 		COALESCE(sn.turn_id, 0), c.workspace_id
 		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
 		LEFT JOIN conversation_seen sn ON sn.conversation_id = c.id
-		WHERE NOT (
+		WHERE NOT EXISTS (SELECT 1 FROM deletion_items d WHERE d.conversation_id = c.id AND d.state = 'pending') AND NOT (
 			EXISTS (SELECT 1 FROM inbox_messages e WHERE e.conversation_id = c.id AND e.event = 1)
 			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
 			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY')
@@ -603,19 +607,15 @@ func (s *Server) deleteConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.whenFree(w, r, id, func() error { return s.d.Loop.Delete(r.Context(), id) }) {
 		s.d.Hub.ClearError(id)
-		if s.d.Usage != nil {
-			_ = s.d.Usage.Delete(r.Context(), id)
-		}
-		if s.d.Autopilot != nil {
-			_ = s.d.Autopilot.Delete(r.Context(), id)
-		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-// deleteConversations removes many chats all or nothing, stopping their runs
-// first. If one does not exist the answer is 404 and none is removed; if one
-// stays busy the answer is 409 and none is removed.
+// deleteConversations starts a background job that removes many chats. The
+// answer (202) describes the job; the page follows it with GET /api/deletions/{id}.
+// If one chat does not exist the answer is 404 and nothing is removed. The chats
+// disappear from the list at once and are removed one by one, so a crash or
+// restart only delays the rest.
 func (s *Server) deleteConversations(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		IDs []string `json:"ids"`
@@ -627,42 +627,61 @@ func (s *Server) deleteConversations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	for _, id := range ids {
-		s.d.Loop.Stop(id)
+	if s.d.Deletions == nil {
+		s.fail(w, http.StatusServiceUnavailable, "deleting chats is not available")
+		return
 	}
-	var err error
-	for i := 0; i < 30; i++ {
-		if err = s.d.Loop.DeleteMany(r.Context(), ids); !errors.Is(err, orchestrator.ErrBusy) {
-			break
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-time.After(150 * time.Millisecond):
-		}
-	}
+	job, err := s.d.Deletions.Start(r.Context(), ids)
 	switch {
 	case err == nil:
-	case errors.Is(err, orchestrator.ErrBusy):
-		s.fail(w, http.StatusConflict, "a chat is busy or needs review; nothing was deleted. Try again in a moment")
-		return
-	case errors.Is(err, orchestrator.ErrConversationNotFound):
+		s.json(w, http.StatusAccepted, job)
+	case errors.Is(err, deletion.ErrNotFound):
 		s.fail(w, http.StatusNotFound, "not found")
-		return
 	default:
 		s.fail(w, http.StatusInternalServerError, "could not delete the chats")
+	}
+}
+
+// listDeletions returns the deletion jobs that still have chats to remove.
+func (s *Server) listDeletions(w http.ResponseWriter, r *http.Request) {
+	if s.d.Deletions == nil {
+		s.json(w, http.StatusOK, map[string]any{"jobs": []deletion.Job{}})
 		return
 	}
-	for _, id := range ids {
-		s.d.Hub.ClearError(id)
-		if s.d.Usage != nil {
-			_ = s.d.Usage.Delete(r.Context(), id)
-		}
-		if s.d.Autopilot != nil {
-			_ = s.d.Autopilot.Delete(r.Context(), id)
-		}
+	jobs, err := s.d.Deletions.Active(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read the deletions")
+		return
 	}
-	s.json(w, http.StatusOK, map[string]any{"deleted": len(ids)})
+	s.json(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+// getDeletion returns the progress of one deletion job.
+func (s *Server) getDeletion(w http.ResponseWriter, r *http.Request) {
+	s.deletionStep(w, r, s.d.Deletions.Status)
+}
+
+// cancelDeletion stops a job from removing the chats it has not reached yet.
+func (s *Server) cancelDeletion(w http.ResponseWriter, r *http.Request) {
+	s.deletionStep(w, r, s.d.Deletions.Cancel)
+}
+
+// deletionStep answers a request about one job with the given operation.
+func (s *Server) deletionStep(w http.ResponseWriter, r *http.Request, op func(context.Context, string) (deletion.Job, error)) {
+	id := r.PathValue("id")
+	if s.d.Deletions == nil || !conversationID.MatchString(id) {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	job, err := op(r.Context(), id)
+	switch {
+	case err == nil:
+		s.json(w, http.StatusOK, job)
+	case errors.Is(err, deletion.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "not found")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not read the deletion")
+	}
 }
 
 // rewind drops a user message and everything after it, then (optionally) sends

@@ -125,7 +125,7 @@ const Convs = {
   draw() {
     if (!this.box) return;
     if (this.mode) for (const id of this.picked) if (!this.list.some((c) => c.id === id)) this.picked.delete(id);
-    const sig = Workspaces.sig() + "|" + this.current + "|" + this.mode + "|" + [...this.picked].join(",") + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id, c.updated_at]));
+    const sig = (this.job ? this.job.pending + "/" + this.job.total : "") + Workspaces.sig() + "|" + this.current + "|" + this.mode + "|" + [...this.picked].join(",") + "|" + JSON.stringify(this.list.map((c) => [c.id, c.title, c.display, c.outcome, c.workspace_id, c.updated_at]));
     if (sig === this.sig) return;
     this.sig = sig;
     const focused = document.activeElement;
@@ -135,7 +135,7 @@ const Convs = {
     const loose = chats.filter((c) => !c.workspace_id || !Workspaces.nameOf(c.workspace_id));
     this.order = Workspaces.list.filter((w) => !Workspaces.shut.has(w.id)).flatMap((w) => chats.filter((c) => c.workspace_id === w.id)).concat(loose).map((c) => c.id);
     const looseBox = this.groupBox("chats outside any workspace", loose, "");
-    fill(this.box, this.mode ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), (w, list) => this.groupBox(w.name, list, w.id)),
+    fill(this.box, this.progress(), this.mode ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), (w, list) => this.groupBox(w.name, list, w.id)),
       loose.length && Workspaces.list.length ? h("div", { class: "side-head-row loose-head" }, looseBox, h("h2", { class: "side-label" }, "No workspace")) : null,
       loose.length ? h("ul", { class: "conv-list", "aria-label": "Chats outside any workspace" }, loose.map((c) => h("li", {}, this.link(c))))
         : (this.list.length ? null : h("p", { class: "conv-empty" }, "Your chats will appear here.")));
@@ -225,12 +225,49 @@ const Convs = {
     if (!await confirmDialog("Delete " + noun + "?", "The " + (ids.length === 1 ? "chat, its messages and its workers are" : "chats, their messages and their workers are") + " removed for good, and anything still running is stopped. Records kept by plugins, such as sent mail, stay. This cannot be undone.", "Delete " + noun, true)) return;
     const r = await api("POST", "/api/conversations/bulk/delete", { ids });
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    toast("Deleted " + noun + ".");
     this.picked = new Set();
     this.anchor = "";
-    this.sig = "";
     if (ids.includes(this.current)) location.hash = "#/chat";
+    this.watch(r.data);
+  },
+
+  // watch follows a deletion job: it shows the progress bar and polls the
+  // server until nothing is pending. The job runs on the server, so it also
+  // survives a reload: resume() picks it up again.
+  async watch(job) {
+    this.job = job;
+    this.sig = "";
+    while (job && job.pending > 0) {
+      this.draw();
+      await new Promise((ok) => setTimeout(ok, 700));
+      const r = await api("GET", "/api/deletions/" + job.id);
+      if (!r.ok) break;
+      job = this.job = r.data;
+    }
+    this.job = null;
+    this.sig = "";
+    if (job && job.failed) toast(job.failed + " of " + job.total + " chats could not be deleted.", "bad");
+    else if (job) toast(job.total === 1 ? "Deleted 1 chat." : "Deleted " + job.total + " chats.");
     await this.load();
+  },
+
+  // resume starts following a deletion job that is still running, for
+  // example after the page was reloaded.
+  async resume() {
+    const r = await api("GET", "/api/deletions");
+    const jobs = r.ok ? (r.data.jobs || r.data || []) : [];
+    const live = Array.isArray(jobs) ? jobs.find((j) => j.pending > 0) : null;
+    if (live && !this.job) this.watch(live);
+  },
+
+  // progress is the bar shown while chats are being deleted.
+  progress() {
+    const j = this.job;
+    if (!j) return null;
+    const done = j.total - j.pending;
+    const bar = h("progress", { max: String(j.total), value: String(done), "aria-label": "Deleting chats" });
+    const cancel = button("Cancel", async () => { await api("POST", "/api/deletions/" + j.id + "/cancel"); }, "small ghost");
+    return h("div", { class: "bulk-bar", role: "status" }, h("p", { class: "bulk-count" }, "Deleting " + done + " of " + j.total + "…"), bar, cancel);
   },
 
   // recent returns the chats with the most recently active first, whatever
@@ -265,6 +302,6 @@ const Convs = {
   },
 
   // start begins refreshing the list every few seconds while the page is visible.
-  start() { this.stop(); this.timer = setInterval(() => { if (!document.hidden) this.load(); }, 8000); },
+  start() { this.resume(); this.stop(); this.timer = setInterval(() => { if (!document.hidden) this.load(); }, 8000); },
   stop() { if (this.timer) clearInterval(this.timer); this.timer = null; this.sig = ""; },
 };

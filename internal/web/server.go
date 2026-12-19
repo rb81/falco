@@ -27,6 +27,7 @@ import (
 	"falco/internal/calendar"
 	"falco/internal/cards"
 	"falco/internal/channel"
+	"falco/internal/deletion"
 	embedsvc "falco/internal/embed"
 	"falco/internal/inference"
 	"falco/internal/instructions"
@@ -99,7 +100,9 @@ type Deps struct {
 	Bundled *bundled.Catalog
 	Gateway *orchestrator.Gateway
 	Loop    ChatLoop
-	Results *results.Store
+	// Deletions runs chat deletions in the background (optional; without it bulk delete is off).
+	Deletions *deletion.Service
+	Results   *results.Store
 	// Artifacts serves generated images and audio (optional; without it none are served).
 	Artifacts *artifacts.Store
 	// Cards serves card frames and saved card templates; it may be nil.
@@ -150,8 +153,6 @@ type ChatLoop interface {
 	Stop(id string) bool
 	SetTitle(ctx context.Context, id, title string) error
 	Delete(ctx context.Context, id string) error
-	// DeleteMany removes several conversations all or nothing.
-	DeleteMany(ctx context.Context, ids []string) error
 	Rewind(ctx context.Context, id string, turn int64) (string, error)
 }
 

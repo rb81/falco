@@ -103,11 +103,6 @@ func (l *LiveLoop) Delete(ctx context.Context, id string) error {
 	return l.current().Delete(ctx, id)
 }
 
-// DeleteMany removes several conversations all or nothing.
-func (l *LiveLoop) DeleteMany(ctx context.Context, ids []string) error {
-	return l.current().DeleteMany(ctx, ids)
-}
-
 // Rewind drops a user message and everything after it.
 func (l *LiveLoop) Rewind(ctx context.Context, id string, turn int64) (string, error) {
 	return l.current().Rewind(ctx, id, turn)

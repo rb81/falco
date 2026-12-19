@@ -71,7 +71,22 @@ func TestBulkConversations(t *testing.T) {
 	if got := convWorkspaces(t, c); len(got) != 3 {
 		t.Fatalf("failed delete removed chats: %v", got)
 	}
-	c.must(http.StatusOK, "POST", "/api/conversations/bulk/delete", map[string]any{"ids": []string{a, b}})
+	var job struct {
+		ID    string
+		Total int
+	}
+	decode(t, c.must(http.StatusAccepted, "POST", "/api/conversations/bulk/delete", map[string]any{"ids": []string{a, b}}), &job)
+	if job.Total != 2 || job.ID == "" {
+		t.Fatalf("job: %+v", job)
+	}
+	// The job runs in the background; wait for it to finish.
+	eventually(t, "the deletion job", func() bool {
+		var st struct{ Pending, Done int }
+		decode(t, c.must(http.StatusOK, "GET", "/api/deletions/"+job.ID, nil), &st)
+		return st.Pending == 0 && st.Done == 2
+	})
+	c.must(http.StatusNotFound, "GET", "/api/deletions/"+strings.Repeat("e", 32), nil)
+	c.must(http.StatusNotFound, "GET", "/api/deletions/nope", nil)
 	got := convWorkspaces(t, c)
 	if _, ok := got[a]; ok || len(got) != 1 {
 		t.Fatalf("after delete: %v", got)
