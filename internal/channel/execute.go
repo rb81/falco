@@ -15,6 +15,7 @@ import (
 
 	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
+	"falco/internal/pluginrefs"
 	"falco/internal/plugins"
 	"falco/internal/timers"
 	"falco/internal/toolpolicy"
@@ -92,7 +93,11 @@ func (c *Client) Execute(ctx context.Context, workerID string, tool toolpolicy.T
 	if err != nil {
 		return "", err
 	}
-	return frame(inst, tool.Name, out), nil
+	out = frame(inst, tool.Name, out)
+	if note := pluginrefs.Note(p.Meta); note != "" {
+		out += note + "\n"
+	}
+	return out, nil
 }
 
 // Perform runs one operation for the core (a timer firing). It repeats the

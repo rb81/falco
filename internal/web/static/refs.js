@@ -5,14 +5,27 @@
 // GET /api/refs/TYPE/ID and are drawn as plain text only. See docs/refs.md.
 "use strict";
 
-// refMarker matches "![label](ref:TYPE/ID)" alone on a line.
-const refMarker = /^!\[([^\]\n]*)\]\(ref:([a-z]{1,16})\/([A-Za-z0-9_-]{1,64})\)\s*$/;
+// refMarker matches one "![label](ref:TYPE/ID)" marker anywhere in a line.
+const refMarker = /!\[([^\]\n]*)\]\(ref:([a-z]{1,16})\/([A-Za-z0-9_-]{1,64})\)/g;
+
+// refSeparators is what may sit between markers on one line (space, middle dot,
+// bullet, comma, semicolon, bar). Models often join two markers this way.
+const refSeparators = /^[\s\u00b7\u2022,;|]*$/;
+
+// refMarkers returns [label, type, id] for every marker on a line that holds
+// only markers and separators, or null for any other line (which stays text).
+function refMarkers(line) {
+  const found = [...line.matchAll(refMarker)];
+  if (!found.length || !refSeparators.test(line.replace(refMarker, ""))) return null;
+  return found.map((m) => [m[1], m[2], m[3]]);
+}
 
 // REF_KINDS gives each item type its icon and the name shown in the dialog title.
 const REF_KINDS = { message: { icon: "mail", name: "Message" }, contact: { icon: "contacts", name: "Contact" }, file: { icon: "clip", name: "File" } };
 
-// refKind returns the icon and name for a type, with a plain fallback.
-function refKind(type) { return REF_KINDS[type] || { icon: "info", name: "Item" }; }
+// refKind returns a copy of the icon and name for a type. Types a plugin
+// declares get a plain icon; the card's own name replaces the name.
+function refKind(type) { return { ...(REF_KINDS[type] || { icon: "info", name: "Item" }) }; }
 
 // refBook remembers the cards of one chat, keyed by "type/id". find() returns
 // the card, false for an item that is gone, or undefined while it is loading
@@ -40,6 +53,7 @@ function refBook(changed) {
 // card of the same shape so the thread does not jump.
 function refEl(type, card) {
   const kind = refKind(type);
+  if (card && card.name) kind.name = card.name;
   const head = h("div", { class: "ref-head" }, h("span", { class: "ref-icon" }, icon(kind.icon)), h("span", {}, kind.name));
   if (card === undefined || card === false) {
     return h("div", { class: "ref-card" }, head,
@@ -58,6 +72,7 @@ function refEl(type, card) {
 // as markup, because messages and names come from outside.
 function refViewer(card) {
   const kind = refKind(card.type);
+  if (card.name) kind.name = card.name;
   return openDialog(kind.name, (done) => h("div", { class: "dialog-body ref-view" },
     h("h3", { class: "ref-heading" }, card.title),
     card.fields && card.fields.length ? h("dl", { class: "facts" }, card.fields.flatMap((f) => [h("dt", {}, f.label), h("dd", {}, f.value)])) : null,

@@ -98,6 +98,9 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if err := m.validateRecords(); err != nil {
 		return err
 	}
+	if err := m.validateRefs(); err != nil {
+		return err
+	}
 	if len(m.Permissions.Destinations) > 0 && !contains(m.Permissions.Helpers, "http") {
 		return fmt.Errorf("destinations require the http helper")
 	}

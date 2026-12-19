@@ -16,12 +16,16 @@ import (
 	"falco/internal/channel"
 	"falco/internal/contacts"
 	"falco/internal/library"
+	"falco/internal/pluginrefs"
 	"falco/internal/refs"
 )
 
-// newRefs builds the registry of showable item types.
-func newRefs(msgs *channel.Store, files *attachments.Store, lib *library.Store) *refs.Registry {
+// newRefs builds the registry of showable item types. Types a plugin declares
+// in its metadata are resolved through the plugin adapter layer; the core types
+// below always win, so a plugin cannot change how they are shown.
+func newRefs(msgs *channel.Store, files *attachments.Store, lib *library.Store, plug *pluginrefs.Resolver) *refs.Registry {
 	r := refs.New()
+	r.SetFallback(plug.Resolve)
 	r.Register("message", func(ctx context.Context, id string) (refs.Card, error) { return messageCard(ctx, msgs, id) })
 	r.Register("contact", func(ctx context.Context, id string) (refs.Card, error) { return contactCard(ctx, msgs.Contacts, id) })
 	r.Register("file", func(ctx context.Context, id string) (refs.Card, error) { return fileCard(ctx, files, lib, id) })

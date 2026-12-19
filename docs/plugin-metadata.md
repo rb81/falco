@@ -178,3 +178,10 @@ See [channels](channels.md).
 `records` (optional, channel and calendar only) declares the collections a plugin
 keeps in the record store, and for each field whether it is `content` (searchable by
 the agent) or `data` (private, the default). See [plugin records](plugin-records.md).
+
+## Refs
+
+`refs` (optional, channel and calendar only) lists the card types a plugin can
+show in the chat: `{ type, name }` with a 1 to 16 letter lowercase `type` and a
+plain-text `name` of up to 40 bytes. The plugin answers a `ref` operation. See
+[reference cards](refs.md).
