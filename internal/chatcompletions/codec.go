@@ -294,6 +294,12 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.AutopilotInstructions != "" {
 		body.Messages = append(body.Messages, textMessage("developer", "autopilot", request.AutopilotInstructions))
 	}
+	if request.Notice != "" {
+		if !validText(request.Notice, maxVoiceInstructions) || strings.ContainsRune(request.Notice, '\x00') {
+			return nil, requestError(ErrInvalidRequest, "notice exceeds its text limit")
+		}
+		body.Messages = append(body.Messages, textMessage("developer", "notice", request.Notice))
+	}
 	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
 		len(request.WorkspaceInstructions) + len(request.WorkspaceLibraryContext) +
 		len(request.VoiceInstructions) + len(request.AutopilotInstructions)
@@ -476,7 +482,7 @@ func DecodeConversationResponse(data []byte, request orchestrator.ConversationRe
 		// cannot be used, and the error says why.
 		text := choice.Message.Content
 		if len(choice.Message.ToolCalls) != 0 || text == nil || !validText(*text, maxConversationAnswer) || strings.TrimSpace(*text) == "" {
-			return orchestrator.ConversationTurn{}, responseError(ErrUnsupportedResponse, "the reply hit the model's output limit before it finished (finish_reason length); try again with a shorter request or a higher output limit")
+			return orchestrator.ConversationTurn{}, fmt.Errorf("%w (finish_reason length)", orchestrator.ErrOutputLimit)
 		}
 		return orchestrator.ConversationTurn{Answer: strings.TrimRight(*text, " \t\r\n") + "\n\n*The reply was cut off at the model's output limit.*"}, nil
 	default:

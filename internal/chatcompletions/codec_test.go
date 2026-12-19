@@ -458,8 +458,8 @@ func TestDecodeConversationResponseRejectsUnsupportedAndMalformedOutput(t *testi
 		{"missing tool call ID", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","function":{"name":"list","arguments":"{}"}}]}}]}`, ErrMalformedResponse},
 		{"control in tool call ID", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"bad\nid","type":"function","function":{"name":"list","arguments":"{}"}}]}}]}`, ErrMalformedResponse},
 		{"duplicate calls", `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"list","arguments":"{}"}},{"id":"c1","type":"function","function":{"name":"list","arguments":"{}"}}]}}]}`, ErrMalformedResponse},
-		{"length finish, empty", `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":""}}]}`, ErrUnsupportedResponse},
-		{"length finish, cut tool call", `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"list","arguments":"{\"li"}}]}}]}`, ErrUnsupportedResponse},
+		{"length finish, empty", `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":""}}]}`, orchestrator.ErrOutputLimit},
+		{"length finish, cut tool call", `{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"list","arguments":"{\"li"}}]}}]}`, orchestrator.ErrOutputLimit},
 		{"missing index", `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`, ErrMalformedResponse},
 	}
 	for _, test := range tests {

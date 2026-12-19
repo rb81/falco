@@ -4,6 +4,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"falco/internal/inbox"
@@ -181,5 +182,35 @@ func TestLoopBatchCountsOnlyActualInference(t *testing.T) {
 	history, err := loop.History(ctx, id, 0, 10)
 	if err != nil || len(history) != 5 || history[3].ToolCallID != "second" || modelCalls != 1 {
 		t.Fatalf("model budget charged per tool: %+v models=%d err=%v", history, modelCalls, err)
+	}
+}
+
+// TestLoopGuidesOnceAfterOutputLimit checks that a cut-off reply gets one
+// retry carrying a notice, and that a second cut-off ends the run with advice.
+func TestLoopGuidesOnceAfterOutputLimit(t *testing.T) {
+	ctx := context.Background()
+	var notices []string
+	cutTwice := false
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		notices = append(notices, req.Notice)
+		if cutTwice || len(notices) == 1 {
+			return ConversationTurn{}, ErrOutputLimit
+		}
+		return ConversationTurn{Answer: "short"}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "start"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "short" ||
+		len(notices) != 2 || notices[0] != "" || notices[1] != outputLimitNotice {
+		t.Fatalf("answer %q err %v notices %q", answer, err, notices)
+	}
+	cutTwice, notices = true, nil
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, id); err == nil || !strings.Contains(err.Error(), "output limit twice") || len(notices) != 2 {
+		t.Fatalf("second cut-off: %v notices %q", err, notices)
 	}
 }

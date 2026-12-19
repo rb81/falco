@@ -38,6 +38,16 @@ const (
 // ErrLoopLimit means a run reached a configured or hard safety limit.
 var ErrLoopLimit = errors.New("orchestrator reached a limit")
 
+// ErrOutputLimit means the provider cut a reply off at its output limit and
+// nothing usable came back. The loop retries once with a notice, then fails.
+var ErrOutputLimit = errors.New("the model's reply was cut off at its output limit")
+
+// outputLimitNotice is the one guidance message sent after a cut-off reply.
+const outputLimitNotice = "Your previous reply was cut off because it reached the output limit, so nothing from it was used. Reply again with a much shorter response."
+
+// outputLimitAdvice tells the user what to do when the retry is cut off too.
+const outputLimitAdvice = "the model's reply was cut off at its output limit twice in a row. Try a shorter or simpler request, or a model with a higher output limit"
+
 // ErrRunSpent is the kind of ErrLoopLimit that only means one run used up its
 // model calls, tool calls or time. The conversation is healthy, so a new run
 // can carry on from where this one stopped. Other limits (a repeated call, a
@@ -86,8 +96,11 @@ type ConversationRequest struct {
 	// AutopilotInstructions is the fixed core text added while autopilot is on
 	// for the conversation, empty otherwise. Chat agent only, never workers.
 	AutopilotInstructions string
-	Messages              []ConversationMessage
-	Tools                 []ToolDescriptor
+	// Notice is a one-off note from the core to the model, such as guidance
+	// after a reply was cut off. Empty on most requests.
+	Notice   string
+	Messages []ConversationMessage
+	Tools    []ToolDescriptor
 	// Images holds pictures to show with user messages, by inbox message ID.
 	// Only the newest picture-bearing message is filled in, and only when the
 	// model can read images (the model layer drops them otherwise).
@@ -244,6 +257,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 	}()
 	var modelCalls, toolCalls int
+	notice := ""
 	var recent []string
 	var pending []ConversationCall
 	for {
@@ -345,7 +359,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				return "", toolsErr
 			}
 			turn, err = l.model.Next(runCtx, ConversationRequest{
-				UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText,
+				UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice,
 				WorkspaceLibraryContext: workspaceLibraryContext,
 				Messages:                messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 			})
@@ -357,6 +371,17 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 					turn.Calls = nil
 				}
 			}
+		}
+		if errors.Is(err, ErrOutputLimit) && runCtx.Err() == nil {
+			if notice == "" {
+				// First cut-off: ask once for a shorter reply.
+				notice = outputLimitNotice
+				continue
+			}
+			return "", fmt.Errorf("model call failed: %s", outputLimitAdvice)
+		}
+		if err == nil {
+			notice = ""
 		}
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
