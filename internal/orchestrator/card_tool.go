@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"falco/internal/cards"
 )
@@ -29,6 +30,7 @@ func (l *Loop) cardTool(ctx context.Context, conversationID string, raw []byte) 
 	if err := decodeArgs("presentation_card", raw, &a); err != nil {
 		return nil, false, err
 	}
+	a.Name, a.Template = cardName(a.Name), cardName(a.Template)
 	if l.cards == nil {
 		return nil, false, errors.New("cards are not available")
 	}
@@ -75,6 +77,20 @@ func (l *Loop) cardTool(ctx context.Context, conversationID string, raw []byte) 
 			"next": "Put the marker alone on its own line in your answer to show the card."}, true, nil
 	}
 	return nil, false, errors.New("action must be list, add, edit, delete or show")
+}
+
+// cardFeedback marks a card tool error the model can fix (a bad name, a
+// template that fails the rules). It is reported back to the model instead of
+// ending the run.
+type cardFeedback struct{ err error }
+
+func (e cardFeedback) Error() string { return e.err.Error() }
+func (e cardFeedback) Unwrap() error { return e.err }
+
+// cardName lets the model write a name loosely: it is lower-cased and spaces
+// or hyphens become underscores, so "Dubai-Weather" works as "dubai_weather".
+func cardName(s string) string {
+	return strings.ToLower(strings.NewReplacer(" ", "_", "-", "_").Replace(strings.TrimSpace(s)))
 }
 
 // cardErr turns a cards error into one the model can act on.
