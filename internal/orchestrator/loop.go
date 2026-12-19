@@ -18,6 +18,7 @@ import (
 	"falco/internal/inbox"
 	"falco/internal/instructions"
 	"falco/internal/library"
+	"falco/internal/memory"
 	"falco/internal/results"
 	"falco/internal/skills"
 	"falco/internal/storage"
@@ -98,9 +99,13 @@ type ConversationRequest struct {
 	AutopilotInstructions string
 	// Notice is a one-off note from the core to the model, such as guidance
 	// after a reply was cut off. Empty on most requests.
-	Notice   string
-	Messages []ConversationMessage
-	Tools    []ToolDescriptor
+	Notice string
+	// MemorySuggestions lists memories that may be relevant to the user's latest
+	// message (see internal/memory). It is data for the chat agent only and is
+	// empty when nothing matched or the memory bank is off.
+	MemorySuggestions string
+	Messages          []ConversationMessage
+	Tools             []ToolDescriptor
 	// Images holds pictures to show with user messages, by inbox message ID.
 	// Only the newest picture-bearing message is filled in, and only when the
 	// model can read images (the model layer drops them otherwise).
@@ -159,6 +164,7 @@ type Loop struct {
 	summaries        ctxprune.SummaryStore
 	timers           *timers.Service
 	cards            *cards.Service
+	memory           *memory.Service
 	recordSearch     RecordSearcher
 	library          LibraryReader
 	mailSearch       MailSearcher
@@ -260,6 +266,9 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 	notice := ""
 	var recent []string
 	var pending []ConversationCall
+	// Memory suggestions are worked out once per user message, then reused.
+	var suggestedFor int64 = -1
+	suggestions := ""
 	for {
 		settings, err := l.instructions.Get(runCtx)
 		if err != nil {
@@ -345,6 +354,13 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if err != nil {
 			return "", err
 		}
+		if idx := latestUser(messages); l.memory != nil && idx >= 0 && messages[idx].ID != suggestedFor {
+			suggestedFor = messages[idx].ID
+			suggestions = ""
+			if l.memory.Enabled(runCtx) {
+				suggestions = l.memorySuggestions(runCtx, id, messages, idx)
+			}
+		}
 		var turn ConversationTurn
 		if len(pending) > 0 {
 			turn.Call = &pending[0]
@@ -360,8 +376,8 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 			turn, err = l.model.Next(runCtx, ConversationRequest{
 				UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice,
-				WorkspaceLibraryContext: workspaceLibraryContext,
-				Messages:                messages, Tools: tools, Images: l.newestImages(runCtx, messages),
+				WorkspaceLibraryContext: workspaceLibraryContext, MemorySuggestions: suggestions,
+				Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 			})
 			if err == nil && len(turn.Calls) > 0 {
 				err = l.validateCallBatch(runCtx, id, turn)
@@ -557,7 +573,7 @@ func recoverableOperationError(err error) (string, bool) {
 		return "", false
 	case errors.Is(err, inbox.ErrNotFound):
 		msg = "no such chat or turn; use the chat_id and id of a search hit"
-	case errors.As(err, new(cardFeedback)):
+	case errors.As(err, new(cardFeedback)), errors.As(err, new(memoryFeedback)):
 		msg = err.Error()
 	case errors.Is(err, errRejected):
 		msg = err.Error()

@@ -83,11 +83,13 @@ is still a provider: consent applies to it too.
 ticked a box and confirmed a dialog that lists what is sent: chat messages,
 assistant responses and review notes, worker results and
 fetched pages, text of uploaded files, plugin record content fields, sender,
-subject and text of accepted mail, and each content search question. The
+subject and text of accepted mail, memories the agent keeps (and the
+suggestion search run on every message, see [memory.md](memory.md)), and each
+content search question. The
 statement agreed to and the time are stored with the settings
 (`provider_consent`, `provider_consent_at`). Consent is checked again before
 every request and every search; without it the worker fails with no request.
-Existing provider consent that did not list chats must be renewed after a fresh
+Existing provider consent that did not list chats or memories must be renewed after a fresh
 provider test; local indexing does not need consent.
 Held, rejected or blocked mail and plugin settings are excluded. Searchable
 content is not automatically redacted; avoid putting secrets in it.

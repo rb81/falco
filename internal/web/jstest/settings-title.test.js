@@ -17,7 +17,7 @@ const dir = path.join(__dirname, "..", "static");
 const dom = new JSDOM('<!doctype html><body><div id="toasts-polite"></div><div id="toasts-urgent"></div><p id="view-title"></p><div id="top-actions"></div><div id="top-state"></div><div id="root"></div></body>', { runScripts: "outside-only" });
 const w = dom.window;
 const ctx = dom.getInternalVMContext();
-const files = ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-agent.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-tools.js", "settings-accounts.js", "settings-plugins.js", "settings-skills.js", "settings-usage.js", "settings-updates.js", "settings-voice-model.js", "settings-voice-remote.js", "settings-voice.js", "settings-advanced.js", "settings-search.js", "settings.js"];
+const files = ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-agent.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-tools.js", "settings-accounts.js", "settings-plugins.js", "settings-skills.js", "settings-memory.js", "settings-usage.js", "settings-updates.js", "settings-voice-model.js", "settings-voice-remote.js", "settings-voice.js", "settings-advanced.js", "settings-search.js", "settings.js"];
 for (const f of files) new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }

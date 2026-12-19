@@ -16,6 +16,7 @@ const AGENT_TABS = [
   { id: "agent", label: "Agent", icon: "bot", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
   { id: "models", label: "Models", icon: "chip", lede: "Choose which model chats with you, which one does background work and which one guards incoming messages. The models come from the providers you have connected.", build: modelsTab, raw: "/api/models" },
   { id: "workers", label: "Workers", icon: "sliders", lede: "Workers do background tasks for the agent. The agent picks one by name when it hands over a task, so add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", build: workersTab, raw: "/api/models" },
+  { id: "memory", label: "Memory", icon: "library", lede: "What your agent chose or was told to remember. Only the agent sees these notes; it brings them up when they matter.", build: memoryTab },
   { id: "skills", label: "Skills", icon: "book", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
 ];
 const SYSTEM_TABS = [

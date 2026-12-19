@@ -1071,3 +1071,40 @@ func TestDecodeConversationKeepsCutText(t *testing.T) {
 		t.Fatalf("turn %+v err %v", turn, err)
 	}
 }
+
+// TestMemoryPolicyAndSuggestions checks the memory policy appears only with the
+// memory tool, suggestions are sent as quoted user data, and oversize ones are refused.
+func TestMemoryPolicyAndSuggestions(t *testing.T) {
+	req := orchestrator.ConversationRequest{
+		Messages:          []orchestrator.ConversationMessage{{Kind: "user", Content: "hello"}},
+		MemorySuggestions: "Possibly relevant: tea",
+	}
+	plain, err := EncodeConversation("m", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "memory bank") {
+		t.Fatal("memory policy added without the memory tool")
+	}
+	req.Tools = []orchestrator.ToolDescriptor{{Name: "memory", Description: "d", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)}}
+	with, err := EncodeConversation("m", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body chatRequest
+	if err := json.Unmarshal(with, &body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(with), "memory bank") || !strings.Contains(string(with), "Possibly relevant: tea") {
+		t.Fatal("policy or suggestions missing")
+	}
+	for _, m := range body.Messages {
+		if strings.Contains(fmt.Sprint(m.Content), "Possibly relevant: tea") && m.Role != "user" {
+			t.Fatalf("suggestions sent in role %q", m.Role)
+		}
+	}
+	req.MemorySuggestions = strings.Repeat("x", maxMemorySuggestions+1)
+	if _, err := EncodeConversation("m", req); err == nil {
+		t.Fatal("oversize suggestions accepted")
+	}
+}

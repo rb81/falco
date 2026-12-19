@@ -38,6 +38,7 @@ import (
 	"falco/internal/inference"
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
+	"falco/internal/memory"
 	"falco/internal/nowctx"
 	"falco/internal/orchestrator"
 	"falco/internal/pluginrt"
@@ -80,6 +81,7 @@ type Options struct {
 type App struct {
 	attachments *attachments.Store
 	cards       *cards.Service
+	memory      *memory.Service
 	Server      *web.Server
 	DB          *sql.DB
 	Workers     *workers.Store
@@ -242,6 +244,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return r.Redact(text)
 	})
 	a.cards = cardSvc
+	a.memory = memory.New(db, a.Embed)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
 	cal := calendar.New(engine, pluginStore, policy, calendar.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
 	chanRecords := channel.NewStore(db)
@@ -447,7 +450,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
+		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"falco/internal/embed"
 	"falco/internal/library"
 	"falco/internal/mailindex"
+	"falco/internal/memory"
 	"falco/internal/recordsearch"
 	"falco/internal/timers"
 
@@ -105,6 +106,12 @@ var (
 // that has any. The store also checks files handed to workers.
 func WithAttachments(store *attachments.Store) LoopOption {
 	return func(l *Loop) { l.attachments = store }
+}
+
+// WithMemory enables the memory tool and the per-message memory suggestions
+// for the chat agent. Workers never see memories.
+func WithMemory(service *memory.Service) LoopOption {
+	return func(l *Loop) { l.memory = service }
 }
 
 // WithCards enables the presentation_card tool, which lets the chat agent

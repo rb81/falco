@@ -255,6 +255,22 @@ func (s *Service) searchMode(ctx context.Context, query string, scope content.Sc
 // meaning returns the best chunks by vector similarity, or nil and a note when
 // meaning search cannot be used right now. It never fails the whole search.
 func (s *Service) meaning(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, map[int64]int, string) {
+	return s.meaningWith(ctx, query, scope, kinds, nil)
+}
+
+// MeaningScores is MeaningChunkIDs with the raw similarity of every ranked
+// chunk: the dot product of two unit vectors, about -1 to 1, bigger is closer.
+// Callers use it to drop weak matches. A nil ranking means meaning is
+// unavailable and callers should use keywords.
+func (s *Service) MeaningScores(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, map[int64]float32, string) {
+	scores := map[int64]float32{}
+	ids, _, note := s.meaningWith(ctx, query, scope, kinds, scores)
+	return ids, scores, note
+}
+
+// meaningWith does the work of meaning. When scores is not nil it also records
+// each chunk's similarity there.
+func (s *Service) meaningWith(ctx context.Context, query string, scope content.Scope, kinds []string, scores map[int64]float32) ([]int64, map[int64]int, string) {
 	st, err := readSettings(ctx, s.db)
 	if err != nil || !st.Enabled {
 		return nil, nil, ""
@@ -337,6 +353,9 @@ func (s *Service) meaning(ctx context.Context, query string, scope content.Scope
 	for i, t := range top {
 		ids[i] = t.id
 		pieces[t.id] = t.piece
+		if scores != nil {
+			scores[t.id] = t.score
+		}
 	}
 	return ids, pieces, ""
 }
