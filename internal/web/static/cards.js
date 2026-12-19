@@ -28,8 +28,10 @@ function cardEl(c, alt) {
   if (c.height < 1600) box.style.setProperty("--card-h", c.height + "px");
   else {
     const fit = () => {
+      // The body's own height: the page's scrollHeight never drops below the
+      // frame's current height, so it could not shrink a card to its content.
       const doc = frame.contentDocument;
-      if (doc && doc.documentElement) box.style.setProperty("--card-h", doc.documentElement.scrollHeight + 2 + "px");
+      if (doc && doc.body) box.style.setProperty("--card-h", Math.ceil(doc.body.getBoundingClientRect().height) + 2 + "px");
     };
     frame.addEventListener("load", fit);
     if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(box);
