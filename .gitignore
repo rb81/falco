@@ -1,6 +1,5 @@
 /.local/
 /.opencode/
-/AGENTS.md
 /falco
 *.db
 *.db-shm

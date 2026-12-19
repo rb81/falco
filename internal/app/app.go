@@ -1,4 +1,4 @@
-// This file wires Falco together: storage, secrets, plugins, model resolver,
+// Package app wires Falco together: storage, secrets, plugins, model resolver,
 // worker runner, orchestrator, scheduler and the web server. cmd/falco only
 // parses flags and signals; everything else lives here so tests can run the
 // same assembly against a temporary directory.

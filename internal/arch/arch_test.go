@@ -1,4 +1,5 @@
-// This test enforces the plugin architecture rule: the core, the adapters and
+// Package arch holds the test that enforces the plugin architecture rule (see
+// docs/architecture-rules.md): the core, the adapters and
 // the web interface never name a plugin or a vendor. A plugin reaches the core
 // only through its adapter, and adapters find plugins by the adapter field in
 // their metadata. Only the bundled plugins themselves, the test files and the

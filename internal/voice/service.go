@@ -1,5 +1,5 @@
-// This file groups the voice parts the application and web layer use: the
-// adapter client, the model cache, the downloader, the preferences and the
+// Package voice is Falco's voice adapter. It groups the parts the application
+// and web layer use: the adapter client, the model cache, the downloader, the preferences and the
 // per-conversation modes. It also builds the settings page's view of the
 // installed voice plugins and checks plugin modules before they are served.
 package voice

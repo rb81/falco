@@ -1,5 +1,6 @@
-// This file builds the web server: configuration, dependencies, routing and the
-// security layers every request passes through (authority check, secure
+// Package web is Falco's web server and browser interface (the files in
+// static/). server.go builds the server: configuration, dependencies, routing
+// and the security layers every request passes through (authority check, secure
 // headers, session, CSRF and size limits).
 package web
 

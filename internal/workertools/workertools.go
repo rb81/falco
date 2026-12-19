@@ -1,4 +1,4 @@
-// This file connects workers to approved MCP tools. It gives every approved
+// Package workertools connects workers to approved MCP tools. It gives every approved
 // tool a model-safe name (alias), lists the approved tools as dispatcher
 // bindings, and writes short tool descriptions for prompts.
 // Running the calls is the tool dispatcher's job (see internal/app).

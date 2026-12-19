@@ -6,6 +6,23 @@ screen uses these parts and the placement rules below. It does not add
 one-off styling, margins or sizes. `internal/web/design_test.go` enforces the
 token rules and the palette contrast.
 
+## Quick rules
+
+Read these first; the sections below give the detail.
+
+1. **Tokens only.** No raw colours, sizes or radii. Colours by role (`--ink`, `--accent`, status), six type sizes (`--t-xs`..`--t-xl`), radii `--r-1`..`--r-3`, spacing `--s1`..`--s6`.
+2. **Space comes from the container's `gap`**, never from margins on children.
+3. **Reuse the shared parts** in `ui.js` and the `ui-*.js` files (`pageHead`, `card`, `dataTable`, `settingRow`, `toast`, `menuButton`, `select`) before writing new markup.
+4. **A page** is a page head (title, one main action, one-line lede) and a column of at most 960 px with sections 24 apart.
+5. **A card** has head, body, foot in that order. Foot buttons are right-aligned with the primary last; one primary per card; a destructive action sits alone at the far left as a ghost danger button and is confirmed.
+6. **A table** (`dataTable`) is for records whose every fact fits in one short cell. Otherwise use a card per record.
+7. **Feedback:** `toast` for a success, an inline `.notice` for a failure or a problem that stays; errors never rely on a toast alone. Status uses a pill or `statusLight` with a word or icon, never colour alone.
+8. **Empty state:** icon, one-line title, one muted sentence, the main action if the user can create something.
+9. **Popups** (`select`, `combo`, `menuButton`) use the shared popover, never an inline layout.
+10. **Accessibility (WCAG 2.2 AA):** text 4.5:1, controls and focus 3:1, full keyboard use with a visible focus ring, targets at least 24 px, reflow at 320 px.
+11. **A new settings tab needs a new icon** in `ICONS` (`ui.js`).
+12. **Change the language, change this document.**
+
 ## Identity
 
 Calm, precise and light: neutral greys, near-black ink for the main action,
