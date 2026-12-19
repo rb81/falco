@@ -41,8 +41,9 @@ A write is saved as `pending` and marked `external` when, since the owner's last
 message, the conversation has seen a worker result, an event, or any tool result
 other than the agent's own safe tools (`memory`, `load_skill`,
 `worker_profiles`, timers, `presentation_card`). Timer and autopilot notes are system notes
-(`inbox_messages.system = 1`), not owner messages, so they never reset this
-check. Outside content could be
+(`inbox_messages.system = 1`). They are not owner messages, so they never reset
+this check, and they count as outside content themselves: a timer's text may
+have been written while the agent was handling outside content. Outside content could be
 trying to plant an instruction. Pending memories are never suggested; the owner
 approves or rejects them on the page. Memories reach the model as labelled,
 quoted notes in the user role, never as instructions. Weights can only be

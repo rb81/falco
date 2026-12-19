@@ -473,3 +473,12 @@ func TestCachedScoresDoNotRaiseTheBar(t *testing.T) {
 		}
 	}
 }
+
+// TestLongSearchIsShortened checks a long search (many multi-byte characters)
+// is cut to the limit instead of refused.
+func TestLongSearchIsShortened(t *testing.T) {
+	s, _, _ := setup(t)
+	if _, _, err := s.List(context.Background(), memory.Filter{Status: memory.Active, Query: strings.Repeat("é", 150), Limit: 10}); err != nil {
+		t.Fatalf("long search refused: %v", err)
+	}
+}

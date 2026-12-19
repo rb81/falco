@@ -250,6 +250,7 @@ func (s *Service) Suggest(ctx context.Context, conv, message, prev string) ([]Sc
 	if len(tokens(message)) < 2 {
 		return nil, nil
 	}
+	gen := s.cache.generation()
 	query := strings.TrimSpace(cut(message, maxQueryBytes-prevBytes-1))
 	if p := strings.TrimSpace(cut(prev, prevBytes)); p != "" {
 		query += " " + p
@@ -311,7 +312,7 @@ func (s *Service) Suggest(ctx context.Context, conv, message, prev string) ([]Sc
 		for i, h := range fresh {
 			ms[i], sc[i] = h.Memory, h.Score
 		}
-		s.cache.put(conv, ms, sc)
+		s.cache.put(conv, ms, sc, gen)
 	}
 	return fresh, nil
 }

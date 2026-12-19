@@ -321,7 +321,7 @@ func expired(m Memory, now time.Time) bool {
 // Update changes the wording and expiry of a memory, keeping the old wording
 // as a version. When pending is true (the agent edited it while handling
 // outside content) the memory goes back to Pending and leaves search until the
-// owner approves it. An archived memory cannot be edited.
+// owner approves it. An archived memory may be edited, so its expiry can be renewed before it is restored.
 func (s *Service) Update(ctx context.Context, id int64, in Input, pending bool) (Memory, error) {
 	now := s.now()
 	in, err := in.check(now)
@@ -526,8 +526,8 @@ type Filter struct {
 // List returns memories, newest first, and whether more exist.
 func (s *Service) List(ctx context.Context, f Filter) ([]Memory, bool, error) {
 	s.Sweep(ctx)
-	if f.Limit < 1 || f.Limit > MaxPage || f.Offset < 0 || len(f.Query) > 200 ||
-		(f.Status != "" && f.Status != Active && f.Status != Pending && f.Status != Archived) {
+	f.Query = cut(f.Query, 200) // a longer search is shortened, not refused
+	if f.Limit < 1 || f.Limit > MaxPage || f.Offset < 0 || (f.Status != "" && f.Status != Active && f.Status != Pending && f.Status != Archived) {
 		return nil, false, fmt.Errorf("%w: list", ErrInvalid)
 	}
 	where, args := []string{"1=1"}, []any{}

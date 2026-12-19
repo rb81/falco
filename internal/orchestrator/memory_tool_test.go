@@ -253,3 +253,24 @@ func TestSuggestionNoteIsBounded(t *testing.T) {
 		t.Fatalf("note is %d bytes", len(note))
 	}
 }
+
+// TestSystemNoteIsNotTrusted checks a timer note after the owner's message
+// makes memory writes wait for approval, since its text may carry outside content.
+func TestSystemNoteIsNotTrusted(t *testing.T) {
+	ctx := context.Background()
+	l, conv := memoryLoop(t)
+	turn(t, l, conv, "user", "")
+	if tainted, err := l.memoryTainted(ctx, conv); err != nil || tainted {
+		t.Fatalf("clean chat is tainted: %v %v", tainted, err)
+	}
+	sys, err := inbox.SendSystem(ctx, l.db, conv, "Timer fired")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, name, content, inbox_id, created_at) VALUES (?, 'user', '', 'Timer fired', ?, 't')`, conv, sys); err != nil {
+		t.Fatal(err)
+	}
+	if tainted, err := l.memoryTainted(ctx, conv); err != nil || !tainted {
+		t.Fatalf("timer note was trusted: %v %v", tainted, err)
+	}
+}

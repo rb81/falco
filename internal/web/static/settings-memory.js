@@ -11,7 +11,13 @@ const MEMORY_PAGE = 25; // rows per page; the server pages at the same size
 
 // memoryExpiry says in words when a memory ends.
 function memoryExpiry(m) {
-  return m.expires_at ? "Until " + m.expires_at.slice(0, 10) : "Forever";
+  return m.expires_at ? "Until " + memoryLastDay(m) : "Forever";
+}
+
+// memoryLastDay is the last day a memory is kept as YYYY-MM-DD. The stored end
+// is the start of the next day for a date the owner typed, so a second is taken off.
+function memoryLastDay(m) {
+  return new Date(Date.parse(m.expires_at) - 1000).toISOString().slice(0, 10);
 }
 
 // memoryWeightText names a memory's weight.
@@ -31,7 +37,7 @@ function memoryForm(mem, save) {
   const desc = textarea(mem ? mem.description : "", 4);
   const when = textarea(mem ? mem.when_to_recall : "", 3);
   const event = textarea(mem ? mem.event : "", 3);
-  const was = mem ? (mem.expires_at ? mem.expires_at.slice(0, 10) : "forever") : "forever";
+  const was = mem ? (mem.expires_at ? memoryLastDay(mem) : "forever") : "forever";
   const exp = input("text", was);
   const slot = slotEl();
   return openDialog(mem ? "Edit memory" : "Add a memory", (close) => h("div", { class: "dialog-body" },

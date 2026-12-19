@@ -47,7 +47,7 @@ type memoryView struct {
 func viewOf(m memory.Memory, full bool) memoryView {
 	v := memoryView{ID: m.ID, Title: m.Title, WhenRecall: m.RecallWhen, Expires: "forever", Saved: m.CreatedAt.Format("2006-01-02")}
 	if m.ExpiresAt != nil {
-		v.Expires = m.ExpiresAt.Format("2006-01-02")
+		v.Expires = m.ExpiresAt.Add(-time.Second).Format("2006-01-02") // the last day it is kept
 	}
 	if full {
 		v.Description, v.Event = m.Description, m.Event
@@ -60,7 +60,9 @@ func viewOf(m memory.Memory, full bool) memoryView {
 const memoryNoteLimit = 3500
 
 // memoryTainted reports whether the conversation, since the owner's last
-// message, has handled content that did not come from the owner.
+// message, has handled content that did not come from the owner. A system note
+// (a timer or autopilot message) counts too: its text may have been written by
+// the agent while it was handling outside content.
 func (l *Loop) memoryTainted(ctx context.Context, conversationID string) (bool, error) {
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(memorySafeTools)), ",")
 	args := []any{conversationID, conversationID}
@@ -71,7 +73,7 @@ func (l *Loop) memoryTainted(ctx context.Context, conversationID string) (bool, 
 	err := l.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id = ?
 		AND id > COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = ? AND t.kind = 'user' AND t.name = ''
 			AND NOT EXISTS (SELECT 1 FROM inbox_messages m WHERE m.id = t.inbox_id AND m.system = 1)), 0)
-		AND ((kind = 'user' AND name <> '') OR (kind IN ('call', 'tool') AND name NOT IN (`+marks+`))))`, args...).Scan(&tainted)
+		AND ((kind = 'user' AND name <> '') OR (kind = 'user' AND name = '' AND EXISTS (SELECT 1 FROM inbox_messages m WHERE m.id = inbox_id AND m.system = 1)) OR (kind IN ('call', 'tool') AND name NOT IN (`+marks+`))))`, args...).Scan(&tainted)
 	if err != nil {
 		return false, fmt.Errorf("check memory trust: %w", err)
 	}

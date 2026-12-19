@@ -40,6 +40,14 @@ type cache struct {
 	order *list.List // most recently used first; values are *convCache
 	byID  map[string]*list.Element
 	seq   uint64
+	gen   uint64 // bumped by every evict, so a slow suggestion cannot cache a memory that changed meanwhile
+}
+
+// generation returns the current change counter.
+func (c *cache) generation() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
 }
 
 // newCache returns an empty cache.
@@ -64,10 +72,14 @@ func (c *cache) conv(id string) *convCache {
 }
 
 // put adds memories to a conversation's cache, then trims it: the lowest score
-// goes first, and among equals the oldest.
-func (c *cache) put(conv string, ms []Memory, scores []float32) {
+// goes first, and among equals the oldest. gen is the counter read before the
+// memories were loaded; if any memory changed since, nothing is cached.
+func (c *cache) put(conv string, ms []Memory, scores []float32, gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if gen != c.gen {
+		return
+	}
 	cc := c.conv(conv)
 	for i, m := range ms {
 		c.seq++
@@ -115,6 +127,7 @@ func (c *cache) has(conv string, id int64) bool {
 func (c *cache) evict(id int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.gen++
 	for _, el := range c.byID {
 		delete(el.Value.(*convCache).entries, id)
 	}
