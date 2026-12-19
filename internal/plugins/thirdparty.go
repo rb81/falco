@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"time"
 
+	"falco/internal/cards"
 	"falco/internal/pluginmeta"
 )
 
@@ -111,4 +112,44 @@ func (s *Store) checkOrigin(ctx context.Context, meta *pluginmeta.Metadata, buil
 		return fmt.Errorf("%w: version %s is older than the installed version %s", ErrConflict, meta.Version, version)
 	}
 	return nil
+}
+
+// checkCardFiles requires every card template the metadata declares to be
+// among the files and to pass the card rules, so a plugin can never be stored
+// with a template that would later fail.
+func checkCardFiles(meta *pluginmeta.Metadata, files map[string][]byte) error {
+	for _, c := range meta.Cards {
+		b, ok := files[c.File]
+		if !ok {
+			return fmt.Errorf("card %q: file %s is missing", c.Name, c.File)
+		}
+		if _, err := cards.Lint(string(b)); err != nil {
+			return fmt.Errorf("card %q: %v", c.Name, err)
+		}
+	}
+	return nil
+}
+
+// PluginTemplate returns a card template of the newest version of a plugin,
+// so the cards package can fill the cards that plugin returns. ok is false
+// when the plugin or template is unknown.
+func (s *Store) PluginTemplate(ctx context.Context, pluginID, name string) (cards.PluginTemplate, bool, error) {
+	p, err := s.Latest(ctx, pluginID)
+	if errors.Is(err, ErrNotFound) {
+		return cards.PluginTemplate{}, false, nil
+	}
+	if err != nil {
+		return cards.PluginTemplate{}, false, err
+	}
+	for _, c := range p.Meta.Cards {
+		if c.Name != name {
+			continue
+		}
+		b, ok, err := s.File(ctx, pluginID, c.File)
+		if err != nil || !ok {
+			return cards.PluginTemplate{}, false, err
+		}
+		return cards.PluginTemplate{HTML: string(b), Height: c.Height, Plugin: p.Meta.Name}, true, nil
+	}
+	return cards.PluginTemplate{}, false, nil
 }

@@ -465,3 +465,31 @@ func pluginmetaRecords(collection string, classes map[string]string) pluginmeta.
 	}
 	return pluginmeta.Records{collection: {Fields: f}}
 }
+
+// TestCardFiles checks card templates are read only when declared and that a
+// failing template blocks the review.
+func TestCardFiles(t *testing.T) {
+	head := header + "cards:\n  - name: one\n    file: one.html\n"
+	code := "export async function run() { return 1 }"
+	p, err := Open(makeZip(t, "plugin.js", source(head, code), "one.html", "<b>{{.x}}</b>"))
+	if err != nil || len(p.Cards["one.html"]) == 0 {
+		t.Fatalf("open: %v", err)
+	}
+	if r := inspect(t, p, nil); r.Blocked {
+		t.Fatalf("good card blocked: %+v", r.Findings)
+	}
+	if _, err := Open(makeZip(t, "plugin.js", source(header, code), "one.html", "<b>x</b>")); err == nil {
+		t.Fatal("undeclared card file accepted")
+	}
+	bad, err := Open(makeZip(t, "plugin.js", source(head, code), "one.html", "<script>x</script>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := inspect(t, bad, nil); !r.Blocked {
+		t.Fatal("scripted card not blocked")
+	}
+	missing := open(t, head, code)
+	if r := inspect(t, missing, nil); !r.Blocked {
+		t.Fatal("missing card file not blocked")
+	}
+}

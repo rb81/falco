@@ -32,7 +32,7 @@ func (s *Server) getRef(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not read the item")
 		return
 	}
-	c.Name, c.Title, c.Subtitle, c.Preview, c.Body = s.redact(c.Name), s.redact(c.Title), s.redact(c.Subtitle), s.redact(c.Preview), s.redact(c.Body)
+	c.Title, c.Subtitle, c.Preview, c.Body = s.redact(c.Title), s.redact(c.Subtitle), s.redact(c.Preview), s.redact(c.Body)
 	for i := range c.Fields {
 		c.Fields[i].Value = s.redact(c.Fields[i].Value)
 	}

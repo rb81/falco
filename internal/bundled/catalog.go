@@ -38,6 +38,8 @@ type Entry struct {
 	// Module is the browser module of a voice plugin, served by the host after
 	// it is checked against the hash in the plugin's metadata.
 	Module []byte
+	// Files are extra files stored with the plugin, such as card templates.
+	Files map[string][]byte
 }
 
 // entries lists every bundled plugin.
@@ -51,7 +53,7 @@ func entries() []Entry {
 			// billable and are never suggested.
 			RecommendedTools: []string{"web_search_exa", "web_fetch_exa"},
 		}}},
-		{Source: CalDAV},
+		{Source: CalDAV, Files: CalDAVFiles()},
 		{Source: SMTP},
 		{Source: IMAP},
 		{Source: STTWhisper, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
@@ -125,7 +127,7 @@ func (c *Catalog) Sync(ctx context.Context) error {
 // their approval still applies and creates the default instances.
 func (c *Catalog) install(ctx context.Context, i int) error {
 	e, m := c.entries[i], c.metas[i]
-	p, err := c.store.InstallBuiltIn(ctx, e.Source)
+	p, err := c.store.InstallBuiltInFiles(ctx, e.Source, e.Files)
 	if err != nil {
 		return fmt.Errorf("install plugin %s: %w", m.ID, err)
 	}

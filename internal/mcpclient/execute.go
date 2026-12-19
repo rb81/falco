@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"falco/internal/cards"
 	"falco/internal/toolpolicy"
 )
 
@@ -152,11 +153,12 @@ func (c *Client) Execute(ctx context.Context, workerID string, tool toolpolicy.T
 	if found.Tool.Version != tool.Version || !bytes.Equal(found.Tool.Definition, tool.Definition) {
 		return "", ErrToolChanged
 	}
+	ctx, col := cards.WithCollector(ctx)
 	res, err := c.CallTool(ctx, tool.ServerID, tool.Name, args)
 	if err != nil {
 		return "", err
 	}
-	return frame(tool, res), nil
+	return frame(tool, res) + c.opts.Cards.Finish(ctx, col, workerID), nil
 }
 
 // frame wraps a result so the worker sees it is untrusted data from a server.

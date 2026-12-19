@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/cards"
 	"falco/internal/inbox"
 	"falco/internal/instructions"
 	"falco/internal/library"
@@ -144,6 +145,7 @@ type Loop struct {
 	summarizer       ctxprune.Summarizer
 	summaries        ctxprune.SummaryStore
 	timers           *timers.Service
+	cards            *cards.Service
 	recordSearch     RecordSearcher
 	library          LibraryReader
 	mailSearch       MailSearcher

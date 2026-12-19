@@ -20,6 +20,7 @@ import (
 	"path"
 	"strings"
 
+	"falco/internal/cards"
 	"falco/internal/pluginmeta"
 )
 
@@ -42,6 +43,8 @@ type Package struct {
 	Source string
 	// Module is module.js, or nil.
 	Module []byte
+	// Cards holds the card template files (.html) by name; see docs/cards.md.
+	Cards map[string][]byte
 	// Meta is the parsed metadata of plugin.js.
 	Meta *pluginmeta.Metadata
 	// Digest is the SHA-256 of plugin.js, the same digest the store records.
@@ -87,7 +90,10 @@ func Open(data []byte) (*Package, error) {
 		case ModuleFile:
 			limit = pluginmeta.MaxVoiceModuleBytes
 		default:
-			return nil, bad("the zip holds an unexpected file; only %s and %s are allowed", PluginFile, ModuleFile)
+			if !pluginmeta.ValidCardFile(name) {
+				return nil, bad("the zip holds an unexpected file; only %s, %s and card templates (.html) are allowed", PluginFile, ModuleFile)
+			}
+			limit = cards.MaxTemplateBytes
 		}
 		if !f.Mode().IsRegular() {
 			return nil, bad("%s is not a regular file", name)
@@ -113,6 +119,22 @@ func Open(data []byte) (*Package, error) {
 		return nil, bad("%s: %v", PluginFile, strings.TrimPrefix(err.Error(), "plugin: "))
 	}
 	p := &Package{Source: string(src), Module: files[ModuleFile], Meta: meta, Digest: sha256.Sum256(src), ZipSize: len(data)}
+	declared := map[string]bool{}
+	for _, f := range meta.CardFiles() {
+		declared[f] = true
+	}
+	for name, b := range files {
+		if name == PluginFile || name == ModuleFile {
+			continue
+		}
+		if !declared[name] {
+			return nil, bad("%s is in the zip but no card in the metadata uses it", name)
+		}
+		if p.Cards == nil {
+			p.Cards = map[string][]byte{}
+		}
+		p.Cards[name] = b
+	}
 	return p, nil
 }
 

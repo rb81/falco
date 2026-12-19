@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"falco/internal/bundled"
+	"falco/internal/cards"
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
@@ -278,7 +279,7 @@ func newFixture(t *testing.T, level string) *fixture {
 	srv := &fakeCalDAV{objects: map[string]*object{}}
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
-	p, err := store.InstallBuiltIn(ctx, bundled.CalDAV)
+	p, err := store.InstallBuiltInFiles(ctx, bundled.CalDAV, bundled.CalDAVFiles())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,5 +748,27 @@ func TestSyncAllSkipsOtherAdapters(t *testing.T) {
 	}
 	if err := f.client.Sync(ctx, "m"); !errors.Is(err, ErrNotCalendar) {
 		t.Fatalf("sync of mcp instance: %v", err)
+	}
+}
+
+// TestListEventsReturnsCard checks that a plugin's card is stored by the core
+// and the worker is handed a marker line for it.
+func TestListEventsReturnsCard(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessRead)
+	f.srv.seed("/cal/work/a.ics", seedEvent)
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "cards.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	svc := cards.NewService(db, f.store, func(context.Context, string) (string, error) { return "conv1", nil }, nil)
+	f.client.opts.Cards = svc
+	out := mustExec(t, f, OpListEvents, `{"calendar_id":"/cal/work/","start":"2026-12-01","end":"2026-12-31"}`)
+	if !strings.Contains(out, "(card:") || !strings.Contains(out, "Planning, weekly") {
+		t.Fatalf("result: %s", out)
+	}
+	list, err := svc.List(context.Background(), "conv1")
+	if err != nil || len(list) != 1 || !strings.HasPrefix(list[0].Source, "plugin:") {
+		t.Fatalf("cards: %v %v", list, err)
 	}
 }

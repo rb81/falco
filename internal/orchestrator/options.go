@@ -4,6 +4,7 @@ package orchestrator
 import (
 	"context"
 	"falco/internal/attachments"
+	"falco/internal/cards"
 	"falco/internal/content"
 	"falco/internal/ctxprune"
 	"falco/internal/embed"
@@ -104,6 +105,12 @@ var (
 // that has any. The store also checks files handed to workers.
 func WithAttachments(store *attachments.Store) LoopOption {
 	return func(l *Loop) { l.attachments = store }
+}
+
+// WithCards enables the presentation_card tool, which lets the chat agent
+// write card templates and show cards (see docs/cards.md).
+func WithCards(service *cards.Service) LoopOption {
+	return func(l *Loop) { l.cards = service }
 }
 
 // WithTimers enables the timer_create, timer_list and timer_cancel tools.

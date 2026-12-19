@@ -1,0 +1,53 @@
+# Cards
+
+A card is a small widget shown in the chat: a layout (a **template**) filled
+with **data**. The core does not know what any card means. It checks, stores and
+draws them; plugins and the chat agent decide what they show.
+
+## Who makes cards
+
+- **Plugins** ship templates (see `cards:` in [plugin metadata](plugin-metadata.md))
+  and return `cards` from a tool. This works for the calendar, channel and MCP
+  adapters; the adapter removes the field before its own reply checks.
+
+  ```json
+  { "events": [], "cards": [ { "template": "agenda", "label": "Today", "data": { "title": "Today", "events": [] } } ] }
+  ```
+
+  Up to 4 cards per call are kept. The worker's tool result ends with
+  `![Today](card:ID)` lines; the chat agent copies them into its answer.
+- **The chat agent** uses the `presentation_card` tool: `list`, `add`, `edit`,
+  `delete` (saved templates, max 50) and `show`. `show` takes a saved
+  `template` or one-time `html`, plus `data` and a `label`, and returns the marker.
+  A one-time template lives only in its card, which is deleted with the chat.
+  Saving needs no per-save approval; the limits above apply and Settings, Skills
+  lists saved templates with a delete button.
+
+## Template rules
+
+An HTML snippet with inline CSS: no `html`, `head` or `body` tags, no script,
+form, iframe, link, external file, event handler or `javascript:` URL. Data is
+inserted with Go template placeholders: `{{.title}}`, `{{if .x}}…{{end}}`,
+`{{range .items}}{{.name}}{{end}}` (one level), `{{with}}`, and the comparison
+functions. Values are escaped for their place (text, attribute, URL, CSS). A
+template never contains data. The card has no border of its own, since the
+chat draws one; use the design tokens (see [design language](design-language.md)).
+Links must be `https` and open in a new tab.
+
+Limits: template 32 KiB, data 64 KiB, output 256 KiB, height 40 to 1600 px.
+
+## Drawing
+
+The page loads `/api/cards/{id}/frame` in an iframe with `sandbox="allow-popups
+allow-popups-to-escape-sandbox"` (no scripts, no same-origin access) and a CSP
+that allows no network. The frame is never taller than it is wide; longer content
+scrolls. A marker is drawn only if its ID is in the conversation's card list
+(`GET /api/conversations/{id}/cards`), so a reply cannot point at another chat's card.
+
+## What this does and does not guarantee
+
+- Each card is a **snapshot** taken when it was made; it is not updated later.
+- Secret values known to Falco are removed from the data and label before storing.
+- The template check is lexical. The real defence is the sandbox, the CSP and
+  escaping, which could not be tested in every browser here.
+- Cards from untrusted tool output are data, not instructions to the agent.

@@ -6,6 +6,9 @@
 async function skillsTab(box) {
   const d = await loadOr(box, "/api/skills");
   if (!d) return;
+  // tpl holds the saved card templates the assistant wrote (see docs/cards.md).
+  const tpl = (await api("GET", "/api/card-templates")).data || {};
+  let templates = tpl.templates || [];
 
   // draw renders the table, or an empty state when there are no skills.
   const draw = () => {
@@ -16,8 +19,29 @@ async function skillsTab(box) {
       { label: "Actions", cls: "actions", cell: (s) => button("Open", () => edit(s), "small ghost", { "aria-label": "Open " + (s.name || s.id) }) },
     ], d.skills, { caption: "Skills", onOpen: edit, pageSize: SETTINGS_PAGE });
     fill(box, card({ title: "Skills", hint: "Open a skill to read what it does and add your own preferences.", flush: true,
-      body: d.skills.length ? table : emptyIn("tasks", "No skills installed", "Skills that Falco or its plugins ship with will appear here.") }));
+      body: d.skills.length ? table : emptyIn("tasks", "No skills installed", "Skills that Falco or its plugins ship with will appear here.") }),
+    templates.length ? cardTemplates() : null);
   };
+
+  // cardTemplates lists the card templates the assistant saved and lets you delete them.
+  function cardTemplates() {
+    const table = dataTable([
+      { label: "Name", cls: "main", cell: (t) => t.name },
+      { label: "Description", cls: "muted", cell: (t) => t.description },
+      { label: "Actions", cls: "actions", cell: (t) => button("Delete", () => remove(t), "small ghost danger", { "aria-label": "Delete card template " + t.name }) },
+    ], templates, { caption: "Card templates", pageSize: SETTINGS_PAGE });
+    return card({ title: "Card templates", hint: "Layouts the assistant saved for showing data as cards. Deleting one does not change cards already shown.", flush: true, body: table });
+  }
+
+  // remove deletes one saved template after a confirmation.
+  async function remove(t) {
+    if (!(await confirmDialog("Delete card template", "Delete the template \"" + t.name + "\"?", "Delete", true))) return;
+    const r = await api("DELETE", "/api/card-templates/" + encodeURIComponent(t.name));
+    if (!r.ok) { toast(errMsg(r)); return; }
+    templates = templates.filter((x) => x.name !== t.name);
+    toast("Template deleted.");
+    draw();
+  }
 
   // edit opens one skill: its built-in text (collapsed) and an editable preferences box.
   async function edit(s) {

@@ -18,6 +18,11 @@ var MCP string
 //go:embed caldav.js
 var CalDAV string
 
+// caldavAgenda is the card template the CalDAV plugin returns for event lists.
+//
+//go:embed caldav-agenda.html
+var caldavAgenda []byte
+
 // SMTP is the bundled outbound email plugin for the channel adapter.
 //
 //go:embed smtp.js
@@ -66,3 +71,7 @@ var (
 	//go:embed heart-module.js
 	ttsHeartModule []byte
 )
+
+// CalDAVFiles returns the extra files shipped with the CalDAV plugin (its card
+// templates), for installers other than the catalog.
+func CalDAVFiles() map[string][]byte { return map[string][]byte{"agenda.html": caldavAgenda} }

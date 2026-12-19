@@ -28,6 +28,9 @@ async function chatView(root, convId) {
   // cards knows the stored items the agent pointed at (messages, files, contacts).
   const cards = refBook(() => redraw());
   const refFor = (type, id) => refEl(type, cards.find(type, id));
+  // widgets knows the cards made in this chat; a card marker is drawn only for known IDs.
+  const widgets = cardBook(convId, () => redraw());
+  const cardFor = (id, label) => { const c = widgets.find(id); return c ? cardEl(c, label) : null; };
 
   // ---- structure ---------------------------------------------------------
   const heading = h("h1", { class: "sr-only" }); // the visible title is in the top bar
@@ -338,7 +341,7 @@ async function chatView(root, convId) {
     const closing = !next || next.kind === "user";
     const el = h("article", { class: "msg msg-assistant", "data-id": m.id },
       thinkingEl(m.thoughts),
-      renderMarkdown(m.content, mediaFor, refFor),
+      renderMarkdown(m.content, mediaFor, refFor, cardFor),
       closing ? h("div", { class: "actions" }, copyBtn(m.content), listenBtn(m), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
     return { el, sig: "a" + m.id + (m.thoughts ? "t" : "") + (closing ? "c" : "") + "m" + art.version + "r" + cards.version };
   }

@@ -52,10 +52,7 @@ type Media struct {
 // Card is the neutral description of one item. Every text is plain text: the
 // page draws it as text, never as markup, because it may come from outside.
 type Card struct {
-	Type string `json:"type"`
-	// Name is the label for the card type. Core types leave it empty (the page
-	// knows them); a plugin's type carries the label its metadata declares.
-	Name      string  `json:"name,omitempty"`
+	Type      string  `json:"type"`
 	ID        string  `json:"id"`
 	Title     string  `json:"title"`
 	Subtitle  string  `json:"subtitle,omitempty"`
@@ -72,22 +69,8 @@ type Source func(ctx context.Context, id string) (Card, error)
 
 // Registry maps item types to their sources.
 type Registry struct {
-	mu       sync.RWMutex
-	sources  map[string]Source
-	fallback FallbackSource
-}
-
-// FallbackSource builds the card for an item of a type the registry has no source
-// for. It lets plugin-declared types resolve without being registered one by
-// one. It returns ErrNotFound for an unknown type or item.
-type FallbackSource func(ctx context.Context, typ, id string) (Card, error)
-
-// SetFallback sets the resolver used for types with no registered source.
-// Registered (core) types always win, so it can never replace them.
-func (r *Registry) SetFallback(f FallbackSource) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.fallback = f
+	mu      sync.RWMutex
+	sources map[string]Source
 }
 
 // New creates an empty registry.
@@ -111,18 +94,12 @@ func (r *Registry) Resolve(ctx context.Context, typ, id string) (Card, error) {
 		return Card{}, ErrNotFound
 	}
 	r.mu.RLock()
-	src, fallback := r.sources[typ], r.fallback
+	src := r.sources[typ]
 	r.mu.RUnlock()
-	var c Card
-	var err error
-	switch {
-	case src != nil:
-		c, err = src(ctx, id)
-	case fallback != nil:
-		c, err = fallback(ctx, typ, id)
-	default:
+	if src == nil {
 		return Card{}, ErrNotFound
 	}
+	c, err := src(ctx, id)
 	if err != nil {
 		return Card{}, err
 	}
@@ -132,7 +109,6 @@ func (r *Registry) Resolve(ctx context.Context, typ, id string) (Card, error) {
 // clean forces the type and id, bounds every text and drops empty fields.
 func clean(c Card, typ, id string) Card {
 	c.Type, c.ID = typ, id
-	c.Name = Clip(oneLine(c.Name), 40)
 	c.Title = Clip(oneLine(c.Title), maxField)
 	c.Subtitle = Clip(oneLine(c.Subtitle), maxField)
 	if c.Preview == "" {

@@ -25,6 +25,7 @@ import (
 	"falco/internal/autopilot"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
+	"falco/internal/cards"
 	"falco/internal/channel"
 	embedsvc "falco/internal/embed"
 	"falco/internal/inference"
@@ -100,6 +101,8 @@ type Deps struct {
 	Results *results.Store
 	// Artifacts serves generated images and audio (optional; without it none are served).
 	Artifacts *artifacts.Store
+	// Cards serves card frames and saved card templates; it may be nil.
+	Cards *cards.Service
 	// Attachments stores files attached to chat messages (optional; without it uploads are refused).
 	Attachments *attachments.Store
 	// Refs describes stored items as cards for the chat (optional; without it none are shown).
@@ -233,6 +236,7 @@ func (s *Server) routes() http.Handler {
 	}
 	s.taskRoutes(api)
 	s.artifactRoutes(api)
+	s.cardRoutes(api)
 	s.attachmentRoutes(api)
 	s.refRoutes(api)
 	s.usageRoutes(api)
@@ -252,7 +256,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js", "/library.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/cards.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js", "/library.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
@@ -311,7 +315,7 @@ func (s *Server) sameOriginAPI(next http.Handler) http.Handler {
 func (s *Server) mediaFetch(r *http.Request) bool {
 	libraryContent := strings.HasPrefix(r.URL.Path, "/api/library/") && strings.HasSuffix(r.URL.Path, "/content") &&
 		!strings.Contains(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/library/"), "/content"), "/")
-	return r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/artifacts/") || strings.HasPrefix(r.URL.Path, "/api/attachments/") || libraryContent) &&
+	return r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/artifacts/") || (strings.HasPrefix(r.URL.Path, "/api/cards/") && strings.HasSuffix(r.URL.Path, "/frame")) || strings.HasPrefix(r.URL.Path, "/api/attachments/") || libraryContent) &&
 		r.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 

@@ -28,6 +28,7 @@ import (
 	"falco/internal/autopilot"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
+	"falco/internal/cards"
 	"falco/internal/channel"
 	"falco/internal/ctxprune"
 	"falco/internal/embed"
@@ -39,7 +40,6 @@ import (
 	"falco/internal/mcpclient"
 	"falco/internal/nowctx"
 	"falco/internal/orchestrator"
-	"falco/internal/pluginrefs"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
 	"falco/internal/redact"
@@ -79,6 +79,7 @@ type Options struct {
 // App owns every long-lived component.
 type App struct {
 	attachments *attachments.Store
+	cards       *cards.Service
 	Server      *web.Server
 	DB          *sql.DB
 	Workers     *workers.Store
@@ -233,8 +234,16 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Library.SetSearcher(a.Embed)
 
 	policy := toolpolicy.NewStore(db)
-	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient})
-	cal := calendar.New(engine, pluginStore, policy, calendar.Options{HTTPClient: o.HTTPClient})
+	cardSvc := cards.NewService(db, pluginStore, ws.Origin, func(text string) (string, error) {
+		r := pluginStore.Redactor().Snapshot()
+		if r == nil {
+			return "", errors.New("secret redaction is not available")
+		}
+		return r.Redact(text)
+	})
+	a.cards = cardSvc
+	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
+	cal := calendar.New(engine, pluginStore, policy, calendar.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
 	chanRecords := channel.NewStore(db)
 	guardSrc := &guardianSource{config: cfg}
 	a.guardSrc = guardSrc
@@ -243,6 +252,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		Judge:  guardian.New(guardSrc),
 		Notify: a.notifyInbound,
 		Search: a.Embed,
+		Cards:  cardSvc,
 	})
 	a.receiver = channel.NewReceiver(chn, channel.ReceiverOptions{})
 	// Calendar tools follow each instance's stored access level; do this
@@ -437,7 +447,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library, pluginrefs.New(engine, pluginStore, nil)), Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
+		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
 		Redactor: func() *redact.Redactor { return redactor() },
 	})
 	if err != nil {

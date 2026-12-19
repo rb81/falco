@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"falco/internal/cards"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
 	"falco/internal/toolpolicy"
@@ -73,6 +74,9 @@ type Options struct {
 	Logger pluginrt.Logger
 	// HTTPClient overrides the egress transport (tests only); nil uses the default.
 	HTTPClient pluginrt.HTTPTransport
+	// Cards stores the cards a plugin returns with a reply (see docs/cards.md);
+	// it may be nil, in which case cards are dropped.
+	Cards *cards.Service
 }
 
 // Client runs MCP operations for stored plugin instances. It implements
@@ -155,7 +159,7 @@ func (c *Client) invoke(ctx context.Context, instanceID, op string, req map[stri
 	if err != nil {
 		return nil, mapError(ctx, err)
 	}
-	return resp.Output, nil
+	return cards.Extract(ctx, inst.PluginID, resp.Output), nil
 }
 
 // mapError converts a runtime error into one of the package errors, keeping a

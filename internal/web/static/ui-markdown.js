@@ -74,7 +74,9 @@ function tableBlock(head, divider, rows) {
 // a line) to an element, or null for an unknown ID, which then shows as text.
 // refs is optional too: it maps a reference marker ("![label](ref:TYPE/ID)" alone
 // on a line, or several markers on one line) to a card element each.
-function renderMarkdown(src, media, refs) {
+// card is optional: it maps a card marker ("![label](card:ID)" alone on a line)
+// to a widget element, or null for an unknown ID, which then shows as text.
+function renderMarkdown(src, media, refs, card) {
   const root = h("div", { class: "md" });
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   let i = 0, para = [];
@@ -94,6 +96,9 @@ function renderMarkdown(src, media, refs) {
     const marker = media && line.match(artifactMarker);
     const shown = marker && media(marker[2], marker[1]);
     if (shown) { flush(); root.append(shown); i++; continue; }
+    const cardMark = card && line.match(cardMarker);
+    const cardShown = cardMark && card(cardMark[2], cardMark[1]);
+    if (cardShown) { flush(); root.append(cardShown); i++; continue; }
     const refMarks = refs && refMarkers(line);
     if (refMarks) { flush(); for (const [label, type, id] of refMarks) root.append(refs(type, id, label)); i++; continue; }
     const head = line.match(/^(#{1,4})\s+(.*)$/);

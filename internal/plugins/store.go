@@ -205,10 +205,19 @@ func (s *Store) InstallBuiltIn(ctx context.Context, source string) (Plugin, erro
 	return s.install(ctx, source, true, nil)
 }
 
+// InstallBuiltInFiles is InstallBuiltIn for a bundled plugin that ships extra
+// files, such as card templates.
+func (s *Store) InstallBuiltInFiles(ctx context.Context, source string, files map[string][]byte) (Plugin, error) {
+	return s.install(ctx, source, true, files)
+}
+
 // install parses front matter without running JS and stores an immutable plugin record.
 func (s *Store) install(ctx context.Context, source string, builtIn bool, files map[string][]byte) (Plugin, error) {
 	meta, err := pluginmeta.Parse(strings.NewReader(source))
 	if err != nil {
+		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := checkCardFiles(meta, files); err != nil {
 		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	digest := sha256.Sum256([]byte(source))

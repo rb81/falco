@@ -86,3 +86,5 @@ was added with an older plugin, press **Update** next to it under Providers.
 | Conversation deleted | Its workers' artifacts are deleted too. |
 
 Artifacts are removed with their result (database cascade).
+
+Interactive-looking widgets (weather, agenda, comparison) are a separate feature: see `cards.md`.

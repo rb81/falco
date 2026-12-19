@@ -13,9 +13,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"falco/internal/cards"
 	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
-	"falco/internal/pluginrefs"
 	"falco/internal/plugins"
 	"falco/internal/timers"
 	"falco/internal/toolpolicy"
@@ -89,15 +89,12 @@ func (c *Client) Execute(ctx context.Context, workerID string, tool toolpolicy.T
 	if id := c.store.WorkerConversation(ctx, workerID); id != "" {
 		ctx = context.WithValue(ctx, conversationKey{}, id)
 	}
+	ctx, col := cards.WithCollector(ctx)
 	out, err := c.run(ctx, inst, p, tool.Name, args, "")
 	if err != nil {
 		return "", err
 	}
-	out = frame(inst, tool.Name, out)
-	if note := pluginrefs.Note(p.Meta); note != "" {
-		out += note + "\n"
-	}
-	return out, nil
+	return frame(inst, tool.Name, out) + c.opts.Cards.Finish(ctx, col, workerID), nil
 }
 
 // Perform runs one operation for the core (a timer firing). It repeats the

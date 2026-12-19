@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"falco/internal/cards"
 	"falco/internal/pluginmeta"
 )
 
@@ -96,6 +97,9 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 	if p.Module != nil {
 		r.Files = append(r.Files, FileInfo{ModuleFile, len(p.Module)})
 	}
+	for _, name := range sortedNames(p.Cards) {
+		r.Files = append(r.Files, FileInfo{name, len(p.Cards[name])})
+	}
 	now := env.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -146,6 +150,7 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 	r.Permissions = append(r.Permissions, permissionRows(m, add)...)
 	r.Permissions = append(r.Permissions, recordRows(m.Records)...)
 	checkVoice(ctx, p, r, add, env)
+	checkCards(p, r, add)
 	r.Settings = settingInfos(m)
 
 	hosts := declaredHosts(m)
@@ -403,4 +408,38 @@ func recordUpgradeFindings(old, next pluginmeta.Records, add func(string, string
 	if len(removed) > 0 {
 		add(Info, "These fields stop being searchable and their search entries are deleted: %s.", pluginmeta.JoinFields(removed))
 	}
+}
+
+// sortedNames returns the keys of a file map in order.
+func sortedNames(m map[string][]byte) []string {
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// checkCards requires every declared card template to be present and to pass
+// the card rules, and tells the installer that the plugin shows cards.
+func checkCards(p *Package, r *Review, add func(string, string, ...any)) {
+	if len(p.Meta.Cards) == 0 {
+		return
+	}
+	for _, c := range p.Meta.Cards {
+		src, ok := p.Cards[c.File]
+		if !ok {
+			add(Block, "The metadata declares the card %q but the zip has no %s.", c.Name, c.File)
+			continue
+		}
+		info, err := cards.Lint(string(src))
+		if err != nil {
+			add(Block, "Card %q (%s) is not allowed: %s", c.Name, c.File, strings.TrimPrefix(err.Error(), "cards: invalid: "))
+			continue
+		}
+		for _, f := range info.Findings {
+			add(Warn, "Card %q (%s) %s.", c.Name, c.File, f.Message)
+		}
+	}
+	r.Permissions = append(r.Permissions, Row{"cards", "Shows cards in your chat. Each is a small widget drawn in a sandboxed frame that cannot run scripts, load anything from the network or reach the page. Links open in a new tab.", "low"})
 }

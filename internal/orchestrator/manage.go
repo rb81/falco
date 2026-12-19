@@ -72,6 +72,7 @@ func deleteRows(ctx context.Context, tx *sql.Tx, id string) error {
 		`DELETE FROM artifacts WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`,
 		`DELETE FROM results WHERE task_id IN (SELECT 'upload:' || id FROM attachments WHERE conversation_id = ?)`,
 		`DELETE FROM attachments WHERE conversation_id = ?`,
+		`DELETE FROM cards WHERE conversation_id = ?`,
 		`DELETE FROM worker_origins WHERE conversation_id = ?`,
 		`UPDATE conversation_runs SET pending_call = NULL WHERE conversation_id = ?`,
 		`DELETE FROM agent_thoughts WHERE conversation_id = ?`,

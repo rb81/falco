@@ -23,9 +23,8 @@ function refMarkers(line) {
 // REF_KINDS gives each item type its icon and the name shown in the dialog title.
 const REF_KINDS = { message: { icon: "mail", name: "Message" }, contact: { icon: "contacts", name: "Contact" }, file: { icon: "clip", name: "File" } };
 
-// refKind returns a copy of the icon and name for a type. Types a plugin
-// declares get a plain icon; the card's own name replaces the name.
-function refKind(type) { return { ...(REF_KINDS[type] || { icon: "info", name: "Item" }) }; }
+// refKind returns the icon and name for a type, with a plain fallback.
+function refKind(type) { return REF_KINDS[type] || { icon: "info", name: "Item" }; }
 
 // refBook remembers the cards of one chat, keyed by "type/id". find() returns
 // the card, false for an item that is gone, or undefined while it is loading
@@ -53,7 +52,6 @@ function refBook(changed) {
 // card of the same shape so the thread does not jump.
 function refEl(type, card) {
   const kind = refKind(type);
-  if (card && card.name) kind.name = card.name;
   const head = h("div", { class: "ref-head" }, h("span", { class: "ref-icon" }, icon(kind.icon)), h("span", {}, kind.name));
   if (card === undefined || card === false) {
     return h("div", { class: "ref-card" }, head,
@@ -72,7 +70,6 @@ function refEl(type, card) {
 // as markup, because messages and names come from outside.
 function refViewer(card) {
   const kind = refKind(card.type);
-  if (card.name) kind.name = card.name;
   return openDialog(kind.name, (done) => h("div", { class: "dialog-body ref-view" },
     h("h3", { class: "ref-heading" }, card.title),
     card.fields && card.fields.length ? h("dl", { class: "facts" }, card.fields.flatMap((f) => [h("dt", {}, f.label), h("dd", {}, f.value)])) : null,

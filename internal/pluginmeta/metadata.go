@@ -63,8 +63,8 @@ type Metadata struct {
 	Voice *Voice `yaml:"voice"`
 	// Records declares the collections the plugin keeps in the record store; see records.go.
 	Records Records `yaml:"records"`
-	// Refs declares the card types the plugin can show in the chat; see refs.go.
-	Refs []Ref `yaml:"refs"`
+	// Cards declares the card templates the plugin returns to the chat; see cards.go.
+	Cards []CardTemplate `yaml:"cards"`
 	// Upgrades says how saved settings move from older versions; see upgrade.go.
 	Upgrades []Upgrade `yaml:"upgrades"`
 }

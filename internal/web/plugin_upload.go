@@ -134,8 +134,12 @@ func (s *Server) confirmUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := plugins.ThirdPartyInput{Source: st.Package.Source}
+	in.Files = map[string][]byte{}
 	if st.Package.Module != nil {
-		in.Files = map[string][]byte{pluginpkg.ModuleFile: st.Package.Module}
+		in.Files[pluginpkg.ModuleFile] = st.Package.Module
+	}
+	for name, b := range st.Package.Cards {
+		in.Files[name] = b
 	}
 	p, err := s.d.Plugins.InstallThirdParty(ctx, in)
 	if err != nil {

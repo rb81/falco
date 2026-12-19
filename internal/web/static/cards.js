@@ -1,0 +1,50 @@
+// Falco web UI: cards (small widgets). A plugin or the agent makes a card and
+// the server keeps it. The page draws it as a core-made container around a
+// sandboxed iframe that loads /api/cards/{id}/frame. Only cards the server
+// listed are ever drawn, so a reply cannot make the page load anything else.
+// See docs/cards.md.
+"use strict";
+
+// cardMarker matches "![label](card:ID)" alone on a line.
+const cardMarker = /^!\[([^\]\n]*)\]\(card:([0-9a-f]{32})\)\s*$/;
+
+// cardSourceName is the footer text: who made the card.
+function cardSourceName(c) {
+  if (c.source === "agent") return "Written by the assistant";
+  return c.source.startsWith("plugin:") ? c.source.slice(7) : c.source;
+}
+
+// cardEl draws one card. The iframe allows no scripts; popups are allowed only
+// so links (which the frame opens in a new tab) can work.
+function cardEl(c, alt) {
+  const label = (alt || c.label || "").trim() || "Card";
+  const frame = h("iframe", {
+    class: "card-frame", src: "/api/cards/" + c.id + "/frame", title: label, loading: "lazy",
+    sandbox: "allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer",
+  });
+  const box = h("div", { class: "card-box" }, frame);
+  box.style.setProperty("--card-h", c.height + "px");
+  return h("figure", { class: "card-widget" }, box,
+    h("figcaption", { class: "card-foot" }, h("span", { class: "card-label" }, label), h("span", { class: "hint" }, cardSourceName(c))));
+}
+
+// cardBook remembers the cards of one conversation, keyed by ID, so a marker
+// is drawn only when the ID is known. find() fetches the list once per unknown ID.
+function cardBook(convId, changed) {
+  const known = new Map();
+  const asked = new Set();
+  async function refresh() {
+    const r = await api("GET", "/api/conversations/" + convId + "/cards");
+    if (!r.ok) return;
+    let added = false;
+    for (const c of r.data.cards || []) if (!known.has(c.id)) { known.set(c.id, c); added = true; }
+    if (added) changed();
+  }
+  return {
+    find(id) {
+      const c = known.get(id);
+      if (!c && !asked.has(id)) { asked.add(id); refresh(); }
+      return c || null;
+    },
+  };
+}

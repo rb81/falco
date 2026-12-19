@@ -131,6 +131,23 @@ are always in this order:
 A card holds one subject. Do not put a toggle, a result and a button in one
 loose row; give each its own row in the body and put the buttons in the foot.
 
+## Chat widgets
+
+A widget is a card an agent or plugin made, drawn inside the chat. The core
+draws the container; the card only supplies the inside.
+
+- **Container**: a sandboxed frame with a `--line` hairline and `--r-3` radius,
+  at most 480 wide, and never taller than it is wide (1:1). Content that is
+  longer scrolls inside the frame with a thin scrollbar.
+- **Foot**: the label and the source ("Written by the assistant" or the plugin
+  name), `--t-sm` muted.
+- **Inside the card**: no border, outline, shadow or background fill around the
+  card itself; the container provides them. Use the design tokens
+  (`var(--text)`, `var(--muted)`, `var(--line)`, `var(--s1)`..`var(--s5)`, `var(--r-2)`,
+  `var(--t-sm)`), never raw colours or sizes. Links must be `https` and open in a new tab.
+
+See `docs/cards.md`.
+
 ## Where things go
 
 | Element | Placement |
