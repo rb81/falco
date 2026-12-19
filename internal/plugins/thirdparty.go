@@ -53,9 +53,14 @@ func (s *Store) File(ctx context.Context, pluginID, name string) ([]byte, bool, 
 	if err != nil {
 		return nil, false, err
 	}
+	return s.FileOf(ctx, pluginID, p.Version, name)
+}
+
+// FileOf returns an extra file of one specific installed version of a plugin.
+func (s *Store) FileOf(ctx context.Context, pluginID, version, name string) ([]byte, bool, error) {
 	var b []byte
-	err = s.db.QueryRowContext(ctx, `SELECT content FROM plugin_files WHERE plugin_id = ? AND version = ? AND name = ?`,
-		pluginID, p.Version, name).Scan(&b)
+	err := s.db.QueryRowContext(ctx, `SELECT content FROM plugin_files WHERE plugin_id = ? AND version = ? AND name = ?`,
+		pluginID, version, name).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -130,11 +135,12 @@ func checkCardFiles(meta *pluginmeta.Metadata, files map[string][]byte) error {
 	return nil
 }
 
-// PluginTemplate returns a card template of the newest version of a plugin,
-// so the cards package can fill the cards that plugin returns. ok is false
-// when the plugin or template is unknown.
-func (s *Store) PluginTemplate(ctx context.Context, pluginID, name string) (cards.PluginTemplate, bool, error) {
-	p, err := s.Latest(ctx, pluginID)
+// PluginTemplate returns a card template of the exact plugin version the
+// instance that replied is running (a newer version may be installed but not
+// yet applied), so the cards package can fill the cards that plugin returns.
+// ok is false when the plugin, version or template is unknown.
+func (s *Store) PluginTemplate(ctx context.Context, pluginID, version, name string) (cards.PluginTemplate, bool, error) {
+	p, err := s.GetPlugin(ctx, pluginID, version)
 	if errors.Is(err, ErrNotFound) {
 		return cards.PluginTemplate{}, false, nil
 	}
@@ -145,7 +151,7 @@ func (s *Store) PluginTemplate(ctx context.Context, pluginID, name string) (card
 		if c.Name != name {
 			continue
 		}
-		b, ok, err := s.File(ctx, pluginID, c.File)
+		b, ok, err := s.FileOf(ctx, pluginID, version, c.File)
 		if err != nil || !ok {
 			return cards.PluginTemplate{}, false, err
 		}

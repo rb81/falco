@@ -1,6 +1,6 @@
 // Falco web UI: cards (small widgets). A plugin or the agent makes a card and
 // the server keeps it. The page draws it as a core-made container around a
-// sandboxed iframe that loads /api/cards/{id}/frame. Only cards the server
+// sandboxed iframe that loads /api/conversations/{id}/cards/{id}/frame. Only cards the server
 // listed are ever drawn, so a reply cannot make the page load anything else.
 // See docs/cards.md.
 "use strict";
@@ -21,7 +21,7 @@ function cardSourceName(c) {
 function cardEl(c, alt) {
   const label = (alt || c.label || "").trim() || "Card";
   const frame = h("iframe", {
-    class: "card-frame", src: "/api/cards/" + c.id + "/frame", title: label, loading: "lazy",
+    class: "card-frame", src: "/api/conversations/" + c.conversation_id + "/cards/" + c.id + "/frame", title: label, loading: "lazy",
     sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer",
   });
   const box = h("div", { class: "card-box" }, frame);

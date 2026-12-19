@@ -144,8 +144,8 @@ func TestFrame(t *testing.T) {
 type fakePlugins struct{}
 
 // PluginTemplate returns the good template for plugin p, template "t".
-func (fakePlugins) PluginTemplate(_ context.Context, id, name string) (PluginTemplate, bool, error) {
-	if id == "p" && name == "t" {
+func (fakePlugins) PluginTemplate(_ context.Context, id, version, name string) (PluginTemplate, bool, error) {
+	if id == "p" && version == "1.0.0" && name == "t" {
 		return PluginTemplate{HTML: goodTemplate, Height: 5000, Plugin: "Plug"}, true, nil
 	}
 	return PluginTemplate{}, false, nil
@@ -159,7 +159,7 @@ func TestPluginCardsFlow(t *testing.T) {
 		func(s string) (string, error) { return strings.ReplaceAll(s, "SECRET", "[hidden]"), nil })
 	cctx, col := WithCollector(ctx)
 	reply := `{"events":[],"cards":[{"template":"t","label":"Today [x]","data":{"title":"Hi SECRET"}},{"template":"nope","data":{}},{"template":"t","data":[1]}]}`
-	out := Extract(cctx, "p", []byte(reply))
+	out := Extract(cctx, "p", "1.0.0", []byte(reply))
 	if strings.Contains(string(out), "cards") || !strings.Contains(string(out), "events") {
 		t.Fatalf("cards not stripped: %s", out)
 	}
@@ -181,7 +181,7 @@ func TestPluginCardsFlow(t *testing.T) {
 	if _, err := svc.Get(ctx, strings.Repeat("0", 32)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
-	if got := Extract(ctx, "p", []byte(`{"a":1}`)); string(got) != `{"a":1}` {
+	if got := Extract(ctx, "p", "1.0.0", []byte(`{"a":1}`)); string(got) != `{"a":1}` {
 		t.Fatalf("plain reply changed: %s", got)
 	}
 	var nilSvc *Service
@@ -242,5 +242,70 @@ func TestAgentTemplates(t *testing.T) {
 	}
 	if _, err := svc.SaveTemplate(ctx, "extra", "", "x", 0, false); !errors.Is(err, ErrLimit) {
 		t.Fatalf("limit: %v", err)
+	}
+}
+
+// secretSvc is a service whose redactor hides the text SECRET and "q\"z".
+func secretSvc(t *testing.T) *Service {
+	return NewService(testDB(t), nil, nil, func(s string) (string, error) {
+		return strings.NewReplacer("SECRET", "[hidden]", `q"z`, "[hidden]").Replace(s), nil
+	})
+}
+
+// TestRedactionSurvivesEncodingAndCleaning checks secrets are removed even when
+// JSON escapes, label cleaning or the label cut would have hidden them.
+func TestRedactionSurvivesEncodingAndCleaning(t *testing.T) {
+	ctx := context.Background()
+	svc := secretSvc(t)
+	data := json.RawMessage(`{"a":"q\"z","b":"\u0053ECRET","c":{"SECRET":["SECRET"]}}`)
+	c, err := svc.Show(ctx, "conv", "", "<p>{{.a}}{{.b}}</p>", 0, "x"+strings.Repeat("y", MaxLabelBytes-1)+"SEC[RET]", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"SECRET", `q\"z`, "SEC"} {
+		if strings.Contains(string(c.Data), bad) || strings.Contains(c.Label, bad) {
+			t.Fatalf("%q leaked: data=%s label=%s", bad, c.Data, c.Label)
+		}
+	}
+	h, err := svc.Show(ctx, "conv", "", "<p>SECRET</p>", 0, "", json.RawMessage(`{}`))
+	if err != nil || strings.Contains(h.HTML, "SECRET") {
+		t.Fatalf("one-time html not redacted: %v %q", err, h.HTML)
+	}
+	tpl, err := svc.SaveTemplate(ctx, "t", "about SECRET", "<p>SECRET</p>", 0, false)
+	got, _ := svc.GetTemplate(ctx, "t")
+	if err != nil || strings.Contains(tpl.Description+got.HTML+got.Description, "SECRET") {
+		t.Fatalf("saved template not redacted: %v %+v", err, got)
+	}
+}
+
+// TestLinksMustBeHTTPS checks static and filled links are https only.
+func TestLinksMustBeHTTPS(t *testing.T) {
+	for _, src := range []string{`<a href="http://x.test">x</a>`, `<a href='mailto:a@b.test'>x</a>`, `<a href="/x">x</a>`, `<a href=ftp://x>x</a>`} {
+		if _, err := Lint(src); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s should be refused, got %v", src, err)
+		}
+	}
+	if _, err := Lint(`<a href="https://x.test/{{.id}}">x</a><a href="{{.u}}">y</a>`); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Render(`<a href="{{.u}}">y</a>`, map[string]any{"u": "http://x.test/"})
+	if err != nil || strings.Contains(out, "href") {
+		t.Fatalf("http link kept: %q %v", out, err)
+	}
+	out, _ = Render(`<a href="{{.u}}">y</a>`, map[string]any{"u": "https://x.test/"})
+	if !strings.Contains(out, `href="https://x.test/"`) {
+		t.Fatalf("https link lost: %q", out)
+	}
+}
+
+// TestParseDataTrailing checks stray text after the object is refused.
+func TestParseDataTrailing(t *testing.T) {
+	for _, raw := range []string{`{} }`, `{} {}`, `{} x`, `{}]`} {
+		if _, err := ParseData([]byte(raw)); err == nil {
+			t.Errorf("%q accepted", raw)
+		}
+	}
+	if _, err := ParseData([]byte(`{} `)); err != nil {
+		t.Fatal(err)
 	}
 }

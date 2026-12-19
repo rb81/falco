@@ -14,6 +14,9 @@ draws them; plugins and the chat agent decide what they show.
   { "events": [], "cards": [ { "template": "agenda", "label": "Today", "data": { "title": "Today", "events": [] } } ] }
   ```
 
+  Only plugins of those three adapters may declare `cards:`; any other adapter is
+  refused at install. A card is filled from the template of the exact plugin
+  version that replied, not a newer one that is installed but not yet applied.
   Up to 4 cards per call are kept. The worker's tool result ends with
   `![Today](card:ID)` lines; the chat agent copies them into its answer.
 - **The chat agent** uses the `presentation_card` tool: `list`, `add`, `edit`,
@@ -32,13 +35,19 @@ inserted with Go template placeholders: `{{.title}}`, `{{if .x}}…{{end}}`,
 functions. Values are escaped for their place (text, attribute, URL, CSS). A
 template never contains data. The card has no border of its own, since the
 chat draws one; use the design tokens (see [design language](design-language.md)).
-Links must be `https` and open in a new tab.
+Links must be `https` and open in a new tab: a template with any other fixed link is
+refused, and a link filled from data is dropped unless it is `https`.
+
+Known secrets are removed before anything is stored: from the data (after JSON
+decoding, so escapes cannot hide one), the label (before and after cleaning), a
+one-time template, and a saved template's HTML and description. Data must be one
+JSON object with nothing after it; `{}` is valid when a template has no fields.
 
 Limits: template 32 KiB, data 64 KiB, output 256 KiB, height 40 to 1600 px. Leave the height out to fit the card to its content.
 
 ## Drawing
 
-The page loads `/api/cards/{id}/frame` in an iframe with `sandbox="allow-popups
+The page loads `/api/conversations/{id}/cards/{id}/frame` (the card must belong to that conversation) in an iframe with `sandbox="allow-popups
 allow-popups-to-escape-sandbox allow-same-origin"` (no scripts, so nothing in the card can run; same-origin
 only lets the page measure the card) and a CSP that allows no network. A card
 without a declared height is as tall as its content, and no frame is taller than

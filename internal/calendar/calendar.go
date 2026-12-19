@@ -148,7 +148,7 @@ func (c *Client) invoke(ctx context.Context, inst plugins.Instance, op string, r
 	if err != nil {
 		return nil, mapError(ctx, err)
 	}
-	return cards.Extract(ctx, inst.PluginID, resp.Output), nil
+	return cards.Extract(ctx, inst.PluginID, inst.PluginVersion, resp.Output), nil
 }
 
 // mapError converts a runtime or plugin error into one of the package errors,

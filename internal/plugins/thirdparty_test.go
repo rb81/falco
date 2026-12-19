@@ -127,3 +127,28 @@ func TestThirdPartyInstancesUpgrade(t *testing.T) {
 		t.Fatalf("instance did not move: %+v %v", inst, err)
 	}
 }
+
+// TestPluginTemplateUsesRunningVersion checks a card is filled from the
+// template of the version that replied, not from a newer installed one.
+func TestPluginTemplateUsesRunningVersion(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newPluginFixture(t)
+	src := func(version string) string {
+		x := strings.Replace(testCalendarPlugin, "version: 1.0.0", "version: "+version, 1)
+		return strings.Replace(x, "permissions:", "cards:\n  - name: one\n    file: one.html\npermissions:", 1)
+	}
+	for v, html := range map[string]string{"1.0.0": "<b>old</b>", "1.1.0": "<b>new</b>"} {
+		if _, err := s.InstallThirdParty(ctx, ThirdPartyInput{Source: src(v), Files: map[string][]byte{"one.html": []byte(html)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for version, want := range map[string]string{"1.0.0": "<b>old</b>", "1.1.0": "<b>new</b>"} {
+		tpl, ok, err := s.PluginTemplate(ctx, "test-calendar", version, "one")
+		if err != nil || !ok || tpl.HTML != want {
+			t.Fatalf("%s: %q %v %v", version, tpl.HTML, ok, err)
+		}
+	}
+	if _, ok, _ := s.PluginTemplate(ctx, "test-calendar", "9.9.9", "one"); ok {
+		t.Fatal("an unknown version must not resolve")
+	}
+}

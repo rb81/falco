@@ -38,6 +38,15 @@ func (s *Service) SaveTemplate(ctx context.Context, name, description, html stri
 	if len(description) > 512 {
 		return Template{}, invalid("description is too long")
 	}
+	// Known secrets are removed from what is stored. The cleaned template is
+	// checked, so a replaced value cannot leave it broken.
+	var err error
+	if html, err = s.redactText(html); err != nil {
+		return Template{}, invalid("template could not be checked for secrets")
+	}
+	if description, err = s.redactText(description); err != nil {
+		return Template{}, invalid("description could not be checked for secrets")
+	}
 	info, err := Lint(html)
 	if err != nil {
 		return Template{}, err

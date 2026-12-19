@@ -56,8 +56,8 @@ func (l *Loop) cardTool(ctx context.Context, conversationID string, raw []byte) 
 		if conversationID == "" {
 			return nil, false, errors.New("cards need a conversation")
 		}
-		if len(a.Data) == 0 {
-			return nil, false, errors.New("data is required: a JSON object for the template's placeholders")
+		if a.Data == nil {
+			return nil, false, errors.New("data is required: a JSON object for the template's placeholders (use {} if there are none)")
 		}
 		data, err := json.Marshal(a.Data)
 		if err != nil {

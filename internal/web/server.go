@@ -310,12 +310,19 @@ func (s *Server) sameOriginAPI(next http.Handler) http.Handler {
 	})
 }
 
+// cardFramePath reports whether a path is /api/conversations/{id}/cards/{id}/frame.
+func cardFramePath(p string) bool {
+	rest, ok := strings.CutPrefix(p, "/api/conversations/")
+	parts := strings.Split(rest, "/")
+	return ok && len(parts) == 4 && parts[1] == "cards" && parts[3] == "frame" && parts[0] != "" && parts[2] != ""
+}
+
 // mediaFetch permits same-origin browser media and file links, which cannot
 // add the API marker header. The session gate still applies.
 func (s *Server) mediaFetch(r *http.Request) bool {
 	libraryContent := strings.HasPrefix(r.URL.Path, "/api/library/") && strings.HasSuffix(r.URL.Path, "/content") &&
 		!strings.Contains(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/library/"), "/content"), "/")
-	return r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/artifacts/") || (strings.HasPrefix(r.URL.Path, "/api/cards/") && strings.HasSuffix(r.URL.Path, "/frame")) || strings.HasPrefix(r.URL.Path, "/api/attachments/") || libraryContent) &&
+	return r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/artifacts/") || cardFramePath(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/api/attachments/") || libraryContent) &&
 		r.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 

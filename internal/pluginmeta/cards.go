@@ -8,6 +8,7 @@ package pluginmeta
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"unicode/utf8"
 
 	"falco/internal/cards"
@@ -15,6 +16,9 @@ import (
 
 // MaxCardTemplates is the most card templates one plugin may declare.
 const MaxCardTemplates = 8
+
+// CardAdapters lists the adapters that pass plugin cards on to the chat.
+var CardAdapters = []string{"mcp", "calendar", "channel"}
 
 // CardTemplate declares one card template of a plugin.
 type CardTemplate struct {
@@ -35,6 +39,9 @@ var (
 
 // validateCards checks the cards block.
 func (m *Metadata) validateCards() error {
+	if len(m.Cards) > 0 && !slices.Contains(CardAdapters, m.Adapter) {
+		return fmt.Errorf("cards: the %s adapter does not return cards", m.Adapter)
+	}
 	if len(m.Cards) > MaxCardTemplates {
 		return fmt.Errorf("cards: at most %d templates", MaxCardTemplates)
 	}

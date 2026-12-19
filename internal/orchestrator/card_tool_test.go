@@ -36,6 +36,9 @@ func TestCardTool(t *testing.T) {
 	if err != nil || !strings.Contains(v.(map[string]any)["marker"].(string), "](card:") {
 		t.Fatalf("show: %v %v", v, err)
 	}
+	if _, _, err := run(`{"action":"show","html":"<b>x</b>","data":{}}`); err != nil {
+		t.Fatalf("empty data refused: %v", err)
+	}
 	if _, _, err := run(`{"action":"show","html":"<b>{{.a}}</b>"}`); err == nil {
 		t.Fatal("show without data accepted")
 	}

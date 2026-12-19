@@ -173,7 +173,7 @@ func (c *Client) invokeWithFiles(ctx context.Context, inst plugins.Instance, op 
 	if err != nil {
 		return nil, mapError(ctx, err)
 	}
-	return cards.Extract(ctx, inst.PluginID, resp.Output), nil
+	return cards.Extract(ctx, inst.PluginID, inst.PluginVersion, resp.Output), nil
 }
 
 // mapError converts a runtime or plugin error into a package error. Plugins

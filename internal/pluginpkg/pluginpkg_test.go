@@ -469,7 +469,7 @@ func pluginmetaRecords(collection string, classes map[string]string) pluginmeta.
 // TestCardFiles checks card templates are read only when declared and that a
 // failing template blocks the review.
 func TestCardFiles(t *testing.T) {
-	head := header + "cards:\n  - name: one\n    file: one.html\n"
+	head := strings.Replace(header, "adapter: inference", "adapter: mcp", 1) + "cards:\n  - name: one\n    file: one.html\n"
 	code := "export async function run() { return 1 }"
 	p, err := Open(makeZip(t, "plugin.js", source(head, code), "one.html", "<b>{{.x}}</b>"))
 	if err != nil || len(p.Cards["one.html"]) == 0 {

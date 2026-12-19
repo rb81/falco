@@ -39,8 +39,10 @@ func cardServer(t *testing.T) (*Server, string) {
 // TestCardFrame checks the frame is escaped, carries the card policy and is 404 for unknown IDs.
 func TestCardFrame(t *testing.T) {
 	s, id := cardServer(t)
-	r := httptest.NewRequest("GET", "/api/cards/"+id+"/frame", nil)
+	conv := strings.Repeat("a", 32)
+	r := httptest.NewRequest("GET", "/api/conversations/"+conv+"/cards/"+id+"/frame", nil)
 	r.SetPathValue("id", id)
+	r.SetPathValue("cid", conv)
 	w := httptest.NewRecorder()
 	s.cardFrame(w, r)
 	body := w.Body.String()
@@ -50,8 +52,18 @@ func TestCardFrame(t *testing.T) {
 	if w.Header().Get("Content-Security-Policy") != cards.FrameCSP || w.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
 		t.Fatalf("headers: %v", w.Header())
 	}
-	r = httptest.NewRequest("GET", "/api/cards/zz/frame", nil)
+	other := strings.Repeat("b", 32)
+	r = httptest.NewRequest("GET", "/api/conversations/"+other+"/cards/"+id+"/frame", nil)
+	r.SetPathValue("id", id)
+	r.SetPathValue("cid", other)
+	w = httptest.NewRecorder()
+	s.cardFrame(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("another conversation's card: %d", w.Code)
+	}
+	r = httptest.NewRequest("GET", "/api/conversations/"+conv+"/cards/zz/frame", nil)
 	r.SetPathValue("id", "zz")
+	r.SetPathValue("cid", conv)
 	w = httptest.NewRecorder()
 	s.cardFrame(w, r)
 	if w.Code != http.StatusNotFound {
@@ -77,11 +89,11 @@ func TestListConversationCards(t *testing.T) {
 // TestCardFrameMediaFetch checks the marker-less frame fetch is allowed only for a same-origin GET.
 func TestCardFrameMediaFetch(t *testing.T) {
 	s := &Server{}
-	ok := httptest.NewRequest("GET", "/api/cards/"+strings.Repeat("a", 32)+"/frame", nil)
+	ok := httptest.NewRequest("GET", "/api/conversations/"+strings.Repeat("a", 32)+"/cards/"+strings.Repeat("c", 32)+"/frame", nil)
 	ok.Header.Set("Sec-Fetch-Site", "same-origin")
-	bad := httptest.NewRequest("GET", "/api/cards/"+strings.Repeat("a", 32)+"/frame", nil)
+	bad := httptest.NewRequest("GET", "/api/conversations/"+strings.Repeat("a", 32)+"/cards/"+strings.Repeat("c", 32)+"/frame", nil)
 	bad.Header.Set("Sec-Fetch-Site", "cross-site")
-	del := httptest.NewRequest("DELETE", "/api/cards/x/frame", nil)
+	del := httptest.NewRequest("DELETE", "/api/conversations/x/cards/y/frame", nil)
 	del.Header.Set("Sec-Fetch-Site", "same-origin")
 	if !s.mediaFetch(ok) || s.mediaFetch(bad) || s.mediaFetch(del) {
 		t.Fatal("frame fetch rules")

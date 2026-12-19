@@ -4,7 +4,7 @@
 //
 // The filling is done by Go's html/template, which escapes every value for the
 // place it lands in (text, attribute, CSS, link). Links keep only http, https
-// and mailto. On top of that Lint rejects anything active or external. Lint is
+// and mailto here; Render then keeps only https. On top of that Lint rejects anything active or external. Lint is
 // a lexical check that gives authors fast feedback; the real defence is the
 // sandboxed frame and its content security policy (see frame.go).
 package cards
@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -66,6 +68,40 @@ var forbidden = []struct {
 	{regexp.MustCompile(`(?i)http-equiv|srcdoc\s*=`), "uses http-equiv or srcdoc"},
 }
 
+// hrefRe finds a link target (href, xlink:href) and captures its value.
+var hrefRe = regexp.MustCompile(`(?is)\bhref\s*=\s*("[^"]*"|'[^']*'|[^\s>]*)`)
+
+// httpsTarget reports whether a link value is an https URL.
+func httpsTarget(v string) bool {
+	v = strings.Trim(v, "\"'")
+	v = strings.TrimLeftFunc(html.UnescapeString(v), func(r rune) bool { return r <= ' ' })
+	return len(v) >= 8 && strings.EqualFold(v[:8], "https://")
+}
+
+// checkLinks requires every link written in the template to be an https URL or
+// a placeholder that is filled from data (Render checks those values).
+func checkLinks(src string) error {
+	for _, m := range hrefRe.FindAllStringSubmatch(src, -1) {
+		v := strings.TrimLeft(strings.Trim(m[1], "\"'"), " \t\r\n")
+		if strings.HasPrefix(v, "{{") || httpsTarget(v) {
+			continue
+		}
+		return invalid("template has a link that is not https; links must start with https://")
+	}
+	return nil
+}
+
+// onlyHTTPSLinks drops every link target in filled output that is not an
+// https URL, because html/template also lets http and mailto through.
+func onlyHTTPSLinks(out string) string {
+	return hrefRe.ReplaceAllStringFunc(out, func(m string) string {
+		if httpsTarget(hrefRe.FindStringSubmatch(m)[1]) {
+			return m
+		}
+		return ""
+	})
+}
+
 // borderRe finds a border on the page itself or on the outermost element; the
 // chat draws the one border around a card.
 var borderRe = regexp.MustCompile(`(?is)(?:^|[}>\s])(?:html|body|:root|\.card|\.widget|\.root|\*)\s*\{[^}]*\bborder(?:-[a-z]+)*\s*:\s*[^;}]*\b[1-9]`)
@@ -93,6 +129,9 @@ func Lint(src string) (Info, error) {
 		if f.re.MatchString(src) {
 			return Info{}, invalid("template %s", f.msg)
 		}
+	}
+	if err := checkLinks(src); err != nil {
+		return Info{}, err
 	}
 	fields, err := walkTemplate(src)
 	if err != nil {
@@ -246,7 +285,8 @@ func ParseData(raw []byte) (map[string]any, error) {
 	if err := dec.Decode(&m); err != nil || m == nil {
 		return nil, invalid("data must be a JSON object")
 	}
-	if dec.More() {
+	// Anything after the object, even a stray bracket, is refused.
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, invalid("data must be a single JSON object")
 	}
 	return m, nil
@@ -289,5 +329,5 @@ func Render(src string, data map[string]any) (string, error) {
 	if err := t.Execute(w, full); err != nil {
 		return "", invalid("card could not be filled: %v", err)
 	}
-	return strings.ReplaceAll(w.buf.String(), "<no value>", ""), nil
+	return onlyHTTPSLinks(strings.ReplaceAll(w.buf.String(), "<no value>", "")), nil
 }

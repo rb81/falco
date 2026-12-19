@@ -13,7 +13,7 @@ import (
 
 // cardRoutes registers the card endpoints.
 func (s *Server) cardRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/cards/{id}/frame", s.cardFrame)
+	m.HandleFunc("GET /api/conversations/{cid}/cards/{id}/frame", s.cardFrame)
 	m.HandleFunc("GET /api/conversations/{id}/cards", s.listConversationCards)
 	m.HandleFunc("GET /api/card-templates", s.listCardTemplates)
 	m.HandleFunc("DELETE /api/card-templates/{name}", s.deleteCardTemplate)
@@ -30,16 +30,21 @@ func cardTokens() string {
 	return head
 }
 
-// cardFrame sends one card as a complete page for the chat's iframe. The
+// cardFrame sends one card as a complete page for the chat's iframe. The card
+// must belong to the conversation in the path, so one chat's card ID does not
+// open from another chat. The
 // stored snapshot is filled again on every request; the response carries its
 // own strict policy, which blocks scripts and all network access.
 func (s *Server) cardFrame(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if s.d.Cards == nil || !idPattern.MatchString(id) {
+	id, cid := r.PathValue("id"), r.PathValue("cid")
+	if s.d.Cards == nil || !idPattern.MatchString(id) || !idPattern.MatchString(cid) {
 		http.NotFound(w, r)
 		return
 	}
 	c, err := s.d.Cards.Get(r.Context(), id)
+	if err == nil && c.ConversationID != cid {
+		err = cards.ErrNotFound
+	}
 	if errors.Is(err, cards.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -67,11 +72,12 @@ func (s *Server) cardFrame(w http.ResponseWriter, r *http.Request) {
 
 // cardJSON is the public description of one card (no template, no data).
 type cardJSON struct {
-	ID        string `json:"id"`
-	Source    string `json:"source"`
-	Label     string `json:"label"`
-	Height    int    `json:"height"`
-	CreatedAt string `json:"created_at"`
+	ID           string `json:"id"`
+	Conversation string `json:"conversation_id"`
+	Source       string `json:"source"`
+	Label        string `json:"label"`
+	Height       int    `json:"height"`
+	CreatedAt    string `json:"created_at"`
 }
 
 // listConversationCards lists the cards of one conversation. The chat draws a
@@ -89,7 +95,7 @@ func (s *Server) listConversationCards(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]cardJSON, 0, len(list))
 	for _, c := range list {
-		out = append(out, cardJSON{ID: c.ID, Source: c.Source, Label: s.redact(c.Label), Height: c.Height, CreatedAt: c.CreatedAt})
+		out = append(out, cardJSON{ID: c.ID, Conversation: id, Source: c.Source, Label: s.redact(c.Label), Height: c.Height, CreatedAt: c.CreatedAt})
 	}
 	s.json(w, http.StatusOK, map[string]any{"cards": out})
 }

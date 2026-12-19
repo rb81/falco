@@ -9,6 +9,7 @@
 package cards
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -49,7 +50,7 @@ type PluginTemplate struct {
 // PluginSource finds the templates a plugin declared. ok is false when the
 // plugin has no such template.
 type PluginSource interface {
-	PluginTemplate(ctx context.Context, pluginID, name string) (t PluginTemplate, ok bool, err error)
+	PluginTemplate(ctx context.Context, pluginID, version, name string) (t PluginTemplate, ok bool, err error)
 }
 
 // Card is one stored card.
@@ -132,27 +133,118 @@ func (s *Service) redactText(text string) (string, error) {
 	return s.redact(text)
 }
 
+// redactData removes known secrets from card data. The data is decoded first
+// and every key and value is redacted as plain text, so JSON escapes such as
+// \" or \u0073 cannot hide a secret from the match; the clean result is
+// encoded again.
+func (s *Service) redactData(raw []byte) (map[string]any, []byte, error) {
+	m, err := ParseData(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.redact == nil {
+		return m, raw, nil
+	}
+	// Numbers are kept as written (json.Number) so a long number is matched exactly.
+	var exact map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&exact); err != nil {
+		return nil, nil, invalid("data must be a JSON object")
+	}
+	clean, err := s.redactValue(exact)
+	if err != nil {
+		return nil, nil, invalid("data could not be checked for secrets")
+	}
+	out, err := json.Marshal(clean)
+	if err != nil {
+		return nil, nil, invalid("data must be a JSON object")
+	}
+	m, err = ParseData(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, out, nil
+}
+
+// redactValue redacts every string, key and number inside a decoded JSON value.
+func (s *Service) redactValue(v any) (any, error) {
+	switch v := v.(type) {
+	case string:
+		return s.redactText(v)
+	case json.Number:
+		t, err := s.redactText(v.String())
+		if err != nil {
+			return nil, err
+		}
+		if t != v.String() {
+			return t, nil
+		}
+		return v, nil
+	case []any:
+		for i := range v {
+			r, err := s.redactValue(v[i])
+			if err != nil {
+				return nil, err
+			}
+			v[i] = r
+		}
+		return v, nil
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, e := range v {
+			nk, err := s.redactText(k)
+			if err != nil {
+				return nil, err
+			}
+			r, err := s.redactValue(e)
+			if err != nil {
+				return nil, err
+			}
+			out[nk] = r
+		}
+		return out, nil
+	}
+	return v, nil
+}
+
+// safeLabel redacts a label, cleans it for use in a marker, and redacts the
+// cleaned text again. Redacting the raw text first means cleaning (which
+// changes spaces and brackets and cuts long text) can never hide a secret or
+// leave the start of one behind.
+func (s *Service) safeLabel(raw string) (string, error) {
+	t, err := s.redactText(raw)
+	if err != nil {
+		return "", err
+	}
+	return s.redactText(cleanLabel(t))
+}
+
 // Create checks and stores a card in a conversation. The template and data are
 // proven to fill before anything is written, and known secrets are removed
-// from the data and label first.
+// from the data, the label and a one-time agent template first.
 func (s *Service) Create(ctx context.Context, c Card) (Card, error) {
 	if c.ConversationID == "" {
 		return Card{}, invalid("a card needs a conversation")
 	}
+	if c.Source == AgentSource {
+		html, err := s.redactText(c.HTML)
+		if err != nil {
+			return Card{}, invalid("template could not be checked for secrets")
+		}
+		c.HTML = html
+	}
 	if _, err := Lint(c.HTML); err != nil {
 		return Card{}, err
 	}
-	data, err := s.redactText(string(c.Data))
-	if err != nil {
-		return Card{}, invalid("data could not be checked for secrets")
-	}
-	label, err := s.redactText(cleanLabel(c.Label))
-	if err != nil {
-		return Card{}, invalid("label could not be checked for secrets")
-	}
-	m, err := ParseData([]byte(data))
+	m, dataJSON, err := s.redactData(c.Data)
 	if err != nil {
 		return Card{}, err
+	}
+	data := string(dataJSON)
+	label, err := s.safeLabel(c.Label)
+	if err != nil {
+		return Card{}, invalid("label could not be checked for secrets")
 	}
 	if _, err := Render(c.HTML, m); err != nil {
 		return Card{}, err
@@ -224,6 +316,7 @@ type Collector struct {
 // pending is a card a plugin returned, not yet checked.
 type pending struct {
 	pluginID string
+	version  string
 	raw      json.RawMessage
 }
 
@@ -239,7 +332,7 @@ func WithCollector(ctx context.Context) (context.Context, *Collector) {
 // hands it to the collector in ctx, if any. The adapters call it on every raw
 // reply so an adapter's strict reply check never sees the field. It returns the
 // reply unchanged when there is no such field or it is not a JSON object.
-func Extract(ctx context.Context, pluginID string, out []byte) []byte {
+func Extract(ctx context.Context, pluginID, version string, out []byte) []byte {
 	if !strings.Contains(string(out), `"cards"`) {
 		return out
 	}
@@ -257,7 +350,7 @@ func Extract(ctx context.Context, pluginID string, out []byte) []byte {
 		if json.Unmarshal(raw, &list) == nil {
 			c.mu.Lock()
 			for _, item := range list {
-				c.items = append(c.items, pending{pluginID, item})
+				c.items = append(c.items, pending{pluginID, version, item})
 			}
 			c.mu.Unlock()
 		}
@@ -308,7 +401,7 @@ func (s *Service) Finish(ctx context.Context, c *Collector, workerID string) str
 			skipped++
 			continue
 		}
-		t, ok, err := s.plugins.PluginTemplate(ctx, it.pluginID, r.Template)
+		t, ok, err := s.plugins.PluginTemplate(ctx, it.pluginID, it.version, r.Template)
 		if err != nil || !ok {
 			skipped++
 			continue

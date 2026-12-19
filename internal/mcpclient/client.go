@@ -159,7 +159,7 @@ func (c *Client) invoke(ctx context.Context, instanceID, op string, req map[stri
 	if err != nil {
 		return nil, mapError(ctx, err)
 	}
-	return cards.Extract(ctx, inst.PluginID, resp.Output), nil
+	return cards.Extract(ctx, inst.PluginID, inst.PluginVersion, resp.Output), nil
 }
 
 // mapError converts a runtime error into one of the package errors, keeping a
