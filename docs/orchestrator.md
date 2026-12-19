@@ -97,6 +97,7 @@ before its final answer.
 | `read_chat` | `chat_id`, `turn_id`, optional `before`, `after` (0 to 4); turns around a chat hit of `search` |
 | `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; all Library files, regardless of workspace; only when the Library has a ready file; see [library](library.md)) |
 | `list_library` | `offset`, `limit` (1 to 50; same visibility) |
+| `memory` | `action`, plus memory fields; see [memory](memory.md) (available whenever a memory bank exists, even with suggestions off) |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `timer_list` | `limit` |
 | `timer_cancel` | `id` |

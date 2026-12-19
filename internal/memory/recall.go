@@ -260,6 +260,17 @@ func (s *Service) Suggest(ctx context.Context, conv, message, prev string) ([]Sc
 		return nil, err
 	}
 	if ok {
+		// Memories the agent already holds cannot be suggested again, so they
+		// must not count towards the mean the others are measured against.
+		if conv != "" {
+			fresh := hits[:0]
+			for _, h := range hits {
+				if !s.cache.has(conv, h.Memory.ID) {
+					fresh = append(fresh, h)
+				}
+			}
+			hits = fresh
+		}
 		var sum float32
 		for _, h := range hits {
 			sum += h.Score

@@ -302,6 +302,10 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 		baseInstructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) +
 			len(workspaceText) + len(voiceText) + len(autopilotText)
+		if l.memory != nil && l.memory.Enabled(runCtx) {
+			// Room for the suggestion note, which is made after the messages are chosen.
+			baseInstructionBytes += min(memoryNoteLimit+64, l.config.MaxContextBytes/8)
+		}
 		workspaceLibraryContext := ""
 		if workspaceID != "" {
 			workspaceFiles, err := l.workspaceLibrary.WorkspaceFiles(runCtx, workspaceID)

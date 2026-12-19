@@ -207,7 +207,7 @@ func (c *Controller) afterRun(id string, runErr error) {
 		_ = c.Store.Disable(ctx, id, reason)
 		return
 	}
-	if _, err := inbox.Send(ctx, c.Store.db, inbox.Conversation(id), ContinueText); err != nil {
+	if _, err := inbox.SendSystem(ctx, c.Store.db, id, ContinueText); err != nil {
 		_ = c.Store.Disable(ctx, id, ReasonError)
 		return
 	}

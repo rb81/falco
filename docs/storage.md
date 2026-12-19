@@ -108,3 +108,4 @@ Schema v32 adds the content store tables (`content_items`, `content_chunks`, `co
 Schema v34 adds `content_vectors` and `embed_settings` for the local [embedding layer](embeddings.md). Schema v41 added optional remote provider columns; schema v44 replaces them with `provider` (`local` or `inference`) and `provider_*` columns that name an inference plugin instance and model, drops the hardware setting, and rebuilds the index; schema v45 replaces retired local models with the current default; schema v46 adds a piece number to `content_vectors` so a chunk can hold one vector per piece.
 
 Schema v54 adds the memory bank (`memories`, `memory_versions`, `memory_settings`); see [memory.md](memory.md).
+Schema v55 adds `inbox_messages.system` (1 for timer and autopilot notes).

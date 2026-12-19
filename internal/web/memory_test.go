@@ -4,6 +4,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -101,4 +102,37 @@ func TestMemoryUnavailable(t *testing.T) {
 	if code, _ := memCall(m, "GET", "/api/memory", ""); code != 404 {
 		t.Fatalf("got %d", code)
 	}
+}
+
+// TestMemoryEditKeepsExpiryAndSource checks "keep" leaves the expiry and an
+// owner edit leaves the source note alone.
+func TestMemoryEditKeepsExpiryAndSource(t *testing.T) {
+	s, m := memoryServer(t)
+	_, body := memCall(m, "POST", "/api/memory", `{"title":"T","description":"D","expires":"90 days"}`)
+	before := memoryExpiryOf(t, body)
+	if code, body := memCall(m, "PUT", "/api/memory/1", `{"title":"T2","description":"D","expires":"keep"}`); code != 200 || memoryExpiryOf(t, body) != before {
+		t.Fatalf("keep: %d %s", code, body)
+	}
+	got, err := s.d.Memory.Get(context.Background(), 1)
+	if err != nil || got.Source != "Memory page" {
+		t.Fatalf("source: %q %v", got.Source, err)
+	}
+	if _, err := s.d.Memory.Archive(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := memCall(m, "PUT", "/api/memory/1", `{"title":"T3","description":"D","expires":"forever"}`); code != 200 || !strings.Contains(body, `"status":"archived"`) {
+		t.Fatalf("archived edit: %d %s", code, body)
+	}
+}
+
+// memoryExpiryOf pulls expires_at out of a reply.
+func memoryExpiryOf(t *testing.T, body string) string {
+	t.Helper()
+	var v struct {
+		Expires string `json:"expires_at"`
+	}
+	if err := json.Unmarshal([]byte(body), &v); err != nil || v.Expires == "" {
+		t.Fatalf("no expiry in %s", body)
+	}
+	return v.Expires
 }

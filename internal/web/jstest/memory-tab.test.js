@@ -7,7 +7,7 @@ try {
   const base = process.env.FALCO_JSDOM ? require("module").createRequire(path.join(process.env.FALCO_JSDOM, "x.js")) : require;
   ({ JSDOM } = base("jsdom"));
 } catch (_) { console.log("skipped: jsdom is not installed"); process.exit(0); }
-const dom = new JSDOM('<!doctype html><body><main></main></body>', { runScripts: "outside-only" });
+const dom = new JSDOM('<!doctype html><body><main></main><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { runScripts: "outside-only" });
 const w = dom.window, ctx = dom.getInternalVMContext(), dir = path.join(__dirname, "..", "static");
 for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-memory.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);

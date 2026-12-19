@@ -72,18 +72,26 @@ func (r Recipient) values() (any, any, error) {
 
 // Send queues a bounded message if its recipient can accept it.
 func Send(ctx context.Context, db *sql.DB, recipient Recipient, content string) (int64, error) {
-	return send(ctx, db, recipient, content, false)
+	return send(ctx, db, recipient, content, false, false)
+}
+
+// SendSystem queues a note Falco wrote itself, such as a timer reminder. It is
+// shown to the agent like a user message but is marked so that it is never
+// taken for the owner speaking.
+func SendSystem(ctx context.Context, db *sql.DB, conversation, content string) (int64, error) {
+	return send(ctx, db, Conversation(conversation), content, false, true)
 }
 
 // SendEvent queues an event for a conversation: something that happened (such
 // as a message arriving) rather than something the user typed. The agent
 // handles it quietly and speaks up only when there is a reason to.
 func SendEvent(ctx context.Context, db *sql.DB, conversation, content string) (int64, error) {
-	return send(ctx, db, Conversation(conversation), content, true)
+	return send(ctx, db, Conversation(conversation), content, true, false)
 }
 
-// send queues a message; event marks it as an event.
-func send(ctx context.Context, db *sql.DB, recipient Recipient, content string, event bool) (int64, error) {
+// send queues a message; event marks it as an event and system as a note
+// Falco wrote itself.
+func send(ctx context.Context, db *sql.DB, recipient Recipient, content string, event, system bool) (int64, error) {
 	worker, conversation, err := recipient.values()
 	if err != nil {
 		return 0, err
@@ -92,13 +100,13 @@ func send(ctx context.Context, db *sql.DB, recipient Recipient, content string, 
 		return 0, errors.New("invalid inbox message")
 	}
 	var id int64
-	err = db.QueryRowContext(ctx, `INSERT INTO inbox_messages(worker_id, conversation_id, content, created_at, event)
-		SELECT ?, ?, ?, ?, ?
+	err = db.QueryRowContext(ctx, `INSERT INTO inbox_messages(worker_id, conversation_id, content, created_at, event, system)
+		SELECT ?, ?, ?, ?, ?, ?
 		WHERE ((? IS NOT NULL AND EXISTS (SELECT 1 FROM workers WHERE id = ? AND status IN ('queued', 'running')))
 			OR (? IS NOT NULL AND EXISTS (SELECT 1 FROM conversations WHERE id = ?)))
 		AND (SELECT count(*) FROM inbox_messages WHERE delivered = 0
 			AND (worker_id = ? OR conversation_id = ?)) < ?
-		RETURNING id`, worker, conversation, content, time.Now().UTC().Format(time.RFC3339Nano), event,
+		RETURNING id`, worker, conversation, content, time.Now().UTC().Format(time.RFC3339Nano), event, system,
 		worker, worker, conversation, conversation, worker, conversation, maxPending).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrConflict

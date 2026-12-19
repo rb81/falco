@@ -120,5 +120,13 @@ func (c *cache) evict(id int64) {
 	}
 }
 
-// Cached returns a memory from a conversation's cache, if it is there.
-func (s *Service) Cached(conv string, id int64) (Memory, bool) { return s.cache.get(conv, id) }
+// Cached returns a memory from a conversation's cache, if it is there and has
+// not ended since it was cached.
+func (s *Service) Cached(conv string, id int64) (Memory, bool) {
+	m, ok := s.cache.get(conv, id)
+	if ok && m.ExpiresAt != nil && !m.ExpiresAt.After(s.now()) {
+		s.cache.evict(id)
+		return Memory{}, false
+	}
+	return m, ok
+}

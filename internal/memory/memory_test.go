@@ -183,8 +183,9 @@ func TestLifecycle(t *testing.T) {
 	if _, err := s.Archive(ctx, m.ID); err != nil || contentCount(t, db) != 1 {
 		t.Fatalf("archive: %v", err)
 	}
-	if _, err := s.Update(ctx, m.ID, in("x", "y"), false); !errors.Is(err, memory.ErrInvalid) {
-		t.Fatal("archived cannot be edited")
+	// An archived memory can be edited (for example to renew its expiry) but stays archived.
+	if u, err := s.Update(ctx, m.ID, in("x", "y"), false); err != nil || u.Status != memory.Archived {
+		t.Fatalf("archived edit: %v %v", u.Status, err)
 	}
 	if _, err := s.GetActive(ctx, m.ID); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatal("archived must be hidden from the agent")
@@ -410,5 +411,65 @@ func TestFlatScoresSuggestNothing(t *testing.T) {
 	got, err := s.Suggest(ctx, "c", "flat marker text please", "")
 	if err != nil || len(got) != 0 {
 		t.Fatalf("suggested %d, err %v", len(got), err)
+	}
+}
+
+// TestCachedMemoryEnds checks a cached memory that has since ended is not returned.
+func TestCachedMemoryEnds(t *testing.T) {
+	s, f, _ := setup(t)
+	ctx := context.Background()
+	f.score = func(q, chunk string) float32 { return 0.9 }
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	exp := now.Add(time.Hour)
+	i := in("Soon gone", "cache expiry marker text")
+	i.ExpiresAt = &exp
+	m, err := s.Add(ctx, i, memory.Owner, memory.Active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Suggest(ctx, "c", "cache expiry marker text", ""); err != nil || len(got) != 1 {
+		t.Fatalf("suggest: %d %v", len(got), err)
+	}
+	if _, ok := s.Cached("c", m.ID); !ok {
+		t.Fatal("not cached")
+	}
+	s.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	if _, ok := s.Cached("c", m.ID); ok {
+		t.Fatal("ended memory still readable from the cache")
+	}
+}
+
+// TestCachedScoresDoNotRaiseTheBar checks a high-scoring memory already in the
+// cache does not stop a newly relevant one from being suggested.
+func TestCachedScoresDoNotRaiseTheBar(t *testing.T) {
+	s, f, _ := setup(t)
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if _, err := s.Add(ctx, in(strings.Repeat("c", i+1), "bar marker text"), memory.Owner, memory.Active); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.score = func(q, chunk string) float32 {
+		switch {
+		case strings.HasPrefix(chunk, "cc\n"):
+			return 0.95
+		case strings.HasPrefix(chunk, "c\n"):
+			return 0.72
+		}
+		return 0.64
+	}
+	first, err := s.Suggest(ctx, "c", "bar marker text", "")
+	if err != nil || len(first) == 0 {
+		t.Fatalf("first: %d %v", len(first), err)
+	}
+	second, err := s.Suggest(ctx, "c", "bar marker text again", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range second {
+		if h.Memory.ID == first[0].Memory.ID {
+			t.Fatal("cached memory suggested again")
+		}
 	}
 }

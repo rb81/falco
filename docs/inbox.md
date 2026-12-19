@@ -10,6 +10,8 @@ that loop. See [worker storage](workers.md).
 
 ## Events
 
+`inbox.SendSystem` queues a message from the system (timer, autopilot); it is flagged `system` so it never counts as an owner message for memory trust.
+
 `inbox.SendEvent` queues an *event*: something that happened (for example a
 message arrived on a channel), not something the user typed. The inbox row has
 `event = 1`. When imported, the turn is named `event` and the model sees it as an

@@ -147,8 +147,9 @@ func TestMemoryToolActions(t *testing.T) {
 	}
 }
 
-// TestMemoryToolHidden removes the tool when there is no bank or it is off.
-func TestMemoryToolHidden(t *testing.T) {
+// TestMemoryToolWithSuggestionsOff keeps the tool when suggestions are off, and
+// hides it when there is no bank.
+func TestMemoryToolWithSuggestionsOff(t *testing.T) {
 	ctx := context.Background()
 	l, conv := memoryLoop(t)
 	has := func(l *Loop) bool {
@@ -166,11 +167,11 @@ func TestMemoryToolHidden(t *testing.T) {
 	if err := l.memory.SetSettings(ctx, memory.Settings{Enabled: false, Suggestions: 3}); err != nil {
 		t.Fatal(err)
 	}
-	if has(l) {
-		t.Fatal("tool must be hidden when the bank is off")
+	if !has(l) {
+		t.Fatal("turning suggestions off must not remove the tool")
 	}
-	if _, _, err := l.memoryTool(ctx, conv, []byte(`{"action":"list"}`)); err == nil {
-		t.Fatal("a call must be refused when the bank is off")
+	if _, _, err := l.memoryTool(ctx, conv, []byte(`{"action":"list"}`)); err != nil {
+		t.Fatalf("tool refused with suggestions off: %v", err)
 	}
 	none := &Loop{db: l.db}
 	if has(none) || none.toolAllowed("memory") {
@@ -207,5 +208,48 @@ func TestMemorySuggestions(t *testing.T) {
 	}
 	if (&Loop{}).memorySuggestions(ctx, conv, msgs, idx) != "" {
 		t.Fatal("no bank, no suggestions")
+	}
+}
+
+// TestSystemNotesDoNotResetTrust checks a timer or autopilot note after outside
+// content is not taken for the owner speaking, but a real owner message is.
+func TestSystemNotesDoNotResetTrust(t *testing.T) {
+	ctx := context.Background()
+	l, conv := memoryLoop(t)
+	turn(t, l, conv, "user", "")
+	turn(t, l, conv, "call", "web_fetch")
+	sys, err := inbox.SendSystem(ctx, l.db, conv, "Timer fired")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, name, content, inbox_id, created_at) VALUES (?, 'user', '', 'Timer fired', ?, 't')`, conv, sys); err != nil {
+		t.Fatal(err)
+	}
+	if tainted, err := l.memoryTainted(ctx, conv); err != nil || !tainted {
+		t.Fatalf("timer note reset the taint: %v %v", tainted, err)
+	}
+	turn(t, l, conv, "user", "")
+	if tainted, err := l.memoryTainted(ctx, conv); err != nil || tainted {
+		t.Fatalf("owner message did not reset the taint: %v %v", tainted, err)
+	}
+}
+
+// TestSuggestionNoteIsBounded checks escape-heavy titles cannot push the note
+// past its limit.
+func TestSuggestionNoteIsBounded(t *testing.T) {
+	ctx := context.Background()
+	l, conv := memoryLoop(t)
+	if err := l.memory.SetSettings(ctx, memory.Settings{Enabled: true, Suggestions: 5}); err != nil {
+		t.Fatal(err)
+	}
+	heavy := strings.Repeat(`"\`, 55)
+	for i := 0; i < 5; i++ {
+		if _, err := l.memory.Add(ctx, memory.Input{Title: heavy + strconv.Itoa(i), Description: "planning shared words", RecallWhen: strings.Repeat(`"`, 480)}, memory.Owner, memory.Active); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msgs := []ConversationMessage{{ID: 1, Kind: "user", Content: "planning shared words"}}
+	if note := l.memorySuggestions(ctx, conv, msgs, 0); len(note) > memoryNoteLimit {
+		t.Fatalf("note is %d bytes", len(note))
 	}
 }

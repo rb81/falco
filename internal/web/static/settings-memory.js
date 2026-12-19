@@ -22,14 +22,15 @@ function memoryForm(mem, save) {
   const event = textarea(mem ? mem.event : "", 3);
   const desc = textarea(mem ? mem.description : "", 4);
   const when = textarea(mem ? mem.when_to_recall : "", 3);
-  const exp = input("text", mem ? (mem.expires_at ? mem.expires_at.slice(0, 10) : "forever") : "forever");
+  const was = mem ? (mem.expires_at ? mem.expires_at.slice(0, 10) : "forever") : "forever";
+  const exp = input("text", was);
   const slot = slotEl();
   openDialog(mem ? "Edit memory" : "Add a memory", (close) => h("div", { class: "stack" },
     field("Title", title), field("What happened", event, "The event or context this memory comes from."),
     field("What to remember", desc), field("When to recall it", when, "Say when the agent should bring this up."),
     field("Keep for", exp, "forever, a length such as 30 days or 1 year, or a date as YYYY-MM-DD."), slot,
     dialogFoot(button("Cancel", close, ""), button("Save", async (e) => {
-      const r = await busy(e.currentTarget, "Saving…", () => save({ title: title.value, event: event.value, description: desc.value, when_to_recall: when.value, expires: exp.value }));
+      const r = await busy(e.currentTarget, "Saving…", () => save({ title: title.value, event: event.value, description: desc.value, when_to_recall: when.value, expires: mem && exp.value.trim() === was ? "keep" : exp.value }));
       if (r.ok) close(); else failIn(slot, errMsg(r));
     }, "primary"))));
 }
@@ -83,24 +84,27 @@ async function memoryTab(box) {
   function rowOf(m) {
     const tags = [pill(memoryWeightText(m.weight), m.weight > 0 ? "ok" : ""), pill(memoryExpiry(m), "")];
     if (m.external) tags.push(pill("From outside content", "warn"));
+    const edit = button("Edit", () => memoryForm(m, async (b) => { const r = await api("PUT", "/api/memory/" + m.id, b); if (r.ok) { toast("Saved."); load(); } return r; }), "");
     const acts = [];
     if (m.status === "pending") {
-      acts.push(button("Approve", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/approve", null, "Approved."), "primary"));
-      acts.push(button("Reject", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/archive", null, "Rejected."), ""));
+      acts.push(edit, button("Reject", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/archive", null, "Rejected."), ""),
+        button("Approve", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/approve", null, "Approved."), "primary"));
     } else if (m.status === "active") {
-      acts.push(button("Edit", () => memoryForm(m, async (b) => { const r = await api("PUT", "/api/memory/" + m.id, b); if (r.ok) { toast("Saved."); load(); } return r; }), ""));
-      acts.push(button("Promote", (e) => act(e.currentTarget, "…", "PUT", "/api/memory/" + m.id + "/weight", { weight: Math.min(2, m.weight + 1) }), ""));
-      acts.push(button("Demote", (e) => act(e.currentTarget, "…", "PUT", "/api/memory/" + m.id + "/weight", { weight: Math.max(-2, m.weight - 1) }), ""));
-      acts.push(button("Archive", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/archive", null, "Archived."), ""));
+      acts.push(edit,
+        button("Demote", (e) => act(e.currentTarget, "…", "PUT", "/api/memory/" + m.id + "/weight", { weight: Math.max(-2, m.weight - 1) }), ""),
+        button("Promote", (e) => act(e.currentTarget, "…", "PUT", "/api/memory/" + m.id + "/weight", { weight: Math.min(2, m.weight + 1) }), ""),
+        button("Archive", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/archive", null, "Archived."), "primary"));
     } else {
-      acts.push(button("Restore", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/restore", null, "Restored."), ""));
+      acts.push(edit, button("Restore", (e) => act(e.currentTarget, "…", "POST", "/api/memory/" + m.id + "/restore", null, "Restored."), "primary"));
     }
-    acts.push(button("Delete", async (e) => {
+    // A destructive action sits alone at the far left of the foot.
+    const del = button("Delete", async (e) => {
       const ok = await confirmDialog("Delete this memory for good?", "The memory, its older versions and its search entries are deleted. Older backups of Falco still hold it, and search keeps no readable copy afterwards. This cannot be undone.", "Delete", true);
       if (ok) await act(e.currentTarget, "…", "DELETE", "/api/memory/" + m.id, null, "Deleted.");
-    }, "danger"));
+    }, "ghost danger");
+    acts.unshift(del, h("span", { class: "spacer" }));
     return card({ title: m.title, hint: m.origin + (m.source ? " · " + m.source : ""), status: pill(m.status, m.status === "pending" ? "warn" : ""),
-      body: [h("p", {}, m.description), m.event ? h("p", { class: "hint" }, "What happened: " + m.event) : null,
+      body: [h("p", {}, m.description), m.status === "archived" && m.expires_at && new Date(m.expires_at) < new Date() ? h("p", { class: "notice warn", role: "status" }, "This memory has ended. Edit its expiry before restoring it.") : null, m.event ? h("p", { class: "hint" }, "What happened: " + m.event) : null,
         m.when_to_recall ? h("p", { class: "hint" }, "Recall when: " + m.when_to_recall) : null, h("div", { class: "row" }, tags)],
       foot: acts });
   }

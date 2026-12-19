@@ -79,7 +79,7 @@ func (l *Loop) tools(ctx context.Context) ([]ToolDescriptor, error) {
 				continue
 			}
 		case "memory":
-			if l.memory == nil || !l.memory.Enabled(ctx) {
+			if l.memory == nil {
 				continue
 			}
 		case "load_skill":

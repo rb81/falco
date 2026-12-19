@@ -25,18 +25,22 @@ versions (20 per memory) until the memory is deleted.
 
 ## The tool
 
-One tool, `memory`, with an `action`: `list`, `search` (by meaning, falling back
-to words), `find` (keyword), `read`, `add`, `update` and `archive`. The agent
+One tool, `memory`, with an `action`: `list`, `search` (keyword),
+`find` (by meaning, falling back to words), `read`, `add`, `update` and `archive`. The agent
 can archive but never delete; only the owner can delete, from the page. Omitted
 fields on `update` keep their old values, including the expiry. The tool
-needs a conversation and refuses without one.
+needs a conversation and refuses without one. The owner may edit archived
+memories (for example to renew the expiry before restoring). The on/off switch
+controls suggestions only; the tool stays available.
 
 ## Trust
 
 A write is saved as `pending` and marked `external` when, since the owner's last
 message, the conversation has seen a worker result, an event, or any tool result
 other than the agent's own safe tools (`memory`, `load_skill`,
-`worker_profiles`, timers, `presentation_card`). Outside content could be
+`worker_profiles`, timers, `presentation_card`). Timer and autopilot notes are system notes
+(`inbox_messages.system = 1`), not owner messages, so they never reset this
+check. Outside content could be
 trying to plant an instruction. Pending memories are never suggested; the owner
 approves or rejects them on the page. Memories reach the model as labelled,
 quoted notes in the user role, never as instructions. Weights can only be
@@ -66,6 +70,9 @@ The sample is small, so treat the numbers as a guide.
 
 Without meaning search, a keyword fallback needs two shared words. Its stopword
 list is English only.
+
+The suggestion note is capped at 3,500 bytes, and that space is reserved in the
+context budget when suggestions are on.
 
 ## Privacy and deletion
 

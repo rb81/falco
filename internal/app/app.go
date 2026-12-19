@@ -275,7 +275,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	// in this function, so the closure reads it when a timer fires.
 	timerSvc := timers.New(db, chn, timers.Options{
 		Notify: func(c context.Context, conversationID, text string) error {
-			if _, err := inbox.Send(c, db, inbox.Conversation(conversationID), text); err != nil {
+			if _, err := inbox.SendSystem(c, db, conversationID, text); err != nil {
 				return err
 			}
 			if a.Waker != nil {

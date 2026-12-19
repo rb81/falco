@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"falco/internal/memory"
@@ -67,7 +68,8 @@ type memoryInput struct {
 	Event        string `json:"event"`
 	Description  string `json:"description"`
 	WhenToRecall string `json:"when_to_recall"`
-	// Expires is "forever", a length such as "30 days", or a date.
+	// Expires is "forever", a length such as "30 days", or a date. On an edit,
+	// "keep" leaves the expiry exactly as it is.
 	Expires string `json:"expires"`
 }
 
@@ -77,7 +79,7 @@ func (b memoryInput) toInput() (memory.Input, error) {
 	if err != nil {
 		return memory.Input{}, fmt.Errorf("%w: %s", memory.ErrInvalid, err)
 	}
-	return memory.Input{Title: b.Title, Event: b.Event, Description: b.Description, RecallWhen: b.WhenToRecall, ExpiresAt: exp, Source: "Memory page"}, nil
+	return memory.Input{Title: b.Title, Event: b.Event, Description: b.Description, RecallWhen: b.WhenToRecall, ExpiresAt: exp}, nil
 }
 
 // memoryFail maps a memory error to a reply. Messages from ErrInvalid are
@@ -152,6 +154,7 @@ func (s *Server) addMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in, err := body.toInput()
+	in.Source = "Memory page"
 	if err == nil {
 		var m memory.Memory
 		if m, err = s.d.Memory.Add(r.Context(), in, memory.Owner, memory.Active); err == nil {
@@ -172,7 +175,17 @@ func (s *Server) editMemory(w http.ResponseWriter, r *http.Request) {
 	if !s.readJSON(w, r, &body) {
 		return
 	}
+	keepExpiry := strings.TrimSpace(body.Expires) == "keep"
+	if keepExpiry {
+		body.Expires = ""
+	}
 	in, err := body.toInput()
+	if err == nil && keepExpiry {
+		var old memory.Memory
+		if old, err = s.d.Memory.Get(r.Context(), id); err == nil {
+			in.ExpiresAt = old.ExpiresAt
+		}
+	}
 	if err == nil {
 		var m memory.Memory
 		if m, err = s.d.Memory.Update(r.Context(), id, in, false); err == nil {

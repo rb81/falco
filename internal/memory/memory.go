@@ -93,7 +93,8 @@ type Input struct {
 
 // Settings are the owner's switches.
 type Settings struct {
-	// Enabled turns the whole bank off for the agent: no tools, no suggestions.
+	// Enabled turns the per-message suggestions on or off. The agent can still
+	// use the memory tool either way.
 	Enabled bool
 	// Suggestions is how many memories to suggest with a message (1..5).
 	Suggestions int
@@ -335,9 +336,6 @@ func (s *Service) Update(ctx context.Context, id int64, in Input, pending bool) 
 	old, err := get(ctx, tx, id)
 	if err != nil {
 		return Memory{}, err
-	}
-	if old.Status == Archived {
-		return Memory{}, fmt.Errorf("%w: an archived memory cannot be edited; restore it first", ErrInvalid)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO memory_versions(memory_id, title, event, description, recall_when, changed_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		id, old.Title, old.Event, old.Description, old.RecallWhen, now.Format(stamp)); err != nil {
@@ -614,7 +612,7 @@ func (s *Service) SetSettings(ctx context.Context, st Settings) error {
 	return nil
 }
 
-// Enabled says whether the agent may use the bank. A read failure means off.
+// Enabled says whether suggestions are on. A read failure means off.
 func (s *Service) Enabled(ctx context.Context) bool {
 	st, err := s.Settings(ctx)
 	return err == nil && st.Enabled
