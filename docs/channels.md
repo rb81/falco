@@ -91,6 +91,8 @@ timer. Before transport the adapter rechecks current source availability,
 metadata, digest, limits, contacts, access level and plugin/tool approval.
 A missing or changed source stops the send; it is never silently replaced.
 Create a new request to approve changed content.
+Scheduled sends keep the complete validated message payload with the resolved
+attachment metadata in the timer; message text is not truncated to fit.
 
 Held messages also recheck current access and approval when released. Lowering
 access, disabling an account or revoking approval stops their delivery.

@@ -413,21 +413,29 @@ throw new Error('not executed');`)
 		t.Fatalf("schedule_send = %s, %v, mutating=%t", out, err, mutating)
 	}
 	var result struct {
-		Timer      timers.Timer `json:"timer"`
-		LocalTime  string       `json:"local_time"`
-		TimeZone   string       `json:"time_zone"`
-		Candidates []time.Time  `json:"candidates"`
+		Timer struct {
+			ID     int64  `json:"id"`
+			RunAt  string `json:"run_at"`
+			Status string `json:"status"`
+		} `json:"timer"`
+		LocalTime  string      `json:"local_time"`
+		TimeZone   string      `json:"time_zone"`
+		Candidates []time.Time `json:"candidates"`
 	}
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Timer.InstanceID != "mail" || result.Timer.Operation != "send" ||
-		result.Timer.EverySeconds != 0 || result.Timer.Status != timers.StatusPending ||
+	if result.Timer.ID < 1 || result.Timer.Status != timers.StatusPending ||
 		result.LocalTime != localTime || result.TimeZone != "UTC" || len(result.Candidates) != 1 {
 		t.Fatalf("scheduled timer = %+v", result)
 	}
 	if perf.instance != "" {
 		t.Fatal("timer creation performed the send")
+	}
+	persisted, err := loop.timers.Get(ctx, result.Timer.ID)
+	if err != nil || persisted.InstanceID != "mail" || persisted.Operation != "send" || persisted.EverySeconds != 0 ||
+		persisted.LocalTime != localTime || persisted.TimeZone != "UTC" || persisted.RunAt != now.Add(time.Hour).Format(time.RFC3339) {
+		t.Fatalf("persisted timer = %+v, %v", persisted, err)
 	}
 	var message struct {
 		Recipients []struct {
@@ -435,16 +443,11 @@ throw new Error('not executed');`)
 		} `json:"recipients"`
 		Body string `json:"body"`
 	}
-	if err := json.Unmarshal(result.Timer.Args, &message); err != nil {
+	if err := json.Unmarshal(persisted.Args, &message); err != nil {
 		t.Fatalf("timer args are invalid: %v", err)
 	}
 	if len(message.Recipients) != 1 || message.Recipients[0].Identifier != "ann@example.com" || message.Body != "hello" {
 		t.Fatalf("scheduled send args = %+v", message)
-	}
-	persisted, err := loop.timers.Get(ctx, result.Timer.ID)
-	if err != nil || persisted.Operation != "send" || persisted.EverySeconds != 0 ||
-		persisted.LocalTime != localTime || persisted.TimeZone != "UTC" || persisted.RunAt != now.Add(time.Hour).Format(time.RFC3339) {
-		t.Fatalf("persisted timer = %+v, %v", persisted, err)
 	}
 
 	large := fmt.Sprintf(`{"account_id":"mail","local_time":%q,"time_zone":"UTC","recipients":[{"identifier":"ann@example.com"}],"body":%q}`,
@@ -477,11 +480,48 @@ throw new Error('not executed');`)
 	}
 	expanded := strings.Replace(input, `"body":"hello"`, `"body":"`+strings.Repeat("<", 5150)+`"`, 1)
 	canonical, err := loop.canonicalCall("schedule_send", []byte(expanded))
-	if err != nil || len(expanded) >= maxScheduleEnvelopeBytes || len(canonical) <= maxScheduleEnvelopeBytes {
-		t.Fatalf("canonical expansion: raw=%d canonical=%d err=%v", len(expanded), len(canonical), err)
+	if err != nil || len(expanded) >= maxScheduleEnvelopeBytes || len(canonical) > len(expanded) {
+		t.Fatalf("raw-envelope canonicalization: raw=%d canonical=%d err=%v", len(expanded), len(canonical), err)
 	}
 	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(expanded)); err != nil {
 		t.Fatalf("small raw envelope was rejected after normalization: %v", err)
+	}
+	escapeHeavy := fmt.Sprintf(`{"account_id":"mail","local_time":%q,"recipients":[{"identifier":"ann@example.com"}],"body":%q}`,
+		localTime, strings.Repeat("<", 11_000))
+	if len(escapeHeavy) >= maxScheduleEnvelopeBytes {
+		t.Fatalf("escape-heavy request exceeds schedule limit: %d", len(escapeHeavy))
+	}
+	if _, err := loop.canonicalCall("schedule_send", []byte(escapeHeavy)); err != nil {
+		t.Fatalf("small raw envelope was rejected after JSON escaping: %v", err)
+	}
+	before, err := loop.timers.List(ctx, true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(escapeHeavy))
+	if err != nil {
+		t.Fatalf("small escape-heavy envelope was rejected: %v", err)
+	}
+	if strings.Contains(out, strings.Repeat("<", 100)) {
+		t.Fatal("schedule result echoed the message body")
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	persistedEscape, err := loop.timers.Get(ctx, result.Timer.ID)
+	if err != nil || len(persistedEscape.Args) > timers.MaxArgsBytes {
+		t.Fatalf("escape-heavy timer args length=%d, err=%v", len(persistedEscape.Args), err)
+	}
+	var persistedMessage struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(persistedEscape.Args, &persistedMessage); err != nil ||
+		persistedMessage.Body != strings.Repeat("<", 11_000) {
+		t.Fatalf("escape-heavy message changed: body length=%d, err=%v", len(persistedMessage.Body), err)
+	}
+	after, err := loop.timers.List(ctx, true, 100)
+	if err != nil || len(after) != len(before)+1 {
+		t.Fatalf("escape-heavy request timer count: before=%d after=%d err=%v", len(before), len(after), err)
 	}
 
 	if err := loop.instructions.SetContext(ctx, nowctx.Settings{Timezone: "America/New_York"}); err != nil {
@@ -497,7 +537,7 @@ throw new Error('not executed');`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Timer.TimeZone != "America/New_York" || result.Timer.LocalTime != wall ||
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.TimeZone != "America/New_York" || result.LocalTime != wall ||
 		result.Timer.RunAt != now.Add(2*time.Hour).Format(time.RFC3339) {
 		t.Fatalf("saved owner zone = %+v, %v", result, err)
 	}
@@ -507,7 +547,7 @@ throw new Error('not executed');`)
 	if err != nil {
 		t.Fatalf("explicit zone = %v", err)
 	}
-	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Timer.TimeZone != "UTC" {
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.TimeZone != "UTC" {
 		t.Fatalf("explicit zone = %+v, %v", result, err)
 	}
 	invalidZone := strings.Replace(override, `"time_zone":"UTC"`, `"time_zone":"Not/A_Zone"`, 1)

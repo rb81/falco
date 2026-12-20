@@ -113,6 +113,9 @@ if unset), rejects daylight-saving gaps and requires a `first` or `second`
 choice for folds. An explicit IANA zone overrides the saved zone. The legacy `timer_create` remains
 unchanged and continues to accept RFC3339 timestamps, reminders, repeating
 timers and other allowed schedulable plugin actions.
+On success, the tool returns a timer summary with its ID, status and UTC run
+time, plus the chosen local time and zone; it does not echo the saved message
+payload.
 
 The `schedule_send` description tells the agent that a direct request authorizes
 only the user's exact payload. If the agent composed or materially changed the

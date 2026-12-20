@@ -2,6 +2,7 @@
 package channel
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -128,6 +130,34 @@ func saveFilesTx(ctx context.Context, tx *sql.Tx, table, column string, id int64
 	return nil
 }
 
+// marshalRawFields replaces selected message fields without decoding and
+// re-escaping the remaining values.
+func marshalRawFields(fields map[string]json.RawMessage) ([]byte, error) {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		encodedKey, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		out.Write(encodedKey)
+		out.WriteByte(':')
+		if err := json.Compact(&out, fields[key]); err != nil {
+			return nil, err
+		}
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
+}
+
 // loadFileData checks snapshot integrity without substituting current source bytes.
 func (s *Store) loadFileData(ctx context.Context, table, column string, id int64, files []SendFile) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT position,data FROM `+table+` WHERE `+column+`=? ORDER BY position`, id)
@@ -214,7 +244,7 @@ func (c *Client) Prepare(ctx context.Context, instanceID, op string, args []byte
 			return timers.Prepared{}, err
 		}
 		fields["attachments"] = files
-		prepared.Args, err = json.Marshal(fields)
+		prepared.Args, err = marshalRawFields(fields)
 		if err != nil {
 			return timers.Prepared{}, err
 		}

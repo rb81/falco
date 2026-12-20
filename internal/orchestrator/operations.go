@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -429,7 +430,7 @@ func (l *Loop) dispatchForConversation(ctx context.Context, conversationID, name
 		if err := decodeArgs(name, encodedMeta, &a); err != nil {
 			return "", false, err
 		}
-		a.Message, marshalErr = json.Marshal(fields)
+		a.Message, marshalErr = marshalRawObject(fields)
 		if marshalErr != nil {
 			return "", false, marshalErr
 		}
@@ -580,9 +581,45 @@ type scheduledSendArgs struct {
 	Message   json.RawMessage `json:"-"`
 }
 
+// scheduledTimerSummary returns schedule identity and timing without echoing
+// the saved message payload back into the conversation.
+type scheduledTimerSummary struct {
+	ID     int64  `json:"id"`
+	RunAt  string `json:"run_at"`
+	Status string `json:"status"`
+}
+
 // scheduleEnvelopeError states the per-operation limit without truncating input.
 func scheduleEnvelopeError() error {
 	return fmt.Errorf("scheduled send envelope is larger than %d KiB", maxScheduleEnvelopeBytes>>10)
+}
+
+// marshalRawObject writes a JSON object without decoding and re-escaping its
+// values, so valid message text does not grow beyond the caller's envelope.
+func marshalRawObject(fields map[string]json.RawMessage) ([]byte, error) {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var out bytes.Buffer
+	out.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		encodedKey, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		out.Write(encodedKey)
+		out.WriteByte(':')
+		if err := json.Compact(&out, fields[key]); err != nil {
+			return nil, err
+		}
+	}
+	out.WriteByte('}')
+	return out.Bytes(), nil
 }
 
 // scheduleSend resolves local time and creates a one-shot timer for the
@@ -631,12 +668,13 @@ func (l *Loop) scheduleSend(ctx context.Context, conversationID string, a schedu
 		return nil, true, err
 	}
 	return struct {
-		Timer      timers.Timer `json:"timer"`
-		LocalTime  string       `json:"local_time"`
-		TimeZone   string       `json:"time_zone"`
-		Fold       string       `json:"fold,omitempty"`
-		Candidates []time.Time  `json:"candidates"`
-	}{Timer: timer, LocalTime: resolved.LocalTime, TimeZone: resolved.TimeZone,
+		Timer      scheduledTimerSummary `json:"timer"`
+		LocalTime  string                `json:"local_time"`
+		TimeZone   string                `json:"time_zone"`
+		Fold       string                `json:"fold,omitempty"`
+		Candidates []time.Time           `json:"candidates"`
+	}{Timer: scheduledTimerSummary{ID: timer.ID, RunAt: timer.RunAt, Status: timer.Status},
+		LocalTime: resolved.LocalTime, TimeZone: resolved.TimeZone,
 		Fold: resolved.Fold, Candidates: resolved.Candidates}, true, nil
 }
 

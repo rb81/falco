@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -236,6 +237,37 @@ func TestSnapshotInsertFailureRollsBackTimer(t *testing.T) {
 	}
 	if details, err := f.client.store.Contacts.ListDetails(t.Context(), "", "", 10); err != nil || len(details) != 0 {
 		t.Fatalf("contact survived failed timer creation: %+v %v", details, err)
+	}
+}
+
+// TestPreparedAttachmentsDoNotExpandMessageText checks that adding snapshot
+// metadata does not make an otherwise bounded timer argument exceed its limit.
+func TestPreparedAttachmentsDoNotExpandMessageText(t *testing.T) {
+	f, _ := fileFixture(t)
+	body := strings.Repeat("<", 11_000)
+	args := fmt.Sprintf(`{"recipients":[{"identifier":"ann@example.com"}],"body":%q,"attachments":[{"source":"library","id":"file-1"}]}`, body)
+	if len(args) >= 30<<10 {
+		t.Fatalf("test send exceeds its envelope limit: %d", len(args))
+	}
+	service := timers.New(f.client.store.db, f.client, timers.Options{})
+	timer, err := service.Create(t.Context(), timers.CreateInput{InstanceID: "mail", Operation: OpSend,
+		Args: []byte(args), Title: "Report", RunAt: time.Now().Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatalf("bounded send with an attachment was rejected: %v", err)
+	}
+	if len(timer.Args) > timers.MaxArgsBytes {
+		t.Fatalf("prepared args exceed timer limit: %d", len(timer.Args))
+	}
+	var prepared struct {
+		Body        string `json:"body"`
+		Attachments []struct {
+			Name string `json:"name"`
+		} `json:"attachments"`
+	}
+	if err := json.Unmarshal(timer.Args, &prepared); err != nil || prepared.Body != body ||
+		len(prepared.Attachments) != 1 || prepared.Attachments[0].Name != "report.pdf" {
+		t.Fatalf("prepared timer args = body:%d attachments:%+v err:%v",
+			len(prepared.Body), prepared.Attachments, err)
 	}
 }
 

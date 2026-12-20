@@ -607,6 +607,15 @@ func (l *Loop) canonicalCall(name string, raw []byte) ([]byte, error) {
 	if err := decoder.Decode(&object); err != nil || object == nil {
 		return nil, errors.New("internal operation arguments must be an object")
 	}
+	if name == "schedule_send" {
+		// Compact the original strings without re-escaping them, which could
+		// expand a valid envelope past either its feature or timer size limit.
+		var canonical bytes.Buffer
+		if err := json.Compact(&canonical, raw); err != nil {
+			return nil, err
+		}
+		return canonical.Bytes(), nil
+	}
 	canonical, err := json.Marshal(object)
 	if err != nil {
 		return nil, err
