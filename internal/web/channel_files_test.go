@@ -110,3 +110,39 @@ func TestReleaseFileFailuresAreActionable(t *testing.T) {
 		})
 	}
 }
+
+// TestReplacementReviewTokenBindsContentAndSession rejects changed previews.
+func TestReplacementReviewTokenBindsContentAndSession(t *testing.T) {
+	server := &Server{cookie: "session"}
+	request := httptest.NewRequest("POST", "/", nil)
+	request.AddCookie(&http.Cookie{Name: "session", Value: "session-one"})
+	input := replacementIn{AccountID: "one", Title: "Title", LocalTime: "2030-01-01T10:00", TimeZone: "UTC",
+		Message: []byte(`{"body":"reviewed","recipients":[]}`)}
+	token, err := server.replacementToken(request, 5, input, "2030-01-01T10:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ReviewToken = token
+	if !server.validReplacementToken(request, 5, input, "2030-01-01T10:00:00Z") {
+		t.Fatal("fresh review token was rejected")
+	}
+	changed := input
+	changed.Message = []byte(`{"body":"different","recipients":[]}`)
+	if server.validReplacementToken(request, 5, changed, "2030-01-01T10:00:00Z") || server.validReplacementToken(request, 6, input, "2030-01-01T10:00:00Z") ||
+		server.validReplacementToken(request, 5, input, "2030-01-01T11:00:00Z") {
+		t.Fatal("token accepted changed content or timer")
+	}
+	other := httptest.NewRequest("POST", "/", nil)
+	other.AddCookie(&http.Cookie{Name: "session", Value: "session-two"})
+	if server.validReplacementToken(other, 5, input, "2030-01-01T10:00:00Z") {
+		t.Fatal("token accepted another session")
+	}
+	server.reviewKey[0] = 1
+	if server.validReplacementToken(request, 5, input, "2030-01-01T10:00:00Z") {
+		t.Fatal("token survived server key change")
+	}
+	input.ReviewToken = "1.AA"
+	if server.validReplacementToken(request, 5, input, "2030-01-01T10:00:00Z") {
+		t.Fatal("expired token was accepted")
+	}
+}

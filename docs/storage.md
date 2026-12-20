@@ -114,3 +114,7 @@ Schema v54 adds the memory bank (`memories`, `memory_versions`, `memory_settings
 Schema v55 adds `inbox_messages.system` (1 for timer and autopilot notes).
 Schema v57 adds optional `local_time` and `time_zone` to timers; existing
 records keep empty values and their original UTC `run_at`.
+Schema v58 adds nullable `timer_id` and `timer_run_at` to channel messages and
+a unique partial index for each linked occurrence. Historical messages have
+no association. Deleting a timer clears the reference rather than deleting
+the message or its attachment snapshots.

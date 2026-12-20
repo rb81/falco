@@ -161,6 +161,114 @@ func TestOperationRunsWithStableKey(t *testing.T) {
 	}
 }
 
+// TestReplaceHasOneWinner keeps the original or exactly one replacement pending.
+func TestReplaceHasOneWinner(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	old := f.sendTimer(t, time.Hour, 0)
+	in := CreateInput{ConversationID: "c1", InstanceID: "mail", Operation: "send", Args: json.RawMessage(`{"body":"new"}`),
+		Title: "Replacement", RunAt: f.now.Add(2 * time.Hour), CreatedBy: "user"}
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.svc.Replace(ctx, old.ID, in)
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	wins := 0
+	for err := range results {
+		if err == nil {
+			wins++
+		} else if !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("replacement winners: %d", wins)
+	}
+	pending, err := f.svc.List(ctx, true, 200)
+	if err != nil || len(pending) != 1 || pending[0].ID == old.ID {
+		t.Fatalf("pending replacements: %#v %v", pending, err)
+	}
+	if original, err := f.svc.Get(ctx, old.ID); err != nil || original.Status != StatusCancelled {
+		t.Fatalf("original: %#v %v", original, err)
+	}
+}
+
+// TestStaleMissedClaimCannotOverrideCancellation checks the late-fire race.
+func TestStaleMissedClaimCannotOverrideCancellation(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	old := f.sendTimer(t, time.Minute, 0)
+	if err := f.svc.Cancel(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.svc.fire(ctx, old)
+	got, err := f.svc.Get(ctx, old.ID)
+	if err != nil || got.Status != StatusCancelled {
+		t.Fatalf("stale claim changed cancelled timer: %#v %v", got, err)
+	}
+}
+
+// TestReplaceFireCancelRaceAllowsOneWinner covers competing state transitions.
+func TestReplaceFireCancelRaceAllowsOneWinner(t *testing.T) {
+	for range 3 {
+		f := newFixture(t)
+		ctx := context.Background()
+		old := f.sendTimer(t, time.Hour, 0)
+		in := CreateInput{InstanceID: "mail", Operation: "send", Args: json.RawMessage(`{"body":"new"}`),
+			Title: "New", RunAt: f.now.Add(2 * time.Hour), CreatedBy: "user"}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, action := range []func(){
+			func() { _, _ = f.svc.Replace(ctx, old.ID, in) },
+			func() { _ = f.svc.Cancel(ctx, old.ID) },
+			func() { f.svc.fire(ctx, old) },
+		} {
+			wg.Add(1)
+			go func(action func()) { defer wg.Done(); <-start; action() }(action)
+		}
+		close(start)
+		wg.Wait()
+		pending, err := f.svc.List(ctx, true, 200)
+		if err != nil || len(pending) > 1 || (len(pending) == 1 && f.perf.count() != 0) || f.perf.count() > 1 {
+			t.Fatalf("race pending=%+v calls=%d err=%v", pending, f.perf.count(), err)
+		}
+		original, err := f.svc.Get(ctx, old.ID)
+		if err != nil || (original.Status != StatusCancelled && original.Status != StatusDone) {
+			t.Fatalf("race original=%+v err=%v", original, err)
+		}
+	}
+}
+
+// TestReplaceAtPendingLimit swaps one slot rather than exceeding the limit.
+func TestReplaceAtPendingLimit(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	var old Timer
+	for range MaxPending {
+		old = f.sendTimer(t, time.Hour, 0)
+	}
+	in := CreateInput{InstanceID: "mail", Operation: "send", Args: json.RawMessage(`{"body":"replacement"}`),
+		Title: "Replacement", RunAt: f.now.Add(2 * time.Hour), CreatedBy: "user"}
+	if _, err := f.svc.Replace(ctx, old.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := f.svc.List(ctx, true, 200)
+	if err != nil || len(pending) != MaxPending {
+		t.Fatalf("pending after replacement: %d %v", len(pending), err)
+	}
+	if _, err := f.svc.Create(ctx, in); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("pending limit after replacement: %v", err)
+	}
+}
+
 // TestRepeatAndMissed checks repeats skip missed occurrences and late one-shots are missed.
 func TestRepeatAndMissed(t *testing.T) {
 	f := newFixture(t)

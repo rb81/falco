@@ -59,6 +59,7 @@ function heldCard(m, onChange, onLater) {
       h("dl", { class: "facts" },
         h("dt", {}, "To"), h("dd", {}, m.recipients.map(personLabel).join(", ")),
         h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
+      m.timer_id ? h("p", {}, "Scheduled for " + m.timer_run_at + ". ", h("a", { href: "#/timers" }, "View timers")) : null,
       h("pre", { class: "msg-text" }, m.body),
       m.attachments && m.attachments.length ? h("div", { class: "stack" },
         h("h3", {}, "Attachments"),
@@ -441,7 +442,7 @@ function coreSections(box, which, actions) {
     if (!list.length) return emptyBox("timers", "No timers", "When the agent sets a reminder or schedules an action, it appears here.");
     const kind = { pending: "info", running: "info", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
     const label = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
-    const sorted = list.slice().sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || Date.parse(a.run_at) - Date.parse(b.run_at));
+    const sorted = list.filter((t) => !t.scheduled_send).sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || Date.parse(a.run_at) - Date.parse(b.run_at));
     const columns = [
       { label: "Name", cls: "main", cell: (t) => t.title },
       { label: "Schedule", cls: "muted", cell: (t) => repeatText(t.every_seconds) },
@@ -451,7 +452,137 @@ function coreSections(box, which, actions) {
     if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => t.detail || "" });
     columns.push({ label: "Actions", cls: "actions", cell: (t) => (t.status === "pending"
       ? button("Cancel", () => act(api("DELETE", "/api/timers/" + t.id), "Timer cancelled."), "small ghost danger", { "aria-label": "Cancel timer " + t.title }) : null) });
-    return dataTable(columns, sorted, { caption: "Timers" });
+    const sends = list.filter((t) => t.scheduled_send);
+    return h("div", { class: "stack" },
+      sends.map((t) => scheduledCard(t)),
+      sorted.length ? dataTable(columns, sorted, { caption: "Timers" }) : null);
+  }
+
+  // scheduleTime reports the saved wall time and the offset at its instant.
+  function scheduleTime(t) {
+    if (!t.local_time || !t.time_zone) return t.run_at + " (original time zone unknown)";
+    const seconds = Math.round((Date.parse(t.local_time + "Z") - Date.parse(t.run_at)) / 1000);
+    let offset = "offset unavailable";
+    if (Number.isFinite(seconds)) {
+      const n = Math.abs(seconds), pad = (v) => String(v).padStart(2, "0");
+      offset = "UTC" + (seconds < 0 ? "-" : "+") + pad(Math.floor(n / 3600)) + ":" + pad(Math.floor(n % 3600 / 60)) +
+        (n % 60 ? ":" + pad(n % 60) : "");
+    }
+    return t.local_time + " " + t.time_zone + " (" + offset + "; " + t.run_at + ")";
+  }
+
+  // scheduleDetails shows every fact needed to approve a message.
+  function scheduleDetails(t, s) {
+    return [
+      settingsFacts([["Account", s.account + " (" + t.instance_id + ")"], ["Scheduled time", scheduleTime(t)],
+        ["Recipients", h("div", { class: "stack" }, ...s.recipients.map((r) =>
+          h("span", {}, (r.role || "to").toUpperCase() + ": " + personLabel(r) + " — " + r.contact_status)))],
+        ["Subject", s.subject || "(no subject)"], ...(s.reply_to ? [["Reply to message", String(s.reply_to)]] : [])]),
+      h("pre", { class: "msg-text" }, s.body),
+      s.attachments && s.attachments.length ? h("div", { class: "stack" },
+        h("h3", {}, "Attachments"), h("ul", {}, ...s.attachments.map((f) =>
+          h("li", {}, f.name + " (" + Number(f.size || 0).toLocaleString() + " bytes; " + f.mime + "; " +
+            f.source + " " + f.id + "; SHA-256 " + f.sha256 + ")")))) : h("p", { class: "hint" }, "No attachments."),
+      s.recipients.some((r) => r.contact_status !== "approved")
+        ? h("p", { class: "notice warn" }, "Approving a contact before the scheduled time only changes trust; it does not send this message. ", h("a", { href: "#/contacts" }, "Contacts")) : null,
+    ];
+  }
+
+  // scheduledCard makes the scheduler state and the delivery state visible together.
+  function scheduledCard(t) {
+    const s = t.scheduled_send;
+    const labels = { pending: "Scheduled", running: "Sending", sending: "Sending", sent: "Sent", held: "Held — contact approval needed",
+      failed: "Failed", uncertain: "Outcome uncertain", missed: "Missed", cancelled: "Cancelled", discarded: "Discarded", done: "Done" };
+    const kinds = { pending: "info", sending: "info", sent: "ok", held: "warn", failed: "bad", uncertain: "warn", missed: "warn" };
+    const cancel = async () => {
+      const confirmed = await openDialog("Cancel scheduled message?", (close) => h("div", { class: "dialog-body" },
+        scheduleDetails(t, s), h("p", {}, "This will cancel the scheduled message if it has not started."),
+        dialogFoot(button("Keep schedule", () => close(false), "ghost"), button("Cancel schedule", () => close(true), "danger"))), true);
+      if (confirmed) act(api("DELETE", "/api/timers/" + t.id), "Timer cancelled.");
+    };
+    return card({ title: t.title, status: pill(labels[s.state] || s.state, kinds[s.state] || ""),
+      body: [scheduleDetails(t, s), s.reason ? h("p", { class: "notice warn" }, s.reason) : null,
+        s.state === "held" ? h("p", {}, h("a", { href: "#/review" }, "Review held message"), " or ", h("a", { href: "#/contacts" }, "manage contacts")) : null,
+        s.latest ? h("p", {}, "Previous occurrence: " + s.latest.run_at + " — " + s.latest.status + ".") : null],
+      foot: s.can_cancel ? [button("Cancel schedule", cancel, "ghost danger"), s.can_edit ? h("span", { class: "spacer" }) : null,
+        s.can_edit ? button("Edit or reschedule", () => editSchedule(t), "primary") : null] : null,
+    });
+  }
+
+  // editSchedule prepares a complete replacement and asks for confirmation of its exact snapshot.
+  async function editSchedule(t) {
+    const raw = t.args || {}, original = t.scheduled_send;
+    const accounts = await api("GET", "/api/channels");
+    if (!accounts.ok) { problem = errMsg(accounts); draw(); return; }
+    const options = (accounts.data.channels || []).filter((a) => a.enabled && !a.receive_only && (a.tools || []).includes("send"))
+      .map((a) => ({ value: a.id, label: a.name + " (" + a.id + ")" }));
+    if (!options.length) { problem = "No channel account is available for sending."; draw(); return; }
+    const title = input("text", t.title, { maxlength: 200 });
+    const account = select(options, options.some((a) => a.value === t.instance_id) ? t.instance_id : options[0].value, null, "Channel account");
+    const local = input("datetime-local", t.local_time || "");
+    const zone = input("text", t.time_zone || "UTC", { maxlength: 128 });
+    const fold = select([{ value: "", label: "Not repeated" }, { value: "first", label: "First occurrence" },
+      { value: "second", label: "Second occurrence" }], "", null, "Clock-change occurrence");
+    const subject = input("text", original.subject, { maxlength: 998 });
+    const body = textarea(original.body, 8, {});
+    const recipients = h("div", { class: "stack" }), files = h("div", { class: "stack" });
+    function addRecipient(r) {
+      const name = input("text", r.name || ""), address = input("text", r.identifier || "");
+      const type = input("text", r.identifier_type || "", { maxlength: 32 });
+      const role = select([{ value: "to", label: "To" }, { value: "cc", label: "Cc" }, { value: "bcc", label: "Bcc" }], r.role || "to", null, "Recipient role");
+      const row = h("div", { class: "stack" }, field("Name (optional)", name), field("Address", address),
+        field("Address type", type), field("Role", role.el), button("Remove recipient", () => row.remove(), "ghost danger"));
+      row.readRecipient = () => ({ name: name.value, identifier: address.value, identifier_type: type.value, role: role.value });
+      recipients.append(row);
+    }
+    function addFile(f) {
+      const source = input("text", f.source || "", { maxlength: 32 }), id = input("text", f.id || "", { maxlength: 256 });
+      const row = h("div", { class: "stack" }, field("File source (library, attachment or artifact)", source),
+        field("File ID", id), button("Remove attachment", () => row.remove(), "ghost danger"));
+      row.readFile = () => ({ source: source.value, id: id.value });
+      files.append(row);
+    }
+    original.recipients.forEach(addRecipient);
+    (original.attachments || []).forEach(addFile);
+    const done = await openDialog("Edit scheduled message", (close) => {
+      const container = h("div", { class: "dialog-body" }), error = h("div", { "aria-live": "polite" });
+      const form = h("form", { class: "stack" }, field("Title", title), field("Channel account", account.el),
+        field("Local date and time", local), field("IANA time zone", zone), field("Clock-change occurrence", fold.el),
+        h("h3", {}, "Recipients"), recipients, button("Add recipient", () => addRecipient({}), "ghost"),
+        field("Subject", subject), field("Message", body), h("h3", {}, "Attachments"), files,
+        button("Add attachment", () => addFile({}), "ghost"), error,
+        dialogFoot(button("Cancel", () => close(false), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Preview replacement")));
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const message = { recipients: [...recipients.children].map((r) => r.readRecipient()),
+          subject: subject.value, body: body.value, attachments: [...files.children].map((f) => f.readFile()) };
+        if (raw.in_reply_to) message.in_reply_to = raw.in_reply_to;
+        const request = { account_id: account.value, title: title.value, local_time: local.value,
+          time_zone: zone.value, fold: fold.value, message };
+        const r = await api("POST", "/api/timers/" + t.id + "/replacement-preview", request);
+        if (!r.ok) { error.replaceChildren(notice(errMsg(r))); return; }
+        request.message = r.data.message;
+        request.title = r.data.title;
+        request.review_token = r.data.review_token;
+        const previewTimer = { instance_id: request.account_id, local_time: request.local_time, time_zone: request.time_zone, run_at: r.data.run_at };
+        const previewError = h("div", { "aria-live": "polite" });
+        const confirm = async () => {
+          const result = await api("POST", "/api/timers/" + t.id + "/replace", { ...request, confirmed: true });
+          if (result.ok) close(true); else previewError.replaceChildren(notice(errMsg(result)));
+        };
+        const heading = h("h3", { tabindex: "-1" }, "Review the complete replacement");
+        container.replaceChildren(heading, h("p", {}, "Title: " + request.title),
+          scheduleDetails(previewTimer, r.data.schedule),
+          raw.in_reply_to ? h("p", {}, "Reply to message " + raw.in_reply_to) : null,
+          h("p", {}, "Confirming cancels the old schedule and creates this new version."), previewError,
+          dialogFoot(button("Back to editing", () => { container.replaceChildren(form); title.focus(); }, "ghost"),
+            button("Confirm replacement", confirm, "primary")));
+        heading.focus();
+      });
+      container.append(form);
+      return container;
+    }, true);
+    if (done) { toast("Schedule replaced."); draw(); }
   }
 
   if (actions && which.includes("contacts")) fill(actions, button("Add a person", addPerson, "primary"));

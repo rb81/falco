@@ -7,6 +7,7 @@ package web
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"database/sql"
 	"embed"
 	"errors"
@@ -169,6 +170,7 @@ type Server struct {
 	handler     http.Handler
 	streams     chan struct{}
 	tests       chan struct{}
+	reviewKey   [32]byte
 	// staging holds reviewed plugin uploads until the user decides.
 	staging *pluginpkg.Staging
 }
@@ -193,6 +195,9 @@ func New(cfg Config, d Deps) (*Server, error) {
 		hosts: map[string]bool{}, authHandler: ah,
 		streams: make(chan struct{}, maxStreams), tests: make(chan struct{}, maxConcurrentTests),
 		staging: pluginpkg.NewStaging(uploadTTL, uploadMax),
+	}
+	if _, err := rand.Read(s.reviewKey[:]); err != nil {
+		return nil, fmt.Errorf("web: initialize review key: %w", err)
 	}
 	if err := initUIState(context.Background(), d.DB); err != nil {
 		return nil, fmt.Errorf("web: prepare notifications: %w", err)

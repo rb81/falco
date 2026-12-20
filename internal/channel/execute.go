@@ -470,6 +470,8 @@ func (c *Client) send(ctx context.Context, inst plugins.Instance, p plugins.Plug
 		key = NewKey()
 	}
 	m.IdempotencyKey = key
+	occurrence := timers.TimerOccurrence(ctx)
+	m.TimerID, m.TimerRunAt = occurrence.ID, occurrence.RunAt
 	m.Status = MsgSending
 	m.ConversationID, _ = ctx.Value(conversationKey{}).(string)
 	if !approved {

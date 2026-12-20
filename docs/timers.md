@@ -47,3 +47,14 @@ agent-supplied ids. Channel file sends use this to retain the selected original
 bytes and metadata, then repeat source, digest, contact, access and plugin/tool
 approval checks before delivery. Changed or missing files fail rather than
 sending a replacement.
+
+Scheduled sends on the Timers page show their saved payload, current contact
+states and the linked message's outcome. A repeat shows its next occurrence
+separately from its latest recorded outcome. A pending repeat can be cancelled
+even after earlier occurrences were recorded; running timers and pending
+occurrences already linked to a message cannot be cancelled. Only one-shot
+pending sends can be edited. A one-shot pending send can be replaced only
+after review: a transaction cancels the old version and creates a new timer
+with a new id and freshly prepared snapshots. A competing claim, cancellation
+or replacement wins instead; a failed replacement leaves the old timer intact.
+Failed and uncertain sends are not retried.

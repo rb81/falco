@@ -472,6 +472,16 @@ func TestReplyKeepsTheConversation(t *testing.T) {
 		t.Fatalf("poll: %d %v", n, err)
 	}
 	to := `"recipients":[{"identifier":"eve@example.com"}],"body":"Noon works."`
+	givenSubject := strings.Repeat("<", 300)
+	raw := `{` + to + `,"subject":"` + givenSubject + `","in_reply_to":1}`
+	prepared, err := f.client.Prepare(ctx, "mail", OpSend, []byte(raw))
+	if err != nil || string(prepared.Args) != raw {
+		t.Fatalf("preparing a reply changed its supplied payload: %v", err)
+	}
+	prepared, err = f.client.Prepare(ctx, "mail", OpSend, []byte(`{`+to+`,"in_reply_to":1}`))
+	if err != nil || !strings.Contains(string(prepared.Args), `"subject":"Re: Lunch?"`) {
+		t.Fatalf("preparing a reply did not pin its resolved subject: %s %v", prepared.Args, err)
+	}
 
 	out, err := f.exec(t, "send", `{`+to+`,"in_reply_to":1}`)
 	if err != nil || !strings.Contains(out, `"sent"`) || len(sent) != 1 {

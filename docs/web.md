@@ -111,6 +111,19 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   `local_time` and `time_zone` for schedules created with the local-time
   contract; legacy timers leave both empty. See [channels](channels.md) and
   [timers](timers.md).
+  Scheduled sends include a `scheduled_send` projection with their payload,
+  current contact states and effective status. `POST timers/{id}/replacement-preview`
+  validates a complete replacement and returns prepared file metadata;
+  `POST timers/{id}/replace` requires `confirmed: true` and the session-bound,
+  ten-minute token for the exact prepared preview, then atomically creates
+  the reviewed version only while the original is pending and unlinked. Preview
+  accepts at most 30 KiB; confirmation allows additional space for prepared
+  file metadata and the token, but the timer's 64 KiB argument limit still applies.
+  Tokens expire after ten minutes and when the server restarts; preview again
+  before confirming.
+  Both reject unknown or duplicate JSON fields. The Timers
+  page previews the full replacement before confirming it. Cancel and replace
+  report conflicts when another action has already won.
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,
   `…/stop`, `…/rewind` (`{from, content?}`: drop that user message and all

@@ -116,6 +116,9 @@ timers and other allowed schedulable plugin actions.
 On success, the tool returns a timer summary with its ID, status and UTC run
 time, plus the chosen local time and zone; it does not echo the saved message
 payload.
+Each resulting channel message is linked to the claimed timer occurrence;
+the Timers page shows the delivery outcome without changing the tool contract.
+The user can review and replace a pending one-shot send on that page.
 
 The `schedule_send` description tells the agent that a direct request authorizes
 only the user's exact payload. If the agent composed or materially changed the

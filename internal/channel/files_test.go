@@ -240,6 +240,62 @@ func TestSnapshotInsertFailureRollsBackTimer(t *testing.T) {
 	}
 }
 
+// TestReplacementPinsFreshFilesAndRollsBack checks both versioning and atomicity.
+func TestReplacementPinsFreshFilesAndRollsBack(t *testing.T) {
+	f, files := fileFixture(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Minute)
+	service := timers.New(f.client.store.db, f.client, timers.Options{Now: func() time.Time { return now }})
+	in := timers.CreateInput{InstanceID: "mail", Operation: OpSend, Args: []byte(fileArgs("library")),
+		Title: "Send", RunAt: now.Add(time.Hour), CreatedBy: "user"}
+	old, err := service.Create(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files.file.Data = []byte("new approved bytes")
+	prepared, err := f.client.Prepare(ctx, "mail", OpSend, in.Args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files.file.Data = []byte("changed after review")
+	reviewed := in
+	reviewed.Args = prepared.Args
+	if _, err := service.Replace(ctx, old.ID, reviewed); !errors.Is(err, ErrFileChanged) {
+		t.Fatalf("changed file after preview was accepted: %v", err)
+	}
+	if got, err := service.Get(ctx, old.ID); err != nil || got.Status != timers.StatusPending {
+		t.Fatalf("changed source cancelled original: %+v %v", got, err)
+	}
+	files.file.Data = []byte("new approved bytes")
+	if _, err := f.client.store.db.ExecContext(ctx, `CREATE TRIGGER reject_replacement_file BEFORE INSERT ON channel_timer_files
+		WHEN NEW.timer_id != `+fmt.Sprint(old.ID)+` BEGIN SELECT RAISE(FAIL,'snapshot failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Replace(ctx, old.ID, in); err == nil {
+		t.Fatal("snapshot failure did not reject replacement")
+	}
+	if got, err := service.Get(ctx, old.ID); err != nil || got.Status != timers.StatusPending {
+		t.Fatalf("failed replacement cancelled original: %+v %v", got, err)
+	}
+	if _, err := f.client.store.db.ExecContext(ctx, `DROP TRIGGER reject_replacement_file`); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := service.Replace(ctx, old.ID, in)
+	if err != nil || replacement.ID == old.ID {
+		t.Fatalf("replacement: %+v %v", replacement, err)
+	}
+	var oldFile, newFile []byte
+	if err := f.client.store.db.QueryRowContext(ctx, `SELECT data FROM channel_timer_files WHERE timer_id=?`, old.ID).Scan(&oldFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.store.db.QueryRowContext(ctx, `SELECT data FROM channel_timer_files WHERE timer_id=?`, replacement.ID).Scan(&newFile); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(oldFile, newFile) || !bytes.Equal(newFile, files.file.Data) {
+		t.Fatalf("replacement snapshots old=%q new=%q", oldFile, newFile)
+	}
+}
+
 // TestPreparedAttachmentsDoNotExpandMessageText checks that adding snapshot
 // metadata does not make an otherwise bounded timer argument exceed its limit.
 func TestPreparedAttachmentsDoNotExpandMessageText(t *testing.T) {
@@ -365,6 +421,20 @@ func TestPrepareIsReadOnlyAndPendingRecipientCanBeApprovedBeforeDue(t *testing.T
 	if err != nil || len(messages) != 1 || f.eng.count() != 1 {
 		t.Fatalf("sent messages = %+v, %v; calls=%d", messages, err, f.eng.count())
 	}
+	if messages[0].TimerID != timer.ID || messages[0].TimerRunAt != timer.RunAt {
+		t.Fatalf("sent occurrence link = %+v", messages[0])
+	}
+	got, err := service.Get(t.Context(), timer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := f.client.ProjectTimer(t.Context(), got)
+	if err != nil || projected.State != MsgSent || projected.Message == nil || projected.Message.ID != messages[0].ID {
+		t.Fatalf("sent projection = %+v, %v", projected, err)
+	}
+	if _, err := f.client.store.TimerMessage(t.Context(), timer.ID, "other-account", timer.RunAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other account accessed occurrence: %v", err)
+	}
 }
 
 // TestPendingScheduledRecipientIsHeldAtDueTime checks that an unapproved
@@ -420,12 +490,185 @@ func TestPendingScheduledRecipientIsHeldAtDueTime(t *testing.T) {
 		messages[0].Subject != "Hi" || messages[0].Body != "Hello" {
 		t.Fatalf("held message = %+v, %v", messages, err)
 	}
+	if messages[0].TimerID != timer.ID || messages[0].TimerRunAt != timer.RunAt {
+		t.Fatalf("held occurrence link = %+v", messages[0])
+	}
+	got, err := service.Get(ctx, timer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := f.client.ProjectTimer(ctx, got)
+	if err != nil || projected.State != MsgHeld || projected.CanEdit || projected.Message == nil {
+		t.Fatalf("held projection = %+v, %v", projected, err)
+	}
 	if err := f.client.Release(ctx, messages[0].ID); !errors.Is(err, ErrNotReleasable) {
 		t.Fatalf("release without approval = %v", err)
 	}
 	contact, err := f.client.store.Contacts.FindDetail(ctx, "email", "ann@example.com")
 	if err != nil || contact.ID != details[0].ID || contact.Status != StatusPending || f.eng.count() != 0 {
 		t.Fatalf("after due: contact=%+v, err=%v, transport calls=%d", contact, err, f.eng.count())
+	}
+}
+
+// TestRepeatingScheduleKeepsOccurrencesSeparate preserves legacy recurring sends.
+func TestRepeatingScheduleKeepsOccurrencesSeparate(t *testing.T) {
+	f := newFixture(t, "send")
+	ctx := t.Context()
+	start := time.Now().UTC().Truncate(time.Minute)
+	var mu sync.Mutex
+	current := start
+	service := timers.New(f.client.store.db, f.client, timers.Options{Now: func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return current
+	}})
+	timer, err := service.Create(ctx, timers.CreateInput{InstanceID: "mail", Operation: OpSend,
+		Args: []byte(sendArgs), Title: "Repeat", RunAt: start.Add(time.Minute), EverySeconds: 300, CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := f.client.ProjectTimer(ctx, timer)
+	if err != nil || !initial.CanCancel || initial.CanEdit {
+		t.Fatalf("new repeat actions: %+v %v", initial, err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); service.Run(runCtx) }()
+	stop := sync.OnceFunc(func() { cancel(); <-done })
+	defer stop()
+	var next timers.Timer
+	var latest ScheduledMessage
+	for n := 0; n < 2; n++ {
+		mu.Lock()
+		current = start.Add(time.Minute + time.Duration(n)*5*time.Minute)
+		mu.Unlock()
+		service.Kick()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			got, err := service.Get(ctx, timer.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(messages) == n+1 && got.Status == timers.StatusPending && got.RunAt != messages[0].TimerRunAt {
+				for _, message := range messages {
+					if message.TimerID != timer.ID {
+						t.Fatalf("wrong timer link: %+v", message)
+					}
+				}
+				view, err := f.client.ProjectTimer(ctx, got)
+				if err != nil || view.State != timers.StatusPending || view.Latest == nil || view.Latest.Status != MsgHeld ||
+					!view.CanCancel || view.CanEdit || view.Message != nil {
+					t.Fatalf("repeat projection: %+v %v", view, err)
+				}
+				if len(messages) == 2 && messages[0].TimerRunAt == messages[1].TimerRunAt {
+					t.Fatalf("occurrences share run_at: %+v", messages)
+				}
+				next, latest = got, *view.Latest
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("occurrence %d did not finish: %+v %+v", n, got, messages)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	stop()
+	// A pending occurrence already linked to a message must still be protected.
+	if _, err := f.client.store.db.ExecContext(ctx, `UPDATE timers SET run_at = ? WHERE id = ?`, latest.RunAt, timer.ID); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := service.Get(ctx, timer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedView, err := f.client.ProjectTimer(ctx, linked)
+	if err != nil || linkedView.Message == nil || linkedView.CanCancel || linkedView.CanEdit {
+		t.Fatalf("linked occurrence actions: %+v %v", linkedView, err)
+	}
+	if err := service.Cancel(ctx, timer.ID); !errors.Is(err, timers.ErrNotFound) {
+		t.Fatalf("current linked occurrence was cancelled: %v", err)
+	}
+	if _, err := f.client.store.db.ExecContext(ctx, `UPDATE timers SET run_at = ? WHERE id = ?`, next.RunAt, timer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Cancel(ctx, timer.ID); err != nil {
+		t.Fatalf("cancel next occurrence: %v", err)
+	}
+	cancelled, err := service.Get(ctx, timer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.client.ProjectTimer(ctx, cancelled)
+	if err != nil || view.State != timers.StatusCancelled || view.CanCancel || view.CanEdit ||
+		view.Latest == nil || *view.Latest != latest {
+		t.Fatalf("cancelled repeat projection: %+v %v", view, err)
+	}
+	messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+	if err != nil || len(messages) != 2 {
+		t.Fatalf("history after cancellation: %+v %v", messages, err)
+	}
+}
+
+// TestScheduleContactChangesBeforeDue keeps removal unapproved and blocks delivery.
+func TestScheduleContactChangesBeforeDue(t *testing.T) {
+	for _, action := range []string{"remove", "block"} {
+		t.Run(action, func(t *testing.T) {
+			f := newFixture(t, "send")
+			ctx := t.Context()
+			current := time.Now().UTC().Truncate(time.Minute)
+			service := timers.New(f.client.store.db, f.client, timers.Options{Now: func() time.Time { return current }})
+			timer, err := service.Create(ctx, timers.CreateInput{InstanceID: "mail", Operation: OpSend,
+				Args: []byte(sendArgs), Title: "Send", RunAt: current.Add(time.Hour), CreatedBy: "agent"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail, err := f.client.store.Contacts.FindDetail(ctx, "email", "ann@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "remove" {
+				err = f.client.store.Contacts.DeleteDetail(ctx, detail.ID)
+			} else {
+				err = f.client.store.Contacts.SetDetail(ctx, detail.ID, StatusBlocked, false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			current = current.Add(time.Hour)
+			runCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { defer close(done); service.Run(runCtx) }()
+			defer func() { cancel(); <-done }()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				got, err := service.Get(ctx, timer.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Status != timers.StatusPending && got.Status != timers.StatusRunning {
+					want := timers.StatusDone
+					if action == "block" {
+						want = timers.StatusFailed
+					}
+					if got.Status != want || f.eng.count() != 0 {
+						t.Fatalf("contact change result: %+v calls=%d", got, f.eng.count())
+					}
+					messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+					if err != nil || (action == "remove" && len(messages) != 1) || (action == "block" && len(messages) != 0) {
+						t.Fatalf("held messages: %+v %v", messages, err)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("timer did not finish")
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
 	}
 }
 

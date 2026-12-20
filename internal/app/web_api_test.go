@@ -36,6 +36,7 @@ func TestAPIRequiresLogin(t *testing.T) {
 		{"POST", "/api/workers/abc/guidance"}, {"GET", "/api/status"}, {"GET", "/api/people"}, {"POST", "/api/people"},
 		{"GET", "/api/contact-changes"}, {"GET", "/api/channel-messages"}, {"POST", "/api/channel-messages/1/discard"},
 		{"POST", "/api/channel-messages/1/release"}, {"GET", "/api/timers"}, {"DELETE", "/api/timers/1"},
+		{"POST", "/api/timers/1/replacement-preview"}, {"POST", "/api/timers/1/replace"},
 	}
 	for _, call := range calls {
 		if res, _ := c.raw(call[0], call[1], marker, "{}"); res.StatusCode != http.StatusUnauthorized {

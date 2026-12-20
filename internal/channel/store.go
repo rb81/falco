@@ -77,6 +77,8 @@ type Message struct {
 	Verdict        string `json:"verdict,omitempty"`
 	// ConversationID is the chat whose agent wrote the message, when known.
 	ConversationID string `json:"conversation_id,omitempty"`
+	TimerID        int64  `json:"timer_id,omitempty"`
+	TimerRunAt     string `json:"timer_run_at,omitempty"`
 	CreatedAt      string `json:"created_at"`
 	UpdatedAt      string `json:"updated_at"`
 }
@@ -100,12 +102,12 @@ func NewKey() string {
 	return hex.EncodeToString(b)
 }
 
-const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at, attachments_json`
+const messageCols = `id, plugin_id, instance_id, direction, status, recipients_json, subject, body, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at, attachments_json, COALESCE(timer_id, 0), COALESCE(timer_run_at, '')`
 
 func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 	var m Message
 	var rec, files string
-	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.ReplyTo, &m.Auth, &m.CreatedAt, &m.UpdatedAt, &files)
+	err := sc.Scan(&m.ID, &m.PluginID, &m.InstanceID, &m.Direction, &m.Status, &rec, &m.Subject, &m.Body, &m.ThreadID, &m.ProviderRef, &m.IdempotencyKey, &m.Detail, &m.Verdict, &m.ConversationID, &m.ReplyTo, &m.Auth, &m.CreatedAt, &m.UpdatedAt, &files, &m.TimerID, &m.TimerRunAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
@@ -139,9 +141,25 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, string(files), m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, m.Auth, ts, ts)
+	var timerID, timerRunAt any
+	if m.TimerID != 0 || m.TimerRunAt != "" {
+		var count int
+		if m.TimerID <= 0 || m.TimerRunAt == "" || m.Direction != "out" {
+			return 0, fmt.Errorf("channel: invalid timer occurrence")
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM timers
+			WHERE id = ? AND instance_id = ? AND operation = ? AND status = 'running' AND run_at = ?`,
+			m.TimerID, m.InstanceID, OpSend, m.TimerRunAt).Scan(&count); err != nil {
+			return 0, err
+		}
+		if count != 1 {
+			return 0, fmt.Errorf("channel: timer occurrence is no longer active")
+		}
+		timerID, timerRunAt = m.TimerID, m.TimerRunAt
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at, timer_id, timer_run_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.PluginID, m.InstanceID, m.Direction, m.Status, string(rec), m.Subject, m.Body, string(files), m.ThreadID, m.ProviderRef, m.IdempotencyKey, m.Detail, m.Verdict, m.ConversationID, m.ReplyTo, m.Auth, ts, ts, timerID, timerRunAt)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return 0, ErrDuplicate
@@ -170,6 +188,20 @@ func (s *Store) GetMessage(ctx context.Context, id int64) (Message, error) {
 // MessageByKey loads a message by idempotency key.
 func (s *Store) MessageByKey(ctx context.Context, key string) (Message, error) {
 	return scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM channel_messages WHERE idempotency_key = ?`, key))
+}
+
+// TimerMessage loads one occurrence only when both the timer and account match.
+func (s *Store) TimerMessage(ctx context.Context, timerID int64, instanceID, runAt string) (Message, error) {
+	return scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM channel_messages
+		WHERE timer_id = ? AND instance_id = ? AND direction = 'out' AND timer_run_at = ?`,
+		timerID, instanceID, runAt))
+}
+
+// LatestTimerMessage loads the latest recorded occurrence of one account's timer.
+func (s *Store) LatestTimerMessage(ctx context.Context, timerID int64, instanceID string) (Message, error) {
+	return scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM channel_messages
+		WHERE timer_id = ? AND instance_id = ? AND direction = 'out'
+		ORDER BY timer_run_at DESC, id DESC LIMIT 1`, timerID, instanceID))
 }
 
 // ListMessages returns messages, newest first. Empty filters match everything.

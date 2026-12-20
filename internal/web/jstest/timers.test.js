@@ -1,0 +1,92 @@
+// These DOM tests exercise scheduled-message review, safe text and controls.
+"use strict";
+const fs = require("fs"), path = require("path"), vm = require("vm");
+let JSDOM;
+try {
+  const base = process.env.FALCO_JSDOM ? require("module").createRequire(path.join(process.env.FALCO_JSDOM, "x.js")) : require;
+  ({ JSDOM } = base("jsdom"));
+} catch (_) { console.log("skipped: jsdom is not installed"); process.exit(0); }
+const dom = new JSDOM('<!doctype html><body><main></main><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { runScripts: "outside-only" });
+const w = dom.window, ctx = dom.getInternalVMContext(), dir = path.join(__dirname, "..", "static");
+w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+Object.defineProperty(w, "innerWidth", { value: 320, writable: true });
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "pages.js"]) {
+  new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
+}
+const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
+let checks = 0;
+function check(ok, what) { checks++; if (!ok) throw new Error(what); }
+function button(text, root = w.document) { return [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === text); }
+
+(async () => {
+  const message = { recipients: [{ identifier: "person@example.org", identifier_type: "email", role: "bcc", contact_status: "pending" }],
+    subject: "<img src=x onerror=alert(1)>", body: "Exact body", attachments: [{ name: "test.txt", mime: "text/plain", size: 3, source: "library", id: "1", sha256: "abc" }],
+    account: "Primary", state: "pending", can_edit: true, can_cancel: true };
+  const timer = { id: 1, title: "Later", instance_id: "mail", operation: "send", status: "pending", run_at: "2030-01-01T10:00:00Z",
+    local_time: "2030-01-01T05:00", time_zone: "America/New_York", args: { recipients: message.recipients, subject: message.subject, body: message.body }, scheduled_send: message };
+  const calls = [];
+  w.api = async (method, url, data) => {
+    calls.push({ method, url, data });
+    if (url === "/api/timers") return { ok: true, data: { timers: [timer] } };
+    if (url.startsWith("/api/people")) return { ok: true, data: { people: [], more: false } };
+    if (url === "/api/contact-changes?status=pending") return { ok: true, data: { changes: [] } };
+    if (url.startsWith("/api/channel-messages")) return { ok: true, data: { messages: [] } };
+    if (url === "/api/models") return { ok: true, data: { roles: {} } };
+    if (url === "/api/channels") return { ok: true, data: { channels: [{ id: "mail", name: "Primary", enabled: true, tools: ["send"] }] } };
+    if (url.endsWith("/replacement-preview")) return { ok: true, data: { message: data.message, schedule: message, title: data.title, run_at: timer.run_at, review_token: "review" } };
+    if (url.endsWith("/replace")) return { ok: false, data: { error: "Schedule already started" } };
+    if (method === "DELETE") return { ok: false, data: { error: "Already started" } };
+    throw new Error("unexpected request " + method + " " + url);
+  };
+  w.coreSections(w.document.querySelector("main"), ["timers"]);
+  await wait();
+  const main = w.document.querySelector("main");
+  check(main.textContent.includes("BCC: person@example.org") && main.textContent.includes("pending"), "recipient role and trust are visible");
+  check(main.textContent.includes("UTC-05:00") && main.textContent.includes("America/New_York") && main.textContent.includes("test.txt") && main.textContent.includes("Exact body"), "stored time, offset, file and body are visible");
+  check(main.textContent.includes("<img") && !main.querySelector("img"), "untrusted subject is text, not markup");
+  check(button("Edit or reschedule") && button("Cancel schedule"), "pending schedule offers both actions");
+  button("Edit or reschedule").focus();
+  check(w.document.activeElement === button("Edit or reschedule"), "edit is keyboard focusable at 320px");
+  button("Edit or reschedule").click();
+  await wait();
+  const form = w.document.querySelector("dialog form");
+  check(!!form, "edit opens a form");
+  form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  check(w.document.activeElement.textContent === "Review the complete replacement", "preview receives keyboard focus");
+  check(!calls.some((c) => c.url.endsWith("/replace")), "preview does not replace the schedule");
+  check(button("Confirm replacement"), "preview requires explicit confirmation");
+  button("Confirm replacement").click();
+  await wait();
+  check(calls.find((c) => c.url.endsWith("/replace")).data.review_token === "review", "confirmation includes the reviewed snapshot token");
+  check(w.document.querySelector("dialog .notice.bad").textContent.includes("Schedule already started"), "replacement race error stays inline");
+  w.document.querySelector("dialog").dispatchEvent(new w.Event("cancel", { cancelable: true }));
+  await wait();
+  button("Cancel schedule").click();
+  await wait();
+  check(w.document.querySelector("dialog").textContent.includes("Exact body"), "cancellation shows the complete message");
+  button("Cancel schedule", w.document.querySelector("dialog")).click();
+  await wait(); await wait();
+  check(main.querySelector(".notice.bad").textContent.includes("Already started"), "cancellation error stays inline");
+  message.can_edit = false; message.can_cancel = true;
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  check(!button("Edit or reschedule", main) && button("Cancel schedule", main), "pending legacy repeat remains cancellable");
+  message.state = "uncertain"; message.can_edit = false; message.can_cancel = false;
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  check(main.textContent.includes("Outcome uncertain") && !button("Edit or reschedule", main) && !button("Cancel schedule", main), "uncertain schedule has no retry or cancellation");
+  check(![...main.querySelectorAll("button")].some((b) => /retry/i.test(b.textContent)), "no retry is offered");
+  for (const [state, label] of [["sending", "Sending"], ["sent", "Sent"], ["held", "Held — contact approval needed"],
+    ["failed", "Failed"], ["missed", "Missed"], ["cancelled", "Cancelled"], ["discarded", "Discarded"]]) {
+    message.state = state;
+    w.document.dispatchEvent(new w.Event("review-changed"));
+    await wait();
+    check(main.textContent.includes(label) && !button("Edit or reschedule", main) && !button("Cancel schedule", main),
+      state + " shows a text state without pending actions");
+    if (state === "held") check(main.querySelector('a[href="#/review"]') && main.querySelector('a[href="#/contacts"]'), "held message links to Review and Contacts");
+  }
+  console.log("timers.test.js: " + checks + " checks passed");
+  process.exit(0);
+})().catch((e) => { console.error(e.stack || e); process.exit(1); });

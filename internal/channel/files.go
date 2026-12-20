@@ -238,12 +238,28 @@ func (c *Client) Prepare(ctx context.Context, instanceID, op string, args []byte
 	if err := json.Unmarshal(args, &fields); err != nil {
 		return timers.Prepared{}, err
 	}
+	changed := false
+	var originalSubject string
+	if subject, ok := fields["subject"]; ok {
+		_ = json.Unmarshal(subject, &originalSubject)
+	}
+	if m.ReplyTo != 0 && originalSubject != m.Subject {
+		subject, err := json.Marshal(m.Subject)
+		if err != nil {
+			return timers.Prepared{}, err
+		}
+		fields["subject"] = subject
+		changed = true
+	}
 	if len(m.Attachments) > 0 {
 		files, err := json.Marshal(m.Attachments)
 		if err != nil {
 			return timers.Prepared{}, err
 		}
 		fields["attachments"] = files
+		changed = true
+	}
+	if changed {
 		prepared.Args, err = marshalRawFields(fields)
 		if err != nil {
 			return timers.Prepared{}, err

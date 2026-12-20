@@ -43,7 +43,7 @@ func TestV57PreservesLegacyTimers(t *testing.T) {
 			t.Fatalf("legacy timer changed: %q %q %q %q", runAt, local, zone, args)
 		}
 		var version int
-		if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 57 {
+		if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != CurrentSchemaVersion {
 			t.Fatalf("version = %d, %v", version, err)
 		}
 		if err := db.Close(); err != nil {

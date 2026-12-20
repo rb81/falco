@@ -22,6 +22,9 @@ details in the same transaction as the timer and attachment snapshots.
 Preparation is read-only, preserves any existing status, and rejects a
 recipient that is blocked when the timer is persisted. Approval before the due
 time only changes the contact; it does not send the message early.
+Removing a pending address before the due time leaves it unapproved; the send
+is held when it runs. Blocking it before then prevents delivery. The Timers
+page shows current contact states and links here.
 
 ## Agent tools
 

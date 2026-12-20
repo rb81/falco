@@ -88,12 +88,23 @@ type Preparer interface {
 	Prepare(context.Context, string, string, []byte) (Prepared, error)
 }
 
-type timerIDKey struct{}
+type occurrenceKey struct{}
+
+// Occurrence identifies the persisted timer and the run time that was claimed.
+type Occurrence struct {
+	ID    int64
+	RunAt string
+}
 
 // TimerID identifies the currently executing persisted timer, or zero otherwise.
 func TimerID(ctx context.Context) int64 {
-	id, _ := ctx.Value(timerIDKey{}).(int64)
-	return id
+	return TimerOccurrence(ctx).ID
+}
+
+// TimerOccurrence returns the trusted claimed timer occurrence, if one exists.
+func TimerOccurrence(ctx context.Context) Occurrence {
+	occurrence, _ := ctx.Value(occurrenceKey{}).(Occurrence)
+	return occurrence
 }
 
 // Options configure a Service.
@@ -266,6 +277,19 @@ type CreateInput struct {
 
 // Create validates and stores a timer.
 func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
+	return s.create(ctx, in, 0)
+}
+
+// Replace atomically cancels a pending, unlinked timer and creates its replacement.
+func (s *Service) Replace(ctx context.Context, id int64, in CreateInput) (Timer, error) {
+	if id <= 0 || in.InstanceID == "" || in.EverySeconds != 0 {
+		return Timer{}, ErrInvalid
+	}
+	return s.create(ctx, in, id)
+}
+
+// create validates and prepares outside the transaction, then writes one version.
+func (s *Service) create(ctx context.Context, in CreateInput, replaceID int64) (Timer, error) {
 	now := s.opts.Now()
 	if in.CreatedBy != "agent" && in.CreatedBy != "user" {
 		return Timer{}, fmt.Errorf("%w: created_by", ErrInvalid)
@@ -327,6 +351,20 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
 		return Timer{}, err
 	}
 	defer tx.Rollback()
+	if replaceID != 0 {
+		res, err := tx.ExecContext(ctx, `UPDATE timers SET status = 'cancelled', updated_at = ?
+			WHERE id = ? AND status = 'pending' AND instance_id IS NOT NULL AND operation = ? AND every_seconds = 0
+			AND NOT EXISTS (SELECT 1 FROM channel_messages WHERE timer_id = timers.id)`,
+			stamp(s.opts.Now()), replaceID, op)
+		if err != nil {
+			return Timer{}, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return Timer{}, err
+		} else if n != 1 {
+			return Timer{}, fmt.Errorf("%w: timer cannot be replaced", ErrNotFound)
+		}
+	}
 	var pending int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM timers WHERE status = 'pending'`).Scan(&pending); err != nil {
 		return Timer{}, err
@@ -411,7 +449,8 @@ func (s *Service) List(ctx context.Context, pendingOnly bool, limit int) ([]Time
 
 // Cancel stops a pending timer.
 func (s *Service) Cancel(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'`, stamp(s.opts.Now()), id)
+	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'
+		AND NOT EXISTS (SELECT 1 FROM channel_messages WHERE timer_id = timers.id AND timer_run_at = timers.run_at)`, stamp(s.opts.Now()), id)
 	if err != nil {
 		return err
 	}
@@ -482,10 +521,18 @@ func (s *Service) fire(ctx context.Context, t Timer) {
 	now := s.opts.Now()
 	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
 	if now.Sub(runAt) > s.opts.Grace {
-		s.finish(ctx, t, StatusMissed, "Falco was not running at the scheduled time.")
+		const detail = "Falco was not running at the scheduled time."
+		if t.EverySeconds > 0 {
+			next := nextOccurrence(t, now)
+			_, _ = s.db.ExecContext(ctx, `UPDATE timers SET run_at = ?, detail = ?, updated_at = ?
+				WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(next), detail, stamp(now), t.ID, t.RunAt)
+		} else {
+			_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'missed', detail = ?, updated_at = ?
+				WHERE id = ? AND status = 'pending' AND run_at = ?`, detail, stamp(now), t.ID, t.RunAt)
+		}
 		return
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending'`, stamp(now), t.ID)
+	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(now), t.ID, t.RunAt)
 	if err != nil {
 		return
 	}
@@ -500,7 +547,7 @@ func (s *Service) fire(ctx context.Context, t Timer) {
 	} else if s.perf == nil {
 		runErr = errors.New("no adapter can run scheduled operations")
 	} else {
-		runCtx := context.WithValue(ctx, timerIDKey{}, t.ID)
+		runCtx := context.WithValue(ctx, occurrenceKey{}, Occurrence{ID: t.ID, RunAt: t.RunAt})
 		_, runErr = s.perf.Perform(runCtx, t.InstanceID, t.Operation, t.Args, fmt.Sprintf("timer-%d-%s", t.ID, t.RunAt))
 	}
 	switch {
@@ -536,6 +583,16 @@ func (s *Service) tell(ctx context.Context, t Timer, text string) {
 	}
 }
 
+// nextOccurrence skips every elapsed repeat without running it late.
+func nextOccurrence(t Timer, now time.Time) time.Time {
+	every := time.Duration(t.EverySeconds) * time.Second
+	next, _ := time.Parse(time.RFC3339, t.RunAt)
+	for !next.After(now) {
+		next = next.Add(every)
+	}
+	return next
+}
+
 // finish records an outcome. A repeating timer that did not end uncertain goes
 // back to pending at its next future occurrence; missed occurrences are
 // skipped, never run late.
@@ -545,11 +602,7 @@ func (s *Service) finish(ctx context.Context, t Timer, status, detail string) {
 	}
 	now := s.opts.Now()
 	if t.EverySeconds > 0 && status != StatusUncertain {
-		every := time.Duration(t.EverySeconds) * time.Second
-		next, _ := time.Parse(time.RFC3339, t.RunAt)
-		for !next.After(now) {
-			next = next.Add(every)
-		}
+		next := nextOccurrence(t, now)
 		_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'pending', run_at = ?, detail = ?, updated_at = ? WHERE id = ?`, stamp(next), detail, stamp(now), t.ID)
 		return
 	}

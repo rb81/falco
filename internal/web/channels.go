@@ -7,11 +7,19 @@
 package web
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"falco/internal/channel"
 	"falco/internal/contacts"
@@ -33,6 +41,8 @@ func (s *Server) channelRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/channel-messages/{id}/discard", s.discardMessage)
 	m.HandleFunc("GET /api/timers", s.getTimers)
 	m.HandleFunc("DELETE /api/timers/{id}", s.cancelTimer)
+	m.HandleFunc("POST /api/timers/{id}/replacement-preview", s.previewTimerReplacement)
+	m.HandleFunc("POST /api/timers/{id}/replace", s.replaceTimer)
 }
 
 // channelView is one messaging account with its level, health and tools.
@@ -380,7 +390,292 @@ func (s *Server) getTimers(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not load timers")
 		return
 	}
-	s.json(w, http.StatusOK, map[string]any{"timers": list})
+	type timerView struct {
+		timers.Timer
+		ScheduledSend *channel.ScheduledView `json:"scheduled_send,omitempty"`
+	}
+	out := make([]timerView, 0, len(list))
+	for _, timer := range list {
+		timer.Detail = s.redact(timer.Detail)
+		view := timerView{Timer: timer}
+		if timer.InstanceID != "" && timer.Operation == channel.OpSend {
+			_, err := s.instanceOf(r.Context(), timer.InstanceID, channel.Adapter)
+			if err == nil {
+				projected, err := s.d.Channel.ProjectTimer(r.Context(), timer)
+				if err != nil {
+					s.fail(w, http.StatusInternalServerError, "could not load scheduled message details")
+					return
+				}
+				view.ScheduledSend = &projected
+			}
+		}
+		out = append(out, view)
+	}
+	s.json(w, http.StatusOK, map[string]any{"timers": out})
+}
+
+// replacementIn contains a complete, explicitly reviewed replacement.
+type replacementIn struct {
+	AccountID   string          `json:"account_id"`
+	Title       string          `json:"title"`
+	LocalTime   string          `json:"local_time"`
+	TimeZone    string          `json:"time_zone"`
+	Fold        string          `json:"fold"`
+	Message     json.RawMessage `json:"message"`
+	Confirmed   bool            `json:"confirmed"`
+	ReviewToken string          `json:"review_token"`
+}
+
+// replacementSignature binds an expiring preview to its session and exact content.
+func (s *Server) replacementSignature(r *http.Request, id int64, in replacementIn, runAt string, expires int64) ([]byte, error) {
+	cookie, err := r.Cookie(s.cookie)
+	if err != nil || cookie.Value == "" {
+		return nil, errors.New("missing session")
+	}
+	var message any
+	decoder := json.NewDecoder(bytes.NewReader(in.Message))
+	decoder.UseNumber()
+	if err := decoder.Decode(&message); err != nil {
+		return nil, err
+	}
+	bound, err := json.Marshal(struct {
+		ID      int64  `json:"id"`
+		Session string `json:"session"`
+		Expires int64  `json:"expires"`
+		Account string `json:"account"`
+		Title   string `json:"title"`
+		Local   string `json:"local"`
+		Zone    string `json:"zone"`
+		Fold    string `json:"fold"`
+		RunAt   string `json:"run_at"`
+		Message any    `json:"message"`
+	}{id, cookie.Value, expires, in.AccountID, in.Title, in.LocalTime, in.TimeZone, in.Fold, runAt, message})
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, s.reviewKey[:])
+	_, _ = mac.Write(bound)
+	return mac.Sum(nil), nil
+}
+
+// replacementToken creates a short-lived proof of the prepared review.
+func (s *Server) replacementToken(r *http.Request, id int64, in replacementIn, runAt string) (string, error) {
+	expires := time.Now().Add(10 * time.Minute).Unix()
+	signature, err := s.replacementSignature(r, id, in, runAt, expires)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(expires, 10) + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+// validReplacementToken rejects changed, expired, restarted or cross-session previews.
+func (s *Server) validReplacementToken(r *http.Request, id int64, in replacementIn, runAt string) bool {
+	parts := strings.Split(in.ReviewToken, ".")
+	if len(parts) != 2 {
+		return false
+	}
+	expires, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || expires <= time.Now().Unix() || expires > time.Now().Add(10*time.Minute).Unix() {
+		return false
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	want, err := s.replacementSignature(r, id, in, runAt, expires)
+	return err == nil && hmac.Equal(signature, want)
+}
+
+// uniqueJSONValue rejects repeated object keys and excessive nesting before decoding.
+func uniqueJSONValue(dec *json.Decoder, depth int) error {
+	if depth > 64 {
+		return errors.New("JSON nesting too deep")
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		keys := map[string]bool{}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok || keys[name] {
+				return errors.New("duplicate or invalid object key")
+			}
+			keys[name] = true
+			if err := uniqueJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := uniqueJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("invalid JSON value")
+	}
+	_, err = dec.Token()
+	return err
+}
+
+// replacementInput checks the old schedule and prepares the complete new payload.
+func (s *Server) replacementInput(w http.ResponseWriter, r *http.Request) (timers.Timer, replacementIn, timers.CreateInput, bool) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return timers.Timer{}, replacementIn{}, timers.CreateInput{}, false
+	}
+	limit := int64(30 << 10)
+	if strings.HasSuffix(r.URL.Path, "/replace") {
+		// Prepared file metadata and the review token can enlarge a valid preview.
+		limit = timers.MaxArgsBytes + 4096
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			s.fail(w, http.StatusRequestEntityTooLarge, "request too large")
+		} else {
+			s.fail(w, http.StatusBadRequest, "invalid request")
+		}
+		return timers.Timer{}, replacementIn{}, timers.CreateInput{}, false
+	}
+	if err := uniqueJSONValue(json.NewDecoder(bytes.NewReader(raw)), 0); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body")
+		return timers.Timer{}, replacementIn{}, timers.CreateInput{}, false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var in replacementIn
+	if !s.readJSON(w, r, &in) {
+		return timers.Timer{}, in, timers.CreateInput{}, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(in.Message, &fields); err != nil || fields == nil {
+		s.fail(w, http.StatusBadRequest, "a message object is required")
+		return timers.Timer{}, in, timers.CreateInput{}, false
+	}
+	for _, name := range []string{"recipients", "attachments"} {
+		var encoded string
+		if field, ok := fields[name]; ok && json.Unmarshal(field, &encoded) == nil {
+			dec := json.NewDecoder(strings.NewReader(encoded))
+			if err := uniqueJSONValue(dec, 0); err != nil {
+				s.fail(w, http.StatusBadRequest, "invalid message array")
+				return timers.Timer{}, in, timers.CreateInput{}, false
+			}
+			if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+				s.fail(w, http.StatusBadRequest, "invalid message array")
+				return timers.Timer{}, in, timers.CreateInput{}, false
+			}
+		}
+	}
+	old, err := s.d.Timers.Get(r.Context(), id)
+	if err != nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return old, in, timers.CreateInput{}, false
+	}
+	if old.Operation != channel.OpSend || old.InstanceID == "" {
+		s.fail(w, http.StatusNotFound, "not found")
+		return old, in, timers.CreateInput{}, false
+	}
+	projected, err := s.d.Channel.ProjectTimer(r.Context(), old)
+	if err != nil || !projected.CanEdit {
+		s.fail(w, http.StatusConflict, "this schedule can no longer be replaced")
+		return old, in, timers.CreateInput{}, false
+	}
+	if _, err := s.instanceOf(r.Context(), in.AccountID, channel.Adapter); err != nil {
+		s.fail(w, http.StatusBadRequest, "choose an available channel account")
+		return old, in, timers.CreateInput{}, false
+	}
+	in.Title = strings.Join(strings.Fields(in.Title), " ")
+	if in.Title == "" || len(in.Title) > timers.MaxTitle || !utf8.ValidString(in.Title) {
+		s.fail(w, http.StatusBadRequest, "a title of at most 200 bytes is required")
+		return old, in, timers.CreateInput{}, false
+	}
+	if in.TimeZone == "" {
+		s.fail(w, http.StatusBadRequest, "an IANA time zone is required")
+		return old, in, timers.CreateInput{}, false
+	}
+	resolved, err := s.d.Timers.ResolveLocal(in.LocalTime, in.TimeZone, in.Fold)
+	if err != nil {
+		msg := "choose a valid future local time, time zone and clock-change occurrence"
+		switch {
+		case errors.Is(err, timers.ErrLocalTimeGap):
+			msg = "this local time does not exist because the clock changes; choose another time"
+		case errors.Is(err, timers.ErrLocalTimeAmbiguous) && len(resolved.Candidates) == 2:
+			msg = "choose first (" + resolved.Candidates[0].Format(time.RFC3339) + ") or second (" + resolved.Candidates[1].Format(time.RFC3339) + ")"
+		case errors.Is(err, timers.ErrLocalTimeRange):
+			msg = "choose a future time within 366 days"
+		}
+		s.fail(w, http.StatusBadRequest, msg)
+		return old, in, timers.CreateInput{}, false
+	}
+	input := timers.CreateInput{ConversationID: old.ConversationID, InstanceID: in.AccountID, Operation: channel.OpSend,
+		Title: in.Title, Args: in.Message, RunAt: resolved.RunAt, LocalTime: resolved.LocalTime, TimeZone: resolved.TimeZone, CreatedBy: "user"}
+	return old, in, input, true
+}
+
+// previewTimerReplacement validates and displays the newly prepared snapshot.
+func (s *Server) previewTimerReplacement(w http.ResponseWriter, r *http.Request) {
+	old, request, in, ok := s.replacementInput(w, r)
+	if !ok {
+		return
+	}
+	prepared, err := s.d.Channel.Prepare(r.Context(), in.InstanceID, in.Operation, in.Args)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "the account, recipients or attachments cannot be used; check their settings and try again")
+		return
+	}
+	if len(prepared.Args) > timers.MaxArgsBytes {
+		s.fail(w, http.StatusBadRequest, "the prepared message is too large")
+		return
+	}
+	request.Title, request.Message = in.Title, prepared.Args
+	token, err := s.replacementToken(r, old.ID, request, in.RunAt.UTC().Format(time.RFC3339))
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not prepare this review")
+		return
+	}
+	view, err := s.d.Channel.ProjectTimer(r.Context(), timers.Timer{InstanceID: in.InstanceID, Operation: in.Operation,
+		Args: prepared.Args, Status: timers.StatusPending, RunAt: in.RunAt.UTC().Format("2006-01-02T15:04:05Z")})
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "could not prepare this message")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"message": json.RawMessage(prepared.Args), "schedule": view, "run_at": in.RunAt, "title": in.Title, "review_token": token})
+}
+
+// replaceTimer creates the reviewed version only if the original is still pending.
+func (s *Server) replaceTimer(w http.ResponseWriter, r *http.Request) {
+	old, request, in, ok := s.replacementInput(w, r)
+	if !ok {
+		return
+	}
+	if !request.Confirmed || !s.validReplacementToken(r, old.ID, request, in.RunAt.UTC().Format(time.RFC3339)) {
+		s.fail(w, http.StatusBadRequest, "review and confirm the complete replacement")
+		return
+	}
+	timer, err := s.d.Timers.Replace(r.Context(), old.ID, in)
+	if err != nil {
+		if errors.Is(err, timers.ErrNotFound) {
+			s.fail(w, http.StatusConflict, "this schedule can no longer be replaced")
+		} else {
+			s.fail(w, http.StatusBadRequest, "the replacement was not saved; check the time, account, recipients and attachments")
+		}
+		return
+	}
+	s.json(w, http.StatusCreated, map[string]any{"id": timer.ID, "run_at": timer.RunAt})
 }
 
 // cancelTimer stops a pending timer.

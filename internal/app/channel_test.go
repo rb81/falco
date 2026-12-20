@@ -134,6 +134,116 @@ throw new Error('not executed');`)
 	}
 }
 
+// TestScheduleReplacementAPI checks reviewed replacement and stale-writer rejection.
+func TestScheduleReplacementAPI(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	ctx := context.Background()
+	c.must(http.StatusNoContent, "POST", "/api/plugins/smtp/install", nil)
+	c.must(http.StatusCreated, "POST", "/api/channels", map[string]any{
+		"id": "mail", "name": "Mail", "plugin_id": "smtp", "approve": true, "access": "send",
+		"settings": map[string]any{"host": "mail.invalid", "port": 465, "security": "tls",
+			"username": "me", "password": "example-password", "from_address": "me@example.com"},
+	})
+	old, err := s.app.timers.Create(ctx, timers.CreateInput{InstanceID: "mail", Operation: "send",
+		Args:  []byte(`{"recipients":[{"identifier":"new@example.com","role":"to"}],"subject":"old","body":"old text"}`),
+		Title: "Old", RunAt: time.Now().Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/timers/" + strconv.FormatInt(old.ID, 10)
+	headers := map[string]string{"X-Falco-Request": "1", "Origin": c.origin, "Content-Type": "application/json"}
+	if res, _ := c.raw("POST", path+"/replacement-preview", headers, "{}"); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("preview without CSRF: %d", res.StatusCode)
+	}
+	headers["X-Falco-CSRF"] = c.csrf
+	headers["Origin"] = "https://other.invalid"
+	if res, _ := c.raw("POST", path+"/replace", headers, "{}"); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("replacement with foreign origin: %d", res.StatusCode)
+	}
+	headers["Origin"] = c.origin
+	for _, invalid := range []string{
+		`{"account_id":"mail","account_id":"mail"}`,
+		`{"message":{"body":"one","body":"two"}}`,
+		`{"message":{"recipients":"[{\"identifier\":\"a\",\"identifier\":\"b\"}]"}}`,
+		`{"unknown":true}`,
+		`{} {}`,
+	} {
+		if res, _ := c.raw("POST", path+"/replacement-preview", headers, invalid); res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid JSON accepted (%s): %d", invalid, res.StatusCode)
+		}
+	}
+	if res, _ := c.raw("POST", path+"/replacement-preview", headers, `{"message":"`+strings.Repeat("x", 31<<10)+`"}`); res.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized preview: %d", res.StatusCode)
+	}
+	preview := map[string]any{
+		"account_id": "mail", "title": "New", "local_time": time.Now().UTC().Add(2 * time.Hour).Format("2006-01-02T15:04"),
+		"time_zone": "UTC", "fold": "",
+		"message": map[string]any{"recipients": []map[string]string{{"identifier": "new@example.com", "role": "to"}},
+			"subject": "new", "body": "new text"},
+	}
+	view := c.must(http.StatusOK, "GET", "/api/timers", nil)
+	if !strings.Contains(view, `"scheduled_send"`) || !strings.Contains(view, `"contact_status":"pending"`) ||
+		!strings.Contains(view, `"body":"old text"`) || strings.Contains(view, "example-password") {
+		t.Fatalf("timer projection: %s", view)
+	}
+	c.must(http.StatusBadRequest, "POST", path+"/replace", preview)
+	preview["confirmed"] = true
+	c.must(http.StatusBadRequest, "POST", path+"/replace", preview)
+	delete(preview, "confirmed")
+	out := c.must(http.StatusOK, "POST", path+"/replacement-preview", preview)
+	var reviewed struct {
+		Message     json.RawMessage `json:"message"`
+		ReviewToken string          `json:"review_token"`
+	}
+	if err := json.Unmarshal([]byte(out), &reviewed); err != nil || len(reviewed.Message) == 0 || reviewed.ReviewToken == "" {
+		t.Fatalf("preview: %s %v", out, err)
+	}
+	preview["message"] = reviewed.Message
+	preview["review_token"] = reviewed.ReviewToken
+	preview["confirmed"] = true
+	preview["title"] = "Changed after review"
+	c.must(http.StatusBadRequest, "POST", path+"/replace", preview)
+	preview["title"] = "New"
+	c.must(http.StatusCreated, "POST", path+"/replace", preview)
+	c.must(http.StatusConflict, "POST", path+"/replace", preview)
+	pending, err := s.app.timers.List(ctx, true, 200)
+	if err != nil || len(pending) != 1 || pending[0].ID == old.ID || !strings.Contains(string(pending[0].Args), "new text") {
+		t.Fatalf("pending replacements: %+v %v", pending, err)
+	}
+	after, err := s.app.timers.Get(ctx, old.ID)
+	if err != nil || after.Status != timers.StatusCancelled {
+		t.Fatalf("original timer: %+v %v", after, err)
+	}
+	if _, err := s.app.DB.ExecContext(ctx, `UPDATE timers SET status='running' WHERE id=?`, pending[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	message := channel.Message{PluginID: "smtp", InstanceID: "mail", Direction: "out", Status: channel.MsgHeld,
+		Recipients:     []channel.Recipient{{Identifier: "new@example.com", IdentifierType: "email", Role: "to"}},
+		IdempotencyKey: "retained-message", TimerID: pending[0].ID, TimerRunAt: pending[0].RunAt}
+	wrong := message
+	wrong.InstanceID = "another-account"
+	if _, err := s.app.channel.Records().CreateMessage(ctx, wrong); err == nil {
+		t.Fatal("cross-account timer association accepted")
+	}
+	wrong = message
+	wrong.TimerRunAt = old.RunAt
+	if _, err := s.app.channel.Records().CreateMessage(ctx, wrong); err == nil {
+		t.Fatal("wrong timer occurrence accepted")
+	}
+	messageID, err := s.app.channel.Records().CreateMessage(ctx, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.must(http.StatusNoContent, "DELETE", "/api/channels/mail", nil)
+	retained, err := s.app.channel.Records().GetMessage(ctx, messageID)
+	if err != nil || retained.TimerID != 0 || retained.Status != channel.MsgHeld {
+		t.Fatalf("message history after account deletion: %+v %v", retained, err)
+	}
+}
+
 // TestChannelFlow installs the SMTP plugin, adds an account, sends to an
 // unknown recipient, and walks the contact and message approval flow.
 func TestChannelFlow(t *testing.T) {

@@ -48,6 +48,11 @@ failures in plain words without secrets. Only the user can reach it.
 A message written by a worker remembers the chat the worker was started from
 (`conversation_id`), so the chat and Review page can relate it to that conversation. Timer
 sends have none. `GET channel-messages` accepts `conversation_id` to filter.
+Messages made by a timer instead record its id and the claimed occurrence's
+original run time. The Review page links held scheduled messages to Timers.
+For repeating sends, prior messages remain visible without preventing
+cancellation of the next unlinked occurrence.
+Message history and its file snapshots remain if the timer or account is deleted.
 
 ## Contacts
 
