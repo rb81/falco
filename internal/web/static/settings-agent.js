@@ -27,8 +27,6 @@ async function agentTab(box) {
       body: [field("Name", name, "Shown in the chat. The agent also uses it to introduce itself."), field("Description", desc, "What this agent is for. It is shown to you and passed to the agent as background.")], foot: saveBtn() }),
     card({ title: "Behaviour", hint: "Instructions the agent reads at the start of every chat.",
       body: [field("Personality", pers, "How it should sound, for example brief and direct, or warm and detailed."), field("Standing rules", gen, "Things it should always or never do, for example “Ask before deleting anything”.")], foot: saveBtn() }));
-  loc.input.id = loc.el.id; // the field label points at the text box, not its wrapper
-  loc.el.removeAttribute("id");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const r = await busy(e.submitter || saves[0], "Saving…", () => api("PUT", "/api/instructions", {

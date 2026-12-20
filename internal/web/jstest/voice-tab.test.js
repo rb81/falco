@@ -148,6 +148,30 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
   check(asked.length === 2 && /search=may$/.test(asked[1]), "Enter searches the account voices");
   acct.querySelector("button[aria-label=Voice]").click();
   check(/Maya \(UK\)/.test(text(acct.querySelector(".voice-choices"))), "listed voices are offered");
+
+  // Polling a local download updates that local card without replacing a remote
+  // voice card (so typing a key or consent choice is never wiped out).
+  const localDown = plugin("s-dl", "stt", { state: "downloading", done: 10 * MB, speed: 1 * MB, file: "a.bin" });
+  const remoteCardData = Object.assign(plugin("t-rem", "tts", { state: "setup", total: 0 }), {
+    runtime: "remote", sources: [], requirements: {},
+    remote: { instance_id: "r1", hosts: ["api.example.com"], sends: "Text.", not_sent: "Chat.", sample_rate: 24000, tags: [], consent: false,
+      fields: [{ name: "api_key", label: "API key", type: "string", secret: true, configured: false }] },
+  });
+  let pollData = sample([localDown, remoteCardData]);
+  w.api = async (method, p) => (method === "GET" && p === "/api/voice" ? { ok: true, status: 200, data: pollData } : { ok: true, status: 200, data: {} });
+  const pollBox = w.document.createElement("div");
+  w.document.body.append(pollBox);
+  const stopPoll = await w.voiceTab(pollBox);
+  const keyInput = pollBox.querySelector("input[type=password]");
+  keyInput.value = "sk-typing";
+  // Advance the local download by rewriting pollData and wait for one poll tick.
+  pollData = sample([Object.assign({}, localDown, { status: { state: "downloading", done: 60 * MB, total: 100 * MB, speed: 5 * MB, file: "b.bin" } }), remoteCardData]);
+  await new Promise((r) => setTimeout(r, 1650));
+  check(pollBox.querySelector("input[type=password]") === keyInput && keyInput.value === "sk-typing", "remote voice key input survives local download polling");
+  check(/60%/.test(text(pollBox)), "local downloading card updates in place");
+  if (typeof stopPoll === "function") stopPoll();
+  pollBox.remove();
+
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

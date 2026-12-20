@@ -121,7 +121,7 @@ func TestPaletteContrast(t *testing.T) {
 		pairs = append(pairs, pair{"text", bg, 4.5}, pair{"muted", bg, 4.5})
 	}
 	pairs = append(pairs,
-		pair{"on-ink", "ink", 4.5}, pair{"on-accent", "accent", 4.5}, pair{"on-bad", "bad", 4.5},
+		pair{"on-ink", "ink", 4.5}, pair{"on-accent", "accent", 4.5}, pair{"on-bad", "bad", 4.5}, pair{"on-bad", "warn-solid", 4.5},
 		pair{"ok", "ok-soft", 4.5}, pair{"warn", "warn-soft", 4.5}, pair{"bad", "bad-soft", 4.5}, pair{"info", "info-soft", 4.5},
 		pair{"ok", "surface", 4.5}, pair{"warn", "surface", 4.5}, pair{"bad", "surface", 4.5}, pair{"info", "surface", 4.5},
 		pair{"control", "surface", 3}, pair{"control", "bg", 3}, pair{"control", "side", 3}, pair{"control", "raised", 3},

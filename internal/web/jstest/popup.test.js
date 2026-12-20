@@ -107,4 +107,29 @@ trigger.click();
 w.document.body.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
 check(menu.hidden, "a click elsewhere closes the menu");
 
+// field() connects <label for> and aria-describedby to the focusable control
+// inside custom select() and combo() wrappers rather than the outer <div>.
+const fSel = w.select([{ value: "x", label: "Ex" }], "x", null, "Test");
+const fSelWrap = w.field("My select", fSel.el, "Pick one");
+w.document.getElementById("box").append(fSelWrap);
+const fSelLbl = fSelWrap.querySelector("label");
+check(fSelLbl.getAttribute("for") === fSel.btn.id && fSel.btn.id !== "", "field label points to select button");
+check(fSel.btn.getAttribute("aria-describedby") === fSelWrap.querySelector(".hint").id, "field hint points to select button");
+
+const fCombo = w.combo("", { placeholder: "Type" });
+const fComboWrap = w.field("My combo", fCombo.el, "Choose or type");
+w.document.getElementById("box").append(fComboWrap);
+const fComboLbl = fComboWrap.querySelector("label");
+check(fComboLbl.getAttribute("for") === fCombo.input.id && fCombo.input.id !== "", "field label points to combo input");
+check(fCombo.input.getAttribute("aria-describedby") === fComboWrap.querySelector(".hint").id, "field hint points to combo input");
+
+// Pressing Enter on a combo suggestion dispatches an input event.
+fCombo.setOptions([{ value: "model-alpha", label: "Model Alpha" }]);
+fCombo.input.getBoundingClientRect = () => rectAt(100)();
+let comboInputs = 0;
+fCombo.input.addEventListener("input", () => { comboInputs++; });
+fCombo.input.focus();
+key(fCombo.input, "Enter");
+check(fCombo.value === "model-alpha" && comboInputs === 1, "combo Enter selects option and fires input event");
+
 console.log("popup.test.js: " + n + " checks passed");

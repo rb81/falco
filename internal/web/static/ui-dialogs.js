@@ -5,11 +5,12 @@
 // content passes to close(). Escape or the close button resolves with null.
 function openDialog(title, build, wide) {
   return new Promise((resolve) => {
-    const dlg = h("dialog", { class: "dialog" + (wide ? " wide" : ""), "aria-labelledby": "dlg-title" });
+    const titleId = nextId("dlg-title");
+    const dlg = h("dialog", { class: "dialog" + (wide ? " wide" : ""), "aria-labelledby": titleId });
     const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); done(null); });
     dlg.addEventListener("click", (e) => { if (e.target === dlg) done(null); });
-    dlg.append(h("div", { class: "dialog-head" }, h("h2", { id: "dlg-title" }, title), iconButton("x", "Close", () => done(null))), build(done));
+    dlg.append(h("div", { class: "dialog-head" }, h("h2", { id: titleId }, title), iconButton("x", "Close", () => done(null))), build(done));
     document.body.append(dlg);
     dlg.showModal();
   });

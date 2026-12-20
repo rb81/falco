@@ -123,7 +123,7 @@ async function accountsTab(box, cfg) {
     }, ["Off", "On"]);
     const sel = select(levelOptions(), c.access, async (v) => {
       const r = await put(c, { access: v });
-      if (!r.ok) failIn(note, errMsg(r));
+      if (!r.ok) { sel.value = c.access; failIn(note, errMsg(r)); return; }
       refresh();
     }, "Access level for " + c.name);
     const p = pluginOf(c.plugin_id);

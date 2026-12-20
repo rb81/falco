@@ -253,8 +253,13 @@ user can create something.
 - Targets are at least 24 px.
 - Status never relies on colour alone: pills and lights carry words, icons have
   text alternatives.
-- Layout reflows at 320 px; tables become labelled blocks; nothing scrolls
-  sideways except code and wide Markdown tables.
+- Layout reflows at 320 px; tables become labelled blocks; long pills wrap
+  below 480 px; nothing scrolls sideways except code and wide Markdown tables.
+- Stacked dialogs get unique heading IDs, `field()` targets the focusable
+  control inside `select()` and `combo()` wrappers, and the mobile sidebar
+  drawer traps Tab focus until closed.
+- Focus rings keep the control's own border radius instead of clipping pills or
+  circles.
 - Motion stops when the system asks for less.
 - Not yet verified by people or tools: screen readers, browser rendering, 200%
   zoom and text-spacing overrides.

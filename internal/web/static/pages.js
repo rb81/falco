@@ -321,7 +321,7 @@ function coreSections(box, which, actions) {
     const groups = [{ value: "", label: "All groups" }].concat((book.groups || []).map((g) => ({ value: g, label: g })));
     if (contactGroup && !groups.some((g) => g.value === contactGroup)) contactGroup = "";
     const groupPick = select(groups, contactGroup, (v) => { contactGroup = v; show(); }, "Group");
-    parts.push(h("div", { class: "toolbar", role: "search" }, h("div", { class: "field grow" }, h("label", {}, "Search", search)), h("div", { class: "field" }, h("span", { class: "label" }, "Group"), groupPick.el)));
+    parts.push(h("div", { class: "toolbar", role: "search" }, h("div", { class: "grow" }, field("Search", search)), h("div", { class: "field" }, h("span", { class: "label" }, "Group"), groupPick.el)));
     show();
     parts.push(list);
     return h("div", { class: "stack-lg" }, parts);

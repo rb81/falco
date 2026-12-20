@@ -118,6 +118,21 @@ const must = (c, msg) => { if (!c) throw new Error(msg); };
     "archived version retry failed");
   archivedDialog.remove();
 
+  // Cancel resolves memoryForm to null rather than a MouseEvent.
+  const cancelled = w.memoryForm(list[0], async () => ({ ok: true }));
+  const cancelDlg = w.document.querySelector("dialog");
+  [...cancelDlg.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
+  must((await cancelled) === null, "Cancel did not resolve to null");
+
+  // Stacked dialogs get unique heading IDs for aria-labelledby.
+  const d1 = w.openDialog("First", (done) => w.button("Close", () => done(null)));
+  const d2 = w.openDialog("Second", (done) => w.button("Close", () => done(null)));
+  const dlgs = [...w.document.querySelectorAll("dialog")];
+  const id1 = dlgs[0].getAttribute("aria-labelledby"), id2 = dlgs[1].getAttribute("aria-labelledby");
+  must(id1 && id2 && id1 !== id2, "stacked dialogs share aria-labelledby id");
+  dlgs.forEach((d) => d.querySelector("button").click());
+  await d1; await d2;
+
   // Edit dialog: padded body, and an unchanged expiry is sent as "keep".
   w.memoryForm(list[0], async (b) => { sent.push("save " + b.expires); return { ok: true }; });
   const form = w.document.querySelector("dialog");

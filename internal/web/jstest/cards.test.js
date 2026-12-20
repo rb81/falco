@@ -16,4 +16,17 @@ check(!ctx.cardMarker.test("![W](card:abc)"), "short id stays text");
 check(!ctx.cardMarker.test("![W](card:" + id.toUpperCase() + ")"), "upper-case id stays text");
 check(ctx.cardSourceName({ source: "agent" }) === "Written by the assistant", "agent source");
 check(ctx.cardSourceName({ source: "plugin:Work calendar" }) === "Work calendar", "plugin source");
-console.log("ok");
+
+// Verify cardBook exposes version and increments it when new cards load.
+const ctx2 = vm.createContext({
+  api: async () => ({ ok: true, data: { cards: [{ id, conversation_id: "c1", label: "Weather", source: "agent", height: 1600 }] } }),
+});
+new vm.Script(fs.readFileSync(file, "utf8") + "\nthis.cardBook = cardBook;", { filename: "cards.js" }).runInContext(ctx2);
+let changed = 0;
+const book = ctx2.cardBook("c1", () => { changed++; });
+check(book.version === 0, "cardBook starts at version 0");
+check(book.find(id) === null, "unknown card returns null on first lookup");
+setTimeout(() => {
+  check(book.version === 1 && changed === 1 && book.find(id) !== null, "cardBook bumps version and notifies when cards arrive");
+  console.log("ok");
+}, 20);

@@ -34,7 +34,7 @@ function contextWindowBox(i, instanceID, model, refresh) {
   if (!w || (w.source !== "unknown" && w.source !== "guess" && w.source !== "override")) return null;
   const save = async (tokens) => {
     const r = await api("PUT", "/api/models/context-window", { instance_id: instanceID, model, tokens });
-    if (r.ok) { toast("Saved the context size."); refresh(); } else toast(errMsg(r));
+    if (r.ok) { toast("Saved the context size."); refresh(); } else toast(errMsg(r), "bad");
   };
   const size = input("number", w.source === "override" ? w.tokens : "", { min: "1024", max: "10000000", placeholder: "Tokens, for example 131072" });
   const row = h("div", { class: "row" }, field("Context size in tokens", size), button("Save", () => save(parseInt(size.value, 10) || 0), "primary"),

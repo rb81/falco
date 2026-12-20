@@ -31,14 +31,21 @@ async function searchTab(box) {
   let timer = 0;
   const holder = h("div", { class: "stack-lg" });
 
-  // act sends one change or action and redraws with the reply.
+  // act sends one change or action and redraws with the reply. btn may be null
+  // when the caller manages its own busy state (for example a switch or select).
   async function act(btn, label, method, path, body, done) {
-    const r = await busy(btn, label, () => api(method, path, body));
+    const r = await (btn ? busy(btn, label, () => api(method, path, body)) : api(method, path, body));
     if (!r.ok) { toast(errMsg(r), "bad"); return false; }
     d = r.data;
     draw();
     if (done) toast(done);
     return true;
+  }
+
+  // withSelect disables a select trigger while an async change runs.
+  async function withSelect(sel, run) {
+    sel.btn.disabled = true;
+    try { return await run(); } finally { sel.btn.disabled = false; }
   }
 
   async function refresh() {
@@ -56,17 +63,17 @@ async function searchTab(box) {
   // switchCard holds the on/off switch, the model choice and the privacy line.
   function switchCard() {
     const m = model();
-    const sw = switchEl("Search by meaning", d.enabled, (on) => act(h("span"), "…", "PUT", "/api/embeddings", { enabled: on }, on ? "Search by meaning is on." : "Search by meaning is off. Keyword search still works."));
+    const sw = switchEl("Search by meaning", d.enabled, (on) => act(null, "", "PUT", "/api/embeddings", { enabled: on }, on ? "Search by meaning is on." : "Search by meaning is off. Keyword search still works."));
     const pick = select(d.models.map((x) => ({ value: x.id, label: x.name })), d.model, async (id) => {
       if (id === d.model) return;
       const ok = await confirmDialog("Change the model?", "Changing the model clears every stored embedding and builds them again. Search falls back to keywords until that has finished.", "Clear and re-index", true);
-      if (ok) await act(h("span"), "…", "PUT", "/api/embeddings", { model: id, dims: (d.models.find((x) => x.id === id).dims || [])[0] }, "Re-indexing started.");
+      if (ok) await withSelect(pick, () => act(null, "", "PUT", "/api/embeddings", { model: id, dims: (d.models.find((x) => x.id === id).dims || [])[0] }, "Re-indexing started."));
       else pick.value = d.model;
     }, "Embedding model");
     const dimsPick = select(m.dims.map((n) => ({ value: String(n), label: n + " numbers" })), String(d.dims), async (v) => {
       if (Number(v) === d.dims) return;
       const ok = await confirmDialog("Change the vector size?", "A different size clears every stored embedding and builds them again. Smaller vectors use less space and search faster, with slightly less accurate matches.", "Clear and re-index", true);
-      if (ok) await act(h("span"), "…", "PUT", "/api/embeddings", { dims: Number(v) }, "Re-indexing started.");
+      if (ok) await withSelect(dimsPick, () => act(null, "", "PUT", "/api/embeddings", { dims: Number(v) }, "Re-indexing started."));
       else dimsPick.value = String(d.dims);
     }, "Vector size");
     if (remote()) {
@@ -248,21 +255,51 @@ async function searchTab(box) {
       body: [stateLine, form], foot: back });
   }
 
-  // providerView keeps the provider form across the two-second refreshes so
-  // choices are not lost; it is rebuilt only when the saved provider changes.
+  // Keep interactive cards alive across two-second status refreshes so open
+  // dropdowns, keyboard focus and typed input are never wiped out.
+  let switchKey = "", switchElRef = null;
+  function switchView() {
+    const k = [d.enabled, d.provider, d.model, d.dims, d.provider_consent_valid].join("|");
+    if (k !== switchKey || !switchElRef) { switchKey = k; switchElRef = switchCard(); }
+    return switchElRef;
+  }
   let providerKey = "", providerEl = null;
   function providerView() {
-    const k = [d.provider, d.provider_instance, d.provider_model, d.provider_consent_at].join("|");
+    const k = [d.provider, d.provider_instance, d.provider_model, d.provider_consent_at, d.provider_consent_valid].join("|");
     if (k !== providerKey || !providerEl) { providerKey = k; providerEl = providerCard(); }
     return providerEl;
   }
+  const modelSlot = h("div", {});
+  let modelSig = "";
+  const indexSlot = h("div", {});
+  let indexSig = "";
+  const speedEl = speedCard();
+  holder.replaceChildren(h("div", { class: "stack-lg" }));
+  const sections = holder.firstChild;
 
-  // draw rebuilds the page from the latest state and schedules the next poll.
+  // draw updates only the cards whose data changed and schedules the next poll.
   function draw() {
     clearTimeout(timer);
-    holder.replaceChildren(switchCard(), providerView(), remote() ? null : modelCard(), indexCard(), speedCard());
+    const sw = switchView();
+    const pv = providerView();
+    modelSlot.hidden = remote();
+    if (!remote()) {
+      const m = model();
+      const ms = JSON.stringify([d.engine_managed, d.engine_ready, d.engine_supported, d.engine_bytes, d.engine_host, m.id, m.present, m.bytes, m.host, d.download]);
+      if (ms !== modelSig) { modelSig = ms; modelSlot.replaceChildren(modelCard()); }
+    } else {
+      modelSig = "";
+      modelSlot.replaceChildren();
+    }
+    const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.failures]);
+    if (is !== indexSig) { indexSig = is; indexSlot.replaceChildren(indexCard()); }
+    const want = [sw, pv, remote() ? null : modelSlot, indexSlot, speedEl].filter(Boolean);
+    if (want.length !== sections.children.length || want.some((el, i) => sections.children[i] !== el)) {
+      sections.replaceChildren(...want);
+    }
     if (downloading() || working()) timer = setTimeout(refresh, 2000);
   }
   box.replaceChildren(holder);
   draw();
+  return () => clearTimeout(timer);
 }

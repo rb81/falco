@@ -47,7 +47,7 @@ function memoryForm(mem, save) {
     field("Keep for", exp, "forever, a length such as 30 days or 1 year, or a date as YYYY-MM-DD."),
     field("What happened (optional)", event, "The event or context this memory comes from."),
     slot,
-    dialogFoot(button("Cancel", close, "ghost"), button("Save", async (e) => {
+    dialogFoot(button("Cancel", () => close(null), "ghost"), button("Save", async (e) => {
       const r = await busy(e.currentTarget, "Saving…", () => save({ title: title.value, event: event.value, description: desc.value, when_to_recall: when.value, expires: mem && exp.value.trim() === was ? "keep" : exp.value }));
       if (r.ok) close(true); else failIn(slot, errMsg(r));
     }, "primary"))), true);
@@ -66,8 +66,8 @@ function memoryDetail(m, onEdit, onDelete) {
     settingsFacts(facts),
     versions.button,
     versions.panel,
-    h("div", { class: "row" }, button("Delete", () => { close(); onDelete(); }, "ghost danger"), h("span", { class: "spacer" }),
-      button("Close", close, "ghost"), button("Edit", () => { close(); onEdit(); }, "primary"))), true);
+    h("div", { class: "row" }, button("Delete", () => { close(null); onDelete(); }, "ghost danger"), h("span", { class: "spacer" }),
+      button("Close", () => close(null), "ghost"), button("Edit", () => { close(null); onEdit(); }, "primary"))), true);
 }
 
 // memoryVersionsView lazily shows the current wording and the API's older

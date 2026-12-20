@@ -6,7 +6,7 @@ try {
   const base = process.env.FALCO_JSDOM ? require("module").createRequire(path.join(process.env.FALCO_JSDOM, "x.js")) : require;
   ({ JSDOM } = base("jsdom"));
 } catch (_) { console.log("skipped: jsdom is not installed"); process.exit(0); }
-const dom = new JSDOM('<!doctype html><body><main></main></body>', { runScripts: "outside-only" });
+const dom = new JSDOM('<!doctype html><body><main></main><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { runScripts: "outside-only" });
 const w = dom.window, ctx = dom.getInternalVMContext(), dir = path.join(__dirname, "..", "static");
 for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-search.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
@@ -16,15 +16,25 @@ const state = { enabled: true, paused: false, provider: "inference", provider_in
   models: [{ id: "local", name: "Local", dims: [1], present: true }], model: "local", dims: 1, threads: 2, reindex_threads: 2,
   engine: "ready", total: 0, done: 0, pending: 0, skipped: 0, failed: 0, chat_pending: 2, chat_failed: 1, chat_skipped: 0,
   source_pending: 0, source_failed: 0, source_truncated: 0, mail_indexed: 0, mail_total: 0 };
-w.api = async (_m, p) => ({ ok: true, data: p === "/api/embeddings" ? state : [] });
+w.api = async (_m, p) => ({ ok: true, data: p === "/api/embeddings" || p === "/api/embeddings/retry" ? state : [] });
 (async () => {
   const box = w.document.querySelector("main");
-  await w.searchTab(box);
+  const stop = await w.searchTab(box);
   const text = box.textContent;
   if (!text.includes("Consent must be renewed") || !text.includes("Chat messages") ||
       !text.includes("Chat turns failed") || !text.includes("Retry failed")) {
     throw new Error("consent or incomplete coverage is not shown");
   }
-  console.log("ok: consent and coverage shown");
+  const speedInput = [...box.querySelectorAll("input[type=number]")][0];
+  speedInput.value = "4";
+  // Trigger a refresh via a fake polling cycle by clicking Retry failed.
+  const retryBtn = [...box.querySelectorAll("button")].find((b) => b.textContent === "Retry failed");
+  retryBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  if ([...box.querySelectorAll("input[type=number]")][0] !== speedInput || speedInput.value !== "4") {
+    throw new Error("speedCard input was replaced or wiped during refresh");
+  }
+  if (typeof stop === "function") stop();
+  console.log("ok: consent, coverage, and preserved inputs");
   process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

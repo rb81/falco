@@ -212,8 +212,9 @@ function combo(value, attrs) {
       inp.setAttribute("aria-activedescendant", lb.activeId);
     } else if (e.key === "Enter" && !lb.ul.hidden && lb.current() && inp.value !== lb.current().value) {
       e.preventDefault();
-      lb.current() && (inp.value = lb.current().value);
+      inp.value = lb.current().value;
       close();
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
     } else if (e.key === "Escape" && !lb.ul.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
   });
   return {

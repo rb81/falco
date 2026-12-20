@@ -208,15 +208,19 @@ function contextMenu(at, label, items, returnTo) {
 // ---- form pieces -----------------------------------------------------------
 
 // field wraps a control with a visible label and an optional hint. The label
-// and hint are linked to the control for assistive technology.
+// and hint are linked to the focusable control (reaching inside a custom
+// select or combo wrapper) for assistive technology.
 function field(label, control, hint) {
   const id = nextId("f");
-  control.id = id;
-  const wrap = h("div", { class: "field" }, h("label", { for: id }, label), control);
+  const target = (control.matches && control.matches(".select, .combo"))
+    ? (control.querySelector(".select-btn, .combo-input") || control)
+    : control;
+  if (!target.id) target.id = id;
+  const wrap = h("div", { class: "field" }, h("label", { for: target.id }, label), control);
   if (hint) {
-    const hid = id + "-h";
+    const hid = target.id + "-h";
     wrap.append(h("p", { class: "hint", id: hid }, hint));
-    control.setAttribute("aria-describedby", hid);
+    target.setAttribute("aria-describedby", hid);
   }
   return wrap;
 }

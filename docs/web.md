@@ -213,11 +213,13 @@ keeps the start of its first message as its name.
 
 How the chat stays steady during long tool runs: events only update state, and
 one redraw runs per animation frame. Each message, and each run of tool calls,
-has a stable key and is drawn once; a group of tool steps updates in place and
+has a stable key and signature (`blockSig`) and is drawn once; a group of tool steps updates in place and
 builds a step's details only when opened. A tool result is paired with the
 earliest call still waiting for one. Text the model writes before a tool call
 is stored as its own assistant message, so it stays visible. The live text of a
-reply stays on screen until its stored message arrives.
+reply stays on screen until its stored message arrives. The "Latest" jump
+button sits anchored inside `.dock`, so it stays above tall composers and
+notices.
 
 Accessibility: landmarks, skip link, labelled fields, ARIA tabs, listboxes and
 switches with keyboard use, live regions for replies and errors, visible focus,

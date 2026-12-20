@@ -184,7 +184,19 @@ function buildShell() {
   $("side-toggle").replaceChildren(icon("menu"));
   $("side-toggle").addEventListener("click", () => { setSide(!sideOpen()); if (narrow() && sideOpen()) setTimeout(() => $("new-chat").focus(), 50); });
   $("scrim").addEventListener("click", () => setSide(false));
-  $("side").addEventListener("keydown", (e) => { if (e.key === "Escape" && narrow()) { setSide(false); $("side-toggle").focus(); } });
+  $("side").addEventListener("keydown", (e) => {
+    if (!narrow() || !sideOpen()) return;
+    if (e.key === "Escape") { setSide(false); $("side-toggle").focus(); return; }
+    if (e.key !== "Tab") return;
+    // Keep keyboard focus inside the open mobile drawer instead of letting Tab
+    // escape behind the scrim.
+    const focusable = [...$("side").querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.hidden && !el.closest("[hidden]"));
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
   // Crossing the 860 px line switches between drawer and fixed sidebar, so reset to that mode's default.
   if (window.matchMedia) window.matchMedia("(max-width: 859px)").addEventListener("change", () => { if (!$("app").hidden) setSide(sideWanted()); });
   Convs.mount($("side-convs"));

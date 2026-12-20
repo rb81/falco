@@ -29,13 +29,17 @@ let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
 const tick = (ms) => new Promise((r) => setTimeout(r, ms || 60));
 
-// The stream sends the given events once and then stays open.
+// The stream sends the given events once and then stays open, returning a
+// push() helper to inject more events later.
+let pushEvent = null;
 function sse(events) {
   const enc = new w.TextEncoder();
   let sent = false;
   return { status: 200, ok: true, body: { getReader: () => ({ read: () => {
     if (!sent) { sent = true; return Promise.resolve({ value: enc.encode(events.map(([name, data]) => "event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n").join("")), done: false }); }
-    return new Promise(() => {});
+    return new Promise((resolve) => {
+      pushEvent = (name, data) => resolve({ value: enc.encode("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"), done: false });
+    });
   } }) } };
 }
 
@@ -71,6 +75,16 @@ w.api = async (method, p) => {
   check(!replies[0].querySelector(".actions"), "a reply before a tool step has no buttons");
   const labels = [...replies[1].querySelectorAll(".actions button")].map((b) => b.getAttribute("aria-label"));
   check(labels.join("|") === "Copy|Read aloud|Try again", "closing reply buttons: " + labels.join("|"));
+  // The "Latest" button lives inside .dock so it floats above tall composers and notices.
+  check(root.querySelector(".dock .jump") !== null, "Latest button is anchored inside .dock");
+  // Triggering a redraw with no message changes must keep the existing DOM nodes
+  // intact (the keyed renderer must not recreate assistant or attachment nodes).
+  const firstReplyEl = replies[0];
+  const userWithFilesEl = root.querySelector(".msg-user");
+  pushEvent("status", { state: "running", outcome: "" });
+  await tick(100);
+  check(root.querySelector(".msg-assistant:not(.live)") === firstReplyEl, "assistant message node is preserved across redraws");
+  check(root.querySelector(".msg-user") === userWithFilesEl, "user attachment message node is preserved across redraws");
   if (typeof stop === "function") stop();
   console.log("chat.test.js: " + n + " checks passed");
   process.exit(0);

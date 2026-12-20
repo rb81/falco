@@ -36,21 +36,48 @@ async function voiceTab(box) {
     },
   };
 
+  // Keep per-plugin cards keyed so polling a local download updates only that
+  // card and never wipes a remote voice form or resets pagination.
+  const cardCache = new Map();
+  let listSig = "";
+  const buildCard = (p) => (p.remote ? voiceRemoteCard(p, ctx) : voiceCard(p, ctx));
+  const cardSig = (p) => JSON.stringify([p.version, p.status, p.module_ok, p.voices, p.remote ? { consent: p.remote.consent, fields: p.remote.fields.map((f) => [f.name, f.configured, f.secret ? "" : f.value]) } : null]);
+
   // kindSection lists the models of one kind as cards, or says there are none.
   function kindSection(d, kind, title, hint) {
     const list = d.plugins.filter((p) => p.kind === kind);
     return h("section", { class: "section" }, sectionHead(title, hint),
-      list.length ? recordList(list, (p) => (p.remote ? voiceRemoteCard(p, ctx) : voiceCard(p, ctx)), SETTINGS_PAGE) :
+      list.length ? recordList(list, (p) => {
+        const sig = cardSig(p);
+        const el = buildCard(p);
+        cardCache.set(p.id, { el, sig });
+        return el;
+      }, SETTINGS_PAGE) :
         emptyCard("wave", "No " + title.toLowerCase() + " models", "None is registered in this build. It will appear here as soon as one is."));
   }
 
-  // draw shows the model sections for one answer of the server.
+  // draw shows the model sections on first load or when the list structure
+  // changes; otherwise it replaces only the cards whose own state changed.
   function draw(d) {
     latest = d;
-    modelsBox.replaceChildren(...(d.plugins.length ? [
-      kindSection(d, "stt", "Speech recognition", "Turns what you say into text. Used by the microphone button in a chat."),
-      kindSection(d, "tts", "Text to speech", "Speaks the agent's short replies aloud."),
-    ] : [emptyCard("wave", "No voice models yet", "Install a voice plugin under Settings → Plugins to speak and listen. Then check again.", button("Check again", refresh))]));
+    const struct = JSON.stringify(d.plugins.map((p) => [p.id, p.kind, !!p.remote]));
+    if (struct !== listSig) {
+      listSig = struct;
+      cardCache.clear();
+      modelsBox.replaceChildren(...(d.plugins.length ? [
+        kindSection(d, "stt", "Speech recognition", "Turns what you say into text. Used by the microphone button in a chat."),
+        kindSection(d, "tts", "Text to speech", "Speaks the agent's short replies aloud."),
+      ] : [emptyCard("wave", "No voice models yet", "Install a voice plugin under Settings → Plugins to speak and listen. Then check again.", button("Check again", refresh))]));
+    } else {
+      for (const p of d.plugins) {
+        const sig = cardSig(p);
+        const prev = cardCache.get(p.id);
+        if (!prev || prev.sig === sig) continue;
+        const next = buildCard(p);
+        if (prev.el.isConnected) prev.el.replaceWith(next);
+        cardCache.set(p.id, { el: next, sig });
+      }
+    }
     sync();
   }
 
@@ -216,4 +243,5 @@ async function voiceTab(box) {
   box.replaceChildren(h("div", { class: "stack-lg" }, choicesCard(first), modelsBox));
   draw(first);
   if (first.plugins.some((p) => VOICE_BUSY.includes(p.status.state))) timer = setTimeout(refresh, 1500);
+  return () => clearTimeout(timer);
 }

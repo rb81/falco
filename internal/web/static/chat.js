@@ -64,7 +64,7 @@ async function chatView(root, convId) {
   const chipsEl = h("div", { class: "files composer-files", hidden: true });
   const form = h("form", { class: "dock-inner" }, notice, chipsEl,
     h("div", { class: "composer-box" }, attachBtn, fileInput, box, voice.bar, stopBtn, voice.toggle, sendBtn), hint);
-  root.replaceChildren(h("div", { class: "chat" }, heading, thread, jump, h("div", { class: "dock" }, form)));
+  root.replaceChildren(h("div", { class: "chat" }, heading, thread, h("div", { class: "dock" }, jump, form)));
   inner.append(emptyEl, tailEl);
 
   // ---- top bar -----------------------------------------------------------
@@ -301,10 +301,22 @@ async function chatView(root, convId) {
     return found;
   }
 
+  // blockSig returns the cache key signature for one transcript block. Both
+  // block builders and draw() use it so signatures can never drift apart.
+  function blockSig(b, i, all, active) {
+    if (b.kind === "steps") return "g" + b.msgs.length + ":" + b.msgs[b.msgs.length - 1].id + (active ? "r" : "");
+    if (b.kind === "user") return "u" + b.m.id + ((b.m.attachments || []).length ? "f" : "") + (S.editing === b.m.id ? "e" : "");
+    if (b.kind === "assistant") {
+      const closing = !all[i + 1] || all[i + 1].kind === "user";
+      return "a" + b.m.id + (b.m.thoughts ? "t" : "") + (closing ? "c" : "") + "m" + art.version + "r" + cards.version + "w" + widgets.version;
+    }
+    return "n" + b.m.id + "m" + art.version + "r" + cards.version + "w" + widgets.version;
+  }
+
   // userBlock draws one of your messages, or its editor. The editor's buttons
   // sit right-aligned: Cancel (ghost), then Save (primary). A failed save shows
   // a notice inside the editor, beside the button that was pressed.
-  function userBlock(b) {
+  function userBlock(b, i, all) {
     const m = b.m;
     const el = h("article", { class: "msg msg-user", "data-id": m.id });
     if (S.editing === m.id) {
@@ -333,7 +345,7 @@ async function chatView(root, convId) {
           iconButton("edit", "Edit and resend", () => { S.editing = m.id; redraw(); }),
           iconButton("retry", "Retry from this message", () => retry(m.id)))]);
     }
-    return { el, sig: "u" + m.id + ((m.attachments || []).length ? "f" : "") + (S.editing === m.id ? "e" : "") };
+    return { el, sig: blockSig(b, i, all, false) };
   }
 
   // thinkingEl is a collapsed "Thinking" note holding the agent's stored
@@ -351,7 +363,7 @@ async function chatView(root, convId) {
       thinkingEl(m.thoughts),
       renderMarkdown(m.content, mediaFor, refFor, cardFor),
       closing ? h("div", { class: "actions" }, copyBtn(m.content), listenBtn(m), iconButton("retry", "Try again", () => retry(precedingUser(m.id)))) : null);
-    return { el, sig: "a" + m.id + (m.thoughts ? "t" : "") + (closing ? "c" : "") + "m" + art.version + "r" + cards.version };
+    return { el, sig: blockSig(b, i, all, false) };
   }
 
   // noteMedia draws the media a finished task listed in its hand-off, for IDs the server knows.
@@ -363,14 +375,14 @@ async function chatView(root, convId) {
   }
 
   // noteBlock draws a review note, an event notice or a finished background task's result.
-  function noteBlock(b) {
+  function noteBlock(b, i, all) {
     const m = b.m;
     const el = m.kind === "review"
       ? h("div", { class: "note" }, h("strong", {}, "Your review note: "), m.content)
       : m.kind === "event"
         ? h("details", { class: "note" }, h("summary", {}, "An event reached the agent"), h("p", { class: "who" }, "The notice (treated as data, not instructions)"), h("pre", {}, shorten(m.content, 2000)))
         : h("details", { class: "note" }, h("summary", {}, "A background task finished"), h("p", { class: "who" }, "Its result (treated as data, not instructions)"), h("pre", {}, shorten(pretty(m.content), 20000)), noteMedia(m.content));
-    return { el, sig: "n" + m.id + "m" + art.version + "r" + cards.version };
+    return { el, sig: blockSig(b, i, all, false) };
   }
 
   // stepsBlock draws a collapsed group of tool steps. The group updates in
@@ -433,17 +445,17 @@ async function chatView(root, convId) {
     }
     paint();
     return {
-      el, sig: "g" + b.msgs.length + ":" + b.msgs[b.msgs.length - 1].id + (active ? "r" : ""),
+      el, sig: blockSig(b, 0, [], active),
       upd(nb, nsig, nact) { cur = nb; act = nact; paint(); return nsig; },
     };
   }
 
   // build makes the element and signature for a block.
   function build(b, i, all, active) {
-    if (b.kind === "user") return userBlock(b);
+    if (b.kind === "user") return userBlock(b, i, all);
     if (b.kind === "assistant") return assistantBlock(b, i, all);
     if (b.kind === "steps") return stepsBlock(b, active);
-    return noteBlock(b);
+    return noteBlock(b, i, all);
   }
 
   // ---- drawing -----------------------------------------------------------
@@ -464,10 +476,7 @@ async function chatView(root, convId) {
       let c = cache.get(b.key);
       if (!c) { c = build(b, i, bl, active); cache.set(b.key, c); }
       else {
-        const probe = b.kind === "steps" ? "g" + b.msgs.length + ":" + b.msgs[b.msgs.length - 1].id + (active ? "r" : "")
-          : b.kind === "user" ? "u" + b.m.id + (S.editing === b.m.id ? "e" : "")
-          : b.kind === "assistant" ? "a" + b.m.id + ((!bl[i + 1] || bl[i + 1].kind === "user") ? "c" : "") + "m" + art.version
-          : "n" + b.m.id + "m" + art.version;
+        const probe = blockSig(b, i, bl, active);
         if (probe !== c.sig) {
           if (c.upd) c.sig = c.upd(b, probe, active);
           else { const n = build(b, i, bl, active); c.el.replaceWith(n.el); c.el = n.el; c.sig = n.sig; }

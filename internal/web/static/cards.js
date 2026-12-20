@@ -26,7 +26,10 @@ function cardEl(c, alt) {
     sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer",
   });
   const box = h("div", { class: "card-box" }, frame);
+  let ro = null;
   const fit = () => {
+    // Stop observing once the card has been removed from the page.
+    if (!box.isConnected) { if (ro) ro.disconnect(); return; }
     const doc = frame.contentDocument;
     if (!doc || !doc.body) return;
     // Width: lay the body out on one line to learn the width the content wants,
@@ -41,7 +44,7 @@ function cardEl(c, alt) {
     else box.style.setProperty("--card-h", Math.ceil(doc.body.getBoundingClientRect().height) + 2 + "px");
   };
   frame.addEventListener("load", fit);
-  if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(box);
+  if (typeof ResizeObserver === "function") { ro = new ResizeObserver(fit); ro.observe(box); }
   return h("figure", { class: "card-widget" }, box,
     h("figcaption", { class: "card-caption" }, h("span", { class: "card-label" }, label), h("span", {}, cardSourceName(c))));
 }
@@ -51,14 +54,16 @@ function cardEl(c, alt) {
 function cardBook(convId, changed) {
   const known = new Map();
   const asked = new Set();
+  let version = 0;
   async function refresh() {
     const r = await api("GET", "/api/conversations/" + convId + "/cards");
     if (!r.ok) return;
     let added = false;
     for (const c of r.data.cards || []) if (!known.has(c.id)) { known.set(c.id, c); added = true; }
-    if (added) changed();
+    if (added) { version++; changed(); }
   }
   return {
+    get version() { return version; },
     find(id) {
       const c = known.get(id);
       if (!c && !asked.has(id)) { asked.add(id); refresh(); }

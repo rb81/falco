@@ -8,6 +8,7 @@ async function toolsTab(box) {
   if (!data) return;
   let gone = false;
   const lights = {};
+  const pendingErrors = new Map(); // server id -> inline error that survives a refresh
 
   // healthPill turns a server's health into the status pill in its card head.
   const healthPill = (s) => {
@@ -46,6 +47,7 @@ async function toolsTab(box) {
     setSlot(slot, healthDetail(s));
     lights[s.id] = slot;
     const note = slotEl();
+    if (pendingErrors.has(s.id)) { setSlot(note, errorNote(pendingErrors.get(s.id))); pendingErrors.delete(s.id); }
     const en = switchEl("Enabled", s.enabled, async (v) => {
       const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id), { enabled: v });
       if (!r.ok) { failIn(note, errMsg(r)); return false; }
@@ -72,7 +74,11 @@ async function toolsTab(box) {
     const sw = switchEl("Approve " + t.name, t.approved, async (v) => {
       if (v && t.billable && !await confirmDialog("This tool may cost money", t.name + " is marked as billable. Allow the agent to use it?", "Allow", false)) return false;
       const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id) + "/tools/" + encodeURIComponent(t.name), { approved: v, version: t.version });
-      if (!r.ok) { failIn(note, errMsg(r)); if (r.status === 409) refresh(); return false; }
+      if (!r.ok) {
+        if (r.status === 409) { pendingErrors.set(s.id, errMsg(r)); toast(errMsg(r), "bad"); refresh(); }
+        else failIn(note, errMsg(r));
+        return false;
+      }
       refresh();
     }, ["Not allowed", "Allowed"]);
     return settingRow([t.name, t.billable ? badge("May cost money", "warn") : null, t.recommended ? badge("Recommended") : null], t.description || "", sw.el);

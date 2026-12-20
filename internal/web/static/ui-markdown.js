@@ -62,7 +62,7 @@ function isTableStart(line, next) {
 // so a wide table never breaks the page.
 function tableBlock(head, divider, rows) {
   const align = tableCells(divider).map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left"));
-  const cell = (tag, text, n) => h(tag, { class: "al-" + (align[n] || "left") }, inlineMd(text));
+  const cell = (tag, text, n) => h(tag, Object.assign({ class: "al-" + (align[n] || "left") }, tag === "th" ? { scope: "col" } : {}), inlineMd(text));
   const header = tableCells(head);
   const body = rows.map((r) => { const c = tableCells(r); return h("tr", {}, header.map((_, n) => cell("td", c[n] || "", n))); });
   return h("div", { class: "md-table" }, h("table", {}, h("thead", {}, h("tr", {}, header.map((t, n) => cell("th", t, n)))), h("tbody", {}, body)));

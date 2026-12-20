@@ -37,7 +37,7 @@ async function skillsTab(box) {
   async function remove(t) {
     if (!(await confirmDialog("Delete card template", "Delete the template \"" + t.name + "\"?", "Delete", true))) return;
     const r = await api("DELETE", "/api/card-templates/" + encodeURIComponent(t.name));
-    if (!r.ok) { toast(errMsg(r)); return; }
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
     templates = templates.filter((x) => x.name !== t.name);
     toast("Template deleted.");
     draw();
