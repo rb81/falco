@@ -24,10 +24,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	_ "time/tzdata"
 )
 
 // Limits.
@@ -57,9 +60,12 @@ const (
 
 // Errors.
 var (
-	ErrInvalid  = errors.New("timers: invalid timer")
-	ErrTooMany  = errors.New("timers: too many pending timers")
-	ErrNotFound = errors.New("timers: not found")
+	ErrInvalid            = errors.New("timers: invalid timer")
+	ErrTooMany            = errors.New("timers: too many pending timers")
+	ErrNotFound           = errors.New("timers: not found")
+	ErrLocalTimeGap       = errors.New("timers: local time does not exist")
+	ErrLocalTimeAmbiguous = errors.New("timers: local time is ambiguous")
+	ErrLocalTimeRange     = errors.New("timers: local time must be in the future and within 366 days")
 )
 
 // Performer runs a plugin operation for a timer. The adapter implements it and
@@ -111,6 +117,8 @@ type Timer struct {
 	Args           json.RawMessage `json:"args,omitempty"`
 	Title          string          `json:"title"`
 	RunAt          string          `json:"run_at"`
+	LocalTime      string          `json:"local_time,omitempty"`
+	TimeZone       string          `json:"time_zone,omitempty"`
 	EverySeconds   int             `json:"every_seconds,omitempty"`
 	Status         string          `json:"status"`
 	Attempts       int             `json:"attempts"`
@@ -141,6 +149,97 @@ func New(db *sql.DB, perf Performer, opts Options) *Service {
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// LocalTimeResolution contains the instant chosen for a wall-clock time and
+// every instant represented by that time in its IANA zone.
+type LocalTimeResolution struct {
+	LocalTime  string
+	TimeZone   string
+	Fold       string
+	RunAt      time.Time
+	Candidates []time.Time
+}
+
+// ResolveLocalTime resolves a strict local date and minute in an IANA zone.
+// An empty zone means UTC. Repeated wall times require the caller to choose
+// "first" or "second"; missing wall times during a clock change are rejected.
+func ResolveLocalTime(localText, zoneName, fold string, now time.Time) (LocalTimeResolution, error) {
+	const layout = "2006-01-02T15:04"
+	if zoneName == "" {
+		zoneName = "UTC"
+	}
+	result := LocalTimeResolution{LocalTime: localText, TimeZone: zoneName, Fold: fold}
+	if fold != "" && fold != "first" && fold != "second" {
+		return result, fmt.Errorf("%w: fold must be first or second", ErrInvalid)
+	}
+	if zoneName == "Local" {
+		return result, fmt.Errorf("%w: time_zone must be an IANA time zone", ErrInvalid)
+	}
+	loc, err := time.LoadLocation(zoneName)
+	if err != nil {
+		return result, fmt.Errorf("%w: unknown IANA time zone %q", ErrInvalid, zoneName)
+	}
+	wall, err := time.Parse(layout, localText)
+	if err != nil || wall.Format(layout) != localText {
+		return result, fmt.Errorf("%w: local_time must use YYYY-MM-DDTHH:MM", ErrInvalid)
+	}
+
+	// Candidate UTC instants are the wall-clock fields interpreted as UTC,
+	// shifted by each zone offset around that date. Reconstructing the fields
+	// filters offsets that do not actually apply at the candidate instant.
+	offsets := make(map[int]struct{})
+	limit := wall.Add(72 * time.Hour)
+	for probe := wall.Add(-72 * time.Hour); !probe.After(limit); {
+		local := probe.In(loc)
+		_, offset := local.Zone()
+		offsets[offset] = struct{}{}
+		_, end := local.ZoneBounds()
+		if end.IsZero() || end.After(limit) {
+			break
+		}
+		if !end.After(probe) {
+			return result, fmt.Errorf("%w: invalid time zone transitions", ErrInvalid)
+		}
+		probe = end
+	}
+	for offset := range offsets {
+		candidate := wall.Add(-time.Duration(offset) * time.Second)
+		local := candidate.In(loc)
+		if local.Format(layout) == localText {
+			result.Candidates = append(result.Candidates, local)
+		}
+	}
+	sort.Slice(result.Candidates, func(i, j int) bool {
+		return result.Candidates[i].Before(result.Candidates[j])
+	})
+	if len(result.Candidates) == 0 {
+		return result, fmt.Errorf("%w: %s in %s", ErrLocalTimeGap, localText, zoneName)
+	}
+	if len(result.Candidates) > 2 {
+		return result, fmt.Errorf("%w: more than two instants match %s in %s", ErrInvalid, localText, zoneName)
+	}
+	selected := 0
+	switch {
+	case len(result.Candidates) == 1 && fold != "":
+		return result, fmt.Errorf("%w: fold is only valid for an ambiguous local time", ErrInvalid)
+	case len(result.Candidates) == 2 && fold == "":
+		return result, fmt.Errorf("%w: choose first (%s) or second (%s)",
+			ErrLocalTimeAmbiguous, result.Candidates[0].Format(time.RFC3339), result.Candidates[1].Format(time.RFC3339))
+	case len(result.Candidates) == 2 && fold == "second":
+		selected = 1
+	}
+	result.RunAt = result.Candidates[selected]
+	if !result.RunAt.After(now) || result.RunAt.After(now.Add(MaxHorizon)) {
+		return result, ErrLocalTimeRange
+	}
+	return result, nil
+}
+
+// ResolveLocal resolves a wall-clock time against the service clock, keeping
+// scheduling validation consistent with Create's future-time checks.
+func (s *Service) ResolveLocal(localText, zoneName, fold string) (LocalTimeResolution, error) {
+	return ResolveLocalTime(localText, zoneName, fold, s.opts.Now())
+}
+
 // Kick makes the loop look at the table again, for example after a new timer.
 func (s *Service) Kick() {
 	select {
@@ -159,6 +258,8 @@ type CreateInput struct {
 	Text           string
 	Title          string
 	RunAt          time.Time
+	LocalTime      string
+	TimeZone       string
 	EverySeconds   int
 	CreatedBy      string // "agent" or "user"
 }
@@ -175,6 +276,19 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
 	}
 	if in.RunAt.Before(now.Add(-time.Minute)) || in.RunAt.After(now.Add(MaxHorizon)) {
 		return Timer{}, fmt.Errorf("%w: the time must be in the future and within a year", ErrInvalid)
+	}
+	if in.LocalTime != "" || in.TimeZone != "" {
+		if in.LocalTime == "" || in.TimeZone == "" || in.TimeZone == "Local" || len(in.TimeZone) > 128 {
+			return Timer{}, fmt.Errorf("%w: local time and IANA zone are required together", ErrInvalid)
+		}
+		if !in.RunAt.After(now) {
+			return Timer{}, ErrLocalTimeRange
+		}
+		loc, err := time.LoadLocation(in.TimeZone)
+		if err != nil || in.RunAt.In(loc).Format("2006-01-02T15:04") != in.LocalTime ||
+			in.RunAt.In(loc).Second() != 0 || in.RunAt.Nanosecond() != 0 {
+			return Timer{}, fmt.Errorf("%w: local time and zone do not match run_at", ErrInvalid)
+		}
 	}
 	if in.EverySeconds != 0 && time.Duration(in.EverySeconds)*time.Second < MinEvery {
 		return Timer{}, fmt.Errorf("%w: repeat interval must be at least %d minutes", ErrInvalid, int(MinEvery/time.Minute))
@@ -220,14 +334,17 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
 	if pending >= MaxPending {
 		return Timer{}, ErrTooMany
 	}
+	if in.LocalTime != "" && !in.RunAt.After(s.opts.Now()) {
+		return Timer{}, ErrLocalTimeRange
+	}
 	var inst any
 	if in.InstanceID != "" {
 		inst = in.InstanceID
 	}
 	ts := stamp(now)
-	res, err := tx.ExecContext(ctx, `INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, '', ?, ?, ?)`,
-		inst, in.ConversationID, op, args, title, stamp(in.RunAt), in.EverySeconds, in.CreatedBy, ts, ts)
+	res, err := tx.ExecContext(ctx, `INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, created_at, updated_at, local_time, time_zone)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, '', ?, ?, ?, ?, ?)`,
+		inst, in.ConversationID, op, args, title, stamp(in.RunAt), in.EverySeconds, in.CreatedBy, ts, ts, in.LocalTime, in.TimeZone)
 	if err != nil {
 		return Timer{}, err
 	}
@@ -247,12 +364,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Timer, error) {
 	return s.Get(ctx, id)
 }
 
-const cols = `id, COALESCE(instance_id, ''), conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by`
+const cols = `id, COALESCE(instance_id, ''), conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, local_time, time_zone`
 
 func scan(sc interface{ Scan(...any) error }) (Timer, error) {
 	var t Timer
 	var args string
-	err := sc.Scan(&t.ID, &t.InstanceID, &t.ConversationID, &t.Operation, &args, &t.Title, &t.RunAt, &t.EverySeconds, &t.Status, &t.Attempts, &t.Detail, &t.CreatedBy)
+	err := sc.Scan(&t.ID, &t.InstanceID, &t.ConversationID, &t.Operation, &args, &t.Title, &t.RunAt, &t.EverySeconds, &t.Status, &t.Attempts, &t.Detail, &t.CreatedBy, &t.LocalTime, &t.TimeZone)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}

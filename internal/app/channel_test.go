@@ -6,15 +6,133 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"falco/internal/channel"
 	"falco/internal/contacts"
+	"falco/internal/inbox"
+	"falco/internal/instructions"
+	"falco/internal/nowctx"
+	"falco/internal/orchestrator"
+	"falco/internal/plugins"
 	"falco/internal/timers"
 )
+
+// scheduleModel requests one scheduled send without invoking a real provider.
+type scheduleModel struct {
+	args  []byte
+	calls int
+}
+
+// Next makes the request once and confirms its result is available to the chat.
+func (m *scheduleModel) Next(_ context.Context, req orchestrator.ConversationRequest) (orchestrator.ConversationTurn, error) {
+	m.calls++
+	if m.calls == 1 {
+		found := false
+		for _, tool := range req.Tools {
+			if tool.Name != "schedule_send" {
+				continue
+			}
+			found = true
+			var schema struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			}
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+				return orchestrator.ConversationTurn{}, err
+			}
+			adapter := channel.ScheduledSendSchema()["properties"].(map[string]any)
+			for key, expected := range adapter {
+				expectedJSON, _ := json.Marshal(expected)
+				var actual, want any
+				if err := json.Unmarshal(expectedJSON, &want); err != nil {
+					return orchestrator.ConversationTurn{}, err
+				}
+				if err := json.Unmarshal(schema.Properties[key], &actual); err != nil || !reflect.DeepEqual(actual, want) {
+					return orchestrator.ConversationTurn{}, fmt.Errorf("send schema mismatch for %s", key)
+				}
+			}
+		}
+		if !found {
+			return orchestrator.ConversationTurn{}, fmt.Errorf("schedule_send unavailable")
+		}
+		return orchestrator.ConversationTurn{Call: &orchestrator.ConversationCall{Name: "schedule_send", Arguments: m.args}}, nil
+	}
+	if len(req.Messages) == 0 || !strings.Contains(req.Messages[len(req.Messages)-1].Content, `"status":"pending"`) {
+		return orchestrator.ConversationTurn{}, fmt.Errorf("scheduled result missing")
+	}
+	return orchestrator.ConversationTurn{Answer: "Scheduled."}, nil
+}
+
+// TestScheduledSendUsesSavedZone checks the assembled app's model-to-adapter
+// wiring, including persisted wall time and contact registration.
+func TestScheduledSendUsesSavedZone(t *testing.T) {
+	ctx := context.Background()
+	a, err := New(ctx, Options{DataDir: t.TempDir(), Origin: "http://127.0.0.1:8484"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	p, err := a.Plugins.InstallBuiltIn(ctx, `/*
+---
+id: scheduling-test
+name: Scheduling test
+version: 1.0.0
+adapter: channel
+purpose: Test scheduled sending.
+identifiers: [email]
+permissions:
+  helpers: [log]
+---
+*/
+throw new Error('not executed');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Plugins.CreateInstance(ctx, plugins.CreateInstanceInput{ID: "test-account", PluginID: p.ID,
+		PluginVersion: p.Version, Name: "Test", Enabled: true, Deletable: true, Access: "send", ApprovePermissions: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.channel.Sync(ctx, "test-account"); err != nil {
+		t.Fatal(err)
+	}
+	if err := instructions.New(a.DB).SetContext(ctx, nowctx.Settings{Timezone: "Asia/Tokyo"}); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := time.Now().UTC().Truncate(time.Minute).Add(24 * time.Hour)
+	local := target.In(loc).Format("2006-01-02T15:04")
+	args := []byte(fmt.Sprintf(`{"account_id":"test-account","local_time":%q,"recipients":[{"identifier":"person@example.com"}],"body":"%s"}`,
+		local, "Hello"))
+	a.chat.inner = &scheduleModel{args: args}
+	id, err := inbox.CreateConversation(ctx, a.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, a.DB, inbox.Conversation(id), "Schedule this message."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Loop.Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	list, err := a.timers.List(ctx, true, 10)
+	if err != nil || len(list) != 1 || list[0].LocalTime != local || list[0].TimeZone != "Asia/Tokyo" ||
+		list[0].RunAt != target.Format(time.RFC3339) {
+		t.Fatalf("timer = %+v, %v", list, err)
+	}
+	detail, err := a.channel.Records().Contacts.FindDetail(ctx, "email", "person@example.com")
+	if err != nil || detail.Status != contacts.Pending {
+		t.Fatalf("contact = %+v, %v", detail, err)
+	}
+}
 
 // TestChannelFlow installs the SMTP plugin, adds an account, sends to an
 // unknown recipient, and walks the contact and message approval flow.

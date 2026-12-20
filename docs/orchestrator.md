@@ -99,9 +99,26 @@ before its final answer.
 | `list_library` | `offset`, `limit` (1 to 50; same visibility) |
 | `memory` | `action`, plus memory fields; see [memory](memory.md) (available whenever a memory bank exists, even with suggestions off) |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
+| `channel_accounts` | none; enabled channel account IDs, names and current send availability only |
+| `schedule_send` | `account_id`, typed `recipients`, `body`, optional `subject`, `attachments`, `title`, `time_zone` and `fold`, and required `local_time`; one-shot fixed channel send |
 | `timer_list` | `limit` |
 | `timer_cancel` | `id` |
 | `list_messages`, `get_message` | `limit`, `id` (per receive-capable channel account; accepted mail only, never quarantined; see [channels](channels.md#receiving)) |
+
+`schedule_send` is available only when the timer service, channel account
+discovery, adapter send schema and owner time-zone reader are wired into the
+loop. It rejects raw serialized arguments over 30 KiB before normalization.
+It resolves local time on the server, defaults to the owner's saved zone (UTC
+if unset), rejects daylight-saving gaps and requires a `first` or `second`
+choice for folds. An explicit IANA zone overrides the saved zone. The legacy `timer_create` remains
+unchanged and continues to accept RFC3339 timestamps, reminders, repeating
+timers and other allowed schedulable plugin actions.
+
+The `schedule_send` description tells the agent that a direct request authorizes
+only the user's exact payload. If the agent composed or materially changed the
+recipients or content, it must present the exact account, time, zone,
+recipients, subject, body and attachments and obtain explicit confirmation
+before dispatch. This is model guidance, not an enforced approval system.
 
 Unknown names and fields are rejected. A bad call, or a rejected spawn or
 resume, is reported back to the model as an error so it can correct itself. The core binds each model-created

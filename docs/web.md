@@ -107,7 +107,10 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`).
   A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.
   Block a sender with `PUT details/{id}` and `status: blocked`
-  and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). See [channels](channels.md) and [timers](timers.md).
+  and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). Timer rows include
+  `local_time` and `time_zone` for schedules created with the local-time
+  contract; legacy timers leave both empty. See [channels](channels.md) and
+  [timers](timers.md).
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,
   `…/stop`, `…/rewind` (`{from, content?}`: drop that user message and all

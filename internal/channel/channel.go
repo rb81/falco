@@ -102,6 +102,14 @@ type Client struct {
 	syncMu sync.Mutex
 }
 
+// ScheduleAccount is the safe account summary used when a scheduled send is
+// composed. It deliberately omits settings, secrets and contact data.
+type ScheduleAccount struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	SendAvailable bool   `json:"send_available"`
+}
+
 // New creates a Client. All arguments except opts are required.
 func New(engine pluginrt.Engine, store *plugins.Store, policy *toolpolicy.Store, records *Store, opts Options) *Client {
 	if opts.CallTimeout <= 0 {

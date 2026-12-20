@@ -5,6 +5,7 @@ package timers
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -53,6 +54,20 @@ func (f *fakePerf) Perform(_ context.Context, inst, op string, args []byte, key 
 	return "ok", f.err
 }
 func (f *fakePerf) Schedulable(_ context.Context, _, op string) bool { return op == "send" }
+
+// advancingPreparer simulates a clock advancing while deferred data is prepared.
+type advancingPreparer struct {
+	*fakePerf
+	advance func()
+}
+
+// Prepare returns unchanged arguments after advancing the service clock.
+func (p *advancingPreparer) Prepare(_ context.Context, _, _ string, args []byte) (Prepared, error) {
+	p.advance()
+	return Prepared{Args: args, Save: func(context.Context, *sql.Tx, int64) error {
+		return errors.New("snapshot writer must not run after the timer becomes due")
+	}}, nil
+}
 
 type fixture struct {
 	svc   *Service
@@ -226,6 +241,157 @@ func TestCreateValidation(t *testing.T) {
 	}
 	if _, err := f.svc.Create(ctx, ok); !errors.Is(err, ErrTooMany) {
 		t.Fatalf("cap: %v", err)
+	}
+}
+
+// TestResolveLocalTime handles UTC defaults, daylight-saving gaps and folds,
+// and the future scheduling window.
+func TestResolveLocalTime(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	t.Run("UTC default", func(t *testing.T) {
+		got, err := ResolveLocalTime("2026-01-01T13:00", "", "", now)
+		if err != nil || got.TimeZone != "UTC" || !got.RunAt.Equal(now.Add(time.Hour)) || len(got.Candidates) != 1 {
+			t.Fatalf("resolution = %+v, %v", got, err)
+		}
+	})
+	t.Run("non-DST zone round trip", func(t *testing.T) {
+		got, err := ResolveLocalTime("2026-01-02T09:30", "Asia/Kolkata", "", now)
+		want := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
+		if err != nil || got.TimeZone != "Asia/Kolkata" || len(got.Candidates) != 1 ||
+			!got.RunAt.Equal(want) || got.RunAt.Format("2006-01-02T15:04") != got.LocalTime ||
+			got.RunAt.Format("-07:00") != "+05:30" {
+			t.Fatalf("resolution = %+v, %v", got, err)
+		}
+	})
+	t.Run("invalid zone", func(t *testing.T) {
+		if _, err := ResolveLocalTime("2026-01-01T13:00", "Not/A_Zone", "", now); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("zone error = %v", err)
+		}
+	})
+	t.Run("DST gap", func(t *testing.T) {
+		got, err := ResolveLocalTime("2026-03-08T02:30", "America/New_York", "", now)
+		if !errors.Is(err, ErrLocalTimeGap) || len(got.Candidates) != 0 {
+			t.Fatalf("gap resolution = %+v, %v", got, err)
+		}
+	})
+	t.Run("DST fold requires choice", func(t *testing.T) {
+		got, err := ResolveLocalTime("2026-11-01T01:30", "America/New_York", "", now)
+		if !errors.Is(err, ErrLocalTimeAmbiguous) || len(got.Candidates) != 2 ||
+			!strings.Contains(err.Error(), "2026-11-01T01:30:00-04:00") ||
+			!strings.Contains(err.Error(), "2026-11-01T01:30:00-05:00") {
+			t.Fatalf("fold resolution = %+v, %v", got, err)
+		}
+		first, err := ResolveLocalTime("2026-11-01T01:30", "America/New_York", "first", now)
+		if err != nil || !first.RunAt.Equal(time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)) {
+			t.Fatalf("first fold = %+v, %v", first, err)
+		}
+		second, err := ResolveLocalTime("2026-11-01T01:30", "America/New_York", "second", now)
+		if err != nil || !second.RunAt.Equal(time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC)) {
+			t.Fatalf("second fold = %+v, %v", second, err)
+		}
+	})
+	t.Run("fold choice only applies to repeated times", func(t *testing.T) {
+		if _, err := ResolveLocalTime("2026-01-01T13:00", "UTC", "first", now); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("fold error = %v", err)
+		}
+	})
+	t.Run("future boundaries", func(t *testing.T) {
+		for _, test := range []struct {
+			local string
+			want  error
+		}{
+			{"2026-01-01T12:00", ErrLocalTimeRange},
+			{"2026-01-01T11:59", ErrLocalTimeRange},
+			{"2027-01-02T12:00", nil},
+			{"2027-01-03T12:00", ErrLocalTimeRange},
+		} {
+			_, err := ResolveLocalTime(test.local, "UTC", "", now)
+			if test.want == nil && err != nil || test.want != nil && !errors.Is(err, test.want) {
+				t.Errorf("%s: %v, want %v", test.local, err, test.want)
+			}
+		}
+	})
+	t.Run("strict local format", func(t *testing.T) {
+		for _, local := range []string{"2026-01-01 13:00", "2026-01-01T13:00:00", "2026-02-30T13:00"} {
+			if _, err := ResolveLocalTime(local, "UTC", "", now); !errors.Is(err, ErrInvalid) {
+				t.Errorf("%q: %v", local, err)
+			}
+		}
+	})
+}
+
+// TestCreateRechecksLocalFuture rejects times that became due after resolution
+// while preserving the legacy timer's one-minute tolerance.
+func TestCreateRechecksLocalFuture(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	resolved, err := f.svc.ResolveLocal("2030-01-01T12:01", "UTC", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := CreateInput{ConversationID: "c1", Text: "hello", Title: "Reminder", RunAt: resolved.RunAt,
+		LocalTime: resolved.LocalTime, TimeZone: resolved.TimeZone, CreatedBy: "agent"}
+	f.now = resolved.RunAt.Add(-time.Nanosecond)
+	if _, err := f.svc.Create(ctx, in); err != nil {
+		t.Fatalf("strictly future time = %v", err)
+	}
+	for _, delay := range []time.Duration{0, 30 * time.Second} {
+		f.now = resolved.RunAt.Add(delay)
+		if _, err := f.svc.Create(ctx, in); !errors.Is(err, ErrLocalTimeRange) {
+			t.Fatalf("local time %v after due = %v", delay, err)
+		}
+	}
+	in.LocalTime, in.TimeZone = "", ""
+	if _, err := f.svc.Create(ctx, in); err != nil {
+		t.Fatalf("legacy timer tolerance changed: %v", err)
+	}
+	f.now = resolved.RunAt.Add(-time.Second)
+	f.svc.perf = &advancingPreparer{fakePerf: f.perf, advance: func() { f.now = resolved.RunAt }}
+	in.InstanceID, in.Operation, in.Args = "mail", "send", json.RawMessage(`{}`)
+	in.LocalTime, in.TimeZone = resolved.LocalTime, resolved.TimeZone
+	if _, err := f.svc.Create(ctx, in); !errors.Is(err, ErrLocalTimeRange) {
+		t.Fatalf("time became due during preparation: %v", err)
+	}
+	var count int
+	if err := f.svc.db.QueryRowContext(ctx, `SELECT count(*) FROM timers`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expired timer was stored: count=%d, err=%v", count, err)
+	}
+}
+
+// TestLocalMetadataPersists checks the selected UTC instant and its wall-time
+// metadata survive reopening while inconsistent metadata is rejected.
+func TestLocalMetadataPersists(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	resolved, err := f.svc.ResolveLocal("2030-11-03T01:30", "America/New_York", "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := CreateInput{ConversationID: "c1", Text: "hello", Title: "Reminder", RunAt: resolved.RunAt,
+		LocalTime: resolved.LocalTime, TimeZone: resolved.TimeZone, CreatedBy: "agent"}
+	bad := in
+	bad.LocalTime = "2030-11-03T02:30"
+	if _, err := f.svc.Create(ctx, bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("mismatched metadata = %v", err)
+	}
+	saved, err := f.svc.Create(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := storage.DatabasePath(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	reopened := New(db, nil, Options{Now: func() time.Time { return f.now }})
+	got, err := reopened.Get(ctx, saved.ID)
+	if err != nil || got.LocalTime != "2030-11-03T01:30" || got.TimeZone != "America/New_York" ||
+		got.RunAt != "2030-11-03T06:30:00Z" {
+		t.Fatalf("reopened timer = %+v, %v", got, err)
 	}
 }
 

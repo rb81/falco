@@ -4,13 +4,21 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"falco/internal/inbox"
+	"falco/internal/nowctx"
+	"falco/internal/plugins"
 	"falco/internal/results"
+	"falco/internal/secrets"
+	"falco/internal/skills"
 	"falco/internal/storage"
 	"falco/internal/timers"
 )
@@ -41,7 +49,12 @@ func TestToolDescriptorsMatchDispatch(t *testing.T) {
 			}
 			fields := map[string]any{}
 			for name, raw := range schema.Properties {
-				var property struct{ Type string }
+				var property struct {
+					Type  string `json:"type"`
+					Items struct {
+						Type string `json:"type"`
+					} `json:"items"`
+				}
 				if err := json.Unmarshal(raw, &property); err != nil {
 					t.Fatal(err)
 				}
@@ -51,7 +64,11 @@ func TestToolDescriptorsMatchDispatch(t *testing.T) {
 				case "integer":
 					fields[name] = 1
 				case "array":
-					fields[name] = []string{"x"}
+					if property.Items.Type == "object" {
+						fields[name] = []map[string]any{{}}
+					} else {
+						fields[name] = []string{"x"}
+					}
 				case "object":
 					fields[name] = map[string]any{}
 				default:
@@ -127,7 +144,7 @@ func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
-		if len(req.Tools) != len(internalTools)-8 || req.Tools[0].Name != "spawn" ||
+		if len(req.Tools) != len(internalTools)-10 || req.Tools[0].Name != "spawn" ||
 			!json.Valid(req.Tools[0].InputSchema) || req.Tools[0].Description == "" {
 			t.Fatalf("model tools: %#v", req.Tools)
 		}
@@ -255,5 +272,266 @@ func TestModelManagesTimers(t *testing.T) {
 	}
 	if answer, err := loop.Run(ctx, id); err != nil || answer != "Done." {
 		t.Fatalf("run: %q, %v", answer, err)
+	}
+}
+
+type scheduledSendPerf struct {
+	instance string
+	op       string
+	args     []byte
+}
+
+// Perform records the operation that a due timer would hand to its performer.
+func (p *scheduledSendPerf) Perform(_ context.Context, instance, op string, args []byte, _ string) (string, error) {
+	p.instance, p.op, p.args = instance, op, append([]byte(nil), args...)
+	return "ok", nil
+}
+
+// Schedulable accepts only the fixed send operation used by this test.
+func (p *scheduledSendPerf) Schedulable(_ context.Context, instance, op string) bool {
+	return instance == "mail" && op == "send"
+}
+
+// TestScheduleSendIsTypedAndOneShot checks safe account discovery, fixed send
+// dispatch and the per-envelope limit without changing legacy timer_create.
+func TestScheduleSendIsTypedAndOneShot(t *testing.T) {
+	ctx := context.Background()
+	loop, db, conversationID := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
+		return ConversationTurn{}, nil
+	}), loopConfig())
+	path, err := storage.DatabasePath(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := filepath.Join(filepath.Dir(path), "keys")
+	if err := os.Mkdir(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretStore, err := secrets.Initialize(ctx, db, filepath.Join(keys, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginStore := plugins.NewStore(db, secretStore, skills.New(db))
+	plugin, err := pluginStore.InstallBuiltIn(ctx, `/*
+---
+id: schedule-test
+name: Schedule test
+version: 1.0.0
+adapter: channel
+purpose: Test scheduled sending.
+identifiers: [email]
+permissions:
+  helpers: [log]
+---
+*/
+throw new Error('not executed');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginStore.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "mail", PluginID: plugin.ID, PluginVersion: plugin.Version, Name: "Work",
+		Enabled: true, Deletable: true, Access: "send", ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Minute)
+	perf := &scheduledSendPerf{}
+	loop.timers = timers.New(db, perf, timers.Options{Now: func() time.Time { return now }})
+	loop.scheduleAccounts = func(context.Context) ([]ScheduleAccount, error) {
+		return []ScheduleAccount{
+			{ID: "mail", Name: "Work", SendAvailable: true},
+			{ID: "inbox", Name: "Receive only", SendAvailable: false},
+		}, nil
+	}
+	loop.scheduleSchema = json.RawMessage(`{"type":"object","properties":{"recipients":{"type":"array"},"body":{"type":"string"}}}`)
+	loop.scheduleOwnerZone = func(ctx context.Context) (string, error) {
+		settings, err := loop.instructions.GetContext(ctx)
+		return settings.Timezone, err
+	}
+	tools, err := loop.tools(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasAccounts, hasSchedule, hasLegacyTimer := false, false, false
+	for _, tool := range tools {
+		hasAccounts = hasAccounts || tool.Name == "channel_accounts"
+		hasSchedule = hasSchedule || tool.Name == "schedule_send"
+		hasLegacyTimer = hasLegacyTimer || tool.Name == "timer_create"
+		if tool.Name == "schedule_send" {
+			for _, guidance := range []string{
+				"direct user request authorizes only the exact user-supplied payload",
+				"composed or materially changed the recipients or content",
+				"exact account, time, zone, recipients, subject, body and attachments",
+				"explicit confirmation before dispatch",
+			} {
+				if !strings.Contains(tool.Description, guidance) {
+					t.Errorf("schedule_send description missing %q", guidance)
+				}
+			}
+			var schema struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			}
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+				t.Fatal(err)
+			}
+			var source struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			}
+			if err := json.Unmarshal(loop.scheduleSchema, &source); err != nil {
+				t.Fatal(err)
+			}
+			for name, property := range source.Properties {
+				var got, want any
+				if err := json.Unmarshal(schema.Properties[name], &got); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(property, &want); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s schema differs from channel adapter: %#v", name, got)
+				}
+			}
+		}
+	}
+	if !hasAccounts || !hasSchedule || !hasLegacyTimer {
+		t.Fatalf("scheduled tools = %#v", tools)
+	}
+	accountsJSON, _, err := loop.dispatchForConversation(ctx, conversationID, "channel_accounts", []byte(`{}`))
+	if err != nil || accountsJSON != `[{"id":"mail","name":"Work","send_available":true},{"id":"inbox","name":"Receive only","send_available":false}]` {
+		t.Fatalf("accounts = %s, %v", accountsJSON, err)
+	}
+	localTime := now.Add(time.Hour).Format("2006-01-02T15:04")
+	input := fmt.Sprintf(`{"account_id":"mail","local_time":%q,"recipients":[{"identifier":"ann@example.com"}],"body":"hello"}`, localTime)
+	badAccount := strings.Replace(input, `"account_id":"mail"`, `"account_id":"inbox"`, 1)
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(badAccount)); err == nil ||
+		!strings.Contains(err.Error(), "not available") {
+		t.Fatalf("unavailable account = %v", err)
+	}
+	out, mutating, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(input))
+	if err != nil || !mutating {
+		t.Fatalf("schedule_send = %s, %v, mutating=%t", out, err, mutating)
+	}
+	var result struct {
+		Timer      timers.Timer `json:"timer"`
+		LocalTime  string       `json:"local_time"`
+		TimeZone   string       `json:"time_zone"`
+		Candidates []time.Time  `json:"candidates"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Timer.InstanceID != "mail" || result.Timer.Operation != "send" ||
+		result.Timer.EverySeconds != 0 || result.Timer.Status != timers.StatusPending ||
+		result.LocalTime != localTime || result.TimeZone != "UTC" || len(result.Candidates) != 1 {
+		t.Fatalf("scheduled timer = %+v", result)
+	}
+	if perf.instance != "" {
+		t.Fatal("timer creation performed the send")
+	}
+	var message struct {
+		Recipients []struct {
+			Identifier string `json:"identifier"`
+		} `json:"recipients"`
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(result.Timer.Args, &message); err != nil {
+		t.Fatalf("timer args are invalid: %v", err)
+	}
+	if len(message.Recipients) != 1 || message.Recipients[0].Identifier != "ann@example.com" || message.Body != "hello" {
+		t.Fatalf("scheduled send args = %+v", message)
+	}
+	persisted, err := loop.timers.Get(ctx, result.Timer.ID)
+	if err != nil || persisted.Operation != "send" || persisted.EverySeconds != 0 ||
+		persisted.LocalTime != localTime || persisted.TimeZone != "UTC" || persisted.RunAt != now.Add(time.Hour).Format(time.RFC3339) {
+		t.Fatalf("persisted timer = %+v, %v", persisted, err)
+	}
+
+	large := fmt.Sprintf(`{"account_id":"mail","local_time":%q,"time_zone":"UTC","recipients":[{"identifier":"ann@example.com"}],"body":%q}`,
+		localTime, strings.Repeat("x", maxScheduleEnvelopeBytes))
+	if len(large) >= maxLoopArgument {
+		t.Fatalf("test request exceeds existing argument limit: %d", len(large))
+	}
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(large)); err == nil ||
+		!strings.Contains(err.Error(), "30 KiB") {
+		t.Fatalf("oversized envelope = %v", err)
+	}
+	timersList, err := loop.timers.List(ctx, true, 10)
+	if err != nil || len(timersList) != 1 {
+		t.Fatalf("oversized request stored a timer: %+v %v", timersList, err)
+	}
+	// Whitespace is part of the original envelope, even though normalization
+	// would remove it. Exactly 30 KiB is accepted; one byte more is refused.
+	padded := strings.Repeat(" ", maxScheduleEnvelopeBytes-len(input)) + input
+	if _, err := loop.canonicalCall("schedule_send", []byte(padded)); err != nil {
+		t.Fatalf("exact boundary = %v", err)
+	}
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(padded)); err != nil {
+		t.Fatalf("exact boundary dispatch = %v", err)
+	}
+	if _, err := loop.canonicalCall("schedule_send", []byte(" "+padded)); err == nil || !strings.Contains(err.Error(), "30 KiB") {
+		t.Fatalf("oversize raw call = %v", err)
+	}
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(" "+padded)); err == nil || !strings.Contains(err.Error(), "30 KiB") {
+		t.Fatalf("oversize raw dispatch = %v", err)
+	}
+	expanded := strings.Replace(input, `"body":"hello"`, `"body":"`+strings.Repeat("<", 5150)+`"`, 1)
+	canonical, err := loop.canonicalCall("schedule_send", []byte(expanded))
+	if err != nil || len(expanded) >= maxScheduleEnvelopeBytes || len(canonical) <= maxScheduleEnvelopeBytes {
+		t.Fatalf("canonical expansion: raw=%d canonical=%d err=%v", len(expanded), len(canonical), err)
+	}
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(expanded)); err != nil {
+		t.Fatalf("small raw envelope was rejected after normalization: %v", err)
+	}
+
+	if err := loop.instructions.SetContext(ctx, nowctx.Settings{Timezone: "America/New_York"}); err != nil {
+		t.Fatal(err)
+	}
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wall := now.Add(2 * time.Hour).In(location).Format("2006-01-02T15:04")
+	ownerInput := fmt.Sprintf(`{"account_id":"mail","local_time":%q,"recipients":[{"identifier":"ann@example.com"}],"body":"hello"}`, wall)
+	out, _, err = loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(ownerInput))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Timer.TimeZone != "America/New_York" || result.Timer.LocalTime != wall ||
+		result.Timer.RunAt != now.Add(2*time.Hour).Format(time.RFC3339) {
+		t.Fatalf("saved owner zone = %+v, %v", result, err)
+	}
+	override := fmt.Sprintf(`{"account_id":"mail","local_time":%q,"time_zone":"UTC","recipients":[{"identifier":"ann@example.com"}],"body":"hello"}`,
+		now.Add(10*time.Hour).Format("2006-01-02T15:04"))
+	out, _, err = loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(override))
+	if err != nil {
+		t.Fatalf("explicit zone = %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Timer.TimeZone != "UTC" {
+		t.Fatalf("explicit zone = %+v, %v", result, err)
+	}
+	invalidZone := strings.Replace(override, `"time_zone":"UTC"`, `"time_zone":"Not/A_Zone"`, 1)
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(invalidZone)); !errors.Is(err, timers.ErrInvalid) {
+		t.Fatalf("invalid explicit zone = %v", err)
+	}
+	loop.scheduleOwnerZone = func(context.Context) (string, error) { return "", errors.New("settings unavailable") }
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(ownerInput)); err == nil ||
+		!strings.Contains(err.Error(), "settings unavailable") {
+		t.Fatalf("owner-zone read failure = %v", err)
+	}
+	if _, _, err := loop.dispatchForConversation(ctx, conversationID, "schedule_send", []byte(override)); err != nil {
+		t.Fatalf("explicit zone must not read owner settings: %v", err)
+	}
+}
+
+// TestAmbiguousTimeFeedback preserves both choices in the model-visible error.
+func TestAmbiguousTimeFeedback(t *testing.T) {
+	_, err := timers.ResolveLocalTime("2026-11-01T01:30", "America/New_York", "", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if !errors.Is(err, timers.ErrLocalTimeAmbiguous) {
+		t.Fatal(err)
+	}
+	feedback, ok := recoverableOperationError(err)
+	if !ok || !strings.Contains(feedback, "-04:00") || !strings.Contains(feedback, "-05:00") {
+		t.Fatalf("fold feedback = %q, recoverable=%t", feedback, ok)
 	}
 }

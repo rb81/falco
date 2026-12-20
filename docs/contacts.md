@@ -17,6 +17,11 @@ lives in `internal/contacts` and knows nothing about any provider.
 Sending to, or receiving from, an unknown address creates a pending detail
 (see [channels](channels.md)). Old flat contacts were migrated (schema 22), one
 person per distinct address.
+Creating a scheduled channel send registers its unknown recipients as pending
+details in the same transaction as the timer and attachment snapshots.
+Preparation is read-only, preserves any existing status, and rejects a
+recipient that is blocked when the timer is persisted. Approval before the due
+time only changes the contact; it does not send the message early.
 
 ## Agent tools
 

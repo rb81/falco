@@ -208,19 +208,28 @@ func (c *Client) Prepare(ctx context.Context, instanceID, op string, args []byte
 	if err := json.Unmarshal(args, &fields); err != nil {
 		return timers.Prepared{}, err
 	}
-	if len(m.Attachments) == 0 {
-		return prepared, nil
-	}
-	files, err := json.Marshal(m.Attachments)
-	if err != nil {
-		return timers.Prepared{}, err
-	}
-	fields["attachments"] = files
-	prepared.Args, err = json.Marshal(fields)
-	if err != nil {
-		return timers.Prepared{}, err
+	if len(m.Attachments) > 0 {
+		files, err := json.Marshal(m.Attachments)
+		if err != nil {
+			return timers.Prepared{}, err
+		}
+		fields["attachments"] = files
+		prepared.Args, err = json.Marshal(fields)
+		if err != nil {
+			return timers.Prepared{}, err
+		}
 	}
 	prepared.Save = func(ctx context.Context, tx *sql.Tx, id int64) error {
+		for _, recipient := range m.Recipients {
+			detail, _, err := c.store.Contacts.TouchTx(ctx, tx, inst.PluginID, inst.ID,
+				recipient.IdentifierType, recipient.Identifier, recipient.Name, contacts.SourceOutbound)
+			if err != nil {
+				return err
+			}
+			if detail.Status == StatusBlocked {
+				return fmt.Errorf("%w: %s", ErrBlocked, recipient.Identifier)
+			}
+		}
 		return saveFilesTx(ctx, tx, "channel_timer_files", "timer_id", id, m.Attachments)
 	}
 	return prepared, nil

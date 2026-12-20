@@ -15,8 +15,10 @@ import (
 
 	"falco/internal/appconfig"
 	"falco/internal/autopilot"
+	"falco/internal/channel"
 	"falco/internal/ctxprune"
 	"falco/internal/inference"
+	"falco/internal/instructions"
 	"falco/internal/orchestrator"
 	"falco/internal/voice"
 )
@@ -161,12 +163,32 @@ type loopSettings struct {
 
 // buildLoop creates an orchestrator loop for the given settings.
 func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loop, error) {
+	sendSchema, err := json.Marshal(channel.ScheduledSendSchema())
+	if err != nil {
+		return nil, err
+	}
 	return orchestrator.NewLoop(ctx, a.DB, a.gateway, a.chat, orchestrator.LoopConfig{
 		MaxModelCalls: 4 * ls.maxToolCalls, MaxToolCalls: ls.maxToolCalls,
 		MaxSeconds: 600, MaxMessages: 1000, MaxContextBytes: 256 << 10, LoopThreshold: ls.loopThreshold,
 		PruneTriggerPercent: ls.trigger, PruneTargetPercent: ls.target, ContextWindowTokens: ls.window,
 	},
 		orchestrator.WithTimers(a.timers),
+		orchestrator.WithScheduleSend(func(ctx context.Context) ([]orchestrator.ScheduleAccount, error) {
+			accounts, err := a.channel.ScheduleAccounts(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]orchestrator.ScheduleAccount, 0, len(accounts))
+			for _, account := range accounts {
+				out = append(out, orchestrator.ScheduleAccount{
+					ID: account.ID, Name: account.Name, SendAvailable: account.SendAvailable,
+				})
+			}
+			return out, nil
+		}, sendSchema, func(ctx context.Context) (string, error) {
+			settings, err := instructions.New(a.DB).GetContext(ctx)
+			return settings.Timezone, err
+		}),
 		orchestrator.WithRecordSearch(a.recordSearch),
 		orchestrator.WithLibrary(a.Library),
 		orchestrator.WithMailSearch(a.channel),

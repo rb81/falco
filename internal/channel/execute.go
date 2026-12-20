@@ -153,6 +153,39 @@ func (c *Client) Schedulable(ctx context.Context, instanceID, op string) bool {
 	return false
 }
 
+// ScheduleAccounts lists enabled, approved channel instances without exposing
+// their settings, secrets, recipients or other provider configuration.
+func (c *Client) ScheduleAccounts(ctx context.Context) ([]ScheduleAccount, error) {
+	instances, err := c.plugins.ListInstances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts := make([]ScheduleAccount, 0, len(instances))
+	for _, inst := range instances {
+		if !inst.Enabled || inst.ApprovedDigest != inst.PluginDigest {
+			continue
+		}
+		p, err := c.plugins.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+		if err != nil {
+			return nil, err
+		}
+		if p.Adapter != Adapter {
+			continue
+		}
+		available := !receiveOnly(p) && pluginmeta.AccessAllows(Adapter, inst.Access, pluginmeta.ClassSend)
+		if available {
+			err := c.checkOperation(ctx, inst, p, OpSend)
+			if errors.Is(err, ErrToolDenied) || errors.Is(err, ErrToolChanged) {
+				available = false
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		accounts = append(accounts, ScheduleAccount{ID: inst.ID, Name: inst.Name, SendAvailable: available})
+	}
+	return accounts, nil
+}
+
 // classOf returns the risk class of an operation, or false when unknown.
 func classOf(meta pluginmeta.Metadata, op string) (string, bool) {
 	switch op {

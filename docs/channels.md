@@ -26,6 +26,17 @@ plugin. The adapter owns the rules; the plugin only talks to one provider.
 Access levels: `read` (default: `list_contacts` and read actions), `read_write`
 and `send`. Choosing the level is the approval.
 
+The chat agent can use `channel_accounts` to see enabled channel account IDs,
+names and whether sending is currently available. It reveals no settings,
+secrets or contacts. `schedule_send` accepts a typed message and schedules the
+adapter's fixed `send` operation as a one-shot timer; it cannot select a
+plugin-declared action. It uses the timer's local-time resolver, with the
+owner's saved zone as default (UTC when unset), IANA zone validation, daylight-saving gap rejection and an
+explicit `first`/`second` choice for repeated times. The send adapter validates
+the message and prepares any file snapshots before the timer is stored. The
+schedule tool's message fields are derived from the adapter's send schema;
+the chosen account's capabilities and approvals are checked by `Prepare`.
+
 ## Connection test
 
 In Settings → Channels, each service (for example Email (SMTP)) has its own section and "Send a test" asks for an address and sends one short
@@ -50,6 +61,13 @@ approve things for the user (used by later features).
 
 This also applies to messages sent by a timer, so a scheduled message cannot
 reach someone the user has not approved.
+
+When a scheduled send is created, unknown recipients are registered as pending
+contacts in the same transaction as the timer and any attachment snapshots.
+Preparation makes no contact changes; it checks again during persistence that
+no recipient became blocked. Approving a pending contact before the timer is
+due does not send early. At the due time the adapter rechecks current contact
+status, access and tool approval before sending or holding the message.
 
 ## Outgoing files
 

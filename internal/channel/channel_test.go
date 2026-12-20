@@ -176,6 +176,100 @@ func TestToolsFollowAccessLevel(t *testing.T) {
 	}
 }
 
+// TestScheduleAccountsExposeOnlySafeFields checks account discovery is limited
+// to enabled channel identities and current send availability.
+func TestScheduleAccountsExposeOnlySafeFields(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, pluginmeta.AccessSend)
+	accounts, err := f.client.ScheduleAccounts(ctx)
+	if err != nil || len(accounts) != 1 || accounts[0] != (ScheduleAccount{ID: "mail", Name: "Mail", SendAvailable: true}) {
+		t.Fatalf("accounts = %+v, %v", accounts, err)
+	}
+	encoded, err := json.Marshal(accounts)
+	if err != nil || string(encoded) != `[{"id":"mail","name":"Mail","send_available":true}]` {
+		t.Fatalf("account summary = %s, %v", encoded, err)
+	}
+	if err := f.store.SetAccess(ctx, "mail", pluginmeta.AccessRead); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Sync(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err = f.client.ScheduleAccounts(ctx)
+	if err != nil || len(accounts) != 1 || accounts[0].SendAvailable {
+		t.Fatalf("read-only account = %+v, %v", accounts, err)
+	}
+	if err := f.store.SetEnabled(ctx, "mail", false); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err = f.client.ScheduleAccounts(ctx)
+	if err != nil || len(accounts) != 0 {
+		t.Fatalf("disabled account = %+v, %v", accounts, err)
+	}
+}
+
+// TestPrepareRejectsInvalidDeferredSends checks all send gates before a timer
+// is accepted, including blocked recipients and receive-only instances.
+func TestPrepareRejectsInvalidDeferredSends(t *testing.T) {
+	ctx := context.Background()
+	t.Run("bad input", func(t *testing.T) {
+		f := newFixture(t, pluginmeta.AccessSend)
+		if _, err := f.client.Prepare(ctx, "mail", OpSend, []byte(`{"recipients":[],"body":"x"}`)); !errors.Is(err, ErrInvalidArguments) {
+			t.Fatalf("bad input = %v", err)
+		}
+	})
+	t.Run("blocked recipient", func(t *testing.T) {
+		f := newFixture(t, pluginmeta.AccessSend)
+		detail, _, err := f.client.store.Contacts.Touch(ctx, "testmail", "mail", "email", "ann@example.com", "", contacts.SourceOutbound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.client.store.Contacts.SetDetail(ctx, detail.ID, StatusBlocked, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.client.Prepare(ctx, "mail", OpSend, []byte(sendArgs)); !errors.Is(err, ErrBlocked) {
+			t.Fatalf("blocked recipient = %v", err)
+		}
+	})
+	t.Run("disabled account", func(t *testing.T) {
+		f := newFixture(t, pluginmeta.AccessSend)
+		if err := f.store.SetEnabled(ctx, "mail", false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.client.Prepare(ctx, "mail", OpSend, []byte(sendArgs)); !errors.Is(err, ErrToolDenied) {
+			t.Fatalf("disabled account = %v", err)
+		}
+	})
+	t.Run("access level denies send", func(t *testing.T) {
+		f := newFixture(t, pluginmeta.AccessSend)
+		if err := f.store.SetAccess(ctx, "mail", pluginmeta.AccessRead); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.client.Sync(ctx, "mail"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.client.Prepare(ctx, "mail", OpSend, []byte(sendArgs)); !errors.Is(err, ErrToolDenied) {
+			t.Fatalf("read-only access = %v", err)
+		}
+	})
+	t.Run("denied send tool", func(t *testing.T) {
+		f := newFixture(t, pluginmeta.AccessSend)
+		if _, err := f.policy.RevokeTool(ctx, "mail", OpSend); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.client.Prepare(ctx, "mail", OpSend, []byte(sendArgs)); !errors.Is(err, ErrToolDenied) {
+			t.Fatalf("denied send tool = %v", err)
+		}
+	})
+	t.Run("receive-only account", func(t *testing.T) {
+		source := strings.Replace(testPlugin, "identifiers: [email]", "identifiers: [email]\ninbound:\n  scale: [malicious, undetermined, benign]\n  checks: [sender is allowed]\n  quarantine_at: malicious\n  receive_only: true", 1)
+		f := newFixtureWith(t, pluginmeta.AccessSend, source, Options{})
+		if _, err := f.client.Prepare(ctx, "mail", OpSend, []byte(sendArgs)); !errors.Is(err, ErrToolDenied) {
+			t.Fatalf("receive-only account = %v", err)
+		}
+	})
+}
+
 // TestSendToolExplainsLibraryReferences checks that senders know Library files
 // can be attached by ID without exposing their contents.
 func TestSendToolExplainsLibraryReferences(t *testing.T) {

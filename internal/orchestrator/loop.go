@@ -150,24 +150,27 @@ type LoopConfig struct {
 
 // Loop combines a durable conversation, the gateway and an injected model.
 type Loop struct {
-	db               *sql.DB
-	gateway          *Gateway
-	model            ConversationModel
-	instructions     *instructions.Store
-	workspaces       *workspaces.Store
-	config           LoopConfig
-	skills           *skills.Store
-	attachments      *attachments.Store
-	skillTools       map[string]string
-	workspaceLibrary *library.Store
-	summarizer       ctxprune.Summarizer
-	summaries        ctxprune.SummaryStore
-	timers           *timers.Service
-	cards            *cards.Service
-	memory           *memory.Service
-	recordSearch     RecordSearcher
-	library          LibraryReader
-	mailSearch       MailSearcher
+	db                *sql.DB
+	gateway           *Gateway
+	model             ConversationModel
+	instructions      *instructions.Store
+	workspaces        *workspaces.Store
+	config            LoopConfig
+	skills            *skills.Store
+	attachments       *attachments.Store
+	skillTools        map[string]string
+	workspaceLibrary  *library.Store
+	summarizer        ctxprune.Summarizer
+	summaries         ctxprune.SummaryStore
+	timers            *timers.Service
+	scheduleAccounts  func(context.Context) ([]ScheduleAccount, error)
+	scheduleSchema    json.RawMessage
+	scheduleOwnerZone func(context.Context) (string, error)
+	cards             *cards.Service
+	memory            *memory.Service
+	recordSearch      RecordSearcher
+	library           LibraryReader
+	mailSearch        MailSearcher
 	// voice reports whether voice mode is on for a conversation; voiceText is
 	// the fixed instruction used then. Both are set by trusted configuration.
 	voice     func(conversationID string) bool
@@ -521,7 +524,13 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 		recent = nextRecent
 		toolCalls++
-		output, mutating, callErr := l.dispatchForConversation(runCtx, id, name, []byte(content))
+		dispatchArgs := []byte(content)
+		if name == "schedule_send" {
+			// Its envelope limit applies to the model's original serialized bytes,
+			// not the canonical form used for history and loop detection.
+			dispatchArgs = turn.Call.Arguments
+		}
+		output, mutating, callErr := l.dispatchForConversation(runCtx, id, name, dispatchArgs)
 		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		uncertain := mutating && callErr != nil
 		// A read-only call the model got wrong (unknown id, bad arguments) is
@@ -583,6 +592,9 @@ func (l *Loop) validateCallBatch(ctx context.Context, id string, turn Conversati
 
 // canonicalCall validates and normalizes a bounded JSON object for loop detection.
 func (l *Loop) canonicalCall(name string, raw []byte) ([]byte, error) {
+	if name == "schedule_send" && len(raw) > maxScheduleEnvelopeBytes {
+		return nil, scheduleEnvelopeError()
+	}
 	if len(raw) > maxLoopArgument {
 		return nil, fmt.Errorf("%w: operation arguments", ErrLoopLimit)
 	}
@@ -616,6 +628,9 @@ func recoverableOperationError(err error) (string, bool) {
 	case errors.Is(err, inbox.ErrNotFound):
 		msg = "no such chat or turn; use the chat_id and id of a search hit"
 	case errors.As(err, new(cardFeedback)), errors.As(err, new(memoryFeedback)):
+		msg = err.Error()
+	case errors.Is(err, timers.ErrLocalTimeAmbiguous), errors.Is(err, timers.ErrLocalTimeGap),
+		errors.Is(err, timers.ErrLocalTimeRange), errors.Is(err, timers.ErrInvalid):
 		msg = err.Error()
 	case errors.Is(err, errRejected):
 		msg = err.Error()

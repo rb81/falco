@@ -9,8 +9,20 @@ with no knowledge of any provider.
   the instance, access level and contact approvals again, so a timer can never do
   more than the agent could do at that moment.
 
-The agent uses `timer_create`, `timer_list` and `timer_cancel`. The user lists
-and cancels timers on the Timers page.
+The agent uses `timer_create`, `timer_list` and `timer_cancel`. The legacy
+`timer_create` operation keeps its RFC3339 `run_at` field and can still create
+reminders, schedulable plugin actions and repeating timers. The separate
+`schedule_send` operation creates only one-shot channel sends from a local
+date and time; an omitted zone uses the owner's saved IANA zone, or UTC when
+that setting is empty. An explicit zone overrides the saved zone. IANA zones are checked,
+clock-change gaps are rejected, and a repeated clock time requires an explicit
+`first` or `second` choice. If it is ambiguous, both offset-qualified
+candidates are returned so the caller can choose. The selected instant must
+be strictly in the future and no more than 366 days away. The user lists and
+cancels timers on the Timers page.
+The timer stores the UTC instant and the original local date/time and resolved
+zone. Creation checks again that this instant is still in the future. Legacy
+timers retain empty local-time metadata and their existing time tolerance.
 
 ## Rules
 
@@ -26,8 +38,12 @@ and cancels timers on the Timers page.
 
 An adapter may implement `Preparer` to validate arguments and return a `Prepared`
 snapshot writer. The service persists arguments and snapshots in the same
-transaction as the timer; a failure rolls everything back. `TimerID(ctx)` binds
-execution to the stored owner without trusting agent-supplied ids. Channel file
-sends use this to retain the selected original bytes and metadata, then repeat
-source, digest, contact, access and plugin/tool approval checks before delivery.
-Changed or missing files fail rather than sending a replacement.
+transaction as the timer; a failure rolls everything back. For scheduled
+channel sends, the adapter's writer also registers unknown recipients as
+pending contacts in that transaction. Preparation itself is read-only, and a
+blocked recipient found again during persistence rejects the whole timer.
+`TimerID(ctx)` binds execution to the stored owner without trusting
+agent-supplied ids. Channel file sends use this to retain the selected original
+bytes and metadata, then repeat source, digest, contact, access and plugin/tool
+approval checks before delivery. Changed or missing files fail rather than
+sending a replacement.

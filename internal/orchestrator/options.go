@@ -3,6 +3,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"falco/internal/attachments"
 	"falco/internal/cards"
 	"falco/internal/content"
@@ -123,6 +124,24 @@ func WithCards(service *cards.Service) LoopOption {
 // WithTimers enables the timer_create, timer_list and timer_cancel tools.
 func WithTimers(service *timers.Service) LoopOption {
 	return func(l *Loop) { l.timers = service }
+}
+
+// ScheduleAccount is the bounded identity summary the chat agent may use to
+// choose a channel account for a scheduled send.
+type ScheduleAccount struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	SendAvailable bool   `json:"send_available"`
+}
+
+// WithScheduleSend supplies safe account discovery, the adapter's fixed send
+// schema and the owner's saved time zone. Empty zone means UTC.
+func WithScheduleSend(list func(context.Context) ([]ScheduleAccount, error), schema json.RawMessage, ownerZone func(context.Context) (string, error)) LoopOption {
+	return func(l *Loop) {
+		l.scheduleAccounts = list
+		l.scheduleSchema = append(json.RawMessage(nil), schema...)
+		l.scheduleOwnerZone = ownerZone
+	}
 }
 
 // WithContextSummaries enables the last-resort pruning step: when nothing else

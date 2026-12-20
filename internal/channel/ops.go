@@ -95,6 +95,18 @@ func sendSchema(types []string, replies, attachments bool) map[string]any {
 	return s
 }
 
+// ScheduledSendSchema describes the adapter's fixed send envelope before an
+// account is selected. Prepare still enforces the selected account's types and
+// attachment capability, as well as all access and approval checks.
+func ScheduledSendSchema() map[string]any {
+	schema := sendSchema([]string{"email", "phone", "handle", "id"}, false, true)
+	properties := schema["properties"].(map[string]any)
+	recipient := properties["recipients"].(map[string]any)["items"].(map[string]any)
+	identifierType := recipient["properties"].(map[string]any)["identifier_type"].(map[string]any)
+	identifierType["description"] = "Defaults to the selected account's first identifier type."
+	return schema
+}
+
 // fieldSchema turns one declared action field into a JSON schema fragment.
 func fieldSchema(f pluginmeta.ActionField) map[string]any {
 	s := map[string]any{}

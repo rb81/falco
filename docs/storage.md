@@ -70,7 +70,10 @@ link modes, defaulting existing links to `reference`. Version 49 adds
 `attachment_originals`, separate from model images and PDF text. Historical files
 have no original row; deleting an attachment removes it. Version 50 stores
 immutable outgoing file bytes beside messages and timers. Snapshot writes share
-their owner's transaction and snapshots are deleted with that owner. Version 51
+their owner's transaction and snapshots are deleted with that owner. A
+scheduled channel send also registers unknown recipients in the timer's
+creation transaction, so contact details and file snapshots cannot survive a
+failed timer insert. Version 51
 adds worker-completion turns to the keyword and meaning chat indexes, including
 a backfill for existing conversations. Version 52 adds `cards` (one stored
 widget snapshot per card, deleted with its conversation) and
@@ -109,3 +112,5 @@ Schema v34 adds `content_vectors` and `embed_settings` for the local [embedding 
 
 Schema v54 adds the memory bank (`memories`, `memory_versions`, `memory_settings`); see [memory.md](memory.md).
 Schema v55 adds `inbox_messages.system` (1 for timer and autopilot notes).
+Schema v57 adds optional `local_time` and `time_zone` to timers; existing
+records keep empty values and their original UTC `run_at`.

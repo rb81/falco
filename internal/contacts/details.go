@@ -20,12 +20,23 @@ import (
 // status is never changed, and an existing person is only renamed when its
 // name was just the address.
 func (s *Store) Touch(ctx context.Context, pluginID, instanceID, typ, identifier, name, source string) (Detail, bool, error) {
-	name = CleanName(name)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Detail{}, false, err
 	}
 	defer tx.Rollback()
+	d, created, err := s.TouchTx(ctx, tx, pluginID, instanceID, typ, identifier, name, source)
+	if err != nil {
+		return Detail{}, false, err
+	}
+	return d, created, tx.Commit()
+}
+
+// TouchTx records that a plugin used an address using the caller's transaction.
+// New details are pending, existing status is unchanged, and the plugin source
+// is added atomically with the caller's work.
+func (s *Store) TouchTx(ctx context.Context, tx *sql.Tx, pluginID, instanceID, typ, identifier, name, source string) (Detail, bool, error) {
+	name = CleanName(name)
 	d, err := scanDetail(tx.QueryRowContext(ctx, `SELECT `+detailCols+` FROM contact_details WHERE identifier_type = ? AND identifier = ?`, typ, identifier))
 	created := false
 	switch {
@@ -75,7 +86,7 @@ func (s *Store) Touch(ctx context.Context, pluginID, instanceID, typ, identifier
 			}
 		}
 	}
-	return d, created, tx.Commit()
+	return d, created, nil
 }
 
 // FindDetail loads a detail by its address, or returns ErrNotFound.

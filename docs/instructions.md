@@ -42,6 +42,8 @@ model call and the codec sends as a `current_context` developer message to both
 the orchestrator and every worker. The clock is read per call, so it is never
 stale. The location is treated as data and cannot contain line breaks. See [storage](storage.md) for migration and rollback
 behavior.
+Scheduled sends use the saved time zone when no zone is supplied, defaulting
+to UTC only when the setting is empty.
 
 ## Voice layer
 
