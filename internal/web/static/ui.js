@@ -81,6 +81,7 @@ const ICONS = {
   pilot: "M3 11l19-9-9 19-2-8-8-2z",
   more: "M12 12h.01M19 12h.01M5 12h.01",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  fileAccounts: "M5 3h10l4 4v14H5zM15 3v5h4M8 12h8M8 16h8",
   library: "M4 3v18M9 3v18M14.5 4.5l4.2 16.7M2 21h20",
   chart: "M18 20V10M12 20V4M6 20v-6",
   speaker: "M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",

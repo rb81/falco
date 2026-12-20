@@ -73,6 +73,8 @@ func (s *Server) pluginErr(w http.ResponseWriter, err error) {
 		s.fail(w, http.StatusConflict, "conflict: "+s.errText(err))
 	case errors.Is(err, plugins.ErrInvalid), errors.Is(err, plugins.ErrRedactionLimit):
 		s.fail(w, http.StatusBadRequest, s.errText(err))
+	case strings.Contains(err.Error(), "UNIQUE constraint failed"), strings.Contains(err.Error(), "constraint failed"):
+		s.fail(w, http.StatusConflict, "an account or plugin instance with this id already exists")
 	default:
 		s.fail(w, http.StatusInternalServerError, "could not save")
 	}

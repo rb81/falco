@@ -24,7 +24,7 @@ const (
 	ClassDelete = "delete"
 )
 
-// Access level names used by calendar instances.
+// Access level names shared by level-based adapters.
 const (
 	AccessRead      = "read"
 	AccessReadWrite = "read_write"
@@ -61,6 +61,14 @@ var adapterAccess = map[string][]AccessLevel{
 		{Name: AccessReadWrite, Label: "Read and write", Description: "The agent can also add and edit events, but not delete them.",
 			Allows: []string{ClassRead, ClassWrite}},
 		{Name: AccessFull, Label: "Full access", Description: "The agent can also delete events.",
+			Allows: []string{ClassRead, ClassWrite, ClassDelete}},
+	},
+	"files": {
+		{Name: AccessRead, Label: "Read only", Description: "The agent can list, search and read files but cannot change them.",
+			Allows: []string{ClassRead}},
+		{Name: AccessReadWrite, Label: "Read and write", Description: "The agent can also create, replace and move files, but cannot delete them.",
+			Allows: []string{ClassRead, ClassWrite}},
+		{Name: AccessFull, Label: "Full access", Description: "The agent can also delete files.",
 			Allows: []string{ClassRead, ClassWrite, ClassDelete}},
 	},
 }

@@ -126,8 +126,16 @@ type Deps struct {
 	Workspaces *workspaces.Store
 	// Library holds the user's reference files (optional; without it the page is absent).
 	Library *library.Store
-	Waker   *scheduler.Waker
-	Hub     *Hub
+	// OwnerFiles is optional; without it file browsing and retained-data actions return 501.
+	OwnerFiles OwnerFiles
+	// OwnerFileMutations is optional; without it move and delete return 501.
+	OwnerFileMutations OwnerFileMutations
+	// FileEndpoints is optional; without it remote endpoint approval returns 501.
+	FileEndpoints FileEndpointApprovals
+	// FileAccountStatus is optional; without it checks and tool status are unavailable.
+	FileAccountStatus FileAccountStatus
+	Waker             *scheduler.Waker
+	Hub               *Hub
 	// AutoTitle is optional. It is called with a chat that has no title and its
 	// first message, and may name the chat in the background.
 	AutoTitle func(conversationID, firstMessage string)
@@ -160,17 +168,18 @@ type ChatLoop interface {
 
 // Server is the HTTP application.
 type Server struct {
-	cfg         Config
-	d           Deps
-	origin      string
-	secure      bool
-	cookie      string
-	hosts       map[string]bool
-	authHandler http.Handler
-	handler     http.Handler
-	streams     chan struct{}
-	tests       chan struct{}
-	reviewKey   [32]byte
+	cfg           Config
+	d             Deps
+	origin        string
+	secure        bool
+	cookie        string
+	hosts         map[string]bool
+	authHandler   http.Handler
+	handler       http.Handler
+	streams       chan struct{}
+	tests         chan struct{}
+	fileTransfers chan struct{}
+	reviewKey     [32]byte
 	// staging holds reviewed plugin uploads until the user decides.
 	staging *pluginpkg.Staging
 }
@@ -194,7 +203,8 @@ func New(cfg Config, d Deps) (*Server, error) {
 		cfg: cfg, d: d, origin: u.Scheme + "://" + u.Host, secure: u.Scheme == "https",
 		hosts: map[string]bool{}, authHandler: ah,
 		streams: make(chan struct{}, maxStreams), tests: make(chan struct{}, maxConcurrentTests),
-		staging: pluginpkg.NewStaging(uploadTTL, uploadMax),
+		fileTransfers: make(chan struct{}, 2),
+		staging:       pluginpkg.NewStaging(uploadTTL, uploadMax),
 	}
 	if _, err := rand.Read(s.reviewKey[:]); err != nil {
 		return nil, fmt.Errorf("web: initialize review key: %w", err)
@@ -233,6 +243,8 @@ func (s *Server) routes() http.Handler {
 	s.settingsRoutes(api)
 	s.mcpRoutes(api)
 	s.calendarRoutes(api)
+	s.fileAccountRoutes(api)
+	s.ownerFileRoutes(api)
 	s.channelRoutes(api)
 	s.contactRoutes(api)
 	s.pluginRoutes(api)
@@ -267,7 +279,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/cards.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-memory.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js", "/library.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/cards.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-memory.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js", "/library.js", "/files.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
@@ -386,6 +398,9 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 		if l := uploadBodyLimit(r.URL.Path); l > 0 && r.Method == http.MethodPost {
 			limit = l
 		}
+		if r.Method == http.MethodPost && ownerUploadPath(r.URL.Path) {
+			limit = ownerTransferLimit + 1
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && s.d.Reload != nil && configPath(r.URL.Path) {
 			w = &reloadWriter{ResponseWriter: w, reload: func() { s.d.Reload(r.Context()) }}
@@ -396,7 +411,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 
 // configPath reports whether a path changes settings that running components use.
 func configPath(p string) bool {
-	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/models/context-window", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp", "/api/calendars", "/api/channels"} {
+	for _, prefix := range []string{"/api/providers", "/api/roles", "/api/models/context-window", "/api/worker-models", "/api/settings/", "/api/skills/", "/api/mcp", "/api/calendars", "/api/file-accounts", "/api/channels"} {
 		if strings.HasPrefix(p, prefix) {
 			return true
 		}

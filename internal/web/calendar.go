@@ -39,6 +39,8 @@ type calendarView struct {
 	Health mcpHealth `json:"health"`
 	// Tools are the names of the tools workers currently get from this account.
 	Tools []string `json:"tools"`
+	// OwnerUploadAvailable is present only for files accounts.
+	OwnerUploadAvailable *bool `json:"owner_upload_available,omitempty"`
 }
 
 // accessLevels lists the calendar access levels, least access first.

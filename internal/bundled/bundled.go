@@ -18,6 +18,146 @@ var MCP string
 //go:embed caldav.js
 var CalDAV string
 
+// ManagedLocalFiles is the bundled, operation-bound wrapper for managed local files.
+var ManagedLocalFiles = `/*
+---
+id: managed-local-files
+name: Managed local files
+version: 1.0.0
+adapter: files
+backend: managed-local
+purpose: Provide fixed file operations inside a private managed root on this device.
+author: Rakan Brahedni
+author_url: https://github.com/rb81
+published: "2026-12-20"
+licence: MIT
+permissions:
+  helpers: []
+settings: []
+---
+*/
+
+async function execute(_request, ctx) {
+  return await ctx.files.execute();
+}
+
+export default {
+  list_files: execute,
+  read_file: execute,
+  search_files: execute,
+  write_file: execute,
+  replace_file: execute,
+  move_file: execute,
+  delete_file: execute,
+};
+`
+
+// WebDAVFiles is the bundled, read/write-capable wrapper for an approved WebDAV collection.
+var WebDAVFiles = `/*
+---
+id: webdav-files
+name: WebDAV files
+version: 1.0.0
+adapter: files
+backend: webdav
+purpose: Provide fixed file operations in one host-approved HTTPS WebDAV collection.
+author: Rakan Brahedni
+author_url: https://github.com/rb81
+published: "2026-12-20"
+licence: MIT
+permissions:
+  helpers: []
+settings:
+  - name: root_url
+    label: Collection URL
+    help: The HTTPS collection to review and approve in the host settings.
+    type: url
+    required: true
+  - name: username
+    label: Username
+    type: string
+  - name: password
+    label: Password
+    type: secret
+---
+*/
+
+async function execute(_request, ctx) {
+  return await ctx.files.execute();
+}
+
+export default {
+  list_files: execute,
+  read_file: execute,
+  search_files: execute,
+  write_file: execute,
+  replace_file: execute,
+  move_file: execute,
+  delete_file: execute,
+};
+`
+
+// SFTPFiles is the bundled read-only wrapper for an approved, jail-confirmed SFTP account root.
+var SFTPFiles = `/*
+---
+id: sftp-files
+name: SFTP files
+version: 1.0.0
+adapter: files
+backend: sftp
+purpose: Read files from one host-approved SFTP account root.
+author: Rakan Brahedni
+author_url: https://github.com/rb81
+published: "2026-12-20"
+licence: MIT
+permissions:
+  helpers: []
+settings:
+  - name: host
+    label: Server host
+    type: string
+    required: true
+  - name: port
+    label: Server port
+    type: integer
+    min: 1
+    max: 65535
+    required: true
+  - name: root
+    label: Starting directory
+    type: string
+    required: true
+  - name: server_root
+    label: Server-enforced account root
+    help: The remote account must be jailed to this directory.
+    type: string
+    required: true
+  - name: host_key_sha256
+    label: SHA-256 host-key fingerprint
+    type: string
+    required: true
+  - name: username
+    label: Username
+    type: string
+    required: true
+  - name: password
+    label: Password
+    type: secret
+    required: true
+---
+*/
+
+async function execute(_request, ctx) {
+  return await ctx.files.execute();
+}
+
+export default {
+  list_files: execute,
+  read_file: execute,
+  search_files: execute,
+};
+`
+
 // caldavAgenda is the card template the CalDAV plugin returns for event lists.
 //
 //go:embed caldav-agenda.html

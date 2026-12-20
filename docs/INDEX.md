@@ -30,6 +30,9 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/docconv` | Package docconv turns a document into plain text. | [library](library.md) |
 | `internal/embed` | Package embed is Falco's local embedding layer. | [embeddings](embeddings.md) |
 | `internal/fileaccess` | Package fileaccess resolves source-qualified file references to stored bytes. |  |
+| `internal/files` | Package files defines fixed file tools and routes authorized calls to registered, host-owned backends. | [files](files.md) |
+| `internal/filesdav` | Package filesdav implements a bounded WebDAV backend for trusted host code. | [filesdav](filesdav.md) |
+| `internal/filesftp` | Package filesftp provides pinned SFTP connections and bounded file operations for trusted host code. | [filesftp](filesftp.md) |
 | `internal/guardian` | Package guardian is a core service that judges material against a policy. | [guardian](guardian.md) |
 | `internal/httpegress` | Package httpegress makes bounded HTTPS requests to explicitly approved destinations. |  |
 | `internal/inbox` | Package inbox stores ordered messages for conversations and workers. | [inbox](inbox.md) |
@@ -37,6 +40,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/instructions` | Package instructions stores editable agent text as data, separate from policy. | [instructions](instructions.md) |
 | `internal/library` | Package library is Falco's reference library: files the user adds once and the agent can later search and rea… | [library](library.md) |
 | `internal/mailindex` | Package mailindex keeps received mail in the content store so it can be searched by keyword and by meaning. | [mail-search](mail-search.md) |
+| `internal/managedfiles` | Package managedfiles stores bounded files under private, managed local roots. |  |
 | `internal/mcpclient` | Package mcpclient is Falco's MCP adapter. | [cards](cards.md) |
 | `internal/memory` | Package memory is the agent's deliberate memory bank: short notes the owner asked it to keep, or that it chos… | [memory](memory.md) |
 | `internal/nowctx` | Package nowctx builds the short "current date, time and place" note that is sent to the model with every requ… |  |
@@ -71,7 +75,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 Names only; each file starts with a comment saying what it is for.
 
 - `internal/bundled/`: caldav-agenda.html, caldav.js, heart-module.js, imap.js, kokoro-module.js, mcp.js, openai-compatible.js, smtp.js, stt-moonshine.js, stt-whisper.js, tts-elevenlabs.js, tts-heart.js, tts-kokoro.js, whisper-module.js
-- `internal/web/static/`: app.css, app.js, artifacts.js, cards.js, chat-list.js, chat-steps.js, chat.js, index.html, library.js, notes.js, pages.js, refs.js, settings-accounts.js, settings-advanced.js, settings-agent.js, settings-common.js, settings-memory.js, settings-models.js, settings-plugins.js, settings-providers.js, settings-search.js, settings-skills.js, settings-tools.js, settings-updates.js, settings-usage.js, settings-voice-model.js, settings-voice-remote.js, settings-voice.js, settings-workers.js, settings.js, tasks.js, ui-components.js, ui-dialogs.js, ui-format.js, ui-listbox.js, ui-markdown.js, ui-records.js, ui.js, voice-bench.js, voice-chat.js, voice-client.js, voice-frame.js, voice-protocol.js, voice-speaker.js, voice-worker.js, workspaces.js
+- `internal/web/static/`: app.css, app.js, artifacts.js, cards.js, chat-list.js, chat-steps.js, chat.js, files.js, index.html, library.js, notes.js, pages.js, refs.js, settings-accounts.js, settings-advanced.js, settings-agent.js, settings-common.js, settings-memory.js, settings-models.js, settings-plugins.js, settings-providers.js, settings-search.js, settings-skills.js, settings-tools.js, settings-updates.js, settings-usage.js, settings-voice-model.js, settings-voice-remote.js, settings-voice.js, settings-workers.js, settings.js, tasks.js, ui-components.js, ui-dialogs.js, ui-format.js, ui-listbox.js, ui-markdown.js, ui-records.js, ui.js, voice-bench.js, voice-chat.js, voice-client.js, voice-frame.js, voice-protocol.js, voice-speaker.js, voice-worker.js, workspaces.js
 
 ## Docs
 
@@ -94,6 +98,9 @@ Names only; each file starts with a comment saying what it is for.
 | [Context pruning (`internal/ctxprune`)](ctxprune.md) | One shared strategy keeps model context inside the model's window for both the orchestrator and workers. |
 | [Design language](design-language.md) | The rules every screen of the web interface follows. |
 | [Embeddings](embeddings.md) | Describes the local embedding layer: what runs, what is checked, how the queue works and how to set it up. |
+| [Files adapter](files.md) | Describes the fixed files-adapter contract and its current integration status. |
+| [WebDAV backend](filesdav.md) | `internal/filesdav` provides a standalone host-side WebDAV backend and a one-call wrapper for the generic `fi… |
+| [SFTP transport foundation](filesftp.md) | `internal/filesftp` establishes one approved SSH connection and opens only SFTP subsystems on it. |
 | [Guardian](guardian.md) | The guardian is a core service that checks material against a policy using a model the user chooses in Settin… |
 | [Outbound HTTPS egress](http-egress.md) | `internal/httpegress` is a standalone request adapter. |
 | [Message inbox](inbox.md) | Describes message delivery and internal conversation search. |
@@ -101,6 +108,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Agent instructions](instructions.md) | Describes storage and security boundaries for editable agent text. |
 | [Library](library.md) | The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, Open… |
 | [Mail search](mail-search.md) | Accepted mail is searchable by keyword and meaning, like other stored text. |
+| [Managed local files](managed-files.md) | `internal/managedfiles` provides bounded managed roots and is used by the host-side `files.ManagedLocalBacken… |
 | [MCP adapter](mcp.md) | Code: `internal/mcpclient` (adapter) and `internal/bundled/mcp.js` (plugin). |
 | [Memory](memory.md) | The memory bank holds what the agent was told to keep, or decided to keep. |
 | [Now context](now-context.md) | `internal/nowctx` builds the short note with the current date, time and place that goes to the model with eve… |

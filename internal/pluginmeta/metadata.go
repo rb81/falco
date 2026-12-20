@@ -27,6 +27,8 @@ type Metadata struct {
 	Version string `yaml:"version"`
 	Adapter string `yaml:"adapter"`
 	Purpose string `yaml:"purpose"`
+	// Backend selects a registered host-side implementation for the files adapter.
+	Backend string `yaml:"backend"`
 	// Author, AuthorURL, Repo, Published and Licence say who made the plugin
 	// and where its code can be read. They are optional here; a plugin added
 	// by the user must state author and published (see the pluginpkg package).

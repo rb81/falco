@@ -105,6 +105,11 @@ func (s *Store) InstancesOf(ctx context.Context, pluginID string) ([]Instance, e
 // plugin_removal flag for its duration only. Callers remove state held outside
 // the plugin tables (such as tool approvals) before calling this.
 func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
+	release, err := s.acquireAuthorizationIdentity(ctx, "plugin:"+pluginID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.protected[pluginID] {

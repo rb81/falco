@@ -15,7 +15,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 59
+const CurrentSchemaVersion = 69
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -369,6 +369,36 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := migrateV59(ctx, tx, version); err != nil {
 		return err
 	}
+	if err := migrateV60(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV61(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV62(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV63(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV64(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV65(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV66(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV67(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV68(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV69(ctx, tx, version); err != nil {
+		return err
+	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
 	for _, ddl := range []string{
 		`CREATE TRIGGER IF NOT EXISTS plugins_no_update BEFORE UPDATE ON plugins
@@ -433,7 +463,7 @@ var applicationTables = []auxiliaryTable{
 	{"plugins", `CREATE TABLE plugins (
  id TEXT NOT NULL,
  version TEXT NOT NULL,
- adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice')),
+ adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice', 'files')),
  digest BLOB NOT NULL CHECK(typeof(digest) = 'blob' AND length(digest) = 32),
  source TEXT NOT NULL,
  metadata_json TEXT NOT NULL,
@@ -700,24 +730,21 @@ func migrateV14(ctx context.Context, tx *sql.Tx, version int) error {
 	return nil
 }
 
-// Earlier adapter lists of the plugins table: before version 14, before
-// version 19 and before version 25.
+// Historical adapter lists of the plugins table.
 const (
 	legacyAdapterCheck   = "CHECK(adapter IN ('inference', 'mcp'))"
 	calendarAdapterCheck = "CHECK(adapter IN ('inference', 'mcp', 'calendar'))"
 	channelAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel'))"
-	currentAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice'))"
+	voiceAdapterCheck    = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice'))"
+	currentAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice', 'files'))"
 )
 
-// upgradePluginsAdapters rebuilds an older plugins table so it accepts the
-// calendar adapter. SQLite cannot change a CHECK constraint in place, so the
-// table is emptied into a temporary copy, recreated with its current
-// definition and refilled. Foreign-key checks are deferred to the end of the
-// migration transaction, when the rows are back. The immutability triggers
-// are recreated afterwards by Migrate. Tables that are absent or do not match
-// the previous definition are left alone for the normal schema check to judge.
+// upgradePluginsAdapters rebuilds a recognized historical plugins table so it
+// accepts the current adapters. SQLite cannot change a CHECK constraint in
+// place, so rows are copied, the table is recreated and data is restored inside
+// the migration transaction. Immutability triggers are recreated afterwards.
 func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error {
-	if version < 10 || version >= 25 {
+	if version < 10 || version >= 60 {
 		return nil
 	}
 	var current, want string
@@ -735,7 +762,9 @@ func upgradePluginsAdapters(ctx context.Context, tx *sql.Tx, version int) error 
 		return fmt.Errorf("inspect plugins table: %w", err)
 	}
 	matches := false
-	for _, old := range []string{legacyAdapterCheck, calendarAdapterCheck, channelAdapterCheck} {
+	for _, old := range []string{
+		legacyAdapterCheck, calendarAdapterCheck, channelAdapterCheck, voiceAdapterCheck,
+	} {
 		current = strings.Replace(want, currentAdapterCheck, old, 1)
 		if def.Valid && normalizeSchema(def.String) == normalizeSchema(current) {
 			matches = true

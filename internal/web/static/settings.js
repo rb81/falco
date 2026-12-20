@@ -36,7 +36,8 @@ function adapterTab(page) {
   const build = async (box) => {
     if (page.layout === "accounts") {
       return accountsTab(box, { id: page.id, url: "/api/" + page.id, list: page.id, noun: page.noun, article: /^[aeiou]/.test(page.noun) ? "an" : "a",
-        title: page.heading, hint: page.hint, empty: page.empty, removeNote: page.remove_note, group: page.grouped, testPrompt: page.check_by_message, notices: page.notices });
+        title: page.heading, hint: page.hint, empty: page.empty, removeNote: page.remove_note, group: page.grouped, testPrompt: page.check_by_message,
+        checkUnavailable: page.check_unavailable, notices: page.notices });
     }
     const draw = PAGE_LAYOUTS[page.layout];
     if (!draw) { box.replaceChildren(errorNote("This page cannot be shown by this version of Falco.")); return; }

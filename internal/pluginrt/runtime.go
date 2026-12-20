@@ -175,6 +175,7 @@ func (e *WazeroEngine) Call(ctx context.Context, call Call) (Response, error) {
 		uint64(reqPtr), uint64(len(reqBytes)),
 		api.EncodeF64(deadlineMs),
 		uint64(limits.JSMemoryBytes), uint64(limits.JSStackBytes), uint64(limits.MaxOutputBytes),
+		boolUint64(call.FileOperation != nil),
 		uint64(outMetaPtr), uint64(outMetaPtr+4),
 	)
 	if err != nil {
@@ -287,6 +288,14 @@ func freeGuestPtr(mod api.Module, ptr uint32) {
 		return
 	}
 	_, _ = mod.ExportedFunction("falco_free").Call(context.Background(), uint64(ptr))
+}
+
+// boolUint64 encodes a boolean for the WASM reactor's numeric ABI.
+func boolUint64(value bool) uint64 {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func writeGuestBytes(ctx context.Context, mod api.Module, data []byte) (uint32, error) {

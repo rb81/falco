@@ -24,7 +24,7 @@ var (
 
 // Adapters lists the adapters built into the core. A plugin names exactly one
 // of them; adding an adapter is a core change.
-var Adapters = []string{"inference", "mcp", "calendar", "channel", "voice"}
+var Adapters = []string{"inference", "mcp", "calendar", "channel", "voice", "files"}
 
 // IsAdapter reports whether name is a built-in adapter.
 func IsAdapter(name string) bool { return slices.Contains(Adapters, name) }
@@ -49,6 +49,12 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if !IsAdapter(m.Adapter) {
 		return fmt.Errorf("unknown adapter %q", m.Adapter)
 	}
+	if hasField(root, "backend") && (m.Adapter != "files" || !idPattern.MatchString(m.Backend)) {
+		return fmt.Errorf("backend must name a registered files backend")
+	}
+	if !hasField(root, "backend") && m.Backend != "" {
+		return fmt.Errorf("backend is only defined for files")
+	}
 	if err := m.validateProvenance(); err != nil {
 		return err
 	}
@@ -60,6 +66,16 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	}
 	if err := uniqueAllowed("helpers", m.Permissions.Helpers, map[string]bool{"http": true, "log": true, "crypto": true, "time": true, "tcp": true}); err != nil {
 		return err
+	}
+	if m.Adapter == "files" {
+		if contains(m.Permissions.Helpers, "http") || contains(m.Permissions.Helpers, "tcp") ||
+			len(m.Permissions.Destinations) > 0 || len(m.Permissions.SecretBindings) > 0 ||
+			len(m.Permissions.Sockets) > 0 || len(m.Permissions.SocketSecrets) > 0 {
+			return fmt.Errorf("files plugins cannot request network helpers or destinations")
+		}
+		if len(m.Permissions.RawSecrets) > 0 {
+			return fmt.Errorf("files plugins cannot expose secrets directly to plugin code")
+		}
 	}
 	if err := uniqueAllowed("capabilities", m.Capabilities, map[string]bool{"tools": true, "streaming": true, "vision": true, "image_output": true, "audio_output": true, "embeddings": true}); err != nil {
 		return err
@@ -147,7 +163,8 @@ func (m *Metadata) validate(root *yaml.Node) error {
 		bound[binding.Setting] = true
 	}
 	for name, typ := range settings {
-		if typ == "secret" && !secrets[name] && !bound[name] && !contains(m.Permissions.SocketSecrets, name) {
+		hostOwnedSecret := m.Adapter == "files" && m.Backend != ""
+		if typ == "secret" && !hostOwnedSecret && !secrets[name] && !bound[name] && !contains(m.Permissions.SocketSecrets, name) {
 			return fmt.Errorf("secret setting %q requires a binding, raw_secrets or socket_secrets declaration", name)
 		}
 	}

@@ -276,7 +276,7 @@ static int resolve_result(JSRuntime *rt, JSContext *ctx, JSValue val, JSValue *r
  * returns the per-call ctx object.
  */
 static const char *falco_bootstrap_js =
-"(function(hostCall, deadlineMs) {\n"
+"(function(hostCall, deadlineMs, filesEnabled) {\n"
 "  const stringify = JSON.stringify;\n"
 "  const parse = JSON.parse;\n"
 "  const PromiseCtor = Promise;\n"
@@ -398,6 +398,9 @@ static const char *falco_bootstrap_js =
 "    delete(c, id) { return callSync('ctx.records.delete', { collection: String(c), id: String(id) }).deleted; },\n"
 "    list(c, opts) { return callSync('ctx.records.list', { collection: String(c), after: opts && opts.after !== undefined ? String(opts.after) : '', limit: opts && opts.limit ? Number(opts.limit) : 0 }).records; },\n"
 "  });\n"
+"  const files = filesEnabled ? Object.freeze({\n"
+"    execute() { return callAsync('ctx.files.execute'); },\n"
+"  }) : undefined;\n"
 "  const disabledCtor = function() { throw new EvalError('dynamic code evaluation is disabled'); };\n"
 "  Object.defineProperty(globalThis, 'eval', { value: undefined, writable: false, configurable: false });\n"
 "  Object.defineProperty(globalThis, 'Function', { value: disabledCtor, writable: false, configurable: false });\n"
@@ -413,6 +416,7 @@ static const char *falco_bootstrap_js =
 "    emit(ev) { callSync('ctx.emit', ev === undefined ? null : ev); },\n"
 "    state,\n"
 "    records,\n"
+"    files,\n"
 "  });\n"
 "})";
 
@@ -430,6 +434,7 @@ int32_t falco_run(
     uint32_t req_ptr, uint32_t req_len,
     double deadline_ms,
     uint32_t mem_limit, uint32_t stack_limit, uint32_t max_output,
+    uint32_t files_enabled,
     uint32_t out_ptr_out, uint32_t out_len_out)
 {
     uint32_t *out_ptr = (uint32_t *)(uintptr_t)out_ptr_out;
@@ -467,10 +472,12 @@ int32_t falco_run(
     }
     JSValue host_fn = JS_NewCFunction(ctx, js_falco_host_call, "hostCall", 2);
     JSValue deadline_val = JS_NewFloat64(ctx, deadline_ms);
-    JSValue boot_args[2] = { host_fn, deadline_val };
-    JSValue ctx_obj = JS_Call(ctx, bootstrap_fn, JS_UNDEFINED, 2, boot_args);
+    JSValue files_val = JS_NewBool(ctx, files_enabled != 0);
+    JSValue boot_args[3] = { host_fn, deadline_val, files_val };
+    JSValue ctx_obj = JS_Call(ctx, bootstrap_fn, JS_UNDEFINED, 3, boot_args);
     JS_FreeValue(ctx, host_fn);
     JS_FreeValue(ctx, deadline_val);
+    JS_FreeValue(ctx, files_val);
     JS_FreeValue(ctx, bootstrap_fn);
     if (JS_IsException(ctx_obj)) {
         write_js_exception(ctx, max_output, out_ptr, out_len);

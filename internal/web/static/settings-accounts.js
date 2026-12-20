@@ -13,6 +13,7 @@ async function accountsTab(box, cfg) {
   if (!data) return;
   let gone = false;
   let notes = cfg.notices || [];
+  const checkErrors = new Map();
 
   // refresh reloads the accounts and the adapter's notices, which may change with them.
   const refresh = async () => {
@@ -28,6 +29,12 @@ async function accountsTab(box, cfg) {
   const healthPill = (c) => {
     if (!c.enabled) return pill("Off");
     const hl = c.health || {};
+    if (cfg.id === "file-accounts") {
+      if (cfg.checkUnavailable) return pill("Not checked", "warn");
+      if (hl.state === "ok") return pill("Last check passed", "ok");
+      if (hl.state === "error") return pill("Last check failed", "bad");
+      return pill("Not checked", "warn");
+    }
     if (hl.state === "ok") return pill("Connected", "ok");
     if (hl.state === "error") return pill("Cannot connect", "bad");
     return pill("Not checked", "warn");
@@ -37,6 +44,13 @@ async function accountsTab(box, cfg) {
     if (!c.enabled) return null;
     const hl = c.health || {};
     const when = hl.checked_at ? "Last checked " + relTime(hl.checked_at) : "";
+    if (cfg.id === "file-accounts") {
+      if (cfg.checkUnavailable) return h("p", { class: "hint" }, "Connection checks are unavailable.");
+      if (hl.state === "ok" || hl.state === "error") {
+        return h("p", { class: "hint" }, (when || "Previously checked") + ". Settings or access may have changed since.");
+      }
+      return h("p", { class: "hint" }, "Not checked for the current settings. Run a check.");
+    }
     if (hl.state === "ok") return h("p", { class: "hint" }, when || "Connected");
     if (hl.state === "error") return statusLight("bad", (hl.detail || "Cannot connect") + (when ? " · " + when : ""));
     return h("p", { class: "hint" }, "Never checked. Run a check.");
@@ -73,6 +87,12 @@ async function accountsTab(box, cfg) {
     setSlot(slot, statusLight("busy", "Checking…"));
     const r = await api("POST", cfg.url + "/" + encodeURIComponent(c.id) + "/test");
     if (gone) return;
+    if (cfg.id === "file-accounts") {
+      if (r.ok) checkErrors.delete(c.id); else checkErrors.set(c.id, errMsg(r));
+      await refresh();
+      if (r.ok) toast("File account check passed.");
+      return;
+    }
     await refresh();
     if (!r.ok) toast(c.name + ": " + errMsg(r), "bad");
   }
@@ -116,6 +136,13 @@ async function accountsTab(box, cfg) {
     const slot = slotEl();
     setSlot(slot, healthLine(c), c.receive_error ? h("p", { class: "notice warn", role: "status" }, "Receiving failed: " + c.receive_error) : null);
     const note = slotEl();
+    if (checkErrors.has(c.id)) failIn(note, checkErrors.get(c.id));
+    const endpointRisk = slotEl();
+    if (cfg.id === "file-accounts" && c.enabled) {
+      api("GET", cfg.url + "/" + encodeURIComponent(c.id) + "/endpoint-review").then((result) => {
+        if (result.ok) setSlot(endpointRisk, fileEndpointRiskNotice(result.data));
+      });
+    }
     const en = switchEl("Enabled", c.enabled, async (v) => {
       const r = await put(c, { enabled: v });
       if (!r.ok) { failIn(note, errMsg(r)); return false; }
@@ -130,16 +157,22 @@ async function accountsTab(box, cfg) {
     const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
     const detail = [].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).filter(Boolean).join(" · ");
     const byMessage = cfg.testPrompt && !c.receive_only;
+    const revoke = cfg.id === "file-accounts" ? button("Revoke endpoint approval", async () => {
+      if (await revokeFileEndpoint(c, note, revoke)) await refresh();
+    }, "ghost danger", { "aria-label": "Revoke endpoint approval for " + c.name }) : null;
     return card({
       title: c.name, hint: detail, status: healthPill(c),
-      body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
-        field("What the agent may do", sel.el, levelText(c.access)),
-        settingsFacts([["Tools", c.tools.length ? c.tools.join(", ") : "None"]]), dataPanel(c.id, c.name)],
+      body: [note, slot, endpointRisk, settingRow("Enabled", cfg.id === "file-accounts" ? "Turn off to stop both you and the agent using this account." : "Turn off to stop the agent using this account.", en.el),
+        field(cfg.id === "file-accounts" ? "What you and the agent may do" : "What the agent may do", sel.el, levelText(c.access)),
+        cfg.id === "file-accounts" && !cfg.checkUnavailable ? h("p", { class: "hint" }, "A check tests basic access without changing files; it may not cover every operation.") : null,
+        revoke,
+        settingsFacts([["Tools", !Array.isArray(c.tools) ? "Unavailable" : c.tools.length ? c.tools.join(", ") : "None"]]), dataPanel(c.id, c.name)],
       foot: [button("Remove", () => removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
         c.update ? button("Update", () => updateInstance(c, refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,
         button("Rename", () => renameAccount(c, note)),
         p && p.settings.length ? button("Edit settings", () => editSettings(c, p, note)) : null,
-        c.enabled ? button(byMessage ? "Send a test" : "Check now", () => (byMessage ? testByMessage(c, slot) : test(c, slot)), "primary") : null],
+        cfg.id === "file-accounts" && c.enabled ? button("Review endpoint", () => reviewFileEndpoint(c, note), "", { "aria-label": "Review endpoint for " + c.name }) : null,
+        c.enabled && !cfg.checkUnavailable ? button(byMessage ? "Send a test" : "Check now", () => (byMessage ? testByMessage(c, slot) : test(c, slot)), "primary") : null],
     });
   }
 

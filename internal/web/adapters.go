@@ -14,6 +14,7 @@ import (
 	"falco/internal/calendar"
 	"falco/internal/channel"
 	"falco/internal/contacts"
+	"falco/internal/files"
 	"falco/internal/mcpclient"
 	"falco/internal/voice"
 )
@@ -53,6 +54,9 @@ type adapterPage struct {
 	Grouped bool `json:"grouped,omitempty"`
 	// CheckByMessage means an account is checked by sending a test message.
 	CheckByMessage bool `json:"check_by_message,omitempty"`
+	// CheckUnavailable hides test controls for an account adapter that has no
+	// connection-check implementation yet.
+	CheckUnavailable bool `json:"check_unavailable,omitempty"`
 }
 
 // adapterPages lists every adapter's page in sidebar order.
@@ -68,6 +72,10 @@ var adapterPages = []adapterPage{
 		Noun: "calendar", Heading: "Calendar accounts", Hint: "Each account has its own access level.", RemoveNote: "Your calendar itself is not touched.",
 		Empty: "Add an account to let the agent read, and optionally change, your events.",
 		Lede:  "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them."},
+	{Adapter: files.Adapter, ID: "file-accounts", Title: "File accounts", Icon: "fileAccounts", Layout: layoutAccounts, Raw: "/api/file-accounts",
+		Noun: "file account", Heading: "File accounts", Hint: "Choose an access level for each account.", RemoveNote: "Your files are not touched.",
+		Empty: "Add an account to browse files and allow the agent to use them.",
+		Lede:  "Choose what you and the agent may do with each file account."},
 	{Adapter: voice.Adapter, ID: "voice", Title: "Voice", Icon: "wave", Layout: layoutVoice, Raw: "/api/voice",
 		Lede: "Talk to your agent and hear it answer. Speech recognition and voices are small models that run on this device after a one-time download. Your audio never leaves your browser."},
 }
@@ -125,6 +133,9 @@ func (s *Server) getAdapters(w http.ResponseWriter, r *http.Request) {
 		if len(list) == 0 {
 			continue
 		}
+		if pg.Adapter == files.Adapter && s.d.FileAccountStatus == nil {
+			pg.CheckUnavailable = true
+		}
 		notes, err := s.adapterNotices(ctx, pg.Adapter)
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not load settings pages")
@@ -143,6 +154,11 @@ func (s *Server) adapterNotices(ctx context.Context, adapter string) ([]notice, 
 		return s.channelNotices(ctx)
 	case "inference":
 		return s.inferenceNotices(ctx)
+	case files.Adapter:
+		if s.d.FileAccountStatus == nil {
+			return []notice{{ID: "files-unavailable", Level: "info", Title: "File account status is unavailable",
+				Text: "Connection checks and the current worker tool list are unavailable."}}, nil
+		}
 	}
 	return []notice{}, nil
 }

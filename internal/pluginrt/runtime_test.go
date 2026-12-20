@@ -59,6 +59,48 @@ func newTestEngine(t *testing.T) *WazeroEngine {
 	return sharedEngine
 }
 
+type testFileCapability struct {
+	calls int
+}
+
+func (c *testFileCapability) Execute(context.Context) (json.RawMessage, error) {
+	c.calls++
+	return json.RawMessage(`{"private":"host-only"}`), nil
+}
+
+// TestFileCapabilityIsCallScoped checks the guest sees only an acknowledgement and one use.
+func TestFileCapabilityIsCallScoped(t *testing.T) {
+	eng := newTestEngine(t)
+	capability := &testFileCapability{}
+	response, err := eng.Call(context.Background(), Call{
+		PluginID: "files", InstanceID: "files-1",
+		Code: `export default { async list_files(_req, ctx) {
+			const ack = await ctx.files.execute();
+			return { ok: ack.ok, privateHidden: ack.private === undefined };
+		} };`,
+		Operation: "list_files", FileOperation: capability,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(response.Output) != `{"ok":true,"privateHidden":true}` || capability.calls != 1 {
+		t.Fatalf("output=%s calls=%d", response.Output, capability.calls)
+	}
+
+	_, err = eng.Call(context.Background(), Call{
+		PluginID: "files", InstanceID: "files-1",
+		Code: `export default { async list_files(_req, ctx) {
+			await ctx.files.execute();
+			await ctx.files.execute();
+			return { ok: true };
+		} };`,
+		Operation: "list_files", FileOperation: &testFileCapability{},
+	})
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("second capability use = %v, want permission denied", err)
+	}
+}
+
 // TestEngineLifecycle verifies independent creation and closing of a WazeroEngine.
 func TestEngineLifecycle(t *testing.T) {
 	eng, err := NewWazeroEngine(context.Background(), WazeroConfig{MemoryPages: 128})

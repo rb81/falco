@@ -76,6 +76,28 @@ func TestCatalogSyncInstallUninstall(t *testing.T) {
 	if !offered {
 		t.Fatalf("caldav should be offered: %+v", offers)
 	}
+	var filesOffer *Offer
+	for i := range offers {
+		if offers[i].Adapter == "files" {
+			filesOffer = &offers[i]
+			break
+		}
+	}
+	if filesOffer == nil || filesOffer.Installed || filesOffer.Protected {
+		t.Fatalf("files plugin should be optional and offered: %+v", filesOffer)
+	}
+	if err := cat.Install(ctx, filesOffer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Uninstall(ctx, filesOffer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.ListPlugins(ctx, "files"); len(got) != 0 {
+		t.Fatalf("uninstalled files plugin came back: %+v", got)
+	}
 	if err := cat.Install(ctx, "caldav"); err != nil {
 		t.Fatal(err)
 	}

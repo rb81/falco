@@ -34,6 +34,7 @@ import (
 	"falco/internal/deletion"
 	"falco/internal/embed"
 	"falco/internal/fileaccess"
+	"falco/internal/files"
 	"falco/internal/guardian"
 	"falco/internal/inbox"
 	"falco/internal/inference"
@@ -93,7 +94,15 @@ type App struct {
 	Scheduler   *scheduler.Scheduler
 	Plugins     *plugins.Store
 	Config      *appconfig.Store
-	Hub         *web.Hub
+	// FileTargets is the backend-neutral host interface for reviewing remote file targets.
+	FileTargets web.FileEndpointApprovals
+	// FileAccountStatus reports current authorized tools and non-mutating connection checks.
+	FileAccountStatus web.FileAccountStatus
+	// OwnerFiles serves authenticated owner browsing, transfers and retained-root actions.
+	OwnerFiles web.OwnerFiles
+	// OwnerFileMutations serves version-checked owner file moves and deletions.
+	OwnerFileMutations web.OwnerFileMutations
+	Hub                *web.Hub
 
 	timers *timers.Service
 	// recordSearch lets the agent search plugin record text.
@@ -122,10 +131,12 @@ type App struct {
 	applied       loopSettings
 	warnedWindows seenSet
 
-	voice   *voice.Service
-	engine  *pluginrt.WazeroEngine
-	closers []func() error
-	once    sync.Once
+	voice     *voice.Service
+	engine    *pluginrt.WazeroEngine
+	files     *files.Client
+	fileOwner *fileOwnerManager
+	closers   []func() error
+	once      sync.Once
 }
 
 // New opens all stores, installs the bundled plugins and builds the server.
@@ -238,6 +249,26 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Library.SetSearcher(a.Embed)
 
 	policy := toolpolicy.NewStore(db)
+	localFiles := files.NewManagedLocalBackend(db, o.DataDir)
+	fileBackends := files.NewBackendRegistry()
+	if err := fileBackends.Register("managed-local", func(context.Context, files.BackendConfig) (files.Backend, error) {
+		return localFiles, nil
+	}); err != nil {
+		return nil, fmt.Errorf("register managed-local file backend: %w", err)
+	}
+	if err := registerRemoteFileBackends(fileBackends); err != nil {
+		return nil, fmt.Errorf("register remote file backends: %w", err)
+	}
+	fileReferences := files.NewReferenceStore(db)
+	a.files = files.NewRuntime(engine, pluginStore, policy, fileReferences, fileBackends, files.DefaultCallTimeout)
+	targetApprovals := files.NewTargetApprovals(db, pluginStore, fileBackends)
+	a.files.SetTargetApprovals(targetApprovals)
+	a.FileAccountStatus = &fileAccountStatus{client: a.files}
+	a.FileTargets = &fileTargetManager{targets: targetApprovals, reload: a.Reload}
+	a.fileOwner = newFileOwnerManager(db, pluginStore, fileReferences, localFiles, targetApprovals, a.files, fileBackends)
+	a.OwnerFiles = a.fileOwner
+	a.OwnerFileMutations = a.fileOwner
+	a.closers = append(a.closers, localFiles.Close)
 	cardSvc := cards.NewService(db, pluginStore, ws.Origin, func(text string) (string, error) {
 		r := pluginStore.Redactor().Snapshot()
 		if r == nil {
@@ -267,6 +298,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	if err := chn.SyncAll(ctx); err != nil {
 		return nil, fmt.Errorf("sync channel tools: %w", err)
+	}
+	if err := a.files.SyncAll(ctx); err != nil {
+		return nil, fmt.Errorf("sync files tools: %w", err)
 	}
 	// A send that was in flight at the last stop may or may not have gone
 	// out; it is marked uncertain and never retried automatically.
@@ -339,7 +373,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err := skillStore.Remove(ctx, "worker-delegation"); err != nil {
 		return nil, fmt.Errorf("remove retired delegation skill: %w", err)
 	}
-	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn}, policy, skillStore, tools,
+	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn, files: a.files}, policy, skillStore, tools,
 		func(c context.Context, instanceID string) (string, error) {
 			inst, err := pluginStore.GetInstance(c, instanceID)
 			return inst.PluginID, err
@@ -461,7 +495,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
 		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
-		Redactor: func() *redact.Redactor { return redactor() },
+		Redactor: func() *redact.Redactor { return redactor() }, FileEndpoints: a.FileTargets, FileAccountStatus: a.FileAccountStatus,
+		OwnerFiles: a.OwnerFiles, OwnerFileMutations: a.OwnerFileMutations,
 	})
 	if err != nil {
 		return nil, err
@@ -475,7 +510,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(9)
+	wg.Add(10)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	go func() {
@@ -496,6 +531,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string
 		})
 	}()
 	go func() { defer wg.Done(); a.deletions.Run(ctx) }()
+	go func() { defer wg.Done(); a.fileOwner.Run(ctx) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()

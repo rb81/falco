@@ -29,9 +29,11 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
   official id, and an official plugin cannot replace a third-party one.
 - Only the OpenAI-compatible and MCP plugins are required: they install on
   every start. Every other official plugin is offered and installed on request.
-- Uninstalling removes the plugin, its instances and its stored files. Logs and
-  audit records are kept, and `plugin_events` (append-only) records every
-  install and removal.
+- Uninstalling removes the plugin, its instances and plugin-owned files. Logs
+  and audit records are kept, and `plugin_events` (append-only) records every
+  install and removal. Managed-local files are retained independently of the
+  plugin instance and need a separate recovery/deletion workflow; see
+  [managed local files](managed-files.md).
 
 ## Instances, secrets, and redaction
 
@@ -53,8 +55,37 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
   `instance_access`. `CreateInstanceInput.Access` sets it (empty means the
   adapter default), `SetAccess` changes it and `Instance.Access` returns it.
   The adapter enforces it; see [calendar](calendar.md) and [channels](channels.md).
+- Remote files accounts require a separate host endpoint grant in addition to
+  their normal plugin approval. The grant binds the instance and backend to
+  the approved plugin digest, canonical endpoint and root, and any required
+  peer-identity or server-root confirmations. Changing settings, plugin
+  identity/version, approved digest or network permissions invalidates it.
+  The files adapter rechecks the grant before creating a backend. See
+  [files](files.md) for the owner review flow and backend-specific limits.
+- Host operations can hold `AcquireAuthorizationLease(ctx, instanceID)` while
+  checking and using one instance's approval. Settings, access, enablement,
+  approval and deletion take an exclusive lock for that instance; auxiliary
+  endpoint grants use `AcquireAuthorizationChange`. Plugin-wide upgrades and
+  uninstall take an exclusive lock for the affected plugin. Locks are always
+  acquired in plugin-then-instance order before the store mutex, and unused
+  locks are retired after their holders and waiters leave. An active operation
+  does not block changes to unrelated instances, including another account of
+  the same plugin; upgrading or removing that plugin still waits for all its
+  active operations. Callers must release leases after bounded work and must
+  not change the affected instance or plugin while holding one. Ordinary
+  plugin calls do not acquire a lease. Waiting for either lock honors the
+  caller's context; waiting writers have priority over new readers.
 - `SetHealth` and `GetHealth` store and read the result of an instance's latest
   connection check (`instance_health`); it goes away with the instance.
+  `ClearHealth` retires a prior check. File-account checks record their generic
+  result under the authorization lease, and storage invalidates it when the
+  account's settings, secrets, enabled state, access, plugin approval or
+  endpoint grant changes. Other adapters keep their existing health behavior.
+  `BeginHealthCheck` starts an adapter-bound generation and clears prior
+  health; `FinishHealthCheck` writes only the current generation, and
+  `AbandonHealthCheck` retires a canceled or unsupported check without changing
+  a newer result. File tool-policy changes invalidate pending generations;
+  no-op tool synchronization does not.
 - Plugin rows are immutable: database triggers reject updates, and reject
   deletes except inside `Uninstall` (which holds a `plugin_removal` marker row).
 

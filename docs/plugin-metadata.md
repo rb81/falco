@@ -46,8 +46,9 @@ YAML depth and node count. A comment terminator cannot occur in the YAML.
 
 IDs use lowercase letters, digits and internal hyphens; versions use semantic
 versioning. `name`, `purpose`, `adapter` and `permissions` are required.
-Adapters currently recognized are `inference`, `mcp`, `calendar` and `channel`. An adapter
-may define access levels for its instances (see [calendar](calendar.md)). Only inference accepts
+Adapters currently recognized are `inference`, `mcp`, `calendar`, `channel`,
+`voice` and `files`. An adapter may define access levels for its instances
+(see [calendar](calendar.md) and the [files contract](files.md)). Only inference accepts
 `supports`, `capabilities`, and `options`. The current supported declarations
 are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
 `tools`, `streaming`, `vision` (the plugin can send pictures to the model), `image_output`, `audio_output`, `embeddings` (the plugin can create embeddings; see [inference](inference.md)). An `options` schema requires `options` in
@@ -91,6 +92,15 @@ header. Bindings describe the intended injection scope; no injection or
 permission enforcement exists here. Actual secret handling, destination
 matching, redirects, DNS and network restrictions must be enforced by future
 code before a plugin is run.
+
+The `files` adapter accepts an optional `backend` key that names a registered
+host backend, never a plugin or vendor. Files plugins cannot request `http` or
+`tcp`, network destinations, socket permissions, secret bindings or raw
+secrets. A secret setting is permitted only with a declared backend; the host
+keeps its value out of JavaScript. Remote backends use host-owned endpoint
+reviews and persisted grants; plugin settings describe the target but do not
+approve it or confer network access. See [files](files.md) for the managed
+local, WebDAV and read-only SFTP integrations and their limits.
 
 ## Provenance
 

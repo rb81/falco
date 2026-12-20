@@ -153,6 +153,13 @@ type RecordStore interface {
 	List(ctx context.Context, collection, after string, limit int) ([]RecordEntry, error)
 }
 
+// FileOperationCapability is a one-call, host-owned action bound to an
+// already-validated adapter request. The runtime exposes only an acknowledgement
+// to JavaScript; the adapter retains and validates the returned bytes itself.
+type FileOperationCapability interface {
+	Execute(ctx context.Context) (json.RawMessage, error)
+}
+
 // RecordEntry is one record returned by a list call.
 type RecordEntry struct {
 	ID     string         `json:"id"`
@@ -181,10 +188,12 @@ type Call struct {
 	// AttachmentData contains only the adapter-approved bytes for this call.
 	// Socket writes can transfer bounded slices without exposing bytes to JavaScript.
 	AttachmentData map[string][]byte
-	Logger         Logger
-	Redactor       *redact.Redactor
-	OnEmit         func(json.RawMessage) error
-	HTTPClient     HTTPTransport
+	// FileOperation is a one-shot, call-scoped capability; nil denies file access.
+	FileOperation FileOperationCapability
+	Logger        Logger
+	Redactor      *redact.Redactor
+	OnEmit        func(json.RawMessage) error
+	HTTPClient    HTTPTransport
 	// Dialer overrides the socket dialer (tests only); nil builds the default.
 	Dialer   SocketDialer
 	Registry *RequestRegistry

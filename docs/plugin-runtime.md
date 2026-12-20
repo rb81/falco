@@ -71,6 +71,11 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
   `.list(collection, {after, limit})`: persistent records, only for plugins
   that declare `records:` (otherwise the helper is denied). See
   [plugin-records.md](plugin-records.md).
+- `ctx.files.execute()`: present only when a files adapter binds a
+  call-scoped capability. It accepts no arguments, runs at most once and
+  returns only an acknowledgement. The backend result remains in Go for
+  adapter validation and is never returned to JavaScript. The app binds it
+  only for approved files tools.
 
 ## Request correlation IDs
 

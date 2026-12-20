@@ -107,15 +107,158 @@ func (l *LiveRedactor) Snapshot() *redact.Redactor {
 
 // Store persists plugins, instances, non-secret settings, and coordinates secrets and redaction.
 type Store struct {
-	db       *sql.DB
-	secrets  *secrets.Store
-	skills   *skills.Store
-	redactor *LiveRedactor
-	mu       sync.Mutex
+	db                 *sql.DB
+	secrets            *secrets.Store
+	skills             *skills.Store
+	redactor           *LiveRedactor
+	mu                 sync.Mutex
+	authorizationMu    sync.Mutex
+	authorizationLocks map[string]*authorizationLock
 	// records is the record store; nil in tests that do not use records.
 	records *records.Store
 	// protected holds the ids of plugins that cannot be uninstalled.
 	protected map[string]bool
+}
+
+type authorizationLock struct {
+	mu             sync.Mutex
+	changed        chan struct{}
+	readers        int
+	writer         bool
+	waitingWriters int
+	users          int
+}
+
+// notifyAuthorizationWaiters wakes contenders after readers, writers or waiting writers change.
+func (l *authorizationLock) notifyAuthorizationWaiters() {
+	close(l.changed)
+	l.changed = make(chan struct{})
+}
+
+// acquire waits for shared or exclusive access while honoring cancellation and giving waiting writers priority.
+func (l *authorizationLock) acquire(ctx context.Context, exclusive bool) (func(), error) {
+	l.mu.Lock()
+	if l.changed == nil {
+		l.changed = make(chan struct{})
+	}
+	if exclusive {
+		l.waitingWriters++
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			if exclusive {
+				l.waitingWriters--
+				l.notifyAuthorizationWaiters()
+			}
+			l.mu.Unlock()
+			return nil, err
+		}
+		if !l.writer && ((exclusive && l.readers == 0) || (!exclusive && l.waitingWriters == 0)) {
+			if exclusive {
+				l.waitingWriters--
+				l.writer = true
+			} else {
+				l.readers++
+			}
+			l.mu.Unlock()
+			return func() {
+				l.mu.Lock()
+				if exclusive {
+					l.writer = false
+				} else {
+					l.readers--
+				}
+				l.notifyAuthorizationWaiters()
+				l.mu.Unlock()
+			}, nil
+		}
+		changed := l.changed
+		l.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		}
+		l.mu.Lock()
+	}
+}
+
+// acquireAuthorizationIdentity locks one identity and retires unused locks after all holders and waiters leave.
+func (s *Store) acquireAuthorizationIdentity(ctx context.Context, key string, exclusive bool) (func(), error) {
+	s.authorizationMu.Lock()
+	if s.authorizationLocks == nil {
+		s.authorizationLocks = make(map[string]*authorizationLock)
+	}
+	lock := s.authorizationLocks[key]
+	if lock == nil {
+		lock = &authorizationLock{}
+		s.authorizationLocks[key] = lock
+	}
+	lock.users++
+	s.authorizationMu.Unlock()
+	retire := func() {
+		s.authorizationMu.Lock()
+		lock.users--
+		if lock.users == 0 {
+			delete(s.authorizationLocks, key)
+		}
+		s.authorizationMu.Unlock()
+	}
+	release, err := lock.acquire(ctx, exclusive)
+	if err != nil {
+		retire()
+		return nil, err
+	}
+	return func() { release(); retire() }, nil
+}
+
+// acquireInstanceAuthorization locks the plugin before its instance and retries if the instance was recreated.
+func (s *Store) acquireInstanceAuthorization(ctx context.Context, instanceID string, exclusive bool) (func(), error) {
+	for {
+		var pluginID string
+		if err := s.db.QueryRowContext(ctx, `SELECT plugin_id FROM plugin_instances WHERE id = ?`, instanceID).Scan(&pluginID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		releasePlugin, err := s.acquireAuthorizationIdentity(ctx, "plugin:"+pluginID, false)
+		if err != nil {
+			return nil, err
+		}
+		releaseInstance, err := s.acquireAuthorizationIdentity(ctx, "instance:"+instanceID, exclusive)
+		if err != nil {
+			releasePlugin()
+			return nil, err
+		}
+		release := func() {
+			releaseInstance()
+			releasePlugin()
+		}
+		var currentPluginID string
+		err = s.db.QueryRowContext(ctx, `SELECT plugin_id FROM plugin_instances WHERE id = ?`, instanceID).Scan(&currentPluginID)
+		if err == nil && currentPluginID == pluginID {
+			return release, nil
+		}
+		release()
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+	}
+}
+
+// AcquireAuthorizationLease prevents changes to one instance or removal/upgrades of its plugin until release.
+// Callers must acquire it before reading authorization and must not change that instance or plugin while holding it.
+func (s *Store) AcquireAuthorizationLease(ctx context.Context, instanceID string) (func(), error) {
+	return s.acquireInstanceAuthorization(ctx, instanceID, false)
+}
+
+// AcquireAuthorizationChange excludes leased operations while host code changes one instance's auxiliary grants.
+// The holder must release it after the database change and must not call instance-changing store methods while holding it.
+func (s *Store) AcquireAuthorizationChange(ctx context.Context, instanceID string) (func(), error) {
+	return s.acquireInstanceAuthorization(ctx, instanceID, true)
 }
 
 // NewStore creates a plugin store over an initialized v10 database.
@@ -404,6 +547,11 @@ func (s *Store) CreateInstance(ctx context.Context, in CreateInstanceInput) (Ins
 // Omitted secret settings preserve their previously stored encrypted values.
 func (s *Store) UpdateSettings(ctx context.Context, instanceID string, settings map[string]any, clearSecrets []string,
 	approveHTTPInsecure, approvePrivateNet *bool) (Instance, error) {
+	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
+	if err != nil {
+		return Instance{}, err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -494,6 +642,11 @@ func (s *Store) UpdateSettings(ctx context.Context, instanceID string, settings 
 
 // SetEnabled enables or disables an instance without deleting it.
 func (s *Store) SetEnabled(ctx context.Context, instanceID string, enabled bool) error {
+	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
@@ -557,6 +710,11 @@ func resolveAccess(adapter, level string) (string, error) {
 // Sync); lowering access takes effect for calls only once that has happened,
 // although adapters also re-check the level on every call.
 func (s *Store) SetAccess(ctx context.Context, instanceID, level string) error {
+	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inst, err := s.getInstanceLocked(ctx, instanceID)
@@ -623,8 +781,21 @@ func (s *Store) GetHealth(ctx context.Context, instanceID string) (Health, bool,
 	return h, true, nil
 }
 
+// ClearHealth removes a prior check when it no longer describes the account's current state.
+func (s *Store) ClearHealth(ctx context.Context, instanceID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM instance_health WHERE instance_id = ?`, instanceID); err != nil {
+		return fmt.Errorf("clear instance health: %w", err)
+	}
+	return nil
+}
+
 // ApproveInstance marks the instance's current plugin digest and network flags as user-approved.
 func (s *Store) ApproveInstance(ctx context.Context, instanceID string, httpInsecure, privateNet bool) error {
+	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inst, err := s.getInstanceLocked(ctx, instanceID)
@@ -653,6 +824,11 @@ func (s *Store) ApproveInstance(ctx context.Context, instanceID string, httpInse
 // asks for more stays on its old version until the user approves it through
 // ApplyUpgrade.
 func (s *Store) UpgradeInstances(ctx context.Context, pluginID, version string) error {
+	release, err := s.acquireAuthorizationIdentity(ctx, "plugin:"+pluginID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	target, err := s.GetPlugin(ctx, pluginID, version)
@@ -816,6 +992,11 @@ func (s *Store) PendingUpgrade(ctx context.Context, instanceID string) (*Pending
 // accepted what it adds. The caller must have shown PendingUpgrade first; the
 // approval is pinned to the new digest.
 func (s *Store) ApplyUpgrade(ctx context.Context, instanceID string) error {
+	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inst, err := s.getInstanceLocked(ctx, instanceID)
@@ -835,6 +1016,11 @@ func (s *Store) ApplyUpgrade(ctx context.Context, instanceID string) error {
 
 // DeleteInstance deletes a deletable instance and removes its encrypted secrets.
 func (s *Store) DeleteInstance(ctx context.Context, instanceID string) error {
+	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inst, err := s.getInstanceLocked(ctx, instanceID)

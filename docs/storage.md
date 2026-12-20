@@ -122,3 +122,38 @@ Schema v59 adds the durable timer-outcome handoff. Its occurrence key prevents
 duplicate notes; the timer transition and handoff, and later inbox insertion
 and delivery mark, each share a transaction. It does not change existing timer
 instants or message associations.
+Schema v60 advances storage after enabling the files adapter. Schema v61 adds
+the bounded, expiring opaque file-reference cache. Schema v62 adds the initial
+managed-root mapping. Schema v63 separates the durable `managed_file_roots`
+catalogue from `managed_file_root_bindings`, whose instance foreign key
+cascades on account deletion; root records and managed bytes remain detached.
+It also invalidates cached file references whenever instance settings,
+plugin identity/version, approved digest or network-approval flags change.
+Schema v64 adds `file_target_approvals`, binding a remote files grant to its
+instance, backend, approved plugin digest, canonical target and explicit
+network and backend-specific confirmations. Account configuration changes
+invalidate those grants, and grant insertion, update or deletion invalidates
+cached file references. Schema v65 adds durable, bounded cleanup jobs for
+detached managed-file roots and prevents a root from being both bound and
+queued for cleanup. If a newly created root cannot be bound and cannot be
+removed, its detached catalogue record preserves it for owner recovery. See
+[files](files.md) and [managed local files](managed-files.md).
+Schema v66 adds a default-false acknowledgement for backends that declare
+non-atomic remote mutations; existing target grants do not inherit that
+consent. Schema v67 separately adds a default-false acknowledgement for
+create-only remote writes; earlier endpoint grants do not enable file
+creation.
+Schema v68 invalidates file-account health when settings (including
+secret-only updates through the plugin store), enabled state, access, plugin
+identity/version, approved digest, network choices or endpoint grants change.
+It clears old file checks whose configuration was not bound, preserves other
+adapters' health, and validates the new invalidation triggers on later opens.
+File checks record their generic result before releasing the account's
+authorization lease, so a later configuration change cannot resurrect it.
+Schema v69 adds one short-lived `instance_health_checks` token per account.
+Only the latest started check can record health, and tokens are retired on
+completion or abandonment and cascade on account deletion. File configuration
+changes invalidate pending tokens. Effective tool approval, version or
+definition changes invalidate both file health and tokens; unchanged syncs
+and routine reloads do not. Existing file checks without these generation and
+policy bindings are cleared during migration.

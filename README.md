@@ -2,8 +2,8 @@
 
 Falco is a personal AI agent that runs on your own computer. You chat with it
 in your browser. For bigger jobs it starts background tasks, which you can
-follow on the Tasks page. Your data, keys and chat history stay on your
-machine.
+follow on the Tasks page. Keys and chat history are stored on your machine;
+connected services receive data when you use them.
 
 ## What you need
 
@@ -74,6 +74,9 @@ There is no email recovery, so keep it safe.
   schedule (once or every so often), next run and status (scheduled, running,
   done, failed, outcome unknown, missed or cancelled). Cancel a scheduled one
   with **Cancel**. See [timers](docs/timers.md).
+- **Files**: connect optional file storage and browse, upload or download files
+  where supported. Managed local storage requires Linux; remote connections
+  have their own limits and approval requirements. See [files](docs/files.md).
 - **Memory**: a bank of things the agent was told to keep or chose to keep.
   Falco suggests the few that may matter with each message. Only the agent sees
   them, never workers. Review, edit, promote, archive or delete them on

@@ -42,6 +42,154 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   marked untrusted in the UI.
 - Provider and Exa keys are write-only: the API reports only whether one is set.
 
+## Owner files and retained data
+
+The Files page browses one enabled file account at a time and offers upload,
+download, move or rename, and file deletion. It uses opaque file and folder
+IDs, not paths. File account access applies to both the owner and the agent:
+read-only accounts cannot upload, move or be recovery targets; only full access
+allows deletion. The Advanced tab lists detached local
+roots even when no file plugin is installed. Recovery needs an enabled writable
+compatible empty account; cleanup is separately confirmed and shown as pending
+until the backend reports its result. A detached root has no account access
+level; its cleanup instead requires the authenticated owner's confirmation.
+
+The web server takes an optional `Deps.OwnerFiles` (`web.OwnerFiles`) interface:
+
+- `Browse(ctx, instanceID, folderID, cursor, limit) (OwnerFilePage, error)`
+- `Upload(ctx, instanceID, parentID, name, data) (OwnerFile, error)`
+- `Download(ctx, instanceID, fileID) (OwnerDownload, error)`
+- `Retained(ctx, cursor, limit) (OwnerRetainedPage, error)`
+- `Recover(ctx, retainedID, instanceID) error`
+- `Cleanup(ctx, retainedID) error`
+
+Browse and retained pages contain at most the requested 1–100 entries and an
+optional opaque `NextCursor`. Owner file entries have `ID`, `Name`, `Kind`
+(`file` or `folder`), optional `Size`, and `MutationAvailable`
+(`mutation_available`). The backend sets that flag only for a file whose opaque
+ID is bound to a usable version; false or absent hides move and delete and
+explains why, without hiding download. It is not an access grant or a guarantee
+that a particular mutation is supported. Downloads contain a `Name` and complete
+`Data` snapshot. Retained entries have `ID`, `Label`, `State` (`retained`,
+`cleanup_pending`, or `cleanup_failed`), optional RFC 3339 `RetainedAt` and
+optional `Size`. IDs must be opaque URL-safe strings, never private locators.
+
+The corresponding authenticated endpoints are `GET
+/api/owner-files/{id}/browse`, `POST /api/owner-files/{id}/upload` (raw binary),
+`GET /api/owner-files/{id}/download/{file}`, `GET
+/api/managed-files/retained`, and `POST
+/api/managed-files/retained/{root}/recover` or `/cleanup`. Cleanup requires
+`{"confirm":true}` and returns 202 only after durable queuing; it does not
+claim the bytes have already been deleted. Errors do not expose backend details.
+Uploads and downloads are limited to 50 MiB and two concurrent transfers; the
+backend must also enforce the download limit before allocation. Downloads are
+attachments with no-store, `nosniff` and a restrictive CSP.
+
+The web gate checks current account state, approval and operation class; the
+backend must recheck these at execution and mutation commit, validate
+instance-bound references, isolate roots, and make recovery atomic. Cleanup must
+exclude active roots and concurrent recovery, be bounded, and preserve failed
+jobs for retry. A mutation that may have
+completed must return `ErrOwnerUncertain`, not be retried automatically.
+Without an injected implementation these endpoints return 501; app/backend
+wiring, lifecycle retention, recovery and cleanup are not supplied by the web
+layer.
+
+Optional `Deps.OwnerFileMutations` (`web.OwnerFileMutations`) is separate from
+`OwnerFiles`:
+
+- `Move(ctx, instanceID, fileID, destinationFolderID, name) error`
+- `Delete(ctx, instanceID, fileID) error`
+
+`POST /api/owner-files/{id}/move/{file}` accepts
+`{"destination_folder_id":"opaque-id","name":"new-name"}`. An empty
+destination selects the account root; an empty or omitted name preserves the
+original name. The destination field is required. `POST
+/api/owner-files/{id}/delete/{file}` requires `{"confirm":true}`. Both return
+204 on completion, 501 when the optional backend or operation is unavailable,
+and sanitized errors otherwise. Only files are supported.
+
+The mutation backend must bind every source ID to the file version at issuance
+and refuse stale or unversioned IDs, not delete or move changed content.
+It must check the destination ID belongs to the same account, never overwrite,
+invalidate stale references, and recheck account state, shared access and
+endpoint grants at execution and commit. The backend must enforce its own
+confinement and operation limits. An uncertain outcome must return
+`ErrOwnerUncertain`; clients should check before retrying. These obligations
+require app/backend wiring; the web interface does not implement storage or
+guarantee those properties.
+
+File-account cards also offer **Review endpoint**. The optional
+`Deps.FileEndpoints` (`web.FileEndpointApprovals`) interface has
+`Review(ctx, instanceID) (FileEndpointReview, error)` and
+`Approve(ctx, instanceID, FileEndpointDecision) error`. The authenticated
+`GET /api/file-accounts/{id}/endpoint-review` returns the server-derived host,
+port, remote root, optional peer identity and required confirmations. The
+server-enforced root is shown separately where applicable. The owner must
+explicitly choose whether private-network access is allowed and
+approve the target; a displayed peer identity and any required server-enforced
+jail need separate confirmations. `POST
+/api/file-accounts/{id}/endpoint-approval` submits those choices with the
+review ID. Roots can contain up to 4096 bytes each. A changed target returns
+409 and an invalid decision returns 400. No browser-supplied host, root or
+identity is accepted.
+
+File-account status is supplied by the optional `Deps.FileAccountStatus`:
+`Check(context.Context, instanceID) error` performs a bounded, non-mutating
+check, and `Tools(context.Context, instanceID) ([]string, error)` returns the
+currently authorized worker tool names. Implementations must recheck account
+access and endpoint approval, enforce their own limits, and not return file
+contents. The host records safe check results while holding the same
+authorization lease as the check; the web handler never writes health after
+the callback returns. Tools are `null` when their status cannot be determined,
+not an empty list. A disabled or unapproved account has no tools. The list is a
+point-in-time view, not an authorization for later calls; the backend rechecks
+those.
+
+The authenticated, CSRF-protected `POST /api/file-accounts/{id}/test` returns
+200 after a successful check, 409 when the account is off, needs approval or
+the check was superseded, 501 when the check is unavailable, or a sanitized
+error on failure. A superseded check can be retried. Only
+safe generic health results are stored. Health describes the last completed
+check, not current connectivity; it is unchecked when status is unavailable
+or a relevant account setting or grant changes. A check tests basic access,
+not every operation; the backend may only check storage availability when no
+account root exists yet. The check does not create, edit, move or delete files.
+
+**Revoke endpoint approval** is available even when a file account is off or
+its plugin permissions need approval. Turning an account off is separate and
+does not revoke its endpoint approval. Revocation clears any existing grant;
+the endpoint must be reviewed and approved again before connecting. It does
+not remove the account or its files.
+
+The authenticated, CSRF-protected `POST
+/api/file-accounts/{id}/endpoint-revoke` requires `{"confirm":true}`. It
+returns 204 when the request succeeds, including when no grant existed, and
+501 when the optional `FileEndpointRevoker` capability is unavailable. The
+optional capability is detected on `Deps.FileEndpoints` and has
+`RevokeTarget(context.Context, string) error`. Its implementation must clear
+the durable grant and pending reviews, coordinate with concurrent approvals
+and operations, and require a fresh approval before connections resume.
+Backend failures are sanitized; the web route does not itself enforce the
+revocation.
+
+When `FileEndpointReview.NonAtomicMutations` is true, the
+account card and review dialog warn that another device can change a file
+between Falco's check and an edit, move or delete, potentially overwriting or
+removing newer changes. Approval requires a separate explicit
+`FileEndpointDecision.AcceptNonAtomicMutations` acknowledgement. The backend
+must bind this risk requirement to the review, persist and enforce the
+acknowledgement with the grant, and require reapproval when it changes. The
+web checks and warning do not prevent concurrent changes.
+
+The host backend must bind each unexpired review ID to the complete current
+target and policy, invalidate it on changes, atomically recheck it at approval,
+and enforce the resulting grant, including address checks, on every connection.
+Changing the host, port, root, server root, peer identity or relevant policy requires a new
+approval. Reviews must not connect to unapproved targets or reveal local paths
+or credentials. Without an injected callback the endpoints return 501; the
+interface alone does not establish or enforce an endpoint grant.
+
 ## API (all under `/api`, JSON)
 
 - Workspaces: `GET|POST workspaces`, `GET|PUT|DELETE workspaces/{id}`,
@@ -100,6 +248,11 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   (`plugin_id`, `settings` map, `access`, `approve`),
   `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);
   changing `access` resyncs tools at once. See [calendar](calendar.md).
+- File accounts: `GET|POST file-accounts`, `PUT|DELETE file-accounts/{id}`
+  save plugin-declared settings and an intended access level. Secrets are
+  write-only. `POST file-accounts/{id}/test` performs a non-mutating check
+  when the optional host status service is available. The list reports
+  currently authorized worker tools or `null` when status is unavailable.
 - Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `PUT/DELETE channels/{id}` and `POST channels/{id}/test` which sends a test message to `{recipient}`),
   contacts: `people` (`GET` returns `{people, groups, identifier_types}`, `POST`, `PUT/DELETE people/{id}`, `POST people/{id}/details`),
   `PUT/DELETE details/{id}` (`status`, `is_approver`, `label`), `contact-changes` (`GET ?status=pending`, `POST …/{id}/approve`, `…/reject`); `/api/status` `review` counts `contact_changes`. See [contacts](contacts.md).

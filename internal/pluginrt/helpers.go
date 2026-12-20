@@ -141,18 +141,19 @@ type callDispatcher struct {
 	allowed    map[string]bool
 	httpClient HTTPTransport
 
-	mu           sync.Mutex
-	helperCalls  int
-	events       []json.RawMessage
-	eventsBytes  int
-	streams      map[string]*openStream
-	nextStreamID int
-	sockets      map[string]*socketConn
-	nextSocketID int
-	socketOps    int
-	socketBytes  int
-	dialer       SocketDialer
-	fatalErr     error
+	mu                sync.Mutex
+	helperCalls       int
+	fileOperationUsed bool
+	events            []json.RawMessage
+	eventsBytes       int
+	streams           map[string]*openStream
+	nextStreamID      int
+	sockets           map[string]*socketConn
+	nextSocketID      int
+	socketOps         int
+	socketBytes       int
+	dialer            SocketDialer
+	fatalErr          error
 }
 
 func newCallDispatcher(ctx context.Context, call Call, limits Limits) (*callDispatcher, error) {
@@ -280,6 +281,27 @@ func (d *callDispatcher) dispatch(op string, payload []byte) (out []byte, catcha
 				return nil, "", err
 			}
 			return nil, err.Error(), nil
+		}
+		return []byte(`{"ok":true}`), "", nil
+	case "ctx.files.execute":
+		if len(payload) != 0 || d.call.FileOperation == nil {
+			return nil, ErrPermissionDenied.Error(), nil
+		}
+		d.mu.Lock()
+		if d.fileOperationUsed {
+			d.mu.Unlock()
+			d.setFatal(ErrPermissionDenied)
+			return nil, "", ErrPermissionDenied
+		}
+		d.fileOperationUsed = true
+		d.mu.Unlock()
+		if err := d.consumeHelperCall(); err != nil {
+			d.setFatal(err)
+			return nil, "", err
+		}
+		if _, err := d.call.FileOperation.Execute(d.ctx); err != nil {
+			d.setFatal(err)
+			return nil, "", err
 		}
 		return []byte(`{"ok":true}`), "", nil
 	case "http.stream_next":

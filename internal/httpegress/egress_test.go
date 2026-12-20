@@ -174,6 +174,11 @@ func testCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 // pipeServer installs a TLS peer without opening a network listener.
 func pipeServer(t *testing.T, c *Client, response string) <-chan error {
+	return pipeServerExpect(t, c, response, "GET", "/path", nil)
+}
+
+// pipeServerExpect installs a TLS peer and checks one request without opening a network listener.
+func pipeServerExpect(t *testing.T, c *Client, response, method, path string, checkBody func([]byte) error) <-chan error {
 	t.Helper()
 	cert, roots := testCertificate(t)
 	c.roots = roots
@@ -199,9 +204,20 @@ func pipeServer(t *testing.T, c *Client, response string) <-chan error {
 				result <- err
 				return
 			}
-			if req.Host != "EXAMPLE.com" || req.URL.Path != "/path" {
+			if req.Host != "EXAMPLE.com" || req.URL.Path != path || req.Method != method {
 				result <- fmt.Errorf("wrong request target: %s %s", req.Host, req.URL.Path)
 				return
+			}
+			if checkBody != nil {
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					result <- err
+					return
+				}
+				if err := checkBody(body); err != nil {
+					result <- err
+					return
+				}
 			}
 			_, err = io.WriteString(peer, response)
 			result <- err
@@ -209,6 +225,191 @@ func pipeServer(t *testing.T, c *Client, response string) <-chan error {
 		return client, nil
 	}
 	return result
+}
+
+// TestAuthorizationScopesMethodsAndPaths checks that new HTTP methods and all
+// scoped calls are limited to immutable exact method/path grants.
+func TestAuthorizationScopesMethodsAndPaths(t *testing.T) {
+	authorization, err := NewAuthorization("https://example.com/dav/root/", []PathRule{
+		{Method: "MKCOL", Path: "/dav/root/new"},
+		{Method: "MOVE", Path: "/dav/root/old", DestinationPath: "/dav/root/new"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		method, rawURL string
+		headers        http.Header
+		want           bool
+	}{
+		{"MKCOL", "https://example.com/dav/root/new", nil, true},
+		{"MOVE", "https://example.com/dav/root/old", http.Header{"Destination": {"https://example.com/dav/root/new"}}, true},
+		{"MOVE", "https://example.com/dav/root/old", http.Header{"Destination": {"https://example.com/dav/root/other"}}, false},
+		{"MOVE", "https://example.com/dav/root/old", http.Header{"Destination": {"https://other.example/dav/root/new"}}, false},
+		{"MOVE", "https://example.com/dav/root/old", nil, false},
+		{"MKCOL", "https://example.com/dav/root/new", http.Header{"Destination": {"https://example.com/dav/root/old"}}, false},
+		{"GET", "https://example.com/dav/root/new", nil, false},
+		{"MKCOL", "https://example.com/dav/root/other", nil, false},
+		{"MKCOL", "https://example.com/dav/rooted/new", nil, false},
+		{"MKCOL", "https://other.example/dav/root/new", nil, false},
+		{"MKCOL", "https://example.com/dav/root/new?overwrite=true", nil, false},
+		{"MKCOL", "https://example.com/dav/root/%2e%2e/escape", nil, false},
+	} {
+		if got := authorization.allows(test.method, test.rawURL, test.headers); got != test.want {
+			t.Errorf("%s %q: allows=%v, want %v", test.method, test.rawURL, got, test.want)
+		}
+	}
+	for _, test := range []struct {
+		base string
+		rule PathRule
+	}{
+		{"https://example.com/dav/root/", PathRule{Method: "MOVE", Path: "/dav/elsewhere"}},
+		{"https://example.com/dav/root/", PathRule{Method: "OPTIONS", Path: "/dav/root/new"}},
+		{"https://example.com/dav/root/", PathRule{Method: "HEAD", Path: "/dav/root/new"}},
+		{"https://example.com/dav/root/", PathRule{Method: "REPORT", Path: "/dav/root/new"}},
+		{"https://example.com/dav/root/", PathRule{Method: "MOVE", Path: "/dav/root/old"}},
+		{"https://example.com/dav/root/", PathRule{Method: "MKCOL", Path: "/dav/root/new", DestinationPath: "/dav/root/new"}},
+		{"https://example.com/dav/root/", PathRule{Method: "MKCOL", Path: "/dav/root/../escape"}},
+		{"https://example.com/dav/root/?query=1", PathRule{Method: "MKCOL", Path: "/dav/root/new"}},
+	} {
+		if _, err := NewAuthorization(test.base, []PathRule{test.rule}); !errors.Is(err, ErrDenied) {
+			t.Errorf("invalid grant accepted: base %q rule %+v: %v", test.base, test.rule, err)
+		}
+	}
+
+	c := testClient(t, "8.8.8.8")
+	c.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Error("global method allow-list unexpectedly performed DNS lookup")
+		return nil, nil
+	}
+	for _, method := range []string{"MKCOL", "MOVE"} {
+		if _, err := c.Do(context.Background(), Request{Method: method, URL: "https://example.com/dav/root/new"}); !errors.Is(err, ErrDenied) {
+			t.Errorf("unscoped %s accepted: %v", method, err)
+		}
+	}
+	if _, err := c.DoAuthorized(context.Background(), authorization, Request{
+		Method: "MKCOL", URL: "https://example.com/dav/root/other",
+	}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("ungranted scoped path accepted: %v", err)
+	}
+	if _, err := c.DoAuthorized(context.Background(), authorization, Request{
+		Method: "MOVE", URL: "https://example.com/dav/root/old",
+		Headers: http.Header{"Destination": {"https://example.com/dav/root/other"}},
+	}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("ungranted MOVE destination accepted: %v", err)
+	}
+
+	c = testClient(t, "8.8.8.8")
+	server := pipeServerExpect(t, c, "HTTP/1.1 201 Created\r\nSet-Cookie: private=value\r\nWWW-Authenticate: Basic realm=test\r\nETag: \"safe\"\r\nContent-Length: 0\r\n\r\n", "MKCOL", "/dav/root/new", nil)
+	response, err := c.DoAuthorized(context.Background(), authorization, Request{
+		Method: "MKCOL", URL: "https://EXAMPLE.com/dav/root/new",
+	})
+	if err != nil || response.StatusCode != http.StatusCreated {
+		t.Fatalf("authorized MKCOL: %#v, %v", response, err)
+	}
+	if response.Headers.Get("ETag") != `"safe"` || response.Headers.Get("Set-Cookie") != "" ||
+		response.Headers.Get("WWW-Authenticate") != "" {
+		t.Fatalf("unexpected scoped response headers: %v", response.Headers)
+	}
+	if serverErr := <-server; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+
+	c = testClient(t, "8.8.8.8")
+	server = pipeServerExpect(t, c, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n", "MOVE", "/dav/root/old", nil)
+	response, err = c.DoAuthorized(context.Background(), authorization, Request{
+		Method: "MOVE", URL: "https://EXAMPLE.com/dav/root/old",
+		Headers: http.Header{"Destination": {"https://EXAMPLE.com/dav/root/new"}},
+	})
+	if err != nil || response.StatusCode != http.StatusNoContent {
+		t.Fatalf("authorized MOVE: %#v, %v", response, err)
+	}
+	if serverErr := <-server; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+}
+
+// TestAuthorizedResponseStreamBounds checks scoped response streaming and its
+// byte limit while keeping authentication response headers private.
+func TestAuthorizedResponseStreamBounds(t *testing.T) {
+	c := testClient(t, "8.8.8.8")
+	c.opts.MaxStreamBytes = 3
+	authorization, err := NewAuthorization("https://example.com/dav/root/", []PathRule{
+		{Method: "GET", Path: "/dav/root/file"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := pipeServerExpect(t, c, "HTTP/1.1 200 OK\r\nSet-Cookie: private=value\r\nETag: \"stream\"\r\nContent-Length: 4\r\n\r\nfour", "GET", "/dav/root/file", nil)
+	response, err := c.DoStreamAuthorized(context.Background(), authorization, Request{
+		Method: "GET", URL: "https://EXAMPLE.com/dav/root/file",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Headers.Get("ETag") != `"stream"` || response.Headers.Get("Set-Cookie") != "" {
+		t.Fatalf("unexpected scoped response headers: %v", response.Headers)
+	}
+	_, err = io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("response stream limit: got %v, want ErrTooLarge", err)
+	}
+	if serverErr := <-server; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+}
+
+// TestAuthorizedStreamingRequest checks direct request streaming and independent
+// request/response byte ceilings without buffering the body.
+func TestAuthorizedStreamingRequest(t *testing.T) {
+	c := testClient(t, "8.8.8.8")
+	c.opts.MaxStreamBytes = 5
+	authorization, err := NewAuthorization("https://example.com/dav/root/", []PathRule{
+		{Method: "PUT", Path: "/dav/root/file"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := pipeServerExpect(t, c, "HTTP/1.1 201 Created\r\nSet-Cookie: private=value\r\nETag: \"upload\"\r\nContent-Length: 0\r\n\r\n", "PUT", "/dav/root/file", func(body []byte) error {
+		if string(body) != "hello" {
+			return fmt.Errorf("server received %q", body)
+		}
+		return nil
+	})
+	response, err := c.DoStreamRequestAuthorized(context.Background(), authorization, StreamRequest{
+		Method: "PUT", URL: "https://EXAMPLE.com/dav/root/file",
+		Body: strings.NewReader("hello extra"), ContentLength: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated || response.Headers.Get("ETag") != `"upload"` ||
+		response.Headers.Get("Set-Cookie") != "" {
+		t.Fatalf("unexpected stream response: %#v", response)
+	}
+	if _, err := io.ReadAll(response.Body); err != nil {
+		t.Fatal(err)
+	}
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if serverErr := <-server; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+
+	c = testClient(t, "8.8.8.8")
+	c.opts.MaxStreamBytes = 4
+	c.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Error("oversized request stream unexpectedly performed DNS lookup")
+		return nil, nil
+	}
+	if _, err := c.DoStreamRequestAuthorized(context.Background(), authorization, StreamRequest{
+		Method: "PUT", URL: "https://example.com/dav/root/file",
+		Body: strings.NewReader("hello"), ContentLength: 5,
+	}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized request stream: %v", err)
+	}
 }
 
 // TestHTTPSRequests checks verified TLS, direct vetted dialing, redirects and response limits.

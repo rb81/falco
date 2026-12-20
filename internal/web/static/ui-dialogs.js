@@ -20,11 +20,12 @@ function openDialog(title, build, wide) {
 // Cancel (ghost) first, the main action last.
 function dialogFoot(...buttons) { return h("div", { class: "row end" }, buttons.flat().filter(Boolean)); }
 
-// confirmDialog asks a yes/no question. It resolves true only on confirm.
+// confirmDialog asks a yes/no question and focuses Cancel for dangerous actions.
 async function confirmDialog(title, body, confirmLabel, danger) {
   const ok = await openDialog(title, (done) => h("div", { class: "dialog-body" },
     h("p", {}, body),
-    dialogFoot(button("Cancel", () => done(null), "ghost"), button(confirmLabel || "Confirm", () => done(true), danger ? "danger" : "primary", { autofocus: true }))));
+    dialogFoot(button("Cancel", () => done(null), "ghost", { autofocus: !!danger }),
+      button(confirmLabel || "Confirm", () => done(true), danger ? "danger" : "primary", { autofocus: !danger }))));
   return ok === true;
 }
 

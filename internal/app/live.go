@@ -329,6 +329,9 @@ func (a *App) applyLimits(ctx context.Context) error {
 func (a *App) Reload(ctx context.Context) {
 	a.reloadMu.Lock()
 	defer a.reloadMu.Unlock()
+	if err := a.files.SyncAll(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		a.Hub.SetError("", "could not apply file tool settings")
+	}
 	err := a.tools.sync(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		a.Hub.SetError("", "could not apply tool settings")
