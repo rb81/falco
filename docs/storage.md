@@ -118,3 +118,7 @@ Schema v58 adds nullable `timer_id` and `timer_run_at` to channel messages and
 a unique partial index for each linked occurrence. Historical messages have
 no association. Deleting a timer clears the reference rather than deleting
 the message or its attachment snapshots.
+Schema v59 adds the durable timer-outcome handoff. Its occurrence key prevents
+duplicate notes; the timer transition and handoff, and later inbox insertion
+and delivery mark, each share a transaction. It does not change existing timer
+instants or message associations.

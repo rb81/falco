@@ -15,8 +15,9 @@ import (
 
 const (
 	maxMessageBytes = 16384
-	maxPending      = 1000
-	maxPage         = 100
+	// MaxPending bounds undelivered messages per recipient.
+	MaxPending = 1000
+	maxPage    = 100
 )
 
 // ErrNotFound means the requested conversation or worker does not exist.
@@ -82,6 +83,25 @@ func SendSystem(ctx context.Context, db *sql.DB, conversation, content string) (
 	return send(ctx, db, Conversation(conversation), content, false, true)
 }
 
+// SendSystemTx queues a system note within its caller's durable handoff transaction.
+func SendSystemTx(ctx context.Context, tx *sql.Tx, conversation, content string) (int64, error) {
+	if conversation == "" || !utf8.ValidString(content) || len(content) > maxMessageBytes || strings.TrimSpace(content) == "" {
+		return 0, errors.New("invalid inbox message")
+	}
+	var id int64
+	err := tx.QueryRowContext(ctx, `INSERT INTO inbox_messages(conversation_id, content, created_at, event, system)
+		SELECT ?, ?, ?, 0, 1 WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
+		AND (SELECT count(*) FROM inbox_messages WHERE delivered = 0 AND conversation_id = ?) < ?
+		RETURNING id`, conversation, content, time.Now().UTC().Format(time.RFC3339Nano), conversation, conversation, MaxPending).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrConflict
+	}
+	if err != nil {
+		return 0, fmt.Errorf("queue inbox system message: %w", err)
+	}
+	return id, nil
+}
+
 // SendEvent queues an event for a conversation: something that happened (such
 // as a message arriving) rather than something the user typed. The agent
 // handles it quietly and speaks up only when there is a reason to.
@@ -107,7 +127,7 @@ func send(ctx context.Context, db *sql.DB, recipient Recipient, content string, 
 		AND (SELECT count(*) FROM inbox_messages WHERE delivered = 0
 			AND (worker_id = ? OR conversation_id = ?)) < ?
 		RETURNING id`, worker, conversation, content, time.Now().UTC().Format(time.RFC3339Nano), event, system,
-		worker, worker, conversation, conversation, worker, conversation, maxPending).Scan(&id)
+		worker, worker, conversation, conversation, worker, conversation, MaxPending).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrConflict
 	}

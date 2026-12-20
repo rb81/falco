@@ -189,6 +189,40 @@ func TestScheduleReplacementAPI(t *testing.T) {
 		!strings.Contains(view, `"body":"old text"`) || strings.Contains(view, "example-password") {
 		t.Fatalf("timer projection: %s", view)
 	}
+	// Historical details may contain arbitrary provider output, including secrets.
+	if _, err := s.app.DB.ExecContext(ctx, `UPDATE timers SET status='failed', detail=? WHERE id=?`,
+		"credential-looking-data "+strings.Repeat("x", 400), old.ID); err != nil {
+		t.Fatal(err)
+	}
+	safe := c.must(http.StatusOK, "GET", "/api/timers", nil)
+	if strings.Contains(safe, "credential-looking-data") || strings.Contains(safe, strings.Repeat("x", 300)) ||
+		!strings.Contains(safe, `"detail":"unknown"`) || !strings.Contains(safe, "The send failed.") {
+		t.Fatal("timer response exposed an unsafe historical detail or lacked fallback guidance")
+	}
+	_, err = s.app.DB.ExecContext(ctx, `INSERT INTO channel_messages
+		(plugin_id,instance_id,direction,status,recipients_json,subject,body,attachments_json,thread_id,provider_ref,idempotency_key,detail,verdict,conversation_id,reply_to,auth,created_at,updated_at,timer_id,timer_run_at)
+		VALUES ('smtp','mail','out','failed','[]','test','body','[]','','provider-private-text','test-outcome-key','credential-looking-data','','',0,'','now','now',?,?)`,
+		old.ID, old.RunAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, detached := range []bool{false, true} {
+		if detached {
+			if _, err := s.app.DB.ExecContext(ctx, `UPDATE channel_messages SET timer_id=NULL WHERE idempotency_key='test-outcome-key'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		log := c.must(http.StatusOK, "GET", "/api/channel-messages?status=failed", nil)
+		if strings.Contains(log, "credential-looking-data") || strings.Contains(log, "provider-private-text") || !strings.Contains(log, `"status":"failed"`) {
+			t.Fatal("scheduled message log exposed provider detail")
+		}
+	}
+	if _, err := s.app.DB.ExecContext(ctx, `DELETE FROM channel_messages WHERE idempotency_key='test-outcome-key'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.app.DB.ExecContext(ctx, `UPDATE timers SET status='pending', detail='' WHERE id=?`, old.ID); err != nil {
+		t.Fatal(err)
+	}
 	c.must(http.StatusBadRequest, "POST", path+"/replace", preview)
 	preview["confirmed"] = true
 	c.must(http.StatusBadRequest, "POST", path+"/replace", preview)

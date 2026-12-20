@@ -352,10 +352,10 @@ func parseSend(inst plugins.Instance, p plugins.Plugin, args []byte) (Message, e
 		return Message{}, invalid("this channel cannot send replies")
 	}
 	if len(in.Attachments) > 0 && !p.Meta.Attachments {
-		return Message{}, invalid("this channel cannot send attachments")
+		return Message{}, fmt.Errorf("%w: %w", ErrFileUnsupported, ErrInvalidArguments)
 	}
 	if len(in.Attachments) > MaxSendFiles {
-		return Message{}, invalid("at most %d attachments are allowed", MaxSendFiles)
+		return Message{}, fmt.Errorf("%w: %w", ErrFileLimit, ErrInvalidArguments)
 	}
 	if len(in.Recipients) == 0 || len(in.Recipients) > MaxRecipients {
 		return Message{}, invalid("give between 1 and %d recipients", MaxRecipients)

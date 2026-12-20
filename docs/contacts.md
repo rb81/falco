@@ -25,6 +25,8 @@ time only changes the contact; it does not send the message early.
 Removing a pending address before the due time leaves it unapproved; the send
 is held when it runs. Blocking it before then prevents delivery. The Timers
 page shows current contact states and links here.
+When a scheduled message is held, its originating chat receives a note linking
+to Review; the note does not approve or release the message.
 
 ## Agent tools
 

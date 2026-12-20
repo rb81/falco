@@ -112,7 +112,11 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   contract; legacy timers leave both empty. See [channels](channels.md) and
   [timers](timers.md).
   Scheduled sends include a `scheduled_send` projection with their payload,
-  current contact states and effective status. `POST timers/{id}/replacement-preview`
+  current contact states and effective status. Failure guidance uses fixed
+  adapter reason codes, not raw timer or provider errors. Scheduled messages
+  in the message-log API also omit provider replies and delivery details.
+  Chat Markdown permits internal links only to the Timers and Review routes.
+  `POST timers/{id}/replacement-preview`
   validates a complete replacement and returns prepared file metadata;
   `POST timers/{id}/replace` requires `confirmed: true` and the session-bound,
   ten-minute token for the exact prepared preview, then atomically creates

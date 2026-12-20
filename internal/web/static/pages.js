@@ -449,7 +449,8 @@ function coreSections(box, which, actions) {
       { label: "Next run", cell: (t) => whenText(t.run_at) },
       { label: "Status", cell: (t) => pill(label[t.status] || t.status, kind[t.status]) },
     ];
-    if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => t.detail || "" });
+    if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => t.detail === "missed"
+      ? "An occurrence was missed." : t.detail ? "Check the timer outcome before taking further action." : "" });
     columns.push({ label: "Actions", cls: "actions", cell: (t) => (t.status === "pending"
       ? button("Cancel", () => act(api("DELETE", "/api/timers/" + t.id), "Timer cancelled."), "small ghost danger", { "aria-label": "Cancel timer " + t.title }) : null) });
     const sends = list.filter((t) => t.scheduled_send);
@@ -501,8 +502,10 @@ function coreSections(box, which, actions) {
       if (confirmed) act(api("DELETE", "/api/timers/" + t.id), "Timer cancelled.");
     };
     return card({ title: t.title, status: pill(labels[s.state] || s.state, kinds[s.state] || ""),
-      body: [scheduleDetails(t, s), s.reason ? h("p", { class: "notice warn" }, s.reason) : null,
+      body: [scheduleDetails(t, s), s.reason ? h("p", { class: "notice " + (s.state === "failed" ? "bad" : "warn") }, s.reason) : null,
         s.state === "held" ? h("p", {}, h("a", { href: "#/review" }, "Review held message"), " or ", h("a", { href: "#/contacts" }, "manage contacts")) : null,
+        s.state === "failed" && (t.detail === "account" || t.detail === "approval") ? h("p", {}, h("a", { href: "#/settings/channels" }, "Review channel settings")) : null,
+        s.state === "failed" && t.detail === "recipient" ? h("p", {}, h("a", { href: "#/contacts" }, "Review contacts")) : null,
         s.latest ? h("p", {}, "Previous occurrence: " + s.latest.run_at + " — " + s.latest.status + ".") : null],
       foot: s.can_cancel ? [button("Cancel schedule", cancel, "ghost danger"), s.can_edit ? h("span", { class: "spacer" }) : null,
         s.can_edit ? button("Edit or reschedule", () => editSchedule(t), "primary") : null] : null,

@@ -73,19 +73,50 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   w.document.dispatchEvent(new w.Event("review-changed"));
   await wait();
   check(!button("Edit or reschedule", main) && button("Cancel schedule", main), "pending legacy repeat remains cancellable");
-  message.state = "uncertain"; message.can_edit = false; message.can_cancel = false;
+  message.state = "uncertain"; message.reason = "Delivery may have happened. Check before creating another send.";
+  message.can_edit = false; message.can_cancel = false;
   w.document.dispatchEvent(new w.Event("review-changed"));
   await wait();
   check(main.textContent.includes("Outcome uncertain") && !button("Edit or reschedule", main) && !button("Cancel schedule", main), "uncertain schedule has no retry or cancellation");
+  check([...main.querySelectorAll(".notice.warn")].some((n) => n.textContent.includes("Delivery may have happened")), "uncertain delivery has a warning");
   check(![...main.querySelectorAll("button")].some((b) => /retry/i.test(b.textContent)), "no retry is offered");
   for (const [state, label] of [["sending", "Sending"], ["sent", "Sent"], ["held", "Held — contact approval needed"],
     ["failed", "Failed"], ["missed", "Missed"], ["cancelled", "Cancelled"], ["discarded", "Discarded"]]) {
     message.state = state;
+    message.reason = state === "failed" ? "The account is disabled. Review settings." :
+      (state === "held" || state === "missed" ? "Review this outcome." : "");
     w.document.dispatchEvent(new w.Event("review-changed"));
     await wait();
     check(main.textContent.includes(label) && !button("Edit or reschedule", main) && !button("Cancel schedule", main),
       state + " shows a text state without pending actions");
     if (state === "held") check(main.querySelector('a[href="#/review"]') && main.querySelector('a[href="#/contacts"]'), "held message links to Review and Contacts");
+    if (state === "failed") check([...main.querySelectorAll(".notice.bad")].some((n) => n.textContent.includes("account is disabled")), "failure guidance uses an inline error");
+    if (state === "held" || state === "missed") check(!!main.querySelector(".notice.warn"), state + " uses an inline warning");
+  }
+  message.state = "failed";
+  for (const [reason, href] of [["account", "#/settings/channels"], ["approval", "#/settings/channels"], ["recipient", "#/contacts"]]) {
+    timer.detail = reason;
+    w.document.dispatchEvent(new w.Event("review-changed"));
+    await wait();
+    const link = main.querySelector('a[href="' + href + '"]');
+    check(!!link, reason + " links to the relevant settings");
+    link.focus();
+    check(w.document.activeElement === link, reason + " link is keyboard focusable");
+  }
+  for (const [reason, guidance] of [
+    ["attachment_missing", "An attachment is unavailable."],
+    ["attachment_changed", "An attachment changed."],
+    ["attachment_unsupported", "This account no longer supports attachments."],
+    ["attachment_limit", "An attachment exceeds the supported limit."],
+    ["rejected", "The provider rejected the message or a recipient."],
+    ["unknown", "The send failed."],
+  ]) {
+    timer.detail = reason;
+    message.reason = guidance;
+    w.document.dispatchEvent(new w.Event("review-changed"));
+    await wait();
+    check([...main.querySelectorAll(".notice.bad")].some((n) => n.textContent.includes(guidance)), reason + " shows corrective guidance");
+    check(![...main.querySelectorAll("button")].some((b) => /retry/i.test(b.textContent)), reason + " offers no retry");
   }
   console.log("timers.test.js: " + checks + " checks passed");
   process.exit(0);

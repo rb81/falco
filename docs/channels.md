@@ -114,6 +114,13 @@ plugin reply of `chan_uncertain:`, means the message may have been delivered; it
 is marked `uncertain` and never retried automatically. A repeated idempotency key
 returns the earlier result without sending again. A message left `sending` by a
 stopped process becomes `uncertain` at the next start.
+The timer projection maps adapter error types to fixed, safe guidance; it does
+not show provider replies or historical timer error text.
+For scheduled sends, the adapter reports the stored message outcome and its
+occurrence association to the timer service; it does not pass plugin output
+into the notification.
+Automated scheduled-send tests use an in-process fake server and exercise the
+timer, adapter and plugin together; they do not send to an external account.
 
 ## Plugin contract
 

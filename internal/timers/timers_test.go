@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/inbox"
 	"falco/internal/plugins"
 	"falco/internal/secrets"
 	"falco/internal/skills"
@@ -39,6 +40,21 @@ type fakePerf struct {
 	mu    sync.Mutex
 	calls []string
 	err   error
+}
+
+// trackingPerf reports a typed adapter outcome without returning provider text.
+type trackingPerf struct {
+	*fakePerf
+	outcome Outcome
+	err     error
+}
+
+// TracksTimerOutcome marks only sends as having adapter-owned outcomes.
+func (p *trackingPerf) TracksTimerOutcome(op string) bool { return op == "send" }
+
+// TimerOutcome returns the adapter's controlled result for a claimed occurrence.
+func (p *trackingPerf) TimerOutcome(context.Context, string, Occurrence) (Outcome, error) {
+	return p.outcome, p.err
 }
 
 func (f *fakePerf) count() int {
@@ -300,10 +316,19 @@ func TestFailureAndUncertain(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	failing := f.sendTimer(t, 0, 0)
-	f.perf.err = errors.New("boom")
+	f.perf.err = errors.New("credential-looking-data " + strings.Repeat("x", 10000))
 	f.svc.fireDue(ctx)
-	if got, _ := f.svc.Get(ctx, failing.ID); got.Status != StatusFailed || got.Detail != "boom" {
+	if got, _ := f.svc.Get(ctx, failing.ID); got.Status != StatusFailed || got.Detail != string(FailureUnknown) {
 		t.Fatalf("failed: %+v", got)
+	}
+	if strings.Contains(strings.Join(f.notes, " "), "credential-looking-data") {
+		t.Fatal("notification exposed an error")
+	}
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET detail = ? WHERE id = ?`, "historical-secret", failing.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, failing.ID); got.Detail != string(FailureUnknown) {
+		t.Fatalf("historical detail was not sanitized: %q", got.Detail)
 	}
 	unsure := f.sendTimer(t, 0, 3600)
 	f.perf.err = errors.New("delivery is uncertain")
@@ -317,6 +342,248 @@ func TestFailureAndUncertain(t *testing.T) {
 	f.svc.fireDue(ctx)
 	if len(f.perf.calls) != n || len(f.notes) != 2 {
 		t.Fatalf("retried or unreported: %d calls, notes %v", len(f.perf.calls)-n, f.notes)
+	}
+}
+
+// TestOutcomeHandoff covers terminal outcomes, repeated recovery and late sends.
+func TestOutcomeHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, status string
+		runErr                error
+		late, recover         bool
+	}{
+		{"sent", "sent", StatusDone, nil, false, false},
+		{"held", "held", StatusDone, nil, false, false},
+		{"failed", "failed", StatusFailed, errors.New("secret failure"), false, false},
+		{"uncertain", "uncertain", StatusUncertain, errors.New("secret uncertain"), false, false},
+		{"missed", "missed", StatusMissed, nil, true, false},
+		{"recovered", "uncertain", StatusUncertain, nil, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := context.Background()
+			conv, err := inbox.CreateConversation(ctx, f.svc.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: OutcomeState(tc.outcome), MessageID: 42}}
+			f.svc.perf = p
+			f.perf.err = tc.runErr
+			tm := f.sendTimer(t, 0, 0)
+			if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.recover {
+				if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET status='running' WHERE id=?`, tm.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.svc.Recover(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if tc.late {
+					f.now = f.now.Add(DefaultGrace + time.Second)
+				}
+				f.svc.fireDue(ctx)
+			}
+			if err := f.svc.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			f.svc.fireDue(ctx)
+			got, err := f.svc.Get(ctx, tm.ID)
+			if err != nil || got.Status != tc.status {
+				t.Fatalf("timer=%+v err=%v", got, err)
+			}
+			if tc.late || tc.recover {
+				if f.perf.count() != 0 {
+					t.Fatal("late or recovered occurrence was sent")
+				}
+			} else if f.perf.count() != 1 {
+				t.Fatal("occurrence was not performed exactly once")
+			}
+			messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
+			if err != nil || len(messages) != 1 || strings.Contains(messages[0].Content, "secret") {
+				t.Fatalf("unsafe or duplicated notification: %+v, %v", messages, err)
+			}
+			if !strings.Contains(messages[0].Content, "[Timers](#/timers)") ||
+				strings.Contains(messages[0].Content, "[Review](#/review)") != (tc.outcome == "held") {
+				t.Fatalf("missing outcome navigation: %q", messages[0].Content)
+			}
+			var state, runAt string
+			var delivered int
+			if err := f.svc.db.QueryRowContext(ctx, `SELECT outcome,run_at,delivered FROM timer_outcomes WHERE timer_id=?`, tm.ID).Scan(&state, &runAt, &delivered); err != nil ||
+				state != tc.outcome || runAt != tm.RunAt || delivered != 1 {
+				t.Fatalf("handoff: %s %s %d %v", state, runAt, delivered, err)
+			}
+		})
+	}
+}
+
+// TestOutcomeHandoffFullInbox preserves a handoff until the inbox has room.
+func TestOutcomeHandoffFullInbox(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.svc.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+			INSERT INTO inbox_messages(conversation_id,content,created_at) SELECT ?, 'waiting', '2030-01-01T00:00:00Z' FROM n`, conv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.perf = &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: "sent", MessageID: 42}}
+	tm := f.sendTimer(t, 0, 0)
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.fireDue(ctx)
+	var delivered int
+	if err := f.svc.db.QueryRowContext(ctx, `SELECT delivered FROM timer_outcomes WHERE timer_id=?`, tm.ID).Scan(&delivered); err != nil || delivered != 0 {
+		t.Fatalf("full inbox handoff: %d %v", delivered, err)
+	}
+	var seq int
+	var name, path string
+	if err := f.svc.db.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := New(db, f.svc.perf, Options{Now: func() time.Time { return f.now }})
+	if err := svc.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE inbox_messages SET delivered=1 WHERE id=(SELECT min(id) FROM inbox_messages WHERE conversation_id=?)`, conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_messages WHERE conversation_id=? AND system=1`, conv).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("notification count: %d %v", count, err)
+	}
+}
+
+// TestOutcomeHandoffRollback recovers an interrupted state-and-handoff write.
+func TestOutcomeHandoffRollback(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.perf = &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: "sent", MessageID: 42}}
+	tm := f.sendTimer(t, 0, 0)
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.db.ExecContext(ctx, `CREATE TRIGGER reject_outcome BEFORE INSERT ON timer_outcomes BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.fireDue(ctx)
+	got, err := f.svc.Get(ctx, tm.ID)
+	if err != nil || got.Status != StatusRunning {
+		t.Fatalf("state committed without handoff: %+v %v", got, err)
+	}
+	if _, err := f.svc.db.ExecContext(ctx, `DROP TRIGGER reject_outcome`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err = f.svc.Get(ctx, tm.ID)
+	if err != nil || got.Status != StatusUncertain || f.perf.count() != 1 {
+		t.Fatalf("recovery resent or lost state: %+v %v", got, err)
+	}
+	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
+	if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "uncertain") {
+		t.Fatalf("recovery notification: %+v %v", messages, err)
+	}
+}
+
+// TestMissedHandoffWriteFailure stops the sweep until storage works again.
+func TestMissedHandoffWriteFailure(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.perf = &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: OutcomeSent}}
+	tm := f.sendTimer(t, 0, 0)
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.db.ExecContext(ctx, `CREATE TRIGGER reject_outcome BEFORE INSERT ON timer_outcomes BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(DefaultGrace + time.Second)
+	if f.svc.fireDue(ctx) {
+		t.Fatal("sweep did not report the failed handoff")
+	}
+	got, err := f.svc.Get(ctx, tm.ID)
+	if err != nil || got.Status != StatusPending || f.perf.count() != 0 {
+		t.Fatalf("missed transition was not rolled back: %+v %v", got, err)
+	}
+	if _, err := f.svc.db.ExecContext(ctx, `DROP TRIGGER reject_outcome`); err != nil {
+		t.Fatal(err)
+	}
+	if !f.svc.fireDue(ctx) {
+		t.Fatal("sweep did not recover")
+	}
+	got, err = f.svc.Get(ctx, tm.ID)
+	if err != nil || got.Status != StatusMissed || f.perf.count() != 0 {
+		t.Fatalf("late occurrence was sent: %+v %v", got, err)
+	}
+}
+
+// TestPendingOutcomeAfterRestart preserves and fires a pending occurrence once.
+func TestPendingOutcomeAfterRestart(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := f.sendTimer(t, time.Minute, 0)
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	var seq int
+	var name, path string
+	if err := f.svc.db.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p := &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: "sent", MessageID: 42}}
+	svc := New(db, p, Options{Now: func() time.Time { return f.now }})
+	got, err := svc.Get(ctx, tm.ID)
+	if err != nil || got.RunAt != tm.RunAt || got.Status != StatusPending {
+		t.Fatalf("pending timer changed across restart: %+v %v", got, err)
+	}
+	f.now = f.now.Add(time.Minute)
+	svc.fireDue(ctx)
+	svc.fireDue(ctx)
+	messages, err := inbox.History(ctx, db, inbox.Conversation(conv), 0, 10)
+	if err != nil || len(messages) != 1 || p.count() != 1 {
+		t.Fatalf("restart delivery: calls=%d messages=%+v err=%v", p.count(), messages, err)
 	}
 }
 

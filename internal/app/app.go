@@ -285,7 +285,14 @@ func New(ctx context.Context, o Options) (*App, error) {
 			}
 			return nil
 		},
-		IsUncertain: func(err error) bool { return errors.Is(err, channel.ErrUncertain) },
+		IsUncertain: func(err error) bool {
+			return errors.Is(err, channel.ErrUncertain) || errors.Is(err, channel.ErrTimeout)
+		},
+		Wake: func(conversationID string) {
+			if a.Waker != nil {
+				a.Waker.Wake(conversationID)
+			}
+		},
 	})
 	if err := timerSvc.Recover(ctx); err != nil {
 		return nil, fmt.Errorf("recover timers: %w", err)

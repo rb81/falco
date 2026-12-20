@@ -8,8 +8,59 @@ import (
 	"fmt"
 
 	"falco/internal/contacts"
+	"falco/internal/plugins"
 	"falco/internal/timers"
 )
+
+// TimerFailure classifies trusted adapter errors without inspecting their text.
+func (c *Client) TimerFailure(err error) timers.FailureReason {
+	switch {
+	case errors.Is(err, ErrUncertain), errors.Is(err, ErrTimeout):
+		return timers.FailureUncertain
+	case errors.Is(err, ErrFileChanged):
+		return timers.FailureAttachmentChange
+	case errors.Is(err, ErrFileLimit):
+		return timers.FailureAttachmentLimit
+	case errors.Is(err, ErrFileUnavailable):
+		return timers.FailureAttachment
+	case errors.Is(err, ErrFileUnsupported):
+		return timers.FailureAttachmentUnsupported
+	case errors.Is(err, ErrBlocked):
+		return timers.FailureRecipient
+	case errors.Is(err, ErrDisabled), errors.Is(err, ErrAuth), errors.Is(err, plugins.ErrNotFound):
+		return timers.FailureAccount
+	case errors.Is(err, ErrToolDenied), errors.Is(err, ErrToolChanged), errors.Is(err, ErrUnsupported):
+		return timers.FailureApproval
+	case errors.Is(err, ErrRejected):
+		return timers.FailureRejected
+	default:
+		return timers.FailureUnknown
+	}
+}
+
+// scheduledFailure describes only the bounded reason stored by the timer.
+func scheduledFailure(reason timers.FailureReason) string {
+	switch timers.SafeFailureReason(reason) {
+	case timers.FailureAccount:
+		return "The account is disabled or unavailable. Check its settings before creating a new schedule."
+	case timers.FailureApproval:
+		return "Account access, tool approval or capabilities changed. Review settings before creating a new schedule."
+	case timers.FailureRecipient:
+		return "A recipient is blocked or no longer approved. Review Contacts before creating a new schedule."
+	case timers.FailureAttachment:
+		return "An attachment is unavailable. Check the original file before creating a new schedule."
+	case timers.FailureAttachmentChange:
+		return "An attachment changed. Review the current file before creating a new schedule."
+	case timers.FailureAttachmentUnsupported:
+		return "This account no longer supports attachments. Review its capabilities before creating a new schedule."
+	case timers.FailureAttachmentLimit:
+		return "An attachment exceeds the supported limit. Review the files before creating a new schedule."
+	case timers.FailureRejected:
+		return "The provider rejected the message or a recipient. Check the account and recipient before creating a new schedule."
+	default:
+		return "The send failed. Check account, contact and attachment conditions before creating a new schedule."
+	}
+}
 
 // ScheduledRecipient includes the current trust state of an address.
 type ScheduledRecipient struct {
@@ -38,6 +89,25 @@ type ScheduledView struct {
 	Latest      *ScheduledMessage    `json:"latest,omitempty"`
 	CanEdit     bool                 `json:"can_edit"`
 	CanCancel   bool                 `json:"can_cancel"`
+}
+
+// TracksTimerOutcome identifies the fixed operation with message delivery states.
+func (c *Client) TracksTimerOutcome(operation string) bool {
+	return operation == OpSend
+}
+
+// TimerOutcome reads the adapter-owned message state for the claimed occurrence.
+func (c *Client) TimerOutcome(ctx context.Context, instanceID string, occurrence timers.Occurrence) (timers.Outcome, error) {
+	m, err := c.store.TimerMessage(ctx, occurrence.ID, instanceID, occurrence.RunAt)
+	if err != nil {
+		return timers.Outcome{}, err
+	}
+	switch m.Status {
+	case MsgHeld, MsgSent, MsgFailed, MsgUncertain:
+		return timers.Outcome{State: timers.OutcomeState(m.Status), MessageID: m.ID}, nil
+	default:
+		return timers.Outcome{}, ErrUncertain
+	}
 }
 
 // ProjectTimer derives the current state without treating previous repeats as this occurrence.
@@ -106,7 +176,7 @@ func (c *Client) ProjectTimer(ctx context.Context, timer timers.Timer) (Schedule
 		view.Message = &ScheduledMessage{ID: linked.ID, RunAt: linked.TimerRunAt, Status: linked.Status}
 		view.State = linked.Status
 	}
-	if timer.Status == timers.StatusUncertain && (view.Message == nil || view.Message.Status == MsgSending) {
+	if timer.Status == timers.StatusUncertain {
 		view.State = MsgUncertain
 	}
 	latest, err := c.store.LatestTimerMessage(ctx, timer.ID, timer.InstanceID)
@@ -125,7 +195,7 @@ func (c *Client) ProjectTimer(ctx context.Context, timer timers.Timer) (Schedule
 	case MsgHeld:
 		view.Reason = "The message is held for contact approval. Releasing it sends now."
 	case MsgFailed:
-		view.Reason = "The send failed. Check account, contact and attachment conditions before creating a new schedule."
+		view.Reason = scheduledFailure(timers.FailureReason(timer.Detail))
 	case MsgUncertain:
 		view.Reason = "Delivery may have happened. Check before creating another send."
 	case timers.StatusMissed:

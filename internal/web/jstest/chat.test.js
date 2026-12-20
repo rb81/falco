@@ -53,6 +53,12 @@ const messages = [
   { id: 3, kind: "call", content: "{}" },
   { id: 4, kind: "tool", content: "{}" },
   { id: 5, kind: "assistant", content: "All done." },
+  { id: 6, kind: "user", content: "[Timer 1] Scheduled message sent. See [Timers](#/timers)." },
+  { id: 7, kind: "user", content: "[Timer 2] Scheduled message held for approval. See [Review](#/review) and [Timers](#/timers)." },
+  { id: 8, kind: "user", content: "[Timer 3] Scheduled message failed. See [Timers](#/timers) before creating another schedule." },
+  { id: 9, kind: "user", content: "[Timer 4] Scheduled message missed its time and was not sent. See [Timers](#/timers)." },
+  { id: 10, kind: "user", content: "[Timer 5] Delivery is uncertain. Check the destination before any new send; see [Timers](#/timers)." },
+  { id: 11, kind: "user", content: "[bad](#/settings) [bad](#/timers?x=1) [bad](#/timers/1) [bad](#/%74imers) [bad](javascript:alert) [web](https://example.org/)" },
 ];
 w.fetch = async () => sse([["messages", messages], ["status", { state: "idle", outcome: "done" }]]);
 w.api = async (method, p) => {
@@ -75,6 +81,23 @@ w.api = async (method, p) => {
   check(!replies[0].querySelector(".actions"), "a reply before a tool step has no buttons");
   const labels = [...replies[1].querySelectorAll(".actions button")].map((b) => b.getAttribute("aria-label"));
   check(labels.join("|") === "Copy|Read aloud|Try again", "closing reply buttons: " + labels.join("|"));
+  for (const [id, state] of [[6, "sent"], [7, "held"], [8, "failed"], [9, "missed"], [10, "uncertain"]]) {
+    const notice = root.querySelector('.msg-user[data-id="' + id + '"]');
+    const links = [...notice.querySelectorAll("a")];
+    check(links.map((a) => a.getAttribute("href")).join("|") === (state === "held" ? "#/review|#/timers" : "#/timers"), state + " notice links");
+    for (const link of links) {
+      check(!link.hasAttribute("target") && link.tabIndex === 0, state + " link stays in the app and is keyboard reachable");
+      link.focus();
+      check(w.document.activeElement === link, state + " link receives focus");
+    }
+  }
+  const unsafe = root.querySelector('.msg-user[data-id="11"]');
+  check(unsafe.querySelectorAll("a").length === 1 && unsafe.querySelector("a").getAttribute("href") === "https://example.org/" &&
+    unsafe.querySelector("a").getAttribute("target") === "_blank" && unsafe.querySelector("a").getAttribute("rel") === "noopener noreferrer",
+    "arbitrary hash and script URLs stay text; external links keep their protections");
+  root.querySelector('.msg-user[data-id="7"] a[href="#/review"]').click();
+  await tick();
+  check(w.location.hash === "#/review", "internal link navigates in the current page");
   // The "Latest" button lives inside .dock so it floats above tall composers and notices.
   check(root.querySelector(".dock .jump") !== null, "Latest button is anchored inside .dock");
   // Triggering a redraw with no message changes must keep the existing DOM nodes

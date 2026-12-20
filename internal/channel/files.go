@@ -31,6 +31,13 @@ const (
 // ErrFileChanged requires a fresh send request rather than replacing approved data.
 var ErrFileChanged = errors.New("channel: attachment changed; create a new send request")
 
+// Attachment errors distinguish unavailable, unsupported and oversized files.
+var (
+	ErrFileUnavailable = errors.New("channel: attachment unavailable")
+	ErrFileUnsupported = errors.New("channel: attachment unsupported")
+	ErrFileLimit       = errors.New("channel: attachment limit")
+)
+
 // FileResolver is the only way the adapter obtains original file bytes.
 type FileResolver interface {
 	Resolve(context.Context, fileaccess.Ref) (fileaccess.File, error)
@@ -61,10 +68,10 @@ type fileRequest struct {
 // resolveFiles validates current sources and pins their complete metadata.
 func (c *Client) resolveFiles(ctx context.Context, files []SendFile) error {
 	if len(files) > MaxSendFiles {
-		return invalid("at most %d attachments are allowed", MaxSendFiles)
+		return fmt.Errorf("%w: %w", ErrFileLimit, invalid("at most %d attachments are allowed", MaxSendFiles))
 	}
 	if len(files) > 0 && c.opts.Files == nil {
-		return fmt.Errorf("%w: file attachments are unavailable", ErrUnsupported)
+		return fmt.Errorf("%w: %w", ErrFileUnavailable, ErrUnsupported)
 	}
 	total := 0
 	seen := map[fileaccess.Ref]bool{}
@@ -78,7 +85,7 @@ func (c *Client) resolveFiles(ctx context.Context, files []SendFile) error {
 		seen[ref] = true
 		current, err := c.opts.Files.Resolve(ctx, ref)
 		if err != nil {
-			return fmt.Errorf("attachment %d: %w", i+1, err)
+			return fmt.Errorf("%w: attachment %d: %w", ErrFileUnavailable, i+1, err)
 		}
 		if err := checkText("attachment name", current.Name, 255, false); err != nil {
 			return err
@@ -92,7 +99,7 @@ func (c *Client) resolveFiles(ctx context.Context, files []SendFile) error {
 		}
 		size := len(current.Data)
 		if size > MaxSendFileBytes || size > MaxSendTotalBytes-total {
-			return invalid("attachments are limited to %d MiB each and in total", MaxSendTotalBytes>>20)
+			return fmt.Errorf("%w: %w", ErrFileLimit, invalid("attachments exceed the size limit"))
 		}
 		total += size
 		sum := sha256.Sum256(current.Data)
@@ -300,7 +307,7 @@ func (c *Client) transportFiles(ctx context.Context, m Message) ([]map[string]an
 		return nil, nil, ErrDisabled
 	}
 	if !p.Meta.Attachments {
-		return nil, nil, ErrUnsupported
+		return nil, nil, fmt.Errorf("%w: %w", ErrFileUnsupported, ErrUnsupported)
 	}
 	if err := c.checkOperation(ctx, inst, p, OpSend); err != nil {
 		return nil, nil, err

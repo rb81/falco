@@ -21,8 +21,40 @@ import (
 	"falco/internal/secrets"
 	"falco/internal/skills"
 	"falco/internal/storage"
+	"falco/internal/timers"
 	"falco/internal/toolpolicy"
 )
+
+// TestTimerFailureUsesTypedErrors checks that hostile details never select a reason.
+func TestTimerFailureUsesTypedErrors(t *testing.T) {
+	tests := []struct {
+		err      error
+		want     timers.FailureReason
+		guidance string
+	}{
+		{ErrDisabled, timers.FailureAccount, "account"},
+		{ErrAuth, timers.FailureAccount, "account"},
+		{ErrToolDenied, timers.FailureApproval, "approval"},
+		{ErrBlocked, timers.FailureRecipient, "recipient"},
+		{ErrFileUnavailable, timers.FailureAttachment, "unavailable"},
+		{ErrFileUnsupported, timers.FailureAttachmentUnsupported, "supports attachments"},
+		{ErrFileChanged, timers.FailureAttachmentChange, "changed"},
+		{ErrFileLimit, timers.FailureAttachmentLimit, "limit"},
+		{ErrRejected, timers.FailureRejected, "rejected"},
+		{ErrTimeout, timers.FailureUncertain, "send failed"},
+		{errors.New("chan_rejected: credential-looking-data"), timers.FailureUnknown, "send failed"},
+	}
+	c := &Client{}
+	for _, tt := range tests {
+		err := fmt.Errorf("untrusted detail: %w", tt.err)
+		if got := c.TimerFailure(err); got != tt.want {
+			t.Errorf("classify %v: got %q, want %q", tt.err, got, tt.want)
+		}
+		if text := scheduledFailure(tt.want); strings.Contains(text, "credential-looking-data") || !strings.Contains(text, tt.guidance) {
+			t.Fatal("failure text exposed untrusted detail")
+		}
+	}
+}
 
 const testPlugin = `/*
 ---

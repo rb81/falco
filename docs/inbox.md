@@ -8,6 +8,10 @@ it is full and is retried by the conversation loop. Direct inbox consumers
 must coordinate ownership and must not acknowledge messages intended for
 that loop. See [worker storage](workers.md).
 
+Scheduled-send outcomes also use a durable handoff. Each timer occurrence
+can add one system note, atomically with marking the handoff delivered. A
+full inbox delays the note without retrying the external action.
+
 ## Events
 
 `inbox.SendSystem` queues a message from the system (timer, autopilot); it is flagged `system` so it never counts as an owner message for memory trust.

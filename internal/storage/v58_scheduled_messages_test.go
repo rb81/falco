@@ -107,3 +107,44 @@ func TestV58RejectsWeakenedIndex(t *testing.T) {
 		t.Fatalf("migration did not roll back: %d %v", version, err)
 	}
 }
+
+// TestV59PreservesScheduledHistory upgrades existing timers and linked messages.
+func TestV59PreservesScheduledHistory(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "falco.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DROP TABLE timer_outcomes`,
+		`INSERT INTO timers(id,operation,args_json,title,run_at,status,detail,created_by,created_at,updated_at)
+			 VALUES (1,'reminder','{}','Old','2030-01-01T00:00:00Z','pending','','user','now','now')`,
+		`INSERT INTO channel_messages(plugin_id,instance_id,direction,status,recipients_json,subject,body,attachments_json,thread_id,provider_ref,idempotency_key,detail,verdict,conversation_id,reply_to,auth,created_at,updated_at,timer_id,timer_run_at)
+			 VALUES ('p','i','out','sent','[]','old','body','[]','','','old-key','','','',0,'','now','now',1,'2030-01-01T00:00:00Z')`,
+		`PRAGMA user_version=58`,
+	} {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		db, err = Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var timerAt, messageAt, status string
+		var timerID int
+		err := db.QueryRowContext(ctx, `SELECT t.run_at,t.status,m.timer_id,m.timer_run_at FROM timers t JOIN channel_messages m ON m.timer_id=t.id WHERE t.id=1`).
+			Scan(&timerAt, &status, &timerID, &messageAt)
+		if err != nil || timerAt != "2030-01-01T00:00:00Z" || messageAt != timerAt || status != "pending" || timerID != 1 {
+			t.Fatalf("history changed: %q %q %q %d %v", timerAt, messageAt, status, timerID, err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

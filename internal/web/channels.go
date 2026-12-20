@@ -285,7 +285,19 @@ func (s *Server) getChannelMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		list = kept
 	}
+	for i := range list {
+		list[i] = safeScheduledMessage(list[i])
+	}
 	s.json(w, http.StatusOK, map[string]any{"messages": list})
+}
+
+// safeScheduledMessage hides untrusted delivery details and provider replies.
+func safeScheduledMessage(m channel.Message) channel.Message {
+	if m.TimerID != 0 || m.TimerRunAt != "" {
+		m.Detail = ""
+		m.ProviderRef = ""
+	}
+	return m
 }
 
 // releaseIn is the body of a release request.
@@ -346,8 +358,10 @@ func (s *Server) releaseMessage(w http.ResponseWriter, r *http.Request) {
 			code, msg = http.StatusConflict, "this account does not support this send; review its settings and plugin before creating a new request"
 		case len(m.Attachments) > 0 && (errors.Is(err, fileaccess.ErrInvalid) || errors.Is(err, channel.ErrInvalidArguments)):
 			code, msg = http.StatusConflict, "this send has invalid references or arguments; check the files and account settings before creating a new request"
-		case errors.Is(err, channel.ErrNotReleasable), errors.Is(err, channel.ErrDisabled):
-			code, msg = http.StatusConflict, strings.TrimPrefix(err.Error(), "channel: ")
+		case errors.Is(err, channel.ErrNotReleasable):
+			code, msg = http.StatusConflict, "the message cannot be released; check Review and Contacts"
+		case errors.Is(err, channel.ErrDisabled):
+			code, msg = http.StatusConflict, "the account is disabled or unavailable; check its settings"
 		case errors.Is(err, channel.ErrUncertain):
 			msg = "delivery is uncertain; check before sending again"
 		case errors.Is(err, channel.ErrAuth):
@@ -361,7 +375,7 @@ func (s *Server) releaseMessage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "the message was handled but its log could not be read; check its status before trying again")
 		return
 	}
-	s.json(w, http.StatusOK, got)
+	s.json(w, http.StatusOK, safeScheduledMessage(got))
 }
 
 // discardMessage drops a held message without sending it.
@@ -380,7 +394,7 @@ func (s *Server) discardMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
-	s.json(w, http.StatusOK, got)
+	s.json(w, http.StatusOK, safeScheduledMessage(got))
 }
 
 // getTimers lists timers, pending first.

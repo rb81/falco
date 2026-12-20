@@ -33,7 +33,9 @@ timers retain empty local-time metadata and their existing time tolerance.
   timer skips missed occurrences and waits for the next.
 - The idempotency key is `timer-<id>-<run time>`, so a retry cannot send twice.
 - A timer left `running` by a stopped process becomes `uncertain` and is not
-  retried. Failed and uncertain results notify the conversation.
+  retried.
+- Timer diagnostics expose only bounded reason codes. Historical free-text
+  details are treated as unknown, not shown to the user or agent.
 - Timers belong to their instance: uninstalling the plugin deletes them.
 
 An adapter may implement `Preparer` to validate arguments and return a `Prepared`
@@ -58,3 +60,12 @@ after review: a transaction cancels the old version and creates a new timer
 with a new id and freshly prepared snapshots. A competing claim, cancellation
 or replacement wins instead; a failed replacement leaves the old timer intact.
 Failed and uncertain sends are not retried.
+For failed scheduled sends, the channel adapter maps known account, approval,
+recipient, attachment and rejection errors to safe guidance without displaying
+provider or plugin error text. Unknown failures use a generic explanation.
+Each sent, held, failed, uncertain or missed scheduled-send occurrence queues
+one bounded system note for its originating chat. The timer state and the
+handoff are saved together, and the handoff enters the inbox atomically. If the
+inbox is full it waits for space; a restart retries the handoff, not the send.
+The notes link to Timers, and held notes also link to Review. An occurrence
+recovered while running is reported as uncertain.

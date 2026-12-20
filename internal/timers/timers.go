@@ -88,6 +88,62 @@ type Preparer interface {
 	Prepare(context.Context, string, string, []byte) (Prepared, error)
 }
 
+// FailureClassifier maps adapter errors to bounded, public-safe reason codes.
+type FailureClassifier interface {
+	TimerFailure(error) FailureReason
+}
+
+// OutcomeReporter exposes adapter-owned outcomes without exposing plugin output.
+type OutcomeReporter interface {
+	TracksTimerOutcome(operation string) bool
+	TimerOutcome(context.Context, string, Occurrence) (Outcome, error)
+}
+
+// Outcome identifies one bounded delivery state and its associated message.
+type Outcome struct {
+	State     OutcomeState
+	MessageID int64
+}
+
+// OutcomeState is an adapter-neutral, allow-listed occurrence outcome.
+type OutcomeState string
+
+const (
+	OutcomeSent      OutcomeState = "sent"
+	OutcomeHeld      OutcomeState = "held"
+	OutcomeFailed    OutcomeState = "failed"
+	OutcomeUncertain OutcomeState = "uncertain"
+	OutcomeMissed    OutcomeState = "missed"
+)
+
+// FailureReason is an allow-listed diagnostic, never provider or plugin text.
+type FailureReason string
+
+const (
+	FailureUnknown               FailureReason = "unknown"
+	FailureAccount               FailureReason = "account"
+	FailureApproval              FailureReason = "approval"
+	FailureRecipient             FailureReason = "recipient"
+	FailureAttachment            FailureReason = "attachment_missing"
+	FailureAttachmentChange      FailureReason = "attachment_changed"
+	FailureAttachmentUnsupported FailureReason = "attachment_unsupported"
+	FailureAttachmentLimit       FailureReason = "attachment_limit"
+	FailureRejected              FailureReason = "rejected"
+	FailureUncertain             FailureReason = "uncertain"
+	FailureMissed                FailureReason = "missed"
+)
+
+// SafeFailureReason rejects historical details and unrecognized adapter values.
+func SafeFailureReason(reason FailureReason) FailureReason {
+	switch reason {
+	case FailureAccount, FailureApproval, FailureRecipient, FailureAttachment,
+		FailureAttachmentChange, FailureAttachmentUnsupported, FailureAttachmentLimit, FailureRejected, FailureUncertain, FailureMissed:
+		return reason
+	default:
+		return FailureUnknown
+	}
+}
+
 type occurrenceKey struct{}
 
 // Occurrence identifies the persisted timer and the run time that was claimed.
@@ -112,6 +168,8 @@ type Options struct {
 	// Notify tells a conversation something (a reminder, or a timer problem).
 	// It may be nil, in which case reminders only appear in the timer list.
 	Notify func(ctx context.Context, conversationID, text string) error
+	// Wake starts an idle conversation after a durable outcome reaches its inbox.
+	Wake func(conversationID string)
 	// IsUncertain reports whether an error means "outcome unknown".
 	IsUncertain func(err error) bool
 	// Now and Grace exist for tests.
@@ -412,6 +470,9 @@ func scan(sc interface{ Scan(...any) error }) (Timer, error) {
 		return t, ErrNotFound
 	}
 	t.Args = json.RawMessage(args)
+	if t.Detail != "" {
+		t.Detail = string(SafeFailureReason(FailureReason(t.Detail)))
+	}
 	return t, err
 }
 
@@ -463,18 +524,55 @@ func (s *Service) Cancel(ctx context.Context, id int64) error {
 // Recover marks timers left "running" by a stopped process as uncertain. They
 // are not retried, because the action may have happened.
 func (s *Service) Recover(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'uncertain', detail = 'Falco stopped while this ran; check whether it happened.', updated_at = ? WHERE status = 'running'`, stamp(s.opts.Now()))
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM timers WHERE status = 'running'`)
+	if err != nil {
+		return err
+	}
+	var running []Timer
+	for rows.Next() {
+		t, err := scan(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		running = append(running, t)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, t := range running {
+		if _, err := tx.ExecContext(ctx, `UPDATE timers SET status='uncertain', detail=?, updated_at=? WHERE id=? AND status='running'`,
+			FailureUncertain, stamp(s.opts.Now()), t.ID); err != nil {
+			return err
+		}
+		if s.tracksOutcome(t) {
+			if err := queueOutcomeTx(ctx, tx, t, Outcome{State: "uncertain"}); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.deliverOutcomes(ctx)
 }
 
 // Run is the timer loop. It returns when ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	_ = s.Recover(ctx)
 	for {
-		s.fireDue(ctx)
+		ready := s.fireDue(ctx)
+		_ = s.deliverOutcomes(ctx)
 		wait := sweepEvery
 		var next sql.NullString
-		if err := s.db.QueryRowContext(ctx, `SELECT MIN(run_at) FROM timers WHERE status = 'pending'`).Scan(&next); err == nil && next.Valid {
+		if err := s.db.QueryRowContext(ctx, `SELECT MIN(run_at) FROM timers WHERE status = 'pending'`).Scan(&next); ready && err == nil && next.Valid {
 			if t, err := time.Parse(time.RFC3339, next.String); err == nil {
 				if d := t.Sub(s.opts.Now()); d < wait {
 					wait = max(d, 0)
@@ -491,53 +589,67 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // fireDue claims and runs every timer that is due.
-func (s *Service) fireDue(ctx context.Context) {
+func (s *Service) fireDue(ctx context.Context) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for ctx.Err() == nil {
 		rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM timers WHERE status = 'pending' AND run_at <= ? ORDER BY run_at, id LIMIT ?`, stamp(s.opts.Now()), dueBatch)
 		if err != nil {
-			return
+			return false
 		}
 		var due []Timer
 		for rows.Next() {
-			if t, err := scan(rows); err == nil {
-				due = append(due, t)
+			t, err := scan(rows)
+			if err != nil {
+				rows.Close()
+				return false
 			}
+			due = append(due, t)
 		}
+		err = rows.Err()
 		rows.Close()
+		if err != nil {
+			return false
+		}
 		if len(due) == 0 {
-			return
+			return true
 		}
 		for _, t := range due {
-			s.fire(ctx, t)
+			if !s.fire(ctx, t) {
+				return false
+			}
 		}
 	}
+	return true
 }
 
 // fire runs one due timer: claims it, checks lateness, runs it and records the
 // outcome, then schedules the next occurrence of a repeating timer.
-func (s *Service) fire(ctx context.Context, t Timer) {
+func (s *Service) fire(ctx context.Context, t Timer) bool {
 	now := s.opts.Now()
 	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
 	if now.Sub(runAt) > s.opts.Grace {
-		const detail = "Falco was not running at the scheduled time."
+		const detail = FailureMissed
+		if s.tracksOutcome(t) {
+			return s.finishMissed(ctx, t, now)
+		}
 		if t.EverySeconds > 0 {
 			next := nextOccurrence(t, now)
-			_, _ = s.db.ExecContext(ctx, `UPDATE timers SET run_at = ?, detail = ?, updated_at = ?
+			_, err := s.db.ExecContext(ctx, `UPDATE timers SET run_at = ?, detail = ?, updated_at = ?
 				WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(next), detail, stamp(now), t.ID, t.RunAt)
+			return err == nil
 		} else {
-			_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'missed', detail = ?, updated_at = ?
+			_, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'missed', detail = ?, updated_at = ?
 				WHERE id = ? AND status = 'pending' AND run_at = ?`, detail, stamp(now), t.ID, t.RunAt)
+			return err == nil
 		}
-		return
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(now), t.ID, t.RunAt)
 	if err != nil {
-		return
+		return false
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return
+		return true
 	}
 	// The outcome is recorded even if shutdown cancels ctx meanwhile.
 	rec := context.WithoutCancel(ctx)
@@ -550,16 +662,53 @@ func (s *Service) fire(ctx context.Context, t Timer) {
 		runCtx := context.WithValue(ctx, occurrenceKey{}, Occurrence{ID: t.ID, RunAt: t.RunAt})
 		_, runErr = s.perf.Perform(runCtx, t.InstanceID, t.Operation, t.Args, fmt.Sprintf("timer-%d-%s", t.ID, t.RunAt))
 	}
+	outcome := Outcome{}
+	if s.tracksOutcome(t) {
+		reporter := s.perf.(OutcomeReporter)
+		outcome, err = reporter.TimerOutcome(rec, t.InstanceID, Occurrence{ID: t.ID, RunAt: t.RunAt})
+		valid := outcome.State == "sent" || outcome.State == "held" ||
+			outcome.State == "failed" || outcome.State == "uncertain"
+		if (err != nil || !valid || outcome.MessageID < 0) && runErr == nil {
+			runErr = errors.New("scheduled action outcome unavailable")
+			outcome.State = "uncertain"
+			outcome.MessageID = 0
+		}
+		if outcome.MessageID < 0 {
+			outcome.MessageID = 0
+		}
+	}
 	switch {
 	case runErr == nil:
-		s.finish(rec, t, StatusDone, "")
+		switch outcome.State {
+		case "failed":
+			s.finish(rec, t, StatusFailed, string(FailureUnknown), outcome)
+		case "uncertain":
+			s.finish(rec, t, StatusUncertain, string(FailureUncertain), outcome)
+		default:
+			s.finish(rec, t, StatusDone, "", outcome)
+		}
 	case s.opts.IsUncertain != nil && s.opts.IsUncertain(runErr) || ctx.Err() != nil:
-		s.finish(rec, t, StatusUncertain, runErr.Error())
-		s.tell(rec, t, fmt.Sprintf("Timer %q may or may not have run (%v). Please check before doing it again.", t.Title, runErr))
+		outcome.State = "uncertain"
+		s.finish(rec, t, StatusUncertain, string(FailureUncertain), outcome)
+		if !s.tracksOutcome(t) {
+			s.tell(rec, t, "An outcome is uncertain. Check Timers and confirm what happened before taking further action.")
+		}
 	default:
-		s.finish(rec, t, StatusFailed, runErr.Error())
-		s.tell(rec, t, fmt.Sprintf("Timer %q failed: %v", t.Title, runErr))
+		if outcome.State == "uncertain" {
+			s.finish(rec, t, StatusUncertain, string(FailureUncertain), outcome)
+			break
+		}
+		reason := FailureUnknown
+		if classifier, ok := s.perf.(FailureClassifier); ok {
+			reason = SafeFailureReason(classifier.TimerFailure(runErr))
+		}
+		outcome.State = "failed"
+		s.finish(rec, t, StatusFailed, string(reason), outcome)
+		if !s.tracksOutcome(t) {
+			s.tell(rec, t, "A scheduled action failed. Check Timers before creating a new schedule.")
+		}
 	}
+	return true
 }
 
 // remind delivers a reminder to its conversation.
@@ -596,15 +745,41 @@ func nextOccurrence(t Timer, now time.Time) time.Time {
 // finish records an outcome. A repeating timer that did not end uncertain goes
 // back to pending at its next future occurrence; missed occurrences are
 // skipped, never run late.
-func (s *Service) finish(ctx context.Context, t Timer, status, detail string) {
+func (s *Service) finish(ctx context.Context, t Timer, status, detail string, outcome Outcome) {
 	if len(detail) > 500 {
 		detail = strings.ToValidUTF8(detail[:500], "")
 	}
 	now := s.opts.Now()
-	if t.EverySeconds > 0 && status != StatusUncertain {
-		next := nextOccurrence(t, now)
-		_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'pending', run_at = ?, detail = ?, updated_at = ? WHERE id = ?`, stamp(next), detail, stamp(now), t.ID)
+	if !s.tracksOutcome(t) {
+		if t.EverySeconds > 0 && status != StatusUncertain {
+			next := nextOccurrence(t, now)
+			_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'pending', run_at = ?, detail = ?, updated_at = ? WHERE id = ?`, stamp(next), detail, stamp(now), t.ID)
+			return
+		}
+		_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = ?, detail = ?, updated_at = ? WHERE id = ?`, status, detail, stamp(now), t.ID)
 		return
 	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = ?, detail = ?, updated_at = ? WHERE id = ?`, status, detail, stamp(now), t.ID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	nextRun := t.RunAt
+	if t.EverySeconds > 0 && status != StatusUncertain {
+		status, nextRun = StatusPending, stamp(nextOccurrence(t, now))
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE timers SET status=?, run_at=?, detail=?, updated_at=?
+		WHERE id=? AND status='running' AND run_at=?`, status, nextRun, detail, stamp(now), t.ID, t.RunAt)
+	if err != nil {
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return
+	}
+	if err := queueOutcomeTx(ctx, tx, t, outcome); err != nil {
+		return
+	}
+	if tx.Commit() == nil {
+		_ = s.deliverOutcomes(ctx)
+	}
 }

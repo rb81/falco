@@ -2,9 +2,10 @@
 // textContent, never as HTML.
 "use strict";
 
-// safeUrl allows only web and mail links, so a reply cannot smuggle a
-// javascript: or data: URL into the page.
-function safeUrl(u) { return /^(https?:\/\/|mailto:)/i.test(u) ? u : null; }
+// safeUrl allows web, mail and selected app routes, never arbitrary hash URLs.
+function safeUrl(u) {
+  return u === "#/timers" || u === "#/review" || /^(https?:\/\/|mailto:)/i.test(u) ? u : null;
+}
 
 // inlineMd turns **bold**, *italic*, `code` and [text](url) into DOM nodes.
 function inlineMd(text) {
@@ -20,7 +21,8 @@ function inlineMd(text) {
     else {
       const i = t.indexOf("](");
       const href = safeUrl(t.slice(i + 2, -1));
-      out.push(href ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, t.slice(1, i)) : t);
+      const attrs = href && href[0] === "#" ? { href } : { href, target: "_blank", rel: "noopener noreferrer" };
+      out.push(href ? h("a", attrs, t.slice(1, i)) : t);
     }
     last = m.index + t.length;
   }
