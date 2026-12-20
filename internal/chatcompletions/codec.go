@@ -326,6 +326,9 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.WorkspaceLibraryContext != "" {
 		totalBytes += len("workspace_library_context")
 	}
+	if request.MemorySuggestions != "" {
+		totalBytes += len(orchestrator.MemorySuggestionsLabel)
+	}
 	if totalBytes > maxConversationContextBytes {
 		return nil, requestError(ErrInvalidRequest, "conversation instructions exceed byte limit")
 	}

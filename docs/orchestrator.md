@@ -195,6 +195,18 @@ pruned even when no newer user message exists, so a long autonomous run does not
 exhaust the budget. The database and `History` retain the original
 text, and the same view is used to check new inbox messages and answers.
 
+When memory suggestions are enabled, their separate `memory_suggestions`
+message name and note text are part of this byte accounting, including when a
+response is admitted for storage. The note is limited to 3,500 bytes; the loop
+reserves at most the note-plus-label size (also no more than one eighth of
+`MaxContextBytes`) while selecting history, then emits only complete lines that
+fit. Contexts too small for that reserve omit suggestions. If the reserve alone
+would prevent pending inbox delivery or a history view that otherwise fits, the
+loop retries without it and omits suggestions for that request. This optional
+note can be shortened or dropped, but cannot push the encoded/accounted request
+over the configured limit or make an otherwise fitting chat fail. The note is
+not written into the transcript.
+
 The target is best effort; if the view still fits the hard limit it may remain
 above the target. Otherwise the loop returns `ErrLoopLimit`, leaving inbox
 messages pending. The raw history is read with a bound of 8 MiB before pruning, and the

@@ -23,7 +23,10 @@ reads that kind.
 Status: `active`, `pending` (waiting for the owner), or `archived`. Ended
 memories are archived. Archived memories are deleted after 30 days. The
 sweep runs lazily, at most once a minute. Edits keep older wordings as
-versions (20 per memory) until the memory is deleted.
+versions (20 per memory) until the memory is deleted. The Memory page's detail
+view can show the current wording and older versions for active, pending and
+archived memories; it loads history on request and shows an explicit empty or
+error state when needed.
 
 ## The tool
 
@@ -76,8 +79,14 @@ The sample is small, so treat the numbers as a guide.
 Without meaning search, a keyword fallback needs two shared words. Its stopword
 list is English only.
 
-The suggestion note is capped at 3,500 bytes, and that space is reserved in the
-context budget when suggestions are on.
+The suggestion note is capped at 3,500 bytes. Its separate
+`memory_suggestions` message label is counted too. The loop reserves up to the
+note-plus-label size (also capped at one eighth of the configured context) while
+choosing history, then limits the note to the room actually available. In a
+small or nearly full context, it may include fewer complete suggestion lines or
+omit suggestions; it retries without the optional reserve if that reserve
+would otherwise block inbox delivery or a fitting conversation. Suggestions
+never make an otherwise fitting chat fail.
 
 ## Privacy and deletion
 
@@ -93,5 +102,6 @@ is shown to the owner as stored, as plain text.
 `GET /api/memory` (filters `status`, `q`, `offset`), `POST /api/memory`,
 `PUT /api/memory/{id}`, `PUT /api/memory/{id}/weight`,
 `POST /api/memory/{id}/{approve|archive|restore}`,
-`GET /api/memory/{id}/versions`, `DELETE /api/memory/{id}`,
+`GET /api/memory/{id}/versions` (older wording, newest first),
+`DELETE /api/memory/{id}`,
 `PUT /api/memory/settings`.

@@ -59,12 +59,65 @@ function memoryDetail(m, onEdit, onDelete) {
   const facts = [["What to remember", m.description], ["When to recall it", m.when_to_recall || "Not set"]];
   if (m.event) facts.push(["What happened", m.event]);
   facts.push(["Keep for", memoryExpiry(m)], ["Weight", memoryWeightText(m.weight)], ["Saved by", m.origin + (m.source ? " · " + m.source : "")], ["Status", m.status]);
+  const versions = memoryVersionsView(m);
   return openDialog(m.title, (close) => h("div", { class: "dialog-body" },
     m.external ? h("p", { class: "notice warn", role: "status" }, "Saved after the agent read outside content.") : null,
     memoryEnded(m) ? h("p", { class: "notice warn", role: "status" }, "This memory has ended. Edit its expiry before restoring it.") : null,
     settingsFacts(facts),
+    versions.button,
+    versions.panel,
     h("div", { class: "row" }, button("Delete", () => { close(); onDelete(); }, "ghost danger"), h("span", { class: "spacer" }),
       button("Close", close, "ghost"), button("Edit", () => { close(); onEdit(); }, "primary"))), true);
+}
+
+// memoryVersionsView lazily shows the current wording and the API's older
+// wordings in the open detail dialog, using plain text for every stored field.
+function memoryVersionsView(m) {
+  const id = nextId("memory-versions");
+  let loaded = false, loading = false;
+  const panel = h("section", {
+    id, class: "stack", hidden: true, "aria-label": "Older versions of " + m.title,
+    "aria-live": "polite", "aria-busy": "false",
+  });
+  const load = async () => {
+    if (loading) return;
+    loading = true;
+    panel.setAttribute("aria-busy", "true");
+    panel.replaceChildren(h("p", { class: "notice info", role: "status" }, "Loading older versions…"));
+    const r = await api("GET", "/api/memory/" + m.id + "/versions");
+    loading = false;
+    panel.setAttribute("aria-busy", "false");
+    if (!r.ok || !r.data || !Array.isArray(r.data.versions)) {
+      const error = r.ok ? "The version history could not be read." : errMsg(r);
+      panel.replaceChildren(
+        h("p", { class: "notice bad", role: "alert" }, error),
+        button("Retry loading older versions", load, "ghost"));
+      return;
+    }
+    loaded = true;
+    const current = h("section", { class: "stack" },
+      h("h3", {}, "Current version"),
+      settingsFacts([["Title", m.title], ["What to remember", m.description],
+        ["When to recall it", m.when_to_recall || "Not set"], ["What happened", m.event || "Not recorded"]]));
+    if (!r.data.versions.length) {
+      panel.replaceChildren(current, emptyState("layers", "No older versions", "Edits to this memory will appear here."));
+      return;
+    }
+    const older = r.data.versions.map((v, i) => h("section", { class: "stack" },
+      h("h3", {}, "Older version " + (i + 1)),
+      h("p", { class: "hint" }, "Changed " + (v.changed_at || "at an unknown time")),
+      settingsFacts([["Title", v.title], ["What to remember", v.description],
+        ["When to recall it", v.when_to_recall || "Not set"], ["What happened", v.event || "Not recorded"]])));
+    panel.replaceChildren(current, ...older);
+  };
+  const toggle = button("Show older versions", async () => {
+    const opening = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(opening));
+    toggle.textContent = opening ? "Hide older versions" : "Show older versions";
+    panel.hidden = !opening;
+    if (opening && !loaded) await load();
+  }, "ghost", { "aria-expanded": "false", "aria-controls": id });
+  return { button: toggle, panel };
 }
 
 // memoryDelete confirms and deletes one memory. It returns true when deleted.

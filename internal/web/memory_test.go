@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,23 @@ func TestMemoryEditKeepsExpiryAndSource(t *testing.T) {
 	}
 	if code, body := memCall(m, "PUT", "/api/memory/1", `{"title":"T3","description":"D","expires":"forever"}`); code != 200 || !strings.Contains(body, `"status":"archived"`) {
 		t.Fatalf("archived edit: %d %s", code, body)
+	}
+}
+
+// TestMemoryOwnerEditPreservesAgentSource keeps the original provenance when
+// an owner changes an agent-created memory through the page API.
+func TestMemoryOwnerEditPreservesAgentSource(t *testing.T) {
+	s, m := memoryServer(t)
+	created, err := s.d.Memory.Add(context.Background(), memory.Input{
+		Title: "Preference", Description: "Original wording", Source: "chat abc123",
+	}, memory.Agent, memory.Active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body := memCall(m, "PUT", "/api/memory/"+strconv.FormatInt(created.ID, 10),
+		`{"title":"Preference","description":"Corrected wording","expires":"keep"}`)
+	if code != http.StatusOK || !strings.Contains(body, `"source":"chat abc123"`) {
+		t.Fatalf("edit lost agent provenance: %d %s", code, body)
 	}
 }
 

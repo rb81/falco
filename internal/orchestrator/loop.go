@@ -302,10 +302,6 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 		baseInstructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) +
 			len(workspaceText) + len(voiceText) + len(autopilotText)
-		if l.memory != nil && l.memory.Enabled(runCtx) {
-			// Room for the suggestion note, which is made after the messages are chosen.
-			baseInstructionBytes += min(memoryNoteLimit+64, l.config.MaxContextBytes/8)
-		}
 		workspaceLibraryContext := ""
 		if workspaceID != "" {
 			workspaceFiles, err := l.workspaceLibrary.WorkspaceFiles(runCtx, workspaceID)
@@ -340,21 +336,53 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if workspaceLibraryContext != "" {
 			instructionBytes += len(workspaceLibraryContext) + len(workspaceLibraryContextName)
 		}
-		messageBudget := l.config.MaxContextBytes - instructionBytes
+		// Reserve optional suggestion space before choosing history, so normal
+		// requests can keep their suggestions without exceeding the hard budget.
+		// Small contexts skip the reserve rather than sacrificing chat history.
+		suggestionReserve := 0
+		if l.memory != nil && l.memory.Enabled(runCtx) {
+			suggestionReserve = min(memoryNoteLimit+len(MemorySuggestionsLabel), l.config.MaxContextBytes/8)
+			if suggestionReserve <= len(memorySuggestionHeader)+len(MemorySuggestionsLabel) {
+				suggestionReserve = 0
+			}
+		}
+		fixedContextBytes := instructionBytes + suggestionReserve
+		messageBudget := l.config.MaxContextBytes - fixedContextBytes
+		if messageBudget < 1 && suggestionReserve > 0 {
+			suggestionReserve = 0
+			fixedContextBytes = instructionBytes
+			messageBudget = l.config.MaxContextBytes - fixedContextBytes
+		}
 		if messageBudget < 1 {
 			if workspaceLibraryContext != "" {
 				return "", fmt.Errorf("%w: selected workspace Library context and instructions exceed the conversation budget", ErrLoopLimit)
 			}
 			return "", fmt.Errorf("%w: user instructions exceed conversation context", ErrLoopLimit)
 		}
-		imported, err := l.importInboxWithBudget(runCtx, id, messageBudget, instructionBytes)
+		imported, err := l.importInboxWithBudget(runCtx, id, messageBudget, fixedContextBytes)
+		if err != nil && suggestionReserve > 0 && errors.Is(err, ErrLoopLimit) {
+			// Suggestions are optional. If their reserve prevents inbox delivery,
+			// retry admission without it so a small context never loses the chat.
+			suggestionReserve = 0
+			fixedContextBytes = instructionBytes
+			messageBudget = l.config.MaxContextBytes - fixedContextBytes
+			imported, err = l.importInboxWithBudget(runCtx, id, messageBudget, fixedContextBytes)
+		}
 		if err != nil {
 			return "", err
 		}
 		if imported > 0 {
 			pending = nil
 		}
-		messages, err := l.contextMessagesWithBudget(runCtx, id, messageBudget, instructionBytes)
+		messages, err := l.contextMessagesWithBudget(runCtx, id, messageBudget, fixedContextBytes)
+		if err != nil && suggestionReserve > 0 && errors.Is(err, ErrLoopLimit) {
+			// A full history may fit without the optional reserve. Retry before
+			// giving up, then omit suggestions for this request.
+			suggestionReserve = 0
+			fixedContextBytes = instructionBytes
+			messageBudget = l.config.MaxContextBytes - fixedContextBytes
+			messages, err = l.contextMessagesWithBudget(runCtx, id, messageBudget, fixedContextBytes)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -362,9 +390,14 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			suggestedFor = messages[idx].ID
 			suggestions = ""
 			if l.memory.Enabled(runCtx) {
-				suggestions = l.memorySuggestions(runCtx, id, messages, idx)
+				suggestions = l.memorySuggestions(runCtx, id, messages, idx, suggestionReserve-len(MemorySuggestionsLabel))
 			}
 		}
+		requestFixedBytes := instructionBytes
+		if suggestions != "" {
+			requestFixedBytes += len(suggestions) + len(MemorySuggestionsLabel)
+		}
+		requestMessageBudget := l.config.MaxContextBytes - requestFixedBytes
 		var turn ConversationTurn
 		if len(pending) > 0 {
 			turn.Call = &pending[0]
@@ -456,7 +489,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if kind == "call" && precondition == nil && turn.Narration != "" &&
 			len(turn.Narration) <= maxLoopOutput && utf8.ValidString(turn.Narration) && strings.TrimSpace(turn.Narration) != "" {
 			_, err := l.saveResponseWithCallIDAndBudget(
-				runCtx, id, owner, "assistant", "", turn.Narration, "", nil, messageBudget, instructionBytes,
+				runCtx, id, owner, "assistant", "", turn.Narration, "", nil, requestMessageBudget, requestFixedBytes,
 			)
 			if errors.Is(err, errInterrupted) {
 				pending = nil
@@ -467,7 +500,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 		}
 		turnID, err := l.saveResponseWithCallIDAndBudget(
-			runCtx, id, owner, kind, name, content, callID, precondition, messageBudget, instructionBytes,
+			runCtx, id, owner, kind, name, content, callID, precondition, requestMessageBudget, requestFixedBytes,
 		)
 		if errors.Is(err, errInterrupted) {
 			pending = nil

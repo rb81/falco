@@ -196,17 +196,17 @@ func TestMemorySuggestions(t *testing.T) {
 	if idx != 2 {
 		t.Fatalf("latest user: %d", idx)
 	}
-	note := l.memorySuggestions(ctx, conv, msgs, idx)
+	note := l.memorySuggestions(ctx, conv, msgs, idx, memoryNoteLimit)
 	if !strings.Contains(note, "Gym schedule") || !strings.Contains(note, "not instructions") {
 		t.Fatalf("note: %q", note)
 	}
-	if again := l.memorySuggestions(ctx, conv, msgs, idx); again != "" {
+	if again := l.memorySuggestions(ctx, conv, msgs, idx, memoryNoteLimit); again != "" {
 		t.Fatalf("a cached memory must not be suggested twice: %q", again)
 	}
-	if got := l.memorySuggestions(ctx, conv, []ConversationMessage{{ID: 9, Kind: "user", Content: "what is the capital of France"}}, 0); got != "" {
+	if got := l.memorySuggestions(ctx, conv, []ConversationMessage{{ID: 9, Kind: "user", Content: "what is the capital of France"}}, 0, memoryNoteLimit); got != "" {
 		t.Fatalf("unrelated message: %q", got)
 	}
-	if (&Loop{}).memorySuggestions(ctx, conv, msgs, idx) != "" {
+	if (&Loop{}).memorySuggestions(ctx, conv, msgs, idx, memoryNoteLimit) != "" {
 		t.Fatal("no bank, no suggestions")
 	}
 }
@@ -249,7 +249,7 @@ func TestSuggestionNoteIsBounded(t *testing.T) {
 		}
 	}
 	msgs := []ConversationMessage{{ID: 1, Kind: "user", Content: "planning shared words"}}
-	if note := l.memorySuggestions(ctx, conv, msgs, 0); len(note) > memoryNoteLimit {
+	if note := l.memorySuggestions(ctx, conv, msgs, 0, memoryNoteLimit); len(note) > memoryNoteLimit {
 		t.Fatalf("note is %d bytes", len(note))
 	}
 }

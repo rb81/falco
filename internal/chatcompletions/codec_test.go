@@ -1108,3 +1108,25 @@ func TestMemoryPolicyAndSuggestions(t *testing.T) {
 		t.Fatal("oversize suggestions accepted")
 	}
 }
+
+// TestMemorySuggestionLabelCountsTowardContext proves the text and protocol
+// message name share the codec's exact context-byte allowance.
+func TestMemorySuggestionLabelCountsTowardContext(t *testing.T) {
+	request := orchestrator.ConversationRequest{
+		WorkspaceLibraryContext: strings.Repeat("w", maxConversationContextBytes-
+			len("workspace_library_context")-len(orchestrator.MemorySuggestionsLabel)-2),
+		MemorySuggestions: "x",
+		Messages:          []orchestrator.ConversationMessage{{Kind: "user", Content: "x"}},
+	}
+	encoded, err := EncodeConversation("m", request)
+	if err != nil {
+		t.Fatalf("request at exact accounted limit: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"name":"memory_suggestions"`) {
+		t.Fatal("the encoded request omitted the suggestion label")
+	}
+	request.MemorySuggestions = "xx"
+	if _, err := EncodeConversation("m", request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("one byte over the accounted context limit was accepted: %v", err)
+	}
+}

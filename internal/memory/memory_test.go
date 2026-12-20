@@ -500,17 +500,17 @@ func TestCachedScoresDoNotRaiseTheBar(t *testing.T) {
 		case strings.HasPrefix(chunk, "cc\n"):
 			return 0.95
 		case strings.HasPrefix(chunk, "c\n"):
-			return 0.72
+			return 0.75
 		}
 		return 0.64
 	}
 	first, err := s.Suggest(ctx, "c", "bar marker text", "")
-	if err != nil || len(first) == 0 {
+	if err != nil || len(first) == 0 || !strings.HasPrefix(first[0].Memory.Title, "cc") {
 		t.Fatalf("first: %d %v", len(first), err)
 	}
 	second, err := s.Suggest(ctx, "c", "bar marker text again", "")
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(second) == 0 {
+		t.Fatalf("a fresh relevant memory should still clear the threshold: %+v %v", second, err)
 	}
 	for _, h := range second {
 		if h.Memory.ID == first[0].Memory.ID {
