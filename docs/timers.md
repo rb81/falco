@@ -62,7 +62,9 @@ or replacement wins instead; a failed replacement leaves the old timer intact.
 Failed and uncertain sends are not retried.
 For failed scheduled sends, the channel adapter maps known account, approval,
 recipient, attachment and rejection errors to safe guidance without displaying
-provider or plugin error text. Unknown failures use a generic explanation.
+provider or plugin error text. Disabled accounts are distinct from revoked
+access or plugin approval, including changes rechecked at runtime handoff and
+during attachment transport. Unknown failures use a generic explanation.
 Each sent, held, failed, uncertain or missed scheduled-send occurrence queues
 one bounded system note for its originating chat. The timer state and the
 handoff are saved together, and the handoff enters the inbox atomically. If the

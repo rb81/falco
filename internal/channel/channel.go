@@ -158,7 +158,17 @@ func (c *Client) invokeWithFiles(ctx context.Context, inst plugins.Instance, op 
 	call, settings, err := c.plugins.RuntimeConfig(ctx, inst.ID)
 	if err != nil {
 		if errors.Is(err, plugins.ErrUnapproved) {
-			return nil, ErrDisabled
+			current, stateErr := c.plugins.GetInstance(ctx, inst.ID)
+			switch {
+			case errors.Is(stateErr, plugins.ErrNotFound):
+				return nil, ErrDisabled
+			case stateErr != nil:
+				return nil, stateErr
+			case !current.Enabled:
+				return nil, ErrDisabled
+			default:
+				return nil, ErrToolDenied
+			}
 		}
 		return nil, err
 	}

@@ -303,8 +303,11 @@ func (c *Client) transportFiles(ctx context.Context, m Message) ([]map[string]an
 	if err != nil {
 		return nil, nil, err
 	}
-	if !inst.Enabled || inst.ApprovedDigest != inst.PluginDigest {
+	if !inst.Enabled {
 		return nil, nil, ErrDisabled
+	}
+	if inst.ApprovedDigest != inst.PluginDigest {
+		return nil, nil, ErrToolDenied
 	}
 	if !p.Meta.Attachments {
 		return nil, nil, fmt.Errorf("%w: %w", ErrFileUnsupported, ErrUnsupported)

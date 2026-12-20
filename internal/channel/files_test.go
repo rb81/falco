@@ -18,13 +18,19 @@ import (
 )
 
 type testFiles struct {
-	file fileaccess.File
-	err  error
-	refs []fileaccess.Ref
+	file      fileaccess.File
+	err       error
+	refs      []fileaccess.Ref
+	onResolve func(context.Context)
 }
 
-func (f *testFiles) Resolve(_ context.Context, ref fileaccess.Ref) (fileaccess.File, error) {
+// Resolve returns the fixture file and applies any one-time race change.
+func (f *testFiles) Resolve(ctx context.Context, ref fileaccess.Ref) (fileaccess.File, error) {
 	f.refs = append(f.refs, ref)
+	if f.onResolve != nil {
+		f.onResolve(ctx)
+		f.onResolve = nil
+	}
 	return f.file, f.err
 }
 
@@ -86,6 +92,63 @@ func TestSendFilesBindValidatedPlugin(t *testing.T) {
 		DefaultCallTimeout, map[string][]byte{"0": files.file.Data})
 	if !errors.Is(err, ErrToolChanged) || f.eng.count() != 0 {
 		t.Fatalf("changed transport build = %v; calls=%d", err, f.eng.count())
+	}
+}
+
+// TestTransportRecheckClassifiesRevokedPluginApproval distinguishes access revocation from disablement.
+func TestTransportRecheckClassifiesRevokedPluginApproval(t *testing.T) {
+	f, files := fileFixture(t)
+	f.approve(t, "ann@example.com")
+	files.onResolve = func(ctx context.Context) {
+		if _, err := f.client.store.db.ExecContext(ctx, `UPDATE plugin_instances
+			SET approved_digest=zeroblob(32) WHERE id='mail'`); err != nil {
+			t.Errorf("revoke plugin approval during file resolution: %v", err)
+		}
+	}
+
+	_, err := f.client.Perform(t.Context(), "mail", OpSend, []byte(fileArgs("library")), "approval-race")
+	if !errors.Is(err, ErrToolDenied) {
+		t.Fatalf("transport did not report revoked approval: %v", err)
+	}
+	if got := f.client.TimerFailure(err); got != timers.FailureApproval {
+		t.Fatalf("revoked plugin approval classified as %q", got)
+	}
+	if f.eng.count() != 0 {
+		t.Fatal("transport ran after plugin approval was revoked")
+	}
+}
+
+// TestRuntimeConfigClassifiesUnapprovedState keeps revocation distinct from disablement.
+func TestRuntimeConfigClassifiesUnapprovedState(t *testing.T) {
+	for _, tc := range []struct {
+		name, update string
+		want         error
+		reason       timers.FailureReason
+	}{
+		{"revoked approval", `approved_digest=zeroblob(32)`, ErrToolDenied, timers.FailureApproval},
+		{"disabled account", `enabled=0`, ErrDisabled, timers.FailureAccount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := fileFixture(t)
+			inst, err := f.store.GetInstance(t.Context(), "mail")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.client.store.db.ExecContext(t.Context(), `UPDATE plugin_instances SET `+tc.update+` WHERE id='mail'`); err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.client.invokeWithFiles(t.Context(), inst, OpSend, map[string]any{},
+				DefaultCallTimeout, map[string][]byte{"0": []byte("approved bytes")})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("runtime refusal = %v; want %v", err, tc.want)
+			}
+			if got := f.client.TimerFailure(err); got != tc.reason {
+				t.Fatalf("runtime refusal classified as %q; want %q", got, tc.reason)
+			}
+			if f.eng.count() != 0 {
+				t.Fatal("plugin ran without current account approval")
+			}
+		})
 	}
 }
 
