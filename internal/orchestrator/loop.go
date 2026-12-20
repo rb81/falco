@@ -386,6 +386,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if err != nil {
 			return "", err
 		}
+		if suggestionReserve == 0 {
+			// A settings change or a context-limit retry can remove the reserve
+			// while this user message is still current. Do not reuse stale text.
+			suggestions = ""
+		}
 		if idx := latestUser(messages); l.memory != nil && idx >= 0 && messages[idx].ID != suggestedFor {
 			suggestedFor = messages[idx].ID
 			suggestions = ""

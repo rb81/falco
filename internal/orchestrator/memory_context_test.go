@@ -124,3 +124,46 @@ func TestMemorySuggestionsYieldToNearLimitHistory(t *testing.T) {
 		t.Fatalf("model calls = %d, want 1", calls)
 	}
 }
+
+// TestMemorySuggestionsAreClearedWhenDisabledMidRun prevents a cached note from
+// leaking into later requests after the owner turns suggestions off.
+func TestMemorySuggestionsAreClearedWhenDisabledMidRun(t *testing.T) {
+	const budget = 32 << 10
+	var service *memory.Service
+	var calls int
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		assertMemoryRequestFits(t, req, budget)
+		switch calls {
+		case 1:
+			if req.MemorySuggestions == "" {
+				t.Fatal("expected the first request to include suggestions")
+			}
+			if err := service.SetSettings(context.Background(), memory.Settings{Enabled: false, Suggestions: 5}); err != nil {
+				t.Fatal(err)
+			}
+			return ConversationTurn{Call: &ConversationCall{
+				Name: "memory", Arguments: []byte(`{"action":"list"}`),
+			}}, nil
+		case 2:
+			if req.MemorySuggestions != "" {
+				t.Fatalf("disabled suggestions were reused: %q", req.MemorySuggestions)
+			}
+			return ConversationTurn{Answer: "done"}, nil
+		default:
+			t.Fatalf("unexpected model call %d", calls)
+			return ConversationTurn{}, nil
+		}
+	})
+	loop, store, id := memoryBudgetFixture(t, budget, model)
+	service = store
+	if _, err := inbox.Send(context.Background(), loop.db, inbox.Conversation(id), "plan the calendar project budget today"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := loop.Run(context.Background(), id); err != nil || answer != "done" {
+		t.Fatalf("run after suggestions are turned off: %q, %v", answer, err)
+	}
+	if calls != 2 {
+		t.Fatalf("model calls = %d, want 2", calls)
+	}
+}
