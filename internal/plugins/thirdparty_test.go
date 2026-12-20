@@ -137,15 +137,19 @@ func TestPluginTemplateUsesRunningVersion(t *testing.T) {
 		x := strings.Replace(testCalendarPlugin, "version: 1.0.0", "version: "+version, 1)
 		return strings.Replace(x, "permissions:", "cards:\n  - name: one\n    file: one.html\npermissions:", 1)
 	}
-	for v, html := range map[string]string{"1.0.0": "<b>old</b>", "1.1.0": "<b>new</b>"} {
-		if _, err := s.InstallThirdParty(ctx, ThirdPartyInput{Source: src(v), Files: map[string][]byte{"one.html": []byte(html)}}); err != nil {
+	versions := []struct{ version, html string }{
+		{version: "1.0.0", html: "<b>old</b>"},
+		{version: "1.1.0", html: "<b>new</b>"},
+	}
+	for _, entry := range versions {
+		if _, err := s.InstallThirdParty(ctx, ThirdPartyInput{Source: src(entry.version), Files: map[string][]byte{"one.html": []byte(entry.html)}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for version, want := range map[string]string{"1.0.0": "<b>old</b>", "1.1.0": "<b>new</b>"} {
-		tpl, ok, err := s.PluginTemplate(ctx, "test-calendar", version, "one")
-		if err != nil || !ok || tpl.HTML != want {
-			t.Fatalf("%s: %q %v %v", version, tpl.HTML, ok, err)
+	for _, entry := range versions {
+		tpl, ok, err := s.PluginTemplate(ctx, "test-calendar", entry.version, "one")
+		if err != nil || !ok || tpl.HTML != entry.html {
+			t.Fatalf("%s: %q %v %v", entry.version, tpl.HTML, ok, err)
 		}
 	}
 	if _, ok, _ := s.PluginTemplate(ctx, "test-calendar", "9.9.9", "one"); ok {
