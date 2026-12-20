@@ -344,7 +344,7 @@ func TestBackendReplaceReportsUncertainWriteWithoutRetry(t *testing.T) {
 	}
 	writer.failing.Store(true)
 	writer.opens.Store(0)
-	if _, err := backend.Execute(ctx, request); !errors.Is(err, ErrMutationOutcomeUnknown) {
+	if _, err := backend.Execute(ctx, request); !errors.Is(err, ErrMutationOutcomeUnknown) || !errors.Is(err, files.ErrMutationUncertain) {
 		t.Fatalf("replace after an accepted open error = %v, want ErrMutationOutcomeUnknown", err)
 	}
 	if got := writer.opens.Load(); got != 1 {

@@ -272,6 +272,27 @@ func (s *Store) ReadFile(id, name string) ([]byte, error) {
 	return data, nil
 }
 
+// FileVersion hashes one bounded regular file without reading a throwaway page.
+// Callers must exclude other writers across listing, hashing and reference issuance.
+func (s *Store) FileVersion(id, name string) (string, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !validPath(name) {
+		return "", 0, ErrInvalid
+	}
+	root, err := s.openRoot(id)
+	if err != nil {
+		return "", 0, err
+	}
+	defer root.Close()
+	f, err := openRegular(root, name)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	return s.hashFile(f)
+}
+
 // ReadPage reads a byte range after checking the whole-file version twice.
 // A continuation must supply the version from the preceding page.
 func (s *Store) ReadPage(id, name string, offset int64, length int, version string) (Page, error) {

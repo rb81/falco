@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/files"
+
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -57,7 +59,7 @@ var (
 	// ErrTooLarge means an SFTP operation exceeds its fixed transfer limit.
 	ErrTooLarge = errors.New("SFTP transfer exceeds the size limit")
 	// ErrCreateOutcomeUnknown means exclusive creation may have happened but completion was not confirmed.
-	ErrCreateOutcomeUnknown = errors.New("SFTP file creation outcome is uncertain")
+	ErrCreateOutcomeUnknown = errors.Join(errors.New("SFTP file creation outcome is uncertain"), files.ErrMutationUncertain)
 )
 
 var errBinaryChangedDuringDownload = errors.New("SFTP binary file changed during download")
@@ -546,7 +548,8 @@ func (s *Session) ReplaceFile(ctx context.Context, relativePath string, data []b
 	return err
 }
 
-// WriteFile replaces one regular file with a bounded byte slice beneath the configured path.
+// WriteFile creates or replaces one bounded file beneath the configured path.
+// Missing files use exclusive creation; replacing an existing file is not race-free.
 func (s *Session) WriteFile(ctx context.Context, relativePath string, data []byte) error {
 	if len(data) > MaxTransferBytes {
 		return ErrTooLarge
@@ -559,14 +562,17 @@ func (s *Session) WriteFile(ctx context.Context, relativePath string, data []byt
 		if err := checkRemoteParents(client, s.configuredPath, relativePath); err != nil {
 			return err
 		}
+		flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 		if info, exists, err := inspectLeaf(client, remotePath); err != nil {
 			return err
 		} else if exists {
 			if _, err := supportedRegularFile(info); err != nil {
 				return err
 			}
+			// Do not recreate a target that disappears after inspection.
+			flags = os.O_WRONLY | os.O_TRUNC
 		}
-		file, err := client.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+		file, err := client.OpenFile(remotePath, flags)
 		if err != nil {
 			return fmt.Errorf("open SFTP file for upload: %w", err)
 		}

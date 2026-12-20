@@ -78,6 +78,10 @@ Explicit rejections such as a failed precondition or access denial retain
 their specific errors. Read-only requests retain their normal status mapping.
 The transport does not expose send-phase certainty for every network error,
 so connection failures whose phase cannot be proven are treated as uncertain.
+The files wrapper maps `ErrUncertainOutcome` to the backend-neutral
+`files.ErrMutationUncertain` warning, preserving it through worker execution
+without exposing server details. Known precondition rejections remain ordinary
+failures, not ambiguous outcomes.
 Response bodies and authentication headers are not returned to callers.
 Unmapped HTTP statuses expose only their numeric code.
 
@@ -105,6 +109,10 @@ also binds the snapshot to the instance, root, folder and offset; it is not
 an authentication mechanism and must only come from the trusted reference
 store. Listings exceeding the entry, XML byte, node or depth limits fail
 instead of returning a partial snapshot.
+This is deliberate: clipping an oversized snapshot would omit files and cannot
+produce a reliable continuation. `Listing.Truncated` is only for a standalone
+caller requesting fewer results than a complete listing within those limits;
+the files wrapper pages the complete bounded listing instead.
 
 WebDAV does not guarantee atomic or complete listing snapshots. This check
 detects differences between observed responses, not changes that occur and

@@ -5,16 +5,20 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"falco/internal/bundled"
 	"falco/internal/files"
 	"falco/internal/managedfiles"
 	"falco/internal/plugins"
+	"falco/internal/storage"
 	"falco/internal/toolpolicy"
 	"falco/internal/web"
 )
@@ -392,5 +396,200 @@ func TestManagedLocalFilesWorkerRouteAndRetention(t *testing.T) {
 	}
 	if _, err := retained.ReadFile(rootID, filepath.Clean("discard.txt")); err == nil {
 		t.Fatal("deleted file remained in managed storage")
+	}
+}
+
+// newLocalOwnerTest creates a small owner service without starting background loops.
+func newLocalOwnerTest(t *testing.T) (*fileOwnerManager, plugins.Instance) {
+	t.Helper()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dataDir, "files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := plugins.NewStore(db, nil, nil)
+	plugin, err := store.InstallBuiltIn(ctx, bundled.ManagedLocalFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{ID: "owner-local", PluginID: plugin.ID, PluginVersion: plugin.Version, Name: "Local files", Enabled: true, Deletable: true, Access: "full", ApprovePermissions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := files.NewManagedLocalBackend(db, dataDir)
+	t.Cleanup(func() { _ = local.Close() })
+	owner := newFileOwnerManager(db, store, files.NewReferenceStore(db), local, nil, nil, nil)
+	if _, err := owner.Browse(ctx, inst.ID, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	return owner, inst
+}
+
+// TestLocalOwnerPagination scopes continuations and returns every file exactly once.
+func TestLocalOwnerPagination(t *testing.T) {
+	owner, inst := newLocalOwnerTest(t)
+	ctx := context.Background()
+	for i := range 5 {
+		if _, err := owner.Upload(ctx, inst.ID, "", fmt.Sprintf("file%d", i), []byte{byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := owner.Browse(ctx, inst.ID, "", "", 2)
+	if err != nil || len(first.Items) != 2 || first.NextCursor == "" {
+		t.Fatalf("first page: %#v %v", first, err)
+	}
+	names := []string{first.Items[0].Name, first.Items[1].Name}
+	cursor := first.NextCursor
+	for cursor != "" {
+		page, err := owner.Browse(ctx, inst.ID, "", cursor, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range page.Items {
+			names = append(names, item.Name)
+		}
+		cursor = page.NextCursor
+	}
+	if strings.Join(names, ",") != "file0,file1,file2,file3,file4" {
+		t.Fatalf("paged names: %v", names)
+	}
+	var root string
+	if err := owner.db.QueryRowContext(ctx, `SELECT root_id FROM managed_file_root_bindings WHERE instance_id = ?`, inst.ID).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.local.WithStore(ctx, true, func(s *managedfiles.Store) error { return s.Mkdir(root, "folder") }); err != nil {
+		t.Fatal(err)
+	}
+	page, err := owner.Browse(ctx, inst.ID, "", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var folder string
+	for _, item := range page.Items {
+		if item.Kind == files.ReferenceFolder {
+			folder = item.ID
+		}
+	}
+	if _, err := owner.Browse(ctx, inst.ID, folder, first.NextCursor, 2); !errors.Is(err, web.ErrOwnerNotFound) {
+		t.Fatalf("cross-folder cursor: %v", err)
+	}
+	other, err := owner.plugins.CreateInstance(ctx, plugins.CreateInstanceInput{ID: "other-local", PluginID: inst.PluginID, PluginVersion: inst.PluginVersion, Name: "Other files", Enabled: true, Deletable: true, Access: "full", ApprovePermissions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Browse(ctx, other.ID, "", first.NextCursor, 2); !errors.Is(err, web.ErrOwnerNotFound) {
+		t.Fatalf("cross-account cursor: %v", err)
+	}
+	if _, err := owner.db.ExecContext(ctx, `UPDATE file_references SET expires_at = 0 WHERE id = ?`, first.NextCursor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Browse(ctx, inst.ID, "", first.NextCursor, 2); !errors.Is(err, web.ErrOwnerNotFound) {
+		t.Fatalf("expired cursor: %v", err)
+	}
+}
+
+// TestLocalOwnerDownloadRejectsChangedBytes prevents an old version-bound ID downloading new content.
+func TestLocalOwnerDownloadRejectsChangedBytes(t *testing.T) {
+	owner, inst := newLocalOwnerTest(t)
+	ctx := context.Background()
+	file, err := owner.Upload(ctx, inst.ID, "", "file", []byte("before"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := owner.refs.Resolve(ctx, inst.ID, file.ID, files.ReferenceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root string
+	if err := owner.db.QueryRowContext(ctx, `SELECT root_id FROM managed_file_root_bindings WHERE instance_id = ?`, inst.ID).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.local.WithStore(ctx, true, func(s *managedfiles.Store) error { return s.ReplaceFile(root, "file", []byte("after"), ref.ETag) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Download(ctx, inst.ID, file.ID); !errors.Is(err, web.ErrOwnerConflict) {
+		t.Fatalf("stale download: %v", err)
+	}
+	page, err := owner.Browse(ctx, inst.ID, "", "", 1)
+	if err != nil || !page.Items[0].MutationAvailable {
+		t.Fatalf("versioned browse: %#v %v", page, err)
+	}
+	got, err := owner.Download(ctx, inst.ID, page.Items[0].ID)
+	if err != nil || string(got.Data) != "after" {
+		t.Fatalf("fresh download: %#v %v", got, err)
+	}
+}
+
+// TestLocalOwnerTransactionSerializesAuthorization proves the existing immediate lock excludes revocation.
+func TestLocalOwnerTransactionSerializesAuthorization(t *testing.T) {
+	owner, inst := newLocalOwnerTest(t)
+	ctx := context.Background()
+	plugin, err := owner.plugins.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, finish := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- owner.local.WithStore(ctx, true, func(s *managedfiles.Store) error {
+			return owner.localTransaction(ctx, s, inst, plugin, "write", true, func(_ *sql.Tx, _ plugins.Instance, root string) error {
+				close(entered)
+				<-finish
+				return s.CreateFile(root, "authorized", []byte("ok"))
+			})
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("transaction failed: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("transaction did not start")
+	}
+	changed := make(chan error, 1)
+	go func() { changed <- owner.plugins.SetEnabled(ctx, inst.ID, false) }()
+	select {
+	case err := <-changed:
+		close(finish)
+		<-done
+		t.Fatalf("account changed during filesystem operation: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(finish)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Upload(ctx, inst.ID, "", "denied", []byte("no")); !errors.Is(err, web.ErrOwnerConflict) {
+		t.Fatalf("disabled upload: %v", err)
+	}
+}
+
+// TestLocalOwnerWaitsBeforeLockingStorage verifies lease ordering during revocation.
+func TestLocalOwnerWaitsBeforeLockingStorage(t *testing.T) {
+	owner, inst := newLocalOwnerTest(t)
+	ctx := context.Background()
+	release, err := owner.plugins.AcquireAuthorizationChange(ctx, inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	waitCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := owner.Upload(waitCtx, inst.ID, "", "blocked", []byte("no")); done <- err }()
+	if err := <-done; !errors.Is(err, web.ErrOwnerUnavailable) {
+		t.Fatalf("lease wait: %v", err)
+	}
+	if err := owner.local.WithStore(ctx, true, func(*managedfiles.Store) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	page, err := owner.Browse(waitCtx, inst.ID, "", "", 1)
+	if err == nil || len(page.Items) != 0 {
+		t.Fatalf("canceled browse: %#v %v", page, err)
 	}
 }

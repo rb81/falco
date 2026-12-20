@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"sort"
 	"strconv"
@@ -455,7 +456,7 @@ func (a *FilesBackend) write(ctx context.Context, backend *Backend, request file
 	}
 	tag, err := backend.Put(ctx, locator, textReader(args.Text), int64(len(args.Text)), "")
 	if err != nil {
-		return nil, files.ErrBackendOperation
+		return nil, safeMutationError(err)
 	}
 	return marshalFilesOutput(itemOutput{
 		ProtocolVersion: 1,
@@ -483,7 +484,7 @@ func (a *FilesBackend) replace(ctx context.Context, backend *Backend, request fi
 	}
 	tag, err := backend.Put(ctx, file.Locator, textReader(args.Text), int64(len(args.Text)), etag)
 	if err != nil {
-		return nil, files.ErrBackendOperation
+		return nil, safeMutationError(err)
 	}
 	return marshalFilesOutput(itemOutput{
 		ProtocolVersion: 1,
@@ -531,7 +532,7 @@ func (a *FilesBackend) move(ctx context.Context, backend *Backend, request files
 		return nil, files.ErrBackendOperation
 	}
 	if err := backend.Move(ctx, file.Locator, destination, etag); err != nil {
-		return nil, files.ErrBackendOperation
+		return nil, safeMutationError(err)
 	}
 	return marshalFilesOutput(itemOutput{
 		ProtocolVersion: 1,
@@ -557,12 +558,20 @@ func (a *FilesBackend) delete(ctx context.Context, backend *Backend, request fil
 		return nil, files.ErrBackendOperation
 	}
 	if err := backend.Delete(ctx, file.Locator, etag); err != nil {
-		return nil, files.ErrBackendOperation
+		return nil, safeMutationError(err)
 	}
 	return marshalFilesOutput(struct {
 		ProtocolVersion int  `json:"protocol_version"`
 		Deleted         bool `json:"deleted"`
 	}{1, true})
+}
+
+// safeMutationError preserves uncertainty without returning remote error details.
+func safeMutationError(err error) error {
+	if errors.Is(err, ErrUncertainOutcome) {
+		return errors.Join(files.ErrBackendOperation, files.ErrMutationUncertain)
+	}
+	return files.ErrBackendOperation
 }
 
 type adapterEntry struct {

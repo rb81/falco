@@ -302,10 +302,20 @@ func (c *Client) Execute(ctx context.Context, _ string, tool toolpolicy.Tool, ar
 			errors.Is(capabilityErr, ErrToolChanged) || errors.Is(capabilityErr, ErrInvalidArguments) {
 			return "", errors.Join(capabilityErr, cleanupErr)
 		}
+		if errors.Is(capabilityErr, ErrMutationUncertain) {
+			return "", errors.Join(ErrBackendOperation, ErrMutationUncertain, cleanupErr)
+		}
+		if errors.Is(capabilityErr, ErrOutputTooLarge) {
+			return "", uncertainMutationFailure(tool.Name, errors.Join(ErrBackendOperation, cleanupErr))
+		}
 		return "", errors.Join(ErrBackendOperation, cleanupErr)
 	}
 	if callErr != nil {
-		return "", errors.Join(ErrPluginExecution, c.retireUncertain(callCtx, inst.ID, tool.Name, args))
+		failure := errors.Join(ErrPluginExecution, c.retireUncertain(callCtx, inst.ID, tool.Name, args))
+		if capability.called() {
+			failure = uncertainMutationFailure(tool.Name, failure)
+		}
+		return "", failure
 	}
 	if !capability.called() {
 		return "", ErrCapabilityMissing
@@ -314,17 +324,25 @@ func (c *Client) Execute(ctx context.Context, _ string, tool toolpolicy.Tool, ar
 		OK *bool `json:"ok"`
 	}
 	if decodeStrict(response.Output, &ack) != nil || ack.OK == nil || !*ack.OK {
-		return "", errors.Join(ErrPluginExecution, c.retireUncertain(callCtx, inst.ID, tool.Name, args))
+		return "", uncertainMutationFailure(tool.Name, errors.Join(ErrPluginExecution, c.retireUncertain(callCtx, inst.ID, tool.Name, args)))
 	}
 	raw, ok := capability.result()
 	if !ok {
-		return "", errors.Join(ErrBackendOperation, c.retireUncertain(callCtx, inst.ID, tool.Name, args))
+		return "", uncertainMutationFailure(tool.Name, errors.Join(ErrBackendOperation, c.retireUncertain(callCtx, inst.ID, tool.Name, args)))
 	}
 	result, err := c.ValidateOutput(callCtx, tool, args, raw, c.refs)
 	if err != nil {
-		return "", errors.Join(err, c.retireUncertain(callCtx, inst.ID, tool.Name, args))
+		return "", uncertainMutationFailure(tool.Name, errors.Join(err, c.retireUncertain(callCtx, inst.ID, tool.Name, args)))
 	}
 	return result, nil
+}
+
+// uncertainMutationFailure warns about a dispatched mutation whose completion could not be validated.
+func uncertainMutationFailure(operation string, failure error) error {
+	if operation == OpWriteFile || mutationOperation(operation) {
+		return errors.Join(failure, ErrMutationUncertain)
+	}
+	return failure
 }
 
 // operationCapability binds one backend request to one runtime call.

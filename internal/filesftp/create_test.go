@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
+
+	"falco/internal/files"
 
 	"github.com/pkg/sftp"
 )
@@ -46,6 +49,74 @@ func TestCreateFileUsesExclusiveOpenAndEnforcesItsSizeLimit(t *testing.T) {
 	}
 }
 
+// TestWriteFileExclusiveCreationRefusesALateDestination models an entry appearing after Lstat.
+func TestWriteFileExclusiveCreationRefusesALateDestination(t *testing.T) {
+	handlers := sftp.InMemHandler()
+	handlers.FilePut = &lateDestinationWriter{delegate: handlers.FilePut, t: t}
+	listener, fingerprint, _, _ := startTestServerWithHandlers(t, handlers)
+	session, err := Connect(context.Background(), testApproval(t, listener, "/", fingerprint), Credential{Username: "test-user", Password: []byte("test-password")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ctx := context.Background()
+	if err := session.WriteFile(ctx, "late.txt", []byte("overwrite")); err == nil {
+		t.Fatal("late destination was overwritten")
+	}
+	data, err := session.ReadRange(ctx, "late.txt", 0, 32)
+	if err != nil || string(data.Data) != "keep" {
+		t.Fatalf("late destination: %q %v", data.Data, err)
+	}
+	if err := session.WriteFile(ctx, "existing.txt", []byte("before")); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WriteFile(ctx, "existing.txt", []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	data, err = session.ReadRange(ctx, "existing.txt", 0, 32)
+	if err != nil || string(data.Data) != "after" {
+		t.Fatalf("replacement: %q %v", data.Data, err)
+	}
+}
+
+// lateDestinationWriter checks open flags and creates a competing entry immediately before open.
+type lateDestinationWriter struct {
+	delegate sftp.FileWriter
+	t        *testing.T
+	injected bool
+	existing bool
+}
+
+// Filewrite inserts the competing file once, then delegates the original open unchanged.
+func (w *lateDestinationWriter) Filewrite(request *sftp.Request) (io.WriterAt, error) {
+	flags := request.Pflags()
+	if strings.HasSuffix(request.Filepath, "/late.txt") && !w.injected {
+		w.injected = true
+		if !flags.Creat || !flags.Excl || flags.Trunc {
+			w.t.Error("missing file did not use exclusive non-truncating creation")
+		}
+		writer, err := w.delegate.Filewrite(request)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := writer.WriteAt([]byte("keep"), 0); err != nil {
+			return nil, err
+		}
+		if closer, ok := writer.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if strings.HasSuffix(request.Filepath, "/existing.txt") {
+		if w.existing && (flags.Creat || flags.Excl || !flags.Trunc) {
+			w.t.Error("replacement could recreate a missing file")
+		}
+		w.existing = true
+	}
+	return w.delegate.Filewrite(request)
+}
+
 // TestCreateFileReportsUncertainWriteFailure prevents a failed transfer from looking successful.
 func TestCreateFileReportsUncertainWriteFailure(t *testing.T) {
 	handlers := sftp.InMemHandler()
@@ -61,7 +132,7 @@ func TestCreateFileReportsUncertainWriteFailure(t *testing.T) {
 	defer session.Close()
 
 	err = session.CreateFile(context.Background(), "write-failure.txt", []byte("content"))
-	if !errors.Is(err, ErrCreateOutcomeUnknown) {
+	if !errors.Is(err, ErrCreateOutcomeUnknown) || !errors.Is(err, files.ErrMutationUncertain) {
 		t.Fatalf("CreateFile() error = %v, want ErrCreateOutcomeUnknown", err)
 	}
 }

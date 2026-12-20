@@ -72,6 +72,7 @@ type ownerRemoteTestBackend struct {
 	files          map[string][]byte
 	folders        map[string]bool
 	beforeMutation func()
+	beforeDownload func()
 	versionless    bool
 	unknownSizes   map[string]bool
 }
@@ -164,6 +165,9 @@ func (b *ownerRemoteTestBackend) Execute(_ context.Context, request files.Backen
 
 // DownloadBinary returns a copy of one binary object without exposing remote credentials.
 func (b *ownerRemoteTestBackend) DownloadBinary(_ context.Context, locator, expectedVersion string) ([]byte, error) {
+	if b.beforeDownload != nil {
+		b.beforeDownload()
+	}
 	data, ok := b.files[locator]
 	if !ok {
 		return nil, files.ErrBackendOperation
@@ -272,6 +276,17 @@ func TestOwnerRemoteTransfersUseCurrentGrantAndAccess(t *testing.T) {
 	local := files.NewManagedLocalBackend(db, t.TempDir())
 	t.Cleanup(func() { _ = local.Close() })
 	owner := newFileOwnerManager(db, pluginStore, refs, local, targets, client, backends)
+	const detached = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := db.ExecContext(ctx, `INSERT INTO managed_file_roots(root_id, created_at) VALUES (?, 0)`, detached); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Recover(ctx, detached, instance.ID); !errors.Is(err, web.ErrOwnerUnsupported) {
+		t.Fatalf("remote account accepted local recovery: %v", err)
+	}
+	var bindings int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM managed_file_root_bindings WHERE root_id = ?`, detached).Scan(&bindings); err != nil || bindings != 0 {
+		t.Fatalf("remote recovery stranded root: bindings=%d error=%v", bindings, err)
+	}
 
 	page, err := owner.Browse(ctx, instance.ID, "", "", 10)
 	if err != nil || len(page.Items) != 2 {
@@ -516,7 +531,7 @@ func TestOwnerVersionlessRemoteConsentAndVersionBinding(t *testing.T) {
 
 // TestOwnerRemoteMutationsHoldAuthorizationUntilCompletion protects writes against concurrent grant and instance changes.
 func TestOwnerRemoteMutationsHoldAuthorizationUntilCompletion(t *testing.T) {
-	for _, operation := range []string{"upload", "move-root", "move-folder", "delete"} {
+	for _, operation := range []string{"upload", "move-root", "move-folder", "delete", "download"} {
 		for _, change := range []string{"settings", "enabled", "network", "access", "revoke"} {
 			t.Run(operation+"/"+change, func(t *testing.T) {
 				ctx := context.Background()
@@ -582,6 +597,9 @@ func TestOwnerRemoteMutationsHoldAuthorizationUntilCompletion(t *testing.T) {
 				}
 				entered, release := make(chan struct{}), make(chan struct{})
 				backend.beforeMutation = func() { close(entered); <-release }
+				if operation == "download" {
+					backend.beforeDownload = backend.beforeMutation
+				}
 				done := make(chan error, 1)
 				go func() {
 					var err error
@@ -594,6 +612,8 @@ func TestOwnerRemoteMutationsHoldAuthorizationUntilCompletion(t *testing.T) {
 						err = owner.Move(ctx, inst.ID, fileID, folderID, "")
 					case "delete":
 						err = owner.Delete(ctx, inst.ID, fileID)
+					case "download":
+						_, err = owner.Download(ctx, inst.ID, fileID)
 					}
 					done <- err
 				}()

@@ -11,7 +11,7 @@ permissions. `CreateRoot` creates a private directory with a random opaque ID;
 the caller must persist that ID to reopen it. Closing a store retains all data.
 There is no automatic deletion of stored files or roots.
 
-`Mkdir`, `CreateFile`, `ReplaceFile`, `ReadFile`, `ReadPage`, `MoveFile`,
+`Mkdir`, `CreateFile`, `ReplaceFile`, `ReadFile`, `FileVersion`, `ReadPage`, `MoveFile`,
 `DeleteFile`, `RemoveDir`, `List` and `ListPage` operate on a root ID and
 root-relative names. `CreateFile` never overwrites; `ReplaceFile` requires a
 matching content version. Both publish complete files atomically. `MoveFile`
@@ -45,6 +45,11 @@ exact EOF flag. A nonzero offset requires the version from a previous read; a
 mismatch returns `ErrConflict`. The entire bounded file is hashed before and
 after the range read. Pages are bytes, not necessarily UTF-8, and callers must
 maintain their own continuation sequence.
+`FileVersion` returns a SHA-256 version and byte count with one bounded scan,
+without allocating a whole-file byte slice. It retains the regular-file,
+hard-link and size checks. A caller issuing references from a listing must
+exclude other writers across listing, hashing and reference issuance; the
+method itself is not an atomic snapshot against an external writer.
 
 `List` returns at most 100 immediate entries in filesystem order and a `more`
 flag. `ListPage` returns at most 100 immediate entries sorted by name and
@@ -91,7 +96,7 @@ Schema v63 stores root IDs separately from instance bindings. Deleting an
 account or uninstalling its plugin removes the binding but leaves the root
 record and bytes detached. Recreating the same instance ID gets a new root;
 it cannot recover the former binding. The app owner service can list detached
-roots, recover a root to an enabled and approved account without an existing
+roots, recover a root to an enabled and approved managed-local account without an existing
 binding, or queue bounded deletion. It serializes recovery and cleanup against
 active owner operations and records cleanup progress in schema v65. If initial
 root binding fails, the app removes the new empty directory; if removal fails
@@ -99,3 +104,6 @@ while the database is writable, it records the detached root for owner
 recovery. If both cleanup and recording fail, the operation returns an error
 instead of reporting success. Non-cooperating-writer coordination and
 non-Linux implementation remain out of scope.
+Recovery is an explicit administrator action, not an account-scoped worker
+capability. Detached data may be recovered to a different managed-local account;
+binding it to a remote backend is refused.

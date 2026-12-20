@@ -92,7 +92,7 @@ var operations = []operation{
 	},
 	{
 		name: OpReplaceFile, class: pluginmeta.ClassWrite,
-		desc: "Replace a small UTF-8 text file, optionally only if its version still matches.",
+		desc: "Replace a small UTF-8 text file only if its version still matches.",
 		props: map[string]any{
 			"file_id":       stringProperty("Opaque file ID returned by this instance.", MaxOpaqueIDBytes),
 			"text":          stringProperty("Replacement UTF-8 text, at most 16 KiB.", MaxWriteBytes),

@@ -33,3 +33,11 @@ func TestUnsupportedCleanup(t *testing.T) {
 		t.Fatalf("remove root: %v", err)
 	}
 }
+
+// TestUnsupportedFileVersion refuses to inspect files without confinement support.
+func TestUnsupportedFileVersion(t *testing.T) {
+	var s Store
+	if version, size, err := s.FileVersion("root", "file"); version != "" || size != 0 || !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("file version: %q %d %v", version, size, err)
+	}
+}

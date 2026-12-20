@@ -71,12 +71,16 @@ func (*mutationFailureEngine) Close(context.Context) error { return nil }
 
 // completedDeleteBackend reports a successful delete before the simulated runtime failure.
 type completedDeleteBackend struct {
-	calls int
+	calls   int
+	failure error
 }
 
 // Execute counts the completed delete and returns its strict success response.
 func (b *completedDeleteBackend) Execute(_ context.Context, request BackendRequest) (json.RawMessage, error) {
 	b.calls++
+	if b.failure != nil {
+		return nil, b.failure
+	}
 	if request.Operation != OpDeleteFile {
 		return nil, ErrToolDenied
 	}
@@ -495,6 +499,24 @@ func TestMutationOutputsRetireOldFileIDs(t *testing.T) {
 	}
 }
 
+// TestExecutePreservesSafeMutationUncertainty checks the host-to-worker error boundary.
+func TestExecutePreservesSafeMutationUncertainty(t *testing.T) {
+	engine := &mutationFailureEngine{}
+	_, refs, client, tool, instanceID, args, referenceID, backend, callCtx, cancel := newMutationRuntimeFixture(t, engine)
+	defer cancel()
+	backend.failure = errors.Join(ErrMutationUncertain, errors.New("private backend detail"))
+	_, err := client.Execute(callCtx, "worker", tool, args)
+	if !errors.Is(err, ErrMutationUncertain) || !errors.Is(err, ErrBackendOperation) || strings.Contains(err.Error(), "private backend detail") {
+		t.Fatalf("unsafe or missing uncertain outcome: %v", err)
+	}
+	if backend.calls != 1 {
+		t.Fatalf("mutation retried: %d calls", backend.calls)
+	}
+	if _, err := refs.Resolve(context.Background(), instanceID, referenceID, ReferenceFile); !errors.Is(err, ErrReferenceNotFound) {
+		t.Fatalf("uncertain reference remains usable: %v", err)
+	}
+}
+
 // TestExecuteRetiresMutationReferenceAfterCanceledRuntimeFailure ensures cleanup survives call cancellation.
 func TestExecuteRetiresMutationReferenceAfterCanceledRuntimeFailure(t *testing.T) {
 	engine := &mutationFailureEngine{}
@@ -503,7 +525,7 @@ func TestExecuteRetiresMutationReferenceAfterCanceledRuntimeFailure(t *testing.T
 	engine.after = cancel
 
 	_, err := client.Execute(callCtx, "worker", tool, args)
-	if !errors.Is(err, ErrPluginExecution) {
+	if !errors.Is(err, ErrPluginExecution) || !errors.Is(err, ErrMutationUncertain) {
 		t.Fatalf("Execute() error = %v, want plugin execution failure", err)
 	}
 	if backend.calls != 1 {

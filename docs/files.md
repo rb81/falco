@@ -124,6 +124,9 @@ managed-local account without a current root binding, or queue its deletion.
 Recovery and cleanup are serialized against owner file operations and each
 other. Cleanup is durable and bounded; failed jobs retain the root and can be
 retried. Its storage implementation is Linux-only and fails closed elsewhere.
+Detached roots belong to the administrator, not to a surviving account identity.
+The owner may explicitly recover one to any eligible managed-local account;
+remote accounts are rejected. Accounts cannot adopt detached roots through worker tools.
 
 The WebDAV backend supports the fixed operations at the account's access
 level. It uses HTTPS and the approved private-network choice. Its configured
@@ -163,9 +166,14 @@ settings, plugin identity/version, approved digest or network permissions
 invalidates the grant. Grant insertion, update and revocation also clear
 cached file references. Worker backend calls and owner remote writes hold a
 shared authorization lease from their fresh grant check through completion.
-Local worker backend calls hold the same instance-scoped lease while checking
+Owner remote downloads hold that lease as well.
+Local worker and owner calls hold the same instance-scoped lease while checking
 access and executing, so disabling or lowering access cannot return before an
 already-authorized local mutation finishes.
+Owner calls acquire that lease before the managed-storage lock. Their immediate
+SQLite transaction also excludes account changes while issuing references and
+performing local file work; the lease stays held if cancellation rolls back
+the transaction before a filesystem operation finishes.
 Approval changes, revocations, account settings or access changes, disabling,
 upgrading and deletion wait for these calls to finish; later calls must pass
 the fresh grant and access checks. Instance changes and endpoint-grant changes
@@ -202,6 +210,11 @@ write consent; existing grants do not inherit it.
   `Client.Execute` retires the prior file reference with a separate five-second
   cleanup context. A cleanup failure is returned as `ErrReferenceCleanup`
   alongside the original operation error.
+- Backends mark ambiguous mutations with `ErrMutationUncertain`. The worker
+  adapter preserves this safe error without forwarding remote details. A
+  dispatched mutation whose runtime or result validation fails also carries
+  this warning. Creation is included, though it has no prior file ID to retire.
+  Inspect the files before retrying; a failed call is not proof of no change.
 - `ValidateOutput` accepts only the versioned response shape for the requested
   operation, hides private locators behind random IDs and frames JSON as
   untrusted external data.
@@ -238,6 +251,10 @@ limit. Owner transfers use opaque instance-bound references and do not pass
 through the worker's UTF-8 text contract. Every operation rechecks current
 account approval, access and endpoint grant. A revoked or changed account
 cannot use an earlier browser authorization to continue.
+Remote downloads hold the current grant lease through transfer and re-resolve
+their ID after acquiring it. Downloads compare a bound version with the bytes
+returned; an unversioned reference still permits a bounded download, without
+claiming snapshot consistency.
 
 The app also injects `OwnerFileMutations` for version-checked owner moves and
 deletions. Managed-local moves and deletions require the content digest bound
@@ -250,6 +267,11 @@ existing referenced folder or the account root and deletion. Other backends
 need a host-owned root-move hook before that operation is enabled. Mutation
 results and uncertain outcomes retire cached references so the browser must
 refresh before another operation.
+Local browsing uses a single bounded content hash per file while excluding
+worker mutations, rather than reading a one-byte page with two full-file hashes.
+The managed root's 50 MiB quota bounds the normal aggregate file bytes on a page.
+Continuation IDs are scoped to the root and folder. Upload versions are computed
+from the bytes atomically published by the store, without rereading the new file.
 
 SFTP listings do not supply a content version. Before returning an owner file
 ID, the app reads bounded files and binds the observed bytes' content hash to

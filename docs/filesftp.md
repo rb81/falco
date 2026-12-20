@@ -55,8 +55,12 @@ confine an SFTP account to the configured subdirectory.
 
 `Session.Stat` returns metadata for a regular file or directory.
 `Session.ReadRange` returns at most 1 MiB and an exact next offset.
-`Session.WriteFile` replaces a regular file with at most 16 MiB of caller-owned
-bytes. Writes truncate the target before transferring; an interrupted write
+`Session.WriteFile` creates or replaces a regular file with at most 16 MiB of caller-owned
+bytes. A missing leaf uses `CREATE|EXCL`, refusing a destination that appears
+after inspection rather than following it. An existing leaf uses `OPEN|TRUNC`
+without `CREATE`, so a deleted target is not silently recreated. Existing-file
+replacement still has the documented symlink and concurrent-writer race.
+Writes truncate an existing target before transferring; an interrupted write
 can leave a partial file. New-file permissions follow the server's SFTP
 defaults and umask. `Session.Mkdir` creates one directory.
 `Session.ReplaceFile` requires a regular file to exist and uses standard
@@ -290,6 +294,10 @@ successful SFTP response is followed by a failed verification or result
 encoding, the wrapper returns an uncertain outcome rather than claiming
 success. No atomic compare-and-swap, no-clobber rename guarantee or rollback is
 provided.
+Both uncertain-outcome sentinels also match `files.ErrMutationUncertain`, so
+worker callers retain the safe inspect-before-retry warning after adapter error
+sanitization. Owner downloads pass any content hash bound to their reference;
+a mismatch is a conflict, not a request to silently download a newer version.
 
 The app's worker files adapter registers replace, move and delete as fixed
 SFTP operations and makes them available only after the current target grant

@@ -46,7 +46,7 @@ var (
 	// ErrMutationVersionConflict means the file content no longer matches the supplied version.
 	ErrMutationVersionConflict = errors.New("SFTP file version does not match")
 	// ErrMutationOutcomeUnknown means a mutation may have reached the server but was not confirmed.
-	ErrMutationOutcomeUnknown = errors.New("SFTP mutation outcome is uncertain")
+	ErrMutationOutcomeUnknown = errors.Join(errors.New("SFTP mutation outcome is uncertain"), files.ErrMutationUncertain)
 	// ErrOwnerBinaryUploadFailed hides remote paths and server error text from host callers.
 	ErrOwnerBinaryUploadFailed = errors.New("SFTP owner binary upload failed")
 	// ErrOwnerRootMoveFailed hides remote paths and server error text from host callers.

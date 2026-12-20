@@ -27,6 +27,9 @@ func (*Store) ReplaceFile(string, string, []byte, string) error { return ErrUnsu
 // ReadFile reports that this platform is unsupported.
 func (*Store) ReadFile(string, string) ([]byte, error) { return nil, ErrUnsupported }
 
+// FileVersion reports that this platform is unsupported.
+func (*Store) FileVersion(string, string) (string, int64, error) { return "", 0, ErrUnsupported }
+
 // ReadPage reports that this platform is unsupported.
 func (*Store) ReadPage(string, string, int64, int, string) (Page, error) {
 	return Page{}, ErrUnsupported

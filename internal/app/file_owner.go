@@ -86,6 +86,11 @@ func (m *fileOwnerManager) Browse(ctx context.Context, instanceID, folderID, cur
 	if plugin.Meta.Backend != managedLocalBackendName {
 		return m.browseRemote(ctx, inst, plugin, folderID, cursor, limit)
 	}
+	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
+	if err != nil {
+		return web.OwnerFilePage{}, web.ErrOwnerUnavailable
+	}
+	defer release()
 	var result web.OwnerFilePage
 	err = m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
 		if _, err := m.ensureBoundRoot(ctx, store, inst, plugin, pluginmeta.ClassRead); err != nil {
@@ -114,6 +119,9 @@ func (m *fileOwnerManager) Browse(ctx context.Context, instanceID, folderID, cur
 			}
 			inputs := make([]files.ReferenceInput, 0, len(entries)+1)
 			for _, entry := range entries {
+				if ctx.Err() != nil {
+					return web.ErrOwnerUnavailable
+				}
 				locator := ownerChildPath(folder, entry.Name)
 				kind := files.ReferenceFile
 				var size *int64
@@ -123,11 +131,14 @@ func (m *fileOwnerManager) Browse(ctx context.Context, instanceID, folderID, cur
 				} else {
 					value := entry.Size
 					size = &value
-					page, err := store.ReadPage(rootID, locator, 0, 1, "")
+					var observedSize int64
+					version, observedSize, err = store.FileVersion(rootID, locator)
 					if err != nil {
 						return ownerStoreError(err)
 					}
-					version = page.Version
+					if observedSize != entry.Size {
+						return web.ErrOwnerConflict
+					}
 				}
 				inputs = append(inputs, files.ReferenceInput{
 					Locator: locator, Name: entry.Name, Kind: kind, Size: size, ETag: version,
@@ -178,6 +189,11 @@ func (m *fileOwnerManager) Upload(ctx context.Context, instanceID, parentID, nam
 	if plugin.Meta.Backend != managedLocalBackendName {
 		return m.uploadRemote(ctx, inst, plugin, parentID, name, data)
 	}
+	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
+	if err != nil {
+		return web.OwnerFile{}, web.ErrOwnerUnavailable
+	}
+	defer release()
 	var result web.OwnerFile
 	var changed bool
 	err = m.local.WithStore(ctx, false, func(store *managedfiles.Store) error {
@@ -198,14 +214,12 @@ func (m *fileOwnerManager) Upload(ctx context.Context, instanceID, parentID, nam
 				return ownerStoreError(err)
 			}
 			changed = true
-			page, err := store.ReadPage(rootID, locator, 0, 1, "")
-			if err != nil {
-				return web.ErrOwnerUncertain
-			}
+			// CreateFile publishes exactly these bytes; no second disk read is needed.
+			digest := sha256.Sum256(data)
 			size := int64(len(data))
 			issued, err := m.refs.IssueTx(ctx, tx, instanceID, current.PluginID, current.PluginVersion,
 				[]files.ReferenceInput{{
-					Locator: locator, Name: name, Kind: files.ReferenceFile, Size: &size, ETag: page.Version,
+					Locator: locator, Name: name, Kind: files.ReferenceFile, Size: &size, ETag: hex.EncodeToString(digest[:]),
 				}})
 			if err != nil || len(issued) != 1 {
 				return web.ErrOwnerUncertain
@@ -232,6 +246,11 @@ func (m *fileOwnerManager) Download(ctx context.Context, instanceID, fileID stri
 	if plugin.Meta.Backend != managedLocalBackendName {
 		return m.downloadRemote(ctx, inst, plugin, fileID)
 	}
+	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
+	if err != nil {
+		return web.OwnerDownload{}, web.ErrOwnerUnavailable
+	}
+	defer release()
 	var result web.OwnerDownload
 	err = m.local.WithStore(ctx, false, func(store *managedfiles.Store) error {
 		return m.localTransaction(ctx, store, inst, plugin, pluginmeta.ClassRead, false, func(tx *sql.Tx, _ plugins.Instance, rootID string) error {
@@ -245,6 +264,12 @@ func (m *fileOwnerManager) Download(ctx context.Context, instanceID, fileID stri
 			}
 			if len(data) > ownerMaxTransferBytes {
 				return web.ErrOwnerTooLarge
+			}
+			if ref.ETag != "" {
+				digest := sha256.Sum256(data)
+				if hex.EncodeToString(digest[:]) != ref.ETag {
+					return web.ErrOwnerConflict
+				}
 			}
 			result = web.OwnerDownload{Name: ref.Name, Data: data}
 			return nil
@@ -268,6 +293,11 @@ func (m *fileOwnerManager) Move(ctx context.Context, instanceID, fileID, destina
 	if plugin.Meta.Backend != managedLocalBackendName {
 		return m.moveRemote(ctx, inst, plugin, fileID, destinationFolderID, newName)
 	}
+	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
+	if err != nil {
+		return web.ErrOwnerUnavailable
+	}
+	defer release()
 	var source files.ResolvedReference
 	changed := false
 	err = m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
@@ -325,6 +355,11 @@ func (m *fileOwnerManager) Delete(ctx context.Context, instanceID, fileID string
 	if plugin.Meta.Backend != managedLocalBackendName {
 		return m.deleteRemote(ctx, inst, plugin, fileID)
 	}
+	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
+	if err != nil {
+		return web.ErrOwnerUnavailable
+	}
+	defer release()
 	var source files.ResolvedReference
 	changed := false
 	err = m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
@@ -420,6 +455,14 @@ func (m *fileOwnerManager) Recover(ctx context.Context, rootID, instanceID strin
 	if err != nil {
 		return err
 	}
+	if plugin.Meta.Backend != managedLocalBackendName {
+		return web.ErrOwnerUnsupported
+	}
+	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
+	if err != nil {
+		return web.ErrOwnerUnavailable
+	}
+	defer release()
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	return m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
@@ -688,6 +731,11 @@ func (m *fileOwnerManager) browseRemote(ctx context.Context, inst plugins.Instan
 	if err := m.verifyRemoteOwner(ctx, inst, plugin, pluginmeta.ClassRead, target); err != nil {
 		return web.OwnerFilePage{}, err
 	}
+	// Re-resolve after acquiring the lease so retired IDs cannot survive a configuration change.
+	resolved, err = files.ResolveRequestReferences(ctx, m.refs, inst.ID, files.OpListFiles, args)
+	if err != nil {
+		return web.OwnerFilePage{}, web.ErrOwnerNotFound
+	}
 	raw, err := backend.Execute(ctx, files.BackendRequest{
 		InstanceID: inst.ID, Operation: files.OpListFiles,
 		Arguments: args, References: resolved,
@@ -782,14 +830,19 @@ func (m *fileOwnerManager) downloadRemote(ctx context.Context, inst plugins.Inst
 	if !ok {
 		return web.OwnerDownload{}, web.ErrOwnerUnsupported
 	}
+	release, err := m.targets.AcquireCurrentApproval(ctx, inst.ID, target)
+	if err != nil {
+		return web.OwnerDownload{}, web.ErrOwnerDenied
+	}
+	defer release()
+	ref, err = m.refs.Resolve(ctx, inst.ID, fileID, files.ReferenceFile)
+	if err != nil {
+		return web.OwnerDownload{}, web.ErrOwnerNotFound
+	}
 	if err := m.verifyRemoteOwner(ctx, inst, plugin, pluginmeta.ClassRead, target); err != nil {
 		return web.OwnerDownload{}, err
 	}
 	expectedVersion := ref.ETag
-	if target.Backend == "sftp" {
-		// SFTP does not expose a stable owner-download validator; its bounded read is not an atomic snapshot.
-		expectedVersion = ""
-	}
 	data, err := transfer.DownloadBinary(ctx, ref.Locator, expectedVersion)
 	if err != nil {
 		return web.OwnerDownload{}, ownerRemoteError(err)
@@ -1174,7 +1227,7 @@ func ownerRemoteError(err error) error {
 	case errors.Is(err, web.ErrOwnerConflict), errors.Is(err, filesftp.ErrMutationVersionConflict),
 		errors.Is(err, os.ErrExist):
 		return web.ErrOwnerConflict
-	case errors.Is(err, web.ErrOwnerUncertain), errors.Is(err, filesftp.ErrMutationOutcomeUnknown),
+	case errors.Is(err, web.ErrOwnerUncertain), errors.Is(err, files.ErrMutationUncertain), errors.Is(err, filesftp.ErrMutationOutcomeUnknown),
 		errors.Is(err, filesftp.ErrCreateOutcomeUnknown):
 		return web.ErrOwnerUncertain
 	case errors.Is(err, filesdav.ErrTooLarge), errors.Is(err, filesftp.ErrTooLarge):
@@ -1235,7 +1288,9 @@ func (m *fileOwnerManager) ensureBoundRoot(ctx context.Context, store *managedfi
 	return rootID, nil
 }
 
-// localTransaction rechecks account state in the same transaction as references and file operations.
+// localTransaction rechecks account state under SQLite's immediate write lock.
+// Callers acquire the instance lease before WithStore, keeping approval stable even if
+// cancellation rolls back the transaction while a filesystem operation is finishing.
 func (m *fileOwnerManager) localTransaction(ctx context.Context, store *managedfiles.Store, inst plugins.Instance, plugin plugins.Plugin, class string, mutate bool, action func(*sql.Tx, plugins.Instance, string) error) error {
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1379,7 +1434,7 @@ var _ web.OwnerFileMutations = (*fileOwnerManager)(nil)
 // ownerCursorScope binds a continuation ID to one root and folder.
 func ownerCursorScope(rootID, folder string) string {
 	sum := sha256.Sum256([]byte(rootID + "\x00" + folder))
-	return "owner:" + hex.EncodeToString(sum[:])
+	return "owner_" + hex.EncodeToString(sum[:])
 }
 
 // ownerChildPath joins a directory locator with one child name.

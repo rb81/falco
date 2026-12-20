@@ -35,6 +35,8 @@ var (
 	ErrBackendUnavailable = errors.New("files: backend unavailable")
 	// ErrBackendOperation means a host backend could not complete its operation.
 	ErrBackendOperation = errors.New("files: backend operation failed")
+	// ErrMutationUncertain means a mutation may have happened; inspect files before retrying.
+	ErrMutationUncertain = errors.New("files: mutation outcome is uncertain; inspect files before retrying")
 	// ErrReferenceCleanup means an uncertain mutation's old opaque reference could not be retired.
 	ErrReferenceCleanup = errors.New("files: could not retire uncertain mutation reference")
 	// ErrCapabilityMissing means the plugin did not use its call-scoped capability.

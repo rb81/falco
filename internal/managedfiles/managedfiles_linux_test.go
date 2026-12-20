@@ -5,6 +5,8 @@ package managedfiles
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +17,35 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+// TestFileVersionChecksBoundedRegularFiles verifies the single-pass listing hash.
+func TestFileVersionChecksBoundedRegularFiles(t *testing.T) {
+	s, id, root := newStore(t, Limits{16, 64, 128})
+	data := []byte("versioned")
+	if err := s.CreateFile(id, "file", data); err != nil {
+		t.Fatal(err)
+	}
+	version, size, err := s.FileVersion(id, "file")
+	digest := sha256.Sum256(data)
+	if err != nil || size != int64(len(data)) || version != hex.EncodeToString(digest[:]) {
+		t.Fatalf("file version = %q %d %v", version, size, err)
+	}
+	if _, _, err := s.FileVersion(id, "../file"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("traversal: %v", err)
+	}
+	if err := os.Symlink("file", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.FileVersion(id, "link"); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "large"), make([]byte, 17), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.FileVersion(id, "large"); !errors.Is(err, ErrLimit) {
+		t.Fatalf("oversized: %v", err)
+	}
+}
 
 // TestCleanupRootResumesAndPreservesOtherRoots checks bounded, explicit deletion.
 func TestCleanupRootResumesAndPreservesOtherRoots(t *testing.T) {

@@ -1,3 +1,4 @@
+// This file tests the fixed files wrapper over bounded WebDAV requests.
 package filesdav
 
 import (
@@ -9,10 +10,67 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"falco/internal/files"
 )
+
+// TestFilesBackendMutationErrors preserves ambiguous outcomes without leaking server details.
+func TestFilesBackendMutationErrors(t *testing.T) {
+	const fileID = "abcdefghijklmnopqrstuv"
+	const folderID = "zyxwvutsrqponmlkjihgfed"
+	version, _ := versionFromETag(`"v1"`)
+	for _, operation := range []string{files.OpWriteFile, files.OpReplaceFile, files.OpMoveFile, files.OpDeleteFile} {
+		for _, status := range []int{http.StatusInternalServerError, http.StatusPreconditionFailed, 0} {
+			t.Run(fmt.Sprintf("%s/%d", operation, status), func(t *testing.T) {
+				var calls atomic.Int32
+				backend, _ := testBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if status == 0 {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_ = conn.Close()
+						return
+					}
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, "private server detail")
+				}))
+				wrapper, err := NewFilesBackend("instance-a", backend)
+				if err != nil {
+					t.Fatal(err)
+				}
+				args := map[string]any{"file_id": fileID, "expected_etag": version}
+				switch operation {
+				case files.OpWriteFile:
+					args = map[string]any{"name": "new.txt", "text": "content"}
+				case files.OpReplaceFile:
+					args["text"] = "content"
+				case files.OpMoveFile:
+					args["destination_folder_id"] = folderID
+				}
+				rawArgs, _ := json.Marshal(args)
+				references := map[string]files.ResolvedReference{}
+				if operation != files.OpWriteFile {
+					references["file_id"] = resolvedFile(fileID, "source.txt", "source.txt")
+				}
+				if operation == files.OpMoveFile {
+					references["destination_folder_id"] = files.ResolvedReference{Reference: files.Reference{ID: folderID, Name: "folder", Kind: files.ReferenceFolder}, Locator: "folder"}
+				}
+				_, err = wrapper.Execute(context.Background(), files.BackendRequest{InstanceID: "instance-a", Operation: operation, Arguments: rawArgs, References: references})
+				if !errors.Is(err, files.ErrBackendOperation) || errors.Is(err, files.ErrMutationUncertain) != (status != http.StatusPreconditionFailed) {
+					t.Fatalf("incorrect mutation outcome: %v", err)
+				}
+				if calls.Load() != 1 || strings.Contains(err.Error(), "private server detail") {
+					t.Fatalf("retried or leaked mutation: calls=%d error=%v", calls.Load(), err)
+				}
+			})
+		}
+	}
+}
 
 func TestFilesBackendListsOnlyResolvedLocators(t *testing.T) {
 	const response = `<d:multistatus xmlns:d="DAV:">
