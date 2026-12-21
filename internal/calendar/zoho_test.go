@@ -107,6 +107,9 @@ type fakeZohoAPI struct {
 	// skewStart shifts the stored start one hour later on create, simulating
 	// a plugin that writes a different instant than requested.
 	skewStart bool
+	// objectError makes the events list fail with a 400 whose error field is
+	// an object, as Zoho sometimes returns.
+	objectError bool
 }
 
 func newFakeZohoAPI() *fakeZohoAPI {
@@ -129,6 +132,11 @@ func (f *fakeZohoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/calendars":
 		fmt.Fprint(w, `{"calendars":[{"uid":"cal-1","calname":"Work","description":"Main"}]}`)
 	case r.Method == http.MethodGet && r.URL.Path == calPrefix:
+		if f.objectError {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"code":"INVALID_QUERY","message":"range too wide"}}`)
+			return
+		}
 		out := []map[string]any{}
 		for _, e := range f.events {
 			out = append(out, e)
@@ -647,5 +655,22 @@ func TestZohoWriteTimes(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "2026-12-22T10:00:00+04:00") || !strings.Contains(err.Error(), "2026-12-22T07:00:00Z") {
 		t.Fatalf("skewed write error does not name both instants: %v", err)
+	}
+}
+
+// TestZohoObjectErrorDetail checks that a Zoho error body whose error field is
+// an object reaches the worker as readable detail, not "[object Object]".
+func TestZohoObjectErrorDetail(t *testing.T) {
+	f := newZohoFixture(t, true)
+	f.zoho.mu.Lock()
+	f.zoho.objectError = true
+	f.zoho.mu.Unlock()
+	_, err := f.exec(t, OpListEvents,
+		`{"calendar_id":"/zoho/cal-1","start":"2026-12-01","end":"2026-12-31"}`)
+	if err == nil || strings.Contains(err.Error(), "[object Object]") {
+		t.Fatalf("error detail lost: %v", err)
+	}
+	if !strings.Contains(err.Error(), "range too wide") {
+		t.Fatalf("error does not carry Zoho's detail: %v", err)
 	}
 }

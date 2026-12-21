@@ -2,7 +2,7 @@
 ---
 id: zoho-calendar
 name: Zoho Calendar
-version: 1.0.4
+version: 1.0.5
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-21"
@@ -181,7 +181,10 @@ async function api(req, method, path, query, body) {
   let detail = '';
   try {
     const errBody = JSON.parse(String(res.body || '{}'));
-    detail = String(errBody.error || errBody.message || '');
+    // Zoho sometimes returns the error as an object, not a string; serialize
+    // it so the message carries the real detail instead of "[object Object]".
+    const raw = errBody.error || errBody.message || '';
+    detail = typeof raw === 'string' ? raw : JSON.stringify(raw);
   } catch (e) { /* no JSON detail */ }
   const msg = short(detail, 120);
   if (st === 401 || st === 403) fail('auth', 'the connection was refused (HTTP ' + st + ')' + (msg ? ': ' + msg : '; reconnect the account in Settings'));
