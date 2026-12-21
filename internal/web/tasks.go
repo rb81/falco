@@ -448,10 +448,14 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	var held, quarantined int
 	_ = s.d.DB.QueryRowContext(r.Context(), `SELECT COALESCE(sum(status = 'held'), 0), COALESCE(sum(status = 'quarantined'), 0) FROM channel_messages WHERE status IN ('held', 'quarantined')`).Scan(&held, &quarantined)
 	contactChanges, _ := s.d.Channel.Records().Contacts.CountPendingChanges(r.Context())
+	libraryDeletes := 0
+	if s.d.Library != nil {
+		libraryDeletes, _ = s.d.Library.CountPendingDeletes(r.Context())
+	}
 	_, orchErr := s.d.Config.GetRole(r.Context(), appconfig.RoleOrchestrator)
 	_, workerErr := s.d.Config.GetRole(r.Context(), appconfig.RoleWorker)
 	s.json(w, http.StatusOK, map[string]any{
-		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined, "contact_changes": contactChanges}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
+		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined, "contact_changes": contactChanges, "library_deletes": libraryDeletes}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
 		"orchestrator_configured": orchErr == nil, "worker_configured": workerErr == nil,
 	})
 }

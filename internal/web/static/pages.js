@@ -103,6 +103,27 @@ function contactChangeCard(c, onChange, onLater) {
   return el;
 }
 
+// libraryDeleteCard is the approval request for deleting a Library file that
+// the agent did not add. It is used in the approval dialog like contactChangeCard.
+function libraryDeleteCard(r, onChange, onLater) {
+  const decide = (call, okText) => async () => onChange(await runDecision(el, call, okText));
+  const el = card({
+    title: "Delete a Library file",
+    status: pill("Needs your approval", "warn"),
+    body: [
+      h("p", {}, r.summary),
+      h("p", { class: "hint" }, "Asked " + relTime(r.created_at) + ". The file stays in the Library until you approve."),
+    ],
+    foot: [
+      button("Keep the file", decide(() => api("POST", "/api/library-deletions/" + r.id + "/reject"), "Kept."), "ghost"),
+      h("span", { class: "spacer" }),
+      onLater ? button("Decide later", onLater, "ghost") : null,
+      button("Delete the file", decide(() => api("POST", "/api/library-deletions/" + r.id + "/approve"), "File deleted."), "primary danger"),
+    ],
+  });
+  return el;
+}
+
 // coreSections draws the named sections into box and returns a cleanup function.
 // actions is the page header's slot for buttons such as "Add a person".
 function coreSections(box, which, actions) {

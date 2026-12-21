@@ -416,3 +416,56 @@ func TestLibraryMultiWorkspaceAPI(t *testing.T) {
 		}
 	}
 }
+
+// TestLibraryDeletionRequests checks the owner can approve or reject the
+// agent's deletion requests, that approving removes the file, and that the
+// listing marks who added each file.
+func TestLibraryDeletionRequests(t *testing.T) {
+	ctx := context.Background()
+	do, lib, _ := libraryHarness(t)
+	code, out := do("POST", "/api/library?name=mine.txt", "the owner's own words")
+	if code != 201 {
+		t.Fatalf("add: %d %v", code, out)
+	}
+	file := out["file"].(map[string]any)
+	if file["author"] != "user" {
+		t.Fatalf("author: %v", file)
+	}
+	id := file["id"].(string)
+	_, _, err := lib.AddForAgent(ctx, "draft", "the agent's draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out = do("GET", "/api/library", ""); code != 200 || !strings.Contains(fmt.Sprint(out["files"]), "map[") || !strings.Contains(fmt.Sprint(out["files"]), "author:agent") {
+		t.Fatalf("list lacks author: %d %v", code, out)
+	}
+	res, err := lib.DeleteForAgent(ctx, id)
+	if err != nil || res.Request == nil {
+		t.Fatalf("request: %+v %v", res, err)
+	}
+	code, out = do("GET", "/api/library-deletions?status=pending", "")
+	reqs, _ := out["requests"].([]any)
+	if code != 200 || len(reqs) != 1 || !strings.Contains(fmt.Sprint(reqs[0]), "mine.txt") {
+		t.Fatalf("pending: %d %v", code, out)
+	}
+	path := fmt.Sprintf("/api/library-deletions/%d/", res.Request.ID)
+	if code, _ = do("POST", path+"reject", ""); code != 204 {
+		t.Fatalf("reject: %d", code)
+	}
+	if _, err := lib.Get(ctx, id); err != nil {
+		t.Fatalf("rejected request removed the file: %v", err)
+	}
+	if code, _ = do("POST", path+"approve", ""); code != 404 {
+		t.Fatalf("decided request approved again: %d", code)
+	}
+	res, _ = lib.DeleteForAgent(ctx, id)
+	if code, _ = do("POST", fmt.Sprintf("/api/library-deletions/%d/approve", res.Request.ID), ""); code != 204 {
+		t.Fatalf("approve: %d", code)
+	}
+	if _, err := lib.Get(ctx, id); err == nil {
+		t.Fatal("approved request kept the file")
+	}
+	if code, _ = do("POST", "/api/library-deletions/x/approve", ""); code != 404 {
+		t.Fatalf("bad id: %d", code)
+	}
+}

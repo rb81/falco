@@ -96,6 +96,8 @@ type File struct {
 	Chunks, Embedded int
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	// Author says who added the file: AuthorUser or AuthorAgent.
+	Author string
 }
 
 // Usage is what the library holds against its quota.
@@ -188,6 +190,12 @@ func (s *Store) Add(ctx context.Context, name string, data []byte, workspace str
 // global (it already covers every chat) or already has it; a global request
 // makes the file global.
 func (s *Store) Upload(ctx context.Context, name string, data []byte, workspace string) (Upload, error) {
+	return s.upload(ctx, name, data, workspace, AuthorUser)
+}
+
+// upload is Upload with the author to record on a new file. A duplicate keeps
+// the author it already has, so the agent can never claim a user's file.
+func (s *Store) upload(ctx context.Context, name string, data []byte, workspace, author string) (Upload, error) {
 	if len(data) == 0 || len(workspace) > 128 || !utf8.ValidString(workspace) {
 		return Upload{}, ErrInvalid
 	}
@@ -228,6 +236,12 @@ func (s *Store) Upload(ctx context.Context, name string, data []byte, workspace 
 		if err != nil {
 			return Upload{}, err
 		}
+		if author == AuthorUser {
+			// The user adding the same bytes makes the file theirs, so the agent can no longer delete it unasked.
+			if _, err := tx.ExecContext(ctx, `UPDATE library_files SET author = 'user' WHERE id = ?`, existing); err != nil {
+				return Upload{}, fmt.Errorf("add library file: %w", err)
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return Upload{}, fmt.Errorf("add library file: %w", err)
 		}
@@ -248,8 +262,8 @@ func (s *Store) Upload(ctx context.Context, name string, data []byte, workspace 
 		return Upload{}, ErrQuota
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO library_files(id, name, format, size, hash, status, data, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)`, id, CleanName(name), string(format), len(data), hash, data, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO library_files(id, name, format, size, hash, status, data, created_at, updated_at, author)
+		VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`, id, CleanName(name), string(format), len(data), hash, data, now, now, author); err != nil {
 		return Upload{}, fmt.Errorf("add library file: %w", err)
 	}
 	if workspace != "" {
@@ -307,7 +321,7 @@ func requireWorkspaces(ctx context.Context, tx *sql.Tx, ids []string) error {
 // fileColumns is the SELECT list for File, with the chunk counts. The original
 // bytes are never selected.
 const fileColumns = `f.id, f.name, f.format, f.size, f.status, f.reason, f.units, f.text_bytes, f.truncated,
- f.created_at, f.updated_at,
+ f.created_at, f.updated_at, f.author,
  (SELECT ifnull(sum(i.chunk_count), 0) FROM content_items i WHERE i.kind = 'library' AND i.ref = f.id),
  (SELECT count(*) FROM content_chunks c JOIN content_items i ON i.id = c.item_id
    WHERE i.kind = 'library' AND i.ref = f.id AND c.embed_state = 'done')`
@@ -317,7 +331,7 @@ func scanFile(sc interface{ Scan(...any) error }) (File, error) {
 	var f File
 	var created, updated string
 	if err := sc.Scan(&f.ID, &f.Name, &f.Format, &f.Size, &f.Status, &f.Reason, &f.Units, &f.TextBytes, &f.Truncated,
-		&created, &updated, &f.Chunks, &f.Embedded); err != nil {
+		&created, &updated, &f.Author, &f.Chunks, &f.Embedded); err != nil {
 		return File{}, err
 	}
 	f.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)

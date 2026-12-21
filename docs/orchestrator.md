@@ -97,6 +97,9 @@ before its final answer.
 | `read_chat` | `chat_id`, `turn_id`, optional `before`, `after` (0 to 4); turns around a chat hit of `search` |
 | `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; all Library files, regardless of workspace; only when the Library has a ready file; see [library](library.md)) |
 | `list_library` | `offset`, `limit` (1 to 50; same visibility) |
+| `write_library` | `name`, `content` (text or Markdown, up to 30,000 characters); adds a file marked as the agent's |
+| `edit_library` | `file_id`, `content`, optional `name`; only for files the agent added |
+| `delete_library` | `file_id`; at once for the agent's own files, otherwise an owner approval request (see [library](library.md)) |
 | `memory` | `action`, plus memory fields; see [memory](memory.md) (available whenever a memory bank exists, even with suggestions off) |
 | `timer_create` | `title`, `run_at`, `every_seconds`, `text` or `instance_id` with `operation` and `args` (only when timers are enabled; see [timers](timers.md)) |
 | `channel_accounts` | none; enabled channel account IDs, names and current send availability only |

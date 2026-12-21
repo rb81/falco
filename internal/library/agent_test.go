@@ -1,0 +1,146 @@
+// Tests for the agent's Library writes: authorship, edits limited to the
+// agent's own files, and deletes of other files that wait for approval.
+package library
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+// TestAgentAddAndEdit checks the agent's file is marked, named, converted and
+// can be edited, and that edits convert the new text.
+func TestAgentAddAndEdit(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	f, dup, err := s.AddForAgent(ctx, "notes", "first draft")
+	if err != nil || dup || f.Author != AuthorAgent || f.Name != "notes.md" {
+		t.Fatalf("add: %+v %v %v", f, dup, err)
+	}
+	if _, err := s.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	g, err := s.EditForAgent(ctx, f.ID, "", "second draft")
+	if err != nil || g.Name != "notes.md" || g.Status != StatusQueued || g.Size != int64(len("second draft")) {
+		t.Fatalf("edit: %+v %v", g, err)
+	}
+	if _, err := s.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.Read(ctx, Visible{All: true}, f.ID, 1, 5)
+	if err != nil || len(page.Chunks) != 1 || !strings.Contains(page.Chunks[0].Text, "second draft") {
+		t.Fatalf("read after edit: %+v %v", page, err)
+	}
+}
+
+// TestAgentRefusals checks the agent cannot write non-text, edit a user's file,
+// or make two files identical.
+func TestAgentRefusals(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	if _, _, err := s.AddForAgent(ctx, "x", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty: %v", err)
+	}
+	if _, _, err := s.AddForAgent(ctx, "x.pdf", "%PDF-1.4 fake"); !errors.Is(err, ErrNotText) {
+		t.Fatalf("pdf: %v", err)
+	}
+	user := addReady(t, s, "mine.txt", "user text", "")
+	if _, err := s.EditForAgent(ctx, user.ID, "", "changed"); !errors.Is(err, ErrNotAgentFile) {
+		t.Fatalf("edit user file: %v", err)
+	}
+	if _, err := s.EditForAgent(ctx, "missing-file-id", "", "changed"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("edit missing: %v", err)
+	}
+	a, _, err := s.AddForAgent(ctx, "a.md", "agent text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EditForAgent(ctx, a.ID, "", "user text"); !errors.Is(err, ErrSameContent) {
+		t.Fatalf("same content: %v", err)
+	}
+}
+
+// TestAgentDuplicateKeepsAuthor checks ownership follows the user: the agent
+// adding a user's bytes does not claim them, and a user adding the agent's
+// bytes takes the file.
+func TestAgentDuplicateKeepsAuthor(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	user := addReady(t, s, "mine.txt", "shared bytes", "")
+	f, dup, err := s.AddForAgent(ctx, "copy.md", "shared bytes")
+	if err != nil || !dup || f.ID != user.ID || f.Author != AuthorUser {
+		t.Fatalf("agent duplicate: %+v %v %v", f, dup, err)
+	}
+	a, _, err := s.AddForAgent(ctx, "b.md", "agent bytes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.Upload(ctx, "c.txt", []byte("agent bytes"), "")
+	if err != nil || !u.Duplicate || u.File.ID != a.ID || u.File.Author != AuthorUser {
+		t.Fatalf("user duplicate: %+v %v", u, err)
+	}
+}
+
+// TestAgentDelete checks an agent file goes at once, while another file only
+// files one request, which approval carries out and rejection drops.
+func TestAgentDelete(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	own, _, _ := s.AddForAgent(ctx, "own.md", "own")
+	res, err := s.DeleteForAgent(ctx, own.ID)
+	if err != nil || !res.Deleted || res.Request != nil {
+		t.Fatalf("own delete: %+v %v", res, err)
+	}
+	if _, err := s.Get(ctx, own.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("still there: %v", err)
+	}
+	user := addReady(t, s, "theirs.txt", "theirs", "")
+	res, err = s.DeleteForAgent(ctx, user.ID)
+	if err != nil || res.Deleted || res.Request == nil || res.Request.Status != DeletePending {
+		t.Fatalf("request: %+v %v", res, err)
+	}
+	again, err := s.DeleteForAgent(ctx, user.ID)
+	if err != nil || again.Request.ID != res.Request.ID {
+		t.Fatalf("second request should reuse the first: %+v %v", again, err)
+	}
+	if n, _ := s.CountPendingDeletes(ctx); n != 1 {
+		t.Fatalf("pending %d", n)
+	}
+	if _, err := s.Get(ctx, user.ID); err != nil {
+		t.Fatalf("file must stay until approval: %v", err)
+	}
+	if err := s.RejectDelete(ctx, res.Request.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, user.ID); err != nil {
+		t.Fatalf("rejected delete removed the file: %v", err)
+	}
+	res, _ = s.DeleteForAgent(ctx, user.ID)
+	if err := s.ApproveDelete(ctx, res.Request.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, user.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("approved delete kept the file: %v", err)
+	}
+	if err := s.ApproveDelete(ctx, res.Request.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("decided request approved again: %v", err)
+	}
+}
+
+// TestDeleteRequestClosesWhenFileGone checks a request is dropped when the
+// user deletes the file first.
+func TestDeleteRequestClosesWhenFileGone(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	user := addReady(t, s, "theirs.txt", "theirs", "")
+	if _, err := s.DeleteForAgent(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.CountPendingDeletes(ctx); err != nil || n != 0 {
+		t.Fatalf("pending after user delete: %d %v", n, err)
+	}
+}

@@ -110,6 +110,8 @@ and [mattn/go-sqlite3](https://github.com/mattn/go-sqlite3).
 Schema v32 adds the content store tables (`content_items`, `content_chunks`, `content_chunks_fts`); see [content.md](content.md). Schema v33 moves result chunks into them (copied one for one, so chunk numbers stay valid) and drops `result_chunks`.
 Schema v34 adds `content_vectors` and `embed_settings` for the local [embedding layer](embeddings.md). Schema v41 added optional remote provider columns; schema v44 replaces them with `provider` (`local` or `inference`) and `provider_*` columns that name an inference plugin instance and model, drops the hardware setting, and rebuilds the index; schema v45 replaces retired local models with the current default; schema v46 adds a piece number to `content_vectors` so a chunk can hold one vector per piece.
 
+Schema v72 adds `library_files.author` (`user` or `agent`, existing files are the user's) and `library_delete_requests`, the queue of file deletions the agent asked for.
+
 Schema v70 adds `plugin_state` (`plugin_id`, `enabled`): a row exists only for a plugin the user switched off, so no row means on. The plugin store folds it into each instance's `Enabled`; the instance's own switch is never changed.
 
 Schema v54 adds the memory bank (`memories`, `memory_versions`, `memory_settings`); see [memory.md](memory.md).

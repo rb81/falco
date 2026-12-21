@@ -117,6 +117,18 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   await tick();
   check(decided === false && held.querySelector('[role="alert"]') &&
     !send.disabled, "failed approval stays open, announces its error and reenables actions");
+  const dcalls = [];
+  w.api = async (m, p) => { dcalls.push(m + " " + p); return { ok: true, status: 204, data: {} }; };
+  let said;
+  const del = w.libraryDeleteCard({ id: 3, summary: 'Delete "<b>x</b>.txt" from the Library', created_at: new Date().toISOString() }, (ok) => { said = ok; });
+  w.document.body.append(del);
+  check(text(del).includes("<b>x</b>.txt") && !del.querySelector("b"), "library deletion shows the file name as text");
+  [...del.querySelectorAll("button")].find((b) => b.textContent === "Delete the file").click();
+  await tick();
+  check(said === true && dcalls.join() === "POST /api/library-deletions/3/approve", "approving a library deletion calls the approve endpoint");
+  [...del.querySelectorAll("button")].find((b) => b.textContent === "Keep the file").click();
+  await tick();
+  check(dcalls[1] === "POST /api/library-deletions/3/reject", "keeping the file calls the reject endpoint");
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

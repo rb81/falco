@@ -27,6 +27,52 @@ func (s *Server) libraryRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/library/{id}", s.tagLibraryFile)
 	m.HandleFunc("DELETE /api/library/{id}", s.deleteLibraryFile)
 	m.HandleFunc("POST /api/library/{id}/reindex", s.reindexLibraryFile)
+	m.HandleFunc("GET /api/library-deletions", s.listLibraryDeletions)
+	m.HandleFunc("POST /api/library-deletions/{id}/approve", s.approveLibraryDeletion)
+	m.HandleFunc("POST /api/library-deletions/{id}/reject", s.rejectLibraryDeletion)
+}
+
+// listLibraryDeletions lists the file deletions the agent asked for, by status.
+// The file name is redacted like any shown name.
+func (s *Server) listLibraryDeletions(w http.ResponseWriter, r *http.Request) {
+	list, err := s.d.Library.ListDeleteRequests(r.Context(), r.URL.Query().Get("status"), listLimit(r))
+	if err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	for i := range list {
+		list[i].FileName = s.redact(list[i].FileName)
+		list[i].Summary = s.redact(list[i].Summary)
+	}
+	s.json(w, http.StatusOK, map[string]any{"requests": list})
+}
+
+// approveLibraryDeletion deletes the file the agent asked to delete.
+func (s *Server) approveLibraryDeletion(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Library.ApproveDelete(r.Context(), id); err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// rejectLibraryDeletion keeps the file and closes the request.
+func (s *Server) rejectLibraryDeletion(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Library.RejectDelete(r.Context(), id); err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // getLibraryOriginal sends the original as a download, or safely previews text
@@ -79,13 +125,15 @@ type libraryFileJSON struct {
 	Chunks     int       `json:"chunks"`
 	Embedded   int       `json:"embedded"`
 	CreatedAt  time.Time `json:"created_at"`
+	// Author is "user" or "agent": who added the file.
+	Author string `json:"author"`
 }
 
 // toLibraryJSON converts a stored file; the name is redacted like any shown text.
 func (s *Server) toLibraryJSON(f library.File) libraryFileJSON {
 	return libraryFileJSON{ID: f.ID, Name: s.redact(f.Name), Format: f.Format, Size: f.Size, Global: len(f.Workspaces) == 0, Workspaces: append([]string{}, f.Workspaces...),
 		Status: f.Status, Reason: f.Reason, Units: f.Units, TextBytes: f.TextBytes, Truncated: f.Truncated,
-		Chunks: f.Chunks, Embedded: f.Embedded, CreatedAt: f.CreatedAt}
+		Chunks: f.Chunks, Embedded: f.Embedded, CreatedAt: f.CreatedAt, Author: f.Author}
 }
 
 // libraryFailure maps a Library error to a status and a message safe to show.

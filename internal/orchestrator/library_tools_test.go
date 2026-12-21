@@ -21,7 +21,8 @@ func TestLibraryTools(t *testing.T) {
 		tools, _ := loop.tools(ctx)
 		var out []string
 		for _, tool := range tools {
-			if strings.HasSuffix(tool.Name, "_library") {
+			// The write tools have their own test; this one covers the read tools.
+			if strings.HasSuffix(tool.Name, "_library") && !strings.HasPrefix(tool.Name, "write_") && !strings.HasPrefix(tool.Name, "edit_") && !strings.HasPrefix(tool.Name, "delete_") {
 				out = append(out, tool.Name)
 			}
 		}

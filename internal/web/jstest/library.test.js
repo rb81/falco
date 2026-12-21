@@ -26,7 +26,7 @@ let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
 
 const files = [
-  { id: "f1", name: "report.pdf", format: "pdf", status: "ready", size: 2048, global: true, workspaces: [], chunks: 4, embedded: 2, created_at: "2024-01-01T00:00:00Z" },
+  { id: "f1", name: "report.pdf", format: "pdf", status: "ready", size: 2048, global: true, workspaces: [], chunks: 4, embedded: 2, author: "agent", created_at: "2024-01-01T00:00:00Z" },
   { id: "f2", name: "bad.docx", format: "docx", status: "failed", reason: "Password protected", size: 100, global: false, workspaces: ["w1", "gone"], created_at: "2024-01-01T00:00:00Z" },
 ];
 const calls = [];
@@ -51,6 +51,7 @@ w.api = async (method, url, body) => {
   check(rows[0].textContent.includes("Indexing") && rows[0].textContent.includes("PDF"), "status and type shown");
   check(rows[0].querySelector('[title*="2 of 4 parts"]'), "partial search preparation is shown");
   check(rows[1].textContent.includes("Failed"), "failed status shown");
+  check(rows[0].textContent.includes("Added by agent") && !rows[1].textContent.includes("Added by agent"), "files the agent added are marked");
   check(root.textContent.includes("bad.docx: Password protected"), "failure reason shown in a notice");
   check(rows[0].querySelector('button[aria-label="Delete report.pdf"]') && !rows[0].querySelector('button[aria-label^="Try processing"]'), "a ready file has Delete but no retry");
   check(rows[0].querySelector('a[aria-label="View report.pdf"]').getAttribute("href") === "/api/library/f1/content?view=1", "PDF has a view link");

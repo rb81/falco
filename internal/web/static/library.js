@@ -149,7 +149,7 @@ function libTable(files, opts) {
     opts.reload();
   }, "danger");
   const cols = [
-    { label: "Name", cls: "main", cell: (f) => f.name },
+    { label: "Name", cls: "main", cell: (f) => (f.author === "agent" ? [f.name + " ", pill("Added by agent", "")] : f.name) },
     { label: "Status", cell: (f) => { const st = libStatus(f); return h("span", { title: st[2] || null }, pill(st[1], st[0]), st[2] ? h("span", { class: "sr-only" }, ". " + st[2]) : null); } },
     { label: "Type", cls: "muted", cell: (f) => LIB_TYPES[f.format] || f.format },
     { label: "Size", cls: "num", cell: (f) => libSize(f.size) },
