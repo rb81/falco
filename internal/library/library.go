@@ -217,8 +217,13 @@ func (s *Store) Upload(ctx context.Context, name string, data []byte, workspace 
 		}
 	}
 	var existing string
-	switch err := tx.QueryRowContext(ctx, `SELECT id FROM library_files WHERE hash = ?`, hash).Scan(&existing); {
+	var existingSize int64
+	var existingData []byte
+	switch err := tx.QueryRowContext(ctx, `SELECT id, size, data FROM library_files WHERE hash = ?`, hash).Scan(&existing, &existingSize, &existingData); {
 	case err == nil:
+		if err := verifyOriginal(existingData, existingSize, hash); err != nil {
+			return Upload{}, err
+		}
 		changed, err := mergeTag(ctx, tx, existing, workspace)
 		if err != nil {
 			return Upload{}, err
@@ -340,15 +345,28 @@ func (s *Store) Get(ctx context.Context, id string) (File, error) {
 func (s *Store) Original(ctx context.Context, id string) (File, []byte, error) {
 	var f File
 	var data []byte
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, format, size, data FROM library_files WHERE id = ?`, id).
-		Scan(&f.ID, &f.Name, &f.Format, &f.Size, &data)
+	var hash string
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, format, size, hash, data FROM library_files WHERE id = ?`, id).
+		Scan(&f.ID, &f.Name, &f.Format, &f.Size, &hash, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, nil, ErrNotFound
 	}
 	if err != nil {
 		return File{}, nil, fmt.Errorf("read library original: %w", err)
 	}
+	if err := verifyOriginal(data, f.Size, hash); err != nil {
+		return File{}, nil, err
+	}
 	return f, data, nil
+}
+
+// verifyOriginal refuses damaged bytes before they can be returned or indexed.
+func verifyOriginal(data []byte, size int64, hash string) error {
+	sum := sha256.Sum256(data)
+	if int64(len(data)) != size || hex.EncodeToString(sum[:]) != hash {
+		return errors.New("library: stored original failed integrity verification")
+	}
+	return nil
 }
 
 // WorkspaceRef names one workspace a file is tagged with.

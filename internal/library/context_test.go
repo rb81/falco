@@ -250,9 +250,7 @@ func TestWorkspaceContextUsesReindexedText(t *testing.T) {
 	if err := s.SetWorkspaceFileMode(ctx, "w1", file.ID, ContextFullText); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE library_files SET data = ? WHERE id = ?`, []byte("new exact content\nwith a line"), file.ID); err != nil {
-		t.Fatal(err)
-	}
+	replaceOriginalForTest(t, db, file.ID, "new exact content\nwith a line")
 	if err := s.Reindex(ctx, file.ID); err != nil {
 		t.Fatal(err)
 	}

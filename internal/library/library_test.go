@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -86,6 +87,58 @@ func addReady(t *testing.T, s *Store, name, text, workspace string) File {
 		t.Fatalf("not ready: %+v %v", f, err)
 	}
 	return f
+}
+
+// replaceOriginalForTest updates all legacy original fields for reindex tests.
+func replaceOriginalForTest(t *testing.T, db *sql.DB, id, text string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(text))
+	if _, err := db.Exec(`UPDATE library_files SET data = ?, size = ?, hash = ? WHERE id = ?`,
+		[]byte(text), len(text), fmt.Sprintf("%x", sum), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOriginalIntegrity checks damaged data is not downloaded, reused or indexed.
+func TestOriginalIntegrity(t *testing.T) {
+	for _, field := range []string{"data", "size"} {
+		t.Run(field, func(t *testing.T) {
+			ctx := context.Background()
+			s, db := open(t)
+			data := []byte("original text")
+			f, _, err := s.Add(ctx, "file.txt", data, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var statement string
+			switch field {
+			case "data":
+				statement = `UPDATE library_files SET data = x'74616d70657265642074657874' WHERE id = ?`
+			case "size":
+				statement = `UPDATE library_files SET size = size + 1 WHERE id = ?`
+			}
+			if _, err := db.Exec(statement, f.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, original, err := s.Original(ctx, f.ID); err == nil || original != nil {
+				t.Fatalf("damaged original returned: %q, %v", original, err)
+			}
+			if _, err := s.Upload(ctx, "duplicate.txt", data, "w1"); err == nil {
+				t.Fatal("damaged duplicate was reused")
+			}
+			if busy, err := s.Step(ctx); !busy || err != nil {
+				t.Fatalf("conversion: busy %v, error %v", busy, err)
+			}
+			got, err := s.Get(ctx, f.ID)
+			if err != nil || got.Status != StatusFailed || !strings.Contains(got.Reason, "integrity") || len(got.Workspaces) != 0 {
+				t.Fatalf("failed conversion or duplicate changed tags: %+v, %v", got, err)
+			}
+			page, err := s.Search(ctx, Visible{All: true}, "tampered", 0, 5, "keyword")
+			if err != nil || len(page.Hits) != 0 {
+				t.Fatalf("damaged text indexed: %+v, %v", page, err)
+			}
+		})
+	}
 }
 
 // TestAddConvertSearchRead follows one file from upload to reading.
@@ -206,9 +259,7 @@ func TestFailureAndReindex(t *testing.T) {
 
 	// Re-indexing a ready file replaces its text and chunks.
 	g := addReady(t, s, "g.txt", "first version zebra", "")
-	if _, err := s.db.Exec(`UPDATE library_files SET data = ? WHERE id = ?`, []byte("second version quokka"), g.ID); err != nil {
-		t.Fatal(err)
-	}
+	replaceOriginalForTest(t, s.db, g.ID, "second version quokka")
 	_ = s.Reindex(ctx, g.ID)
 	_, _ = s.Step(ctx)
 	if p, _ := s.Search(ctx, Visible{All: true}, "quokka", 0, 5, "keyword"); len(p.Hits) != 1 {

@@ -43,14 +43,19 @@ func (s *Store) Run(ctx context.Context) {
 func (s *Store) Step(ctx context.Context) (bool, error) {
 	var id string
 	var data []byte
+	var size int64
+	var hash string
 	err := s.db.QueryRowContext(ctx, `UPDATE library_files SET status = 'converting', updated_at = ?
 		WHERE id = (SELECT id FROM library_files WHERE status = 'queued' ORDER BY created_at, id LIMIT 1)
-		RETURNING id, data`, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&id, &data)
+		RETURNING id, data, size, hash`, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&id, &data, &size, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("claim library file: %w", err)
+	}
+	if err := verifyOriginal(data, size, hash); err != nil {
+		return true, s.fail(ctx, id, "stored original failed integrity verification")
 	}
 	res, convErr := docconv.Convert(ctx, data)
 	if ctx.Err() != nil {
