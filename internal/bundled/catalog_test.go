@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/secrets"
 	"falco/internal/skills"
@@ -147,6 +148,38 @@ func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
 	}
 	if _, ok := cat.VoiceModule("smtp"); ok {
 		t.Fatal("a plugin without a module must have none")
+	}
+}
+
+// TestSFTPFilesSchemaHasNoHostKeyInput checks that the owner cannot type a
+// host-key fingerprint. The pin is saved only when the owner approves a server
+// key read from the server, so the settings validator must refuse a typed one.
+func TestSFTPFilesSchemaHasNoHostKeyInput(t *testing.T) {
+	cat, _ := newCatalog(t)
+	var sftp *pluginmeta.Metadata
+	for _, m := range cat.metas {
+		if m.Backend == "sftp" {
+			sftp = m
+		}
+	}
+	if sftp == nil {
+		t.Fatal("sftp files plugin is missing")
+	}
+	for _, s := range sftp.Settings {
+		if s.Name == "host_key_sha256" {
+			t.Fatal("sftp schema offers a typed host-key input")
+		}
+	}
+	values := map[string]any{
+		"host": "files.example.com", "port": 22, "root": "/srv/account",
+		"server_root": "/srv/account", "username": "falco", "password": "test-secret",
+	}
+	if err := sftp.ValidateSettings(values); err != nil {
+		t.Fatalf("valid SFTP settings rejected: %v", err)
+	}
+	values["host_key_sha256"] = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if err := sftp.ValidateSettings(values); err == nil {
+		t.Fatal("a typed host-key fingerprint passed settings validation")
 	}
 }
 

@@ -599,6 +599,14 @@ func (s *Store) UpdateSettings(ctx context.Context, instanceID string, settings 
 	if err := s.validateCandidateSecrets(ctx, instanceID, secretUpdates, clearMap); err != nil {
 		return Instance{}, err
 	}
+	// Stored values the schema does not declare are kept. Only host code saves them (for example the
+	// SFTP host-key pin an owner approval writes), and ValidateSettings already refuses such names as input.
+	declared := declaredSettingNames(plugin.Meta)
+	for key, value := range inst.Settings {
+		if !declared[key] {
+			nonSecret[key] = value
+		}
+	}
 
 	settingsJSON, err := json.Marshal(nonSecret)
 	if err != nil {
@@ -1207,11 +1215,16 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 	}
 
 	// Build complete settings map for plugin validation without exposing non-raw secrets to JS.
+	// Only declared settings are validated. A stored value the schema does not declare (see UpdateSettings)
+	// is passed on unchanged, because host backends read it, but it is never checked as input.
+	declared := declaredSettingNames(plugin.Meta)
 	fullValidation := make(map[string]any, len(inst.Settings)+len(secretMap))
 	jsSettings := make(map[string]any, len(inst.Settings))
 	for k, v := range inst.Settings {
-		fullValidation[k] = v
 		jsSettings[k] = v
+		if declared[k] {
+			fullValidation[k] = v
+		}
 	}
 	for k, v := range secretMap {
 		fullValidation[k] = v
@@ -1418,6 +1431,15 @@ func secretSettingNames(meta pluginmeta.Metadata) map[string]bool {
 		if s.Type == "secret" {
 			out[s.Name] = true
 		}
+	}
+	return out
+}
+
+// declaredSettingNames returns the set of every setting name the plugin schema declares.
+func declaredSettingNames(meta pluginmeta.Metadata) map[string]bool {
+	out := make(map[string]bool, len(meta.Settings))
+	for _, s := range meta.Settings {
+		out[s.Name] = true
 	}
 	return out
 }

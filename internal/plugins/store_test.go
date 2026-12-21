@@ -192,6 +192,37 @@ func TestInstanceSecretsRedactionAndApproval(t *testing.T) {
 	}
 }
 
+// TestUpdateSettingsKeepsStoredUndeclaredValues checks that a stored value the schema does not declare
+// (host code saves one, such as an approved SFTP host-key pin) survives an update, and that user input
+// cannot set such a name.
+func TestUpdateSettingsKeepsStoredUndeclaredValues(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "i1", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "one",
+		Settings: map[string]any{"base_url": "https://example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE plugin_instances SET settings_json = json_set(settings_json, '$.host_key_sha256', 'kept') WHERE id = ?`, inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateSettings(ctx, inst.ID, map[string]any{"base_url": "https://changed.example.com"}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.GetInstance(ctx, inst.ID)
+	if err != nil || after.Settings["base_url"] != "https://changed.example.com" || after.Settings["host_key_sha256"] != "kept" {
+		t.Fatalf("stored undeclared value not kept: %+v %v", after.Settings, err)
+	}
+	if _, err := store.UpdateSettings(ctx, inst.ID, map[string]any{"base_url": "https://example.com", "host_key_sha256": "typed"}, nil, nil, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("typed undeclared setting accepted: %v", err)
+	}
+}
+
 // TestRejectedSecretLeavesStateUnchanged verifies an unredactable secret rolls back the whole change
 // and the previous live redactor snapshot keeps working.
 func TestRejectedSecretLeavesStateUnchanged(t *testing.T) {

@@ -145,6 +145,8 @@ func TestApprovalRejectsUnconfinedInputs(t *testing.T) {
 		{host: "files.example.org", port: 22, root: "/safe/../outside", pin: fingerprint},
 		{host: "files.example.org.", port: 22, root: "/", pin: fingerprint},
 		{host: "files.example.org", port: 22, root: "/", pin: "SHA256:not-a-pin"},
+		// No approved pin means no approval, so Connect can never run unchecked.
+		{host: "files.example.org", port: 22, root: "/", pin: ""},
 	} {
 		serverRoot, rootErr := ConfirmServerEnforcedAccountRoot(test.host, test.port, "/")
 		if rootErr != nil {

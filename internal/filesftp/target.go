@@ -12,7 +12,8 @@ import (
 	"falco/internal/files"
 )
 
-// hostKeySetting is the account setting that holds the saved SHA-256 host-key fingerprint.
+// hostKeySetting is the stored setting that holds the SHA-256 host-key fingerprint an owner approval saved.
+// It is not a schema setting, so user input cannot set it; only PinPeerIdentity writes it.
 const hostKeySetting = "host_key_sha256"
 
 // TargetPolicy reads the endpoint, root and host-key pin without contacting the server.

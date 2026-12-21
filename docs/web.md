@@ -135,7 +135,8 @@ jail need separate confirmations. `POST
 /api/file-accounts/{id}/endpoint-approval` submits those choices with the
 review ID. Roots can contain up to 4096 bytes each. A changed target returns
 409 and an invalid decision returns 400. No browser-supplied host, root or
-identity is accepted.
+identity is accepted. Account create and edit requests cannot set the SFTP host-key
+pin either; it is saved only by this approval.
 
 File-account status is supplied by the optional `Deps.FileAccountStatus`:
 `Check(context.Context, instanceID) error` performs a bounded, non-mutating

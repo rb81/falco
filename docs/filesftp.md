@@ -32,26 +32,30 @@ boundary. `Connect` checks that the account-root and configured paths are
 canonical directories, but this does not prove a jail exists.
 
 In the app, SFTP account settings require host, port, starting directory,
-server-enforced account root, username and password. The host-key fingerprint
-is optional. The owner must explicitly approve the endpoint, choose whether the
-grant may reach private-network addresses, confirm the displayed host-key
-fingerprint and confirm the server-enforced root. The private-network choice
-is separate from jail confirmation. Target changes require a fresh approval.
-The host-key pin is checked before password authentication.
+server-enforced account root, username and password. There is no host-key
+field, and the owner cannot type a fingerprint. The owner must explicitly
+approve the endpoint, choose whether the grant may reach private-network
+addresses, confirm the displayed host-key fingerprint and confirm the
+server-enforced root. The private-network choice is separate from jail
+confirmation. Target changes require a fresh approval. The host-key pin is
+checked before password authentication.
 
 **Trust on first use.** With no saved pin, the endpoint review calls
 `FetchHostKey`, which runs only the SSH key exchange and stops before any login
 is sent. It returns the server's `SHA256:...` fingerprint. The review shows it
 with the host and port. Nothing is saved until the owner confirms that exact
 fingerprint and approves the endpoint. Approval reads the key again and saves
-it only if it still matches the confirmed value. The owner can also type a
-fingerprint into the account settings. If that value and the live key differ,
-review fails closed. A saved pin never changes on its own: when the server key
-differs from the saved pin, every check and review fails with a message that
-asks the owner to check the server and remove and re-add the account. Falco
-does not offer an in-app pin replacement flow. Editing the fingerprint setting
-by hand is still possible, but a review then compares the typed value with the
-live key before approval.
+it only if it still matches the confirmed value. The pin is stored with the
+account's settings but is not a settings field: the settings validator refuses a
+`host_key_sha256` sent in an account create or edit request, and only approval
+writes it. An account without an approved pin never connects, because
+`ApproveEndpoint` rejects an empty fingerprint.
+
+A saved pin never changes on its own: when the server key differs from the
+saved pin, every check and review fails with a message that asks the owner to
+check the server and remove and re-add the account. Falco does not offer an
+in-app pin replacement flow, so a pin can only be replaced by removing and
+re-adding the account.
 
 Fetch and review checks use the same 15-second ceiling and the same DNS and
 private-network rules as connections. Their failures map to fixed categories:

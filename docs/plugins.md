@@ -38,7 +38,9 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
 ## Instances, secrets, and redaction
 
 - Non-secret settings are validated against the plugin schema and stored in
-  `plugin_instances.settings_json`.
+  `plugin_instances.settings_json`. A name the schema does not declare is refused
+  as input. A stored value with an undeclared name, such as an SFTP host-key pin
+  that an approval saved, is kept by later updates. Only host code can write one.
 - Secret settings (`type: secret`) are stored separately in
   [secrets](secrets.md) under scope `plugin:<instance_id>` and never returned
   in `Instance.Settings`. `Instance.ConfiguredSecrets` lists only setting names.

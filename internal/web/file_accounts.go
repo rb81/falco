@@ -164,14 +164,20 @@ func (s *Server) updateFileAccount(w http.ResponseWriter, r *http.Request) {
 		private = *in.AllowPrivate
 	}
 	secrets := map[string]bool{}
+	declared := map[string]bool{}
 	for _, st := range p.Meta.Settings {
+		declared[st.Name] = true
 		if st.Type == "secret" {
 			secrets[st.Name] = true
 		}
 	}
 	settings := map[string]any{}
 	for k, v := range cur.Settings {
-		settings[k] = v
+		// Stored values the schema does not declare (such as an approved SFTP host-key pin) are not
+		// input. The store keeps them, so they are not sent back to validation.
+		if declared[k] {
+			settings[k] = v
+		}
 	}
 	for k, v := range in.Settings {
 		if text, ok := v.(string); ok && text == "" {

@@ -64,7 +64,10 @@ layout. The account API is available:
 
 Account creation and editing do not approve a remote target. Remote accounts
 must separately pass the endpoint-review and endpoint-approval flow before
-their backend can be used. Review does not read secrets or contact the server.
+their backend can be used. Account requests accept only the settings the plugin
+declares. The SFTP host-key pin is not one of them: a `host_key_sha256` sent in
+a create or edit request is refused, and the pin is saved only by endpoint
+approval (see [SFTP transport](filesftp.md)). Review does not read secrets or contact the server.
 Successful changes trigger app reload, which synchronizes the fixed tools
 before workers receive them. Disabled, unapproved and endpoint-revoked accounts
 report no callable tools even if old policy records remain.

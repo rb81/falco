@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"falco/internal/bundled"
@@ -102,9 +103,8 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 		Name: "SFTP test", Enabled: true, Deletable: true, ApprovePermissions: true,
 		Access: "full", Settings: map[string]any{
 			"host": "files.example.com", "port": 22, "root": "/srv/account/docs",
-			"server_root":     "/srv/account",
-			"host_key_sha256": testSFTPPin,
-			"username":        "falco", "password": "test-secret",
+			"server_root": "/srv/account",
+			"username":    "falco", "password": "test-secret",
 		},
 	})
 	if err != nil {
@@ -129,6 +129,10 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 	sftpDecision.AcceptNonAtomicMutations = true
 	if err := a.FileTargets.Approve(ctx, sftpInstance.ID, sftpDecision); err != nil {
 		t.Fatal(err)
+	}
+	approved, err := a.Plugins.GetInstance(ctx, sftpInstance.ID)
+	if err != nil || approved.Settings["host_key_sha256"] != testSFTPPin {
+		t.Fatalf("approval did not save the host-key pin: %v %v", approved.Settings, err)
 	}
 	sftpPlugin, err := a.Plugins.GetPlugin(ctx, sftpInstance.PluginID, sftpInstance.PluginVersion)
 	if err != nil {
@@ -293,8 +297,84 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 	if _, err := a.Plugins.UpdateSettings(ctx, sftpInstance.ID, rotated, nil, nil, nil); err != nil {
 		t.Fatalf("rotate file-account secret: %v", err)
 	}
+	if kept, err := a.Plugins.GetInstance(ctx, sftpInstance.ID); err != nil || kept.Settings["host_key_sha256"] != testSFTPPin {
+		t.Fatalf("settings update dropped the saved host-key pin: %v %v", kept.Settings, err)
+	}
 	if _, found, err := a.Plugins.GetHealth(ctx, sftpInstance.ID); err != nil || found {
 		t.Fatalf("file health survived secret rotation: found=%v err=%v", found, err)
+	}
+}
+
+// TestSFTPHostKeyPinIsSavedOnlyByApproval checks that a typed pin is refused, that an account has no
+// backend before approval, that approval saves the pin, and that a changed server key fails closed.
+func TestSFTPHostKeyPinIsSavedOnlyByApproval(t *testing.T) {
+	ctx := context.Background()
+	restoreObserver := observeSFTPPeer
+	observeSFTPPeer = func(context.Context, string, bool) (string, error) { return testSFTPPin, nil }
+	t.Cleanup(func() { observeSFTPPeer = restoreObserver })
+	a, err := New(ctx, Options{DataDir: t.TempDir(), Origin: "http://127.0.0.1:8484"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	sftp, err := a.Plugins.InstallBuiltIn(ctx, bundled.SFTPFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]any{
+		"host": "files.example.com", "port": 22, "root": "/srv/account/docs",
+		"server_root": "/srv/account", "username": "falco", "password": "test-secret",
+	}
+	typed := map[string]any{"host_key_sha256": testSFTPPin}
+	for key, value := range settings {
+		typed[key] = value
+	}
+	if _, err := a.Plugins.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "sftp-typed", PluginID: sftp.ID, PluginVersion: sftp.Version,
+		Name: "Typed pin", Enabled: true, Deletable: true, ApprovePermissions: true,
+		Access: "read", Settings: typed,
+	}); !errors.Is(err, plugins.ErrInvalid) {
+		t.Fatalf("typed host-key pin accepted on create: %v", err)
+	}
+
+	inst, err := a.Plugins.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "sftp-pin", PluginID: sftp.ID, PluginVersion: sftp.Version,
+		Name: "Pin test", Enabled: true, Deletable: true, ApprovePermissions: true,
+		Access: "read", Settings: settings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.FileAccountStatus.Check(ctx, inst.ID); !errors.Is(err, files.ErrTargetUnapproved) {
+		t.Fatalf("account without an approved pin checked = %v", err)
+	}
+	review, err := a.FileTargets.Review(ctx, inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowPrivate := false
+	decision := webDecision(review.ReviewID, &allowPrivate, testSFTPPin, true)
+	decision.AcceptNonAtomicMutations = true
+	if err := a.FileTargets.Approve(ctx, inst.ID, decision); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := a.Plugins.GetInstance(ctx, inst.ID)
+	if err != nil || approved.Settings["host_key_sha256"] != testSFTPPin {
+		t.Fatalf("approval did not save the pin: %v %v", approved.Settings, err)
+	}
+
+	changed := "SHA256:" + strings.Repeat("B", 42) + "E"
+	observeSFTPPeer = func(context.Context, string, bool) (string, error) { return changed, nil }
+	if _, err := a.FileTargets.Review(ctx, inst.ID); !errors.Is(err, files.ErrPeerIdentityMismatch) {
+		t.Fatalf("review with a changed server key = %v, want identity mismatch", err)
+	}
+	if err := a.FileTargets.Approve(ctx, inst.ID, decision); err == nil {
+		t.Fatal("approval accepted a changed server key")
+	}
+	after, err := a.Plugins.GetInstance(ctx, inst.ID)
+	if err != nil || after.Settings["host_key_sha256"] != testSFTPPin {
+		t.Fatalf("a changed server key replaced the saved pin: %v %v", after.Settings, err)
 	}
 }
 

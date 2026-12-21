@@ -314,6 +314,20 @@ export default {};`
 		}
 	}
 	check(call("PUT", "/api/file-accounts/one", `{"access":"invalid"}`, true, true), 400)
+	// A typed host-key pin is refused on create and edit. A pin saved by approval is stored outside the
+	// schema: it survives an edit and is never sent back as input.
+	const typedPin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	check(call("POST", "/api/file-accounts", `{"id":"two","name":"Two","approve":true,"settings":{"location":"root","host_key_sha256":"`+typedPin+`"}}`, true, true), 400)
+	check(call("PUT", "/api/file-accounts/one", `{"settings":{"host_key_sha256":"`+typedPin+`"}}`, true, true), 400)
+	const savedPin = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	if _, err := db.ExecContext(ctx, `UPDATE plugin_instances SET settings_json = json_set(settings_json, '$.host_key_sha256', ?) WHERE id = ?`, savedPin, "one"); err != nil {
+		t.Fatal(err)
+	}
+	check(call("PUT", "/api/file-accounts/one", `{"settings":{"location":"moved"}}`, true, true), 200)
+	kept, err := store.GetInstance(ctx, "one")
+	if err != nil || kept.Settings["location"] != "moved" || kept.Settings["host_key_sha256"] != savedPin {
+		t.Fatalf("saved pin not kept across an edit: %+v %v", kept.Settings, err)
+	}
 	check(call("POST", "/api/file-accounts/one/test", "", true, true), 501)
 	check(call("PUT", "/api/file-accounts/one", `{"enabled":false}`, true, true), 200)
 	check(call("POST", "/api/file-accounts/one/test", "", true, true), 409)
