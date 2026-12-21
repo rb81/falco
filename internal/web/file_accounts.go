@@ -110,6 +110,7 @@ type fileAccountIn struct {
 func (s *Server) fileConnectFailure(w http.ResponseWriter, err error) {
 	var need *files.IdentityRequiredError
 	var status *files.PeerStatusError
+	var reason *files.SettingError
 	switch {
 	case errors.As(err, &need):
 		host, port := need.HostPort()
@@ -117,6 +118,8 @@ func (s *Server) fileConnectFailure(w http.ResponseWriter, err error) {
 			"error": "confirm the server's fingerprint", "identity_required": true,
 			"host": host, "port": port, "identity": need.Identity, "non_atomic_mutations": need.NonAtomicMutations,
 		})
+	case errors.As(err, &reason):
+		s.fail(w, http.StatusBadRequest, reason.Msg)
 	case errors.Is(err, files.ErrInvalidSettings):
 		s.fail(w, http.StatusBadRequest, "Some settings are missing or not valid. Check the address, folder and login.")
 	case errors.Is(err, files.ErrPeerNotFound):

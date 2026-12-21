@@ -23,7 +23,7 @@ var WebDAVFiles = `/*
 ---
 id: webdav-files
 name: WebDAV files
-version: 1.0.0
+version: 1.1.0
 adapter: files
 backend: webdav
 purpose: Provide fixed file operations in one host-approved HTTPS WebDAV collection.
@@ -35,8 +35,8 @@ permissions:
   helpers: []
 settings:
   - name: root_url
-    label: Collection URL
-    help: The HTTPS collection to review and approve in the host settings.
+    label: Server address
+    help: Your WebDAV server, for example webdav.example.com. Add a folder after it (webdav.example.com/Files) to use only that folder; leave it off to use the server's default.
     type: url
     required: true
   - name: username
@@ -68,7 +68,7 @@ var SFTPFiles = `/*
 ---
 id: sftp-files
 name: SFTP files
-version: 1.2.0
+version: 1.3.0
 adapter: files
 backend: sftp
 purpose: Read files from one host-approved SFTP account root.
@@ -85,17 +85,13 @@ settings:
     required: true
   - name: port
     label: Server port
+    help: Leave blank for the standard port, 22.
     type: integer
     min: 1
     max: 65535
-    required: true
   - name: root
-    label: Starting directory
-    type: string
-    required: true
-  - name: server_root
-    label: Account root (optional)
-    help: Leave empty unless your server locks this login to a single folder. Then enter that folder.
+    label: Starting folder
+    help: The folder Falco may use, for example /Documents. Leave blank to start at the top of the account.
     type: string
   - name: username
     label: Username

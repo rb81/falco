@@ -3,6 +3,7 @@ package filesdav
 
 import (
 	"errors"
+	"falco/internal/files"
 	"testing"
 
 	"falco/internal/httpegress"
@@ -71,5 +72,24 @@ func TestBackendAcceptsUserFolderRoot(t *testing.T) {
 	defer b.Close()
 	if b.rootPath != "/remote.php/dav/files/alice@example.com" {
 		t.Fatalf("root path = %q", b.rootPath)
+	}
+}
+
+// TestTargetPolicyForgivesTypedAddress checks that a bare host or pasted https address works and http is explained.
+func TestTargetPolicyForgivesTypedAddress(t *testing.T) {
+	for _, in := range []string{"webdav.example.com", " https://webdav.example.com/ ", "HTTPS://webdav.example.com"} {
+		spec, err := (TargetPolicy{}).InspectTarget(map[string]any{"root_url": in})
+		if err != nil || spec.Endpoint != "https://webdav.example.com:443" || spec.Root != "/" {
+			t.Fatalf("%q: %+v %v", in, spec, err)
+		}
+	}
+	spec, err := (TargetPolicy{}).InspectTarget(map[string]any{"root_url": "webdav.example.com/Files/"})
+	if err != nil || spec.Root != "/Files" {
+		t.Fatalf("folder: %+v %v", spec, err)
+	}
+	_, err = (TargetPolicy{}).InspectTarget(map[string]any{"root_url": "http://webdav.example.com"})
+	var reason *files.SettingError
+	if !errors.As(err, &reason) {
+		t.Fatalf("http should give a setting reason, got %v", err)
 	}
 }

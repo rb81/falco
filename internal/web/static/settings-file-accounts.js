@@ -33,7 +33,7 @@ async function fileAccountsTab(box, page) {
 
   // settingField builds one input for a declared plugin setting. Secrets start empty.
   function settingField(st, current) {
-    const optional = st.required ? "" : " (optional)";
+    const optional = st.required || /\(optional\)/i.test(st.label) ? "" : " (optional)";
     if ((st.type === "select" || st.type === "enum") && st.options && st.options.length) {
       const sel = select(st.options.map((o) => ({ value: o, label: o })), current || st.default || st.options[0], null, st.label);
       return { el: field(st.label, sel.el, st.help), read: () => sel.value, name: st.name, type: st.type };

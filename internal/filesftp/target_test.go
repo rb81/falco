@@ -3,6 +3,7 @@ package filesftp
 
 import (
 	"errors"
+	"falco/internal/files"
 	"testing"
 )
 
@@ -53,5 +54,20 @@ func TestTargetPolicyRejectsUnconfirmedOrAmbiguousSFTPCoordinates(t *testing.T) 
 				t.Fatalf("invalid target error = %v", err)
 			}
 		})
+	}
+}
+
+// TestInspectTargetForgivesTypedHost checks pasted schemes, default port and blank folder, and clear reasons.
+func TestInspectTargetForgivesTypedHost(t *testing.T) {
+	spec, err := (TargetPolicy{}).InspectTarget(map[string]any{"host": "sftp://Files.Example.com/", "username": "u"})
+	if err != nil || spec.Endpoint != "files.example.com:22" || spec.Root != "/" {
+		t.Fatalf("%+v %v", spec, err)
+	}
+	for _, bad := range []string{"https://files.example.com", "u@files.example.com", "files.example.com:2222", ""} {
+		_, err := (TargetPolicy{}).InspectTarget(map[string]any{"host": bad})
+		var reason *files.SettingError
+		if !errors.As(err, &reason) {
+			t.Fatalf("%q: want a setting reason, got %v", bad, err)
+		}
 	}
 }

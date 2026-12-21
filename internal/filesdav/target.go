@@ -35,6 +35,10 @@ func (TargetPolicy) RequiresPeerIdentityConfirmation() bool { return false }
 
 // canonicalTargetURL rejects aliases and returns a canonical origin plus normalized collection path.
 func canonicalTargetURL(raw string) (string, string, error) {
+	raw, err := tidyAddress(raw)
+	if err != nil {
+		return "", "", err
+	}
 	if len(raw) == 0 || len(raw) > maxRootURLBytes || strings.ContainsAny(raw, "#%") {
 		return "", "", ErrInvalidConfig
 	}
@@ -124,4 +128,22 @@ func validCollectionPath(value string) bool {
 		}
 	}
 	return true
+}
+
+// tidyAddress makes a typed server address forgiving: it trims spaces, adds the missing "https://" and
+// refuses plain "http://" with a reason the owner can act on. Everything else is checked as before.
+func tidyAddress(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", &files.SettingError{Msg: "Enter the server address, for example webdav.example.com."}
+	}
+	if scheme, rest, found := strings.Cut(raw, "://"); found {
+		if !strings.EqualFold(scheme, "https") {
+			return "", &files.SettingError{Msg: "Use a secure address. WebDAV must use https, not " + strings.ToLower(scheme) + "."}
+		}
+		raw = "https://" + rest
+	} else {
+		raw = "https://" + raw
+	}
+	return raw, nil
 }

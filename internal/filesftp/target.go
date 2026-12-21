@@ -23,11 +23,24 @@ type TargetPolicy struct{}
 // The host-key pin is optional: without one, the owner must confirm a fingerprint read from the server.
 func (TargetPolicy) InspectTarget(settings map[string]any) (files.TargetSpec, error) {
 	rawHost, hostOK := settings["host"].(string)
+	if hostOK {
+		var err error
+		if rawHost, err = tidyHost(rawHost); err != nil {
+			return files.TargetSpec{}, err
+		}
+	}
 	rawPort, portOK := targetPort(settings["port"])
+	if raw, present := settings["port"]; !present || raw == nil || raw == "" {
+		rawPort, portOK = 22, true
+	}
 	root, rootOK := settings["root"].(string)
+	if _, present := settings["root"]; !present || strings.TrimSpace(root) == "" {
+		// A blank starting directory means the account's top folder.
+		root, rootOK = "/", true
+	}
 	serverRoot, serverRootOK := settings["server_root"].(string)
 	if raw, present := settings["server_root"]; !present || raw == nil || raw == "" {
-		// An empty account root means the login is not confined to a folder, so the whole server is the boundary.
+		// New accounts have no separate account-root setting, so the whole server is the boundary.
 		serverRoot, serverRootOK = "/", true
 	}
 	pin, pinOK := "", true
@@ -120,4 +133,27 @@ func canonicalFingerprint(value string) error {
 		return fmt.Errorf("%w: invalid host-key fingerprint", ErrEndpointDenied)
 	}
 	return nil
+}
+
+// tidyHost makes a typed server name forgiving: it drops spaces, a leading "sftp://" or "ssh://" and any
+// trailing path, and refuses anything else that is not a bare host so the owner knows what to fix.
+func tidyHost(raw string) (string, error) {
+	host := strings.TrimSpace(raw)
+	if scheme, rest, found := strings.Cut(host, "://"); found {
+		if s := strings.ToLower(scheme); s != "sftp" && s != "ssh" {
+			return "", &files.SettingError{Msg: "SFTP needs a server name such as sftp.example.com, not a " + s + " address."}
+		}
+		host = rest
+	}
+	host, _, _ = strings.Cut(host, "/")
+	if host == "" {
+		return "", &files.SettingError{Msg: "Enter the server name, for example sftp.example.com."}
+	}
+	if strings.Contains(host, "@") {
+		return "", &files.SettingError{Msg: "Enter only the server name. Put the username in the Username field."}
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
+		return "", &files.SettingError{Msg: "Enter only the server name. Put the port in the Server port field."}
+	}
+	return host, nil
 }

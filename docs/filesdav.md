@@ -28,7 +28,9 @@ individually for one method and exact path. `MOVE` additionally authorizes its
 exact destination under that same origin and root. Response `href` values are
 checked against the configured origin and root before becoming locators.
 
-The app's target policy canonicalizes the HTTPS origin and collection path
+In the app the single setting is the server address. A bare host such as
+`webdav.example.com` is accepted (`https://` is added), a folder may follow it,
+and plain `http://` is refused with a reason. The app's target policy canonicalizes the HTTPS origin and collection path
 before review. The owner must explicitly choose whether this grant may reach
 private-network addresses; the choice is stored with the instance, backend,
 plugin digest and exact endpoint/root. A changed target requires a new

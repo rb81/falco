@@ -103,8 +103,7 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 		Name: "SFTP test", Enabled: true, Deletable: true, ApprovePermissions: true,
 		Access: "full", Settings: map[string]any{
 			"host": "files.example.com", "port": 22, "root": "/srv/account/docs",
-			"server_root": "/srv/account",
-			"username":    "falco", "password": "test-secret",
+			"username": "falco", "password": "test-secret",
 		},
 	})
 	if err != nil {
@@ -115,7 +114,7 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 		t.Fatal(err)
 	}
 	if sftpReview.Host != "files.example.com" || sftpReview.Port != 22 ||
-		sftpReview.Root != "/srv/account/docs" || sftpReview.ServerRoot != "/srv/account" ||
+		sftpReview.Root != "/srv/account/docs" || sftpReview.ServerRoot != "/" ||
 		sftpReview.PeerIdentity == "" || !sftpReview.RequiresPeerIdentity || !sftpReview.RequiresServerJail ||
 		!sftpReview.NonAtomicMutations || !sftpReview.SupportsCreateOnlyWrites ||
 		!sftpReview.RequiresCreateOnlyWriteConfirmation ||
@@ -324,7 +323,7 @@ func TestSFTPHostKeyPinIsSavedOnlyByApproval(t *testing.T) {
 	}
 	settings := map[string]any{
 		"host": "files.example.com", "port": 22, "root": "/srv/account/docs",
-		"server_root": "/srv/account", "username": "falco", "password": "test-secret",
+		"username": "falco", "password": "test-secret",
 	}
 	typed := map[string]any{"host_key_sha256": testSFTPPin}
 	for key, value := range settings {

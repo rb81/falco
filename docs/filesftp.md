@@ -31,8 +31,10 @@ the server actually enforces that boundary. The account jail is the security
 boundary. `Connect` checks that the account-root and configured paths are
 canonical directories, but this does not prove a jail exists.
 
-In the app, SFTP account settings require host, port, username and password;
-the account root is optional and defaults to `/`. There is no host-key field.
+In the app, SFTP account settings are server host, port (blank means 22), a
+starting folder (blank means `/`), username and password. There is no separate
+account-root or host-key field. A pasted `sftp://` prefix or trailing path in
+the host is dropped; a username or port in the host is refused with a reason.
 The owner's typed address is treated as approved for private networks, and
 saving an account connects it (see [File accounts](files.md)).
 

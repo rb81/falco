@@ -20,6 +20,13 @@ const connectionTestInstanceID = "connection-test"
 // ErrInvalidSettings means the typed settings do not satisfy the plugin's declared schema.
 var ErrInvalidSettings = errors.New("files: invalid account settings")
 
+// SettingError is a plain-language reason one typed setting was refused. Backends return it from
+// InspectTarget so the owner is told what to fix. It never carries secrets or server text.
+type SettingError struct{ Msg string }
+
+// Error returns the owner-facing reason.
+func (e *SettingError) Error() string { return e.Msg }
+
 // IdentityRequiredError means the server presented an identity (an SFTP host-key fingerprint) that the owner
 // has not confirmed yet. Nothing was saved. The owner confirms Identity, then repeats the request with it.
 type IdentityRequiredError struct {
@@ -112,6 +119,10 @@ func (c *Client) TestConnection(ctx context.Context, in ConnectionTest) error {
 	}
 
 	spec, err := policy.InspectTarget(cloneAnyMap(nonSecret))
+	var reason *SettingError
+	if errors.As(err, &reason) {
+		return fmt.Errorf("%w: %w", ErrInvalidSettings, reason)
+	}
 	if err != nil || !validTargetSpec(spec) {
 		return fmt.Errorf("%w: the address or folder is not valid", ErrInvalidSettings)
 	}

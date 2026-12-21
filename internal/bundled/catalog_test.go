@@ -172,7 +172,7 @@ func TestSFTPFilesSchemaHasNoHostKeyInput(t *testing.T) {
 	}
 	values := map[string]any{
 		"host": "files.example.com", "port": 22, "root": "/srv/account",
-		"server_root": "/srv/account", "username": "falco", "password": "test-secret",
+		"username": "falco", "password": "test-secret",
 	}
 	if err := sftp.ValidateSettings(values); err != nil {
 		t.Fatalf("valid SFTP settings rejected: %v", err)
