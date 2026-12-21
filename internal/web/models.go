@@ -6,6 +6,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -135,6 +136,9 @@ type roleView struct {
 	Mode         string   `json:"mode,omitempty"`
 	Notes        string   `json:"notes,omitempty"`
 	Structured   string   `json:"structured,omitempty"`
+	// Options are the preset's per-request provider settings (for example the
+	// voice of an audio preset), as a JSON object. Only worker presets carry it.
+	Options json.RawMessage `json:"options,omitempty"`
 	// ModelOutputs are the output types the model list says the model makes
 	// (text, image, audio). Only worker presets carry it.
 	ModelOutputs []string `json:"model_outputs,omitempty"`
@@ -186,7 +190,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 		}
 		outputs := describe(inference.ProviderModels(ctx, s.d.Config, wm.InstanceID), reference, wm.Model).Outputs
 		models = append(models, roleView{ModelOutputs: outputs, Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
-			Stream: wm.Stream, Capabilities: wm.Capabilities, Inputs: wm.Inputs, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured})
+			Stream: wm.Stream, Capabilities: wm.Capabilities, Inputs: wm.Inputs, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured, Options: wm.Options})
 	}
 	kinds, err := s.pluginViews(ctx, "inference")
 	if err != nil {

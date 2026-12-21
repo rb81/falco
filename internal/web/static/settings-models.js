@@ -37,7 +37,7 @@ function contextWindowBox(i, instanceID, model, refresh) {
     if (r.ok) { toast("Saved the context size."); refresh(); } else toast(errMsg(r), "bad");
   };
   const size = input("number", w.source === "override" ? w.tokens : "", { min: "1024", max: "10000000", placeholder: "Tokens, for example 131072" });
-  const row = h("div", { class: "row" }, field("Context size in tokens", size), button("Save", () => save(parseInt(size.value, 10) || 0), "primary"),
+  const row = h("div", { class: "field-row" }, field("Context size in tokens", size), button("Save", () => save(parseInt(size.value, 10) || 0), "primary"),
     w.source === "override" ? button("Reset", () => save(0)) : null);
   const picks = (w.candidates || []).map((c) => button(fmtTokens(c.context_length) + " tokens: " + c.id, () => save(c.context_length)));
   const lead = w.source === "unknown"

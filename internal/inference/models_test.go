@@ -365,12 +365,13 @@ func TestReferenceModelsProviderFirst(t *testing.T) {
 }
 
 // TestReferenceModelsFillsGaps checks a provider list without facts (like
-// OpenAI's) is extended with the public list, provider entries first.
+// OpenAI's) is extended with the public list, provider entries first. The
+// public list is asked twice: plain, and with the speech (TTS) filter.
 func TestReferenceModelsFillsGaps(t *testing.T) {
 	own := `{"data":[{"id":"gpt-x"},{"id":"shared"}]}`
 	public := `{"data":[{"id":"shared","context_length":9000},{"id":"openai/gpt-x","context_length":8000}]}`
 	models, err, _, pub := referenceViaCompat(t, 200, own, public, 200)
-	if err != nil || pub != 1 || len(models) != 3 || models[0].ID != "gpt-x" || models[1].ID != "shared" || models[1].ContextLength != 0 || models[2].ID != "openai/gpt-x" {
+	if err != nil || pub != 2 || len(models) != 3 || models[0].ID != "gpt-x" || models[1].ID != "shared" || models[1].ContextLength != 0 || models[2].ID != "openai/gpt-x" {
 		t.Fatalf("models=%+v err=%v publicHits=%d", models, err, pub)
 	}
 }
@@ -391,10 +392,11 @@ func TestReferenceModelsFallsBack(t *testing.T) {
 }
 
 // TestReferenceModelsProviderOnlyWhenPublicFails checks a working provider
-// list is kept when the public list is down.
+// list is kept when the public list is down (both its plain and speech-filtered
+// requests fail, so two hits).
 func TestReferenceModelsProviderOnlyWhenPublicFails(t *testing.T) {
 	models, err, _, pub := referenceViaCompat(t, 200, `{"data":[{"id":"gpt-x"}]}`, "{}", 500)
-	if err != nil || pub != 1 || len(models) != 1 || models[0].ID != "gpt-x" {
+	if err != nil || pub != 2 || len(models) != 1 || models[0].ID != "gpt-x" {
 		t.Fatalf("models=%+v err=%v publicHits=%d", models, err, pub)
 	}
 }

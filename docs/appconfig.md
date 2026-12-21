@@ -18,7 +18,11 @@ cached model catalog suggestions, and configurable runtime limits in SQLite.
   overrides whether strict tools and a JSON reply format are requested. They are kept in the `worker_model_extras` table and
   removed with the preset.
   `Inputs` lists what the model can take in (`text` always, plus `image` and/or
-  `audio`; none means text only), kept in the same table.
+  `audio`; none means text only), kept in the same table. A preset's `Options`
+  is a bounded JSON object of per-request provider settings (for example
+  `audio_voice` for an audio preset); settings validate it against the
+  provider plugin's declared option schema before saving, and the resolver
+  passes it to every request the preset makes.
 - The built-in `general` worker (`GeneralWorker`) has no model of its own: it uses
   the main agent's model and is text in, text out, with tools. `AvailableWorkerModels`
   lists the presets followed by it (a preset named `general` replaces it);

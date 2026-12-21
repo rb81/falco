@@ -90,6 +90,24 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Preset options (for example the voice of an audio preset) must fit the
+	// provider plugin's declared option schema, or every worker call would fail.
+	if len(in.Options) > 0 {
+		inst, err := s.instanceOf(r.Context(), in.InstanceID, "inference")
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, "unknown provider")
+			return
+		}
+		plugin, err := s.d.Plugins.GetPlugin(r.Context(), inst.PluginID, inst.PluginVersion)
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not load the provider plugin")
+			return
+		}
+		if err := inference.ValidateOptions(in.Options, &plugin.Meta); err != nil {
+			s.fail(w, http.StatusBadRequest, "invalid options: "+s.errText(err))
+			return
+		}
+	}
 	var res inference.TestResult
 	// The capability test is a text and tool check. For media presets it would
 	// either fail on image-only models or create (and bill) a real file, so it is not run.
@@ -101,7 +119,7 @@ func (s *Server) putWorkerModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	wm := appconfig.WorkerModel{Name: name, SortOrder: in.SortOrder, InstanceID: in.InstanceID, Model: in.Model, Capabilities: caps, Inputs: in.Inputs, Stream: stream,
-		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes), Structured: in.Structured}
+		Mode: in.Mode, Notes: strings.TrimSpace(in.Notes), Structured: in.Structured, Options: in.Options}
 	if err := s.d.Config.PutWorkerModel(r.Context(), wm); err != nil {
 		s.fail(w, http.StatusBadRequest, "could not save the worker model")
 		return

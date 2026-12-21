@@ -125,8 +125,13 @@ func validStateKey(key string) bool {
 
 type openStream struct {
 	body io.ReadCloser
-	// carry holds the incomplete UTF-8 tail of the previous read so a multi-byte
-	// character is never split across two chunks handed to the plugin.
+	// b64 makes chunks arrive as base64 text instead of raw UTF-8, so binary
+	// bodies (audio files) survive the JSON boundary uncorrupted. In that mode
+	// carry holds back 1-2 bytes so every chunk except the last encodes a whole
+	// number of 3-byte groups: the base64 pieces concatenate into one valid
+	// string. In text mode carry holds the incomplete UTF-8 tail of the
+	// previous read so a multi-byte character is never split across chunks.
+	b64       bool
 	carry     []byte
 	bytes     int
 	chunks    int
@@ -416,6 +421,10 @@ type jsHTTPRequest struct {
 	URL     string                     `json:"url"`
 	Headers map[string]json.RawMessage `json:"headers"`
 	Body    string                     `json:"body"`
+	// B64 asks for the response as base64 text (http.stream only): chunks then
+	// arrive in `data` as concatenatable base64 of the raw bytes, so binary
+	// bodies such as audio files are not corrupted by UTF-8 decoding.
+	B64 bool `json:"b64,omitempty"`
 }
 
 type secretHeaderRef struct {
@@ -429,30 +438,32 @@ type secretHeaderRef struct {
 	BasicUser string `json:"basic_user"`
 }
 
-func (d *callDispatcher) parseHTTPRequest(payload []byte) (httpegress.Request, error) {
+// parseHTTPRequest checks one plugin HTTP request against the approved
+// destinations and returns it plus the base64-response flag (http.stream only).
+func (d *callDispatcher) parseHTTPRequest(payload []byte) (httpegress.Request, bool, error) {
 	if len(payload) == 0 || len(payload) > httpegress.MaxBodyBytes+httpegress.MaxHeaderBytes+httpegress.MaxURLBytes {
-		return httpegress.Request{}, ErrInvalidCall
+		return httpegress.Request{}, false, ErrInvalidCall
 	}
 	var raw jsHTTPRequest
 	if err := json.Unmarshal(payload, &raw); err != nil {
-		return httpegress.Request{}, ErrInvalidCall
+		return httpegress.Request{}, false, ErrInvalidCall
 	}
 	if raw.Method == "" {
 		raw.Method = http.MethodGet
 	}
 	u, err := url.Parse(raw.URL)
 	if err != nil || u.Scheme == "" || u.Hostname() == "" {
-		return httpegress.Request{}, ErrPermissionDenied
+		return httpegress.Request{}, false, ErrPermissionDenied
 	}
 	dest, ok := d.matchApprovedDestination(u)
 	if !ok {
-		return httpegress.Request{}, ErrPermissionDenied
+		return httpegress.Request{}, false, ErrPermissionDenied
 	}
 
 	headers := make(http.Header)
 	for name, valRaw := range raw.Headers {
 		if name == "" || strings.ContainsAny(name, "\r\n\x00") {
-			return httpegress.Request{}, ErrInvalidCall
+			return httpegress.Request{}, false, ErrInvalidCall
 		}
 		var strVal string
 		if err := json.Unmarshal(valRaw, &strVal); err == nil {
@@ -461,11 +472,11 @@ func (d *callDispatcher) parseHTTPRequest(payload []byte) (httpegress.Request, e
 		}
 		var ref secretHeaderRef
 		if err := json.Unmarshal(valRaw, &ref); err != nil || ref.Secret == "" {
-			return httpegress.Request{}, ErrInvalidCall
+			return httpegress.Request{}, false, ErrInvalidCall
 		}
 		injected, err := d.resolveSecretHeader(dest, name, ref)
 		if err != nil {
-			return httpegress.Request{}, err
+			return httpegress.Request{}, false, err
 		}
 		headers.Add(name, injected)
 	}
@@ -475,7 +486,7 @@ func (d *callDispatcher) parseHTTPRequest(payload []byte) (httpegress.Request, e
 		URL:     raw.URL,
 		Headers: headers,
 		Body:    []byte(raw.Body),
-	}, nil
+	}, raw.B64, nil
 }
 
 func (d *callDispatcher) matchApprovedDestination(u *url.URL) (ApprovedDestination, bool) {
@@ -553,7 +564,7 @@ func (d *callDispatcher) handleHTTPRequest(payload []byte) ([]byte, error) {
 	if d.httpClient == nil {
 		return nil, ErrPermissionDenied
 	}
-	req, err := d.parseHTTPRequest(payload)
+	req, _, err := d.parseHTTPRequest(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +593,7 @@ func (d *callDispatcher) handleStreamOpen(payload []byte) ([]byte, error) {
 	if openCount >= maxOpenStreams {
 		return nil, ErrHelperLimit
 	}
-	req, err := d.parseHTTPRequest(payload)
+	req, b64, err := d.parseHTTPRequest(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +609,7 @@ func (d *callDispatcher) handleStreamOpen(payload []byte) ([]byte, error) {
 	}
 	d.nextStreamID++
 	id := "stream-" + strconv.Itoa(d.nextStreamID)
-	d.streams[id] = &openStream{body: sr.Body}
+	d.streams[id] = &openStream{body: sr.Body, b64: b64}
 	d.mu.Unlock()
 
 	return json.Marshal(struct {
@@ -638,22 +649,38 @@ func (d *callDispatcher) handleStreamNext(payload []byte) ([]byte, string, error
 			return nil, "", ErrOutputLimit
 		}
 		data := append(stream.carry, buf[:n]...)
-		cut := completeUTF8Prefix(data)
-		stream.carry = append([]byte(nil), data[cut:]...)
+		var out string
+		if stream.b64 {
+			// Encode whole 3-byte groups only; the rest waits in carry so every
+			// chunk but the last is padding-free and the pieces concatenate
+			// into one valid base64 string.
+			cut := len(data) / 3 * 3
+			out = base64.StdEncoding.EncodeToString(data[:cut])
+			stream.carry = append([]byte(nil), data[cut:]...)
+		} else {
+			cut := completeUTF8Prefix(data)
+			out = string(data[:cut])
+			stream.carry = append([]byte(nil), data[cut:]...)
+		}
 		res, marshalErr := json.Marshal(struct {
 			Done bool   `json:"done"`
 			Data string `json:"data"`
-		}{Done: false, Data: string(data[:cut])})
+		}{Done: false, Data: out})
 		return res, "", marshalErr
 	}
 	if errors.Is(err, io.EOF) && len(stream.carry) > 0 {
-		// Flush a dangling partial character (invalid UTF-8 becomes U+FFFD).
+		// Flush the dangling tail: a partial UTF-8 character (invalid UTF-8
+		// becomes U+FFFD) in text mode, the final padded base64 group in b64 mode.
 		tail := stream.carry
 		stream.carry = nil
+		out := string(tail)
+		if stream.b64 {
+			out = base64.StdEncoding.EncodeToString(tail)
+		}
 		res, marshalErr := json.Marshal(struct {
 			Done bool   `json:"done"`
 			Data string `json:"data"`
-		}{Done: false, Data: string(tail)})
+		}{Done: false, Data: out})
 		return res, "", marshalErr
 	}
 	if errors.Is(err, io.EOF) {

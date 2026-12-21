@@ -190,6 +190,10 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .field label { font-weight: 500; }
 .field .hint { margin: 0; }
 .field .label { font-weight: 500; }
+/* A labelled field with buttons on the same line: the field grows and the
+   buttons align with the input, not with the label above it. */
+.field-row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: flex-end; }
+.field-row .field { flex: 1 1 200px; }
 /* Search and filter row above a list. */
 .toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; margin-bottom: var(--s4); }
 .toolbar .grow { flex: 1 1 240px; }

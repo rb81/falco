@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.8.0
+version: 1.9.0
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
@@ -87,8 +87,11 @@ options:
 // OpenAI-compatible inference plugin.
 //
 // Operations (called by Falco's inference adapter):
-//   chat        - one Chat Completions turn, streamed or not.
-//   list_models - GET {base_url}/models.
+//   chat        - one Chat Completions turn, streamed or not. A request that
+//                 asks for audio output of a speech (TTS) model is routed to
+//                 POST {base_url}/audio/speech instead, because the chat
+//                 endpoint refuses such models with a 400.
+//   list_models - GET {base_url}/models (OpenRouter: merged with its speech list).
 //   embed       - POST {base_url}/embeddings for a few texts; returns one vector per text.
 //   embedding_models - the models that look like embedding models (see below).
 //   reference_models - the model facts Falco shows (size, price, features):
@@ -107,7 +110,9 @@ options:
 // URLs; audio: streamed 24 kHz PCM16 chunks). A link to media is never
 // fetched: it is reported as an error. The reply of such a call is larger than
 // 1 MB, so it is always read with http.stream, and the core grants the larger
-// limits only to media calls.
+// limits only to media calls. Speech (TTS) models are different: they only
+// answer POST /audio/speech, which returns binary audio, so that reply is read
+// with http.stream's b64 flag and returned as one base64 audio item.
 //
 // Stream events sent with ctx.emit: {type: "text"|"reasoning", delta: string}.
 
@@ -300,6 +305,78 @@ function buildBody(input) {
 // True when the request lists the output modality (image or audio).
 function wants(input, modality) {
   return Array.isArray(input.output_modalities) && input.output_modalities.indexOf(modality) >= 0;
+}
+
+// True when the provider's own speech list contains the model. OpenRouter
+// serves its TTS models only through /audio/speech; chat/completions answers
+// them with a 400. Other providers keep the chat endpoint for audio output.
+// A failed list lookup counts as "no", so the chat endpoint's own error is
+// the one the user sees.
+async function isSpeechModel(input) {
+  if (!isOpenRouter(input.settings)) return false;
+  const res = await fetchModels(endpoint(input.settings, "/models" + SPEECH_FILTER), buildHeaders(input, "application/json"));
+  return !res.error && res.models.some(function (m) { return m.id === input.model; });
+}
+
+// The text to speak: the last non-empty user message, or all message text joined.
+function spokenText(input) {
+  let text = "";
+  for (const m of input.messages || []) {
+    if (m.role === "user" && typeof m.content === "string" && m.content.trim() !== "") text = m.content;
+  }
+  if (text === "") text = (input.messages || []).map(function (m) { return m.content || ""; }).join("\n\n").trim();
+  return text;
+}
+
+// Decodes base64 text to a byte string (one char per byte). Used only for short
+// error bodies, which are JSON, so non-ASCII bytes are not a concern here.
+function decodeB64Text(s) {
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  let acc = 0, bits = 0;
+  for (const ch of String(s)) {
+    const v = A.indexOf(ch);
+    if (v < 0) continue;
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) { bits -= 8; out += String.fromCharCode((acc >> bits) & 0xff); }
+  }
+  return out;
+}
+
+// Speaks the request's text through the audio endpoint (POST {base_url}/audio/
+// speech) and returns the sound as one audio media item. The reply is binary
+// audio, so it is read with http.stream's b64 flag: the chunks arrive as base64
+// pieces that concatenate into one valid base64 string (the core decodes it
+// strictly and sniffs the file type from the bytes).
+async function speech(input, ctx) {
+  const text = spokenText(input);
+  if (text === "") return fail("invalid_request", "an audio request needs text to speak", false);
+  const options = input.options || {};
+  const body = { model: input.model, input: text };
+  if (options.audio_voice) body.voice = String(options.audio_voice);
+  const url = endpoint(input.settings, "/audio/speech");
+  let b64 = "";
+  let res;
+  try {
+    res = await http.stream({ method: "POST", url: url, headers: buildHeaders(input, "*/*"), body: JSON.stringify(body), b64: true }, function (chunk) {
+      if (ctx.cancelled()) throw new Error("cancelled");
+      b64 += chunk;
+      if (b64.length > MEDIA_MAX_CHARS) throw new Error("audio reply too large");
+    });
+  } catch (e) {
+    return transportError(e);
+  }
+  if (res.status !== 200) {
+    // The error body came back base64 as well; decode it for the message.
+    return httpError(res.status, decodeB64Text(b64) || "no error body");
+  }
+  if (b64 === "") return fail("bad_response", "the provider returned no audio", false);
+  return {
+    message: { content: "", tool_calls: [], media: [{ kind: "audio", data: b64, description: text.slice(0, 200) }] },
+    finish_reason: "stop",
+    usage: { input_tokens: 0, output_tokens: 0 },
+  };
 }
 
 // Takes the base64 payload out of an image entry. Only data URLs are used: a
@@ -513,7 +590,9 @@ async function chatStream(input, ctx, url, body) {
 // Feature names a provider list may state; anything else is ignored.
 const PARAMS = ["tools", "tool_choice", "response_format", "structured_outputs", "strict_tool_schemas", "reasoning"];
 const INPUTS = ["text", "image", "file", "audio", "video"];
-const OUTPUTS = ["text", "image", "audio"];
+// "speech" is what OpenRouter calls a TTS model's output; Falco stores it as
+// "audio", the modality the rest of the core knows.
+const OUTPUTS = ["text", "image", "audio", "speech"];
 
 // Public list used by reference_models. Declared as a destination above.
 const REFERENCE_URL = "https://openrouter.ai/api/v1/models";
@@ -556,11 +635,28 @@ async function fetchModels(url, headers) {
     if (params.length) entry.params = params;
     const inputs = strings((m.architecture && m.architecture.input_modalities) || m.input_modalities, INPUTS);
     if (inputs.length) entry.inputs = inputs;
-    const outputs = strings((m.architecture && m.architecture.output_modalities) || m.output_modalities, OUTPUTS);
+    const rawOutputs = strings((m.architecture && m.architecture.output_modalities) || m.output_modalities, OUTPUTS);
+    const outputs = [...new Set(rawOutputs.map((o) => (o === "speech" ? "audio" : o)))];
     if (outputs.length) entry.outputs = outputs;
     models.push(entry);
   }
   return { models: models };
+}
+
+// Merges model lists by id, keeping the first entry for each id and capping the
+// result at MAX_MODELS.
+function mergeModels(lists) {
+  const seen = new Set();
+  const out = [];
+  for (const list of lists) {
+    for (const m of list) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      out.push(m);
+      if (out.length >= MAX_MODELS) return out;
+    }
+  }
+  return out;
 }
 
 // True when a model entry already carries a context size or a price, so the
@@ -582,11 +678,15 @@ function embeddingModels(models) {
   return { models: hits.length > 0 ? hits : models };
 }
 
-// True when the base URL points at OpenRouter, which has a dedicated list of
-// its embedding models.
+// True when the base URL points at OpenRouter, which has dedicated lists of
+// its embedding and speech models.
 function isOpenRouter(settings) {
   return /^https:\/\/openrouter\.ai(\/|$)/i.test(String(settings.base_url));
 }
+
+// OpenRouter serves its speech (TTS) models only with this output_modalities
+// filter; the default /models list leaves them out.
+const SPEECH_FILTER = "?output_modalities=speech";
 
 // Checks an embed request. Returns an error object, or null when acceptable.
 function checkEmbed(input) {
@@ -650,9 +750,16 @@ export default {
   },
 
   // Sends one chat turn and returns the neutral response or an error object.
+  // A request for audio output of a speech (TTS) model goes to the audio
+  // endpoint instead: chat/completions refuses such models with a 400.
   async chat(input, ctx) {
     const problem = checkRequest(input);
     if (problem) return problem;
+    if (wants(input, "audio") && await isSpeechModel(input)) {
+      const spoken = await speech(input, ctx);
+      if (spoken.error) log.warn("speech failed", { code: spoken.error.code });
+      return spoken;
+    }
     const body = JSON.stringify(buildBody(input));
     if (body.length > MAX_BODY_CHARS) return fail("request_too_large", "request body exceeds 1 MB", false);
     const url = endpoint(input.settings, "/chat/completions");
@@ -663,29 +770,43 @@ export default {
     return result;
   },
 
-  // Lists model IDs offered by the endpoint (GET {base_url}/models).
+  // Lists model IDs offered by the endpoint (GET {base_url}/models). For
+  // OpenRouter the speech (TTS) models are merged in, because the provider
+  // serves them only with an output_modalities filter.
   async list_models(input) {
-    return fetchModels(endpoint(input.settings, "/models"), buildHeaders(input, "application/json"));
+    const own = await fetchModels(endpoint(input.settings, "/models"), buildHeaders(input, "application/json"));
+    if (own.error) return own;
+    if (isOpenRouter(input.settings)) {
+      const speech = await fetchModels(endpoint(input.settings, "/models" + SPEECH_FILTER), buildHeaders(input, "application/json"));
+      if (!speech.error) return { models: mergeModels([own.models, speech.models]) };
+    }
+    return own;
   },
 
   // Returns the model facts Falco shows next to a model name. The provider's
   // own list comes first (GET {base_url}/models, with the key, like
-  // list_models). OpenRouter's public list is the fallback when the provider
-  // cannot answer, and it also fills in sizes and prices when the provider's
-  // list has none (OpenAI's does not). The public request never carries the API
-  // key: the key is bound to the Base URL only. If both lists fail, the
-  // provider's error is returned, because that is the one the user can fix.
+  // list_models; for OpenRouter merged with its speech list). OpenRouter's
+  // public list is the fallback when the provider cannot answer, and it also
+  // fills in sizes and prices when the provider's list has none (OpenAI's does
+  // not). The public request never carries the API key: the key is bound to
+  // the Base URL only. If both lists fail, the provider's error is returned,
+  // because that is the one the user can fix.
   async reference_models(input) {
     const own = await fetchModels(endpoint(input.settings, "/models"), buildHeaders(input, "application/json"));
-    const ownModels = own.error ? [] : own.models;
-    if (ownModels.length > 0 && ownModels.every(hasFacts)) return own;
+    const ownSpeech = isOpenRouter(input.settings)
+      ? await fetchModels(endpoint(input.settings, "/models" + SPEECH_FILTER), buildHeaders(input, "application/json"))
+      : null;
+    const ownModels = own.error ? [] : mergeModels([own.models, ownSpeech && !ownSpeech.error ? ownSpeech.models : []]);
+    if (ownModels.length > 0 && ownModels.every(hasFacts)) return { models: ownModels.slice(0, MAX_MODELS) };
     const pub = await fetchModels(REFERENCE_URL, { Accept: "application/json" });
-    if (pub.error) {
-      log.warn("public model list unavailable", { code: pub.error.code });
-      return ownModels.length > 0 ? own : own.error ? own : pub;
+    const pubSpeech = await fetchModels(REFERENCE_URL + SPEECH_FILTER, { Accept: "application/json" });
+    if (pub.error && pubSpeech.error) {
+      log.warn("public model list unavailable", { code: pub.error && pub.error.code });
+      return ownModels.length > 0 ? { models: ownModels } : own.error ? own : pub;
     }
+    const pubModels = mergeModels([pub.error ? [] : pub.models, pubSpeech.error ? [] : pubSpeech.models]);
     const ids = new Set(ownModels.map((m) => m.id));
-    const merged = ownModels.concat(pub.models.filter((m) => !ids.has(m.id)));
+    const merged = ownModels.concat(pubModels.filter((m) => !ids.has(m.id)));
     return { models: merged.slice(0, MAX_MODELS) };
   },
 };

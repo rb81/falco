@@ -42,6 +42,9 @@ async function workersTab(box) {
         ["Takes in", list(w.inputs) + (w.built_in ? " (images if the chat model reads them)" : "")],
         ["Makes", list(w.capabilities)],
       ];
+      if (!w.built_in && (w.capabilities || []).includes("audio") && w.options && w.options.audio_voice) {
+        rows.push(["Voice", String(w.options.audio_voice)]);
+      }
       const status = [w.built_in ? pill("Built-in", "ok") : null, models.worker_models[0] === w ? pill("Default", "info") : null];
       return card({ title: w.name, hint: w.built_in ? w.notes || "" : "", status,
         body: [settingsFacts(rows), missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null],
@@ -119,6 +122,12 @@ async function workersTab(box) {
         if (touched || !info.features) return;
         mode.value = made.some((k) => k !== "text") ? "one-shot" : (info.features.tools ? "agent" : "one-shot");
       });
+      // The voice an audio preset speaks with (the provider option audio_voice,
+      // saved in the preset's options). Shown only while Audio is ticked.
+      const voice = input("text", (cur && cur.options && cur.options.audio_voice) || "", { maxlength: 64, placeholder: "alloy" });
+      const voiceRow = field("Voice", voice, "Voice name sent with audio requests, for example alloy. Leave empty for the provider's default. Only used when the preset makes audio.");
+      const syncVoice = () => { voiceRow.hidden = !outAudio.box.checked; };
+      outAudio.box.addEventListener("change", syncVoice);
       const notes = textarea(cur ? (cur.notes || "") : "", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
       const out = slotEl();
       const label = () => (test.value ? (cur ? "Test and save changes" : "Test and save") : (cur ? "Save changes" : "Save"));
@@ -127,10 +136,11 @@ async function workersTab(box) {
       const anyway = button("Save without this check", () => submit(true));
       anyway.hidden = true;
       const staleNote = outdated.length ? h("p", { class: "notice warn", role: "status" }, "A provider is out of date (" + outdated.map((p) => p.name).join(", ") + "), which can stop images and audio working. Close this and press Update next to it under Models first.") : null;
-      const f = h("form", { class: "dialog-body" }, staleNote, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el, mediaNote,
-        field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back."),
-        field("What it takes in", h("div", { class: "check-row" }, inImage.el, inAudio.el), "Text is always accepted. Tick Images or Audio if this model can read them. The agent only hands a worker the images or audio it can take."),
+      const f = h("form", { class: "dialog-body" }, staleNote, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el,
         field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them. Files are saved with the task result and shown in the chat and on the task page. These presets are always one-shot, and the model check is skipped because it would create a file and may cost money."),
+        mediaNote, voiceRow,
+        field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back. Presets that make images or audio are always one-shot."),
+        field("What it takes in", h("div", { class: "check-row" }, inImage.el, inAudio.el), "Text is always accepted. Tick Images or Audio if this model can read them. The agent only hands a worker the images or audio it can take."),
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
         field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."),
         settingRow("Test the model before saving", "The check sends two short requests. Turn it off for slow models, such as deep research, that cannot answer quickly.", test.el), out,
@@ -140,6 +150,12 @@ async function workersTab(box) {
         const caps = [outText.box.checked && "text", outImage.box.checked && "image", outAudio.box.checked && "audio"].filter(Boolean);
         if (!caps.length) { setSlot(out, errorNote("Choose at least one thing the model makes.")); return; }
         const v = Object.assign(pk.get(), { mode: mode.value, notes: notes.value, structured: structured.value, capabilities: caps, inputs: [inImage.box.checked && "image", inAudio.box.checked && "audio"].filter(Boolean) });
+        // The voice goes into the preset's options; with Audio unticked or the
+        // box empty, no voice is sent and the provider default applies.
+        const opts = Object.assign({}, cur && cur.options);
+        if (outAudio.box.checked && voice.value.trim() !== "") opts.audio_voice = voice.value.trim();
+        else delete opts.audio_voice;
+        if (Object.keys(opts).length > 0) v.options = opts;
         if (makesMedia()) v.mode = "one-shot";
         if (cur) v.sort_order = cur.sort_order || 0;
         if (!nm.value.trim() || !v.model) { setSlot(out, errorNote("Enter a name and a model.")); return; }
@@ -152,6 +168,7 @@ async function workersTab(box) {
       }
       f.addEventListener("submit", (e) => { e.preventDefault(); submit(false); });
       syncMedia();
+      syncVoice();
       return f;
     }, true);
     if (done) { toast(cur ? "Preset updated." : "Preset saved."); render(); }

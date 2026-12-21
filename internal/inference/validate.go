@@ -302,6 +302,19 @@ func validateOptional(req *Request, meta *pluginmeta.Metadata) error {
 	return nil
 }
 
+// ValidateOptions checks a saved options object against the plugin's declared
+// option schema. The settings pages call it before saving a model or preset,
+// so a typo is refused at save time instead of failing every worker call.
+func ValidateOptions(raw json.RawMessage, meta *pluginmeta.Metadata) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if !hasDeclared(meta.Supports, "options") {
+		return unsupported("options in supports")
+	}
+	return validateOptions(raw, meta)
+}
+
 // validateOptions checks the options object against the schema the plugin declared.
 func validateOptions(raw json.RawMessage, meta *pluginmeta.Metadata) error {
 	if len(raw) > MaxOptionsBytes || !isJSONObject(raw) {

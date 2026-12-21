@@ -37,7 +37,11 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
   `{"secret":"password","basic_user":"name"}`: Go builds
   `Basic base64(name:secret)` itself, so the plugin never sees the password.
   `basic_user` cannot contain `:` or control characters and cannot be combined
-  with `prefix` or `suffix`. Redirects are rejected.
+  with `prefix` or `suffix`. Redirects are rejected. Bodies cross the boundary
+  as text, so a binary reply (an audio file) arrives corrupted; pass
+  `b64: true` in the `http.stream` request to receive the chunks as base64
+  instead: every chunk except the last encodes whole 3-byte groups, so the
+  pieces concatenate into one valid base64 string of the raw bytes.
 - `tcp.open({socket})`: opens a TLS-protected text socket the plugin's
   metadata declares by name (see [plugin metadata](plugin-metadata.md)). The
   core fixes host, port and mode (`tls` from the first byte, or `starttls`)
