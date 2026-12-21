@@ -38,11 +38,17 @@ function makeHttp(handlers) {
 
 const OR = "https://openrouter.ai/api/v1";
 const ctx = { cancelled: () => false, emit: () => {} };
+// Media-call messages carry their labels in the text ("Goal:\n…"), as the
+// codec's media compatibility rule builds them.
 const input = {
   settings: { base_url: OR },
   configured_secrets: ["api_key"],
   model: "elevenlabs/eleven-v4",
-  messages: [{ role: "user", content: "Hello there" }],
+  messages: [
+    { role: "system", content: "You are a helpful worker." },
+    { role: "user", content: "Goal:\nSay hello to the listener" },
+    { role: "user", content: "Instructions:\nBe brief and cheerful" },
+  ],
   max_output_tokens: 256,
   stream: false,
   output_modalities: ["audio"],
@@ -112,11 +118,13 @@ const AUDIO_CHAT_MODEL = { id: "openai/gpt-audio", architecture: { input_modalit
     check(http.calls.stream.length === 1 && http.calls.stream[0].url === OR + "/audio/speech", "routed to /audio/speech, got " + JSON.stringify(http.calls.stream.map((c) => c.url)));
     check(http.calls.stream[0].b64 === true, "stream asked for b64");
     const sent = JSON.parse(http.calls.stream[0].body);
-    check(sent.model === "elevenlabs/eleven-v4" && sent.input === "Hello there" && sent.voice === "alloy", "audio body has model, text and voice: " + JSON.stringify(sent));
+    // The spoken text is the goal plus instructions without the "Goal:"/"Instructions:" labels.
+    check(sent.model === "elevenlabs/eleven-v4" && sent.input === "Say hello to the listener\n\nBe brief and cheerful" && sent.voice === "alloy",
+      "audio body has model, unlabeled text and voice: " + JSON.stringify(sent));
     check(http.calls.request.every((r) => !String(r.url).includes("chat/completions")), "chat/completions not used");
     const media = res.message.media[0];
     check(res.message.content === "" && res.finish_reason === "stop", "empty text reply with stop");
-    check(media.kind === "audio" && media.description === "Hello there" && media.data !== undefined, "audio media item with the text as description");
+    check(media.kind === "audio" && media.description === "Say hello to the listener\n\nBe brief and cheerful" && media.data !== undefined, "audio media item with the unlabeled text as description");
     const back = Buffer.from(media.data, "base64");
     check(back.equals(PAYLOAD), "base64 media decodes to the exact binary bytes");
   }

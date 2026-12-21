@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.9.1
+version: 1.9.2
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
@@ -90,9 +90,12 @@ options:
 //   chat        - one Chat Completions turn, streamed or not. A request that
 //                 asks for audio output of a speech (TTS) model is routed to
 //                 POST {base_url}/audio/speech instead, because the chat
-//                 endpoint refuses such models with a 400. The binary reply
-//                 may be bare PCM (OpenRouter's default), which is returned
-//                 with format "pcm16" so the core can wrap it into a WAV.
+//                 endpoint refuses such models with a 400. Only the user
+//                 message text is spoken, with the media call's text labels
+//                 ("Goal:", "Instructions:", …) stripped so the model does not
+//                 read them aloud. The binary reply may be bare PCM
+//                 (OpenRouter's default), which is returned with format
+//                 "pcm16" so the core can wrap it into a WAV.
 //   list_models - GET {base_url}/models (OpenRouter: merged with its speech list).
 //   embed       - POST {base_url}/embeddings for a few texts; returns one vector per text.
 //   embedding_models - the models that look like embedding models (see below).
@@ -320,14 +323,18 @@ async function isSpeechModel(input) {
   return !res.error && res.models.some(function (m) { return m.id === input.model; });
 }
 
-// The text to speak: the last non-empty user message, or all message text joined.
+// The text to speak: the user messages joined in order. Media calls label
+// those messages in their text ("Goal:\n…", "Instructions:\n…", …), so the
+// labels are stripped here — otherwise the speech model reads "Goal" aloud.
+const SPEECH_LABEL = /^(Goal|Instructions|Current context|Skill|Skill preferences):\n?/i;
 function spokenText(input) {
-  let text = "";
+  const parts = [];
   for (const m of input.messages || []) {
-    if (m.role === "user" && typeof m.content === "string" && m.content.trim() !== "") text = m.content;
+    if (m.role !== "user" || typeof m.content !== "string") continue;
+    const c = m.content.replace(SPEECH_LABEL, "").trim();
+    if (c !== "") parts.push(c);
   }
-  if (text === "") text = (input.messages || []).map(function (m) { return m.content || ""; }).join("\n\n").trim();
-  return text;
+  return parts.join("\n\n");
 }
 
 // Decodes base64 text to a byte string (one char per byte). Used only for short

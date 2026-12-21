@@ -98,7 +98,9 @@ there, and reads the binary reply with `http.stream`'s `b64` flag (see
 media shape: a container format (mp3, wav, ...) goes as one base64 blob for the
 core to sniff, while bare PCM (OpenRouter's default, `audio/pcm;rate=24000`)
 goes as `format: "pcm16"` with the header's sample rate, which the core wraps
-into a WAV — raw PCM has no magic bytes to sniff. The voice comes from the
+into a WAV — raw PCM has no magic bytes to sniff. Only the user message text
+is spoken, with the media call's text labels (`Goal:`, `Instructions:`, …)
+stripped so the model does not read them aloud. The voice comes from the
 preset's `options.audio_voice`.
 
 `reference_models` also reports each model's `outputs` (`text`, `image`,
