@@ -754,3 +754,37 @@ func decodeStrictOutput(t *testing.T, raw []byte, target any) {
 		t.Fatalf("decode backend output: %v: %s", err, raw)
 	}
 }
+
+// TestFilesBackendCheckUsesLightProbe checks the owner's connection test asks only about the root
+// folder (Depth 0), succeeds on any 207 answer, and reports a bad login as an auth failure.
+func TestFilesBackendCheckUsesLightProbe(t *testing.T) {
+	var depth atomic.Value
+	backend, _ := testBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		depth.Store(r.Header.Get("Depth"))
+		if _, _, ok := r.BasicAuth(); !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = w.Write([]byte(`<d:multistatus xmlns:d="DAV:"></d:multistatus>`))
+	}))
+	wrapped, err := NewFilesBackend("acct", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wrapped.Check(context.Background(), "acct"); err != nil {
+		t.Fatalf("check failed: %v", err)
+	}
+	if depth.Load() != "0" {
+		t.Fatalf("depth %v, want 0", depth.Load())
+	}
+
+	denied, _ := testBackend(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	wrapped, _ = NewFilesBackend("acct", denied)
+	if err := wrapped.Check(context.Background(), "acct"); !errors.Is(err, files.ErrPeerAuthFailed) {
+		t.Fatalf("want auth failure, got %v", err)
+	}
+}

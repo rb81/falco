@@ -380,3 +380,19 @@ func (f *fakeFileConnector) Connect(context.Context, string, string) error { ret
 
 // ForgetIdentity does nothing.
 func (f *fakeFileConnector) ForgetIdentity(context.Context, string) error { return nil }
+
+// TestAddHTTPSCompletesBareAddress checks a typed address without a scheme gets https:// and that
+// other settings and addresses with a scheme are left alone.
+func TestAddHTTPSCompletesBareAddress(t *testing.T) {
+	meta := pluginmeta.Metadata{Settings: []pluginmeta.Setting{{Name: "addr", Type: "url"}, {Name: "name", Type: "string"}}}
+	settings := map[string]any{"addr": " webdav.example.com/Files ", "name": "x"}
+	addHTTPS(meta, settings)
+	if settings["addr"] != "https://webdav.example.com/Files" || settings["name"] != "x" {
+		t.Fatalf("got %v", settings)
+	}
+	settings = map[string]any{"addr": "http://a.example.com"}
+	addHTTPS(meta, settings)
+	if settings["addr"] != "http://a.example.com" {
+		t.Fatalf("scheme must be kept: %v", settings)
+	}
+}

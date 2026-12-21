@@ -26,7 +26,7 @@ w.api = async (m, p, b) => {
   if (m === "GET" && p === "/api/file-accounts") return { ok: true, data: {
     "file-accounts": accounts, default_access: "read",
     access_levels: [{ name: "read", label: "Read only", description: "Read." }, { name: "full", label: "Full", description: "Everything." }],
-    plugins: [{ id: "sftp", name: "SFTP files", settings: [{ name: "host", label: "Server host", type: "string", required: true }, { name: "password", label: "Password", type: "secret", required: true }] }] } };
+    plugins: [{ id: "sftp", name: "SFTP files", settings: [{ name: "host", label: "Server host", type: "string", required: true }, { name: "password", label: "Password", type: "secret", required: true }, { name: "root_url", label: "Server address", type: "url" }, { name: "folder", label: "Folder (optional)", type: "string" }] }] } };
   if (p.endsWith("/test-connection")) return testReplies.shift();
   if (m === "POST" && p === "/api/file-accounts") { accounts = [{ id: "one", name: "One", plugin_id: "sftp", enabled: true, access: "read", settings: { host: "h" }, health: { state: "ok" } }]; return { ok: true, status: 201, data: {} }; }
   return { ok: true, data: {} };
@@ -42,6 +42,8 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   await wait();
   const dlg = w.document.querySelector("dialog");
   must(dlg && dlg.textContent.includes("Server host") && dlg.textContent.includes("Type"), "form lacks type or plugin settings: " + (dlg && dlg.textContent));
+  must(!dlg.querySelector("input[type=url]"), "a url setting must be a text box so a bare host is not refused by the browser");
+  must(!/\(optional\)\s*\(optional\)/.test(dlg.textContent), "optional suffix is doubled: " + dlg.textContent);
   must(!dlg.textContent.includes("Approve") && !dlg.textContent.includes("Revoke"), "approval wording is back");
   const inputs = dlg.querySelectorAll("input");
   const set = (el, v) => { el.value = v; };

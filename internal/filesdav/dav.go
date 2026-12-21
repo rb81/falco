@@ -247,6 +247,38 @@ func (b *Backend) List(ctx context.Context, folder string, limit int) (Listing, 
 	return listing, nil
 }
 
+// Probe asks the server about the root collection itself (Depth 0) and succeeds on any 207 answer.
+// It reads no listing, so the connection test depends only on reaching the server, logging in and
+// finding the folder, not on how the server formats or sizes its folder contents.
+func (b *Backend) Probe(ctx context.Context) error {
+	rawURL, pathValue, err := b.target("", true, true)
+	if err != nil {
+		return err
+	}
+	headers, err := b.requestHeaders(http.Header{
+		"Depth":        {"0"},
+		"Content-Type": {"application/xml; charset=utf-8"},
+	})
+	if err != nil {
+		return err
+	}
+	authorization, err := b.authorization("PROPFIND", pathValue, "")
+	if err != nil {
+		return err
+	}
+	response, err := b.client.DoStreamAuthorized(ctx, authorization, httpegress.Request{
+		Method: "PROPFIND", URL: rawURL, Headers: headers, Body: []byte(propfindBodyXML),
+	})
+	if err != nil {
+		return mapTransportError(ctx, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusMultiStatus {
+		return statusError(response.StatusCode)
+	}
+	return nil
+}
+
 // OpenDownload opens a bounded full-resource stream, optionally conditioned on
 // a strong entity tag. The caller must close the returned Body.
 func (b *Backend) OpenDownload(ctx context.Context, relativePath, expectedETag string) (*Download, error) {

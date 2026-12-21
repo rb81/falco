@@ -29,7 +29,10 @@ exact destination under that same origin and root. Response `href` values are
 checked against the configured origin and root before becoming locators.
 
 In the app the single setting is the server address. A bare host such as
-`webdav.example.com` is accepted (`https://` is added), a folder may follow it,
+`webdav.example.com` is accepted (the web layer adds `https://`; the address
+box is a plain text input so the browser does not refuse it). The connection
+test is one light `Depth: 0` request to the root (`FilesBackend.Check`), so it
+does not depend on how big or how formatted the folder listing is, a folder may follow it,
 and plain `http://` is refused with a reason. The app's target policy canonicalizes the HTTPS origin and collection path
 before review. The owner must explicitly choose whether this grant may reach
 private-network addresses; the choice is stored with the instance, backend,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"falco/internal/files"
 	"falco/internal/pluginmeta"
@@ -146,6 +147,23 @@ func (s *Server) fileConnectFailure(w http.ResponseWriter, err error) {
 	}
 }
 
+// addHTTPS completes a typed server address that has no scheme by putting "https://" in front, so the
+// owner can type just "webdav.example.com". Only url-type settings are touched, and an address that
+// already names a scheme (even a refused one such as http://) is left for the normal checks to explain.
+func addHTTPS(meta pluginmeta.Metadata, settings map[string]any) {
+	for _, st := range meta.Settings {
+		if st.Type != "url" {
+			continue
+		}
+		v, ok := settings[st.Name].(string)
+		if v = strings.TrimSpace(v); ok && v != "" && !strings.Contains(v, "://") {
+			settings[st.Name] = "https://" + v
+		} else if ok {
+			settings[st.Name] = v
+		}
+	}
+}
+
 // fileConnector returns the connector or answers 501 when this build has none.
 func (s *Server) fileConnector(w http.ResponseWriter) (FileConnector, bool) {
 	if s.d.FileConnector == nil {
@@ -177,6 +195,7 @@ func (s *Server) testFileConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	addHTTPS(p.Meta, in.Settings)
 	if err := conn.Test(r.Context(), files.ConnectionTest{Plugin: p, AccountID: in.ID, Settings: in.Settings, Identity: in.ConfirmIdentity}); err != nil {
 		s.fileConnectFailure(w, err)
 		return
@@ -217,6 +236,7 @@ func (s *Server) createFileAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// The owner typed the address, so a private-network address is allowed; plain HTTP never is.
 	private := true
+	addHTTPS(p.Meta, in.Settings)
 	if msg, ok := checkDestinations(p.Meta, in.Settings, false, private); !ok {
 		s.fail(w, http.StatusBadRequest, msg)
 		return
@@ -295,6 +315,7 @@ func (s *Server) updateFileAccount(w http.ResponseWriter, r *http.Request) {
 				secrets[st.Name] = true
 			}
 		}
+		addHTTPS(p.Meta, in.Settings)
 		settings := map[string]any{}
 		for k, v := range cur.Settings {
 			// Stored values the schema does not declare (such as a saved SFTP fingerprint) are not

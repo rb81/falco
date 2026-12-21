@@ -44,7 +44,9 @@ async function fileAccountsTab(box, page) {
     }
     const secret = st.type === "secret";
     const initial = secret ? "" : current == null ? (st.default == null ? "" : String(st.default)) : String(current);
-    const inp = input(secret ? "password" : st.type === "url" ? "url" : "text", initial, { autocomplete: secret ? "new-password" : "off" });
+    const inp = input(secret ? "password" : "text", initial, st.type === "url"
+      // A text box, not type=url: the browser would refuse a bare host such as "webdav.example.com" before Falco could add https://.
+      ? { autocomplete: "off", inputmode: "url", spellcheck: "false" } : { autocomplete: secret ? "new-password" : "off" });
     return { el: field(st.label + optional, inp, secret && current ? "Saved. Leave empty to keep it." : st.help), read: () => inp.value.trim(), name: st.name, type: st.type };
   }
 

@@ -44,6 +44,23 @@ func NewFilesBackend(instanceID string, backend *Backend) (*FilesBackend, error)
 	return &FilesBackend{instanceID: instanceID, backend: backend}, nil
 }
 
+// Check is the owner's connection test: one light request to the root folder. Like Execute it is
+// one-shot and closes the backend. Failures are mapped to the fixed owner-facing categories.
+func (a *FilesBackend) Check(ctx context.Context, instanceID string) error {
+	backend, err := a.takeBackend()
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+	if ctx == nil || instanceID != a.instanceID {
+		return files.ErrInvalidArguments
+	}
+	if err := backend.Probe(ctx); err != nil {
+		return peerError(ctx, err)
+	}
+	return nil
+}
+
 // Execute performs one validated files operation using only adapter-resolved
 // references. The wrapper is one-shot and closes its underlying backend.
 func (a *FilesBackend) Execute(ctx context.Context, request files.BackendRequest) (json.RawMessage, error) {
@@ -727,6 +744,7 @@ func marshalFilesOutput(value any) (json.RawMessage, error) {
 
 // Compile-time assertion that the wrapper satisfies the generic host contract.
 var _ files.Backend = (*FilesBackend)(nil)
+var _ files.ConnectionChecker = (*FilesBackend)(nil)
 
 // peerError turns a connection failure into one of the fixed categories the owner can be told about,
 // so a failed check says what to fix. It never carries server text, URLs or credentials.
