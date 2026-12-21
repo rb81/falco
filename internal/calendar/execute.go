@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"falco/internal/cards"
@@ -321,7 +322,7 @@ func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []
 		Attendees   []Attendee `json:"attendees"`
 	}
 	if err := decodeStrict(args, &in); err != nil {
-		return nil, invalid("%v", err)
+		return nil, argError(err)
 	}
 	if !validHref(in.CalendarID) {
 		return nil, invalid("calendar_id is not valid")
@@ -351,6 +352,14 @@ func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []
 		}
 		res := map[string]any{"event": created}
 		if len(atts) > 0 {
+			// A server that drops ATTENDEE lines on a write (some do) must not
+			// be reported as having sent invitations: say so plainly.
+			if missing := missingAttendees(atts, created.Attendees); len(missing) > 0 {
+				res["warning"] = "the event was saved, but the server dropped attendee " +
+					strings.Join(missing, ", ") + "; no invitation was sent for them"
+				res["invitations"] = "NOT sent: the server dropped the attendees"
+				return res, nil
+			}
 			res["invitations"] = c.sendRequest(ctx, inst, rt, created, atts)
 		}
 		return res, nil
@@ -381,7 +390,10 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 		ETag    string  `json:"etag"`
 		Changes Changes `json:"changes"`
 	}
-	if err := decodeStrict(args, &in); err != nil || !validHref(in.ID) {
+	if err := decodeStrict(args, &in); err != nil {
+		return nil, argError(err)
+	}
+	if !validHref(in.ID) {
 		return nil, invalid("id and changes are required")
 	}
 	if err := checkETag(in.ETag); err != nil {
@@ -412,6 +424,16 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 		}
 		c.dropCached(ctx, inst.ID, in.ID)
 		res := map[string]any{"event": ev}
+		if rt.organizer != "" && in.Changes.Attendees != nil {
+			// Same rule as on create: attendees the server dropped are reported,
+			// not claimed as invited.
+			if missing := missingAttendees(*in.Changes.Attendees, ev.Attendees); len(missing) > 0 {
+				res["warning"] = "the event was saved, but the server dropped attendee " +
+					strings.Join(missing, ", ") + "; no invitation was sent for them"
+				res["invitations"] = "NOT sent: the server dropped the attendees"
+				return res, nil
+			}
+		}
 		if rt.organizer != "" && len(ev.Attendees) > 0 {
 			res["invitations"] = c.sendRequest(ctx, inst, rt, ev, ev.Attendees)
 		}
@@ -432,7 +454,7 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 	recips := cur.Attendees
 	if in.Changes.Attendees != nil {
 		if !owner {
-			return nil, invalid("only the organizer can change the attendees of this event")
+			return nil, fmt.Errorf("%w (the event is organized by %s)", ErrNotOrganizer, boundedDetail(cur.Organizer))
 		}
 		recips = *in.Changes.Attendees
 	}

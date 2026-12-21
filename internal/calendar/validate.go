@@ -8,7 +8,9 @@ package calendar
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -113,6 +115,25 @@ func decodeStrict(raw []byte, v any) error {
 // invalid builds an ErrInvalidArguments error with a short reason.
 func invalid(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidArguments, fmt.Sprintf(format, a...))
+}
+
+// argError turns a JSON decoding failure into an argument error. A common model
+// slip is an array- or object-typed argument sent as a string that holds JSON,
+// so that case gets a message that says what to send instead of a raw
+// unmarshal error.
+func argError(err error) error {
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) && te.Value == "string" && te.Field != "" {
+		kind := "an array"
+		if te.Type != nil {
+			switch te.Type.Kind() {
+			case reflect.Map, reflect.Struct:
+				kind = "an object"
+			}
+		}
+		return invalid("%s must be %s, not a string holding JSON", te.Field, kind)
+	}
+	return invalid("%v", err)
 }
 
 // validHref reports whether s is a safe server path usable as a calendar or event id.
@@ -289,6 +310,23 @@ func knownWord(s string, allowed ...string) string {
 		}
 	}
 	return ""
+}
+
+// missingAttendees lists the requested attendees the stored event does not
+// carry, by address. Both lists hold normalized addresses. A server that drops
+// ATTENDEE lines on a write must not be reported as having sent invitations.
+func missingAttendees(want, got []Attendee) []string {
+	have := map[string]bool{}
+	for _, a := range got {
+		have[a.Email] = true
+	}
+	var out []string
+	for _, a := range want {
+		if !have[a.Email] {
+			out = append(out, a.Email)
+		}
+	}
+	return out
 }
 
 // validateNewEvent checks the fields of an event to be created.

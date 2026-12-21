@@ -70,6 +70,10 @@ var (
 	ErrToolChanged = errors.New("calendar: tool definition changed since approval")
 	// ErrInvalidArguments means the arguments do not match the tool's schema.
 	ErrInvalidArguments = errors.New("calendar: invalid arguments")
+	// ErrNotOrganizer means the event is organized by someone else, so the
+	// adapter will not change its attendees or send invitations for it. It is
+	// an authorization failure, not a bad-arguments failure.
+	ErrNotOrganizer = errors.New("calendar: only the organizer can change the attendees of this event")
 )
 
 // Options tune a Client. Zero values select safe defaults.

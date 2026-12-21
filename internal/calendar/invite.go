@@ -146,12 +146,15 @@ func (c *Client) findRoute(ctx context.Context, inst plugins.Instance, st Settin
 
 // ownsEvent tells whether the user is the organizer of an event. Only the
 // organizer sends invitations; an event someone else invited the user to is
-// left to the server and is not gated.
+// left to the server and is not gated. When the address the server uses for
+// the user is not known yet (or was never found), the check looks again
+// before deciding, so a server that names the account only at its root, or a
+// settings change, does not orphan events the integration itself created.
 func (c *Client) ownsEvent(ctx context.Context, inst plugins.Instance, st Settings, ev Event) bool {
 	if ev.Organizer == "" {
 		return true
 	}
-	if st.ServerSends == SendsUnknown {
+	if st.ServerSends == SendsUnknown || st.Organizer == "" {
 		if _, _, err := c.probe(ctx, inst); err == nil {
 			st, _ = c.Settings(ctx, inst.ID)
 		}
@@ -405,7 +408,7 @@ func (c *Client) settle(ctx context.Context, a Action, res any, err error) {
 		_, _ = c.opts.DB.ExecContext(ctx, `UPDATE calendar_actions SET state = 'held', updated_at = ? WHERE id = ? AND state = 'running'`, nowText(time.Now()), a.ID)
 		return
 	case errors.Is(err, ErrContactBlocked), errors.Is(err, ErrInvitesOff), errors.Is(err, ErrNoInviteRoute),
-		errors.Is(err, ErrToolDenied), errors.Is(err, ErrDisabled):
+		errors.Is(err, ErrToolDenied), errors.Is(err, ErrDisabled), errors.Is(err, ErrNotOrganizer):
 		state, detail = StateBlocked, err.Error()
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrConflict):
 		state, detail = StateStale, "the event changed or is gone: "+err.Error()

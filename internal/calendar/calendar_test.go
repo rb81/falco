@@ -64,6 +64,13 @@ type fakeCalDAV struct {
 	// noRoot makes the server root answer 404 while the principal path under
 	// /dav/principals/user/ still works (as Fastmail does).
 	noRoot bool
+	// uidNames files a PUT object under a name derived from its UID instead of
+	// the requested href, and answers a GET of any other href with an empty 200
+	// reply (as Zoho does).
+	uidNames bool
+	// stripPeople drops ORGANIZER and ATTENDEE lines on a write and names the
+	// account as organizer instead (as Zoho does with foreign organizers).
+	stripPeople bool
 	// scheduling makes the server advertise automatic scheduling and name
 	// the user's mailto address, as a server that sends invitations does.
 	scheduling bool
@@ -109,6 +116,12 @@ func (f *fakeCalDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		o, ok := f.objects[path]
 		if !ok {
+			if f.uidNames {
+				// Zoho answers a GET of an object it filed elsewhere with an
+				// empty 200 reply rather than a 404.
+				w.WriteHeader(200)
+				return
+			}
 			w.WriteHeader(404)
 			return
 		}
@@ -116,7 +129,20 @@ func (f *fakeCalDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/calendar")
 		_, _ = io.WriteString(w, o.text)
 	case "PUT":
-		o, exists := f.objects[path]
+		text := string(body)
+		store := path
+		if f.uidNames {
+			// r.URL.Path is decoded, so the object is kept under its decoded
+			// name; report encodes hrefs again, as a real server does.
+			if uid := uidOf(text); uid != "" {
+				dir := path[:strings.LastIndex(path, "/")+1]
+				store = dir + uid + ".ics"
+			}
+		}
+		if f.stripPeople {
+			text = stripPeopleLines(text, testUser)
+		}
+		o, exists := f.objects[store]
 		if r.Header.Get("If-None-Match") == "*" && exists {
 			w.WriteHeader(412)
 			return
@@ -126,7 +152,7 @@ func (f *fakeCalDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.next++
-		f.objects[path] = &object{text: string(body), etag: f.next}
+		f.objects[store] = &object{text: text, etag: f.next}
 		w.WriteHeader(201)
 	case "DELETE":
 		o, exists := f.objects[path]
@@ -210,7 +236,8 @@ func (f *fakeCalDAV) report(w http.ResponseWriter, path, body string) {
 	var out []string
 	for _, h := range hrefs {
 		o := f.objects[h]
-		href := h
+		// Hrefs in a multistatus are URL-encoded, as real servers emit them.
+		href := strings.ReplaceAll(h, "@", "%40")
 		if f.badHref {
 			href = "/cal/../etc/passwd"
 		}
@@ -236,6 +263,37 @@ func (f *fakeCalDAV) seed(href, text string) {
 	defer f.mu.Unlock()
 	f.next++
 	f.objects[href] = &object{text: strings.ReplaceAll(text, "\n", "\r\n"), etag: f.next}
+}
+
+// uidOf reads the UID line of a calendar object.
+func uidOf(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "UID:") {
+			return strings.TrimSpace(strings.TrimRight(line[4:], "\r"))
+		}
+	}
+	return ""
+}
+
+// stripPeopleLines removes ORGANIZER and ATTENDEE lines from a calendar object
+// and names the account as organizer instead, as a server that canonicalizes
+// scheduling data on a write does.
+func stripPeopleLines(text, account string) string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		up := strings.ToUpper(strings.TrimRight(line, "\r"))
+		if strings.HasPrefix(up, "ORGANIZER") || strings.HasPrefix(up, "ATTENDEE") {
+			continue
+		}
+		out = append(out, line)
+	}
+	for i, line := range out {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimRight(line, "\r")), "END:VEVENT") {
+			out = append(out[:i], append([]string{"ORGANIZER:mailto:" + account}, out[i:]...)...)
+			break
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 const seedEvent = `BEGIN:VCALENDAR

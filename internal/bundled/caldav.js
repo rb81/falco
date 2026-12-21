@@ -2,10 +2,10 @@
 ---
 id: caldav
 name: CalDAV calendar
-version: 1.1.1
+version: 1.1.2
 author: Rakan Brahedni
 author_url: https://github.com/rb81
-published: "2026-12-16"
+published: "2026-12-21"
 licence: Apache-2.0
 adapter: calendar
 purpose: Read and manage events in any CalDAV calendar account using a user name and password.
@@ -44,7 +44,11 @@ skill: |
   are local to the event's timezone. Only the calendar tools you can see are
   allowed for this account; do not try to work around a missing tool. An event
   can have attendees. The system sends their invitations itself, so never email
-  them. Attendee replies show in the event's attendees list.
+  them. Attendee replies show in the event's attendees list. If a result carries
+  a warning that the server dropped attendees, tell the user and do not retry
+  the same write. A recurring event is listed once as its master with its rule,
+  and some servers list the master even when no occurrence falls in the range:
+  read the rule and start before acting on it.
 ---
 */
 
@@ -73,9 +77,15 @@ skill: |
 //
 // Known limits, kept simple on purpose: only the master event's attendees are
 // handled; a server that schedules also cancels removed attendees by itself; recurring events are returned once as
-// their master with the RRULE (not expanded); redirects are not followed, so
-// the URL must be the real CalDAV endpoint; times with a zone name are written
-// without a VTIMEZONE block, which servers generally accept but a few reject.
+// their master with the RRULE (not expanded), and some servers return the
+// master even when no occurrence falls in the queried range; redirects are not
+// followed, so the URL must be the real CalDAV endpoint; times with a zone name
+// are written without a VTIMEZONE block, which servers generally accept but a
+// few reject. Some servers (Zoho) file a new object under a name derived from
+// its UID instead of the requested href, rewrite ORGANIZER to the account
+// address and drop ATTENDEE lines on a write: create_event copes with the
+// naming, and the adapter reports dropped attendees as a warning rather than
+// claiming the invitations went out.
 //
 // Errors are thrown with a stable prefix the adapter maps to a clear error:
 //   cal_auth:, cal_not_found:, cal_conflict:, cal_unsupported:, cal_malformed:,
@@ -666,14 +676,90 @@ async function get_event(req) {
 }
 
 // create_event writes a new calendar object. If-None-Match makes the server
-// refuse to overwrite an existing one.
+// refuse to overwrite an existing one. Some servers (Zoho) file the object
+// under a name derived from its UID rather than the requested href and answer
+// a GET of the requested href with an empty reply, so the read-back honours a
+// Location header and otherwise searches the collection for the UID. The reply
+// carries the event as the server actually stored it, with its real id.
 async function create_event(req) {
   const conn = connection(req);
   const uid = hex(crypto.randomBytes(16)) + '@falco';
   const base = req.calendar_id.endsWith('/') ? req.calendar_id : req.calendar_id + '/';
   const href = base + uid.replace('@falco', '') + '.ics';
-  await dav(conn, 'PUT', href, { 'content-type': 'text/calendar; charset=utf-8', 'if-none-match': '*' }, buildIcs(uid, req.event, req.organizer));
-  return { event: (await fetchEvent(conn, href)).event };
+  const put = await dav(conn, 'PUT', href, { 'content-type': 'text/calendar; charset=utf-8', 'if-none-match': '*' }, buildIcs(uid, req.event, req.organizer));
+  let stored = href;
+  const loc = toHref(conn, String(put.headers['location'] || ''));
+  if (loc) stored = loc;
+  try {
+    return { event: (await fetchEvent(conn, stored)).event };
+  } catch (e) {
+    const msg = String(e && e.message || e);
+    if (!msg.startsWith('cal_not_found:') && !msg.startsWith('cal_malformed:')) throw e;
+    // The server filed the object somewhere else; find it by UID below.
+  }
+  const found = await findByUid(conn, req.calendar_id, uid, req.event);
+  if (!found) fail('malformed', 'the event was saved but could not be read back; list the calendar to find its id');
+  return { event: found };
+}
+
+// findByUid locates a just-written object by its UID: a calendar-query over
+// the event's own time range (with a day of slack on each side), then
+// calendar-multiget for the hrefs that came back without data. It returns the
+// neutral event with the href the server actually used, or null.
+async function findByUid(conn, calendarId, uid, ev) {
+  const range = queryRange(ev);
+  if (!range) return null;
+  const body = '<?xml version="1.0" encoding="utf-8"?><c:calendar-query ' + NS_DAV + '><d:prop><d:getetag/><c:calendar-data/></d:prop>' +
+    '<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="' + range.start +
+    '" end="' + range.end + '"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
+  const res = await dav(conn, 'REPORT', calendarId, { 'content-type': 'application/xml; charset=utf-8', 'depth': '1' }, body);
+  const hrefs = [];
+  for (const r of multistatus(conn, res.body)) {
+    if (r.href === calendarId) continue;
+    const data = child(r.props, 'calendar-data');
+    if (data) {
+      const found = eventFromText(conn, r.href, childText(r.props, 'getetag'), data.text, uid);
+      if (found) return found;
+    } else if (childText(r.props, 'getetag') && hrefs.length < 200) {
+      hrefs.push(r.href);
+    }
+  }
+  for (let i = 0; i < hrefs.length; i += MULTIGET_BATCH) {
+    for (const f of await multiget(conn, calendarId, hrefs.slice(i, i + MULTIGET_BATCH))) {
+      const found = eventFromText(conn, f.href, f.etag, f.text, uid);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+// eventFromText parses one calendar object and returns its neutral event when
+// the object carries the wanted UID, else null.
+function eventFromText(conn, href, etag, text, uid) {
+  const comp = masterEvent(parseIcs(text));
+  if (!comp) return null;
+  const u = prop(comp, 'UID');
+  if (!u || u.value.trim() !== uid) return null;
+  return toEvent(conn, href, etag, comp);
+}
+
+// queryRange builds compact UTC time-range bounds around an event's start and
+// end with a day of slack on each side, or null when the times are unusable.
+// Local times are read as UTC here, as the adapter reads range bounds; the
+// slack makes a few hours of zone error harmless.
+function queryRange(ev) {
+  const bound = (t, addDays) => {
+    let d;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t)) d = new Date(t + 'T00:00:00Z');
+    else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(t)) d = new Date(t + 'Z');
+    else d = new Date(t);
+    if (isNaN(d.getTime())) return null;
+    return new Date(d.getTime() + addDays * 86400000).toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+  };
+  const start = bound(String(ev && ev.start || ''), -1);
+  const end = bound(String(ev && (ev.end || ev.start) || ''), 1);
+  if (!start || !end) return null;
+  return { start, end };
 }
 
 // update_event rewrites only the changed properties of the master event and
@@ -787,6 +873,14 @@ async function scheduling(req) {
   const first = (await startPoint(conn))[0];
   if (!first) fail('malformed', 'empty reply');
   let principal = hrefProp(conn, first.props, 'current-user-principal');
+  if (!principal && conn.path !== '/') {
+    // A URL that points straight at a calendar collection names no principal;
+    // the server root usually does. A root that does not answer is not fatal.
+    try {
+      const root = (await propfind(conn, '/', '0'))[0];
+      if (root) principal = hrefProp(conn, root.props, 'current-user-principal');
+    } catch (e) { /* the principal stays unknown */ }
+  }
   if (!principal) fail('unsupported', 'the server did not say who the user is');
   const body = '<?xml version="1.0" encoding="utf-8"?><d:propfind ' + NS_DAV + '><d:prop><c:calendar-user-address-set/><c:schedule-inbox-URL/><c:schedule-outbox-URL/></d:prop></d:propfind>';
   const res = await dav(conn, 'PROPFIND', principal, { 'content-type': 'application/xml; charset=utf-8', 'depth': '0' }, body);

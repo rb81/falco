@@ -53,7 +53,10 @@ Tool names reach the model as `<instance>__<tool>`.
   [Invitations and refresh](#invitations-and-refresh)). Read level.
 - `create_event`: `calendar_id`, `title`, `start`, `end`, optional `timezone`,
   `location`, `description`, `recurrence`, `status`, `attendees`
-  (`[{email, name}]`, at most 50).
+  (`[{email, name}]`, at most 50). The result is the event as the server stored
+  it, with the id the server actually used: some servers file a new object
+  under a name derived from its UID rather than the requested address, and the
+  adapter finds it and returns the real id instead of failing.
 - `update_event`: `id`, partial `changes`, optional `etag`. Changing `start` or
   `end` needs both. An empty string clears an optional field. `attendees`
   replaces the whole list.
@@ -85,7 +88,9 @@ does it, under these rules (all in `internal/calendar`, no vendor named):
   `calendar-auto-schedule` in the DAV header or names a schedule inbox or outbox,
   and the user's address is known: a `mailto:` address it lists, else a login that
   is an email address) it sends the
-  invitations and the organizer is that address. Otherwise, when the user picked
+  invitations and the organizer is that address. The check looks for the user's
+  principal at the server root when the configured URL points straight at a
+  calendar collection, which names no principal. Otherwise, when the user picked
   a mail account for the calendar (off by default), the adapter mails a
   `text/calendar` REQUEST or CANCEL through the mail adapter
   (`channel.Client.SendInvitation`) and the organizer is that account's sender
@@ -95,6 +100,17 @@ does it, under these rules (all in `internal/calendar`, no vendor named):
   Only events the user organizes are gated or sent.
 - **Mail route limits.** Removing an attendee does not send them a cancellation.
   Only the main event's attendees are handled.
+- **Dropped attendees.** Some servers rewrite `ORGANIZER` to the account
+  address and drop `ATTENDEE` lines on a write. When a create or update comes
+  back without attendees that were requested, the result carries a `warning`
+  naming them and `invitations` says `NOT sent: the server dropped the
+  attendees`; the action is never reported as invited. A held action that ends
+  this way is recorded as failed with the same detail.
+- **Ownership.** Only the organizer's events are gated or sent. The organizer
+  check compares the event's `ORGANIZER` with the address the server uses for
+  the user and with the chosen mail account's sender; when no address is known
+  yet it re-checks with the server before refusing. A refusal is its own error
+  (`only the organizer can change the attendees`), not an arguments error.
 - **Refresh.** Each enabled calendar is re-read every 5 minutes by default
   (60 s to 24 h, user setting) over the next 60 days. Changes made elsewhere are
   written to `calendar_changes` (removed or changed events, attendee replies,
@@ -132,19 +148,37 @@ Known limits:
 
 - Redirects are not followed ([HTTP egress](http-egress.md)); use the real
   CalDAV address, not `/.well-known/caldav`.
-- Recurring events are returned once, as the master event with its rule.
+- Recurring events are returned once, as the master event with its rule, and
+  some servers return the master even when no occurrence falls in the queried
+  range: read the rule and the start before acting on a listed event.
 - A timezone is written as a `TZID` without a `VTIMEZONE` block.
-- Attendees are read and written on the master event only. Version 1.1.0 adds the `scheduling` and `invitation_ics` operations and `SEQUENCE`, `ORGANIZER` and `ATTENDEE` handling.
+- Attendees are read and written on the master event only. Version 1.1.0 adds
+  the `scheduling` and `invitation_ics` operations and `SEQUENCE`, `ORGANIZER`
+  and `ATTENDEE` handling; version 1.1.2 returns the stored event when a server
+  files it under a UID-derived name and finds the principal at the server root
+  when the URL points at a collection.
 - Range bounds treat date-only and local times as UTC.
-- It was tested against a fake server only, not real providers.
+- Some servers rewrite `ORGANIZER` to the account address and drop `ATTENDEE`
+  lines on a write (Zoho does); the adapter reports this as a warning instead
+  of claiming the invitations went out (see
+  [Invitations and refresh](#invitations-and-refresh)).
+- Core flows are tested against a fake server; the provider notes below come
+  from live accounts.
 
 Provider notes (checked December 2026): Fastmail works with
 `https://caldav.fastmail.com/` and an app password (the user name is your full
 Fastmail address). Zoho Calendar offers CalDAV at
 `https://calendar.zoho.com/` (the domain depends on your data centre; the user
-name is your Zoho email; use an app password with two-factor sign-in). Google
-Calendar's CalDAV needs OAuth, which Falco does not have yet. Outlook.com CalDAV
-support is unconfirmed. OAuth-based native plugins are planned.
+name is your Zoho email; use an app password with two-factor sign-in). Against
+a live Zoho account: new objects are filed under a name derived from their UID
+(the requested address is answered with an empty 200 reply), `ORGANIZER` is
+rewritten to the account address and `ATTENDEE` lines written over CalDAV are
+dropped, so invitations on Zoho must go by the mail route and writes with
+attendees come back with the dropped-attendees warning; recurring masters are
+returned even when no occurrence falls in the range; and the user's principal
+is named at the server root, not at the calendar address. Google Calendar's
+CalDAV needs OAuth, which Falco does not have yet. Outlook.com CalDAV support
+is unconfirmed. OAuth-based native plugins are planned.
 
 ## Web API
 
@@ -167,4 +201,6 @@ those chunks for every plugin without any calendar change.
 CalDAV server: sync per level, a full create/update/delete lifecycle, access
 enforcement, conflicts, invalid arguments, hostile replies and credential
 secrecy, plus invitations (server and mail routes, held then sent once, blocked,
-switch off, supersede, expiry, refresh notes). `internal/app` has an API test for the account endpoints.
+switch off, supersede, expiry, refresh notes) and the server quirks listed
+above (UID-derived object names, a principal named only at the server root,
+dropped attendees, array arguments sent as strings). `internal/app` has an API test for the account endpoints.
