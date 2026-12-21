@@ -152,7 +152,9 @@ and host-key identity. Private-network access is an explicit choice in this
 approval flow; it does not follow from confirming the SFTP jail. The grant is
 rechecked against current account settings before backend use. Changing
 settings, plugin identity/version, approved digest or network permissions
-invalidates the grant. Grant insertion, update and revocation also clear
+invalidates the grant. The one exception is a plugin update the account's own
+approval already covers: the grant keeps its endpoint, folder and fingerprint and
+its stored digest is renewed, so updates never disconnect accounts. Grant insertion, update and revocation also clear
 cached file references. Worker backend calls and owner remote writes hold a
 shared authorization lease from their fresh grant check through completion.
 Owner remote downloads hold that lease as well.

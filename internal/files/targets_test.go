@@ -661,3 +661,43 @@ func TestTargetLeasesDoNotBlockUnrelatedAccounts(t *testing.T) {
 		})
 	}
 }
+
+// TestTargetApprovalFollowsPluginUpgrade checks a saved server approval survives a plugin update: when
+// only the plugin digest differs (the instance's own approval already moved to the new version) the
+// approval is renewed instead of silently disconnecting the account.
+func TestTargetApprovalFollowsPluginUpgrade(t *testing.T) {
+	ctx := context.Background()
+	targets, _, store, _, instanceID := newTargetTestClient(t, true, nil, false)
+	proposal, err := targets.InspectTarget(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, confirm := false, true
+	if _, err := targets.ApproveTarget(ctx, instanceID, TargetApprovalDecision{
+		ProposalID: proposal.ProposalID, AllowPrivateNetwork: &private,
+		ConfirmPeerIdentity: true, PeerIdentity: proposal.HostKeyPin, ConfirmServerRoot: &confirm,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An older plugin version's digest, as left behind by an upgrade.
+	if _, err := targets.db.ExecContext(ctx, `UPDATE file_target_approvals SET plugin_digest = ? WHERE instance_id = ?`,
+		make([]byte, 32), instanceID); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.GetInstance(ctx, instanceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := store.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := targets.ApprovedTarget(ctx, inst, plugin); err != nil {
+		t.Fatalf("approval did not follow the plugin upgrade: %v", err)
+	}
+	var digest []byte
+	if err := targets.db.QueryRowContext(ctx, `SELECT plugin_digest FROM file_target_approvals WHERE instance_id = ?`, instanceID).Scan(&digest); err != nil ||
+		string(digest) != string(plugin.Digest[:]) {
+		t.Fatalf("approval digest not renewed: %v", err)
+	}
+}

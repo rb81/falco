@@ -456,6 +456,19 @@ func (s *TargetApprovals) ApprovedTarget(ctx context.Context, inst plugins.Insta
 		return TargetApproval{}, ErrTargetUnapproved
 	}
 	copy(approval.PluginDigest[:], digest)
+	// The plugin moved to a newer version that the instance's own approval already covers
+	// (inst.ApprovedDigest == plugin.Digest, checked above). The saved server approval is still
+	// for the same account, server, folder and fingerprint, so it follows the plugin instead of
+	// silently disconnecting the account after every plugin update.
+	if approval.PluginDigest != plugin.Digest && approval.InstanceID == inst.ID && approval.Backend == plugin.Meta.Backend &&
+		approval.Endpoint == spec.Endpoint && approval.Root == spec.Root && approval.ServerRoot == spec.ServerRoot &&
+		approval.HostKeyPin == spec.HostKeyPin {
+		if _, err := s.db.ExecContext(ctx, `UPDATE file_target_approvals SET plugin_digest = ? WHERE instance_id = ? AND plugin_digest = ?`,
+			plugin.Digest[:], inst.ID, digest); err != nil {
+			return TargetApproval{}, fmt.Errorf("renew files target approval: %w", err)
+		}
+		approval.PluginDigest = plugin.Digest
+	}
 	approvalMatches := approval.InstanceID == inst.ID && approval.Backend == plugin.Meta.Backend &&
 		approval.PluginDigest == plugin.Digest && approval.Endpoint == spec.Endpoint &&
 		approval.Root == spec.Root && approval.ServerRoot == spec.ServerRoot &&
