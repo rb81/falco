@@ -296,8 +296,12 @@ func TestChannelFlow(t *testing.T) {
 	if strings.Contains(created, secret) || !strings.Contains(created, "list_contacts") || !strings.Contains(created, `"send"`) {
 		t.Fatalf("unexpected account: %s", created)
 	}
-	if list := c.must(http.StatusOK, "GET", "/api/channels", nil); strings.Contains(list, secret) {
-		t.Fatalf("list leaks the password: %s", list)
+	// Calendar settings belong to calendar accounts only.
+	if strings.Contains(created, "invitations") {
+		t.Fatalf("a mail account must not carry calendar settings: %s", created)
+	}
+	if list := c.must(http.StatusOK, "GET", "/api/channels", nil); strings.Contains(list, secret) || strings.Contains(list, "invitations") {
+		t.Fatalf("list leaks the password or shows calendar settings: %s", list)
 	}
 
 	// Saved settings can be edited. The password stays when it is not sent, and

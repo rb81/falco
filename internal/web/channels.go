@@ -88,7 +88,7 @@ func (s *Server) getChannels(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []channelView{}
 	for _, in := range all {
-		v, err := s.loadCalendar(r, in)
+		v, err := s.loadAccount(r, in)
 		if err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not load channels")
 			return
@@ -145,7 +145,7 @@ func (s *Server) createChannel(w http.ResponseWriter, r *http.Request) {
 		s.pluginErr(w, err)
 		return
 	}
-	v, _ := s.loadCalendar(r, got)
+	v, _ := s.loadAccount(r, got)
 	s.json(w, http.StatusCreated, v)
 }
 
@@ -226,7 +226,7 @@ func (s *Server) updateChannel(w http.ResponseWriter, r *http.Request) {
 		s.pluginErr(w, err)
 		return
 	}
-	v, err := s.loadCalendar(r, got)
+	v, err := s.loadAccount(r, got)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not load channel")
 		return

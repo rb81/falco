@@ -110,8 +110,20 @@ func accessLevels() []accessView {
 	return out
 }
 
-// loadCalendar builds the view of one calendar instance.
+// loadCalendar builds the view of one calendar instance, including its
+// invitation settings. Other account pages use loadAccount, which leaves them out.
 func (s *Server) loadCalendar(r *http.Request, in plugins.Instance) (calendarView, error) {
+	v, err := s.loadAccount(r, in)
+	if err != nil {
+		return v, err
+	}
+	v.Invitations = s.invitationsOf(r, in.ID)
+	return v, nil
+}
+
+// loadAccount builds the plain account view shared by the account pages:
+// status, access level and approved tools, with no calendar-only data.
+func (s *Server) loadAccount(r *http.Request, in plugins.Instance) (calendarView, error) {
 	list, err := s.d.Policy.List(r.Context(), in.ID)
 	if err != nil {
 		return calendarView{}, err
@@ -122,8 +134,7 @@ func (s *Server) loadCalendar(r *http.Request, in plugins.Instance) (calendarVie
 			tools = append(tools, st.Tool.Name)
 		}
 	}
-	return calendarView{instanceView: s.viewOf(r.Context(), in), Access: in.Access, Health: s.healthOf(in), Tools: tools,
-		Invitations: s.invitationsOf(r, in.ID)}, nil
+	return calendarView{instanceView: s.viewOf(r.Context(), in), Access: in.Access, Health: s.healthOf(in), Tools: tools}, nil
 }
 
 // calendarInstance loads a calendar instance by path id or writes a 404.
