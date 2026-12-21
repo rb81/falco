@@ -71,8 +71,12 @@ func (s *Server) invitationsOf(r *http.Request, id string) *invitationsView {
 		acts = []calendar.Action{}
 	}
 	v := &invitationsView{Settings: st, Actions: acts}
-	if st.InviteEnabled && st.ServerSends != calendar.SendsYes && st.MailInstanceID == "" {
-		v.Warning = "This calendar server does not send invitations itself. Choose a mail account to send them, or invitations will not go out."
+	// Warn only once the server was checked and found not to send.
+	if st.InviteEnabled && st.ServerSends == calendar.SendsNo && st.MailInstanceID == "" {
+		v.Warning = "This calendar server does not send invitations, so attendees cannot be invited."
+		if len(s.mailAccounts(r)) > 0 {
+			v.Warning += " Choose an email account below to send them."
+		}
 	}
 	return v
 }

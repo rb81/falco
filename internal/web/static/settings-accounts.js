@@ -132,7 +132,8 @@ async function accountsTab(box, cfg) {
     const held = (inv.actions || []).filter((a) => a.state === "held");
     const rows = [
       settingRow("Invite attendees", "Let the agent add people to events. New contacts wait for your approval first.", on.el),
-      field("Send invitations by email through", mail.el, sends + " Used only when the server does not send them."),
+      // Offered only when an email account able to send exists.
+      (data.mail_accounts || []).length || inv.mail_instance_id ? field("Send invitations by email through", mail.el, sends + " Used only when the server does not send them.") : h("p", { class: "hint" }, sends),
       field("Refresh", every.el, inv.refresh_error ? "Last refresh failed: " + inv.refresh_error : inv.refreshed_at ? "Last refreshed " + inv.refreshed_at : "Not refreshed yet."),
     ];
     if (inv.warning) rows.unshift(h("p", { class: "notice warn", role: "status" }, inv.warning));

@@ -56,9 +56,9 @@ func TestCalendarAccounts(t *testing.T) {
 	if strings.Contains(lowered, "delete_event") || !strings.Contains(lowered, "update_event") {
 		t.Fatalf("read_write has wrong tools: %s", lowered)
 	}
-	// Invitation settings: on by default, with a warning until a mail account
+	// Invitation settings: on by default, with no warning until the server is found not to send
 	// is chosen; bad values and unknown accounts are refused.
-	if !strings.Contains(lowered, `"invite_enabled":true`) || !strings.Contains(lowered, `"warning"`) {
+	if !strings.Contains(lowered, `"invite_enabled":true`) || strings.Contains(lowered, `"warning"`) {
 		t.Fatalf("invitation defaults missing: %s", lowered)
 	}
 	off := c.must(http.StatusOK, "PUT", "/api/calendars/work", map[string]any{"invite_enabled": false, "refresh_seconds": 900})
