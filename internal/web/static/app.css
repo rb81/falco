@@ -613,7 +613,11 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .ref-body { max-height: 50vh; }
 /* Generated media (images and audio) from workers. */
 .artifacts { display: flex; flex-direction: column; gap: var(--s4); }
-.artifact { margin: 0; display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+/* In block flow (the chat markdown) the figure keeps the same bottom space as
+   the paragraphs around it; inside an .artifacts list the gap spaces the items,
+   so the margin is dropped there. */
+.artifact { margin: 0 0 var(--s3); display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.artifacts .artifact { margin-bottom: 0; }
 .artifact-frame { position: relative; width: fit-content; max-width: 100%; }
 .artifact-img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--raised); }
 .artifact-audio { width: 100%; }
@@ -624,9 +628,9 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 /* The audio caption's Download is a text link at the end of the meta line. */
 .artifact-cap .artifact-dl { flex: none; }
 /* An artifact never glues to what follows it, even as the last markdown block
-   (whose :last-child margin is zeroed), and keeps clear of the result text
-   above it inside a task note. */
-.md > .artifact:last-child { margin-bottom: var(--s3); }
+   (whose :last-child margin is zeroed by a more specific rule), and keeps
+   clear of the result text above it inside a task note. */
+.md > .artifact:last-child, .md > .artifacts:last-child { margin-bottom: var(--s3); }
 .note .artifacts { margin-top: var(--s3); }
 .artifact-text, .artifact-meta { min-width: 0; }
 .card-widget { margin: 0 0 var(--s3); display: flex; flex-direction: column; gap: var(--s1); min-width: 0; width: 100%; }
