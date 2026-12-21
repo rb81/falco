@@ -249,7 +249,8 @@ func TestConnectionCheckTimesOutAndRejectsMissingCapabilities(t *testing.T) {
 	}
 	client, targets, _, _, id := newStatusTestClient(t, backend)
 	approveStatusTarget(t, client, targets, id)
-	client.timeout = 20 * time.Millisecond
+	// The deadline must be long enough for authorization under the race detector, so the backend is reached and blocks until the deadline.
+	client.timeout = time.Second
 	if err := client.Check(context.Background(), id); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("connection check after its deadline = %v", err)
 	}

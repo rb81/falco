@@ -76,12 +76,24 @@ func (c *Client) AuthorizedTools(ctx context.Context, instanceID string) ([]tool
 
 // Check verifies a current, approved account through one bounded root listing or a non-provisioning storage hook.
 // It records generic health under the lease but does not invoke plugin code, issue references, create files or prove that mutations will succeed.
-func (c *Client) Check(ctx context.Context, instanceID string) (result error) {
+func (c *Client) Check(ctx context.Context, instanceID string) error {
 	if c == nil || c.plugins == nil || c.policy == nil || c.backends == nil || ctx == nil {
 		return ErrUnsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	// The deadline covers every step, so an expired deadline is reported as such even when an earlier step returned a different error.
+	if err := c.check(ctx, instanceID); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return context.DeadlineExceeded
+		}
+		return err
+	}
+	return nil
+}
+
+// check runs the bounded checks for Check. The caller owns the deadline.
+func (c *Client) check(ctx context.Context, instanceID string) (result error) {
 	token, err := c.plugins.BeginHealthCheck(ctx, instanceID, Adapter)
 	if err != nil {
 		return err
