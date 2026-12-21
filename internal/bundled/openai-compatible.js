@@ -2,7 +2,7 @@
 ---
 id: openai-compatible
 name: OpenAI-compatible
-version: 1.9.0
+version: 1.9.1
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
@@ -90,7 +90,9 @@ options:
 //   chat        - one Chat Completions turn, streamed or not. A request that
 //                 asks for audio output of a speech (TTS) model is routed to
 //                 POST {base_url}/audio/speech instead, because the chat
-//                 endpoint refuses such models with a 400.
+//                 endpoint refuses such models with a 400. The binary reply
+//                 may be bare PCM (OpenRouter's default), which is returned
+//                 with format "pcm16" so the core can wrap it into a WAV.
 //   list_models - GET {base_url}/models (OpenRouter: merged with its speech list).
 //   embed       - POST {base_url}/embeddings for a few texts; returns one vector per text.
 //   embedding_models - the models that look like embedding models (see below).
@@ -347,8 +349,11 @@ function decodeB64Text(s) {
 // Speaks the request's text through the audio endpoint (POST {base_url}/audio/
 // speech) and returns the sound as one audio media item. The reply is binary
 // audio, so it is read with http.stream's b64 flag: the chunks arrive as base64
-// pieces that concatenate into one valid base64 string (the core decodes it
-// strictly and sniffs the file type from the bytes).
+// pieces that concatenate into one valid base64 string. The Content-Type
+// decides the shape: a container format (mp3, wav, ...) goes as one base64
+// blob for the core to sniff, while bare PCM (OpenRouter's default
+// audio/pcm;rate=...) goes with format "pcm16" and the sample rate, which the
+// core wraps into a WAV header, because raw PCM has no magic bytes to sniff.
 async function speech(input, ctx) {
   const text = spokenText(input);
   if (text === "") return fail("invalid_request", "an audio request needs text to speak", false);
@@ -367,13 +372,30 @@ async function speech(input, ctx) {
   } catch (e) {
     return transportError(e);
   }
+  const headers = res.headers || {};
   if (res.status !== 200) {
     // The error body came back base64 as well; decode it for the message.
     return httpError(res.status, decodeB64Text(b64) || "no error body");
   }
   if (b64 === "") return fail("bad_response", "the provider returned no audio", false);
+  const encoding = String(headers["content-encoding"] || "").toLowerCase();
+  if (encoding !== "" && encoding !== "identity") {
+    return fail("bad_response", "the audio reply is compressed (Content-Encoding: " + encoding + "), which cannot be read; the core never sends Accept-Encoding, so ask the provider for an uncompressed response", false);
+  }
+  const ctype = String(headers["content-type"] || "");
+  let item;
+  if (ctype.indexOf("audio/pcm") === 0) {
+    // Bare PCM: hand the core the raw samples with the rate from the header
+    // (OpenRouter's default is 24 kHz mono 16-bit) so it can wrap a WAV.
+    let rate = 24000;
+    const m = /rate=(\d+)/i.exec(ctype);
+    if (m) rate = Math.max(8000, Math.min(192000, parseInt(m[1], 10) || 0));
+    item = { kind: "audio", format: "pcm16", sample_rate: rate, chunks: [b64], description: text.slice(0, 200) };
+  } else {
+    item = { kind: "audio", data: b64, description: text.slice(0, 200) };
+  }
   return {
-    message: { content: "", tool_calls: [], media: [{ kind: "audio", data: b64, description: text.slice(0, 200) }] },
+    message: { content: "", tool_calls: [], media: [item] },
     finish_reason: "stop",
     usage: { input_tokens: 0, output_tokens: 0 },
   };

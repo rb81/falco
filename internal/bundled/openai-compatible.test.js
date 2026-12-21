@@ -103,7 +103,7 @@ const AUDIO_CHAT_MODEL = { id: "openai/gpt-audio", architecture: { input_modalit
       stream: async (req, cb) => {
         const b64 = PAYLOAD.toString("base64");
         for (let i = 0; i < b64.length; i += 8) await cb(b64.slice(i, i + 8)); // host pieces are multiples of 4
-        return { status: 200, bytes: PAYLOAD.length };
+        return { status: 200, bytes: PAYLOAD.length, headers: { "content-type": "audio/mpeg" } };
       },
     });
     const plugin = loadPlugin(http);
@@ -116,9 +116,49 @@ const AUDIO_CHAT_MODEL = { id: "openai/gpt-audio", architecture: { input_modalit
     check(http.calls.request.every((r) => !String(r.url).includes("chat/completions")), "chat/completions not used");
     const media = res.message.media[0];
     check(res.message.content === "" && res.finish_reason === "stop", "empty text reply with stop");
-    check(media.kind === "audio" && media.description === "Hello there", "audio media item with the text as description");
+    check(media.kind === "audio" && media.description === "Hello there" && media.data !== undefined, "audio media item with the text as description");
     const back = Buffer.from(media.data, "base64");
     check(back.equals(PAYLOAD), "base64 media decodes to the exact binary bytes");
+  }
+
+  // 3b. a bare-PCM reply (OpenRouter's default audio/pcm;rate=...) is returned as
+  //     pcm16 chunks with the header's sample rate, which the core wraps in WAV.
+  {
+    const http = makeHttp({
+      request: async (req) => {
+        if (req.url === OR + "/models?output_modalities=speech") return { status: 200, body: modelsBody([SPEECH_MODEL]) };
+        return { status: 404, body: "{}" };
+      },
+      stream: async (req, cb) => {
+        const b64 = PAYLOAD.toString("base64");
+        await cb(b64);
+        return { status: 200, bytes: PAYLOAD.length, headers: { "content-type": "audio/pcm;rate=16000;channels=1" } };
+      },
+    });
+    const plugin = loadPlugin(http);
+    const res = await plugin.chat(input, ctx);
+    check(!res.error, "pcm speech call has no error: " + JSON.stringify(res.error));
+    const media = res.message.media[0];
+    check(media.kind === "audio" && media.format === "pcm16" && media.sample_rate === 16000 && media.data === undefined, "pcm item shape: " + JSON.stringify({ f: media.format, r: media.sample_rate }));
+    check(Buffer.from(media.chunks[0], "base64").equals(PAYLOAD), "pcm chunks decode to the exact bytes");
+  }
+
+  // 3c. a compressed reply is refused with a clear message (the core never
+  //     sends Accept-Encoding, so this means the server compressed anyway).
+  {
+    const http = makeHttp({
+      request: async (req) => {
+        if (req.url === OR + "/models?output_modalities=speech") return { status: 200, body: modelsBody([SPEECH_MODEL]) };
+        return { status: 404, body: "{}" };
+      },
+      stream: async (req, cb) => {
+        await cb(PAYLOAD.toString("base64"));
+        return { status: 200, bytes: PAYLOAD.length, headers: { "content-type": "audio/mpeg", "content-encoding": "gzip" } };
+      },
+    });
+    const plugin = loadPlugin(http);
+    const res = await plugin.chat(input, ctx);
+    check(res.error && res.error.code === "bad_response" && res.error.message.includes("Content-Encoding: gzip"), "compressed reply refused clearly: " + JSON.stringify(res.error));
   }
 
   // 4. chat with audio on a chat-audio model still uses /chat/completions with

@@ -85,7 +85,7 @@ with tools. The output message may carry `media`: up to 4 items of `{kind, data
 or chunks, format?, sample_rate?, description?}` (base64). The adapter decodes
 strictly, wraps `pcm16` into WAV, sniffs the bytes and returns `Message.Media`;
 see [artifacts](artifacts.md) for the limits and why media calls use a separate,
-larger engine (`WithMediaEngine`). The bundled plugin (1.9.0) sets `modalities`,
+larger engine (`WithMediaEngine`). The bundled plugin (1.9.1) sets `modalities`,
 and for audio `audio: {voice, format: pcm16}` with streaming (option
 `audio_voice`, set per worker preset). Remote media links are refused.
 
@@ -93,9 +93,13 @@ Speech (TTS) models are a special case: gateways such as OpenRouter serve them
 only through their audio endpoint (`POST {base_url}/audio/speech`), and the chat
 endpoint answers them with a 400. The bundled plugin detects them (the model is
 in the provider's `output_modalities=speech` list), sends `{model, input, voice}`
-there, reads the binary reply with `http.stream`'s `b64` flag (see
-[plugin runtime](plugin-runtime.md)) and returns the sound as one `audio` media
-item. The voice comes from the preset's `options.audio_voice`.
+there, and reads the binary reply with `http.stream`'s `b64` flag (see
+[plugin runtime](plugin-runtime.md)). The reply's Content-Type decides the
+media shape: a container format (mp3, wav, ...) goes as one base64 blob for the
+core to sniff, while bare PCM (OpenRouter's default, `audio/pcm;rate=24000`)
+goes as `format: "pcm16"` with the header's sample rate, which the core wraps
+into a WAV — raw PCM has no magic bytes to sniff. The voice comes from the
+preset's `options.audio_voice`.
 
 `reference_models` also reports each model's `outputs` (`text`, `image`,
 `audio`; from the provider's `output_modalities`, where the speech output
@@ -119,7 +123,7 @@ goal, instructions and context are plain messages without a `name` field
 out. `max_tokens`, `modalities` and `stream` are unchanged. Ordinary text calls
 are not affected. This is a deliberate precaution, not a confirmed fix.
 
-**Error detail.** When a provider returns an error body, the plugin (1.9.0)
+**Error detail.** When a provider returns an error body, the plugin (1.9.1)
 adds `(provider detail: code …; provider …; reason …)` from the error's `code`
 and `metadata.provider_name` / `metadata.raw` (string or object), stripped of
 control characters and cut to about 480 characters. The same text reaches the
