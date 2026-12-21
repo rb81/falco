@@ -32,10 +32,13 @@ import (
 )
 
 // fakeAccounts is a fake Zoho Accounts server: token endpoint and user info.
+// profileCalls counts profile lookups so tests can prove the plugin never
+// calls that endpoint anymore.
 type fakeAccounts struct {
 	mu           sync.Mutex
 	grants       []string
 	profileFails bool
+	profileCalls int
 }
 
 func (f *fakeAccounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +74,7 @@ func (f *fakeAccounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/oauth/user/info":
 		f.mu.Lock()
 		fails := f.profileFails
+		f.profileCalls++
 		f.mu.Unlock()
 		if fails {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -205,7 +209,9 @@ type zohoFixture struct {
 	contacts    *contacts.Store
 }
 
-func newZohoFixture(t *testing.T, connect bool) *zohoFixture {
+// newZohoFixture builds a connected (or not) instance. accountEmail, when
+// given, is stored as the optional account_email setting.
+func newZohoFixture(t *testing.T, connect bool, accountEmail ...string) *zohoFixture {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("linux key storage test")
@@ -239,15 +245,19 @@ func newZohoFixture(t *testing.T, connect bool) *zohoFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	settings := map[string]any{
+		"client_id":     "cid",
+		"client_secret": "csecret",
+		"accounts_url":  accountsSrv.URL,
+		"api_base":      zohoSrv.URL + "/api/v1",
+	}
+	if len(accountEmail) > 0 && accountEmail[0] != "" {
+		settings["account_email"] = accountEmail[0]
+	}
 	if _, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
 		ID: "zoho", PluginID: p.ID, PluginVersion: p.Version, Name: "Zoho", Enabled: true, Deletable: true,
-		Settings: map[string]any{
-			"client_id":     "cid",
-			"client_secret": "csecret",
-			"accounts_url":  accountsSrv.URL,
-			"api_base":      zohoSrv.URL + "/api/v1",
-		},
-		Access: pluginmeta.AccessFull, ApprovePermissions: true, ApproveHTTPInsecure: true, ApprovePrivateNet: true,
+		Settings: settings,
+		Access:   pluginmeta.AccessFull, ApprovePermissions: true, ApproveHTTPInsecure: true, ApprovePrivateNet: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +339,7 @@ func approveZoho(t *testing.T, f *zohoFixture, addr string) {
 // TestZohoCalendarFlow drives the whole path: connect, list, create with an
 // attendee (Zoho sends the invitation), read back, update, conflict, delete.
 func TestZohoCalendarFlow(t *testing.T) {
-	f := newZohoFixture(t, true)
+	f := newZohoFixture(t, true, "me@example.com")
 
 	// list_calendars maps the Zoho calendar to an adapter-safe id.
 	out := payload(t, f.mustExec(t, OpListCalendars, `{}`))
@@ -339,7 +349,8 @@ func TestZohoCalendarFlow(t *testing.T) {
 	}
 
 	// Create with an attendee: the adapter's invitation gate runs, the probe
-	// learns the account address, and Zoho receives the attendee in the write.
+	// reports the account address from the account_email setting, and Zoho
+	// receives the attendee in the write.
 	approveZoho(t, f, "ann@example.com")
 	created := payload(t, f.mustExec(t, OpCreateEvent,
 		`{"calendar_id":"/zoho/cal-1","title":"Zoho Test","start":"2026-12-22T14:00:00+04:00","end":"2026-12-22T14:30:00+04:00","attendees":[{"email":"ann@example.com","name":"Ann"}]}`))
@@ -437,7 +448,7 @@ func TestZohoNotConnected(t *testing.T) {
 // organizer: an event organized by someone else refuses attendee changes with
 // the not-organizer error, while plain reads still work.
 func TestZohoForeignOrganizer(t *testing.T) {
-	f := newZohoFixture(t, true)
+	f := newZohoFixture(t, true, "me@example.com")
 	f.zoho.mu.Lock()
 	f.zoho.next++
 	f.zoho.events["evt-9@zoho.com"] = map[string]any{
@@ -471,43 +482,49 @@ func TestZohoForeignOrganizer(t *testing.T) {
 	}
 }
 
-// TestZohoProfileScopeMissing checks the failure mode when the grant lacks the
-// aaaserver.profile.READ scope: event reads keep working (the organizer comes
-// from the event JSON), but inviting fails with an auth error that tells the
-// user to reconnect.
-func TestZohoProfileScopeMissing(t *testing.T) {
-	f := newZohoFixture(t, true)
+// TestZohoInviteWithoutProfileScope proves the write path needs no extra
+// OAuth scope: with no account_email set and the Accounts profile endpoint
+// failing (as it does when the grant lacks aaaserver.profile.READ), creating
+// and updating an event with an attendee still works, Zoho sends the
+// invitation itself, and the profile endpoint is never called.
+func TestZohoInviteWithoutProfileScope(t *testing.T) {
+	f := newZohoFixture(t, true) // no account_email on purpose
 	f.accounts.mu.Lock()
 	f.accounts.profileFails = true
 	f.accounts.mu.Unlock()
 
-	// Reads work: create without attendees needs no probe, and the organizer
-	// comes from the event JSON.
+	approveZoho(t, f, "ann@example.com")
 	created := payload(t, f.mustExec(t, OpCreateEvent,
-		`{"calendar_id":"/zoho/cal-1","title":"Readable","start":"2026-12-22T10:00:00Z","end":"2026-12-22T10:30:00Z"}`))
-	id := created["event"].(map[string]any)["id"].(string)
-	back := payload(t, f.mustExec(t, OpGetEvent, `{"id":"`+id+`"}`))
-	if back["event"].(map[string]any)["organizer"] != "me@example.com" {
-		t.Fatalf("organizer without profile scope: %v", back)
+		`{"calendar_id":"/zoho/cal-1","title":"Invite","start":"2026-12-22T14:00:00Z","end":"2026-12-22T14:30:00Z","attendees":[{"email":"ann@example.com"}]}`))
+	if created["invitations"] != "sent by the calendar server" {
+		t.Fatalf("create invitations: %v", created)
 	}
+	ev := created["event"].(map[string]any)
+	id, _ := ev["id"].(string)
+	if ev["organizer"] != "me@example.com" {
+		t.Fatalf("organizer comes from the event JSON: %v", ev)
+	}
+	etag, _ := ev["etag"].(string)
+
+	// Updating attendees works too; with no known own address the server is
+	// trusted as the authority on ownership.
+	updated := payload(t, f.mustExec(t, OpUpdateEvent,
+		`{"id":"`+id+`","etag":"`+etag+`","changes":{"attendees":[{"email":"ann@example.com"}]}}`))
+	if updated["invitations"] != "sent by the calendar server" {
+		t.Fatalf("update invitations: %v", updated)
+	}
+
+	// Reads keep working and the profile endpoint was never touched.
 	list := payload(t, f.mustExec(t, OpListEvents,
 		`{"calendar_id":"/zoho/cal-1","start":"2026-12-01","end":"2026-12-31"}`))
 	if len(list["events"].([]any)) != 1 {
-		t.Fatalf("list without profile scope: %v", list)
+		t.Fatalf("list: %v", list)
 	}
-
-	// Inviting fails with an auth error carrying the reconnect instruction.
-	approveZoho(t, f, "ann@example.com")
-	_, err := f.exec(t, OpCreateEvent,
-		`{"calendar_id":"/zoho/cal-1","title":"Invite","start":"2026-12-22T14:00:00Z","end":"2026-12-22T14:30:00Z","attendees":[{"email":"ann@example.com"}]}`)
-	if !errors.Is(err, ErrAuth) {
-		t.Fatalf("want ErrAuth for inviting without the profile scope, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "aaaserver.profile.READ") {
-		t.Fatalf("error does not name the missing scope: %v", err)
-	}
-	if !strings.Contains(err.Error(), "INVALID_OAUTHSCOPE") {
-		t.Fatalf("error does not carry Zoho's error code: %v", err)
+	f.accounts.mu.Lock()
+	calls := f.accounts.profileCalls
+	f.accounts.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("the plugin called the Accounts profile endpoint %d times", calls)
 	}
 }
 

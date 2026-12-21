@@ -424,7 +424,7 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 		}
 		c.dropCached(ctx, inst.ID, in.ID)
 		res := map[string]any{"event": ev}
-		if rt.organizer != "" && in.Changes.Attendees != nil {
+		if rt.active() && in.Changes.Attendees != nil {
 			// Same rule as on create: attendees the server dropped are reported,
 			// not claimed as invited.
 			if missing := missingAttendees(*in.Changes.Attendees, ev.Attendees); len(missing) > 0 {
@@ -434,7 +434,7 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 				return res, nil
 			}
 		}
-		if rt.organizer != "" && len(ev.Attendees) > 0 {
+		if rt.active() && len(ev.Attendees) > 0 {
 			res["invitations"] = c.sendRequest(ctx, inst, rt, ev, ev.Attendees)
 		}
 		return res, nil
@@ -481,7 +481,7 @@ func (c *Client) deleteEvent(ctx context.Context, inst plugins.Instance, args []
 		// before the event goes.
 		var cur Event
 		var ics string
-		if rt.organizer != "" && !rt.serverSends {
+		if rt.active() && !rt.serverSends {
 			var err error
 			if cur, err = c.fetchEvent(ctx, inst, in.ID); err != nil {
 				return nil, err
@@ -501,7 +501,7 @@ func (c *Client) deleteEvent(ctx context.Context, inst plugins.Instance, args []
 		}
 		c.dropCached(ctx, inst.ID, in.ID)
 		res := map[string]any{"deleted": true, "id": in.ID}
-		if rt.organizer != "" {
+		if rt.active() {
 			var err error
 			if !rt.serverSends {
 				err = c.mailInvitation(ctx, rt, cur, "CANCEL", ics, cur.Attendees)

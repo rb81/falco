@@ -67,6 +67,12 @@ type route struct {
 	mailID string
 }
 
+// active reports whether a route carries the invitation gate's findings: the
+// server sends the invitations itself, or a mail account was chosen.
+func (r route) active() bool {
+	return r.serverSends || r.organizer != ""
+}
+
 // stillHeld reports that an action must keep waiting for approvals.
 type stillHeld struct{ waiting []string }
 
@@ -89,7 +95,14 @@ func (c *Client) probe(ctx context.Context, inst plugins.Instance) (bool, string
 	}
 	org, oerr := contacts.NormalizeIdentifier("email", out.Organizer)
 	if oerr != nil {
-		org, out.Sends = "", false
+		// An empty organizer is acceptable when the server sends invitations
+		// itself (it enforces ownership); only a malformed non-empty address
+		// voids the answer.
+		if out.Organizer != "" {
+			org, out.Sends = "", false
+		} else {
+			org = ""
+		}
 	}
 	return out.Sends, org, c.saveProbe(ctx, inst.ID, out.Sends, org)
 }
@@ -120,16 +133,14 @@ func (c *Client) findRoute(ctx context.Context, inst plugins.Instance, st Settin
 	}
 	if st.ServerSends == SendsYes {
 		if st.Organizer == "" {
-			// The user said the server sends, but we still need the address it uses.
-			if _, _, err := c.probe(ctx, inst); err != nil {
-				return route{}, err
-			}
-			var err error
-			if st, err = c.Settings(ctx, inst.ID); err != nil {
-				return route{}, err
-			}
-			if st.Organizer == "" {
-				return route{}, fmt.Errorf("%w (the server did not say which address is yours)", ErrNoInviteRoute)
+			// The server sends the invitations itself, so the user's own
+			// address is not needed to route them. Look once more in case
+			// the server can name it, but an empty answer is acceptable: the
+			// server enforces organizer-only attendee changes itself.
+			if _, _, err := c.probe(ctx, inst); err == nil {
+				if st2, err := c.Settings(ctx, inst.ID); err == nil {
+					st = st2
+				}
 			}
 		}
 		return route{serverSends: true, organizer: st.Organizer}, nil
@@ -158,6 +169,12 @@ func (c *Client) ownsEvent(ctx context.Context, inst plugins.Instance, st Settin
 		if _, _, err := c.probe(ctx, inst); err == nil {
 			st, _ = c.Settings(ctx, inst.ID)
 		}
+	}
+	if st.ServerSends == SendsYes && st.Organizer == "" {
+		// The server sends invitations itself and rejects attendee changes on
+		// events the account does not organize, so when no address of the
+		// user's own is known, the server is trusted as the authority.
+		return true
 	}
 	if ev.Organizer == st.Organizer {
 		return true
