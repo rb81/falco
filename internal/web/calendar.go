@@ -181,6 +181,8 @@ type calendarIn struct {
 	InviteEnabled  *bool   `json:"invite_enabled"`
 	MailInstanceID *string `json:"mail_instance_id"`
 	RefreshSeconds *int    `json:"refresh_seconds"`
+	// ServerMode is "auto", "yes" or "no": what to believe about the server sending invitations.
+	ServerMode *string `json:"server_mode"`
 }
 
 // createCalendar adds a calendar account. An empty access level means the
@@ -309,9 +311,9 @@ func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if in.InviteEnabled != nil || in.MailInstanceID != nil || in.RefreshSeconds != nil {
+	if in.InviteEnabled != nil || in.MailInstanceID != nil || in.RefreshSeconds != nil || in.ServerMode != nil {
 		_, err := s.d.Calendar.UpdateSettings(r.Context(), cur.ID, calendar.SettingsUpdate{
-			InviteEnabled: in.InviteEnabled, MailInstanceID: in.MailInstanceID, RefreshSeconds: in.RefreshSeconds})
+			InviteEnabled: in.InviteEnabled, MailInstanceID: in.MailInstanceID, RefreshSeconds: in.RefreshSeconds, ServerMode: in.ServerMode})
 		if errors.Is(err, calendar.ErrInvalidArguments) {
 			s.fail(w, http.StatusBadRequest, err.Error())
 			return

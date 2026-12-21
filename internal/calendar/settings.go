@@ -38,8 +38,13 @@ type Settings struct {
 	// RefreshSeconds is how often the calendar is re-read in the background.
 	RefreshSeconds int `json:"refresh_seconds"`
 	// ServerSends is SendsUnknown, SendsNo or SendsYes: whether the server
-	// itself sends invitations, as found by the last probe.
+	// itself sends invitations. It is the user's choice when ServerMode is
+	// "yes" or "no", otherwise what the last probe found.
 	ServerSends int `json:"server_sends"`
+	// ServerMode is "auto" (trust the probe, the default), "yes" or "no".
+	ServerMode string `json:"server_mode"`
+	// Detected is what the last probe found, whatever the user chose.
+	Detected int `json:"detected"`
 	// Organizer is the address the server uses as the user's own.
 	Organizer string `json:"organizer"`
 	// RefreshedAt is the time of the last successful refresh, RFC 3339.
@@ -50,7 +55,7 @@ type Settings struct {
 
 // defaultSettings are the settings of a calendar that has never been changed.
 func defaultSettings(instanceID string) Settings {
-	return Settings{InstanceID: instanceID, InviteEnabled: true, RefreshSeconds: DefaultRefreshSeconds, ServerSends: SendsUnknown}
+	return Settings{InstanceID: instanceID, InviteEnabled: true, RefreshSeconds: DefaultRefreshSeconds, ServerSends: SendsUnknown, ServerMode: "auto", Detected: SendsUnknown}
 }
 
 // Settings returns the settings of a calendar instance, or the defaults when
@@ -61,9 +66,9 @@ func (c *Client) Settings(ctx context.Context, instanceID string) (Settings, err
 	}
 	st := defaultSettings(instanceID)
 	var enabled int
-	err := c.opts.DB.QueryRowContext(ctx, `SELECT invite_enabled, mail_instance_id, refresh_seconds, server_sends, organizer, refreshed_at, refresh_error
+	err := c.opts.DB.QueryRowContext(ctx, `SELECT invite_enabled, mail_instance_id, refresh_seconds, server_sends, organizer, refreshed_at, refresh_error, server_sends_mode
 		FROM calendar_settings WHERE instance_id = ?`, instanceID).
-		Scan(&enabled, &st.MailInstanceID, &st.RefreshSeconds, &st.ServerSends, &st.Organizer, &st.RefreshedAt, &st.RefreshError)
+		Scan(&enabled, &st.MailInstanceID, &st.RefreshSeconds, &st.ServerSends, &st.Organizer, &st.RefreshedAt, &st.RefreshError, &st.ServerMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return st, nil
 	}
@@ -71,6 +76,13 @@ func (c *Client) Settings(ctx context.Context, instanceID string) (Settings, err
 		return Settings{}, err
 	}
 	st.InviteEnabled = enabled == 1
+	st.Detected = st.ServerSends
+	switch st.ServerMode {
+	case "yes":
+		st.ServerSends = SendsYes
+	case "no":
+		st.ServerSends = SendsNo
+	}
 	return st, nil
 }
 
@@ -79,6 +91,8 @@ type SettingsUpdate struct {
 	InviteEnabled  *bool
 	MailInstanceID *string
 	RefreshSeconds *int
+	// ServerMode is "auto", "yes" or "no".
+	ServerMode *string
 }
 
 // UpdateSettings saves the user's choices for a calendar. The mail account
@@ -104,6 +118,14 @@ func (c *Client) UpdateSettings(ctx context.Context, instanceID string, u Settin
 		}
 		st.RefreshSeconds = *u.RefreshSeconds
 	}
+	if u.ServerMode != nil {
+		switch *u.ServerMode {
+		case "auto", "yes", "no":
+			st.ServerMode = *u.ServerMode
+		default:
+			return Settings{}, invalid("server_mode must be auto, yes or no")
+		}
+	}
 	if u.MailInstanceID != nil {
 		if *u.MailInstanceID != "" {
 			if c.opts.Mailer == nil {
@@ -119,10 +141,10 @@ func (c *Client) UpdateSettings(ctx context.Context, instanceID string, u Settin
 	if st.InviteEnabled {
 		enabled = 1
 	}
-	_, err = c.opts.DB.ExecContext(ctx, `INSERT INTO calendar_settings(instance_id, invite_enabled, mail_instance_id, refresh_seconds)
-		VALUES (?, ?, ?, ?) ON CONFLICT(instance_id) DO UPDATE SET invite_enabled = excluded.invite_enabled,
-		mail_instance_id = excluded.mail_instance_id, refresh_seconds = excluded.refresh_seconds`,
-		instanceID, enabled, st.MailInstanceID, st.RefreshSeconds)
+	_, err = c.opts.DB.ExecContext(ctx, `INSERT INTO calendar_settings(instance_id, invite_enabled, mail_instance_id, refresh_seconds, server_sends_mode)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(instance_id) DO UPDATE SET invite_enabled = excluded.invite_enabled,
+		mail_instance_id = excluded.mail_instance_id, refresh_seconds = excluded.refresh_seconds, server_sends_mode = excluded.server_sends_mode`,
+		instanceID, enabled, st.MailInstanceID, st.RefreshSeconds, st.ServerMode)
 	if err != nil {
 		return Settings{}, err
 	}

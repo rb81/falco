@@ -126,14 +126,18 @@ async function accountsTab(box, cfg) {
     const on = switchEl("Invite attendees", inv.invite_enabled, (v) => save({ invite_enabled: v }), ["Off", "On"]);
     const accounts = [{ value: "", label: "None" }].concat((data.mail_accounts || []).map((a) => ({ value: a.id, label: a.name + " (" + a.address + ")" })));
     const mail = select(accounts, inv.mail_instance_id || "", (v) => save({ mail_instance_id: v }, () => { mail.value = inv.mail_instance_id || ""; }), "Mail account for invitations");
+    const modes = [{ value: "auto", label: "Detect automatically" }, { value: "yes", label: "Yes, the server sends them" }, { value: "no", label: "No, it does not" }];
+    const mode = select(modes, inv.server_mode || "auto", (v) => save({ server_mode: v }, () => { mode.value = inv.server_mode || "auto"; }), "Does the calendar server send invitations");
     const secs = refreshChoices.some((x) => x[0] === inv.refresh_seconds) ? refreshChoices : refreshChoices.concat([[inv.refresh_seconds, "Every " + inv.refresh_seconds + " seconds"]]);
     const every = select(secs.map((x) => ({ value: String(x[0]), label: x[1] })), String(inv.refresh_seconds), (v) => save({ refresh_seconds: Number(v) }, () => { every.value = String(inv.refresh_seconds); }), "How often to refresh");
-    const sends = inv.server_sends === 1 ? "The calendar server sends invitations." : inv.server_sends === 0 ? "The calendar server does not send invitations." : "Not checked yet. Run a check.";
+    const found = inv.detected === 1 ? "Detected: it sends them." : inv.detected === 0 ? "Detected: it does not." : "Not checked yet; run a check.";
+    const sends = inv.server_sends === 1 ? "The calendar server sends invitations." : inv.server_sends === 0 ? "The calendar server does not send invitations." : found;
     const held = (inv.actions || []).filter((a) => a.state === "held");
     const rows = [
       settingRow("Invite attendees", "Let the agent add people to events. New contacts wait for your approval first.", on.el),
       // Offered only when an email account able to send exists.
       (data.mail_accounts || []).length || inv.mail_instance_id ? field("Send invitations by email through", mail.el, sends + " Used only when the server does not send them.") : h("p", { class: "hint" }, sends),
+      field("Calendar server sends invitations", mode.el, found + " Change this if the detection is wrong."),
       field("Refresh", every.el, inv.refresh_error ? "Last refresh failed: " + inv.refresh_error : inv.refreshed_at ? "Last refreshed " + inv.refreshed_at : "Not refreshed yet."),
     ];
     if (inv.warning) rows.unshift(h("p", { class: "notice warn", role: "status" }, inv.warning));

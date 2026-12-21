@@ -112,7 +112,7 @@ Schema v34 adds `content_vectors` and `embed_settings` for the local [embedding 
 
 Schema v72 adds `library_files.author` (`user` or `agent`, existing files are the user's) and `library_delete_requests`, the queue of file deletions the agent asked for. Schema v73 adds `kind`, `new_name` and `content` to it so a request can also be an edit of the user's file.
 
-Schema v74 adds the calendar invitation tables, all removed with their calendar: `calendar_settings` (invite switch, mail account, refresh interval, probe and refresh results), `calendar_actions` (held and finished actions), `calendar_event_cache` and `calendar_changes`. See [calendar](calendar.md).
+Schema v75 adds `calendar_settings.server_sends_mode`. Schema v74 adds the calendar invitation tables, all removed with their calendar: `calendar_settings` (invite switch, mail account, refresh interval, probe and refresh results), `calendar_actions` (held and finished actions), `calendar_event_cache` and `calendar_changes`. See [calendar](calendar.md).
 
 Schema v70 adds `plugin_state` (`plugin_id`, `enabled`): a row exists only for a plugin the user switched off, so no row means on. The plugin store folds it into each instance's `Enabled`; the instance's own switch is never changed.
 

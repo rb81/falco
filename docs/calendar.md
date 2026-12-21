@@ -80,12 +80,16 @@ does it, under these rules (all in `internal/calendar`, no vendor named):
   are dropped after 30 days. A restart turns an action that was running into
   `uncertain`; it is never run again by itself.
 - **Who sends.** If the CalDAV server schedules itself (it advertises
-  `calendar-auto-schedule` and names the user's `mailto:` address) it sends the
+  `calendar-auto-schedule` in the DAV header or names a schedule inbox or outbox,
+  and the user's address is known: a `mailto:` address it lists, else a login that
+  is an email address) it sends the
   invitations and the organizer is that address. Otherwise, when the user picked
   a mail account for the calendar (off by default), the adapter mails a
   `text/calendar` REQUEST or CANCEL through the mail adapter
   (`channel.Client.SendInvitation`) and the organizer is that account's sender
-  address. With neither, the action fails and Settings shows a warning.
+  address. With neither, the action fails and Settings shows a warning. If the
+  detection is wrong, the user can set "Calendar server sends invitations" to
+  Yes or No (`server_mode`; default Detect automatically).
   Only events the user organizes are gated or sent.
 - **Mail route limits.** Removing an attendee does not send them a cancellation.
   Only the main event's attendees are handled.

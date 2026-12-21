@@ -67,6 +67,9 @@ type fakeCalDAV struct {
 	// scheduling makes the server advertise automatic scheduling and name
 	// the user's mailto address, as a server that sends invitations does.
 	scheduling bool
+	// inboxOnly advertises scheduling only through the schedule inbox and
+	// names no mailto address, as some servers do.
+	inboxOnly bool
 }
 
 // object is one stored calendar object.
@@ -173,6 +176,9 @@ func (f *fakeCalDAV) propfind(w http.ResponseWriter, path, depth string) {
 		if f.scheduling {
 			w.Header().Set("DAV", "1, calendar-access, calendar-auto-schedule")
 			props += `<C:calendar-user-address-set><D:href>mailto:` + testUser + `</D:href></C:calendar-user-address-set>`
+		}
+		if f.inboxOnly {
+			props += `<C:schedule-inbox-URL><D:href>/cal/inbox/</D:href></C:schedule-inbox-URL>`
 		}
 		multistatus(w, resp("/principals/me/", props))
 	case "/cal/":

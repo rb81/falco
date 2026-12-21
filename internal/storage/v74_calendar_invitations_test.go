@@ -26,6 +26,7 @@ func TestV74CalendarTables(t *testing.T) {
 	for _, q := range []string{
 		`SELECT count(*) FROM pragma_table_info('calendar_settings') WHERE name = 'refresh_seconds' AND dflt_value = '300'`,
 		`SELECT count(*) FROM pragma_table_info('calendar_settings') WHERE name = 'server_sends' AND dflt_value = '-1'`,
+		`SELECT count(*) FROM pragma_table_info('calendar_settings') WHERE name = 'server_sends_mode' AND dflt_value = '''auto'''`,
 	} {
 		if err := db.QueryRowContext(ctx, q).Scan(&secs); err != nil || secs != 1 {
 			t.Fatalf("%s: %d %v", q, secs, err)

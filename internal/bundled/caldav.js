@@ -788,17 +788,23 @@ async function scheduling(req) {
   if (!first) fail('malformed', 'empty reply');
   let principal = hrefProp(conn, first.props, 'current-user-principal');
   if (!principal) fail('unsupported', 'the server did not say who the user is');
-  const body = '<?xml version="1.0" encoding="utf-8"?><d:propfind ' + NS_DAV + '><d:prop><c:calendar-user-address-set/></d:prop></d:propfind>';
+  const body = '<?xml version="1.0" encoding="utf-8"?><d:propfind ' + NS_DAV + '><d:prop><c:calendar-user-address-set/><c:schedule-inbox-URL/><c:schedule-outbox-URL/></d:prop></d:propfind>';
   const res = await dav(conn, 'PROPFIND', principal, { 'content-type': 'application/xml; charset=utf-8', 'depth': '0' }, body);
-  const auto = /calendar-auto-schedule/i.test(String(res.headers['dav'] || ''));
+  // Servers show scheduling support in the DAV header, in the scheduling
+  // inbox and outbox they name for the user, or both.
+  let auto = /calendar-auto-schedule/i.test(String(res.headers['dav'] || ''));
   let organizer = '';
   for (const r of multistatus(conn, res.body)) {
+    if (child(r.props, 'schedule-inbox-URL') || child(r.props, 'schedule-outbox-URL')) auto = true;
     const set = child(r.props, 'calendar-user-address-set');
     for (const h of set ? set.children.filter((c) => c.name === 'href') : []) {
       const m = /^mailto:(.+)$/i.exec(h.text.trim());
       if (m && !organizer) { try { organizer = checkedAddress(m[1]); } catch (e) { /* skip unusable address */ } }
     }
   }
+  // Some servers list no mailto address; a login that is an email address is
+  // then the best available identity.
+  if (!organizer) { try { organizer = checkedAddress(conn.user); } catch (e) { /* login is not an address */ } }
   return { sends: auto && organizer !== '', organizer };
 }
 

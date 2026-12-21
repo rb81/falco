@@ -119,6 +119,19 @@ func (c *Client) findRoute(ctx context.Context, inst plugins.Instance, st Settin
 		}
 	}
 	if st.ServerSends == SendsYes {
+		if st.Organizer == "" {
+			// The user said the server sends, but we still need the address it uses.
+			if _, _, err := c.probe(ctx, inst); err != nil {
+				return route{}, err
+			}
+			var err error
+			if st, err = c.Settings(ctx, inst.ID); err != nil {
+				return route{}, err
+			}
+			if st.Organizer == "" {
+				return route{}, fmt.Errorf("%w (the server did not say which address is yours)", ErrNoInviteRoute)
+			}
+		}
 		return route{serverSends: true, organizer: st.Organizer}, nil
 	}
 	if st.MailInstanceID == "" || c.opts.Mailer == nil {

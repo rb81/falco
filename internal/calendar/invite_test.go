@@ -320,3 +320,33 @@ func between(s, a, b string) string {
 
 // jsonString quotes a string for JSON.
 func jsonString(s string) string { return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"` }
+
+func TestServerSendsDetectionAndOverride(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, pluginmeta.AccessFull)
+	// Only a schedule inbox, no mailto: the login address becomes the organizer.
+	f.srv.inboxOnly = true
+	st, err := f.client.Probe(ctx, "cal")
+	if err != nil || st.ServerSends != SendsYes || st.Organizer != testUser {
+		t.Fatalf("probe %+v %v", st, err)
+	}
+	// A server that is not detected as sending can be overridden by the user.
+	g := newFixture(t, pluginmeta.AccessFull)
+	if st, _ = g.client.Probe(ctx, "cal"); st.ServerSends != SendsNo {
+		t.Fatalf("plain server detected as sending: %+v", st)
+	}
+	yes := "yes"
+	st, err = g.client.UpdateSettings(ctx, "cal", SettingsUpdate{ServerMode: &yes})
+	if err != nil || st.ServerSends != SendsYes || st.Detected != SendsNo {
+		t.Fatalf("override %+v %v", st, err)
+	}
+	approve(t, g, "ann@example.com")
+	out := payload(t, mustExec(t, g, OpCreateEvent, newMeeting))
+	if out["invitations"] != "sent by the calendar server" || g.mail.count() != 0 {
+		t.Fatalf("result %v", out)
+	}
+	bad := "maybe"
+	if _, err = g.client.UpdateSettings(ctx, "cal", SettingsUpdate{ServerMode: &bad}); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("bad mode: %v", err)
+	}
+}
