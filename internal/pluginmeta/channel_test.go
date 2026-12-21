@@ -56,6 +56,29 @@ func TestChannelMetadata(t *testing.T) {
 	}
 }
 
+// TestCalendarMailMetadata checks the invitation-mail declaration.
+func TestCalendarMailMetadata(t *testing.T) {
+	body := channelBody + "  - { name: from_address, label: From, type: string, required: true }\n"
+	good := channelHead + "calendar_mail: true\nsender_setting: from_address\n" + body
+	m, err := Parse(strings.NewReader(plugin(good)))
+	if err != nil || !m.CalendarMail || m.SenderSetting != "from_address" {
+		t.Fatalf("good plugin rejected: %v", err)
+	}
+	bad := map[string]string{
+		"no sender":      channelHead + "calendar_mail: true\n" + body,
+		"unknown sender": channelHead + "calendar_mail: true\nsender_setting: nope\n" + body,
+		"secret sender":  channelHead + "calendar_mail: true\nsender_setting: password\n" + body,
+		"elsewhere":      strings.Replace(channelHead, "adapter: channel", "adapter: calendar", 1) + "permissions:\n  helpers: [log]\ncalendar_mail: true\n",
+	}
+	for name, src := range bad {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse(strings.NewReader(plugin(src))); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
 // TestChannelAccessLevels checks sending needs the highest level.
 func TestChannelAccessLevels(t *testing.T) {
 	if DefaultAccess("channel") != AccessRead || AccessAllows("channel", AccessReadWrite, ClassSend) || !AccessAllows("channel", AccessSend, ClassSend) {

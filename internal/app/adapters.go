@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 
+	"falco/internal/calendar"
+	"falco/internal/channel"
 	"falco/internal/plugins"
 	"falco/internal/tooldispatch"
 	"falco/internal/toolpolicy"
@@ -45,4 +47,29 @@ func (r *routedExecutor) Execute(ctx context.Context, workerID string, tool tool
 		return r.files.Execute(ctx, workerID, tool, args)
 	}
 	return "", errors.Join(tooldispatch.ErrDenied, fmt.Errorf("no executor for adapter %q", p.Adapter))
+}
+
+// calendarMailer lets the calendar send invitation emails through the mail
+// adapter without the two adapters importing each other.
+type calendarMailer struct {
+	channel *channel.Client
+}
+
+// SenderAddress returns the address an account sends invitations from.
+func (m *calendarMailer) SenderAddress(ctx context.Context, instanceID string) (string, error) {
+	s, err := m.channel.InvitationSender(ctx, instanceID)
+	if err != nil {
+		return "", err
+	}
+	return s.Address, nil
+}
+
+// SendInvitation mails an invitation or cancellation once per key.
+func (m *calendarMailer) SendInvitation(ctx context.Context, instanceID string, inv calendar.Invitation) error {
+	mail := channel.InvitationMail{Subject: inv.Subject, Body: inv.Body, Method: inv.Method, ICS: inv.ICS, Key: inv.Key}
+	for _, r := range inv.Recipients {
+		mail.Recipients = append(mail.Recipients, channel.Recipient{Name: r.Name, Identifier: r.Email, IdentifierType: "email", Role: channel.RoleTo})
+	}
+	_, err := m.channel.SendInvitation(ctx, instanceID, mail)
+	return err
 }

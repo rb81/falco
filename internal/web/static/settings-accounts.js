@@ -110,6 +110,44 @@ async function accountsTab(box, cfg) {
     return { el: field(st.label + (st.required ? "" : " (optional)"), inp, st.help), read: () => inp.value.trim(), secret, name: st.name };
   }
 
+  const refreshChoices = [[60, "Every minute"], [300, "Every 5 minutes"], [900, "Every 15 minutes"], [1800, "Every 30 minutes"], [3600, "Every hour"]];
+
+  // invitationRows builds the invitation controls of an account that has them:
+  // the on/off switch, the mail account used when the server does not send,
+  // how often it refreshes, and actions held until a contact is approved.
+  function invitationRows(c, note) {
+    const inv = c.invitations;
+    if (!inv) return [];
+    const save = async (body, undo) => {
+      const r = await put(c, body);
+      if (!r.ok) { if (undo) undo(); failIn(note, errMsg(r)); return false; }
+      refresh();
+    };
+    const on = switchEl("Invite attendees", inv.invite_enabled, (v) => save({ invite_enabled: v }), ["Off", "On"]);
+    const accounts = [{ value: "", label: "None" }].concat((data.mail_accounts || []).map((a) => ({ value: a.id, label: a.name + " (" + a.address + ")" })));
+    const mail = select(accounts, inv.mail_instance_id || "", (v) => save({ mail_instance_id: v }, () => { mail.value = inv.mail_instance_id || ""; }), "Mail account for invitations");
+    const secs = refreshChoices.some((x) => x[0] === inv.refresh_seconds) ? refreshChoices : refreshChoices.concat([[inv.refresh_seconds, "Every " + inv.refresh_seconds + " seconds"]]);
+    const every = select(secs.map((x) => ({ value: String(x[0]), label: x[1] })), String(inv.refresh_seconds), (v) => save({ refresh_seconds: Number(v) }, () => { every.value = String(inv.refresh_seconds); }), "How often to refresh");
+    const sends = inv.server_sends === 1 ? "The calendar server sends invitations." : inv.server_sends === 0 ? "The calendar server does not send invitations." : "Not checked yet. Run a check.";
+    const held = (inv.actions || []).filter((a) => a.state === "held");
+    const rows = [
+      settingRow("Invite attendees", "Let the agent add people to events. New contacts wait for your approval first.", on.el),
+      field("Send invitations by email through", mail.el, sends + " Used only when the server does not send them."),
+      field("Refresh", every.el, inv.refresh_error ? "Last refresh failed: " + inv.refresh_error : inv.refreshed_at ? "Last refreshed " + inv.refreshed_at : "Not refreshed yet."),
+    ];
+    if (inv.warning) rows.unshift(h("p", { class: "notice warn", role: "status" }, inv.warning));
+    if (held.length) {
+      rows.push(h("div", { class: "stack" }, h("p", { class: "hint" }, "Waiting for you to approve a contact:"),
+        held.map((a) => h("div", { class: "row" }, h("span", {}, a.summary + " (" + a.attendees.join(", ") + ")"),
+          button("Discard", async () => {
+            const r = await api("DELETE", cfg.url + "/" + encodeURIComponent(c.id) + "/actions/" + a.id);
+            if (!r.ok) { failIn(note, errMsg(r)); return; }
+            toast("Discarded."); refresh();
+          }, "ghost", { "aria-label": "Discard: " + a.summary })))));
+    }
+    return rows;
+  }
+
   // accountCard is one account: status in the head; switch, access level and
   // tools in the body; actions in the foot (Remove far left, main action last).
   function accountCard(c) {
@@ -134,6 +172,7 @@ async function accountsTab(box, cfg) {
       title: c.name, hint: detail, status: healthPill(c),
       body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
         field("What the agent may do", sel.el, levelText(c.access)),
+        ...invitationRows(c, note),
         settingsFacts([["Tools", !Array.isArray(c.tools) ? "Unavailable" : c.tools.length ? c.tools.join(", ") : "None"]]), dataPanel(c.id, c.name)],
       foot: [button("Remove", () => removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
         c.update ? button("Update", () => updateInstance(c, refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,

@@ -81,6 +81,9 @@ type Message struct {
 	TimerRunAt     string `json:"timer_run_at,omitempty"`
 	CreatedAt      string `json:"created_at"`
 	UpdatedAt      string `json:"updated_at"`
+	// calendar is the calendar part of an invitation mail (method and text).
+	// It is passed to the plugin once and is not stored in the log.
+	calendar map[string]any
 }
 
 // Store reads and writes the message log. Contacts live in the contact book,

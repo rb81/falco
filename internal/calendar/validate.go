@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"falco/internal/contacts"
 )
 
 // Size limits for event fields and listings.
@@ -22,6 +24,11 @@ const (
 	MaxDescription = 8 << 10
 	MaxRecurrence  = 500
 	MaxListLimit   = 200
+	// MaxAttendees bounds the attendees an agent may put on one event.
+	MaxAttendees = 50
+	// maxReportedAttendees bounds the attendees read back from a server.
+	maxReportedAttendees = 100
+	maxAttendeeName      = 200
 	// MaxRangeDays bounds the time range of one list_events call.
 	MaxRangeDays = 400
 	maxHref      = 1024
@@ -53,6 +60,19 @@ type Event struct {
 	Recurrence  string `json:"recurrence,omitempty"`
 	Status      string `json:"status,omitempty"`
 	ETag        string `json:"etag,omitempty"`
+	// Organizer and Attendees describe a meeting. Attendees carry the replies
+	// the server holds; the agent supplies only email and name.
+	Organizer string     `json:"organizer,omitempty"`
+	Attendees []Attendee `json:"attendees,omitempty"`
+}
+
+// Attendee is one invited person. Role and Response come from the server and
+// are ignored when the agent supplies an event.
+type Attendee struct {
+	Email    string `json:"email"`
+	Name     string `json:"name,omitempty"`
+	Role     string `json:"role,omitempty"`
+	Response string `json:"response,omitempty"`
 }
 
 // Calendar is one calendar in an account.
@@ -73,6 +93,8 @@ type Changes struct {
 	Description *string `json:"description,omitempty"`
 	Recurrence  *string `json:"recurrence,omitempty"`
 	Status      *string `json:"status,omitempty"`
+	// Attendees replaces the whole attendee list; an empty list removes everyone.
+	Attendees *[]Attendee `json:"attendees,omitempty"`
 }
 
 // decodeStrict decodes JSON into v and rejects unknown fields and trailing data.
@@ -214,6 +236,61 @@ func checkETag(s string) error {
 	return nil
 }
 
+// checkAttendees validates an attendee list given by the agent and returns it
+// with normalised addresses and only email and name kept. Duplicates and
+// addresses that are not plain email addresses are refused.
+func checkAttendees(in []Attendee) ([]Attendee, error) {
+	if len(in) > MaxAttendees {
+		return nil, invalid("an event can have at most %d attendees", MaxAttendees)
+	}
+	seen := map[string]bool{}
+	out := make([]Attendee, 0, len(in))
+	for _, a := range in {
+		email, err := contacts.NormalizeIdentifier("email", a.Email)
+		if err != nil {
+			return nil, invalid("attendee %q is not a valid email address", boundedDetail(a.Email))
+		}
+		if seen[email] {
+			return nil, invalid("attendee %s is listed twice", email)
+		}
+		seen[email] = true
+		if err := checkText("attendee name", a.Name, maxAttendeeName, false); err != nil {
+			return nil, err
+		}
+		out = append(out, Attendee{Email: email, Name: a.Name})
+	}
+	return out, nil
+}
+
+// cleanAttendees trims the attendees a server reports: bad addresses are
+// dropped, text is bounded and role and reply are limited to known words.
+func cleanAttendees(in []Attendee) []Attendee {
+	var out []Attendee
+	for _, a := range in {
+		if len(out) >= maxReportedAttendees {
+			break
+		}
+		email, err := contacts.NormalizeIdentifier("email", a.Email)
+		if err != nil {
+			continue
+		}
+		out = append(out, Attendee{Email: email, Name: trim(a.Name, maxAttendeeName, false),
+			Role:     knownWord(a.Role, "req_participant", "opt_participant", "chair", "non_participant"),
+			Response: knownWord(a.Response, "needs_action", "accepted", "declined", "tentative", "delegated")})
+	}
+	return out
+}
+
+// knownWord returns s when it is one of the allowed words, otherwise "".
+func knownWord(s string, allowed ...string) string {
+	for _, w := range allowed {
+		if s == w {
+			return s
+		}
+	}
+	return ""
+}
+
 // validateNewEvent checks the fields of an event to be created.
 func validateNewEvent(e Event) error {
 	if strings.TrimSpace(e.Title) == "" {
@@ -277,6 +354,11 @@ func validateChanges(c Changes) error {
 	if c.Status != nil {
 		if err := checkStatus(*c.Status); err != nil || *c.Status == "" {
 			return invalid("status must be confirmed, tentative or cancelled")
+		}
+	}
+	if c.Attendees != nil {
+		if _, err := checkAttendees(*c.Attendees); err != nil {
+			return err
 		}
 	}
 	if (c.Start == nil) != (c.End == nil) {
@@ -353,6 +435,12 @@ func cleanEvent(e Event) (Event, error) {
 	}
 	if checkETag(e.ETag) != nil {
 		e.ETag = ""
+	}
+	e.Attendees = cleanAttendees(e.Attendees)
+	if o, err := contacts.NormalizeIdentifier("email", e.Organizer); err == nil {
+		e.Organizer = o
+	} else {
+		e.Organizer = ""
 	}
 	return e, nil
 }

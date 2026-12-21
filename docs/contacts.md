@@ -49,6 +49,12 @@ Contacts page; the count shows in the sidebar. Approve applies the change;
 reject discards it. If the target is gone, approving fails and the change is
 closed.
 
+## Approval hooks
+
+`Store.OnApproved(fn)` registers a listener called after an address becomes
+approved by the user. It runs on its own goroutine. The calendar uses it to
+release actions held for that address.
+
 ## User control
 
 The Contacts page lets the user add, edit, group, delete, mark "This is me",

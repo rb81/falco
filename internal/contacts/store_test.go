@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"falco/internal/storage"
 )
@@ -173,5 +174,40 @@ func TestChangesNeedApproval(t *testing.T) {
 	}
 	if n, _ := s.CountPendingChanges(ctx); n != 0 {
 		t.Fatalf("pending: %d", n)
+	}
+}
+
+// TestOnApprovedFires checks listeners hear about approvals made through any
+// Store on the same database, and only about approvals.
+func TestOnApprovedFires(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	got := make(chan string, 4)
+	s.OnApproved(func(typ, ident string) { got <- typ + ":" + ident })
+	other := New(s.db)
+	d, _, err := other.Touch(ctx, "a", "i1", "email", "x@example.com", "", SourceOutbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetDetail(ctx, d.ID, Blocked, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-got:
+		t.Fatalf("blocking notified %q", v)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := other.SetDetail(ctx, d.ID, Approved, false); err != nil {
+		t.Fatal(err)
+	}
+	if v := <-got; v != "email:x@example.com" {
+		t.Fatalf("notified %q", v)
+	}
+	p, _ := s.GetPerson(ctx, d.PersonID)
+	if _, err := s.AddDetail(ctx, p.ID, DetailInput{Type: "email", Identifier: "y@example.com", Source: SourceUser}); err != nil {
+		t.Fatal(err)
+	}
+	if v := <-got; v != "email:y@example.com" {
+		t.Fatalf("notified %q", v)
 	}
 }

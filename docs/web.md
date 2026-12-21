@@ -219,7 +219,7 @@ interface alone does not establish or enforce an endpoint grant.
 - Calendars: `calendars` (accounts, installed calendar `plugins` with their settings schema, `access_levels`, `default_access`), `POST calendars`
   (`plugin_id`, `settings` map, `access`, `approve`),
   `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);
-  changing `access` resyncs tools at once. See [calendar](calendar.md).
+  changing `access` resyncs tools at once. Each calendar has `invitations` (switch, mail account, refresh interval, last probe and refresh, a warning when nothing can send, held actions); `GET calendars` also lists `mail_accounts`, `PUT` takes `invite_enabled`, `mail_instance_id`, `refresh_seconds`, and `DELETE calendars/{id}/actions/{action}` discards a held action. See [calendar](calendar.md).
 - File accounts: `GET|POST file-accounts`, `PUT|DELETE file-accounts/{id}`
   save plugin-declared settings and an intended access level. Secrets are
   write-only. `POST file-accounts/{id}/test` performs a non-mutating check

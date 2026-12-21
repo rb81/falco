@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"falco/internal/cards"
+	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/toolpolicy"
 )
@@ -130,24 +131,7 @@ func (c *Client) Run(ctx context.Context, inst plugins.Instance, name string, ar
 	if len(args) > MaxArgsBytes || len(bytes.TrimSpace(args)) == 0 {
 		return "", invalid("arguments are empty or too large")
 	}
-	var (
-		result any
-		err    error
-	)
-	switch name {
-	case OpListCalendars:
-		result, err = c.listCalendars(ctx, inst, args)
-	case OpListEvents:
-		result, err = c.listEvents(ctx, inst, args)
-	case OpGetEvent:
-		result, err = c.getEvent(ctx, inst, args)
-	case OpCreateEvent:
-		result, err = c.createEvent(ctx, inst, args)
-	case OpUpdateEvent:
-		result, err = c.updateEvent(ctx, inst, args)
-	case OpDeleteEvent:
-		result, err = c.deleteEvent(ctx, inst, args)
-	}
+	result, err := c.dispatch(ctx, inst, name, args, 0)
 	if err != nil {
 		return "", err
 	}
@@ -156,6 +140,37 @@ func (c *Client) Run(ctx context.Context, inst plugins.Instance, name string, ar
 		return "", err
 	}
 	return string(out), nil
+}
+
+// dispatch runs one validated operation. heldID is non-zero only when a held
+// invitation action is being released.
+func (c *Client) dispatch(ctx context.Context, inst plugins.Instance, name string, args []byte, heldID int64) (any, error) {
+	switch name {
+	case OpListCalendars:
+		return c.listCalendars(ctx, inst, args)
+	case OpListEvents:
+		return c.listEvents(ctx, inst, args)
+	case OpGetEvent:
+		return c.getEvent(ctx, inst, args)
+	case OpListChanges:
+		return c.listChanges(ctx, inst, args)
+	case OpCreateEvent:
+		return c.createEvent(ctx, inst, args, heldID)
+	case OpUpdateEvent:
+		return c.updateEvent(ctx, inst, args, heldID)
+	case OpDeleteEvent:
+		return c.deleteEvent(ctx, inst, args, heldID)
+	}
+	return nil, ErrToolDenied
+}
+
+// checkLevel confirms the instance's current access level still allows a tool.
+func (c *Client) checkLevel(inst plugins.Instance, tool string) error {
+	op, ok := find(tool)
+	if !ok || !pluginmeta.AccessAllows(Adapter, inst.Access, op.class) {
+		return ErrToolDenied
+	}
+	return nil
 }
 
 // call invokes a plugin operation and strictly decodes its reply into out.
@@ -292,17 +307,18 @@ func (c *Client) getEvent(ctx context.Context, inst plugins.Instance, args []byt
 }
 
 // createEvent creates an event and returns it as stored by the server.
-func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []byte) (any, error) {
+func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []byte, heldID int64) (any, error) {
 	var in struct {
-		CalendarID  string `json:"calendar_id"`
-		Title       string `json:"title"`
-		Start       string `json:"start"`
-		End         string `json:"end"`
-		Timezone    string `json:"timezone"`
-		Location    string `json:"location"`
-		Description string `json:"description"`
-		Recurrence  string `json:"recurrence"`
-		Status      string `json:"status"`
+		CalendarID  string     `json:"calendar_id"`
+		Title       string     `json:"title"`
+		Start       string     `json:"start"`
+		End         string     `json:"end"`
+		Timezone    string     `json:"timezone"`
+		Location    string     `json:"location"`
+		Description string     `json:"description"`
+		Recurrence  string     `json:"recurrence"`
+		Status      string     `json:"status"`
+		Attendees   []Attendee `json:"attendees"`
 	}
 	if err := decodeStrict(args, &in); err != nil {
 		return nil, invalid("%v", err)
@@ -315,19 +331,51 @@ func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []
 	if err := validateNewEvent(ev); err != nil {
 		return nil, err
 	}
-	var out eventReply
-	if err := c.call(ctx, inst, OpCreateEvent, map[string]any{"calendar_id": in.CalendarID, "event": ev}, &out); err != nil {
-		return nil, err
-	}
-	created, err := cleanEvent(out.Event)
+	atts, err := checkAttendees(in.Attendees)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"event": created}, nil
+	create := func(rt route) (any, error) {
+		req := map[string]any{"calendar_id": in.CalendarID, "event": ev}
+		if len(atts) > 0 {
+			ev.Attendees = atts
+			req["event"], req["organizer"] = ev, rt.organizer
+		}
+		var out eventReply
+		if err := c.call(ctx, inst, OpCreateEvent, req, &out); err != nil {
+			return nil, err
+		}
+		created, err := cleanEvent(out.Event)
+		if err != nil {
+			return nil, err
+		}
+		res := map[string]any{"event": created}
+		if len(atts) > 0 {
+			res["invitations"] = c.sendRequest(ctx, inst, rt, created, atts)
+		}
+		return res, nil
+	}
+	if len(atts) == 0 {
+		return create(route{})
+	}
+	return c.invite(ctx, inst, OpCreateEvent, args, "", atts, heldID, create)
+}
+
+// sendRequest mails the invitation for an event when the server does not send
+// it, and describes the outcome for the result.
+func (c *Client) sendRequest(ctx context.Context, inst plugins.Instance, rt route, ev Event, to []Attendee) string {
+	if rt.serverSends {
+		return delivered(rt, nil)
+	}
+	ics, err := c.invitationICS(ctx, inst, ev.ID, "REQUEST")
+	if err == nil {
+		err = c.mailInvitation(ctx, rt, ev, "REQUEST", ics, to)
+	}
+	return delivered(rt, err)
 }
 
 // updateEvent changes some fields of an event and returns the result.
-func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []byte) (any, error) {
+func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []byte, heldID int64) (any, error) {
 	var in struct {
 		ID      string  `json:"id"`
 		ETag    string  `json:"etag"`
@@ -342,20 +390,60 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 	if err := validateChanges(in.Changes); err != nil {
 		return nil, err
 	}
-	var out eventReply
-	err := c.call(ctx, inst, OpUpdateEvent, map[string]any{"id": in.ID, "etag": in.ETag, "changes": in.Changes}, &out)
+	if in.Changes.Attendees != nil {
+		checked, _ := checkAttendees(*in.Changes.Attendees)
+		in.Changes.Attendees = &checked
+	}
+	if c.opts.DB == nil && in.Changes.Attendees != nil {
+		return nil, fmt.Errorf("%w: invitations are not available", ErrUnsupported)
+	}
+	update := func(rt route) (any, error) {
+		req := map[string]any{"id": in.ID, "etag": in.ETag, "changes": in.Changes}
+		if rt.organizer != "" {
+			req["organizer"] = rt.organizer
+		}
+		var out eventReply
+		if err := c.call(ctx, inst, OpUpdateEvent, req, &out); err != nil {
+			return nil, err
+		}
+		ev, err := cleanEvent(out.Event)
+		if err != nil {
+			return nil, err
+		}
+		c.dropCached(ctx, inst.ID, in.ID)
+		res := map[string]any{"event": ev}
+		if rt.organizer != "" && len(ev.Attendees) > 0 {
+			res["invitations"] = c.sendRequest(ctx, inst, rt, ev, ev.Attendees)
+		}
+		return res, nil
+	}
+	if c.opts.DB == nil {
+		return update(route{})
+	}
+	cur, err := c.fetchEvent(ctx, inst, in.ID)
 	if err != nil {
 		return nil, err
 	}
-	ev, err := cleanEvent(out.Event)
+	st, err := c.Settings(ctx, inst.ID)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"event": ev}, nil
+	owner := c.ownsEvent(ctx, inst, st, cur)
+	recips := cur.Attendees
+	if in.Changes.Attendees != nil {
+		if !owner {
+			return nil, invalid("only the organizer can change the attendees of this event")
+		}
+		recips = *in.Changes.Attendees
+	}
+	if !owner || len(recips) == 0 {
+		return update(route{})
+	}
+	return c.invite(ctx, inst, OpUpdateEvent, args, in.ID, recips, heldID, update)
 }
 
 // deleteEvent deletes an event.
-func (c *Client) deleteEvent(ctx context.Context, inst plugins.Instance, args []byte) (any, error) {
+func (c *Client) deleteEvent(ctx context.Context, inst plugins.Instance, args []byte, heldID int64) (any, error) {
 	var in struct {
 		ID   string `json:"id"`
 		ETag string `json:"etag"`
@@ -366,16 +454,55 @@ func (c *Client) deleteEvent(ctx context.Context, inst plugins.Instance, args []
 	if err := checkETag(in.ETag); err != nil {
 		return nil, err
 	}
-	var out struct {
-		Deleted bool `json:"deleted"`
+	remove := func(rt route) (any, error) {
+		// A mailed cancellation is built from the stored event, so it is made
+		// before the event goes.
+		var cur Event
+		var ics string
+		if rt.organizer != "" && !rt.serverSends {
+			var err error
+			if cur, err = c.fetchEvent(ctx, inst, in.ID); err != nil {
+				return nil, err
+			}
+			if ics, err = c.invitationICS(ctx, inst, in.ID, "CANCEL"); err != nil {
+				return nil, err
+			}
+		}
+		var out struct {
+			Deleted bool `json:"deleted"`
+		}
+		if err := c.call(ctx, inst, OpDeleteEvent, map[string]any{"id": in.ID, "etag": in.ETag}, &out); err != nil {
+			return nil, err
+		}
+		if !out.Deleted {
+			return nil, fmt.Errorf("%w: delete was not confirmed", ErrServer)
+		}
+		c.dropCached(ctx, inst.ID, in.ID)
+		res := map[string]any{"deleted": true, "id": in.ID}
+		if rt.organizer != "" {
+			var err error
+			if !rt.serverSends {
+				err = c.mailInvitation(ctx, rt, cur, "CANCEL", ics, cur.Attendees)
+			}
+			res["invitations"] = delivered(rt, err)
+		}
+		return res, nil
 	}
-	if err := c.call(ctx, inst, OpDeleteEvent, map[string]any{"id": in.ID, "etag": in.ETag}, &out); err != nil {
+	if c.opts.DB == nil {
+		return remove(route{})
+	}
+	cur, err := c.fetchEvent(ctx, inst, in.ID)
+	if err != nil {
 		return nil, err
 	}
-	if !out.Deleted {
-		return nil, fmt.Errorf("%w: delete was not confirmed", ErrServer)
+	st, err := c.Settings(ctx, inst.ID)
+	if err != nil {
+		return nil, err
 	}
-	return map[string]any{"deleted": true, "id": in.ID}, nil
+	if len(cur.Attendees) == 0 || !c.ownsEvent(ctx, inst, st, cur) {
+		return remove(route{})
+	}
+	return c.invite(ctx, inst, OpDeleteEvent, args, in.ID, cur.Attendees, heldID, remove)
 }
 
 // frame wraps a result so the worker sees it is untrusted data from a server.

@@ -2,7 +2,7 @@
 ---
 id: smtp
 name: Email (SMTP)
-version: 1.3.1
+version: 1.4.0
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
@@ -12,6 +12,8 @@ purpose: Send email through any SMTP server with a user name and password, using
 identifiers: [email]
 replies: true
 attachments: true
+calendar_mail: true
+sender_setting: from_address
 pair_group: email
 permissions:
   helpers: [tcp, log, crypto, time]
@@ -262,6 +264,20 @@ function buildMessage(req, from, domain, boundary) {
     h.push('References: ' + ids.slice(-10).join(' '));
   }
   h.push('MIME-Version: 1.0');
+  if (req.calendar) {
+    // An invitation: a readable text part plus the calendar part (RFC 6047).
+    const cal = String(req.calendar.ics || '').replace(/\r?\n/g, '\r\n');
+    const method = String(req.calendar.method || '');
+    if (!/^(REQUEST|CANCEL)$/.test(method)) fail('invalid', 'unknown calendar method');
+    const alt = 'falco_alt_' + key;
+    h.push('Content-Type: multipart/alternative; boundary="' + alt + '"');
+    return h.map(foldHeader).join('\r\n') + '\r\n\r\n' +
+      '--' + alt + '\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n' +
+      wrap(base64(utf8Bytes(String(req.body || '')))) + '\r\n' +
+      '--' + alt + '\r\nContent-Type: text/calendar; charset=utf-8; method=' + method +
+      '\r\nContent-Transfer-Encoding: base64\r\n\r\n' + wrap(base64(utf8Bytes(cal))) + '\r\n' +
+      '--' + alt + '--\r\n';
+  }
   if (boundary) {
     h.push('Content-Type: multipart/mixed; boundary="' + boundary + '"');
     return h.map(foldHeader).join('\r\n') + '\r\n\r\n--' + boundary + '\r\n' +
@@ -323,6 +339,7 @@ async function send(req) {
     plainAddress(r.identifier);
   }
   const files = checkedFiles(req.attachments);
+  if (req.calendar && files.length) fail('invalid', 'an invitation cannot carry attachments');
   const boundary = files.length ? 'falco_' + Array.from(crypto.randomBytes(18))
     .map((b) => b.toString(16).padStart(2, '0')).join('') : '';
   const message = buildMessage(req, from, domain, boundary);

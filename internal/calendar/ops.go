@@ -22,6 +22,7 @@ const (
 	OpCreateEvent   = "create_event"
 	OpUpdateEvent   = "update_event"
 	OpDeleteEvent   = "delete_event"
+	OpListChanges   = "list_changes"
 )
 
 // operation describes one calendar operation.
@@ -43,6 +44,13 @@ var (
 	calProp  = map[string]any{"type": "string", "description": "Calendar id from list_calendars."}
 	etagProp = map[string]any{"type": "string",
 		"description": "Optional etag from get_event; the change is refused if the event changed since."}
+	attendeesProp = map[string]any{"type": "array", "maxItems": MaxAttendees,
+		"description": "People to invite. A person the user has not approved as a contact yet holds the action until the user approves them; a blocked contact stops it.",
+		"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"email"},
+			"properties": map[string]any{
+				"email": map[string]any{"type": "string", "description": "Email address."},
+				"name":  map[string]any{"type": "string", "maxLength": maxAttendeeName},
+			}}}
 	eventProps = map[string]any{
 		"title":       map[string]any{"type": "string", "maxLength": MaxTitle},
 		"start":       map[string]any{"type": "string", "description": "Start. " + timeDesc},
@@ -52,6 +60,7 @@ var (
 		"description": map[string]any{"type": "string", "maxLength": MaxDescription},
 		"recurrence":  map[string]any{"type": "string", "description": "iCalendar RRULE value, e.g. FREQ=WEEKLY;BYDAY=MO."},
 		"status":      map[string]any{"type": "string", "enum": []string{"confirmed", "tentative", "cancelled"}},
+		"attendees":   attendeesProp,
 	}
 )
 
@@ -70,22 +79,28 @@ var operations = []operation{
 		},
 		required: []string{"calendar_id", "start", "end"}},
 	{name: OpGetEvent, class: pluginmeta.ClassRead,
-		desc:     "Get one event with its full details and etag.",
+		desc:     "Get one event with its full details, etag and attendees with their replies (needs_action, accepted, declined, tentative).",
 		props:    map[string]any{"id": idProp},
 		required: []string{"id"}},
 	{name: OpCreateEvent, class: pluginmeta.ClassWrite,
-		desc:     "Create an event. No invitations are sent.",
+		desc: "Create an event. If you give attendees, invitations are sent for you once every attendee is an approved contact; " +
+			"never email invitations yourself. The result says if the action is held waiting for approval.",
 		props:    withProps(map[string]any{"calendar_id": calProp}, eventProps),
 		required: []string{"calendar_id", "title", "start", "end"}},
 	{name: OpUpdateEvent, class: pluginmeta.ClassWrite,
-		desc: "Change fields of an existing event. Give only the fields to change; if start or end changes, give both.",
+		desc: "Change fields of an existing event. Give only the fields to change; if start or end changes, give both. " +
+			"Attendees, when given, replace the whole list and updated invitations are sent automatically; a new or unapproved attendee holds the action until the user approves them.",
 		props: map[string]any{"id": idProp, "etag": etagProp,
 			"changes": map[string]any{"type": "object", "properties": eventProps, "additionalProperties": false}},
 		required: []string{"id", "changes"}},
 	{name: OpDeleteEvent, class: pluginmeta.ClassDelete,
-		desc:     "Permanently delete an event.",
+		desc:     "Permanently delete an event. Attendees are told it is cancelled.",
 		props:    map[string]any{"id": idProp, "etag": etagProp},
 		required: []string{"id"}},
+	{name: OpListChanges, class: pluginmeta.ClassRead,
+		desc: "List recent changes noticed in this calendar: events removed or changed elsewhere, attendees who accepted or declined, " +
+			"and what happened to actions that were waiting for contact approval. Newest first.",
+		props: map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": MaxListLimit}}},
 }
 
 // withProps merges two property maps into a new one.

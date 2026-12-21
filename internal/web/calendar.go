@@ -10,8 +10,10 @@ package web
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"falco/internal/calendar"
+	"falco/internal/channel"
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 )
@@ -23,6 +25,56 @@ func (s *Server) calendarRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/calendars/{id}", s.updateCalendar)
 	m.HandleFunc("DELETE /api/calendars/{id}", s.deleteCalendar)
 	m.HandleFunc("POST /api/calendars/{id}/test", s.testCalendar)
+	m.HandleFunc("DELETE /api/calendars/{id}/actions/{action}", s.discardCalendarAction)
+}
+
+// invitationsView is the invitation and refresh state of one calendar.
+type invitationsView struct {
+	calendar.Settings
+	// Warning is set when invitations cannot go out: the server does not send
+	// them and no mail account is chosen.
+	Warning string `json:"warning,omitempty"`
+	// Actions are held and recent invitation actions, newest first.
+	Actions []calendar.Action `json:"actions"`
+}
+
+// mailAccountView is a mail account that can send calendar invitations.
+type mailAccountView struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// mailAccounts lists the mail accounts able to send calendar invitations.
+func (s *Server) mailAccounts(r *http.Request) []mailAccountView {
+	out := []mailAccountView{}
+	all, err := s.instancesOfAdapter(r.Context(), channel.Adapter)
+	if err != nil {
+		return out
+	}
+	for _, in := range all {
+		if snd, err := s.d.Channel.InvitationSender(r.Context(), in.ID); err == nil {
+			out = append(out, mailAccountView{ID: in.ID, Name: in.Name, Address: snd.Address})
+		}
+	}
+	return out
+}
+
+// invitationsOf builds the invitation state of one calendar.
+func (s *Server) invitationsOf(r *http.Request, id string) *invitationsView {
+	st, err := s.d.Calendar.Settings(r.Context(), id)
+	if err != nil {
+		return nil
+	}
+	acts, err := s.d.Calendar.Actions(r.Context(), id, 20)
+	if err != nil || acts == nil {
+		acts = []calendar.Action{}
+	}
+	v := &invitationsView{Settings: st, Actions: acts}
+	if st.InviteEnabled && st.ServerSends != calendar.SendsYes && st.MailInstanceID == "" {
+		v.Warning = "This calendar server does not send invitations itself. Choose a mail account to send them, or invitations will not go out."
+	}
+	return v
 }
 
 // accessView describes one access level for the browser.
@@ -41,6 +93,8 @@ type calendarView struct {
 	Tools []string `json:"tools"`
 	// OwnerUploadAvailable is present only for files accounts.
 	OwnerUploadAvailable *bool `json:"owner_upload_available,omitempty"`
+	// Invitations holds the invitation switch, sending route and refresh state.
+	Invitations *invitationsView `json:"invitations,omitempty"`
 }
 
 // accessLevels lists the calendar access levels, least access first.
@@ -64,7 +118,8 @@ func (s *Server) loadCalendar(r *http.Request, in plugins.Instance) (calendarVie
 			tools = append(tools, st.Tool.Name)
 		}
 	}
-	return calendarView{instanceView: s.viewOf(r.Context(), in), Access: in.Access, Health: s.healthOf(in), Tools: tools}, nil
+	return calendarView{instanceView: s.viewOf(r.Context(), in), Access: in.Access, Health: s.healthOf(in), Tools: tools,
+		Invitations: s.invitationsOf(r, in.ID)}, nil
 }
 
 // calendarInstance loads a calendar instance by path id or writes a 404.
@@ -100,7 +155,7 @@ func (s *Server) getCalendars(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	s.json(w, http.StatusOK, map[string]any{
-		"calendars": out, "plugins": kinds, "access_levels": accessLevels(), "default_access": pluginmeta.DefaultAccess(calendar.Adapter),
+		"calendars": out, "plugins": kinds, "mail_accounts": s.mailAccounts(r), "access_levels": accessLevels(), "default_access": pluginmeta.DefaultAccess(calendar.Adapter),
 	})
 }
 
@@ -118,6 +173,10 @@ type calendarIn struct {
 	AllowInsecure *bool          `json:"allow_insecure_http"`
 	AllowPrivate  *bool          `json:"allow_private_network"`
 	Enabled       *bool          `json:"enabled"`
+	// InviteEnabled, MailInstanceID and RefreshSeconds are the adapter's own settings.
+	InviteEnabled  *bool   `json:"invite_enabled"`
+	MailInstanceID *string `json:"mail_instance_id"`
+	RefreshSeconds *int    `json:"refresh_seconds"`
 }
 
 // createCalendar adds a calendar account. An empty access level means the
@@ -246,6 +305,18 @@ func (s *Server) updateCalendar(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.InviteEnabled != nil || in.MailInstanceID != nil || in.RefreshSeconds != nil {
+		_, err := s.d.Calendar.UpdateSettings(r.Context(), cur.ID, calendar.SettingsUpdate{
+			InviteEnabled: in.InviteEnabled, MailInstanceID: in.MailInstanceID, RefreshSeconds: in.RefreshSeconds})
+		if errors.Is(err, calendar.ErrInvalidArguments) {
+			s.fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not save the invitation settings")
+			return
+		}
+	}
 	if in.Enabled != nil {
 		if err := s.d.Plugins.SetEnabled(r.Context(), cur.ID, *in.Enabled); err != nil {
 			s.pluginErr(w, err)
@@ -282,6 +353,24 @@ func (s *Server) deleteCalendar(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// discardCalendarAction drops a held invitation action the user does not want.
+func (s *Server) discardCalendarAction(w http.ResponseWriter, r *http.Request) {
+	cur, ok := s.calendarInstance(w, r)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("action"), 10, 64)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "bad action id")
+		return
+	}
+	if err := s.d.Calendar.Discard(r.Context(), cur.ID, id); err != nil {
+		s.fail(w, http.StatusNotFound, "that action is not waiting any more")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // testCalendar checks the connection by listing the account's calendars. It
 // works at every access level and remembers the result for the status light.
 func (s *Server) testCalendar(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +398,7 @@ func (s *Server) testCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setHealth(cur.ID, "ok", "")
+	_, _ = s.d.Calendar.Probe(r.Context(), cur.ID) // refreshes the "server sends invitations" finding
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(s.redact(out)))

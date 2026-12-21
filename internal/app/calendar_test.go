@@ -56,6 +56,18 @@ func TestCalendarAccounts(t *testing.T) {
 	if strings.Contains(lowered, "delete_event") || !strings.Contains(lowered, "update_event") {
 		t.Fatalf("read_write has wrong tools: %s", lowered)
 	}
+	// Invitation settings: on by default, with a warning until a mail account
+	// is chosen; bad values and unknown accounts are refused.
+	if !strings.Contains(lowered, `"invite_enabled":true`) || !strings.Contains(lowered, `"warning"`) {
+		t.Fatalf("invitation defaults missing: %s", lowered)
+	}
+	off := c.must(http.StatusOK, "PUT", "/api/calendars/work", map[string]any{"invite_enabled": false, "refresh_seconds": 900})
+	if !strings.Contains(off, `"invite_enabled":false`) || !strings.Contains(off, `"refresh_seconds":900`) {
+		t.Fatalf("invitation settings not saved: %s", off)
+	}
+	c.must(http.StatusBadRequest, "PUT", "/api/calendars/work", map[string]any{"refresh_seconds": 5})
+	c.must(http.StatusBadRequest, "PUT", "/api/calendars/work", map[string]any{"mail_instance_id": "nope"})
+	c.must(http.StatusNotFound, "DELETE", "/api/calendars/work/actions/999", nil)
 	list := c.must(http.StatusOK, "GET", "/api/calendars", nil)
 	if strings.Contains(list, secret) || !strings.Contains(list, `"access_levels"`) {
 		t.Fatalf("list leaks the password or lacks levels: %s", list)

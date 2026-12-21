@@ -49,11 +49,53 @@ Tool names reach the model as `<instance>__<tool>`.
 - `list_events`: `calendar_id`, `start`, `end` (at most 400 days), `limit`
   (default 50, at most 200).
 - `get_event`: `id`; returns the event and its `etag`.
+- `list_changes`: `limit`; what the background refresh noticed (see
+  [Invitations and refresh](#invitations-and-refresh)). Read level.
 - `create_event`: `calendar_id`, `title`, `start`, `end`, optional `timezone`,
-  `location`, `description`, `recurrence`, `status`.
+  `location`, `description`, `recurrence`, `status`, `attendees`
+  (`[{email, name}]`, at most 50).
 - `update_event`: `id`, partial `changes`, optional `etag`. Changing `start` or
-  `end` needs both. An empty string clears an optional field.
+  `end` needs both. An empty string clears an optional field. `attendees`
+  replaces the whole list.
 - `delete_event`: `id`, optional `etag`.
+
+Events carry `organizer` and `attendees` in each reply (response is
+`needs_action`, `accepted`, `declined` or `tentative`). The calendar only
+creates, changes and deletes invitations; it does not handle invitations the
+user receives, which the user answers in their own calendar app.
+
+## Invitations and refresh
+
+The agent never emails invitations. When an action has attendees, the adapter
+does it, under these rules (all in `internal/calendar`, no vendor named):
+
+- **Switch.** "Invite attendees" per calendar, on by default. Off: an action with
+  attendees is refused. Events without attendees always work.
+- **Contacts.** Every attendee the action sends to must be an approved
+  [contact](contacts.md). An unknown address becomes a pending contact and the
+  action is **held** (`calendar_actions`); when the user approves, the action
+  runs by itself, once. A **blocked** contact stops the action with a warning
+  to the agent, and later also blocks a held action. Removed attendees are
+  exempt. A newer action on the same event replaces the held one. Held actions
+  are dropped after 30 days. A restart turns an action that was running into
+  `uncertain`; it is never run again by itself.
+- **Who sends.** If the CalDAV server schedules itself (it advertises
+  `calendar-auto-schedule` and names the user's `mailto:` address) it sends the
+  invitations and the organizer is that address. Otherwise, when the user picked
+  a mail account for the calendar (off by default), the adapter mails a
+  `text/calendar` REQUEST or CANCEL through the mail adapter
+  (`channel.Client.SendInvitation`) and the organizer is that account's sender
+  address. With neither, the action fails and Settings shows a warning.
+  Only events the user organizes are gated or sent.
+- **Mail route limits.** Removing an attendee does not send them a cancellation.
+  Only the main event's attendees are handled.
+- **Refresh.** Each enabled calendar is re-read every 5 minutes by default
+  (60 s to 24 h, user setting) over the next 60 days. Changes made elsewhere are
+  written to `calendar_changes` (removed or changed events, attendee replies,
+  results of held actions) for `list_changes`. Refresh only reads, so a held
+  change is never overwritten. The first read records nothing.
+
+Settings, actions, the refresh cache and change notes are in schema v74.
 
 Times are `YYYY-MM-DD` (all-day, end exclusive), local `YYYY-MM-DDTHH:MM:SS`
 (optionally with an IANA `timezone`), or UTC/offset forms. Ids are server paths
@@ -86,7 +128,7 @@ Known limits:
   CalDAV address, not `/.well-known/caldav`.
 - Recurring events are returned once, as the master event with its rule.
 - A timezone is written as a `TZID` without a `VTIMEZONE` block.
-- No attendees or invitations.
+- Attendees are read and written on the master event only. Version 1.1.0 adds the `scheduling` and `invitation_ics` operations and `SEQUENCE`, `ORGANIZER` and `ATTENDEE` handling.
 - Range bounds treat date-only and local times as UTC.
 - It was tested against a fake server only, not real providers.
 
@@ -101,7 +143,9 @@ support is unconfirmed. OAuth-based native plugins are planned.
 ## Web API
 
 `GET/POST /api/calendars`, `PUT/DELETE /api/calendars/{id}`,
-`POST /api/calendars/{id}/test`. See [web](web.md). The password is write-only.
+`POST /api/calendars/{id}/test` (also re-checks whether the server sends invitations),
+`DELETE /api/calendars/{id}/actions/{action}` (discard a held action). `PUT` also
+accepts `invite_enabled`, `mail_instance_id` and `refresh_seconds`. See [web](web.md). The password is write-only.
 The result of the latest connection test (with its time) is stored in
 `instance_health` (schema v15) and shown as "Last checked …" after a restart.
 
@@ -116,4 +160,5 @@ those chunks for every plugin without any calendar change.
 `go test ./internal/calendar` runs the adapter and plugin against an in-memory
 CalDAV server: sync per level, a full create/update/delete lifecycle, access
 enforcement, conflicts, invalid arguments, hostile replies and credential
-secrecy. `internal/app` has an API test for the account endpoints.
+secrecy, plus invitations (server and mail routes, held then sent once, blocked,
+switch off, supersede, expiry, refresh notes). `internal/app` has an API test for the account endpoints.

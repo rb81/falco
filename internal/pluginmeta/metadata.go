@@ -58,6 +58,14 @@ type Metadata struct {
 	Replies bool `yaml:"replies"`
 	// Attachments says send accepts adapter-approved file references.
 	Attachments bool `yaml:"attachments"`
+	// CalendarMail (channel only) says the plugin can send a calendar
+	// invitation: a message that carries a text/calendar part. It needs
+	// SenderSetting, so the calendar can use the account's own address as the
+	// organiser.
+	CalendarMail bool `yaml:"calendar_mail"`
+	// SenderSetting (channel only) names the declared string setting that holds
+	// the address the account sends from.
+	SenderSetting string `yaml:"sender_setting"`
 	// PairGroup names a group of channel plugins that belong together (for
 	// example the sending and the receiving half of email); see channel.go.
 	PairGroup string `yaml:"pair_group"`

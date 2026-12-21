@@ -15,6 +15,7 @@ package calendar
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"falco/internal/cards"
+	"falco/internal/contacts"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
 	"falco/internal/toolpolicy"
@@ -81,6 +83,13 @@ type Options struct {
 	// Cards stores the cards a plugin returns with a reply (see docs/cards.md);
 	// it may be nil, in which case cards are dropped.
 	Cards *cards.Service
+	// DB holds the settings, held actions and refresh cache. Without it the
+	// calendar works as before but cannot invite attendees.
+	DB *sql.DB
+	// Contacts decides which attendees may be invited.
+	Contacts *contacts.Store
+	// Mailer sends invitations by email when the server does not; may be nil.
+	Mailer Mailer
 }
 
 // Client runs calendar operations for stored plugin instances. It implements

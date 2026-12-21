@@ -105,8 +105,8 @@ func validatePairing(m *Metadata) error {
 // validateChannel checks channel-only fields and the socket declarations,
 // which any adapter could in principle use. settings maps setting names to types.
 func validateChannel(m *Metadata, settings map[string]string) error {
-	if m.Adapter != "channel" && (m.Identifiers != nil || m.Actions != nil || m.Inbound != nil || m.Replies || m.Attachments) {
-		return fmt.Errorf("identifiers, actions, inbound, replies and attachments are only defined for channel plugins")
+	if m.Adapter != "channel" && (m.Identifiers != nil || m.Actions != nil || m.Inbound != nil || m.Replies || m.Attachments || m.CalendarMail || m.SenderSetting != "") {
+		return fmt.Errorf("identifiers, actions, inbound, replies, attachments, calendar_mail and sender_setting are only defined for channel plugins")
 	}
 	if err := validateSockets(m, settings); err != nil {
 		return err
@@ -125,6 +125,12 @@ func validateChannel(m *Metadata, settings map[string]string) error {
 	}
 	if err := validateInbound(m, settings); err != nil {
 		return err
+	}
+	if m.SenderSetting != "" && settings[m.SenderSetting] != "string" {
+		return fmt.Errorf("sender_setting must name a declared string setting")
+	}
+	if m.CalendarMail && (m.SenderSetting == "" || !contains(m.Identifiers, "email")) {
+		return fmt.Errorf("calendar_mail needs sender_setting and the email identifier")
 	}
 	if len(m.Actions) > maxActions {
 		return fmt.Errorf("too many actions")

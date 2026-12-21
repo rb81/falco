@@ -172,7 +172,13 @@ func (s *Store) SetDetail(ctx context.Context, id int64, status string, approver
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if status == Approved {
+		s.notifyApproved(typ, ident)
+	}
+	return nil
 }
 
 // SetLabel changes the label of a detail, such as "work" or "personal".
@@ -266,5 +272,11 @@ func (s *Store) AddDetail(ctx context.Context, personID int64, in DetailInput) (
 	if err != nil {
 		return Detail{}, err
 	}
-	return d, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return Detail{}, err
+	}
+	if d.Status == Approved {
+		s.notifyApproved(d.IdentifierType, d.Identifier)
+	}
+	return d, nil
 }

@@ -181,6 +181,10 @@ A plugin with `adapter: channel` also declares:
   (for example the login) is copied into that new account; nothing else is. The
   core never treats a group specially: it only drives this offer.
 
+- `calendar_mail` (optional, boolean) and `sender_setting`: the plugin can send
+  calendar invitations by email; `sender_setting` names the setting holding the
+  address it sends from. Both are required together. See [channels](channels.md).
+
 See [channels](channels.md).
 
 ## Cards

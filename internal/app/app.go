@@ -116,6 +116,7 @@ type App struct {
 	deletions  *deletion.Service
 	channel    *channel.Client
 	receiver   *channel.Receiver
+	calendar   *calendar.Client
 	db         *sql.DB
 	guardSrc   *guardianSource
 	gateway    *orchestrator.Gateway
@@ -278,8 +279,11 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.cards = cardSvc
 	a.memory = memory.New(db, a.Embed)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
-	cal := calendar.New(engine, pluginStore, policy, calendar.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
 	chanRecords := channel.NewStore(db)
+	invMail := &calendarMailer{}
+	cal := calendar.New(engine, pluginStore, policy, calendar.Options{
+		HTTPClient: o.HTTPClient, Cards: cardSvc, DB: db, Contacts: chanRecords.Contacts, Mailer: invMail,
+	})
 	guardSrc := &guardianSource{config: cfg}
 	a.guardSrc = guardSrc
 	a.db = db
@@ -290,6 +294,14 @@ func New(ctx context.Context, o Options) (*App, error) {
 		Cards:  cardSvc,
 	})
 	a.receiver = channel.NewReceiver(chn, channel.ReceiverOptions{})
+	invMail.channel = chn
+	// A contact the user approves may release calendar actions held for it.
+	chanRecords.Contacts.OnApproved(func(typ, identifier string) {
+		if typ == "email" {
+			cal.Release(context.Background(), identifier)
+		}
+	})
+	a.calendar = cal
 	// Calendar tools follow each instance's stored access level; do this
 	// before tools are bound so the first run already sees them.
 	if err := cal.SyncAll(ctx); err != nil {
@@ -527,7 +539,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(9)
+	wg.Add(10)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	go func() {
@@ -550,6 +562,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string
 	go func() { defer wg.Done(); a.deletions.Run(ctx) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
+	go func() { defer wg.Done(); a.calendar.RunRefresh(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()
 	go func() { defer wg.Done(); a.Waker.Run(ctx) }()
 	a.recoverConversations(ctx)

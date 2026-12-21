@@ -5,6 +5,7 @@ package calendar
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"falco/internal/bundled"
 	"falco/internal/cards"
+	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
@@ -62,6 +64,9 @@ type fakeCalDAV struct {
 	// noRoot makes the server root answer 404 while the principal path under
 	// /dav/principals/user/ still works (as Fastmail does).
 	noRoot bool
+	// scheduling makes the server advertise automatic scheduling and name
+	// the user's mailto address, as a server that sends invitations does.
+	scheduling bool
 }
 
 // object is one stored calendar object.
@@ -164,7 +169,12 @@ func (f *fakeCalDAV) propfind(w http.ResponseWriter, path, depth string) {
 		}
 		multistatus(w, resp("/", `<D:current-user-principal><D:href>/principals/me/</D:href></D:current-user-principal>`))
 	case "/principals/me/", "/dav/principals/user/" + testUser + "/":
-		multistatus(w, resp("/principals/me/", `<C:calendar-home-set><D:href>/cal/</D:href></C:calendar-home-set>`))
+		props := `<C:calendar-home-set><D:href>/cal/</D:href></C:calendar-home-set>`
+		if f.scheduling {
+			w.Header().Set("DAV", "1, calendar-access, calendar-auto-schedule")
+			props += `<C:calendar-user-address-set><D:href>mailto:` + testUser + `</D:href></C:calendar-user-address-set>`
+		}
+		multistatus(w, resp("/principals/me/", props))
 	case "/cal/":
 		multistatus(w,
 			resp("/cal/", `<D:resourcetype><D:collection/></D:resourcetype>`),
@@ -251,6 +261,45 @@ type fixture struct {
 	store  *plugins.Store
 	policy *toolpolicy.Store
 	client *Client
+	// contacts is the contact book the invitation rules consult.
+	contacts *contacts.Store
+	// mail records the invitation emails the calendar asked to send.
+	mail *fakeMailer
+	db   *sql.DB
+}
+
+// fakeMailer stands in for the mail adapter and records what it was asked to send.
+type fakeMailer struct {
+	mu   sync.Mutex
+	sent []Invitation
+	// fail makes sending fail.
+	fail bool
+}
+
+// SenderAddress accepts only the account "smtp1".
+func (m *fakeMailer) SenderAddress(_ context.Context, id string) (string, error) {
+	if id != "smtp1" {
+		return "", errors.New("no such account")
+	}
+	return "sender@example.org", nil
+}
+
+// SendInvitation records the mail, or fails when asked to.
+func (m *fakeMailer) SendInvitation(_ context.Context, _ string, inv Invitation) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fail {
+		return errors.New("smtp down")
+	}
+	m.sent = append(m.sent, inv)
+	return nil
+}
+
+// count returns how many mails were recorded.
+func (m *fakeMailer) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sent)
 }
 
 // newFixture builds stores, a fake server and a calendar instance at an access level.
@@ -290,11 +339,13 @@ func newFixture(t *testing.T, level string) *fixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c := New(testEngine, store, policy, Options{})
+	book := contacts.New(db)
+	mail := &fakeMailer{}
+	c := New(testEngine, store, policy, Options{DB: db, Contacts: book, Mailer: mail})
 	if err := c.Sync(ctx, "cal"); err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{srv, ts, store, policy, c}
+	return &fixture{srv, ts, store, policy, c, book, mail, db}
 }
 
 // exec runs a tool through Execute as a worker would, using the stored tool.
@@ -378,10 +429,10 @@ func TestSyncFollowsAccessLevel(t *testing.T) {
 			t.Fatalf("level %s stored %d tools, want %d", level, len(stored), len(names))
 		}
 	}
-	want(pluginmeta.AccessRead, OpListCalendars, OpListEvents, OpGetEvent)
-	want(pluginmeta.AccessReadWrite, OpListCalendars, OpListEvents, OpGetEvent, OpCreateEvent, OpUpdateEvent)
-	want(pluginmeta.AccessFull, OpListCalendars, OpListEvents, OpGetEvent, OpCreateEvent, OpUpdateEvent, OpDeleteEvent)
-	want(pluginmeta.AccessRead, OpListCalendars, OpListEvents, OpGetEvent)
+	want(pluginmeta.AccessRead, OpListCalendars, OpListEvents, OpGetEvent, OpListChanges)
+	want(pluginmeta.AccessReadWrite, OpListCalendars, OpListEvents, OpGetEvent, OpListChanges, OpCreateEvent, OpUpdateEvent)
+	want(pluginmeta.AccessFull, OpListCalendars, OpListEvents, OpGetEvent, OpListChanges, OpCreateEvent, OpUpdateEvent, OpDeleteEvent)
+	want(pluginmeta.AccessRead, OpListCalendars, OpListEvents, OpGetEvent, OpListChanges)
 }
 
 // TestFullLifecycle drives every operation against the fake server.

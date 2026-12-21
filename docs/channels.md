@@ -247,6 +247,18 @@ the final marker or awaiting an acknowledgement is treated conservatively;
 uncertain sends must be checked, not automatically retried. Incoming IMAP file
 ingestion is not supported.
 
+## Calendar invitation mail
+
+A plugin that declares `calendar_mail: true` and `sender_setting` (see
+[plugin metadata](plugin-metadata.md)) can send calendar invitations.
+`Client.InvitationSender` checks the instance can send now and returns its sender
+address; `Client.SendInvitation` sends one `multipart/alternative` message (text and
+`text/calendar` with the METHOD) to approved contacts only, once per idempotency
+key. Blocked recipients fail with `ErrBlocked`, pending ones with
+`ErrPendingContact`. It needs the `send` class and an enabled, approved account.
+Adding `calendar_mail` in a plugin upgrade asks the user to approve "send calendar
+invitations by email". The calendar reaches this through an interface wired in `internal/app`.
+
 ## The `imap` plugin
 
 Optional; install it in Settings → Plugins. It receives email from an IMAP server

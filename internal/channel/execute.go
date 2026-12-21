@@ -580,6 +580,9 @@ func (c *Client) deliver(ctx context.Context, inst plugins.Instance, m Message) 
 			req["reply_ref"] = parent.ProviderRef
 		}
 	}
+	if m.calendar != nil {
+		req["calendar"] = m.calendar
+	}
 	raw, err := c.invokeWithFiles(ctx, inst, OpSend, req, c.opts.CallTimeout, files)
 	// The outcome is recorded even if the caller's context ended meanwhile.
 	rec := context.WithoutCancel(ctx)
