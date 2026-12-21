@@ -64,8 +64,10 @@ A worker may explicitly call
 association. Both triggers require current dispatcher approval and the
 associated alias in the running worker's stored scope. Explicit loading does
 not execute the external tool; related loading happens after authorization,
-before execution. Missing skills, invalid text or denied policy fail the run
-without dispatching that tool. Loads count toward tool-call and repeat limits.
+before execution. Explicitly loading a missing skill, invalid text or denied
+policy fails the run without dispatching that tool. A tool whose related skill
+does not exist (a plugin that ships none, such as a file account) simply runs
+without one. Loads count toward tool-call and repeat limits.
 `load_skill` is reserved and cannot shadow an external binding.
 
 Loaded skills enter `runner.Request.Skills`, not tool-result text. The codec

@@ -313,6 +313,13 @@ func (r *Runner) skillCall(ctx context.Context, workerID, name string, args []by
 	return r.dispatcher.CallWith(ctx, workerID, name, args, func() error {
 		// Stable order prevents map iteration from changing eviction behavior.
 		for _, id := range r.relatedSkills(name) {
+			// A tool whose plugin ships no skill (for example a file account) has nothing to load, so
+			// the call goes ahead without one instead of failing.
+			if exists, err := r.skills.Has(ctx, id); err != nil {
+				return fmt.Errorf("load related skill: %w", r.persistenceError(err))
+			} else if !exists {
+				continue
+			}
 			if err := r.activate(ctx, id, state, baseBytes); err != nil {
 				return fmt.Errorf("load related skill: %w", err)
 			}

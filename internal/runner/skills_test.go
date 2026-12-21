@@ -574,3 +574,37 @@ func createAndClaimSkillWorker(ctx context.Context, ws *workers.Store) (workers.
 	}
 	return ws.ClaimNext(ctx)
 }
+
+// TestToolWithoutSkillStillRuns checks a tool whose associated skill does not exist (a plugin that
+// ships no skill, such as a file account) is called normally instead of failing the worker.
+func TestToolWithoutSkillStillRuns(t *testing.T) {
+	ctx := context.Background()
+	executions := 0
+	ws, rs, ss, d, a := skillFixture(t, func(context.Context, string, toolpolicy.Tool, []byte) (string, error) {
+		executions++
+		return "local result", nil
+	})
+	if err := d.Approve(a.Binding.Tool); err != nil {
+		t.Fatal(err)
+	}
+	a.ID = "no-such-skill"
+	createWorker(t, ws, 4, 10)
+	turns := 0
+	model := modelFunc(func(context.Context, Request) (Turn, error) {
+		turns++
+		if turns == 1 {
+			return Turn{Call: &ToolCall{Name: "search", Arguments: []byte(`{}`)}}, nil
+		}
+		return Turn{Complete: &Completion{Output: "done", Summary: "done"}}, nil
+	})
+	r, err := NewWithSkills(ctx, ws, rs, model, d, ss, []SkillAssociation{a}, 1, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if executions != 1 {
+		t.Fatalf("executions = %d, want 1", executions)
+	}
+}
