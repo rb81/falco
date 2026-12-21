@@ -83,7 +83,7 @@ before its final answer.
 | Name | JSON fields |
 |---|---|
 | `worker_profiles` | none |
-| `spawn` | `goal` (required); `instructions`, `profile`, `tools`, `attachments` |
+| `spawn` | `goal` (required); `instructions`, `profile`, `tools`, `attachments`, `library_files` |
 | `list` | `offset`, `limit` |
 | `inspect`, `stop` | `worker_id` |
 | `events` | `worker_id`, `after_id`, `limit` |
@@ -297,6 +297,7 @@ re-read from saved runtime settings on each spawn), `WithWorkerUsage` (model-cal
 after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
 
 - `spawn` with `attachments` (attachment IDs from the user's message) gives the worker those files. Each ID must belong to the conversation; pictures need a profile whose inputs include `image`, and PDFs need a worker that is not one-shot. See [attachments](attachments.md).
+- `spawn` with `library_files` (Library file IDs) gives the worker those files by reference; it reads them with `read_result` and a `library:<id>` result id. The files must be ready and the profile not one-shot. See [library](library.md).
 - `worker_profiles` lists the available worker models (name, what each makes
   and takes in, default, one-shot, notes), ending with the built-in `general`
   worker that uses the main agent's model. The agent picks one by name and cannot change its

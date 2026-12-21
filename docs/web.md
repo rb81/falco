@@ -227,7 +227,7 @@ interface alone does not establish or enforce an endpoint grant.
   currently authorized worker tools or `null` when status is unavailable.
 - Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `PUT/DELETE channels/{id}` and `POST channels/{id}/test` which sends a test message to `{recipient}`),
   contacts: `people` (`GET` returns `{people, groups, identifier_types}`, `POST`, `PUT/DELETE people/{id}`, `POST people/{id}/details`),
-  `PUT/DELETE details/{id}` (`status`, `is_approver`, `label`), `contact-changes` (`GET ?status=pending`, `POST …/{id}/approve`, `…/reject`); `/api/status` `review` counts `contact_changes` and `library_deletes` (agent requests to delete Library files; see [library](library.md)). See [contacts](contacts.md).
+  `PUT/DELETE details/{id}` (`status`, `is_approver`, `label`), `contact-changes` (`GET ?status=pending`, `POST …/{id}/approve`, `…/reject`); `/api/status` `review` counts `contact_changes` and `library_deletes` (agent requests to delete or edit Library files; see [library](library.md)). See [contacts](contacts.md).
   
   `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`).
   A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -60,6 +61,7 @@ type Gateway struct {
 	redactor     func() *redact.Redactor
 	usage        WorkerUsageSource
 	files        *attachments.Store
+	library      func(ctx context.Context, fileID string) error
 	search       Searcher
 }
 
@@ -278,10 +280,34 @@ func (g *Gateway) checkFiles(ctx context.Context, def workers.Definition, model 
 	if len(def.Attachments) == 0 {
 		return nil
 	}
+	var uploads, library []string
+	for _, id := range def.Attachments {
+		if fileID, ok := strings.CutPrefix(id, runner.LibraryRefPrefix); ok {
+			library = append(library, fileID)
+		} else {
+			uploads = append(uploads, id)
+		}
+	}
+	if len(library) > 0 {
+		if g.library == nil {
+			return fmt.Errorf("%w: library files are not available", errRejected)
+		}
+		if model.Mode == appconfig.ModeOneShot {
+			return fmt.Errorf("%w: profile %q is one-shot and cannot read Library files; pick a profile that can use tools", errRejected, model.Name)
+		}
+		for _, id := range library {
+			if err := g.library(ctx, id); err != nil {
+				return fmt.Errorf("%w: library file %q is unknown or not ready; use a file_id from list_library or search", errRejected, excerptName(id))
+			}
+		}
+	}
+	if len(uploads) == 0 {
+		return nil
+	}
 	if g.files == nil {
 		return fmt.Errorf("%w: attachments are not available", errRejected)
 	}
-	files, err := g.files.InConversation(ctx, conversationID, def.Attachments)
+	files, err := g.files.InConversation(ctx, conversationID, uploads)
 	if err != nil {
 		return fmt.Errorf("%w: unknown attachment id; use the attachment_id from the message", errRejected)
 	}

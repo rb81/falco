@@ -46,6 +46,12 @@ func WithWorkerFiles(store *attachments.Store) GatewayOption {
 	return func(g *Gateway) { g.files = store }
 }
 
+// WithWorkerLibrary lets spawn hand Library files to a worker by reference.
+// check reports whether a file exists and is ready to read.
+func WithWorkerLibrary(check func(ctx context.Context, fileID string) error) GatewayOption {
+	return func(g *Gateway) { g.library = check }
+}
+
 // WithLimitsSource re-reads worker limits on every spawn so settings changes apply.
 func WithLimitsSource(source func(context.Context) (Limits, error)) GatewayOption {
 	return func(g *Gateway) { g.limitsSource = source }

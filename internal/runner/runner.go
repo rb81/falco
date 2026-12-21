@@ -134,6 +134,7 @@ type Runner struct {
 	redactor      *redact.Redactor
 	source        func() *redact.Redactor
 	prune         *ctxprune.Config
+	library       LibraryReader
 }
 
 // New constructs a runner after checking that both stores share a file.

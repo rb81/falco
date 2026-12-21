@@ -16,7 +16,7 @@ import (
 // that does not implement it leaves them out of the agent's tool list.
 type LibraryWriter interface {
 	AddForAgent(ctx context.Context, name, text string) (library.File, bool, error)
-	EditForAgent(ctx context.Context, id, name, text string) (library.File, error)
+	EditForAgent(ctx context.Context, id, name, text string) (library.AgentEditResult, error)
 	DeleteForAgent(ctx context.Context, id string) (library.AgentDeleteResult, error)
 }
 
@@ -64,10 +64,14 @@ func (l *Loop) libraryWriteTool(ctx context.Context, name string, raw []byte) (a
 		}
 		return out, true, nil
 	case "edit_library":
-		f, err := w.EditForAgent(ctx, a.FileID, a.Name, a.Content)
+		res, err := w.EditForAgent(ctx, a.FileID, a.Name, a.Content)
 		if err != nil {
 			return libraryWriteFailure(err)
 		}
+		if res.Request != nil {
+			return map[string]any{"edited": false, "waiting_for_owner": true, "note": "You did not add this file, so the owner must approve the edit. It is unchanged until they do; say so and do not ask again."}, true, nil
+		}
+		f := res.File
 		return map[string]any{"file_id": f.ID, "name": f.Name, "status": f.Status, "note": "Re-indexing in the background."}, true, nil
 	default:
 		res, err := w.DeleteForAgent(ctx, a.FileID)
@@ -85,7 +89,7 @@ func (l *Loop) libraryWriteTool(ctx context.Context, name string, raw []byte) (a
 // a mutation, so the run goes on). Any other error is a fault: the write's
 // outcome is uncertain, so it is reported as mutating.
 func libraryWriteFailure(err error) (any, bool, error) {
-	for _, known := range []error{library.ErrInvalid, library.ErrNotText, library.ErrNotAgentFile, library.ErrSameContent,
+	for _, known := range []error{library.ErrInvalid, library.ErrNotText, library.ErrSameContent,
 		library.ErrNotFound, library.ErrTooLarge, library.ErrQuota, library.ErrFull, library.ErrTooManyRequests} {
 		if errors.Is(err, known) {
 			return nil, false, libraryFeedback{err}

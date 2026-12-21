@@ -387,11 +387,22 @@ func New(ctx context.Context, o Options) (*App, error) {
 	attStore := attachments.NewStore(db, rs)
 	a.attachments = attStore
 	chn.SetFiles(fileaccess.New(a.Library, attStore, artifacts.NewStore(db)))
-	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools, workers: ws, files: attStore},
+	run, err := runner.NewWithSkills(ctx, ws, rs, &workerModel{inner: resolver.WorkerModel(), tools: tools, workers: ws, files: attStore, library: a.Library},
 		rt.disp, skillStore, rt.associations(), 64, settings.LoopThreshold, runner.WithRedactorSource(redactor))
 	if err != nil {
 		return nil, fmt.Errorf("build runner: %w", err)
 	}
+	run.SetLibrary(func(ctx context.Context, id string, start, count int) (runner.LibraryPage, error) {
+		page, err := a.Library.Read(ctx, library.Visible{All: true}, id, start, count)
+		if err != nil {
+			return runner.LibraryPage{}, err
+		}
+		out := runner.LibraryPage{Name: page.Name, Total: page.TotalChunks, First: start}
+		for _, c := range page.Chunks {
+			out.Chunks = append(out.Chunks, c.Text)
+		}
+		return out, nil
+	})
 	a.runner = run
 	rt.runner = run
 	summaries, err := ctxprune.NewSQLStore(ctx, db)
@@ -416,6 +427,13 @@ func New(ctx context.Context, o Options) (*App, error) {
 		}),
 		orchestrator.WithWorkerModels(resolver.WorkerCatalog()),
 		orchestrator.WithWorkerFiles(attStore),
+		orchestrator.WithWorkerLibrary(func(ctx context.Context, id string) error {
+			f, err := a.Library.Get(ctx, id)
+			if err == nil && f.Status != library.StatusReady {
+				err = library.ErrNotReady
+			}
+			return err
+		}),
 		orchestrator.WithSearch(a.Embed),
 		orchestrator.WithLogRedactor(redactor),
 		orchestrator.WithWorkerUsage(func(c context.Context, id string) (calls, in, out int64, err error) {

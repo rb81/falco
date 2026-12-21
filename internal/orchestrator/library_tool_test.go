@@ -4,7 +4,7 @@ package orchestrator
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -42,12 +42,9 @@ func TestLibraryWriteTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, mutating, err = call("edit_library", `{"file_id":"`+user.ID+`","content":"x"}`)
-	if !errors.Is(err, library.ErrNotAgentFile) || mutating {
-		t.Fatalf("edit user file must be recoverable feedback: %v %v", err, mutating)
-	}
-	if _, ok := recoverableOperationError(err); !ok {
-		t.Fatal("refusal is not reported back to the model")
+	out, _, err = call("edit_library", `{"file_id":"`+user.ID+`","content":"x"}`)
+	if err != nil || !strings.Contains(fmt.Sprint(out), `"waiting_for_owner":true`) {
+		t.Fatalf("edit user file must wait for the owner: %v %v", out, err)
 	}
 	out, _, err = call("delete_library", `{"file_id":"`+user.ID+`"}`)
 	if err != nil || !strings.Contains(out, `"waiting_for_owner":true`) {

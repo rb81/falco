@@ -289,7 +289,7 @@ const Activity = {
     const ll = document.querySelector('#rail-links a[data-id="library"]');
     if (ll) {
       ll.querySelector(".nav-count")?.remove();
-      if (rv.library_deletes) ll.append(navCount(rv.library_deletes, "file deletions waiting", true));
+      if (rv.library_deletes) ll.append(navCount(rv.library_deletes, "file changes waiting", true));
     }
     if (rv.held || rv.contact_changes || rv.library_deletes) offerApprovals();
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed

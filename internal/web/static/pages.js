@@ -103,22 +103,27 @@ function contactChangeCard(c, onChange, onLater) {
   return el;
 }
 
-// libraryDeleteCard is the approval request for deleting a Library file that
-// the agent did not add. It is used in the approval dialog like contactChangeCard.
+// libraryDeleteCard is the approval request for a change the agent wants to
+// make to a Library file it did not add: deleting it or replacing its text. It
+// is used in the approval dialog like contactChangeCard.
 function libraryDeleteCard(r, onChange, onLater) {
   const decide = (call, okText) => async () => onChange(await runDecision(el, call, okText));
+  const edit = r.kind === "edit";
   const el = card({
-    title: "Delete a Library file",
+    title: edit ? "Edit a Library file" : "Delete a Library file",
     status: pill("Needs your approval", "warn"),
     body: [
       h("p", {}, r.summary),
-      h("p", { class: "hint" }, "Asked " + relTime(r.created_at) + ". The file stays in the Library until you approve."),
+      edit && r.preview ? h("p", { class: "msg-text" }, r.preview) : null,
+      h("p", { class: "hint" }, "Asked " + relTime(r.created_at) + ". The file " + (edit ? "stays as it is" : "stays in the Library") + " until you approve."),
     ],
     foot: [
-      button("Keep the file", decide(() => api("POST", "/api/library-deletions/" + r.id + "/reject"), "Kept."), "ghost"),
+      button(edit ? "Keep the file as it is" : "Keep the file", decide(() => api("POST", "/api/library-deletions/" + r.id + "/reject"), "Kept."), "ghost"),
       h("span", { class: "spacer" }),
       onLater ? button("Decide later", onLater, "ghost") : null,
-      button("Delete the file", decide(() => api("POST", "/api/library-deletions/" + r.id + "/approve"), "File deleted."), "primary danger"),
+      edit
+        ? button("Apply the edit", decide(() => api("POST", "/api/library-deletions/" + r.id + "/approve"), "File updated."), "primary")
+        : button("Delete the file", decide(() => api("POST", "/api/library-deletions/" + r.id + "/approve"), "File deleted."), "primary danger"),
     ],
   });
   return el;

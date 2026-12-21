@@ -21,8 +21,9 @@ func TestAgentAddAndEdit(t *testing.T) {
 	if _, err := s.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	g, err := s.EditForAgent(ctx, f.ID, "", "second draft")
-	if err != nil || g.Name != "notes.md" || g.Status != StatusQueued || g.Size != int64(len("second draft")) {
+	res, err := s.EditForAgent(ctx, f.ID, "", "second draft")
+	g := res.File
+	if err != nil || res.Request != nil || g.Name != "notes.md" || g.Status != StatusQueued || g.Size != int64(len("second draft")) {
 		t.Fatalf("edit: %+v %v", g, err)
 	}
 	if _, err := s.Step(ctx); err != nil {
@@ -46,8 +47,27 @@ func TestAgentRefusals(t *testing.T) {
 		t.Fatalf("pdf: %v", err)
 	}
 	user := addReady(t, s, "mine.txt", "user text", "")
-	if _, err := s.EditForAgent(ctx, user.ID, "", "changed"); !errors.Is(err, ErrNotAgentFile) {
-		t.Fatalf("edit user file: %v", err)
+	er, err := s.EditForAgent(ctx, user.ID, "", "changed")
+	if err != nil || er.Request == nil || er.Request.Kind != RequestEdit {
+		t.Fatalf("edit user file must file a request: %+v %v", er, err)
+	}
+	if _, data, _ := s.Original(ctx, user.ID); string(data) != "user text" {
+		t.Fatalf("user file changed before approval: %q", data)
+	}
+	// A second edit replaces the waiting request instead of adding one.
+	er2, err := s.EditForAgent(ctx, user.ID, "renamed", "changed again")
+	if err != nil || er2.Request.ID != er.Request.ID || er2.Request.NewName != "renamed.md" {
+		t.Fatalf("second edit: %+v %v", er2, err)
+	}
+	if n, _ := s.CountPendingDeletes(ctx); n != 1 {
+		t.Fatalf("pending = %d", n)
+	}
+	if err := s.ApproveDelete(ctx, er.Request.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Get(ctx, user.ID)
+	if _, data, _ := s.Original(ctx, user.ID); string(data) != "changed again" || got.Name != "renamed.md" || got.Author != AuthorUser {
+		t.Fatalf("approved edit: %+v %q", got, data)
 	}
 	if _, err := s.EditForAgent(ctx, "missing-file-id", "", "changed"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("edit missing: %v", err)
@@ -56,7 +76,7 @@ func TestAgentRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EditForAgent(ctx, a.ID, "", "user text"); !errors.Is(err, ErrSameContent) {
+	if _, err := s.EditForAgent(ctx, a.ID, "", "changed again"); !errors.Is(err, ErrSameContent) {
 		t.Fatalf("same content: %v", err)
 	}
 }

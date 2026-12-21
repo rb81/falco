@@ -1,8 +1,8 @@
 // This file holds what the chat agent may do to the Library beyond reading:
-// add a text file, edit a file it added, and delete files. The agent may only
-// change files it authored. A delete of any other file is filed as a request
-// that waits for the user's approval; nothing the user added is ever changed
-// or removed on the agent's word alone.
+// add a text file, edit files and delete files. It changes files it authored
+// freely. An edit or delete of any other file is filed as a request that waits
+// for the user's approval; nothing the user added is ever changed or removed
+// on the agent's word alone.
 package library
 
 import (
@@ -25,33 +25,42 @@ const (
 	AuthorAgent = "agent"
 )
 
-// Delete request states.
+// Request kinds.
+const (
+	RequestDelete = "delete"
+	RequestEdit   = "edit"
+)
+
+// Request states.
 const (
 	DeletePending  = "pending"
 	DeleteApproved = "approved"
 	DeleteRejected = "rejected"
 )
 
-// MaxPendingDeletes bounds the requests waiting for the user.
+// MaxPendingDeletes bounds the requests (deletions and edits) waiting for the user.
 const MaxPendingDeletes = 50
 
 // Agent-side errors. Their text is safe to show the agent.
 var (
-	// ErrNotAgentFile means the agent tried to edit a file it did not author.
-	ErrNotAgentFile = errors.New("library: only files the agent added can be edited; add a new file instead")
 	// ErrNotText means agent-written content is not plain text.
 	ErrNotText = errors.New("library: the agent can only write plain text or Markdown")
 	// ErrSameContent means another file already holds exactly these bytes.
 	ErrSameContent = errors.New("library: another file already has exactly this content")
 	// ErrTooManyRequests means too many deletions are waiting for the user.
-	ErrTooManyRequests = errors.New("library: too many deletions are waiting for the user's approval")
+	ErrTooManyRequests = errors.New("library: too many changes are waiting for the user's approval")
 )
 
-// DeleteRequest is a deletion the agent asked for.
-type DeleteRequest struct {
-	ID        int64  `json:"id"`
-	FileID    string `json:"file_id"`
-	FileName  string `json:"file_name"`
+// ChangeRequest is a deletion or an edit the agent asked for.
+type ChangeRequest struct {
+	ID       int64  `json:"id"`
+	Kind     string `json:"kind"`
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	// NewName and Preview describe an edit: the proposed name (empty keeps the
+	// name) and the first 4,000 characters of the proposed text.
+	NewName   string `json:"new_name,omitempty"`
+	Preview   string `json:"preview,omitempty"`
 	Summary   string `json:"summary"`
 	Status    string `json:"status"`
 	CreatedAt string `json:"created_at"`
@@ -63,7 +72,15 @@ type AgentDeleteResult struct {
 	// Deleted is true when the file was removed at once (the agent added it).
 	Deleted bool
 	// Request is set when the user's approval is needed instead.
-	Request *DeleteRequest
+	Request *ChangeRequest
+}
+
+// AgentEditResult says what EditForAgent did.
+type AgentEditResult struct {
+	// File is the edited file, set when the agent added it and it changed at once.
+	File File
+	// Request is set when the file is the user's and their approval is needed.
+	Request *ChangeRequest
 }
 
 // agentName gives a name an extension so the user can tell what it is: files
@@ -103,47 +120,107 @@ func (s *Store) AddForAgent(ctx context.Context, name, text string) (File, bool,
 	return u.File, u.Duplicate, err
 }
 
-// EditForAgent replaces the text (and optionally the name) of a file the agent
-// added. The file is converted and indexed again; its old text stays
-// searchable until the new text is ready.
-func (s *Store) EditForAgent(ctx context.Context, id, name, text string) (File, error) {
+// EditForAgent replaces the text (and optionally the name) of a file. A file
+// the agent added changes at once: it is converted and indexed again, and its
+// old text stays searchable until the new text is ready. For any other file a
+// request is filed (one per file; a newer one replaces the older) and nothing
+// changes until the user approves.
+func (s *Store) EditForAgent(ctx context.Context, id, name, text string) (AgentEditResult, error) {
 	data := []byte(text)
 	if err := checkText(data); err != nil {
-		return File{}, err
+		return AgentEditResult{}, err
 	}
+	f, err := s.Get(ctx, id)
+	if err != nil {
+		return AgentEditResult{}, err
+	}
+	if f.Author == AuthorAgent {
+		err := s.applyEdit(ctx, id, name, data, true)
+		if err == nil {
+			f, err = s.Get(ctx, id)
+			return AgentEditResult{File: f}, err
+		}
+		if !errors.Is(err, errNotAgentFile) {
+			return AgentEditResult{}, err
+		}
+	}
+	if name != "" {
+		name = agentName(name)
+	}
+	if err := s.sweepRequests(ctx); err != nil {
+		return AgentEditResult{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	var existing int64
+	err = s.db.QueryRowContext(ctx, `SELECT id FROM library_delete_requests WHERE file_id = ? AND kind = 'edit' AND status = 'pending'`, id).Scan(&existing)
+	switch {
+	case err == nil:
+		if _, err := s.db.ExecContext(ctx, `UPDATE library_delete_requests SET new_name = ?, content = ?, file_name = ?, created_at = ? WHERE id = ?`,
+			name, data, f.Name, now, existing); err != nil {
+			return AgentEditResult{}, fmt.Errorf("edit library file: %w", err)
+		}
+		r, err := s.getRequest(ctx, existing)
+		return AgentEditResult{Request: &r}, err
+	case !errors.Is(err, sql.ErrNoRows):
+		return AgentEditResult{}, fmt.Errorf("edit library file: %w", err)
+	}
+	n, err := s.CountPendingDeletes(ctx)
+	if err != nil {
+		return AgentEditResult{}, err
+	}
+	if n >= MaxPendingDeletes {
+		return AgentEditResult{}, ErrTooManyRequests
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO library_delete_requests(file_id, file_name, kind, new_name, content, status, created_at) VALUES (?, ?, 'edit', ?, ?, 'pending', ?)`,
+		id, f.Name, name, data, now)
+	if err != nil {
+		return AgentEditResult{}, fmt.Errorf("edit library file: %w", err)
+	}
+	rid, _ := res.LastInsertId()
+	r, err := s.getRequest(ctx, rid)
+	return AgentEditResult{Request: &r}, err
+}
+
+// errNotAgentFile is internal: the file's author changed to the user between
+// the check and the edit, so the edit must become a request.
+var errNotAgentFile = errors.New("library: file was not added by the agent")
+
+// applyEdit replaces a file's text and name and queues it for indexing. When
+// agentOnly is set it refuses a file whose author is not the agent, checked
+// under the same lock the upload takes.
+func (s *Store) applyEdit(ctx context.Context, id, name string, data []byte, agentOnly bool) error {
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 	s.addMu.Lock()
 	defer s.addMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return File{}, fmt.Errorf("edit library file: %w", err)
+		return fmt.Errorf("edit library file: %w", err)
 	}
 	defer tx.Rollback()
 	var author, oldName string
-	var oldSize int64
-	switch err := tx.QueryRowContext(ctx, `SELECT author, name, size FROM library_files WHERE id = ?`, id).Scan(&author, &oldName, &oldSize); {
+	switch err := tx.QueryRowContext(ctx, `SELECT author, name FROM library_files WHERE id = ?`, id).Scan(&author, &oldName); {
 	case errors.Is(err, sql.ErrNoRows):
-		return File{}, ErrNotFound
+		return ErrNotFound
 	case err != nil:
-		return File{}, fmt.Errorf("edit library file: %w", err)
+		return fmt.Errorf("edit library file: %w", err)
 	}
-	if author != AuthorAgent {
-		return File{}, ErrNotAgentFile
+	if agentOnly && author != AuthorAgent {
+		return errNotAgentFile
 	}
 	var other int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM library_files WHERE hash = ? AND id <> ?`, hash, id).Scan(&other); err != nil {
-		return File{}, fmt.Errorf("edit library file: %w", err)
+		return fmt.Errorf("edit library file: %w", err)
 	}
 	if other > 0 {
-		return File{}, ErrSameContent
+		return ErrSameContent
 	}
 	var used int64
 	if err := tx.QueryRowContext(ctx, `SELECT ifnull(sum(size), 0) FROM library_files WHERE id <> ?`, id).Scan(&used); err != nil {
-		return File{}, fmt.Errorf("edit library file: %w", err)
+		return fmt.Errorf("edit library file: %w", err)
 	}
 	if used+int64(len(data)) > s.Quota {
-		return File{}, ErrQuota
+		return ErrQuota
 	}
 	if name == "" {
 		name = oldName
@@ -152,13 +229,13 @@ func (s *Store) EditForAgent(ctx context.Context, id, name, text string) (File, 
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE library_files SET name = ?, size = ?, hash = ?, data = ?, format = 'text', status = 'queued', reason = '', updated_at = ? WHERE id = ?`,
 		name, len(data), hash, data, time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
-		return File{}, fmt.Errorf("edit library file: %w", err)
+		return fmt.Errorf("edit library file: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return File{}, fmt.Errorf("edit library file: %w", err)
+		return fmt.Errorf("edit library file: %w", err)
 	}
 	s.wakeUp()
-	return s.Get(ctx, id)
+	return nil
 }
 
 // DeleteForAgent deletes a file the agent added at once. For any other file it
@@ -181,7 +258,7 @@ func (s *Store) DeleteForAgent(ctx context.Context, id string) (AgentDeleteResul
 		return AgentDeleteResult{}, err
 	}
 	var existing int64
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM library_delete_requests WHERE file_id = ? AND status = 'pending'`, id).Scan(&existing)
+	err = s.db.QueryRowContext(ctx, `SELECT id FROM library_delete_requests WHERE file_id = ? AND kind = 'delete' AND status = 'pending'`, id).Scan(&existing)
 	if err == nil {
 		r, err := s.getRequest(ctx, existing)
 		return AgentDeleteResult{Request: &r}, err
@@ -217,20 +294,28 @@ func (s *Store) sweepRequests(ctx context.Context) error {
 	return nil
 }
 
-const requestCols = `id, file_id, file_name, status, created_at, decided_at`
+const requestCols = `id, kind, file_id, file_name, new_name, substr(CAST(ifnull(content, x'') AS TEXT), 1, 4000), status, created_at, decided_at`
 
 // scanRequest reads one request row and writes its summary.
-func scanRequest(sc interface{ Scan(...any) error }) (DeleteRequest, error) {
-	var r DeleteRequest
-	if err := sc.Scan(&r.ID, &r.FileID, &r.FileName, &r.Status, &r.CreatedAt, &r.DecidedAt); err != nil {
-		return DeleteRequest{}, err
+func scanRequest(sc interface{ Scan(...any) error }) (ChangeRequest, error) {
+	var r ChangeRequest
+	if err := sc.Scan(&r.ID, &r.Kind, &r.FileID, &r.FileName, &r.NewName, &r.Preview, &r.Status, &r.CreatedAt, &r.DecidedAt); err != nil {
+		return ChangeRequest{}, err
 	}
-	r.Summary = fmt.Sprintf("Delete %q from the Library", r.FileName)
+	r.Preview = strings.ToValidUTF8(r.Preview, "")
+	if r.Kind == RequestEdit {
+		r.Summary = fmt.Sprintf("Replace the text of %q in the Library", r.FileName)
+		if r.NewName != "" && r.NewName != r.FileName {
+			r.Summary += fmt.Sprintf(" and rename it to %q", r.NewName)
+		}
+	} else {
+		r.Summary = fmt.Sprintf("Delete %q from the Library", r.FileName)
+	}
 	return r, nil
 }
 
 // getRequest loads one request.
-func (s *Store) getRequest(ctx context.Context, id int64) (DeleteRequest, error) {
+func (s *Store) getRequest(ctx context.Context, id int64) (ChangeRequest, error) {
 	r, err := scanRequest(s.db.QueryRowContext(ctx, `SELECT `+requestCols+` FROM library_delete_requests WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
@@ -240,7 +325,7 @@ func (s *Store) getRequest(ctx context.Context, id int64) (DeleteRequest, error)
 
 // ListDeleteRequests returns requests with the given status (all if empty),
 // oldest first.
-func (s *Store) ListDeleteRequests(ctx context.Context, status string, limit int) ([]DeleteRequest, error) {
+func (s *Store) ListDeleteRequests(ctx context.Context, status string, limit int) ([]ChangeRequest, error) {
 	if err := s.sweepRequests(ctx); err != nil {
 		return nil, err
 	}
@@ -249,7 +334,7 @@ func (s *Store) ListDeleteRequests(ctx context.Context, status string, limit int
 		return nil, fmt.Errorf("list library delete requests: %w", err)
 	}
 	defer rows.Close()
-	out := []DeleteRequest{}
+	out := []ChangeRequest{}
 	for rows.Next() {
 		r, err := scanRequest(rows)
 		if err != nil {
@@ -288,8 +373,9 @@ func (s *Store) RejectDelete(ctx context.Context, id int64) error {
 	return s.decideRequest(ctx, id, DeleteRejected)
 }
 
-// ApproveDelete deletes the file a pending request names. If the file is
-// already gone the request is closed as rejected and ErrNotFound returned.
+// ApproveDelete carries out a pending request: it deletes the file, or for an
+// edit replaces the file's text. If the file is already gone the request is
+// closed as rejected and ErrNotFound returned.
 func (s *Store) ApproveDelete(ctx context.Context, id int64) error {
 	r, err := s.getRequest(ctx, id)
 	if err != nil {
@@ -298,13 +384,27 @@ func (s *Store) ApproveDelete(ctx context.Context, id int64) error {
 	if r.Status != DeletePending {
 		return ErrNotFound
 	}
-	if err := s.Delete(ctx, r.FileID); err != nil {
+	if r.Kind == RequestEdit {
+		err = s.approveEdit(ctx, id, r)
+	} else {
+		err = s.Delete(ctx, r.FileID)
+	}
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			_ = s.decideRequest(ctx, id, DeleteRejected)
 		}
 		return err
 	}
 	return s.decideRequest(ctx, id, DeleteApproved)
+}
+
+// approveEdit applies the stored text of an edit request. The file keeps its author.
+func (s *Store) approveEdit(ctx context.Context, id int64, r ChangeRequest) error {
+	var data []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT content FROM library_delete_requests WHERE id = ?`, id).Scan(&data); err != nil {
+		return fmt.Errorf("read library edit request: %w", err)
+	}
+	return s.applyEdit(ctx, r.FileID, r.NewName, data, false)
 }
 
 // deleteAgentFile deletes the file only if the agent is still its author and

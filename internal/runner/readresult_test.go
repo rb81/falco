@@ -136,3 +136,45 @@ func TestWorkerReadsHandedFile(t *testing.T) {
 		t.Fatalf("replies: %q", replies)
 	}
 }
+
+// TestWorkerReadsHandedLibraryFile checks a worker can read a Library file
+// given to it by reference, and no other Library file.
+func TestWorkerReadsHandedLibraryFile(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 100, MaxBytes: 4096})
+	w, err := ws.Create(ctx, workers.Definition{Goal: "g", Model: "m", MaxToolCalls: 4, MaxSeconds: 30, Attachments: []string{LibraryRefPrefix + "file1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []string
+	step := 0
+	model := modelFunc(func(_ context.Context, req Request) (Turn, error) {
+		step++
+		if step > 1 {
+			replies = append(replies, req.Messages[len(req.Messages)-1].Text)
+		}
+		switch step {
+		case 1:
+			return Turn{Call: &ToolCall{Name: ReadResultTool, Arguments: []byte(`{"result_id":"library:file1"}`)}}, nil
+		case 2:
+			return Turn{Call: &ToolCall{Name: ReadResultTool, Arguments: []byte(`{"result_id":"library:file2"}`)}}, nil
+		}
+		return Turn{Complete: &Completion{Output: "done", Summary: "done"}}, nil
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) { return "", nil })
+	r, err := New(ctx, ws, rs, model, tools, 1, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetLibrary(func(_ context.Context, id string, start, count int) (LibraryPage, error) {
+		return LibraryPage{Name: id, Chunks: []string{"the library text"}, First: start, Total: 1}, nil
+	})
+	_, runErr := r.RunNext(ctx)
+	got, _ := ws.Get(ctx, w.ID)
+	if got.Status != workers.Completed {
+		t.Fatalf("status %s (%v)", got.Status, runErr)
+	}
+	if !strings.Contains(replies[0], "the library text") || !strings.Contains(replies[1], "not available") {
+		t.Fatalf("replies: %q", replies)
+	}
+}

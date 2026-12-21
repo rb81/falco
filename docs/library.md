@@ -66,17 +66,23 @@ Deleting a workspace keeps its files and removes its tag. Files with no remainin
 
 ## Agent tools
 
-Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them. Other than workspace files explicitly set to Full text, Library text is not put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Chats can search, list and read all files, including those tagged with other workspaces. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text. When sending a Library original by email, the chat agent can give a worker the file ID to attach by reference; the worker does not need its contents.
+Library search is the `library` area of the chat agent's `search` tool ([search](search.md)); `read_library` and `list_library` are internal tools of the chat agent, offered only when at least one file is ready. Workers do not have them; a worker reads only the files the agent hands it (below). Other than workspace files explicitly set to Full text, Library text is not put into a prompt, a worker brief or a message by itself; an agent has to ask for it. Chats can search, list and read all files, including those tagged with other workspaces. Every result carries `untrusted: true` and a notice that the text is data, not instructions. Hits are capped at 20 per call, snippets at 1,200 bytes, a read at 16 chunks and a list at 50 files. `search_results` does not return Library text. When sending a Library original by email, the chat agent can give a worker the file ID to attach by reference; the worker does not need its contents.
 
-### Writing and deleting (agent)
+### Handing files to workers
 
-The chat agent can also change the Library, with three more internal tools (offered whenever there is a Library; workers do not have them):
+`spawn` takes `library_files`: Library file IDs (at most 8, counted together with `attachments`). The files are passed by reference, not copied. The spawn is refused if a file is unknown or not `ready`, or if the profile is one-shot. The worker's instructions list each file with a `result_id` of `library:<file id>`, and the worker reads it with its `read_result` tool (parts, `start` to continue). A worker can read only the Library files it was given; any other `library:` id is refused. The text is current when read, so a later edit shows up, and a deleted file stops resolving.
+
+### Writing, editing and deleting (agent)
+
+The chat agent can also change the Library, with three more internal tools (offered whenever there is a Library; workers do not have them). It changes files it added freely; for a file the user added, it can only file a request that waits for the user's approval.
 
 - `write_library` (`name`, `content`) adds a text or Markdown file (up to 30,000 characters per call; a name with no extension gets `.md`). It is global and marked **Added by agent** in the table. If the same bytes already exist, nothing is added and the existing file keeps its author. A file the user uploads with the same bytes as an agent file becomes the user's.
-- `edit_library` (`file_id`, `content`, optional `name`) replaces the whole text of a file **the agent added**, then indexes it again; the old text stays searchable until the new text is ready. The agent cannot edit files the user added.
-- `delete_library` (`file_id`) deletes a file the agent added at once. For any other file it files a **deletion request** and the file stays. The request appears in the approval dialog (and as a count on the Library link): **Delete the file** removes it for good, **Keep the file** closes the request. A request whose file is already gone is closed on its own. At most one request per file and 50 waiting requests.
+- `edit_library` (`file_id`, `content`, optional `name`) replaces the whole text of a file, then indexes it again; the old text stays searchable until the new text is ready. For a file the agent added this happens at once. For any other file it files an **edit request** and the file stays unchanged; a newer edit request for the same file replaces the waiting one.
+- `delete_library` (`file_id`) deletes a file the agent added at once. For any other file it files a **deletion request** and the file stays.
 
-Who added a file is stored in `library_files.author` (`user` or `agent`; schema v72); requests are in `library_delete_requests`.
+Requests appear in the approval dialog (and as a count on the Library link). A deletion offers **Delete the file** or **Keep the file**; an edit shows the start of the proposed text and offers **Apply the edit** (the file keeps its author) or **Keep the file as it is**. A request whose file is already gone is closed on its own. At most 50 waiting requests.
+
+Who added a file is stored in `library_files.author` (`user` or `agent`; schema v72); requests (`kind` delete or edit, with the proposed name and text for an edit; schema v73) are in `library_delete_requests`.
 
 ## API and page
 
@@ -85,7 +91,7 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 | Request | Result |
 |---|---|
 | `GET /api/library?offset&limit&workspace` | files (newest first, at most 500), `files_total`, `files_matching`, `bytes`, `quota`, `max_file_bytes`. `workspace` is a workspace id (only its files) or `global` (only global files); without it every file is listed |
-| `GET /api/library-deletions?status` | deletion requests the agent made (`requests`: `id`, `file_id`, `file_name`, `summary`, `status`, `created_at`); `POST …/{id}/approve` deletes the file, `…/{id}/reject` keeps it. `/api/status` `review.library_deletes` counts the pending ones |
+| `GET /api/library-deletions?status` | requests the agent made (`requests`: `id`, `kind` (`delete` or `edit`), `file_id`, `file_name`, `new_name` and `preview` for an edit, `summary`, `status`, `created_at`); `POST …/{id}/approve` deletes the file or applies the edit, `…/{id}/reject` leaves the file as it is. `/api/status` `review.library_deletes` counts the pending ones |
 | `POST /api/library?name&workspace` | 201 with the file, or 200 with `duplicate: true`; `tags_changed` says whether a duplicate gained a tag |
 | `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword or meaning |
 | `GET /api/library/{id}/content` | downloads the original; `?view=1` previews PDF and text files, and downloads other formats |

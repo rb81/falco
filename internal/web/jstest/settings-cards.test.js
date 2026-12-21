@@ -129,6 +129,12 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   [...del.querySelectorAll("button")].find((b) => b.textContent === "Keep the file").click();
   await tick();
   check(dcalls[1] === "POST /api/library-deletions/3/reject", "keeping the file calls the reject endpoint");
+  const ed = w.libraryDeleteCard({ id: 4, kind: "edit", summary: "Replace the text of \"a.txt\" in the Library", preview: "<i>new</i> text", created_at: new Date().toISOString() }, (ok) => { said = ok; });
+  w.document.body.append(ed);
+  check(text(ed).includes("<i>new</i> text") && !ed.querySelector("i"), "library edit shows the proposed text as text");
+  [...ed.querySelectorAll("button")].find((b) => b.textContent === "Apply the edit").click();
+  await tick();
+  check(dcalls[2] === "POST /api/library-deletions/4/approve", "applying an edit calls the approve endpoint");
   console.log("ok " + n + " checks");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
