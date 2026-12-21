@@ -2,7 +2,9 @@ package filesdav
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"falco/internal/files"
 	"io"
 	"net"
 	"net/http"
@@ -615,5 +617,28 @@ func TestListSkipsEntryWithUnusableName(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("good.txt missing: %#v", listing.Entries)
+	}
+}
+
+// TestListIgnoresFolderSize checks a server that reports a content length for a folder (some do) still
+// lists, and the folder carries no size.
+func TestListIgnoresFolderSize(t *testing.T) {
+	const response = `<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/dav/docs/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype><d:getcontentlength>4096</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`
+	backend, _ := testBackend(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = io.WriteString(w, response)
+	}))
+	wrapped, err := NewFilesBackend("acct", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := wrapped.Execute(context.Background(), files.BackendRequest{
+		InstanceID: "acct", Operation: files.OpListFiles, Arguments: json.RawMessage(`{}`),
+	})
+	if err != nil || !strings.Contains(string(out), `"name":"docs"`) || strings.Contains(string(out), `"size"`) {
+		t.Fatalf("out=%s err=%v", out, err)
 	}
 }

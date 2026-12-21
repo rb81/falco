@@ -19,7 +19,7 @@ import (
 const (
 	davNamespace  = "DAV:"
 	maxXMLDepth   = 16
-	maxXMLNodes   = 20_000
+	maxXMLNodes   = 120_000
 	maxXMLEntries = MaxListEntries + 1
 )
 
@@ -258,7 +258,10 @@ func parseResponse(node *xmlNode, requestURL string, root *url.URL, rootPath str
 		if !ok {
 			return Entry{}, false, ErrMalformedResponse
 		}
-		entry.Size = &size
+		// Many servers report a size for folders too. A folder has no file size, so it is dropped.
+		if kind == "file" {
+			entry.Size = &size
+		}
 	}
 	if lastModified.seen && lastModified.value != "" {
 		if modified, err := http.ParseTime(lastModified.value); err == nil {

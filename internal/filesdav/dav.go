@@ -24,9 +24,9 @@ const (
 	// MaxReadPageBytes bounds one ranged read returned to a caller.
 	MaxReadPageBytes = 16 << 10
 	// MaxListEntries bounds entries parsed from a shallow collection listing.
-	MaxListEntries = 512
+	MaxListEntries = 5000
 	// MaxListingXMLBytes bounds one PROPFIND response before XML parsing.
-	MaxListingXMLBytes = 512 << 10
+	MaxListingXMLBytes = 8 << 20
 	maxRootURLBytes    = httpegress.MaxURLBytes
 	maxRelativePath    = 4 << 10
 	maxPathPart        = 255

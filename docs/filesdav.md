@@ -57,8 +57,8 @@ checks.
 ## Operations and limits
 
 - `List` sends `PROPFIND` with `Depth: 1`; it never requests recursive
-  traversal. The XML response is limited to 512 KiB, 20,000 XML nodes and
-  16 nested elements. At most 512 direct children are accepted, and the
+  traversal. The XML response is limited to 8 MiB, 120,000 XML nodes and
+  16 nested elements. At most 5,000 direct children are accepted, and the
   caller may request a smaller result limit. `Truncated` indicates local
   result clipping; this backend does not provide a stable WebDAV pagination
   cursor.
