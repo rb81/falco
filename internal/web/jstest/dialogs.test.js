@@ -80,7 +80,7 @@ function currentDialog(label) {
 }
 
 (async () => {
-  for (const label of ["Delete retained data", "Remove"]) {
+  for (const label of ["Delete file data", "Remove"]) {
     const { result, cancel, confirm } = rendered(label, true);
     assert.ok(Object.hasOwn(cancel.attributes, "autofocus"));
     assert.ok(!Object.hasOwn(confirm.attributes, "autofocus"));
@@ -91,7 +91,7 @@ function currentDialog(label) {
   accepted.confirm.click();
   assert.equal(await accepted.result, true);
 
-  const dismissed = rendered("Delete retained data", true);
+  const dismissed = rendered("Delete file data", true);
   let prevented = false;
   dismissed.dialog.events.cancel({ preventDefault: () => { prevented = true; } });
   assert.ok(prevented);
@@ -104,25 +104,13 @@ function currentDialog(label) {
   assert.equal(await normal.result, false);
 
   const calls = [];
+  let pending;
   ctx.slotEl = () => ctx.h("div", {});
   ctx.setSlot = (slot, ...children) => slot.replaceChildren(...children.filter(Boolean));
   ctx.api = async (method, url) => {
     calls.push(method + " " + url);
-    if (method === "GET") return { ok: true, data: { items: [{ id: "root", label: "Files", state: "retained" }] } };
     return { ok: true, data: {} };
   };
-  ctx.dataTable = (columns, items) => ctx.h("div", {}, items.map((item) => columns.map((col) => col.cell(item))));
-  const retained = await ctx.retainedFilesCard();
-  let pending = labelled(retained, "Delete").click();
-  currentDialog("Delete retained data").cancel.click();
-  await pending;
-  assert.ok(!calls.some((call) => call.startsWith("POST ")));
-  pending = labelled(retained, "Delete").click();
-  currentDialog("Delete retained data").confirm.click();
-  await pending;
-  assert.ok(calls.includes("POST /api/managed-files/retained/root/cleanup"));
-
-  calls.length = 0;
   ctx.loadOr = async () => ({
     plugins: [{ id: "local", settings: [] }],
     access_levels: [{ name: "read", label: "Read" }],

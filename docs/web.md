@@ -42,37 +42,28 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   marked untrusted in the UI.
 - Provider and Exa keys are write-only: the API reports only whether one is set.
 
-## Owner files and retained data
+## Owner files
 
 The Files page browses one enabled file account at a time and offers upload,
 download, move or rename, and file deletion. It uses opaque file and folder
 IDs, not paths. File account access applies to both the owner and the agent:
-read-only accounts cannot upload, move or be recovery targets; only full access
-allows deletion. The Advanced tab lists detached local
-roots even when no file plugin is installed. Recovery needs an enabled writable
-compatible empty account; cleanup is separately confirmed and shown as pending
-until the backend reports its result. A detached root has no account access
-level; its cleanup instead requires the authenticated owner's confirmation.
+read-only accounts cannot upload or move; only full access
+allows deletion.
 
 The web server takes an optional `Deps.OwnerFiles` (`web.OwnerFiles`) interface:
 
 - `Browse(ctx, instanceID, folderID, cursor, limit) (OwnerFilePage, error)`
 - `Upload(ctx, instanceID, parentID, name, data) (OwnerFile, error)`
 - `Download(ctx, instanceID, fileID) (OwnerDownload, error)`
-- `Retained(ctx, cursor, limit) (OwnerRetainedPage, error)`
-- `Recover(ctx, retainedID, instanceID) error`
-- `Cleanup(ctx, retainedID) error`
 
-Browse and retained pages contain at most the requested 1–100 entries and an
+Browse pages contain at most the requested 1–100 entries and an
 optional opaque `NextCursor`. Owner file entries have `ID`, `Name`, `Kind`
 (`file` or `folder`), optional `Size`, and `MutationAvailable`
 (`mutation_available`). The backend sets that flag only for a file whose opaque
 ID is bound to a usable version; false or absent hides move and delete and
 explains why, without hiding download. It is not an access grant or a guarantee
 that a particular mutation is supported. Downloads contain a `Name` and complete
-`Data` snapshot. Retained entries have `ID`, `Label`, `State` (`retained`,
-`cleanup_pending`, or `cleanup_failed`), optional RFC 3339 `RetainedAt` and
-optional `Size`. IDs must be opaque URL-safe strings, never private locators.
+`Data` snapshot. IDs must be opaque URL-safe strings, never private locators.
 
 The corresponding authenticated endpoints are `GET
 /api/owner-files/{id}/browse`, `POST /api/owner-files/{id}/upload` (raw binary),

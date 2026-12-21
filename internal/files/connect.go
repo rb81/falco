@@ -29,7 +29,9 @@ type IdentityRequiredError struct {
 }
 
 // Error returns a fixed message.
-func (e *IdentityRequiredError) Error() string { return "files: the server's identity needs confirmation" }
+func (e *IdentityRequiredError) Error() string {
+	return "files: the server's identity needs confirmation"
+}
 
 // HostPort splits the canonical endpoint into the host and port shown to the owner.
 func (e *IdentityRequiredError) HostPort() (string, int) {

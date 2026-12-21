@@ -189,6 +189,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 	recordStore := records.New(db)
 	pluginStore.SetRecords(recordStore)
 	a.Records = recordStore
+	if err := removeRetiredPlugins(ctx, pluginStore); err != nil {
+		return nil, err
+	}
 	bundledPlugins, err := bundled.NewCatalog(pluginStore)
 	if err != nil {
 		return nil, err
@@ -251,13 +254,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Library.SetSearcher(a.Embed)
 
 	policy := toolpolicy.NewStore(db)
-	localFiles := files.NewManagedLocalBackend(db, o.DataDir)
 	fileBackends := files.NewBackendRegistry()
-	if err := fileBackends.Register("managed-local", func(context.Context, files.BackendConfig) (files.Backend, error) {
-		return localFiles, nil
-	}); err != nil {
-		return nil, fmt.Errorf("register managed-local file backend: %w", err)
-	}
 	if err := registerRemoteFileBackends(fileBackends); err != nil {
 		return nil, fmt.Errorf("register remote file backends: %w", err)
 	}
@@ -268,10 +265,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.FileAccountStatus = &fileAccountStatus{client: a.files}
 	a.FileConnector = &fileConnector{client: a.files, targets: targetApprovals, reload: a.Reload}
 	a.FileTargets = &fileTargetManager{targets: targetApprovals, reload: a.Reload}
-	a.fileOwner = newFileOwnerManager(db, pluginStore, fileReferences, localFiles, targetApprovals, a.files, fileBackends)
+	a.fileOwner = newFileOwnerManager(db, pluginStore, fileReferences, targetApprovals, a.files, fileBackends)
 	a.OwnerFiles = a.fileOwner
 	a.OwnerFileMutations = a.fileOwner
-	a.closers = append(a.closers, localFiles.Close)
 	cardSvc := cards.NewService(db, pluginStore, ws.Origin, func(text string) (string, error) {
 		r := pluginStore.Redactor().Snapshot()
 		if r == nil {
@@ -513,7 +509,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(10)
+	wg.Add(9)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	go func() {
@@ -534,7 +530,6 @@ func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string
 		})
 	}()
 	go func() { defer wg.Done(); a.deletions.Run(ctx) }()
-	go func() { defer wg.Done(); a.fileOwner.Run(ctx) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()

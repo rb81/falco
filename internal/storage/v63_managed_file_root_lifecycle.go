@@ -30,6 +30,10 @@ END`
 
 // migrateV63 preserves v62 roots while binding them only to instances that still exist.
 func migrateV63(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 63 {
+		// The managed tables are dropped by v71, so they are no longer validated; only the trigger is.
+		return installFileReferenceInvalidationTrigger(ctx, tx, true)
+	}
 	lifecyclePresent := false
 	if version < 63 {
 		rootsPresent, err := tableMatches(ctx, tx, managedFileRootLifecycleTables[0])

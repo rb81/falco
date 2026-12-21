@@ -126,7 +126,7 @@ type Deps struct {
 	Workspaces *workspaces.Store
 	// Library holds the user's reference files (optional; without it the page is absent).
 	Library *library.Store
-	// OwnerFiles is optional; without it file browsing and retained-data actions return 501.
+	// OwnerFiles is optional; without it file browsing returns 501.
 	OwnerFiles OwnerFiles
 	// OwnerFileMutations is optional; without it move and delete return 501.
 	OwnerFileMutations OwnerFileMutations

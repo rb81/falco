@@ -75,8 +75,8 @@ There is no email recovery, so keep it safe.
   done, failed, outcome unknown, missed or cancelled). Cancel a scheduled one
   with **Cancel**. See [timers](docs/timers.md).
 - **Files**: connect optional file storage and browse, upload or download files
-  where supported. Managed local storage requires Linux; remote connections
-  have their own limits and approval requirements. See [files](docs/files.md).
+  where supported. Connect WebDAV or SFTP storage as a file account;
+  local files live in the Library. See [files](docs/files.md).
 - **Memory**: a bank of things the agent was told to keep or chose to keep.
   Falco suggests the few that may matter with each message. Only the agent sees
   them, never workers. Review, edit, promote, archive or delete them on

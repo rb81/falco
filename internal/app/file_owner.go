@@ -1,4 +1,4 @@
-// This file implements authenticated owner operations for managed local files.
+// This file implements authenticated owner browsing, upload, download, move and delete for remote file accounts.
 package app
 
 import (
@@ -6,14 +6,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
 	"os"
 	"path"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -21,36 +18,27 @@ import (
 	"falco/internal/files"
 	"falco/internal/filesdav"
 	"falco/internal/filesftp"
-	"falco/internal/managedfiles"
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/toolpolicy"
 	"falco/internal/web"
 )
 
-const (
-	managedLocalBackendName = "managed-local"
-	ownerMaxTransferBytes   = 50 << 20
-	cleanupBatchInterval    = time.Second
-	cleanupQueueLimit       = 64
-)
+const ownerMaxTransferBytes = 50 << 20
 
-// fileOwnerManager serves owner requests and serializes detached-root lifecycle changes.
+// fileOwnerManager serves owner requests against remote file accounts.
 type fileOwnerManager struct {
 	db       *sql.DB
 	plugins  *plugins.Store
 	refs     *files.ReferenceStore
-	local    *files.ManagedLocalBackend
 	targets  *files.TargetApprovals
 	client   *files.Client
 	backends *files.BackendRegistry
-
-	lifecycleMu sync.Mutex
 }
 
-// newFileOwnerManager creates the managed-local owner service over app-owned stores.
-func newFileOwnerManager(db *sql.DB, store *plugins.Store, refs *files.ReferenceStore, local *files.ManagedLocalBackend, targets *files.TargetApprovals, client *files.Client, backends *files.BackendRegistry) *fileOwnerManager {
-	return &fileOwnerManager{db: db, plugins: store, refs: refs, local: local, targets: targets, client: client, backends: backends}
+// newFileOwnerManager creates the owner file service over app-owned stores.
+func newFileOwnerManager(db *sql.DB, store *plugins.Store, refs *files.ReferenceStore, targets *files.TargetApprovals, client *files.Client, backends *files.BackendRegistry) *fileOwnerManager {
+	return &fileOwnerManager{db: db, plugins: store, refs: refs, targets: targets, client: client, backends: backends}
 }
 
 // OwnerUploadAvailable reports whether an enabled account can accept owner binary uploads.
@@ -58,9 +46,6 @@ func (m *fileOwnerManager) OwnerUploadAvailable(ctx context.Context, instanceID 
 	inst, plugin, err := m.account(ctx, instanceID, pluginmeta.ClassRead)
 	if err != nil {
 		return false
-	}
-	if plugin.Meta.Backend == managedLocalBackendName {
-		return true
 	}
 	backend, target, err := m.remoteBackend(ctx, inst, plugin)
 	if err != nil {
@@ -83,98 +68,7 @@ func (m *fileOwnerManager) Browse(ctx context.Context, instanceID, folderID, cur
 	if limit < 1 || limit > 100 {
 		return web.OwnerFilePage{}, web.ErrOwnerInvalid
 	}
-	if plugin.Meta.Backend != managedLocalBackendName {
-		return m.browseRemote(ctx, inst, plugin, folderID, cursor, limit)
-	}
-	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
-	if err != nil {
-		return web.OwnerFilePage{}, web.ErrOwnerUnavailable
-	}
-	defer release()
-	var result web.OwnerFilePage
-	err = m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
-		if _, err := m.ensureBoundRoot(ctx, store, inst, plugin, pluginmeta.ClassRead); err != nil {
-			return err
-		}
-		return m.localTransaction(ctx, store, inst, plugin, pluginmeta.ClassRead, false, func(tx *sql.Tx, current plugins.Instance, rootID string) error {
-			folder := ""
-			if folderID != "" {
-				ref, err := m.refs.ResolveTx(ctx, tx, instanceID, folderID, files.ReferenceFolder)
-				if err != nil {
-					return web.ErrOwnerNotFound
-				}
-				folder = ref.Locator
-			}
-			after := ""
-			if cursor != "" {
-				ref, err := m.refs.ResolveTx(ctx, tx, instanceID, cursor, files.ReferenceCursor)
-				if err != nil || ref.ETag != ownerCursorScope(rootID, folder) {
-					return web.ErrOwnerNotFound
-				}
-				after = ref.Locator
-			}
-			entries, more, err := store.ListPage(rootID, folder, after, limit)
-			if err != nil {
-				return ownerStoreError(err)
-			}
-			inputs := make([]files.ReferenceInput, 0, len(entries)+1)
-			for _, entry := range entries {
-				if ctx.Err() != nil {
-					return web.ErrOwnerUnavailable
-				}
-				locator := ownerChildPath(folder, entry.Name)
-				kind := files.ReferenceFile
-				var size *int64
-				version := ""
-				if entry.IsDir {
-					kind = files.ReferenceFolder
-				} else {
-					value := entry.Size
-					size = &value
-					var observedSize int64
-					version, observedSize, err = store.FileVersion(rootID, locator)
-					if err != nil {
-						return ownerStoreError(err)
-					}
-					if observedSize != entry.Size {
-						return web.ErrOwnerConflict
-					}
-				}
-				inputs = append(inputs, files.ReferenceInput{
-					Locator: locator, Name: entry.Name, Kind: kind, Size: size, ETag: version,
-				})
-			}
-			if more && len(entries) > 0 {
-				inputs = append(inputs, files.ReferenceInput{
-					Locator: entries[len(entries)-1].Name, Kind: files.ReferenceCursor,
-					ETag: ownerCursorScope(rootID, folder),
-				})
-			}
-			issued, err := m.refs.IssueTx(ctx, tx, instanceID, current.PluginID, current.PluginVersion, inputs)
-			if err != nil {
-				return web.ErrOwnerUnavailable
-			}
-			result.Items = make([]web.OwnerFile, len(entries))
-			for i, entry := range entries {
-				kind := files.ReferenceFile
-				if entry.IsDir {
-					kind = files.ReferenceFolder
-				}
-				result.Items[i] = web.OwnerFile{ID: issued[i].ID, Name: entry.Name, Kind: kind, Size: cloneOwnerSize(issued[i].Size), MutationAvailable: kind == files.ReferenceFile && issued[i].ETag != ""}
-			}
-			if more && len(entries) > 0 {
-				result.NextCursor = issued[len(entries)].ID
-			}
-			if result.Items == nil {
-				result.Items = []web.OwnerFile{}
-			}
-			return nil
-		})
-	})
-	if err != nil {
-		return web.OwnerFilePage{}, err
-	}
-	return result, nil
+	return m.browseRemote(ctx, inst, plugin, folderID, cursor, limit)
 }
 
 // Upload creates one bounded binary file without overwriting an existing name.
@@ -186,55 +80,7 @@ func (m *fileOwnerManager) Upload(ctx context.Context, instanceID, parentID, nam
 	if len(data) > ownerMaxTransferBytes || !validOwnerFileName(name) {
 		return web.OwnerFile{}, web.ErrOwnerInvalid
 	}
-	if plugin.Meta.Backend != managedLocalBackendName {
-		return m.uploadRemote(ctx, inst, plugin, parentID, name, data)
-	}
-	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
-	if err != nil {
-		return web.OwnerFile{}, web.ErrOwnerUnavailable
-	}
-	defer release()
-	var result web.OwnerFile
-	var changed bool
-	err = m.local.WithStore(ctx, false, func(store *managedfiles.Store) error {
-		if _, err := m.ensureBoundRoot(ctx, store, inst, plugin, pluginmeta.ClassWrite); err != nil {
-			return err
-		}
-		return m.localTransaction(ctx, store, inst, plugin, pluginmeta.ClassWrite, true, func(tx *sql.Tx, current plugins.Instance, rootID string) error {
-			parent := ""
-			if parentID != "" {
-				ref, err := m.refs.ResolveTx(ctx, tx, instanceID, parentID, files.ReferenceFolder)
-				if err != nil {
-					return web.ErrOwnerNotFound
-				}
-				parent = ref.Locator
-			}
-			locator := ownerChildPath(parent, name)
-			if err := store.CreateFile(rootID, locator, data); err != nil {
-				return ownerStoreError(err)
-			}
-			changed = true
-			// CreateFile publishes exactly these bytes; no second disk read is needed.
-			digest := sha256.Sum256(data)
-			size := int64(len(data))
-			issued, err := m.refs.IssueTx(ctx, tx, instanceID, current.PluginID, current.PluginVersion,
-				[]files.ReferenceInput{{
-					Locator: locator, Name: name, Kind: files.ReferenceFile, Size: &size, ETag: hex.EncodeToString(digest[:]),
-				}})
-			if err != nil || len(issued) != 1 {
-				return web.ErrOwnerUncertain
-			}
-			result = web.OwnerFile{ID: issued[0].ID, Name: name, Kind: "file", Size: cloneOwnerSize(issued[0].Size), MutationAvailable: issued[0].ETag != ""}
-			return nil
-		})
-	})
-	if err != nil {
-		if changed && !errors.Is(err, web.ErrOwnerUncertain) {
-			return web.OwnerFile{}, web.ErrOwnerUncertain
-		}
-		return web.OwnerFile{}, err
-	}
-	return result, nil
+	return m.uploadRemote(ctx, inst, plugin, parentID, name, data)
 }
 
 // Download returns a stable, bounded byte snapshot for one current file reference.
@@ -243,42 +89,7 @@ func (m *fileOwnerManager) Download(ctx context.Context, instanceID, fileID stri
 	if err != nil {
 		return web.OwnerDownload{}, err
 	}
-	if plugin.Meta.Backend != managedLocalBackendName {
-		return m.downloadRemote(ctx, inst, plugin, fileID)
-	}
-	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
-	if err != nil {
-		return web.OwnerDownload{}, web.ErrOwnerUnavailable
-	}
-	defer release()
-	var result web.OwnerDownload
-	err = m.local.WithStore(ctx, false, func(store *managedfiles.Store) error {
-		return m.localTransaction(ctx, store, inst, plugin, pluginmeta.ClassRead, false, func(tx *sql.Tx, _ plugins.Instance, rootID string) error {
-			ref, err := m.refs.ResolveTx(ctx, tx, instanceID, fileID, files.ReferenceFile)
-			if err != nil {
-				return web.ErrOwnerNotFound
-			}
-			data, err := store.ReadFile(rootID, ref.Locator)
-			if err != nil {
-				return ownerStoreError(err)
-			}
-			if len(data) > ownerMaxTransferBytes {
-				return web.ErrOwnerTooLarge
-			}
-			if ref.ETag != "" {
-				digest := sha256.Sum256(data)
-				if hex.EncodeToString(digest[:]) != ref.ETag {
-					return web.ErrOwnerConflict
-				}
-			}
-			result = web.OwnerDownload{Name: ref.Name, Data: data}
-			return nil
-		})
-	})
-	if err != nil {
-		return web.OwnerDownload{}, err
-	}
-	return result, nil
+	return m.downloadRemote(ctx, inst, plugin, fileID)
 }
 
 // Move renames or relocates one version-matched file without replacing a destination.
@@ -290,57 +101,7 @@ func (m *fileOwnerManager) Move(ctx context.Context, instanceID, fileID, destina
 	if err != nil {
 		return err
 	}
-	if plugin.Meta.Backend != managedLocalBackendName {
-		return m.moveRemote(ctx, inst, plugin, fileID, destinationFolderID, newName)
-	}
-	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	defer release()
-	var source files.ResolvedReference
-	changed := false
-	err = m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
-		return m.localTransaction(ctx, store, inst, plugin, pluginmeta.ClassWrite, true,
-			func(tx *sql.Tx, current plugins.Instance, rootID string) error {
-				ref, err := m.refs.ResolveTx(ctx, tx, instanceID, fileID, files.ReferenceFile)
-				if err != nil {
-					return web.ErrOwnerNotFound
-				}
-				source = ref
-				if ref.ETag == "" {
-					return web.ErrOwnerConflict
-				}
-				folder := ""
-				if destinationFolderID != "" {
-					destination, err := m.refs.ResolveTx(ctx, tx, instanceID, destinationFolderID, files.ReferenceFolder)
-					if err != nil {
-						return web.ErrOwnerNotFound
-					}
-					folder = destination.Locator
-				}
-				name := ref.Name
-				if newName != "" {
-					name = newName
-				}
-				if !validOwnerFileName(name) {
-					return web.ErrOwnerInvalid
-				}
-				if err := store.MoveFile(rootID, ref.Locator, ownerChildPath(folder, name), ref.ETag); err != nil {
-					return ownerStoreError(err)
-				}
-				changed = true
-				return invalidateOwnerLocatorTx(ctx, tx, instanceID, ref.Locator)
-			})
-	})
-	if err != nil && changed {
-		cleanupErr := m.invalidateOwnerLocator(context.WithoutCancel(ctx), instanceID, source.Locator)
-		if cleanupErr != nil {
-			return errors.Join(web.ErrOwnerUncertain, cleanupErr)
-		}
-		return web.ErrOwnerUncertain
-	}
-	return err
+	return m.moveRemote(ctx, inst, plugin, fileID, destinationFolderID, newName)
 }
 
 // Delete permanently removes one version-matched file after the account's access is rechecked.
@@ -352,316 +113,10 @@ func (m *fileOwnerManager) Delete(ctx context.Context, instanceID, fileID string
 	if err != nil {
 		return err
 	}
-	if plugin.Meta.Backend != managedLocalBackendName {
-		return m.deleteRemote(ctx, inst, plugin, fileID)
-	}
-	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	defer release()
-	var source files.ResolvedReference
-	changed := false
-	err = m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
-		return m.localTransaction(ctx, store, inst, plugin, pluginmeta.ClassDelete, true,
-			func(tx *sql.Tx, _ plugins.Instance, rootID string) error {
-				ref, err := m.refs.ResolveTx(ctx, tx, instanceID, fileID, files.ReferenceFile)
-				if err != nil {
-					return web.ErrOwnerNotFound
-				}
-				source = ref
-				if ref.ETag == "" {
-					return web.ErrOwnerConflict
-				}
-				if err := store.DeleteFile(rootID, ref.Locator, ref.ETag); err != nil {
-					return ownerStoreError(err)
-				}
-				changed = true
-				return invalidateOwnerLocatorTx(ctx, tx, instanceID, ref.Locator)
-			})
-	})
-	if err != nil && changed {
-		cleanupErr := m.invalidateOwnerLocator(context.WithoutCancel(ctx), instanceID, source.Locator)
-		if cleanupErr != nil {
-			return errors.Join(web.ErrOwnerUncertain, cleanupErr)
-		}
-		return web.ErrOwnerUncertain
-	}
-	return err
+	return m.deleteRemote(ctx, inst, plugin, fileID)
 }
 
-// Retained lists detached roots without exposing their host paths.
-func (m *fileOwnerManager) Retained(ctx context.Context, cursor string, limit int) (web.OwnerRetainedPage, error) {
-	if m == nil || m.db == nil || limit < 1 || limit > 100 ||
-		cursor != "" && !validRootID(cursor) {
-		return web.OwnerRetainedPage{}, web.ErrOwnerInvalid
-	}
-	rows, err := m.db.QueryContext(ctx, `SELECT r.root_id, r.created_at,
-		COALESCE(j.state, ''), COALESCE(j.phase, -1)
-		FROM managed_file_roots r
-		LEFT JOIN managed_file_root_bindings b ON b.root_id = r.root_id
-		LEFT JOIN managed_file_cleanup_jobs j ON j.root_id = r.root_id
-		WHERE b.root_id IS NULL AND r.root_id > ?
-		ORDER BY r.root_id LIMIT ?`, cursor, limit+1)
-	if err != nil {
-		return web.OwnerRetainedPage{}, web.ErrOwnerUnavailable
-	}
-	defer rows.Close()
-	type retainedRow struct {
-		id, state string
-		created   int64
-		phase     int
-	}
-	found := make([]retainedRow, 0, limit+1)
-	for rows.Next() {
-		var row retainedRow
-		if err := rows.Scan(&row.id, &row.created, &row.state, &row.phase); err != nil {
-			return web.OwnerRetainedPage{}, web.ErrOwnerUnavailable
-		}
-		found = append(found, row)
-	}
-	if err := rows.Err(); err != nil {
-		return web.OwnerRetainedPage{}, web.ErrOwnerUnavailable
-	}
-	more := len(found) > limit
-	if more {
-		found = found[:limit]
-	}
-	page := web.OwnerRetainedPage{Items: make([]web.OwnerRetainedRoot, 0, len(found))}
-	for _, row := range found {
-		state := "retained"
-		if row.state == "pending" {
-			state = "cleanup_pending"
-		} else if row.state == "failed" {
-			state = "cleanup_failed"
-		}
-		page.Items = append(page.Items, web.OwnerRetainedRoot{
-			ID: row.id, Label: "Managed files", State: state,
-			RetainedAt: time.Unix(row.created, 0).UTC().Format(time.RFC3339),
-		})
-	}
-	if more && len(found) > 0 {
-		page.NextCursor = found[len(found)-1].id
-	}
-	return page, nil
-}
-
-// Recover binds a detached root to an approved, empty managed-local account.
-func (m *fileOwnerManager) Recover(ctx context.Context, rootID, instanceID string) error {
-	if !validRootID(rootID) {
-		return web.ErrOwnerNotFound
-	}
-	inst, plugin, err := m.account(ctx, instanceID, pluginmeta.ClassWrite)
-	if err != nil {
-		return err
-	}
-	if plugin.Meta.Backend != managedLocalBackendName {
-		return web.ErrOwnerUnsupported
-	}
-	release, err := m.plugins.AcquireAuthorizationLease(ctx, instanceID)
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	defer release()
-	m.lifecycleMu.Lock()
-	defer m.lifecycleMu.Unlock()
-	return m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
-		tx, err := m.db.BeginTx(ctx, nil)
-		if err != nil {
-			return web.ErrOwnerUnavailable
-		}
-		defer tx.Rollback()
-		if err := verifyOwnerAccountTx(ctx, tx, inst, plugin, pluginmeta.ClassWrite); err != nil {
-			return err
-		}
-		var existing string
-		err = tx.QueryRowContext(ctx, `SELECT root_id FROM managed_file_root_bindings WHERE instance_id = ?`, instanceID).Scan(&existing)
-		if err == nil {
-			return web.ErrOwnerConflict
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return web.ErrOwnerUnavailable
-		}
-		var phase int
-		err = tx.QueryRowContext(ctx, `SELECT phase FROM managed_file_cleanup_jobs WHERE root_id = ?`, rootID).Scan(&phase)
-		if err == nil && phase == 1 {
-			return web.ErrOwnerConflict
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return web.ErrOwnerUnavailable
-		}
-		if _, _, err := store.ListPage(rootID, "", "", 1); err != nil {
-			return ownerStoreError(err)
-		}
-		var retained string
-		if err := tx.QueryRowContext(ctx, `SELECT root_id FROM managed_file_roots WHERE root_id = ?`, rootID).Scan(&retained); err != nil {
-			return web.ErrOwnerNotFound
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM managed_file_cleanup_jobs WHERE root_id = ? AND phase = 0`, rootID); err != nil {
-			return web.ErrOwnerUnavailable
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO managed_file_root_bindings(instance_id, root_id, created_at)
-				VALUES (?, ?, ?)`, inst.ID, rootID, time.Now().UTC().Unix()); err != nil {
-			return web.ErrOwnerConflict
-		}
-		if err := tx.Commit(); err != nil {
-			return web.ErrOwnerUnavailable
-		}
-		return nil
-	})
-}
-
-// Cleanup durably queues bounded deletion of a detached root.
-func (m *fileOwnerManager) Cleanup(ctx context.Context, rootID string) error {
-	if m == nil || m.db == nil || !validRootID(rootID) {
-		return web.ErrOwnerNotFound
-	}
-	m.lifecycleMu.Lock()
-	defer m.lifecycleMu.Unlock()
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	defer tx.Rollback()
-	var present int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM managed_file_roots WHERE root_id = ?`, rootID).Scan(&present); err != nil || present != 1 {
-		return web.ErrOwnerNotFound
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM managed_file_root_bindings WHERE root_id = ?`, rootID).Scan(&present); err != nil {
-		return web.ErrOwnerUnavailable
-	} else if present != 0 {
-		return web.ErrOwnerConflict
-	}
-	now := time.Now().UTC().Unix()
-	_, err = tx.ExecContext(ctx, `INSERT INTO managed_file_cleanup_jobs
-		(root_id, phase, state, removed_entries, last_error, created_at, updated_at)
-		VALUES (?, 0, 'pending', 0, '', ?, ?)
-		ON CONFLICT(root_id) DO UPDATE SET state = 'pending', last_error = '', updated_at = excluded.updated_at`,
-		rootID, now, now)
-	if err != nil {
-		return web.ErrOwnerConflict
-	}
-	if err := tx.Commit(); err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	return nil
-}
-
-// Run retries pending cleanup jobs until the app shuts down.
-func (m *fileOwnerManager) Run(ctx context.Context) {
-	ticker := time.NewTicker(cleanupBatchInterval)
-	defer ticker.Stop()
-	for {
-		m.processCleanupPass(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// processCleanupPass advances a bounded batch for each queued root.
-func (m *fileOwnerManager) processCleanupPass(ctx context.Context) {
-	if m == nil || m.db == nil {
-		return
-	}
-	rows, err := m.db.QueryContext(ctx, `SELECT root_id FROM managed_file_cleanup_jobs
-		WHERE state = 'pending' ORDER BY updated_at, root_id LIMIT ?`, cleanupQueueLimit)
-	if err != nil {
-		return
-	}
-	var roots []string
-	for rows.Next() {
-		var rootID string
-		if rows.Scan(&rootID) == nil {
-			roots = append(roots, rootID)
-		}
-	}
-	_ = rows.Close()
-	for _, rootID := range roots {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := m.processCleanupRoot(ctx, rootID); err != nil {
-			log.Print("managed file cleanup job could not advance")
-		}
-	}
-}
-
-// processCleanupRoot advances one job while excluding file operations and recovery.
-func (m *fileOwnerManager) processCleanupRoot(ctx context.Context, rootID string) error {
-	m.lifecycleMu.Lock()
-	defer m.lifecycleMu.Unlock()
-	return m.local.WithStore(ctx, true, func(store *managedfiles.Store) error {
-		tx, err := m.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		var phase int
-		var state string
-		if err := tx.QueryRowContext(ctx, `SELECT phase, state FROM managed_file_cleanup_jobs WHERE root_id = ?`, rootID).Scan(&phase, &state); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		if state != "pending" {
-			return nil
-		}
-		var bindings int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM managed_file_root_bindings WHERE root_id = ?`, rootID).Scan(&bindings); err != nil {
-			return err
-		}
-		if bindings != 0 {
-			return m.failCleanupTx(ctx, tx, rootID, "conflict")
-		}
-		if phase == 0 {
-			removed, done, cleanupErr := store.CleanupRoot(rootID, managedfiles.MaxCleanupEntries)
-			if cleanupErr != nil {
-				return m.failCleanupTx(ctx, tx, rootID, cleanupErrorCode(cleanupErr))
-			}
-			nextPhase := 0
-			if done {
-				nextPhase = 1
-			}
-			_, err := tx.ExecContext(ctx, `UPDATE managed_file_cleanup_jobs SET
-				phase = ?, removed_entries = removed_entries + ?, state = 'pending', last_error = '', updated_at = ?
-				WHERE root_id = ?`, nextPhase, removed, time.Now().UTC().Unix(), rootID)
-			if err != nil {
-				return err
-			}
-			return tx.Commit()
-		}
-		if phase != 1 {
-			return m.failCleanupTx(ctx, tx, rootID, "invalid")
-		}
-		if err := store.RemoveRoot(rootID); err != nil && !errors.Is(err, managedfiles.ErrNotFound) {
-			return m.failCleanupTx(ctx, tx, rootID, cleanupErrorCode(err))
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM managed_file_cleanup_jobs WHERE root_id = ?`, rootID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM managed_file_roots WHERE root_id = ?`, rootID); err != nil {
-			return err
-		}
-		return tx.Commit()
-	})
-}
-
-// failCleanupTx persists a safe error category while retaining the root and job.
-func (m *fileOwnerManager) failCleanupTx(ctx context.Context, tx *sql.Tx, rootID, code string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE managed_file_cleanup_jobs
-		SET state = 'failed', last_error = ?, updated_at = ? WHERE root_id = ?`,
-		code, time.Now().UTC().Unix(), rootID)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// account loads current plugin metadata and enforces the requested access before local work.
+// account loads current plugin metadata and enforces the requested access before remote work.
 func (m *fileOwnerManager) account(ctx context.Context, instanceID, class string) (plugins.Instance, plugins.Plugin, error) {
 	if m == nil || m.plugins == nil || instanceID == "" {
 		return plugins.Instance{}, plugins.Plugin{}, web.ErrOwnerUnavailable
@@ -680,13 +135,11 @@ func (m *fileOwnerManager) account(ctx context.Context, instanceID, class string
 	if !pluginmeta.AccessAllows(files.Adapter, inst.Access, class) {
 		return plugins.Instance{}, plugins.Plugin{}, web.ErrOwnerDenied
 	}
-	if plugin.Meta.Backend != managedLocalBackendName {
-		if m.targets == nil {
-			return plugins.Instance{}, plugins.Plugin{}, web.ErrOwnerDenied
-		}
-		if _, err := m.targets.CurrentApproval(ctx, instanceID); err != nil {
-			return plugins.Instance{}, plugins.Plugin{}, web.ErrOwnerDenied
-		}
+	if m.targets == nil {
+		return plugins.Instance{}, plugins.Plugin{}, web.ErrOwnerDenied
+	}
+	if _, err := m.targets.CurrentApproval(ctx, instanceID); err != nil {
+		return plugins.Instance{}, plugins.Plugin{}, web.ErrOwnerDenied
 	}
 	return inst, plugin, nil
 }
@@ -1250,82 +703,6 @@ func ownerRemoteError(err error) error {
 	}
 }
 
-// ensureBoundRoot creates a root for an authorized local account before its operation transaction.
-func (m *fileOwnerManager) ensureBoundRoot(ctx context.Context, store *managedfiles.Store, inst plugins.Instance, plugin plugins.Plugin, class string) (string, error) {
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", web.ErrOwnerUnavailable
-	}
-	defer tx.Rollback()
-	if err := verifyOwnerAccountTx(ctx, tx, inst, plugin, class); err != nil {
-		return "", err
-	}
-	var rootID string
-	err = tx.QueryRowContext(ctx, `SELECT root_id FROM managed_file_root_bindings WHERE instance_id = ?`, inst.ID).Scan(&rootID)
-	if err == nil {
-		return rootID, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", web.ErrOwnerUnavailable
-	}
-	rootID, err = store.CreateRoot()
-	if err != nil {
-		return "", ownerStoreError(err)
-	}
-	now := time.Now().UTC().Unix()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO managed_file_roots(root_id, created_at) VALUES (?, ?)`, rootID, now); err != nil {
-		_ = tx.Rollback()
-		return "", errors.Join(web.ErrOwnerUnavailable, m.local.DiscardRolledBackRoot(ctx, store, rootID))
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO managed_file_root_bindings(instance_id, root_id, created_at)
-		VALUES (?, ?, ?)`, inst.ID, rootID, now); err != nil {
-		_ = tx.Rollback()
-		return "", errors.Join(web.ErrOwnerUnavailable, m.local.DiscardRolledBackRoot(ctx, store, rootID))
-	}
-	if err := tx.Commit(); err != nil {
-		return "", errors.Join(web.ErrOwnerUnavailable, m.local.DiscardUnboundRoot(ctx, store, rootID))
-	}
-	return rootID, nil
-}
-
-// localTransaction rechecks account state under SQLite's immediate write lock.
-// Callers acquire the instance lease before WithStore, keeping approval stable even if
-// cancellation rolls back the transaction while a filesystem operation is finishing.
-func (m *fileOwnerManager) localTransaction(ctx context.Context, store *managedfiles.Store, inst plugins.Instance, plugin plugins.Plugin, class string, mutate bool, action func(*sql.Tx, plugins.Instance, string) error) error {
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	defer tx.Rollback()
-	if err := verifyOwnerAccountTx(ctx, tx, inst, plugin, class); err != nil {
-		return err
-	}
-	var rootID string
-	err = tx.QueryRowContext(ctx, `SELECT root_id FROM managed_file_root_bindings WHERE instance_id = ?`, inst.ID).Scan(&rootID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return web.ErrOwnerNotFound
-	}
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	if err := action(tx, inst, rootID); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		if mutate {
-			return web.ErrOwnerUncertain
-		}
-		return web.ErrOwnerUnavailable
-	}
-	if err := tx.Commit(); err != nil {
-		if mutate {
-			return web.ErrOwnerUncertain
-		}
-		return web.ErrOwnerUnavailable
-	}
-	return nil
-}
-
 // verifyOwnerAccountTx confirms current identity, approval and access under the database write lock.
 func verifyOwnerAccountTx(ctx context.Context, tx *sql.Tx, inst plugins.Instance, plugin plugins.Plugin, class string) error {
 	var pluginID, version, adapter, access string
@@ -1355,87 +732,7 @@ func verifyOwnerAccountTx(ctx context.Context, tx *sql.Tx, inst plugins.Instance
 	return nil
 }
 
-// ownerStoreError maps managed-files failures to path-free owner categories.
-func ownerStoreError(err error) error {
-	switch {
-	case errors.Is(err, managedfiles.ErrNotFound):
-		return web.ErrOwnerNotFound
-	case errors.Is(err, managedfiles.ErrExists), errors.Is(err, managedfiles.ErrConflict), errors.Is(err, managedfiles.ErrInUse):
-		return web.ErrOwnerConflict
-	case errors.Is(err, managedfiles.ErrLimit):
-		return web.ErrOwnerQuota
-	case errors.Is(err, managedfiles.ErrUnsupported):
-		return web.ErrOwnerUnsupported
-	case errors.Is(err, managedfiles.ErrInvalid):
-		return web.ErrOwnerInvalid
-	default:
-		return web.ErrOwnerUnavailable
-	}
-}
-
-// invalidateOwnerLocatorTx retires every cached file ID for a path in the caller's transaction.
-func invalidateOwnerLocatorTx(ctx context.Context, tx *sql.Tx, instanceID, locator string) error {
-	result, err := tx.ExecContext(ctx, `DELETE FROM file_references
-		WHERE instance_id = ? AND locator = ? AND kind = 'file'`, instanceID, locator)
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	if count == 0 {
-		return web.ErrOwnerNotFound
-	}
-	return nil
-}
-
-// invalidateOwnerLocator retires cached file IDs after a local mutation did not commit.
-func (m *fileOwnerManager) invalidateOwnerLocator(ctx context.Context, instanceID, locator string) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	tx, err := m.db.BeginTx(cleanupCtx, nil)
-	if err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(cleanupCtx, `DELETE FROM file_references
-		WHERE instance_id = ? AND locator = ? AND kind = 'file'`, instanceID, locator); err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	if err := tx.Commit(); err != nil {
-		return web.ErrOwnerUnavailable
-	}
-	return nil
-}
-
-// cleanupErrorCode converts a storage error to its bounded persistent category.
-func cleanupErrorCode(err error) string {
-	switch {
-	case errors.Is(err, managedfiles.ErrConflict):
-		return "conflict"
-	case errors.Is(err, managedfiles.ErrInvalid):
-		return "invalid"
-	case errors.Is(err, managedfiles.ErrLimit):
-		return "limit"
-	case errors.Is(err, managedfiles.ErrNotFound):
-		return "not_found"
-	case errors.Is(err, managedfiles.ErrUnsupported):
-		return "unsupported"
-	case errors.Is(err, managedfiles.ErrUnsafe):
-		return "unsafe"
-	default:
-		return "io"
-	}
-}
-
 var _ web.OwnerFileMutations = (*fileOwnerManager)(nil)
-
-// ownerCursorScope binds a continuation ID to one root and folder.
-func ownerCursorScope(rootID, folder string) string {
-	sum := sha256.Sum256([]byte(rootID + "\x00" + folder))
-	return "owner_" + hex.EncodeToString(sum[:])
-}
 
 // ownerChildPath joins a directory locator with one child name.
 func ownerChildPath(directory, name string) string {
@@ -1453,19 +750,6 @@ func validOwnerFileName(name string) bool {
 	}
 	for _, r := range name {
 		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
-}
-
-// validRootID accepts only the opaque identifier generated by managedfiles.
-func validRootID(id string) bool {
-	if len(id) != 32 {
-		return false
-	}
-	for _, r := range id {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
 			return false
 		}
 	}

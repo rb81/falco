@@ -31,9 +31,7 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
   every start. Every other official plugin is offered and installed on request.
 - Uninstalling removes the plugin, its instances and plugin-owned files. Logs
   and audit records are kept, and `plugin_events` (append-only) records every
-  install and removal. Managed-local files are retained independently of the
-  plugin instance and need a separate recovery/deletion workflow; see
-  [managed local files](managed-files.md).
+  install and removal. Files a plugin keeps on a remote server are not touched.
 
 ## Instances, secrets, and redaction
 

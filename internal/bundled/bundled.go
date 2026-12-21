@@ -18,40 +18,6 @@ var MCP string
 //go:embed caldav.js
 var CalDAV string
 
-// ManagedLocalFiles is the bundled, operation-bound wrapper for managed local files.
-var ManagedLocalFiles = `/*
----
-id: managed-local-files
-name: Managed local files
-version: 1.0.0
-adapter: files
-backend: managed-local
-purpose: Provide fixed file operations inside a private managed root on this device.
-author: Rakan Brahedni
-author_url: https://github.com/rb81
-published: "2026-12-20"
-licence: MIT
-permissions:
-  helpers: []
-settings: []
----
-*/
-
-async function execute(_request, ctx) {
-  return await ctx.files.execute();
-}
-
-export default {
-  list_files: execute,
-  read_file: execute,
-  search_files: execute,
-  write_file: execute,
-  replace_file: execute,
-  move_file: execute,
-  delete_file: execute,
-};
-`
-
 // WebDAVFiles is the bundled, read/write-capable wrapper for an approved WebDAV collection.
 var WebDAVFiles = `/*
 ---

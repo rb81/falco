@@ -40,7 +40,6 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/instructions` | Package instructions stores editable agent text as data, separate from policy. | [instructions](instructions.md) |
 | `internal/library` | Package library is Falco's reference library: files the user adds once and the agent can later search and rea… | [library](library.md) |
 | `internal/mailindex` | Package mailindex keeps received mail in the content store so it can be searched by keyword and by meaning. | [mail-search](mail-search.md) |
-| `internal/managedfiles` | Package managedfiles stores bounded files under private, managed local roots. |  |
 | `internal/mcpclient` | Package mcpclient is Falco's MCP adapter. | [cards](cards.md) |
 | `internal/memory` | Package memory is the agent's deliberate memory bank: short notes the owner asked it to keep, or that it chos… | [memory](memory.md) |
 | `internal/nowctx` | Package nowctx builds the short "current date, time and place" note that is sent to the model with every requ… |  |
@@ -108,7 +107,6 @@ Names only; each file starts with a comment saying what it is for.
 | [Agent instructions](instructions.md) | Describes storage and security boundaries for editable agent text. |
 | [Library](library.md) | The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, Open… |
 | [Mail search](mail-search.md) | Accepted mail is searchable by keyword and meaning, like other stored text. |
-| [Managed local files](managed-files.md) | `internal/managedfiles` provides bounded managed roots and is used by the host-side `files.ManagedLocalBacken… |
 | [MCP adapter](mcp.md) | Code: `internal/mcpclient` (adapter) and `internal/bundled/mcp.js` (plugin). |
 | [Memory](memory.md) | The memory bank holds what the agent was told to keep, or decided to keep. |
 | [Now context](now-context.md) | `internal/nowctx` builds the short note with the current date, time and place that goes to the model with eve… |

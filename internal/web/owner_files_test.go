@@ -20,7 +20,6 @@ import (
 type ownerFilesFake struct {
 	calls   []string
 	browse  OwnerFilePage
-	roots   OwnerRetainedPage
 	failure error
 }
 
@@ -58,24 +57,6 @@ func (f *ownerFilesFake) Upload(_ context.Context, _, _, name string, _ []byte) 
 func (f *ownerFilesFake) Download(_ context.Context, _, _ string) (OwnerDownload, error) {
 	f.calls = append(f.calls, "download")
 	return OwnerDownload{Name: "example.bin", Data: []byte{0, 1, 2}}, f.failure
-}
-
-// Retained returns test root metadata.
-func (f *ownerFilesFake) Retained(_ context.Context, _ string, _ int) (OwnerRetainedPage, error) {
-	f.calls = append(f.calls, "retained")
-	return f.roots, f.failure
-}
-
-// Recover records a recovery request.
-func (f *ownerFilesFake) Recover(_ context.Context, _, _ string) error {
-	f.calls = append(f.calls, "recover")
-	return f.failure
-}
-
-// Cleanup records a queued cleanup request.
-func (f *ownerFilesFake) Cleanup(_ context.Context, _ string) error {
-	f.calls = append(f.calls, "cleanup")
-	return f.failure
 }
 
 // ownerFilesFixture prepares an approved account and a real session gate.
@@ -215,38 +196,10 @@ func TestOwnerFilesGateAndTransfers(t *testing.T) {
 	requireOwnerStatus(t, call("GET", "/api/owner-files/one/browse", "", "", true, false), 409)
 }
 
-// TestRetainedOwnerActions tests explicit confirmation and plugin-independent listing.
-func TestRetainedOwnerActions(t *testing.T) {
-	fake := &ownerFilesFake{roots: OwnerRetainedPage{Items: []OwnerRetainedRoot{{ID: "root1", Label: "Preserved", State: "retained"}}}}
-	s, store, handler, token := ownerFilesFixture(t, fake)
-	call := func(method, path, body string) *httptest.ResponseRecorder {
-		return ownerRequest(s, handler, token, method, path, body, "application/json", true)
-	}
-	requireOwnerStatus(t, call("GET", "/api/managed-files/retained", ""), 200)
-	requireOwnerStatus(t, call("POST", "/api/managed-files/retained/root1/cleanup", `{"confirm":false}`), 400)
-	requireOwnerStatus(t, call("POST", "/api/managed-files/retained/root1/recover", `{"instance_id":"one"}`), 403)
-	if err := store.SetAccess(t.Context(), "one", "read_write"); err != nil {
-		t.Fatal(err)
-	}
-	requireOwnerStatus(t, call("POST", "/api/managed-files/retained/root1/recover", `{"instance_id":"one"}`), 204)
-	cleanup := call("POST", "/api/managed-files/retained/root1/cleanup", `{"confirm":true}`)
-	requireOwnerStatus(t, cleanup, 202)
-	if !strings.Contains(cleanup.Body.String(), `"cleanup_pending"`) {
-		t.Fatalf("cleanup reported incorrect state: %s", cleanup.Body)
-	}
-	if err := store.DeleteInstance(t.Context(), "one"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Uninstall(t.Context(), "sample-files"); err != nil {
-		t.Fatal(err)
-	}
-	requireOwnerStatus(t, call("GET", "/api/managed-files/retained", ""), 200)
-}
-
 // TestOwnerUnavailableAndUnsafeResults ensures failures do not expose private paths.
 func TestOwnerUnavailableAndUnsafeResults(t *testing.T) {
 	s, _, handler, token := ownerFilesFixture(t, nil)
-	rec := ownerRequest(s, handler, token, "GET", "/api/managed-files/retained", "", "", false)
+	rec := ownerRequest(s, handler, token, "GET", "/api/owner-files/one/browse", "", "", false)
 	requireOwnerStatus(t, rec, 501)
 	fake := &ownerFilesFake{failure: errors.New("private backend detail")}
 	s.d.OwnerFiles = fake
@@ -262,9 +215,6 @@ func TestOwnerUnavailableAndUnsafeResults(t *testing.T) {
 	fake.browse = OwnerFilePage{Items: []OwnerFile{{ID: "file1", Name: "safe", Kind: "file"}}, NextCursor: "same"}
 	rec = ownerRequest(s, handler, token, "GET", "/api/owner-files/one/browse?cursor=same", "", "", false)
 	requireOwnerStatus(t, rec, 502)
-	fake.failure = ErrOwnerUncertain
-	rec = ownerRequest(s, handler, token, "POST", "/api/managed-files/retained/root1/cleanup", `{"confirm":true}`, "application/json", true)
-	requireOwnerStatus(t, rec, 409)
 }
 
 // TestOwnerFileMutations checks session, access, confirmation and scoped arguments.

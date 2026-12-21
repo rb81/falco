@@ -53,7 +53,9 @@ var (
 type PeerStatusError struct{ Code int }
 
 // Error returns a bounded message holding only the status code.
-func (e *PeerStatusError) Error() string { return fmt.Sprintf("%s: HTTP %d", ErrPeerBadResponse, e.Code) }
+func (e *PeerStatusError) Error() string {
+	return fmt.Sprintf("%s: HTTP %d", ErrPeerBadResponse, e.Code)
+}
 
 // Is makes a PeerStatusError match ErrPeerBadResponse.
 func (e *PeerStatusError) Is(target error) bool { return target == ErrPeerBadResponse }

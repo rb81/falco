@@ -1,4 +1,4 @@
-// Falco web UI: owner file browsing and retained managed-data actions.
+// Falco web UI: owner file browsing for remote file accounts.
 "use strict";
 
 // ownerFileSize labels bytes in binary units.
@@ -262,76 +262,4 @@ async function filesView(root) {
   options.replaceChildren(field("File account", choice.el, "Change access in Settings → File accounts."));
   change(selected);
   return () => { gone = true; generation++; };
-}
-
-// retainedFilesCard makes preserved local data visible even without any plugin.
-async function retainedFilesCard() {
-  const out = slotEl();
-  const list = h("div", { class: "stack", tabindex: "-1", role: "region", "aria-label": "Retained local data" });
-  let cursor = "", history = [];
-  const refresh = button("Refresh", () => load(), "small");
-
-  // recover asks for an enabled writable account and lets the backend check eligibility.
-  async function recover(item) {
-    const accounts = await api("GET", "/api/file-accounts");
-    if (!accounts.ok) { failIn(out, errMsg(accounts)); return; }
-    const choices = (accounts.data["file-accounts"] || []).filter((a) => a.enabled && (a.access === "read_write" || a.access === "full"));
-    if (!choices.length) {
-      setSlot(out, h("div", { class: "notice warn", role: "status" },
-        h("p", {}, "Add or enable an empty compatible file account with write access before recovering."),
-        h("a", { href: "#/settings/plugins" }, "Open Plugins")));
-      return;
-    }
-    const chosen = await openDialog("Recover " + item.label, (close) => {
-      const pick = select(choices.map((a) => ({ value: a.id, label: a.name })), choices[0].id, null, "Destination file account");
-      return h("div", { class: "dialog-body" },
-        h("p", {}, "Choose an empty compatible account. Its access level applies to you and the agent. Recovery will be refused if the account is not eligible."),
-        field("Destination account", pick.el),
-        dialogFoot(button("Cancel", () => close(null), "ghost"), button("Recover", () => close(pick.value), "primary")));
-    });
-    if (!chosen) return;
-    const result = await api("POST", "/api/managed-files/retained/" + encodeURIComponent(item.id) + "/recover", { instance_id: chosen });
-    if (!result.ok) { failIn(out, errMsg(result)); return; }
-    toast("Recovered " + item.label + ".");
-    cursor = ""; history = [];
-    await load(true, true);
-  }
-
-  // cleanup requires an explicit confirmation and reports queued work, not success.
-  async function cleanup(item) {
-    if (!await confirmDialog("Delete " + item.label + "?", "This permanently deletes the retained local files. It cannot be undone.", "Delete retained data", true)) return;
-    const result = await api("POST", "/api/managed-files/retained/" + encodeURIComponent(item.id) + "/cleanup", { confirm: true });
-    if (!result.ok) { failIn(out, errMsg(result)); return; }
-    setSlot(out, h("p", { class: "notice info", role: "status" }, "Cleanup is queued. Refresh to check its result."));
-    await load(false, true);
-  }
-
-  // load displays a bounded page and preserves failed jobs for retry.
-  async function load(clear = true, moveFocus = false) {
-    const q = new URLSearchParams({ limit: "50" });
-    if (cursor) q.set("cursor", cursor);
-    const result = await api("GET", "/api/managed-files/retained?" + q.toString());
-    if (!result.ok) { list.replaceChildren(errorNote(errMsg(result))); if (moveFocus) list.focus(); return; }
-    if (clear) setSlot(out);
-    const items = result.data.items || [];
-    const rows = items.length ? dataTable([
-      { label: "Name", cls: "main", cell: (item) => item.label },
-      { label: "Status", cell: (item) => item.state === "cleanup_pending" ? "Cleanup pending" : item.state === "cleanup_failed" ? "Cleanup failed" : "Retained" },
-      { label: "Retained", cell: (item) => item.retained_at ? new Date(item.retained_at).toLocaleDateString() : "Not reported" },
-      { label: "Size", cls: "num", cell: (item) => item.size == null ? "Unknown" : ownerFileSize(item.size) },
-      { label: "Actions", cls: "actions", cell: (item) => item.state === "cleanup_pending" ? null : [
-        item.state === "retained" ? button("Recover", () => recover(item), "small", { "aria-label": "Recover " + item.label }) : null,
-        button(item.state === "cleanup_failed" ? "Retry cleanup" : "Delete", () => cleanup(item), "small ghost danger", { "aria-label": "Delete retained data " + item.label }),
-      ] },
-    ], items, { caption: "Retained local data" }) : h("p", { class: "hint" }, "No retained data on this page.");
-    const prev = button("Previous", () => { cursor = history.pop() || ""; load(true, true); }, "small");
-    prev.disabled = !history.length;
-    const next = button("Next", () => { history.push(cursor); cursor = result.data.next_cursor; load(true, true); }, "small");
-    next.disabled = !result.data.next_cursor;
-    list.replaceChildren(rows, h("div", { class: "row end" }, prev, next));
-    if (moveFocus) list.focus();
-  }
-  await load();
-  return card({ title: "Retained local files", hint: "Removing an account keeps its local data. Recover it or explicitly delete it here, even if its plugin is removed.",
-    body: [out, list], foot: refresh });
 }

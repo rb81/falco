@@ -46,6 +46,9 @@ END`,
 
 // migrateV65 installs durable cleanup jobs and prevents roots from being both bound and queued.
 func migrateV65(ctx context.Context, tx *sql.Tx, version int) error {
+	if version >= 65 {
+		return nil
+	}
 	if err := installTableGroup(ctx, tx, managedFileCleanupTables, version >= 65); err != nil {
 		return fmt.Errorf("install managed file cleanup jobs: %w", err)
 	}

@@ -3,7 +3,7 @@
 
 `internal/files` defines fixed, least-privilege file tools, opaque references,
 strict result validation and a generic host-backend contract. App startup
-registers managed-local, WebDAV and SFTP backends and routes files tools by
+registers the WebDAV and SFTP backends and routes files tools by
 adapter. These optional bundled plugins appear in the plugin catalog; they are
 not installed or enabled by default.
 
@@ -74,10 +74,7 @@ access and approval, constructing the backend and performing one root listing
 with a one-entry limit. It does not invoke plugin JavaScript, issue opaque
 references or test mutations. WebDAV and SFTP apply their existing connection,
 directory and response limits; an oversized or inaccessible root can fail the
-check. The managed-local hook opens storage and lists an existing bound root
-without creating an account root or changing files. For an unprovisioned local
-account it verifies only that managed storage opens, not that a future root
-can be created or that writes will fit. Health describes the last check, not
+check. Health describes the last check, not
 current connectivity, write permission, available capacity or atomic mutation
 support.
 
@@ -114,18 +111,10 @@ plugin-selected arguments. Its reply is only `{"ok":true}`. The adapter ignores
 plugin-generated file results and validates the backend's host-side response
 instead.
 
-`ManagedLocalBackend` uses `internal/managedfiles` rooted operations. Schema
-v63 separates durable roots from instance bindings: deleting or uninstalling
-an instance cascades only its binding, while the root and bytes stay detached.
-Recreating an account with the same ID receives a new root. The owner-only
-service can list detached roots, recover one to an enabled and approved
-managed-local account without a current root binding, or queue its deletion.
-Recovery and cleanup are serialized against owner file operations and each
-other. Cleanup is durable and bounded; failed jobs retain the root and can be
-retried. Its storage implementation is Linux-only and fails closed elsewhere.
-Detached roots belong to the administrator, not to a surviving account identity.
-The owner may explicitly recover one to any eligible managed-local account;
-remote accounts are rejected. Accounts cannot adopt detached roots through worker tools.
+There is no local file storage here: the [Library](library.md) holds local
+files. An older "managed local files" plugin was removed; on start Falco
+uninstalls it and its accounts, and drops its tables (schema v71). Files it
+wrote to disk are left in place and are not deleted.
 
 The WebDAV backend supports the fixed operations at the account's access
 level. It uses HTTPS and the approved private-network choice. Its configured
@@ -252,8 +241,7 @@ returned; an unversioned reference still permits a bounded download, without
 claiming snapshot consistency.
 
 The app also injects `OwnerFileMutations` for version-checked owner moves and
-deletions. Managed-local moves and deletions require the content digest bound
-to the issued reference and never overwrite a destination. Remote owner
+deletions. Owner moves never overwrite a destination. Remote owner
 mutations are enabled only when the trusted backend registry advertises the
 fixed operation; WebDAV uses conditional ETags and no-overwrite moves,
 including a dedicated single-name move to the collection root. SFTP owner

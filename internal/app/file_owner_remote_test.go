@@ -273,20 +273,7 @@ func TestOwnerRemoteTransfersUseCurrentGrantAndAccess(t *testing.T) {
 	if err := client.Sync(ctx, instance.ID); err != nil {
 		t.Fatal(err)
 	}
-	local := files.NewManagedLocalBackend(db, t.TempDir())
-	t.Cleanup(func() { _ = local.Close() })
-	owner := newFileOwnerManager(db, pluginStore, refs, local, targets, client, backends)
-	const detached = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	if _, err := db.ExecContext(ctx, `INSERT INTO managed_file_roots(root_id, created_at) VALUES (?, 0)`, detached); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Recover(ctx, detached, instance.ID); !errors.Is(err, web.ErrOwnerUnsupported) {
-		t.Fatalf("remote account accepted local recovery: %v", err)
-	}
-	var bindings int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM managed_file_root_bindings WHERE root_id = ?`, detached).Scan(&bindings); err != nil || bindings != 0 {
-		t.Fatalf("remote recovery stranded root: bindings=%d error=%v", bindings, err)
-	}
+	owner := newFileOwnerManager(db, pluginStore, refs, targets, client, backends)
 
 	page, err := owner.Browse(ctx, instance.ID, "", "", 10)
 	if err != nil || len(page.Items) != 2 {
@@ -429,7 +416,7 @@ func TestOwnerVersionlessRemoteConsentAndVersionBinding(t *testing.T) {
 	refs := files.NewReferenceStore(db)
 	client := files.NewRuntime(nil, store, toolpolicy.NewStore(db), refs, registry, 0)
 	client.SetTargetApprovals(targets)
-	owner := newFileOwnerManager(db, store, refs, nil, targets, client, registry)
+	owner := newFileOwnerManager(db, store, refs, targets, client, registry)
 	approve := func(create bool) {
 		t.Helper()
 		proposal, err := targets.InspectTarget(ctx, inst.ID)
@@ -582,7 +569,7 @@ func TestOwnerRemoteMutationsHoldAuthorizationUntilCompletion(t *testing.T) {
 				if err := client.Sync(ctx, inst.ID); err != nil {
 					t.Fatal(err)
 				}
-				owner := newFileOwnerManager(db, store, refs, nil, targets, client, registry)
+				owner := newFileOwnerManager(db, store, refs, targets, client, registry)
 				page, err := owner.Browse(ctx, inst.ID, "", "", 10)
 				if err != nil {
 					t.Fatal(err)

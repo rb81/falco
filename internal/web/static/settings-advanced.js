@@ -23,7 +23,7 @@ const LIMIT_GROUPS = [
 // share one form; each card's Save button saves all of it.
 async function advancedTab(box) {
   const d = await loadOr(box, "/api/settings/runtime");
-  if (!d) { box.append(await retainedFilesCard()); return; }
+  if (!d) return;
   const inputs = {};
   const saves = [];
   const saveBtn = () => { const b = h("button", { type: "submit", class: "btn primary" }, "Save changes"); saves.push(b); return b; };
@@ -43,7 +43,7 @@ async function advancedTab(box) {
     setSlot(out);
     toast("Saved and applied.");
   });
-  box.replaceChildren(form, await retainedFilesCard(), await leftoverCard());
+  box.replaceChildren(form, await leftoverCard());
 }
 
 // leftoverCard offers to remove data that chats deleted by older versions left

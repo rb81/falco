@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -38,17 +37,11 @@ var (
 // reference scope and any required endpoint grant at execution/commit time,
 // enforce the byte cap before
 // allocating a download, and never return host paths or secret material.
-// Retained must expose only detached roots. Recover must atomically attach only
-// a retained root to an enabled, approved, empty compatible account. Cleanup
-// must atomically exclude recovery and active roots, durably queue bounded
-// cleanup and preserve failed jobs. Calls must honor context cancellation.
+// Calls must honor context cancellation.
 type OwnerFiles interface {
 	Browse(context.Context, string, string, string, int) (OwnerFilePage, error)
 	Upload(context.Context, string, string, string, []byte) (OwnerFile, error)
 	Download(context.Context, string, string) (OwnerDownload, error)
-	Retained(context.Context, string, int) (OwnerRetainedPage, error)
-	Recover(context.Context, string, string) error
-	Cleanup(context.Context, string) error
 }
 
 // OwnerFileCapabilities reports whether a file account can use owner-only transfer features.
@@ -90,21 +83,6 @@ type OwnerDownload struct {
 	Data []byte
 }
 
-// OwnerRetainedRoot describes preserved data without exposing a filesystem path.
-type OwnerRetainedRoot struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	State      string `json:"state"`
-	RetainedAt string `json:"retained_at,omitempty"`
-	Size       *int64 `json:"size,omitempty"`
-}
-
-// OwnerRetainedPage is a bounded page of detached roots.
-type OwnerRetainedPage struct {
-	Items      []OwnerRetainedRoot `json:"items"`
-	NextCursor string              `json:"next_cursor,omitempty"`
-}
-
 // ownerFileRoutes registers owner-only operations behind the normal session gate.
 func (s *Server) ownerFileRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/owner-files/{id}/browse", s.ownerBrowse)
@@ -112,9 +90,6 @@ func (s *Server) ownerFileRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/owner-files/{id}/download/{file}", s.ownerDownload)
 	m.HandleFunc("POST /api/owner-files/{id}/move/{file}", s.ownerMove)
 	m.HandleFunc("POST /api/owner-files/{id}/delete/{file}", s.ownerDelete)
-	m.HandleFunc("GET /api/managed-files/retained", s.ownerRetained)
-	m.HandleFunc("POST /api/managed-files/retained/{root}/recover", s.ownerRecover)
-	m.HandleFunc("POST /api/managed-files/retained/{root}/cleanup", s.ownerCleanup)
 }
 
 // ownerMove moves or renames a file using only scoped references and a name.
@@ -268,7 +243,7 @@ func (s *Server) ownerAccount(w http.ResponseWriter, r *http.Request, id, class 
 // ownerReady reports unavailable wiring without implying the action succeeded.
 func (s *Server) ownerReady(w http.ResponseWriter) bool {
 	if s.d.OwnerFiles == nil {
-		s.fail(w, http.StatusNotImplemented, "file browsing and retained-data actions are not available yet")
+		s.fail(w, http.StatusNotImplemented, "file browsing is not available yet")
 		return false
 	}
 	return true
@@ -280,13 +255,13 @@ func (s *Server) ownerFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrOwnerUnsupported):
 		s.fail(w, http.StatusNotImplemented, "this file operation is not supported")
 	case errors.Is(err, ErrOwnerNotFound):
-		s.fail(w, http.StatusNotFound, "file or retained data not found")
+		s.fail(w, http.StatusNotFound, "file not found")
 	case errors.Is(err, ErrOwnerConflict):
 		s.fail(w, http.StatusConflict, "the file or account changed; refresh and try again")
 	case errors.Is(err, ErrOwnerUncertain):
 		s.fail(w, http.StatusConflict, "the outcome is uncertain; check before retrying")
 	case errors.Is(err, ErrOwnerQuota):
-		s.fail(w, http.StatusInsufficientStorage, "not enough managed storage is available")
+		s.fail(w, http.StatusInsufficientStorage, "not enough storage is available")
 	case errors.Is(err, ErrOwnerTooLarge):
 		s.fail(w, http.StatusRequestEntityTooLarge, "the file is over the transfer limit")
 	case errors.Is(err, ErrOwnerDenied):
@@ -420,94 +395,4 @@ func (s *Server) ownerDownload(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Length", strconv.Itoa(len(result.Data)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(result.Data)
-}
-
-// ownerRetained lists bounded detached-root metadata independently of plugins.
-func (s *Server) ownerRetained(w http.ResponseWriter, r *http.Request) {
-	q, limit, ok := ownerQuery(r, "cursor")
-	if !ok || !ownerID(q["cursor"], true) {
-		s.fail(w, http.StatusBadRequest, "invalid retained-data page")
-		return
-	}
-	if !s.ownerReady(w) {
-		return
-	}
-	page, err := s.d.OwnerFiles.Retained(r.Context(), q["cursor"], limit)
-	if err != nil {
-		s.ownerFailure(w, err)
-		return
-	}
-	if len(page.Items) > limit || !ownerID(page.NextCursor, true) ||
-		(page.NextCursor != "" && (page.NextCursor == q["cursor"] || len(page.Items) == 0)) {
-		s.fail(w, http.StatusBadGateway, "the file operation returned invalid data")
-		return
-	}
-	for i := range page.Items {
-		root := &page.Items[i]
-		if root.RetainedAt != "" {
-			if _, err := time.Parse(time.RFC3339, root.RetainedAt); err != nil {
-				s.fail(w, http.StatusBadGateway, "the file operation returned invalid data")
-				return
-			}
-		}
-		if !ownerID(root.ID, false) || !ownerName(root.Label) || len(root.RetainedAt) > 64 ||
-			(root.State != "retained" && root.State != "cleanup_pending" && root.State != "cleanup_failed") ||
-			(root.Size != nil && *root.Size < 0) {
-			s.fail(w, http.StatusBadGateway, "the file operation returned invalid data")
-			return
-		}
-		root.Label = s.redact(root.Label)
-		if s.redact(root.RetainedAt) != root.RetainedAt {
-			root.RetainedAt = ""
-		}
-	}
-	if page.Items == nil {
-		page.Items = []OwnerRetainedRoot{}
-	}
-	s.json(w, http.StatusOK, page)
-}
-
-// ownerRecover attaches preserved data only after backend eligibility checks.
-func (s *Server) ownerRecover(w http.ResponseWriter, r *http.Request) {
-	if !ownerID(r.PathValue("root"), false) {
-		s.fail(w, http.StatusNotFound, "retained data not found")
-		return
-	}
-	var body struct {
-		InstanceID string `json:"instance_id"`
-	}
-	if !s.readJSON(w, r, &body) || !s.ownerAccount(w, r, body.InstanceID, pluginmeta.ClassWrite) || !s.ownerReady(w) {
-		return
-	}
-	if err := s.d.OwnerFiles.Recover(r.Context(), r.PathValue("root"), body.InstanceID); err != nil {
-		s.ownerFailure(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// ownerCleanup queues deletion only after an explicit confirmation.
-func (s *Server) ownerCleanup(w http.ResponseWriter, r *http.Request) {
-	if !ownerID(r.PathValue("root"), false) {
-		s.fail(w, http.StatusNotFound, "retained data not found")
-		return
-	}
-	var body struct {
-		Confirm bool `json:"confirm"`
-	}
-	if !s.readJSON(w, r, &body) {
-		return
-	}
-	if !body.Confirm {
-		s.fail(w, http.StatusBadRequest, "explicit confirmation is required")
-		return
-	}
-	if !s.ownerReady(w) {
-		return
-	}
-	if err := s.d.OwnerFiles.Cleanup(r.Context(), r.PathValue("root")); err != nil {
-		s.ownerFailure(w, err)
-		return
-	}
-	s.json(w, http.StatusAccepted, map[string]string{"state": "cleanup_pending"})
 }
