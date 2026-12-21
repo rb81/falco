@@ -618,10 +618,11 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .artifact-img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--raised); }
 .artifact-audio { width: 100%; }
 .artifact-bar { position: absolute; top: var(--s3); right: var(--s3); display: flex; gap: var(--s2); }
-.artifact-bar.static { position: static; }
 .artifact-btn { background: var(--surface); color: var(--text); border: 1px solid var(--line); box-shadow: var(--shadow-2); text-decoration: none; }
 .artifact-btn:hover { background: var(--hover); }
-.artifact-cap { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; margin: 0 0 var(--s3); }
+.artifact-cap { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); align-items: center; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; margin: 0; }
+/* The download button of an audio artifact sits at the right end of its caption line. */
+.artifact-cap .artifact-btn { margin-left: auto; flex: none; }
 .artifact-text, .artifact-meta { min-width: 0; }
 .card-widget { margin: 0 0 var(--s3); display: flex; flex-direction: column; gap: var(--s1); min-width: 0; width: 100%; }
 .card-box { container-type: inline-size; width: 100%; }

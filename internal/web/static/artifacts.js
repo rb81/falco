@@ -16,19 +16,23 @@ function artifactLabel(a, alt) {
 
 // artifactEl draws one artifact as a figure with an image or an audio player.
 // alt is the description the reply gave; the stored one is the fallback.
+// Images carry their controls over the top-right corner; audio keeps its
+// download button at the right end of the caption line, so nothing floats on
+// its own row below the player.
 function artifactEl(a, alt) {
   const label = artifactLabel(a, alt);
   const src = "/api/artifacts/" + a.id;
-  const caption = h("figcaption", { class: "artifact-cap" }, h("span", { class: "artifact-text" }, label), h("span", { class: "hint artifact-meta" }, artifactMeta(a)));
+  const cap = () => h("figcaption", { class: "artifact-cap" }, h("span", { class: "artifact-text" }, label), h("span", { class: "hint artifact-meta" }, artifactMeta(a)));
   if (a.kind === "audio") {
-    return h("figure", { class: "artifact" }, h("audio", { class: "artifact-audio", controls: true, preload: "none", src, "aria-label": label }),
-      caption, h("div", { class: "artifact-bar static" }, artifactDownload(a, label)));
+    const caption = cap();
+    caption.append(artifactDownload(a, label));
+    return h("figure", { class: "artifact" }, h("audio", { class: "artifact-audio", controls: true, preload: "none", src, "aria-label": label }), caption);
   }
   const img = h("img", { class: "artifact-img", src, alt: label, loading: "lazy" });
   // The controls sit over the top-right corner of the image.
   const bar = h("div", { class: "artifact-bar" },
     iconButton("expand", "View larger", () => artifactViewer(a, label), "artifact-btn"), artifactDownload(a, label));
-  return h("figure", { class: "artifact" }, h("div", { class: "artifact-frame" }, img, bar), caption);
+  return h("figure", { class: "artifact" }, h("div", { class: "artifact-frame" }, img, bar), cap());
 }
 
 // artifactMeta is the small "type, size" text under a caption.
@@ -37,9 +41,13 @@ function artifactMeta(a) {
   return a.mime + ", " + size;
 }
 
-// artifactName is the file name offered when saving: a short ID plus an extension from the type.
+// artifactName is the file name offered when saving: a short ID plus an
+// extension from the type, so saved files open in the right app. It matches the
+// name the server puts in Content-Disposition.
 function artifactName(a) {
-  return "falco-" + a.id.slice(0, 8) + "." + ((a.mime.split("/")[1] || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 8) || "bin");
+  const sub = (a.mime.split("/")[1] || "").replace(/[^a-z0-9]/gi, "").slice(0, 8);
+  const ext = ({ mpeg: "mp3", jpeg: "jpg" })[sub] || sub || "bin";
+  return "falco-" + a.id.slice(0, 8) + "." + ext;
 }
 
 // artifactDownload is a download link styled as an icon button. The file is

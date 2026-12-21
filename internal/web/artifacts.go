@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"falco/internal/artifacts"
 )
@@ -46,6 +47,39 @@ var inlineMIME = map[string]bool{
 	"audio/mpeg": true, "audio/wav": true, "audio/ogg": true, "audio/flac": true, "audio/aac": true, "audio/mp4": true,
 }
 
+// artifactFileName builds the download name of an artifact: a short ID plus
+// an extension from the MIME type, so a saved audio or image opens in the right
+// app. The MIME comes from the sniff allow-list, and the name is sanitized
+// anyway so it can never inject header characters.
+func artifactFileName(id, mime string) string {
+	ext := ""
+	if i := strings.IndexByte(mime, '/'); i >= 0 {
+		ext = mime[i+1:]
+	}
+	switch strings.ToLower(ext) {
+	case "mpeg":
+		ext = "mp3"
+	case "jpeg":
+		ext = "jpg"
+	default:
+		var b strings.Builder
+		for _, r := range strings.ToLower(ext) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				b.WriteRune(r)
+			}
+		}
+		ext = b.String()
+	}
+	if ext == "" || len(ext) > 8 {
+		ext = "bin"
+	}
+	short := id
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	return "falco-" + short + "." + ext
+}
+
 // getArtifact sends one artifact's bytes. An unknown, malformed or
 // unlisted-type artifact is a plain 404.
 func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +106,10 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Length", strconv.Itoa(len(data)))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", artifactCSP)
-	h.Set("Content-Disposition", "inline; filename=\"artifact-"+meta.ID+"\"")
+	// Inline, so the page can play or show the file; the name still carries an
+	// extension because some browsers save the header's name over the link's
+	// download attribute.
+	h.Set("Content-Disposition", "inline; filename=\""+artifactFileName(meta.ID, meta.MIME)+"\"")
 	h.Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {

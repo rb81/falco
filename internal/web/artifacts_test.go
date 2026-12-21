@@ -61,6 +61,27 @@ func TestGetArtifactHeaders(t *testing.T) {
 		h.Get("Content-Security-Policy") != artifactCSP || h.Get("Content-Disposition")[:6] != "inline" || w.Body.Len() != len(png) {
 		t.Fatalf("%d %v", w.Code, h)
 	}
+	// The served name carries an extension, so a saved file opens in the right app.
+	if want := `inline; filename="falco-` + id[:8] + `.png"`; h.Get("Content-Disposition") != want {
+		t.Fatalf("Content-Disposition = %q, want %q", h.Get("Content-Disposition"), want)
+	}
+}
+
+// TestArtifactFileName checks the download name: short ID, mapped extension,
+// and no characters that could leave the quoted filename.
+func TestArtifactFileName(t *testing.T) {
+	for _, tc := range []struct{ id, mime, want string }{
+		{"a4012bfd55227c30d1dce5d285ef7eff", "audio/mpeg", "falco-a4012bfd.mp3"},
+		{"a4012bfd55227c30d1dce5d285ef7eff", "audio/wav", "falco-a4012bfd.wav"},
+		{"a4012bfd55227c30d1dce5d285ef7eff", "image/jpeg", "falco-a4012bfd.jpg"},
+		{"a4012bfd55227c30d1dce5d285ef7eff", "image/png", "falco-a4012bfd.png"},
+		{"a4012bfd55227c30d1dce5d285ef7eff", "audio/x-weird;evil=\"x", "falco-a4012bfd.bin"},
+		{"short", "audio/ogg", "falco-short.ogg"},
+	} {
+		if got := artifactFileName(tc.id, tc.mime); got != tc.want {
+			t.Errorf("artifactFileName(%q, %q) = %q, want %q", tc.id, tc.mime, got, tc.want)
+		}
+	}
 }
 
 // TestGetArtifactUnknown checks unknown, malformed and hostile IDs are 404.
