@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"falco/internal/pluginmeta"
+	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
 )
 
@@ -19,6 +20,7 @@ func (s *Server) pluginRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/plugins", s.getPlugins)
 	m.HandleFunc("POST /api/plugins/{id}/install", s.installPlugin)
 	m.HandleFunc("DELETE /api/plugins/{id}", s.uninstallPlugin)
+	m.HandleFunc("PUT /api/plugins/{id}/enabled", s.setPluginEnabled)
 	m.HandleFunc("POST /api/instances/{id}/upgrade", s.upgradeInstance)
 	m.HandleFunc("GET /api/updates", s.getUpdates)
 	s.uploadRoutes(m)
@@ -180,6 +182,9 @@ type pluginView struct {
 	Adapter   string `json:"adapter"`
 	Purpose   string `json:"purpose"`
 	Installed bool   `json:"installed"`
+	// Enabled is the plugin's own switch (installed plugins only). When it is off
+	// every account of the plugin is off, whatever the account's own switch says.
+	Enabled bool `json:"enabled"`
 	// Protected plugins are required: installed on every start and not removable.
 	Protected bool `json:"protected"`
 	// Official plugins ship with Falco. Others were added by the user.
@@ -190,14 +195,25 @@ type pluginView struct {
 	Published string `json:"published,omitempty"`
 	Licence   string `json:"licence,omitempty"`
 	Instances int    `json:"instances"`
+	// Accounts names the plugin's instances for its page in Settings.
+	Accounts []accountBrief `json:"accounts"`
 	// Outdated counts the instances pinned to an older version than this one.
 	Outdated int           `json:"outdated"`
 	Settings []settingView `json:"settings"`
 	Presets  []presetView  `json:"presets"`
+	// Permissions lists in plain words what the plugin may use.
+	Permissions []pluginpkg.Row `json:"permissions"`
 	// ReceiveOnly marks a channel plugin that can only receive messages.
 	ReceiveOnly bool `json:"receive_only,omitempty"`
 	// PairGroup links plugins that belong together, such as sending and receiving email.
 	PairGroup string `json:"pair_group,omitempty"`
+}
+
+// accountBrief is one instance of a plugin: enough to list it, not to edit it.
+type accountBrief struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Outdated bool   `json:"outdated"`
 }
 
 // presetView is a plugin's ready-made starting point for a new instance.
@@ -232,14 +248,26 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 			return nil, err
 		}
 		outdated := 0
+		accounts := make([]accountBrief, 0, len(ins))
 		for _, in := range ins {
+			old := false
 			if pending, err := s.d.Plugins.PendingUpgrade(ctx, in.ID); err == nil && pending != nil {
 				outdated++
+				old = true
 			}
+			accounts = append(accounts, accountBrief{ID: in.ID, Name: in.Name, Outdated: old})
+		}
+		on, err := s.d.Plugins.PluginEnabled(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		perms := pluginpkg.Permissions(&p.Meta)
+		if perms == nil {
+			perms = []pluginpkg.Row{}
 		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose, Outdated: outdated,
-			Installed: true, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn,
-			Author: p.Meta.Author, AuthorURL: p.Meta.AuthorURL, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
+			Installed: true, Enabled: on, Permissions: perms, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn,
+			Author: p.Meta.Author, AuthorURL: p.Meta.AuthorURL, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Accounts: accounts, Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
 			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup})
 	}
 	return out, nil
@@ -261,7 +289,7 @@ func (s *Server) getPlugins(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, o := range offers {
 			if !o.Installed {
-				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Author: o.Author, AuthorURL: o.AuthorURL, Published: o.Published, Licence: o.Licence, Settings: []settingView{}, Presets: []presetView{}})
+				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Author: o.Author, AuthorURL: o.AuthorURL, Published: o.Published, Licence: o.Licence, Settings: []settingView{}, Presets: []presetView{}, Accounts: []accountBrief{}, Permissions: []pluginpkg.Row{}})
 			}
 		}
 	}
@@ -275,6 +303,31 @@ func (s *Server) installPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.d.Bundled.Install(r.Context(), r.PathValue("id")); err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	if s.d.Reload != nil {
+		s.d.Reload(r.Context())
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setPluginEnabled switches a whole plugin on or off. The accounts keep their
+// own switches, so switching back on restores them. The running tools are
+// refreshed straight away, as when an account is switched.
+func (s *Server) setPluginEnabled(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil {
+		s.fail(w, http.StatusBadRequest, "enabled must be true or false")
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.d.Plugins.SetPluginEnabled(r.Context(), id, *in.Enabled); err != nil {
 		s.pluginErr(w, err)
 		return
 	}

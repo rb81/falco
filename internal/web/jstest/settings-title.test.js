@@ -17,7 +17,7 @@ const dir = path.join(__dirname, "..", "static");
 const dom = new JSDOM('<!doctype html><body><div id="toasts-polite"></div><div id="toasts-urgent"></div><p id="view-title"></p><div id="top-actions"></div><div id="top-state"></div><div id="root"></div></body>', { runScripts: "outside-only" });
 const w = dom.window;
 const ctx = dom.getInternalVMContext();
-const files = ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-agent.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-tools.js", "settings-accounts.js", "settings-plugins.js", "settings-skills.js", "settings-memory.js", "settings-usage.js", "settings-updates.js", "settings-voice-model.js", "settings-voice-remote.js", "settings-voice.js", "settings-advanced.js", "settings-search.js", "settings.js"];
+const files = ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-agent.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-tools.js", "settings-accounts.js", "settings-file-accounts.js", "settings-plugins.js", "settings-skills.js", "settings-memory.js", "settings-usage.js", "settings-updates.js", "settings-voice-model.js", "settings-voice-remote.js", "settings-voice.js", "settings-advanced.js", "settings-search.js", "settings.js"];
 for (const f of files) new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
@@ -30,7 +30,7 @@ w.fetch = async () => ({ ok: false, status: 500, json: async () => ({}), text: a
   // app.js starts the whole shell when loaded, so check route() by its source:
   // every settings page gets the same fixed top bar title.
   const app = fs.readFileSync(path.join(dir, "app.js"), "utf8");
-  check(/else \{ setTop\("Settings", \[\], null\); cleanup = await settingsView\(main, parts\[1\]\); \}/.test(app), "route() sets the top bar to Settings for every settings tab");
+  check(/else \{ setTop\("Settings", \[\], null\); cleanup = await settingsView\(main, parts\[1\], parts\[2\]\); \}/.test(app), "route() sets the top bar to Settings for every settings tab");
   w.document.getElementById("view-title").textContent = "Settings";
   const ev = (code) => new vm.Script(code).runInContext(ctx);
   const tabs = ev("settingsTabs([])").map((t) => [t.id, t.label]);

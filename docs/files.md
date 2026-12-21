@@ -43,33 +43,29 @@ layout. The account API is available:
   currently available for each account. Tool names are the exact currently
   authorized worker operations, filtered by access, backend support, endpoint
   approval, required consents and the matching tool-policy approval.
-- `POST /api/file-accounts` creates an account after the user approves its
-  settings.
-- `PUT /api/file-accounts/{id}` updates its name, settings, access and enabled
-  state.
-- `DELETE /api/file-accounts/{id}` removes the account and its tool approvals.
-- `POST /api/file-accounts/{id}/test` runs a bounded, non-mutating account
-  check and records a historical success or failure. Remote accounts require
-  current endpoint approval before any connection is made. Unsupported checks
-  return HTTP 501; a successful check does not prove every operation works.
-- `GET /api/file-accounts/{id}/endpoint-review` returns the canonical remote
-  target and a short-lived review ID without connecting to it.
-- `POST /api/file-accounts/{id}/endpoint-approval` requires an explicit
-  private-network choice and any backend-specific identity or jail
-  confirmations. SFTP reviews also declare that mutations are non-atomic;
-  enabling replace, move and delete requires a separate explicit risk
-  acknowledgement. SFTP create-only text writes have another independent
-  opt-in that is off by default. Approval is bound to the exact reviewed
-  endpoint, root and backend capability policy.
+- `POST /api/file-accounts/test-connection` tests settings before saving. Blank
+  secrets fall back to the stored account's. For SFTP with no saved
+  fingerprint it replies 409 `identity_required` with host, port and the
+  server's fingerprint; the owner confirms it and retries with
+  `confirm_identity`. Nothing is stored by a test.
+- `POST /api/file-accounts` tests, then saves the account and connects it
+  (records the target grant itself). If the test or connection fails nothing
+  is kept. The owner's typed address is treated as approved for private
+  networks; plain HTTP is never allowed.
+- `PUT /api/file-accounts/{id}` updates name, access, enabled state and
+  settings. Changed settings are tested again and reconnected.
+- `DELETE /api/file-accounts/{id}` removes the account, its saved fingerprint
+  and its tool approvals.
+- `POST /api/file-accounts/{id}/test` runs a bounded, non-mutating check and
+  records a historical result. Unsupported checks return HTTP 501.
 
-Account creation and editing do not approve a remote target. Remote accounts
-must separately pass the endpoint-review and endpoint-approval flow before
-their backend can be used. Account requests accept only the settings the plugin
-declares. The SFTP host-key pin is not one of them: a `host_key_sha256` sent in
-a create or edit request is refused, and the pin is saved only by endpoint
-approval (see [SFTP transport](filesftp.md)). Review does not read secrets or contact the server.
+There is no separate endpoint review, approval or revoke step. An account is
+enabled, disabled, reconfigured or deleted; connecting is part of saving.
+Account requests accept only the settings the plugin declares. The SFTP
+host-key pin is not one of them: it is saved on first connection after the
+owner confirms the fingerprint (see [SFTP transport](filesftp.md)).
 Successful changes trigger app reload, which synchronizes the fixed tools
-before workers receive them. Disabled, unapproved and endpoint-revoked accounts
+before workers receive them. Disabled and unconnected accounts
 report no callable tools even if old policy records remain.
 
 The app injects `web.FileAccountStatus` with `Check` and `Tools` callbacks.
@@ -185,12 +181,7 @@ are scoped to the affected account, so unrelated accounts remain responsive
 even when a backend call is waiting on the network. Plugin-wide upgrades and
 removal wait for that plugin's active calls. This coordinates Falco's own changes, not
 concurrent changes made by other clients on the remote server.
-Review IDs are unpredictable, expire after five
-minutes and are invalidated when the reviewed target changes.
-The owner endpoint revoke action removes the grant and its cached references,
-then reloads the app to remove the account's worker tools. Remote browsing,
-transfers and mutations remain unavailable until the owner approves a fresh
-endpoint review; an earlier approval decision cannot restore the revoked grant.
+Deleting an account removes its grant and cached references.
 Schema v66 persists the non-atomic mutation acknowledgement. It is required
 only when the selected backend declares that risk, and becomes invalid if the
 backend's target policy changes. Schema v67 separately persists create-only

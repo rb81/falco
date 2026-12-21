@@ -403,3 +403,57 @@ func webDecision(reviewID string, allowPrivate *bool, peerIdentity string, jail 
 		ConfirmServerJail: jail, Approve: true,
 	}
 }
+
+// TestFileConnectorSFTPIdentityFlow checks the add-account path: the fingerprint is asked for once, saved on
+// connect, reused afterwards, and forgotten when the server address changes.
+func TestFileConnectorSFTPIdentityFlow(t *testing.T) {
+	ctx := context.Background()
+	restoreObserver := observeSFTPPeer
+	observeSFTPPeer = func(context.Context, string, bool) (string, error) { return testSFTPPin, nil }
+	t.Cleanup(func() { observeSFTPPeer = restoreObserver })
+	a, err := New(ctx, Options{DataDir: t.TempDir(), Origin: "http://127.0.0.1:8484"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	sftp, err := a.Plugins.InstallBuiltIn(ctx, bundled.SFTPFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]any{"host": "files.example.com", "port": 22, "root": "/", "username": "falco", "password": "secret"}
+	var need *files.IdentityRequiredError
+	err = a.FileConnector.Test(ctx, files.ConnectionTest{Plugin: sftp, Settings: settings})
+	if !errors.As(err, &need) || need.Identity != testSFTPPin {
+		t.Fatalf("test without a confirmed fingerprint = %v", err)
+	}
+	if host, port := need.HostPort(); host != "files.example.com" || port != 22 {
+		t.Fatalf("fingerprint request names %s:%d", host, port)
+	}
+	inst, err := a.Plugins.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "sftp-new", PluginID: sftp.ID, PluginVersion: sftp.Version, Name: "SFTP", Enabled: true,
+		Deletable: true, ApprovePermissions: true, ApprovePrivateNet: true, Access: "read", Settings: settings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.FileConnector.Connect(ctx, inst.ID, testSFTPPin); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if tools, err := a.FileAccountStatus.Tools(ctx, inst.ID); err != nil || len(tools) == 0 {
+		t.Fatalf("no tools after connect: %v %v", tools, err)
+	}
+	saved, _ := a.Plugins.GetInstance(ctx, inst.ID)
+	if saved.Settings["host_key_sha256"] != testSFTPPin {
+		t.Fatalf("fingerprint not saved: %v", saved.Settings)
+	}
+	if err := a.FileConnector.Connect(ctx, inst.ID, ""); err != nil {
+		t.Fatalf("reconnect with the saved fingerprint: %v", err)
+	}
+	if err := a.FileConnector.ForgetIdentity(ctx, inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	cleared, _ := a.Plugins.GetInstance(ctx, inst.ID)
+	if v, ok := cleared.Settings["host_key_sha256"]; ok && v != "" {
+		t.Fatalf("fingerprint not forgotten: %v", cleared.Settings)
+	}
+}

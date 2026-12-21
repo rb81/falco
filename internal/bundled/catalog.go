@@ -54,7 +54,6 @@ func entries() []Entry {
 			RecommendedTools: []string{"web_search_exa", "web_fetch_exa"},
 		}}},
 		{Source: CalDAV, Files: CalDAVFiles()},
-		{Source: ManagedLocalFiles},
 		{Source: WebDAVFiles},
 		{Source: SFTPFiles},
 		{Source: SMTP},

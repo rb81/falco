@@ -27,6 +27,7 @@ const (
 	layoutProviders = "providers"
 	layoutTools     = "tools"
 	layoutVoice     = "voice"
+	layoutStorage   = "storage"
 )
 
 // adapterPage is the adapter's own description of its settings page: what it
@@ -72,10 +73,10 @@ var adapterPages = []adapterPage{
 		Noun: "calendar", Heading: "Calendar accounts", Hint: "Each account has its own access level.", RemoveNote: "Your calendar itself is not touched.",
 		Empty: "Add an account to let the agent read, and optionally change, your events.",
 		Lede:  "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them."},
-	{Adapter: files.Adapter, ID: "file-accounts", Title: "File accounts", Icon: "fileAccounts", Layout: layoutAccounts, Raw: "/api/file-accounts",
-		Noun: "file account", Heading: "File accounts", Hint: "Choose an access level for each account.", RemoveNote: "Your files are not touched.",
-		Empty: "Add an account to browse files and allow the agent to use them.",
-		Lede:  "Choose what you and the agent may do with each file account."},
+	{Adapter: files.Adapter, ID: "file-accounts", Title: "File accounts", Icon: "fileAccounts", Layout: layoutStorage, Raw: "/api/file-accounts",
+		Noun: "file account", Heading: "File accounts", Hint: "Connect a file service, then choose what the agent may do with it.", RemoveNote: "Your files are not touched.",
+		Empty: "Add an account so the agent can read and manage files stored on another service.",
+		Lede:  "Connect file services such as WebDAV or SFTP. Pick the service, enter its settings, test the connection and save. The access level you choose limits what the agent may do."},
 	{Adapter: voice.Adapter, ID: "voice", Title: "Voice", Icon: "wave", Layout: layoutVoice, Raw: "/api/voice",
 		Lede: "Talk to your agent and hear it answer. Speech recognition and voices are small models that run on this device after a one-time download. Your audio never leaves your browser."},
 }

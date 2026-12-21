@@ -182,7 +182,7 @@ func TestEveryAdapterHasAPage(t *testing.T) {
 			t.Errorf("page %q needs a title, icon, lede and raw path", pg.ID)
 		}
 		switch pg.Layout {
-		case layoutProviders, layoutTools, layoutVoice:
+		case layoutProviders, layoutTools, layoutVoice, layoutStorage:
 		case layoutAccounts:
 			if pg.Noun == "" || pg.RemoveNote == "" || (!pg.Grouped && (pg.Heading == "" || pg.Empty == "")) || pg.Raw != "/api/"+pg.ID {
 				t.Errorf("accounts page %q is missing a noun, remove note, heading or empty text, or its raw path is not /api/%s", pg.ID, pg.ID)
@@ -239,8 +239,10 @@ export default {};`
 	if err != nil {
 		t.Fatal(err)
 	}
+	connector := &fakeFileConnector{}
 	s := &Server{cfg: Config{MaxBodyBytes: DefaultMaxBodyBytes}, origin: "http://example.test", cookie: "session",
-		d: Deps{Plugins: store, Policy: toolpolicy.NewStore(db), Auth: authStore, Redactor: func() *redact.Redactor { return red }}}
+		d: Deps{Plugins: store, Policy: toolpolicy.NewStore(db), Auth: authStore, Redactor: func() *redact.Redactor { return red },
+			FileConnector: connector}}
 	mux := http.NewServeMux()
 	s.fileAccountRoutes(mux)
 	s.adapterRoutes(mux)
@@ -282,11 +284,35 @@ export default {};`
 		!strings.Contains(pages.Body.String(), `"id":"files-unavailable"`) {
 		t.Fatalf("file settings page or notice missing: %s", pages.Body)
 	}
-	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","approve":true,"settings":{}}`, true, true), 400)
-	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","approve":true,"access":"send","settings":{"location":"root"}}`, true, true), 400)
-	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","settings":{"location":"root"}}`, true, true), 400)
-	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","approve":true,"settings":{"location":"root"}}`, true, true), 201)
-	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","approve":true,"settings":{"location":"root"}}`, true, true), 409)
+	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","settings":{}}`, true, true), 400)
+	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","access":"send","settings":{"location":"root"}}`, true, true), 400)
+	// A failed connection test saves nothing and says what to fix.
+	connector.testErr = files.ErrPeerAuthFailed
+	failed := call("POST", "/api/file-accounts", `{"id":"one","name":"One","settings":{"location":"root"}}`, true, true)
+	check(failed, 502)
+	if !strings.Contains(failed.Body.String(), "login") {
+		t.Fatalf("failure message not specific: %s", failed.Body)
+	}
+	if _, err := store.GetInstance(ctx, "one"); err == nil {
+		t.Fatal("an account was saved although the test failed")
+	}
+	// An unconfirmed server fingerprint is asked for, not saved.
+	connector.testErr = &files.IdentityRequiredError{Endpoint: "files.example:22", Identity: "SHA256:AAAA", NonAtomicMutations: true}
+	ask := call("POST", "/api/file-accounts/test-connection", `{"plugin_id":"sample-files","settings":{"location":"root"}}`, true, true)
+	check(ask, 409)
+	if !strings.Contains(ask.Body.String(), `"identity_required":true`) || !strings.Contains(ask.Body.String(), `"port":22`) {
+		t.Fatalf("fingerprint request missing: %s", ask.Body)
+	}
+	connector.testErr = nil
+	check(call("POST", "/api/file-accounts/test-connection", `{"plugin_id":"sample-files","settings":{"location":"root"}}`, true, true), 200)
+	connector.connectErr = files.ErrPeerUnreachable
+	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","settings":{"location":"root"}}`, true, true), 502)
+	if _, err := store.GetInstance(ctx, "one"); err == nil {
+		t.Fatal("an account was kept although connecting failed")
+	}
+	connector.connectErr = nil
+	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","plugin_id":"sample-files","settings":{"location":"root"}}`, true, true), 201)
+	check(call("POST", "/api/file-accounts", `{"id":"one","name":"One","plugin_id":"sample-files","settings":{"location":"root"}}`, true, true), 409)
 	w := call("GET", "/api/file-accounts", "", true, false)
 	check(w, 200)
 	var listing struct {
@@ -317,7 +343,7 @@ export default {};`
 	// A typed host-key pin is refused on create and edit. A pin saved by approval is stored outside the
 	// schema: it survives an edit and is never sent back as input.
 	const typedPin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	check(call("POST", "/api/file-accounts", `{"id":"two","name":"Two","approve":true,"settings":{"location":"root","host_key_sha256":"`+typedPin+`"}}`, true, true), 400)
+	check(call("POST", "/api/file-accounts", `{"id":"two","name":"Two","plugin_id":"sample-files","settings":{"location":"root","host_key_sha256":"`+typedPin+`"}}`, true, true), 400)
 	check(call("PUT", "/api/file-accounts/one", `{"settings":{"host_key_sha256":"`+typedPin+`"}}`, true, true), 400)
 	const savedPin = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	if _, err := db.ExecContext(ctx, `UPDATE plugin_instances SET settings_json = json_set(settings_json, '$.host_key_sha256', ?) WHERE id = ?`, savedPin, "one"); err != nil {
@@ -342,3 +368,15 @@ export default {};`
 		t.Fatalf("page remains without a plugin: %s", pages.Body)
 	}
 }
+
+// fakeFileConnector stands in for the host connector so handlers can be tested without a server.
+type fakeFileConnector struct{ testErr, connectErr error }
+
+// Test returns the configured result.
+func (f *fakeFileConnector) Test(context.Context, files.ConnectionTest) error { return f.testErr }
+
+// Connect returns the configured result.
+func (f *fakeFileConnector) Connect(context.Context, string, string) error { return f.connectErr }
+
+// ForgetIdentity does nothing.
+func (f *fakeFileConnector) ForgetIdentity(context.Context, string) error { return nil }

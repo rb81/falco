@@ -210,6 +210,8 @@ actions that repeat on every row. Both carry the label as tooltip and
 accessible name; the tooltip is the native `title`, so it is not shown to
 keyboard users, who get the label through the accessible name.
 
+A table row may carry one small secondary line under its name (`.sub`), such as a type and version; it is a label, not a second fact column. Settings > Plugins is an example, with an Edit link to a page for the record.
+
 A record that has its own controls, results or tabs (an account, a tool
 server) is a **card** with the same anatomy as above, stacked 16 apart.
 

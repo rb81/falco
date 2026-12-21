@@ -38,6 +38,50 @@ func (s *Store) IsProtected(id string) bool {
 	return s.protected[id]
 }
 
+// PluginEnabled reports whether a plugin is switched on. A plugin with no
+// stored state is enabled.
+func (s *Store) PluginEnabled(ctx context.Context, pluginID string) (bool, error) {
+	var on bool
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce((SELECT enabled FROM plugin_state WHERE plugin_id = ?), 1)`, pluginID).Scan(&on)
+	if err != nil {
+		return false, fmt.Errorf("read plugin state: %w", err)
+	}
+	return on, nil
+}
+
+// SetPluginEnabled switches a whole plugin on or off. It never touches the
+// instances' own switches, so switching back on restores their earlier state.
+// Protected plugins cannot be switched off; unknown plugins give ErrNotFound.
+func (s *Store) SetPluginEnabled(ctx context.Context, pluginID string, enabled bool) error {
+	release, err := s.acquireAuthorizationIdentity(ctx, "plugin:"+pluginID, true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !enabled && s.protected[pluginID] {
+		return fmt.Errorf("%w: this plugin is part of the default setup and cannot be disabled", ErrConflict)
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM plugins WHERE id = ?`, pluginID).Scan(&count); err != nil {
+		return fmt.Errorf("find plugin: %w", err)
+	}
+	if count == 0 {
+		return ErrNotFound
+	}
+	if enabled {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM plugin_state WHERE plugin_id = ?`, pluginID)
+	} else {
+		_, err = s.db.ExecContext(ctx, `INSERT INTO plugin_state(plugin_id, enabled) VALUES (?, 0)
+			ON CONFLICT(plugin_id) DO UPDATE SET enabled = 0`, pluginID)
+	}
+	if err != nil {
+		return fmt.Errorf("set plugin enabled: %w", err)
+	}
+	return nil
+}
+
 // Latest returns the newest installed version of a plugin, or ErrNotFound.
 func (s *Store) Latest(ctx context.Context, id string) (Plugin, error) {
 	var version string
@@ -163,6 +207,7 @@ func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
 		}
 		for _, stmt := range []string{
 			`INSERT INTO plugin_removal(plugin_id) VALUES (?)`,
+			`DELETE FROM plugin_state WHERE plugin_id = ?`,
 			`DELETE FROM plugin_files WHERE plugin_id = ?`,
 			`DELETE FROM plugins WHERE id = ?`,
 			`DELETE FROM plugin_removal WHERE plugin_id = ?`,

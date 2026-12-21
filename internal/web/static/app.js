@@ -161,7 +161,7 @@ async function route() {
       else if (id === "files") { setTop("Files", [], null); cleanup = await filesView(main); }
       else if (id === "memory") { setTop("Memory", [], null); cleanup = await memoryView(main); }
       else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id); }
-      else { setTop("Settings", [], null); cleanup = await settingsView(main, parts[1]); }
+      else { setTop("Settings", [], null); cleanup = await settingsView(main, parts[1], parts[2]); }
     }
   } catch (e) {
     console.error(e);

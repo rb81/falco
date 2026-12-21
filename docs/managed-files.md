@@ -1,5 +1,7 @@
 # Managed local files
 
+> The managed-local plugin is no longer offered in the plugin catalog: the Library covers local storage. The backend below remains for existing installs.
+
 `internal/managedfiles` provides bounded managed roots and is used by the
 host-side `files.ManagedLocalBackend`, which is registered by `internal/app`.
 The confinement implementation is Linux-only; other platforms return

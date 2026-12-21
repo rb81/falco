@@ -96,6 +96,8 @@ type App struct {
 	Config      *appconfig.Store
 	// FileTargets is the backend-neutral host interface for reviewing remote file targets.
 	FileTargets web.FileEndpointApprovals
+	// FileConnector tests typed file-account settings and connects saved accounts.
+	FileConnector web.FileConnector
 	// FileAccountStatus reports current authorized tools and non-mutating connection checks.
 	FileAccountStatus web.FileAccountStatus
 	// OwnerFiles serves authenticated owner browsing, transfers and retained-root actions.
@@ -264,6 +266,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	targetApprovals := files.NewTargetApprovals(db, pluginStore, fileBackends)
 	a.files.SetTargetApprovals(targetApprovals)
 	a.FileAccountStatus = &fileAccountStatus{client: a.files}
+	a.FileConnector = &fileConnector{client: a.files, targets: targetApprovals, reload: a.Reload}
 	a.FileTargets = &fileTargetManager{targets: targetApprovals, reload: a.Reload}
 	a.fileOwner = newFileOwnerManager(db, pluginStore, fileReferences, localFiles, targetApprovals, a.files, fileBackends)
 	a.OwnerFiles = a.fileOwner
@@ -495,7 +498,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
 		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
-		Redactor: func() *redact.Redactor { return redactor() }, FileEndpoints: a.FileTargets, FileAccountStatus: a.FileAccountStatus,
+		Redactor: func() *redact.Redactor { return redactor() }, FileConnector: a.FileConnector, FileAccountStatus: a.FileAccountStatus,
 		OwnerFiles: a.OwnerFiles, OwnerFileMutations: a.OwnerFileMutations,
 	})
 	if err != nil {

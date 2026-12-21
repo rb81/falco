@@ -3,7 +3,7 @@
 `internal/filesdav` provides a standalone host-side WebDAV backend and a
 one-call wrapper for the generic `files.Backend` contract. The app also
 registers it as the `webdav` files backend. The bundled integration uses the
-account settings and endpoint-review flow, then creates the transport from
+account settings and connection flow, then creates the transport from
 the persisted host grant and host-held credentials. Trusted Go code may also
 use the standalone API, supplying an `httpegress.Client`, an HTTPS collection
 root and optional credentials to `filesdav.New`. The egress client must

@@ -236,7 +236,10 @@ func (a *FilesBackend) list(ctx context.Context, backend *Backend, request files
 		return nil, files.ErrBackendOperation
 	}
 	listing, err := backend.List(ctx, folder, MaxListEntries)
-	if err != nil || listing.Truncated {
+	if err != nil {
+		return nil, peerError(ctx, err)
+	}
+	if listing.Truncated {
 		return nil, files.ErrBackendOperation
 	}
 	if cursor != "" {
@@ -724,3 +727,26 @@ func marshalFilesOutput(value any) (json.RawMessage, error) {
 
 // Compile-time assertion that the wrapper satisfies the generic host contract.
 var _ files.Backend = (*FilesBackend)(nil)
+
+// peerError turns a connection failure into one of the fixed categories the owner can be told about,
+// so a failed check says what to fix. It never carries server text, URLs or credentials.
+func peerError(ctx context.Context, err error) error {
+	var status *StatusError
+	switch {
+	case ctx != nil && ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, ErrForbidden):
+		return files.ErrPeerAuthFailed
+	case errors.Is(err, ErrNotFound):
+		return files.ErrPeerNotFound
+	case errors.Is(err, ErrEndpointDenied):
+		return files.ErrPeerNotAllowed
+	case errors.Is(err, ErrTransport):
+		return files.ErrPeerUnreachable
+	case errors.As(err, &status):
+		return &files.PeerStatusError{Code: status.Code}
+	case errors.Is(err, ErrRedirect), errors.Is(err, ErrMalformedResponse), errors.Is(err, ErrConflict):
+		return files.ErrPeerBadResponse
+	}
+	return files.ErrBackendOperation
+}

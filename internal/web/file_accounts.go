@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"falco/internal/files"
 	"falco/internal/pluginmeta"
@@ -24,6 +25,7 @@ type FileAccountStatus interface {
 func (s *Server) fileAccountRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/file-accounts", s.getFileAccounts)
 	m.HandleFunc("POST /api/file-accounts", s.createFileAccount)
+	m.HandleFunc("POST /api/file-accounts/test-connection", s.testFileConnection)
 	m.HandleFunc("PUT /api/file-accounts/{id}", s.updateFileAccount)
 	m.HandleFunc("DELETE /api/file-accounts/{id}", s.deleteFileAccount)
 	m.HandleFunc("POST /api/file-accounts/{id}/test", s.testFileAccount)
@@ -81,22 +83,117 @@ func (s *Server) getFileAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	levels := []accessView{}
 	for _, level := range pluginmeta.AccessLevels(files.Adapter) {
-		levels = append(levels, accessView{Name: level.Name, Label: level.Label, Description: level.Description + " The same level also limits your actions in Files."})
+		levels = append(levels, accessView{Name: level.Name, Label: level.Label, Description: level.Description})
 	}
 	s.json(w, http.StatusOK, map[string]any{
 		"file-accounts": accounts, "plugins": kinds, "access_levels": levels, "default_access": pluginmeta.DefaultAccess(files.Adapter),
 	})
 }
 
-// createFileAccount saves approved settings without claiming to connect.
+// FileConnector tries file-account settings and connects saved accounts. Test must not save anything.
+// Connect records the owner's connection (including a confirmed server fingerprint) for a saved account and
+// refreshes the agent's tools. ForgetIdentity drops a saved fingerprint when the server address changes.
+type FileConnector interface {
+	Test(context.Context, files.ConnectionTest) error
+	Connect(context.Context, string, string) error
+	ForgetIdentity(context.Context, string) error
+}
+
+// fileAccountIn is the body of a file-account test, create or update request.
+type fileAccountIn struct {
+	calendarIn
+	// ConfirmIdentity is the server fingerprint the owner confirmed after a 409 identity_required answer.
+	ConfirmIdentity string `json:"confirm_identity"`
+}
+
+// fileConnectFailure maps a connection failure to a fixed, actionable owner message and logs nothing sensitive.
+func (s *Server) fileConnectFailure(w http.ResponseWriter, err error) {
+	var need *files.IdentityRequiredError
+	var status *files.PeerStatusError
+	switch {
+	case errors.As(err, &need):
+		host, port := need.HostPort()
+		s.json(w, http.StatusConflict, map[string]any{
+			"error": "confirm the server's fingerprint", "identity_required": true,
+			"host": host, "port": port, "identity": need.Identity, "non_atomic_mutations": need.NonAtomicMutations,
+		})
+	case errors.Is(err, files.ErrInvalidSettings):
+		s.fail(w, http.StatusBadRequest, "Some settings are missing or not valid. Check the address, folder and login.")
+	case errors.Is(err, files.ErrPeerNotFound):
+		s.fail(w, http.StatusBadRequest, "The server answered, but the folder was not found. Check the address and folder path.")
+	case errors.As(err, &status):
+		switch status.Code {
+		case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+			s.fail(w, http.StatusBadGateway, "The address answered but is not a WebDAV server. Check the full WebDAV address.")
+		default:
+			s.fail(w, http.StatusBadGateway, "The server answered with an unexpected error (HTTP "+strconv.Itoa(status.Code)+"). Check the address.")
+		}
+	case errors.Is(err, files.ErrPeerBadResponse):
+		s.fail(w, http.StatusBadGateway, "The server's answer could not be used. It may redirect to another address or may not be the right kind of server. Check the address.")
+	case errors.Is(err, context.DeadlineExceeded):
+		s.fail(w, http.StatusGatewayTimeout, "The server did not answer in time. Try again later.")
+	case errors.Is(err, files.ErrUnsupported), errors.Is(err, files.ErrBackendUnavailable), errors.Is(err, files.ErrTargetUnavailable):
+		s.fail(w, http.StatusNotImplemented, "This kind of file account cannot be connected in this build.")
+	default:
+		if status, msg, peer := peerFailure(err); peer {
+			s.fail(w, status, msg)
+			return
+		}
+		s.fail(w, http.StatusBadGateway, "The connection could not be completed. Check the settings and try again.")
+	}
+}
+
+// fileConnector returns the connector or answers 501 when this build has none.
+func (s *Server) fileConnector(w http.ResponseWriter) (FileConnector, bool) {
+	if s.d.FileConnector == nil {
+		s.fail(w, http.StatusNotImplemented, "file accounts are not available")
+		return nil, false
+	}
+	return s.d.FileConnector, true
+}
+
+// testFileConnection tries typed settings without saving anything. An existing account id lets blank
+// secrets fall back to the saved ones.
+func (s *Server) testFileConnection(w http.ResponseWriter, r *http.Request) {
+	var in fileAccountIn
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	conn, ok := s.fileConnector(w)
+	if !ok {
+		return
+	}
+	p, err := s.pluginFor(r.Context(), files.Adapter, in.PluginID)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	if in.ID != "" {
+		if _, err := s.instanceOf(r.Context(), in.ID, files.Adapter); err != nil {
+			s.fail(w, http.StatusNotFound, "not found")
+			return
+		}
+	}
+	if err := conn.Test(r.Context(), files.ConnectionTest{Plugin: p, AccountID: in.ID, Settings: in.Settings, Identity: in.ConfirmIdentity}); err != nil {
+		s.fileConnectFailure(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]bool{"connected": true})
+}
+
+// createFileAccount tests the typed settings, saves the account and connects it. Nothing is kept when the test fails.
 func (s *Server) createFileAccount(w http.ResponseWriter, r *http.Request) {
-	var in calendarIn
+	var in fileAccountIn
 	if !s.readJSON(w, r, &in) {
 		return
 	}
 	name, ok := cleanText(in.Name, 100)
-	if !slug(in.ID) || !ok || !in.Approve {
-		s.fail(w, http.StatusBadRequest, "an id (lowercase letters, digits, hyphens), a name and your approval of the destination are required")
+	if !slug(in.ID) || !ok || name == "" {
+		s.fail(w, http.StatusBadRequest, "an id (lowercase letters, digits, hyphens) and a name are required")
+		return
+	}
+	conn, ok := s.fileConnector(w)
+	if !ok {
 		return
 	}
 	if _, err := s.d.Plugins.GetInstance(r.Context(), in.ID); err == nil {
@@ -115,26 +212,51 @@ func (s *Server) createFileAccount(w http.ResponseWriter, r *http.Request) {
 		s.pluginErr(w, err)
 		return
 	}
-	insecure, private := in.AllowInsecure != nil && *in.AllowInsecure, in.AllowPrivate != nil && *in.AllowPrivate
-	if msg, ok := checkDestinations(p.Meta, in.Settings, insecure, private); !ok {
+	// The owner typed the address, so a private-network address is allowed; plain HTTP never is.
+	private := true
+	if msg, ok := checkDestinations(p.Meta, in.Settings, false, private); !ok {
 		s.fail(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := conn.Test(r.Context(), files.ConnectionTest{Plugin: p, Settings: in.Settings, Identity: in.ConfirmIdentity}); err != nil {
+		s.fileConnectFailure(w, err)
 		return
 	}
 	inst, err := s.d.Plugins.CreateInstance(r.Context(), plugins.CreateInstanceInput{
 		ID: in.ID, PluginID: p.ID, PluginVersion: p.Version, Name: name, Enabled: true, Deletable: true,
-		Settings: in.Settings, Access: in.Access, ApprovePermissions: true,
-		ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
+		Settings: in.Settings, Access: in.Access, ApprovePermissions: true, ApprovePrivateNet: private,
 	})
 	if err != nil {
 		s.pluginErr(w, err)
 		return
 	}
-	s.json(w, http.StatusCreated, s.fileAccountView(r, inst))
+	if err := conn.Connect(r.Context(), inst.ID, in.ConfirmIdentity); err != nil {
+		// A half-made account would look usable but never work, so remove it.
+		_, _ = s.d.Policy.RevokeServer(r.Context(), inst.ID)
+		_ = s.d.Plugins.DeleteInstance(r.Context(), inst.ID)
+		s.fileConnectFailure(w, err)
+		return
+	}
+	s.recordFileCheck(r, inst.ID)
+	got, err := s.d.Plugins.GetInstance(r.Context(), inst.ID)
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	s.json(w, http.StatusCreated, s.fileAccountView(r, got))
 }
 
-// updateFileAccount changes settings and access without invoking any plugin.
+// recordFileCheck stores a first health result so the new card shows "Connected". A failure is not fatal here.
+func (s *Server) recordFileCheck(r *http.Request, id string) {
+	if s.d.FileAccountStatus != nil {
+		_ = s.d.FileAccountStatus.Check(r.Context(), id)
+	}
+}
+
+// updateFileAccount switches an account on or off, renames it, changes its access, or reconfigures it.
+// Changed connection settings are tested first and the account is reconnected; a failed test changes nothing.
 func (s *Server) updateFileAccount(w http.ResponseWriter, r *http.Request) {
-	var in calendarIn
+	var in fileAccountIn
 	if !s.readJSON(w, r, &in) {
 		return
 	}
@@ -156,45 +278,59 @@ func (s *Server) updateFileAccount(w http.ResponseWriter, r *http.Request) {
 		s.pluginErr(w, err)
 		return
 	}
-	insecure, private := cur.ApprovedHTTPInsecure, cur.ApprovedPrivateNet
-	if in.AllowInsecure != nil {
-		insecure = *in.AllowInsecure
-	}
-	if in.AllowPrivate != nil {
-		private = *in.AllowPrivate
-	}
-	secrets := map[string]bool{}
-	declared := map[string]bool{}
-	for _, st := range p.Meta.Settings {
-		declared[st.Name] = true
-		if st.Type == "secret" {
-			secrets[st.Name] = true
+	reconfigure := len(in.Settings) > 0 || len(in.ClearSecrets) > 0
+	if reconfigure {
+		conn, ok := s.fileConnector(w)
+		if !ok {
+			return
 		}
-	}
-	settings := map[string]any{}
-	for k, v := range cur.Settings {
-		// Stored values the schema does not declare (such as an approved SFTP host-key pin) are not
-		// input. The store keeps them, so they are not sent back to validation.
-		if declared[k] {
+		secrets := map[string]bool{}
+		declared := map[string]bool{}
+		for _, st := range p.Meta.Settings {
+			declared[st.Name] = true
+			if st.Type == "secret" {
+				secrets[st.Name] = true
+			}
+		}
+		settings := map[string]any{}
+		for k, v := range cur.Settings {
+			// Stored values the schema does not declare (such as a saved SFTP fingerprint) are not
+			// input. The store keeps them, so they are not sent back to validation.
+			if declared[k] {
+				settings[k] = v
+			}
+		}
+		for k, v := range in.Settings {
+			if text, ok := v.(string); ok && text == "" {
+				if !secrets[k] {
+					delete(settings, k)
+				}
+				continue
+			}
 			settings[k] = v
 		}
-	}
-	for k, v := range in.Settings {
-		if text, ok := v.(string); ok && text == "" {
-			if !secrets[k] {
-				delete(settings, k)
-			}
-			continue
+		private := true
+		if msg, ok := checkDestinations(p.Meta, settings, false, private); !ok {
+			s.fail(w, http.StatusBadRequest, msg)
+			return
 		}
-		settings[k] = v
-	}
-	if msg, ok := checkDestinations(p.Meta, settings, insecure, private); !ok {
-		s.fail(w, http.StatusBadRequest, msg)
-		return
-	}
-	if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, in.ClearSecrets, &insecure, &private); err != nil {
-		s.pluginErr(w, err)
-		return
+		if len(in.ClearSecrets) == 0 {
+			if err := conn.Test(r.Context(), files.ConnectionTest{Plugin: p, AccountID: cur.ID, Settings: settings, Identity: in.ConfirmIdentity}); err != nil {
+				s.fileConnectFailure(w, err)
+				return
+			}
+		}
+		if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, in.ClearSecrets, nil, &private); err != nil {
+			s.pluginErr(w, err)
+			return
+		}
+		if cur.Enabled {
+			if err := conn.Connect(r.Context(), cur.ID, in.ConfirmIdentity); err != nil {
+				s.fileConnectFailure(w, err)
+				return
+			}
+			s.recordFileCheck(r, cur.ID)
+		}
 	}
 	if in.Name != "" && name != cur.Name {
 		if err := s.d.Plugins.SetName(r.Context(), cur.ID, name); err != nil {
@@ -208,10 +344,23 @@ func (s *Server) updateFileAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if in.Enabled != nil {
+	if in.Enabled != nil && *in.Enabled != cur.Enabled {
 		if err := s.d.Plugins.SetEnabled(r.Context(), cur.ID, *in.Enabled); err != nil {
 			s.pluginErr(w, err)
 			return
+		}
+		if *in.Enabled && !reconfigure {
+			// Switching on re-connects with the saved settings and fingerprint.
+			if conn, ok := s.fileConnector(w); ok {
+				if err := conn.Connect(r.Context(), cur.ID, ""); err != nil {
+					_ = s.d.Plugins.SetEnabled(r.Context(), cur.ID, false)
+					s.fileConnectFailure(w, err)
+					return
+				}
+				s.recordFileCheck(r, cur.ID)
+			} else {
+				return
+			}
 		}
 	}
 	got, err := s.d.Plugins.GetInstance(r.Context(), cur.ID)

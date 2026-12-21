@@ -119,24 +119,16 @@ confinement and operation limits. An uncertain outcome must return
 require app/backend wiring; the web interface does not implement storage or
 guarantee those properties.
 
-File-account cards also offer **Review endpoint**. The optional
-`Deps.FileEndpoints` (`web.FileEndpointApprovals`) interface has
-`Review(ctx, instanceID) (FileEndpointReview, error)` and
-`Approve(ctx, instanceID, FileEndpointDecision) error`. The authenticated
-`GET /api/file-accounts/{id}/endpoint-review` returns the server-derived host,
-port, remote root, optional peer identity and required confirmations. For SFTP
-accounts with no saved fingerprint, the peer identity is read from the server
-for this review and saved only when the owner approves it. A changed key or a
-failed read returns a fixed message. The
-server-enforced root is shown separately where applicable. The owner must
-explicitly choose whether private-network access is allowed and
-approve the target; a displayed peer identity and any required server-enforced
-jail need separate confirmations. `POST
-/api/file-accounts/{id}/endpoint-approval` submits those choices with the
-review ID. Roots can contain up to 4096 bytes each. A changed target returns
-409 and an invalid decision returns 400. No browser-supplied host, root or
-identity is accepted. Account create and edit requests cannot set the SFTP host-key
-pin either; it is saved only by this approval.
+Settings > File accounts (the `storage` adapter page) is a card list with an
+add/edit dialog: choose a type, fill that plugin's settings, **Test
+connection**, then Save. `Deps.FileConnector` (`web.FileConnector`) has
+`Test`, `Connect` and `ForgetIdentity`. `POST
+/api/file-accounts/test-connection` tests unsaved settings; when an SFTP
+server has no saved fingerprint it replies 409 `identity_required` with the
+host, port and fingerprint, and the owner confirms it by retrying with
+`confirm_identity`. Create tests, saves, then connects, and rolls the account
+back if connecting fails. There is no endpoint review, approval or revoke.
+Browser requests cannot set the SFTP host-key pin directly.
 
 File-account status is supplied by the optional `Deps.FileAccountStatus`:
 `Check(context.Context, instanceID) error` performs a bounded, non-mutating
@@ -152,31 +144,13 @@ those.
 
 The authenticated, CSRF-protected `POST /api/file-accounts/{id}/test` returns
 200 after a successful check, 409 when the account is off, needs approval or
-the check was superseded (a needs-approval reply sets `review_required`, so the
-browser can open the endpoint review), 409 for a changed server key, 501 when the check is unavailable, or a sanitized
+the check was superseded, 409 for a changed server key, 501 when the check is unavailable, or a sanitized
 error on failure. A superseded check can be retried. Only
 safe generic health results are stored. Health describes the last completed
 check, not current connectivity; it is unchecked when status is unavailable
 or a relevant account setting or grant changes. A check tests basic access,
 not every operation; the backend may only check storage availability when no
 account root exists yet. The check does not create, edit, move or delete files.
-
-**Revoke endpoint approval** is available even when a file account is off or
-its plugin permissions need approval. Turning an account off is separate and
-does not revoke its endpoint approval. Revocation clears any existing grant;
-the endpoint must be reviewed and approved again before connecting. It does
-not remove the account or its files.
-
-The authenticated, CSRF-protected `POST
-/api/file-accounts/{id}/endpoint-revoke` requires `{"confirm":true}`. It
-returns 204 when the request succeeds, including when no grant existed, and
-501 when the optional `FileEndpointRevoker` capability is unavailable. The
-optional capability is detected on `Deps.FileEndpoints` and has
-`RevokeTarget(context.Context, string) error`. Its implementation must clear
-the durable grant and pending reviews, coordinate with concurrent approvals
-and operations, and require a fresh approval before connections resume.
-Backend failures are sanitized; the web route does not itself enforce the
-revocation.
 
 When `FileEndpointReview.NonAtomicMutations` is true, the
 account card and review dialog warn that another device can change a file
@@ -247,8 +221,10 @@ interface alone does not establish or enforce an endpoint grant.
   (approve with the version you saw; 409 if it changed). New tools are denied
   until approved. The Exa instance can be toggled and given a key, but cannot be
   deleted or re-addressed.
-- Plugins: `GET plugins` (catalog with installed and protected flags), `POST plugins/{id}/install`,
+- Plugins: `GET plugins` (catalog with installed, protected and `enabled` flags, the plain-words `permissions` and the `accounts` of each plugin), `POST plugins/{id}/install`,
+  `PUT plugins/{id}/enabled` (`{"enabled": bool}`; switches the whole plugin and reloads the running tools; protected plugins cannot be switched off, 409),
   `DELETE plugins/{id}` (uninstall; protected plugins return 409).
+  Settings > Plugins is a table (Plugin, Installed, Status, Actions). **Edit** opens the plugin's own page at `#/settings/plugins/<id>` (settings.js passes the third address part to the tab's `detail`): facts, what it may use, its accounts with a link to the adapter's page (found by the plugin's `adapter`), how to use it, the Enabled switch (confirmed both ways) and Uninstall or Delete. Per-account settings stay on the adapter's page.
 - Calendars: `calendars` (accounts, installed calendar `plugins` with their settings schema, `access_levels`, `default_access`), `POST calendars`
   (`plugin_id`, `settings` map, `access`, `approve`),
   `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);

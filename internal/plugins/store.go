@@ -55,10 +55,11 @@ type Plugin struct {
 
 // Instance represents one configured plugin instance with non-secret settings and approval state.
 type Instance struct {
-	ID                   string
-	PluginID             string
-	PluginVersion        string
-	Name                 string
+	ID            string
+	PluginID      string
+	PluginVersion string
+	Name          string
+	// Enabled is the effective state: the instance's own switch and its plugin's switch.
 	Enabled              bool
 	Deletable            bool
 	Settings             map[string]any
@@ -1077,7 +1078,9 @@ func (s *Store) getInstanceLocked(ctx context.Context, instanceID string) (Insta
 	var inst Instance
 	var settingsJSON, created, updated string
 	var approvedDigest, pluginDigest []byte
-	err := s.db.QueryRowContext(ctx, `SELECT i.id, i.plugin_id, i.plugin_version, i.name, i.enabled, i.deletable,
+	err := s.db.QueryRowContext(ctx, `SELECT i.id, i.plugin_id, i.plugin_version, i.name,
+		(i.enabled AND coalesce((SELECT ps.enabled FROM plugin_state ps WHERE ps.plugin_id = i.plugin_id), 1)),
+		i.deletable,
 		i.settings_json, i.approved_digest, p.digest, i.approved_http_insecure, i.approved_private_net,
 		i.created_at, i.updated_at
 		FROM plugin_instances i

@@ -1,22 +1,81 @@
-// Falco web UI: the Plugins tab of the settings screen.
+// Falco web UI: the Plugins tab of the settings screen: the plugin table, a
+// page for each installed plugin, and the review shown before a plugin is added.
 "use strict";
 
-// pluginsTab lists the plugins, one card each. Optional ones can be installed
-// and removed, required ones cannot be removed, and third-party ones are added
-// from a zip file after a review and deleted from their card.
+// PLUGIN_PAGE is where a plugin's own page lives: #/settings/plugins/<id>.
+const PLUGIN_PAGE = "#/settings/plugins/";
+
+// pluginSub is the small line under a plugin's name: its type, its version and,
+// for a plugin the user added, where it came from.
+function pluginSub(p) {
+  return [p.adapter, "version " + p.version].concat(p.official || p.protected ? [] : ["third party"]).join(" · ");
+}
+
+// pluginInstalledPill says whether a plugin is installed, in words.
+function pluginInstalledPill(p) {
+  return p.protected ? pill("Required", "info") : p.installed ? pill("Installed", "ok") : pill("Not installed");
+}
+
+// pluginStatusPill says whether an installed plugin is switched on. A plugin
+// that is not installed has no state, so the cell stays empty.
+function pluginStatusPill(p) {
+  return p.installed ? pill(p.enabled === false ? "Disabled" : "Enabled", p.enabled === false ? "" : "ok") : null;
+}
+
+// pluginUpdatePill flags a plugin whose accounts wait for an update.
+function pluginUpdatePill(p) {
+  return p.outdated ? pill(p.outdated + (p.outdated === 1 ? " account needs an update" : " accounts need updates"), "warn") : null;
+}
+
+// pluginInstall installs an official plugin that is not installed yet and
+// reports whether it worked.
+async function pluginInstall(p) {
+  const r = await api("POST", "/api/plugins/" + encodeURIComponent(p.id) + "/install");
+  if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+  toast(p.name + " installed.");
+  settingsRefreshTabs();
+  return true;
+}
+
+// pluginRemove asks first, then removes a plugin. Official plugins are
+// uninstalled (they can be installed again); third-party ones are deleted. It
+// reports whether the plugin is gone.
+async function pluginRemove(p) {
+  let ok;
+  if (p.official) {
+    const what = p.instances ? " Its " + p.instances + " account(s), their secrets, tool approvals and skill are deleted." : " Its skill is deleted.";
+    ok = await confirmDialog("Uninstall " + p.name + "?", "The plugin is removed from Falco." + what + " Past conversations keep their history.", "Uninstall", true);
+  } else {
+    ok = await confirmDialog("Delete " + p.name + "?", "This removes the plugin and its settings and accounts from Falco. Logs and audit history are kept.", "Delete", true);
+  }
+  if (!ok) return false;
+  const r = await api("DELETE", "/api/plugins/" + encodeURIComponent(p.id));
+  if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+  toast(p.name + (p.official ? " uninstalled." : " deleted."));
+  settingsRefreshTabs();
+  return true;
+}
+
+// pluginsTab lists the plugins in a table. Optional ones can be installed and
+// removed, required ones cannot be removed or switched off, and third-party
+// ones are added from a zip file after a review and deleted from their row. An
+// installed plugin has an Edit link to its own page (pluginPage).
 async function pluginsTab(box) {
   let gone = false;
   const draw = async () => {
     const d = await loadOr(box, "/api/plugins");
     if (!d || gone) return;
-    const one = (p) => recordCard({ title: p.name,
-      pills: [p.protected ? pill("Required", "info") : p.installed ? pill("Installed", "ok") : pill("Not installed"),
-        p.official ? pill("Official", "ok") : p.protected ? null : pill("Third party", "warn"),
-        p.outdated ? pill(p.outdated + (p.outdated === 1 ? " account needs an update" : " accounts need updates"), "warn") : null],
-      text: p.purpose, facts: ["Type: " + p.adapter, "version " + p.version].concat(p.author ? [byline(p)] : []),
-      actions: [p.protected ? null : p.installed ? (p.official ? button("Uninstall", () => uninstall(p), "small ghost danger", { "aria-label": "Uninstall " + p.name })
-          : button("Delete", () => remove(p), "small ghost danger", { "aria-label": "Delete " + p.name }))
-        : button("Install", () => install(p), "small primary", { "aria-label": "Install " + p.name })] });
+    const act = (p) => [
+      p.installed ? h("a", { class: "btn small ghost", href: PLUGIN_PAGE + encodeURIComponent(p.id), "aria-label": "Edit " + p.name }, "Edit") : null,
+      p.protected ? null : !p.installed ? button("Install", async () => { if (await pluginInstall(p)) draw(); }, "small primary", { "aria-label": "Install " + p.name })
+        : button(p.official ? "Uninstall" : "Delete", async () => { if (await pluginRemove(p)) draw(); }, "small ghost danger", { "aria-label": (p.official ? "Uninstall " : "Delete ") + p.name }),
+    ];
+    const table = dataTable([
+      { label: "Plugin", cls: "main", cell: (p) => [p.name, h("span", { class: "sub" }, pluginSub(p))] },
+      { label: "Installed", cell: (p) => [pluginInstalledPill(p), pluginUpdatePill(p)] },
+      { label: "Status", cell: (p) => pluginStatusPill(p) },
+      { label: "Actions", cls: "actions", cell: act },
+    ], d.plugins, { caption: "Plugins", pageSize: SETTINGS_PAGE });
     const file = h("input", { type: "file", accept: ".zip,application/zip", hidden: true, "aria-label": "Plugin zip file" });
     file.addEventListener("change", async () => {
       const f = file.files[0];
@@ -24,31 +83,87 @@ async function pluginsTab(box) {
       if (f && await reviewUpload(f)) { draw(); settingsRefreshTabs(); }
     });
     fill(box, h("section", { class: "section" },
-      sectionHead("Available plugins", "Required plugins are always installed. The others are added or removed here.",
+      sectionHead("Available plugins", "Required plugins are always installed and on. The others are added, switched off or removed here.",
         h("div", {}, button("Add a plugin", () => file.click(), "secondary"), file)),
-      d.plugins.length ? recordList(d.plugins, one, SETTINGS_PAGE) : emptyCard("tool", "No plugins available", "Plugins that Falco ships with will appear here.")));
+      d.plugins.length ? table : emptyCard("tool", "No plugins available", "Plugins that Falco ships with will appear here.")));
   };
-
-  async function install(p) {
-    const r = await api("POST", "/api/plugins/" + encodeURIComponent(p.id) + "/install");
-    if (!r.ok) toast(errMsg(r), "bad"); else toast(p.name + " installed.");
-    draw(); settingsRefreshTabs();
-  }
-  async function uninstall(p) {
-    const what = p.instances ? " Its " + p.instances + " account(s), their secrets, tool approvals and skill are deleted." : " Its skill is deleted.";
-    if (!await confirmDialog("Uninstall " + p.name + "?", "The plugin is removed from Falco." + what + " Past conversations keep their history.", "Uninstall", true)) return;
-    const r = await api("DELETE", "/api/plugins/" + encodeURIComponent(p.id));
-    if (!r.ok) toast(errMsg(r), "bad"); else toast(p.name + " uninstalled.");
-    draw(); settingsRefreshTabs();
-  }
-  async function remove(p) {
-    if (!await confirmDialog("Delete " + p.name + "?", "This removes the plugin and its settings and accounts from Falco. Logs and audit history are kept.", "Delete", true)) return;
-    const r = await api("DELETE", "/api/plugins/" + encodeURIComponent(p.id));
-    if (!r.ok) toast(errMsg(r), "bad"); else toast(p.name + " deleted.");
-    draw(); settingsRefreshTabs();
-  }
   await draw();
   return () => { gone = true; };
+}
+
+// pluginHelp lists what each of the plugin's settings means, from the help the
+// plugin gives for it. It is empty when the plugin documents none.
+function pluginHelp(p) {
+  const rows = (p.settings || []).filter((st) => st.help).map((st) => [st.label || st.name, st.help]);
+  return rows.length ? settingsFacts(rows) : null;
+}
+
+// pluginPage is a plugin's own page, #/settings/plugins/<id>: what it is, what
+// it may use, its accounts with a link to the adapter page where they are set
+// up, a switch to turn the whole plugin on or off, and removal. Per-account
+// settings stay on the adapter's page. The adapter page comes from
+// /api/adapters by the plugin's adapter, never by plugin.
+async function pluginPage(box, id) {
+  const back = h("a", { class: "btn small ghost", href: "#/settings/plugins" }, "Back to all plugins");
+  const [list, pages] = await Promise.all([loadOr(box, "/api/plugins"), api("GET", "/api/adapters")]);
+  if (!list) return;
+  const p = list.plugins.find((x) => x.id === id && x.installed);
+  if (!p) {
+    box.replaceChildren(h("div", { class: "stack-lg" }, back, h("p", { class: "notice warn", role: "status" }, "This plugin is not installed.")));
+    return;
+  }
+  document.title = p.name + " · Plugins · Settings · Falco";
+  const page = (pages.ok ? pages.data.adapters || [] : []).find((a) => a.adapter === p.adapter);
+  const pageLink = page ? h("a", { class: "btn", href: "#/settings/" + page.id }, "Open " + page.title) : null;
+  const repo = p.repo ? safeRepo(p.repo) : null;
+  const facts = [["Type", p.adapter], ["Version", p.version], ["Source", p.official ? "Ships with Falco" : "Added by you"]];
+  if (p.author) facts.push(["Maker", byline(p)]);
+  if (p.licence) facts.push(["Licence", p.licence]);
+  if (repo) facts.push(["Code", h("a", { href: repo, target: "_blank", rel: "noopener noreferrer" }, repo)]);
+  if (p.published) facts.push(["Published", p.published]);
+  const status = h("span", {});
+  const showStatus = () => status.replaceChildren(pluginInstalledPill(p), pluginStatusPill(p));
+  showStatus();
+
+  const setEnabled = async (want) => {
+    const n = p.accounts.length;
+    const ok = want
+      ? await confirmDialog("Turn on " + p.name + "?", "Its accounts work again, each as switched on or off before. The agent gets its tools back.", "Turn on", false)
+      : await confirmDialog("Turn off " + p.name + "?", "Its " + (n === 1 ? "account stops" : n ? n + " accounts stop" : "accounts stop") + " working and the agent loses the tools it gives. Nothing is deleted, and turning it on again restores everything.", "Turn off", true);
+    if (!ok) return false;
+    const r = await api("PUT", "/api/plugins/" + encodeURIComponent(p.id) + "/enabled", { enabled: want });
+    if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+    p.enabled = want;
+    showStatus();
+    toast(p.name + (want ? " turned on." : " turned off."));
+    return true;
+  };
+  const sw = switchEl("Enabled", p.enabled !== false, setEnabled, ["Off", "On"]);
+
+  const accounts = p.accounts.length
+    ? dataTable([
+      { label: "Account", cls: "main", cell: (a) => a.name },
+      { label: "Update", cell: (a) => a.outdated ? pill("Needs an update", "warn") : null },
+    ], p.accounts, { caption: "Accounts of " + p.name, pageSize: SETTINGS_PAGE })
+    : h("p", { class: "hint" }, page ? "No accounts yet. Add one on the " + page.title + " page." : "No accounts yet.");
+  const removeText = p.official ? "Uninstalling removes the plugin and its accounts, secrets, tool approvals and skill from Falco. You can install it again later."
+    : "Deleting removes the plugin, its settings and its accounts from Falco. Logs and audit history are kept.";
+
+  fill(box, h("div", { class: "stack-lg" }, back,
+    card({ title: p.name, status, body: [h("p", {}, p.purpose), settingsFacts(facts)] }),
+    p.protected ? null : card({ title: "Availability", body: settingRow("Enabled",
+      "Off stops every account of this plugin and hides its tools from the agent. Accounts and settings are kept.", sw.el) }),
+    p.protected ? h("p", { class: "notice info", role: "status" }, "This plugin is required, so it is always on and cannot be removed.") : null,
+    card({ title: "Allowed to use", hint: "What this plugin may reach or keep. It can do nothing else.",
+      body: (p.permissions || []).length ? reviewTable(p.permissions) : h("p", { class: "hint" }, "This plugin asks for no special access.") }),
+    card({ title: "Accounts", hint: pluginUpdatePill(p) ? "Some accounts need an update. Open the accounts page to apply it." : "Each account is set up and switched on its own page.",
+      body: [accounts, pageLink ? h("div", {}, pageLink) : null] }),
+    card({ title: "How to use it", body: [
+      page ? h("p", {}, page.lede) : null,
+      pluginHelp(p) ? h("div", {}, h("p", { class: "hint" }, "What its settings mean:"), pluginHelp(p)) : null,
+      !page && !pluginHelp(p) ? h("p", { class: "hint" }, "This plugin gives no extra instructions.") : null] }),
+    p.protected ? null : card({ title: p.official ? "Uninstall" : "Delete", hint: removeText,
+      foot: button(p.official ? "Uninstall" : "Delete", async () => { if (await pluginRemove(p)) location.hash = "#/settings/plugins"; }, "ghost danger", { "aria-label": (p.official ? "Uninstall " : "Delete ") + p.name }) })));
 }
 
 // byline shows "by Author" on a plugin card; the name links to the author's

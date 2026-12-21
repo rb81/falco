@@ -26,6 +26,10 @@ func (TargetPolicy) InspectTarget(settings map[string]any) (files.TargetSpec, er
 	rawPort, portOK := targetPort(settings["port"])
 	root, rootOK := settings["root"].(string)
 	serverRoot, serverRootOK := settings["server_root"].(string)
+	if raw, present := settings["server_root"]; !present || raw == nil || raw == "" {
+		// An empty account root means the login is not confined to a folder, so the whole server is the boundary.
+		serverRoot, serverRootOK = "/", true
+	}
 	pin, pinOK := "", true
 	if raw, present := settings[hostKeySetting]; present {
 		pin, pinOK = raw.(string)
@@ -64,7 +68,17 @@ func (TargetPolicy) ObservePeerIdentity(ctx context.Context, endpoint string, al
 }
 
 // PinPeerIdentity returns a copy of the settings with one confirmed fingerprint saved as the host-key pin.
+// An empty identity removes the saved pin, which is how a changed server address forgets the old fingerprint.
 func (TargetPolicy) PinPeerIdentity(settings map[string]any, identity string) (map[string]any, error) {
+	if identity == "" {
+		cleared := make(map[string]any, len(settings))
+		for key, value := range settings {
+			if key != hostKeySetting {
+				cleared[key] = value
+			}
+		}
+		return cleared, nil
+	}
 	if err := canonicalFingerprint(identity); err != nil {
 		return nil, err
 	}

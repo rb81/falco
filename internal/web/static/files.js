@@ -9,94 +9,6 @@ function ownerFileSize(n) {
   return n + " bytes";
 }
 
-// fileEndpointRiskNotice keeps the backend-declared concurrency risk visible.
-function fileEndpointRiskNotice(target, id) {
-  const notices = [];
-  if (target.non_atomic_mutations) {
-    notices.push(h("p", { class: "notice warn", id }, "Another device could change a file after Falco checks it but before an edit, move or delete. Falco could overwrite or remove those newer changes."));
-  }
-  if (target.requires_create_only_write_confirmation) {
-    notices.push(h("p", { class: "notice info" }, target.create_only_writes_accepted
-      ? "Create-only permission is enabled. Agent text writes and file uploads depend on this account's current capabilities."
-      : "Create-only permission is off. Supported file creation requires separate approval."));
-  }
-  return notices.length ? h("div", { class: "stack" }, notices) : null;
-}
-
-// revokeFileEndpoint removes any endpoint approval without removing the account.
-async function revokeFileEndpoint(account, note, control) {
-  const confirmed = await confirmDialog("Revoke endpoint approval",
-    "If this account has an endpoint approval, it will be removed. You must review and approve the endpoint again before connecting. Turning the account off does not revoke approval.",
-    "Revoke approval", true);
-  if (!confirmed) return false;
-  const url = "/api/file-accounts/" + encodeURIComponent(account.id) + "/endpoint-revoke";
-  const result = await busy(control, "Revoking…", () => api("POST", url, { confirm: true }));
-  if (!result.ok) { failIn(note, errMsg(result)); return false; }
-  toast("Endpoint approval cleared, if one existed.");
-  return true;
-}
-
-// reviewFileEndpoint shows only server-derived facts and records separate choices.
-// note is an optional slot for failures. onlyPeer opens the review only when the server's fingerprint must be confirmed.
-// It returns true when the owner approved the endpoint.
-async function reviewFileEndpoint(account, note, onlyPeer) {
-  const base = "/api/file-accounts/" + encodeURIComponent(account.id);
-  const result = await api("GET", base + "/endpoint-review");
-  if (!result.ok) { if (note) failIn(note, errMsg(result)); else toast(errMsg(result), "bad"); return false; }
-  const target = result.data;
-  if (onlyPeer && !target.requires_peer_confirmation) return false;
-  const approved = await openDialog("Review endpoint for " + account.name, (close) => {
-    const out = slotEl();
-    const network = select([
-      { value: "", label: "Choose…" },
-      { value: "no", label: "Do not allow private networks" },
-      { value: "yes", label: "Allow private networks" },
-    ], "", null, "Private network access");
-    const trust = checkbox("I approve this endpoint and its displayed root.", false);
-    const peer = target.peer_identity ? checkbox("I confirm this fingerprint is the server's.", false) : null;
-    const jail = target.requires_server_jail ? checkbox("I confirm that the server independently enforces the displayed server root as a file boundary.", false) : null;
-    const externalChange = target.non_atomic_mutations ? checkbox("I understand and accept this risk for this endpoint.", false) : null;
-    const createOnly = target.requires_create_only_write_confirmation
-      ? checkbox("I independently verified this server honors exclusive-create requests. Enable supported creation of new files.", false) : null;
-    const riskID = externalChange ? nextId("file-risk") : null;
-    if (externalChange) externalChange.box.setAttribute("aria-describedby", riskID);
-    const createOnlyID = createOnly ? nextId("file-create-only") : null;
-    if (createOnly) createOnly.box.setAttribute("aria-describedby", createOnlyID);
-    const save = h("button", { type: "submit", class: "btn primary" }, "Approve endpoint");
-    const form = h("form", { class: "dialog-body" },
-      h("p", { class: "hint" }, target.approved ? "This target is currently approved. Changes to its target require a new approval." : "Review these server-provided details. Changes to the target require a new approval."),
-      !target.approved && target.peer_identity ? h("p", { class: "hint" }, "Falco read this fingerprint from the server for this review. Nothing is saved until you approve the endpoint.") : null,
-      settingsFacts([["Host", target.host], ["Port", String(target.port)], ["Root on server", target.root],
-        ["Server-enforced root", target.server_root || "Not reported"],
-        ["Peer identity", target.peer_identity || "Not applicable or not reported"]]),
-      field("Private network access", network.el, "Choose whether this endpoint may connect to private addresses."),
-      jail ? h("p", { class: "notice warn" }, "Falco cannot verify the server's own file boundary. Confirm it only if you have verified it.") : null,
-      fileEndpointRiskNotice(target, riskID), externalChange ? externalChange.el : null,
-      createOnly ? h("p", { class: "notice warn", id: createOnlyID }, "Falco cannot test exclusive-create behavior. If the server ignores this request, creating a file could overwrite an existing one. This separate opt-in may allow the agent to create text files and the owner to upload files, where supported.") : null,
-      createOnly ? createOnly.el : null,
-      peer ? peer.el : null, jail ? jail.el : null, trust.el, out,
-      dialogFoot(button("Cancel", () => close(false), "ghost"), save));
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (!network.value || !trust.box.checked || (peer && !peer.box.checked) || (jail && !jail.box.checked) || (externalChange && !externalChange.box.checked)) {
-        failIn(out, "Choose a network policy and confirm each required item.");
-        return;
-      }
-      const request = { review_id: target.review_id, allow_private_network: network.value === "yes",
-        confirm_peer_identity: !!peer && peer.box.checked, peer_identity: target.peer_identity || "",
-        confirm_server_jail: !!jail && jail.box.checked,
-        accept_non_atomic_mutations: !!externalChange && externalChange.box.checked,
-        accept_create_only_writes: !!createOnly && createOnly.box.checked, approve: true };
-      const saved = await busy(save, "Approving…", () => api("POST", base + "/endpoint-approval", request));
-      if (!saved.ok) { failIn(out, errMsg(saved)); return; }
-      close(true);
-    });
-    return form;
-  });
-  if (approved) { if (note) setSlot(note); toast("Endpoint approved."); }
-  return !!approved;
-}
-
 // filesView browses one account with opaque folder references and bounded pages.
 async function filesView(root) {
   let gone = false, generation = 0, accounts = [], selected = "", folder = "", cursor = "";
@@ -110,7 +22,7 @@ async function filesView(root) {
   upload.disabled = true;
   root.replaceChildren(h("div", { class: "page" },
     pageHead("Files", "Browse files in an account. These are separate from the Library.", upload),
-    h("p", { class: "notice info" }, "The account access level applies to both your actions here and the agent's actions."),
+    h("p", { class: "notice info" }, "Your access here follows the account's access level, set in Settings > File accounts."),
     notice, options, accessNote, contents, picker));
 
   // error keeps a failure visible rather than reporting an empty listing.
@@ -343,7 +255,7 @@ async function filesView(root) {
     canDelete = !!account && account.access === "full";
     setSlot(accessNote, !canWrite
       ? h("p", { class: "notice info" }, "This account is read-only for you and the agent. Change its access level in File accounts to allow changes.")
-      : !canUpload ? h("p", { class: "notice info" }, "Binary uploads are unavailable for this account. Approve its endpoint if required, or use an account with upload support.") : null);
+      : !canUpload ? h("p", { class: "notice info" }, "Binary uploads are unavailable for this account. Use an account with upload support.") : null);
     browse();
   };
   const choice = select(accounts.map((a) => ({ value: a.id, label: a.name })), selected, change, "File account");

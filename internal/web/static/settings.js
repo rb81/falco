@@ -20,7 +20,7 @@ const AGENT_TABS = [
   { id: "skills", label: "Skills", icon: "book", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
 ];
 const SYSTEM_TABS = [
-  { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it, or add a third-party plugin from a zip file after reviewing it. Removing a plugin deletes its accounts, secrets and skill from Falco, and its settings page goes with it when it was the last of its kind. Required plugins cannot be removed.", build: pluginsTab, raw: "/api/plugins" },
+  { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it, or add a third-party plugin from a zip file after reviewing it. Removing a plugin deletes its accounts, secrets and skill from Falco, and its settings page goes with it when it was the last of its kind. Required plugins cannot be removed.", build: pluginsTab, detail: pluginPage, raw: "/api/plugins" },
   { id: "usage", label: "Usage", icon: "chart", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
   { id: "search", label: "Search index", icon: "layers", lede: "How Falco finds things in everything it stores. Search by meaning runs on this computer with a model you download once; your text is never sent to another service.", build: searchTab, raw: "/api/embeddings" },
   { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
@@ -28,7 +28,7 @@ const SYSTEM_TABS = [
 
 // The drawing routine for each page layout an adapter can ask for. "accounts"
 // is generic: its forms come from the settings each plugin declares.
-const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab };
+const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab, storage: fileAccountsTab };
 
 // adapterTab turns a page the server describes into a tab. Its notices show at
 // the top (the accounts layout also keeps them current as accounts change).
@@ -43,7 +43,7 @@ function adapterTab(page) {
     if (!draw) { box.replaceChildren(errorNote("This page cannot be shown by this version of Falco.")); return; }
     const body = h("div", {});
     box.replaceChildren(page.notices.length ? h("div", { class: "stack-lg" }, noticeEls(page.notices), body) : body);
-    return draw(body);
+    return draw(body, page);
   };
   return { id: page.id, label: page.title, icon: page.icon, lede: page.lede, build, raw: page.raw };
 }
@@ -58,8 +58,10 @@ function settingsTabs(pages) {
 // removed. The settings screen sets it while it is open.
 let settingsRefreshTabs = async () => {};
 
-// settingsView builds the tabbed settings screen into root. tabId picks the open tab.
-async function settingsView(root, tabId) {
+// settingsView builds the tabbed settings screen into root. tabId picks the open
+// tab. sub is an optional third address part (#/settings/<tab>/<sub>) for a tab
+// that has a detail page, such as one plugin; the tab's own title stays on top.
+async function settingsView(root, tabId, sub) {
   const pagesReply = await api("GET", "/api/adapters");
   let tabs = settingsTabs(pagesReply.ok ? pagesReply.data.adapters || [] : []);
   const tab = tabs.find((t) => t.id === tabId) || tabs[0];
@@ -109,7 +111,8 @@ async function settingsView(root, tabId) {
   updatesNotice(updates);
   let cleanup = null;
   try {
-    if (!tab.raw) cleanup = await tab.build(body);
+    if (sub && tab.detail) cleanup = await tab.detail(body, sub);
+    else if (!tab.raw) cleanup = await tab.build(body);
     else {
       // Pages with technical data get a second tab for it, so the first stays simple.
       body.replaceChildren(subTabs([

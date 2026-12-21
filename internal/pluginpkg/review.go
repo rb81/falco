@@ -259,6 +259,14 @@ func permissionRows(m *pluginmeta.Metadata, add func(string, string, ...any)) []
 	return rows
 }
 
+// Permissions lists, in plain words, what an installed plugin may use. It is
+// the same table the upload review shows, without the findings, for the
+// plugin's page in Settings.
+func Permissions(m *pluginmeta.Metadata) []Row {
+	rows := permissionRows(m, func(string, string, ...any) {})
+	return append(rows, recordRows(m.Records)...)
+}
+
 // destSetting returns the setting a destination reads its address from.
 func destSetting(d pluginmeta.Destination) string {
 	if d.FromSetting != nil {

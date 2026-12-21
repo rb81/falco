@@ -139,6 +139,12 @@ ones only if the user already installed them; everything else is offered in
   while a model role still uses one of its instances. After a successful
   uninstall the web handler revokes the instances' tool approvals. Per-tool skill copies are pruned on the
   next tool sync.
+- `SetPluginEnabled(ctx, id, on)` and `PluginEnabled` switch a whole plugin. A
+  plugin is on unless `plugin_state` says otherwise. The instance query returns
+  `Enabled = instance switch AND plugin switch`, so every `inst.Enabled` check
+  honours it, while the instance's own switch is left alone and turning the
+  plugin on again restores it. Protected plugins cannot be switched off
+  (`ErrConflict`); `Uninstall` deletes the state row.
 - Past conversations, results and logs may still mention the plugin; no code or
   plugin-owned data remains.
 - Adapters find plugins by the `adapter` field, never by id. Inference and MCP

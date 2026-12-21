@@ -115,9 +115,6 @@ func (s *Server) ownerFileRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/managed-files/retained", s.ownerRetained)
 	m.HandleFunc("POST /api/managed-files/retained/{root}/recover", s.ownerRecover)
 	m.HandleFunc("POST /api/managed-files/retained/{root}/cleanup", s.ownerCleanup)
-	m.HandleFunc("GET /api/file-accounts/{id}/endpoint-review", s.fileEndpointReview)
-	m.HandleFunc("POST /api/file-accounts/{id}/endpoint-approval", s.fileEndpointApproval)
-	m.HandleFunc("POST /api/file-accounts/{id}/endpoint-revoke", s.fileEndpointRevoke)
 }
 
 // ownerMove moves or renames a file using only scoped references and a name.

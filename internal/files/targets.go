@@ -43,13 +43,27 @@ var (
 	ErrPeerNotAllowed = errors.New("files: remote server address is not allowed")
 	// ErrPeerIdentityMismatch means the server's identity differs from the saved fingerprint.
 	ErrPeerIdentityMismatch = errors.New("files: remote server identity does not match the saved fingerprint")
+	// ErrPeerNotFound means the server answered but the configured folder does not exist there.
+	ErrPeerNotFound = errors.New("files: remote folder was not found")
+	// ErrPeerBadResponse means the server answered in a way this backend cannot use.
+	ErrPeerBadResponse = errors.New("files: remote server gave an unusable answer")
 )
+
+// PeerStatusError is a bad-response failure that carries the server's numeric HTTP status and nothing else.
+type PeerStatusError struct{ Code int }
+
+// Error returns a bounded message holding only the status code.
+func (e *PeerStatusError) Error() string { return fmt.Sprintf("%s: HTTP %d", ErrPeerBadResponse, e.Code) }
+
+// Is makes a PeerStatusError match ErrPeerBadResponse.
+func (e *PeerStatusError) Is(target error) bool { return target == ErrPeerBadResponse }
 
 // IsPeerFailure reports whether err is one of the fixed remote-server categories that are safe to show the owner.
 func IsPeerFailure(err error) bool {
 	for _, category := range []error{
 		ErrPeerUnreachable, ErrPeerTimeout, ErrPeerAuthFailed,
 		ErrPeerUnsupported, ErrPeerNotAllowed, ErrPeerIdentityMismatch,
+		ErrPeerNotFound, ErrPeerBadResponse,
 	} {
 		if errors.Is(err, category) {
 			return true

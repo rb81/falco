@@ -44,15 +44,11 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   const box = w.document.createElement("div");
   w.document.body.append(box);
   await w.pluginsTab(box);
-  check(!box.querySelector("table") && box.querySelectorAll(".record").length === 3, "plugins are cards");
-  const alpha = box.querySelectorAll(".record")[0];
-  check(/long purpose sentence .* shown in full/.test(text(alpha)) && /2 accounts need updates/.test(text(alpha)) && btns(alpha).length === 0, "built-in plugin shows its full purpose and no install action");
-  check(btns(box.querySelectorAll(".record")[1]).join() === "Install", "install action");
-
-  check(/Third party/.test(text(box.querySelectorAll(".record")[2])) && /Official/.test(text(box.querySelectorAll(".record")[0])), "origin pills");
-  const by = box.querySelectorAll(".record")[2].querySelector(".meta a");
-  check(by && by.textContent === "Ada" && by.getAttribute("href") === "https://example.com/ada" && by.getAttribute("rel") === "noopener noreferrer", "author name links to the author page");
-  check(btns(box.querySelectorAll(".record")[2]).join() === "Delete", "third-party card offers Delete");
+  const pluginRows = box.querySelectorAll("tbody tr");
+  check(box.querySelector("table") && pluginRows.length === 3, "plugins are a table");
+  check(/2 accounts need updates/.test(text(pluginRows[0])) && btns(pluginRows[0]).length === 0, "required plugin shows its update signal and no remove action");
+  check(btns(pluginRows[1]).join() === "Install", "install action");
+  check(btns(pluginRows[2]).join() === "Delete" && /third party/.test(text(pluginRows[2])), "third-party row offers Delete");
 
   // Upload review: blocked packages offer only Close; others install or discard.
   w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };

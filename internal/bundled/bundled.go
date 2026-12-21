@@ -102,7 +102,7 @@ var SFTPFiles = `/*
 ---
 id: sftp-files
 name: SFTP files
-version: 1.1.1
+version: 1.2.0
 adapter: files
 backend: sftp
 purpose: Read files from one host-approved SFTP account root.
@@ -128,10 +128,9 @@ settings:
     type: string
     required: true
   - name: server_root
-    label: Server-enforced account root
-    help: The remote account must be jailed to this directory.
+    label: Account root (optional)
+    help: Leave empty unless your server locks this login to a single folder. Then enter that folder.
     type: string
-    required: true
   - name: username
     label: Username
     type: string
