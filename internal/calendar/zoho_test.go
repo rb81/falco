@@ -33,8 +33,9 @@ import (
 
 // fakeAccounts is a fake Zoho Accounts server: token endpoint and user info.
 type fakeAccounts struct {
-	mu     sync.Mutex
-	grants []string
+	mu           sync.Mutex
+	grants       []string
+	profileFails bool
 }
 
 func (f *fakeAccounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +69,14 @@ func (f *fakeAccounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"error":"unsupported_grant_type"}`)
 		}
 	case r.Method == http.MethodGet && r.URL.Path == "/oauth/user/info":
+		f.mu.Lock()
+		fails := f.profileFails
+		f.mu.Unlock()
+		if fails {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"INVALID_OAUTHSCOPE"}`)
+			return
+		}
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer zoho-access-") {
 			w.WriteHeader(http.StatusUnauthorized)
 			fmt.Fprint(w, `{"error":"invalid_token"}`)
@@ -128,6 +137,8 @@ func (f *fakeZohoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		uid := fmt.Sprintf("evt-%d@zoho.com", f.next)
 		data["uid"] = uid
 		data["etag"] = fmt.Sprintf("e%d", f.next)
+		// Zoho names the account as organizer on events it stores.
+		data["organizer"] = "me@example.com"
 		f.events[uid] = data
 		f.lastCreate = data
 		json.NewEncoder(w).Encode(map[string]any{"events": []map[string]any{data}})
@@ -184,14 +195,14 @@ func (f *fakeZohoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // zohoFixture bundles the stores, the fake servers and a connected instance.
 type zohoFixture struct {
-	accounts *fakeAccounts
-	zoho     *fakeZohoAPI
+	accounts    *fakeAccounts
+	zoho        *fakeZohoAPI
 	accountsSrv *httptest.Server
 	zohoSrv     *httptest.Server
-	store    *plugins.Store
-	client   *Client
-	db       *sql.DB
-	contacts *contacts.Store
+	store       *plugins.Store
+	client      *Client
+	db          *sql.DB
+	contacts    *contacts.Store
 }
 
 func newZohoFixture(t *testing.T, connect bool) *zohoFixture {
@@ -419,6 +430,81 @@ func TestZohoNotConnected(t *testing.T) {
 	_, err := f.exec(t, OpListCalendars, `{}`)
 	if !errors.Is(err, ErrAuth) {
 		t.Fatalf("want ErrAuth, got %v", err)
+	}
+}
+
+// TestZohoForeignOrganizer checks the ownership gate with a real per-event
+// organizer: an event organized by someone else refuses attendee changes with
+// the not-organizer error, while plain reads still work.
+func TestZohoForeignOrganizer(t *testing.T) {
+	f := newZohoFixture(t, true)
+	f.zoho.mu.Lock()
+	f.zoho.next++
+	f.zoho.events["evt-9@zoho.com"] = map[string]any{
+		"uid":       "evt-9@zoho.com",
+		"etag":      "e9",
+		"title":     "Theirs",
+		"organizer": "other@example.com",
+		"dateandtime": map[string]any{
+			"start": "20261222T100000Z", "end": "20261222T103000Z", "timezone": "UTC",
+		},
+		"attendees": []map[string]any{{"email": "me@example.com", "status": "accepted"}},
+	}
+	f.zoho.mu.Unlock()
+	approveZoho(t, f, "ann@example.com")
+
+	id := "/zoho/cal-1/events/evt-9%40zoho.com"
+	// Reading works and shows the real organizer.
+	back := payload(t, f.mustExec(t, OpGetEvent, `{"id":"`+id+`"}`))
+	if back["event"].(map[string]any)["organizer"] != "other@example.com" {
+		t.Fatalf("organizer: %v", back)
+	}
+	// Changing attendees is refused as an authorization failure.
+	_, err := f.exec(t, OpUpdateEvent, `{"id":"`+id+`","changes":{"attendees":[{"email":"ann@example.com"}]}}`)
+	if !errors.Is(err, ErrNotOrganizer) {
+		t.Fatalf("want ErrNotOrganizer, got %v", err)
+	}
+	// A plain title change does not need ownership.
+	out := payload(t, f.mustExec(t, OpUpdateEvent, `{"id":"`+id+`","changes":{"title":"Renamed"}}`))
+	if out["event"].(map[string]any)["title"] != "Renamed" {
+		t.Fatalf("title update: %v", out)
+	}
+}
+
+// TestZohoProfileScopeMissing checks the failure mode when the grant lacks the
+// aaaserver.profile.READ scope: event reads keep working (the organizer comes
+// from the event JSON), but inviting fails with an auth error that tells the
+// user to reconnect.
+func TestZohoProfileScopeMissing(t *testing.T) {
+	f := newZohoFixture(t, true)
+	f.accounts.mu.Lock()
+	f.accounts.profileFails = true
+	f.accounts.mu.Unlock()
+
+	// Reads work: create without attendees needs no probe, and the organizer
+	// comes from the event JSON.
+	created := payload(t, f.mustExec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Readable","start":"2026-12-22T10:00:00Z","end":"2026-12-22T10:30:00Z"}`))
+	id := created["event"].(map[string]any)["id"].(string)
+	back := payload(t, f.mustExec(t, OpGetEvent, `{"id":"`+id+`"}`))
+	if back["event"].(map[string]any)["organizer"] != "me@example.com" {
+		t.Fatalf("organizer without profile scope: %v", back)
+	}
+	list := payload(t, f.mustExec(t, OpListEvents,
+		`{"calendar_id":"/zoho/cal-1","start":"2026-12-01","end":"2026-12-31"}`))
+	if len(list["events"].([]any)) != 1 {
+		t.Fatalf("list without profile scope: %v", list)
+	}
+
+	// Inviting fails with an auth error carrying the reconnect instruction.
+	approveZoho(t, f, "ann@example.com")
+	_, err := f.exec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Invite","start":"2026-12-22T14:00:00Z","end":"2026-12-22T14:30:00Z","attendees":[{"email":"ann@example.com"}]}`)
+	if !errors.Is(err, ErrAuth) {
+		t.Fatalf("want ErrAuth for inviting without the profile scope, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "aaaserver.profile.READ") {
+		t.Fatalf("error does not name the missing scope: %v", err)
 	}
 }
 

@@ -193,8 +193,13 @@ Known limits:
 - Recurrence rules and event status are not mapped: recurrence and status
   writes are refused, and listed events do not show their rule.
 - Attendee names are not written (Zoho takes addresses only); replies are read.
-- All times are normalized to UTC; the API does not name a per-event organizer,
-  so events report the connected account as organizer.
+- All times are normalized to UTC.
+- The organizer is read from the event JSON (Zoho names it per event). The
+  Accounts profile call is used only by the scheduling probe and needs the
+  `aaaserver.profile.READ` scope in the grant — the app's Connect consent URL
+  requests it automatically. A grant without it (for example one made from an
+  older manual URL) still reads and writes events, but inviting fails with a
+  reconnect instruction; press Connect on the account card to re-authorize.
 - Tested against a fake Zoho server, not the live API.
 
 Provider notes (checked December 2026): Fastmail works with

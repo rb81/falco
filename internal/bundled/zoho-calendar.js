@@ -2,7 +2,7 @@
 ---
 id: zoho-calendar
 name: Zoho Calendar
-version: 1.0.0
+version: 1.0.1
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-21"
@@ -105,8 +105,9 @@ skill: |
 // Known limits, kept simple on purpose: recurrence rules and event status are
 // not exposed by this API mapping (recurrence writes are refused), attendee
 // names are not written (Zoho takes addresses only), all times are normalized
-// to UTC, and the organizer is reported as the connected account because the
-// API does not name one per event.
+// to UTC, and the organizer is read from the event JSON (Zoho names it per
+// event). The Accounts profile call is used only by the scheduling probe and
+// needs the aaaserver.profile.READ scope in the grant.
 //
 // Errors are thrown with a stable prefix the adapter maps to a clear error:
 //   cal_auth:, cal_not_found:, cal_conflict:, cal_unsupported:, cal_malformed:,
@@ -260,8 +261,12 @@ function responseWord(status) {
   return 'needs_action';
 }
 
-// accountEmail reads the connected account's address from Zoho Accounts. The
-// result is cached for the lifetime of the script realm.
+// accountEmail reads the connected account's address from Zoho Accounts. Only
+// the scheduling probe needs it (to know which address is the user's own for
+// the ownership check); event reads take the organizer from the event JSON.
+// The result is cached for the lifetime of the script realm. The grant must
+// include the aaaserver.profile.READ scope, which the app's Connect consent
+// URL requests; a grant without it fails here with a reconnect instruction.
 let cachedEmail = '';
 async function accountEmail(req) {
   if (cachedEmail) return cachedEmail;
@@ -278,7 +283,7 @@ async function accountEmail(req) {
     fail('server', 'could not read the account profile: ' + short(String(e && e.message || e), 120));
   }
   if (res.status !== 200) {
-    fail('auth', 'could not read the account profile (HTTP ' + res.status + '); check the oauth scope includes aaaserver.profile.READ');
+    fail('auth', 'could not read the account profile (HTTP ' + res.status + '); reconnect the account with the Connect button so the grant includes the aaaserver.profile.READ scope');
   }
   let data = {};
   try {
@@ -307,9 +312,11 @@ async function accountEmail(req) {
   return email;
 }
 
-// toEvent converts one Zoho event JSON object into the neutral shape. Returns
-// null when the event has no usable start.
-async function toEvent(req, calUid, e) {
+// toEvent converts one Zoho event JSON object into the neutral shape. The
+// organizer comes from the event itself (Zoho names it per event), so reading
+// events never depends on the Accounts profile call. Returns null when the
+// event has no usable start.
+function toEvent(calUid, e) {
   const uid = String(e.uid || e.id || '');
   if (!uid) return null;
   const dt = e.dateandtime || {};
@@ -341,7 +348,7 @@ async function toEvent(req, calUid, e) {
     recurrence: '',
     status: String(e.status || '').toLowerCase() === 'cancelled' ? 'cancelled' : '',
     etag: String(e.etag || ''),
-    organizer: await accountEmail(req),
+    organizer: String(e.organizer || e.createdby || '').trim().toLowerCase(),
     attendees,
   };
 }
@@ -393,7 +400,7 @@ async function list_events(req) {
   const events = [];
   let truncated = false;
   for (const e of (data.events || [])) {
-    const ev = await toEvent(req, calUid, e);
+    const ev = toEvent(calUid, e);
     if (!ev) continue;
     if (events.length >= limit) { truncated = true; break; }
     events.push(ev);
@@ -405,7 +412,7 @@ async function list_events(req) {
 async function get_event(req) {
   const ref = decodeEventRef(req.id);
   const data = await api(req, 'GET', eventPath(ref.cal, ref.event), '');
-  const ev = await toEvent(req, ref.cal, firstEvent(data, false));
+  const ev = toEvent(ref.cal, firstEvent(data, false));
   if (!ev) fail('malformed', 'the event has no valid start time');
   return { event: ev };
 }
@@ -432,7 +439,7 @@ async function create_event(req) {
   }
   const query = encodeQuery([['eventdata', encodeURIComponent(JSON.stringify(eventData))]]);
   const data = await api(req, 'POST', '/calendars/' + zohoSegment(calUid) + '/events', query);
-  const created = await toEvent(req, calUid, firstEvent(data, true));
+  const created = toEvent(calUid, firstEvent(data, true));
   if (!created) fail('malformed', 'the created event has no valid start time');
   return { event: created };
 }
@@ -471,7 +478,7 @@ async function update_event(req) {
   }
   const query = encodeQuery([['eventdata', encodeURIComponent(JSON.stringify(eventData))]]);
   const data = await api(req, 'PUT', eventPath(ref.cal, ref.event), query);
-  const updated = await toEvent(req, ref.cal, firstEvent(data, true));
+  const updated = toEvent(ref.cal, firstEvent(data, true));
   if (!updated) fail('malformed', 'the updated event has no valid start time');
   return { event: updated };
 }
