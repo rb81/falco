@@ -590,3 +590,30 @@ func TestMutationPreflightDenialsRemainDefinitive(t *testing.T) {
 	default:
 	}
 }
+
+// TestListSkipsEntryWithUnusableName checks one entry this client cannot name does not break the whole
+// folder: the usable entry is still listed.
+func TestListSkipsEntryWithUnusableName(t *testing.T) {
+	const response = `<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/.hidden..</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/bad%0Aname</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/good.txt</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`
+	backend, _ := testBackend(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = io.WriteString(w, response)
+	}))
+	listing, err := backend.List(context.Background(), "", MaxListEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range listing.Entries {
+		found = found || e.Name == "good.txt"
+	}
+	if !found {
+		t.Fatalf("good.txt missing: %#v", listing.Entries)
+	}
+}

@@ -23,7 +23,7 @@ var WebDAVFiles = `/*
 ---
 id: webdav-files
 name: WebDAV files
-version: 1.1.0
+version: 1.1.1
 adapter: files
 backend: webdav
 purpose: Provide fixed file operations in one host-approved HTTPS WebDAV collection.
@@ -36,7 +36,7 @@ permissions:
 settings:
   - name: root_url
     label: Server address
-    help: Your WebDAV server, for example webdav.example.com. Add a folder after it (webdav.example.com/Files) to use only that folder; leave it off to use the server's default.
+    help: Your WebDAV server, for example webdav.example.com. Add a folder after it (webdav.example.com/Files) to use only that folder. Some providers start in a read-only top level and give a separate address for your own files (for FastMail, use myfiles.fastmail.com).
     type: url
     required: true
   - name: username

@@ -28,6 +28,16 @@ individually for one method and exact path. `MOVE` additionally authorizes its
 exact destination under that same origin and root. Response `href` values are
 checked against the configured origin and root before becoming locators.
 
+A listing leaves out any entry whose name this client cannot use (for example a
+control character), so one odd entry does not hide the folder. Entries outside
+the root, or that could climb out of it, still fail the listing. When a file
+operation fails because of the server (login refused, folder missing, unusable
+answer), the fixed reason is kept in the error shown to the agent.
+
+Some providers open on a read-only top level and give another address for your
+own files; FastMail's `webdav.fastmail.com` lists every folder, while
+`myfiles.fastmail.com` starts inside My Files, so use that to read and write.
+
 In the app the single setting is the server address. A bare host such as
 `webdav.example.com` is accepted (the web layer adds `https://`; the address
 box is a plain text input so the browser does not refuse it). The connection

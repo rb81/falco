@@ -52,6 +52,11 @@ func parseListing(data []byte, requestURL string, root *url.URL, rootPath string
 	seen := make(map[string]struct{}, len(responses))
 	for _, response := range responses {
 		entry, isRoot, err := parseResponse(response, requestURL, root, rootPath)
+		if errors.Is(err, errUnusableName) {
+			// A real server may list an entry whose name this client cannot represent. Leaving that one
+			// entry out is safer than refusing the whole folder. Entries outside the root still fail.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +292,19 @@ func resolveHref(href, requestURL string, root *url.URL, rootPath string) (strin
 		return "", ErrMalformedResponse
 	}
 	path, ok := safeResponsePath(resolved)
-	if !ok || !pathWithinRoot(path, rootPath) {
+	if !ok {
+		// The entry is inside the server and the root by its decoded path but its name has a
+		// character this client refuses (a control character or a literal percent escape). It is
+		// skipped; anything that could climb out of the root stays an error.
+		decoded := resolved.Path
+		if pathWithinRoot(decoded, rootPath) && !strings.Contains(decoded, "..") &&
+			!strings.Contains(strings.ToLower(resolved.EscapedPath()), "%2f") &&
+			!strings.Contains(strings.ToLower(resolved.EscapedPath()), "%5c") {
+			return "", errUnusableName
+		}
+		return "", ErrMalformedResponse
+	}
+	if !pathWithinRoot(path, rootPath) {
 		return "", ErrMalformedResponse
 	}
 	rootComparable := strings.TrimSuffix(rootPath, "/")
@@ -307,7 +324,7 @@ func resolveHref(href, requestURL string, root *url.URL, rootPath string) (strin
 		return "", nil
 	}
 	if _, err := validateRelativePath(relative, false); err != nil {
-		return "", ErrMalformedResponse
+		return "", errUnusableName
 	}
 	return relative, nil
 }
@@ -443,3 +460,6 @@ func sortEntries(entries []Entry) {
 		return left < right
 	})
 }
+
+// errUnusableName marks a listed entry inside the root whose name is not a path this client can use.
+var errUnusableName = errors.New("filesdav: unsupported entry name")

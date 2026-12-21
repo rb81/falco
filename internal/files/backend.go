@@ -308,6 +308,11 @@ func (c *Client) Execute(ctx context.Context, _ string, tool toolpolicy.Tool, ar
 		if errors.Is(capabilityErr, ErrOutputTooLarge) {
 			return "", uncertainMutationFailure(tool.Name, errors.Join(ErrBackendOperation, cleanupErr))
 		}
+		if IsPeerFailure(capabilityErr) {
+			// These categories are fixed, safe texts (login rejected, folder not found, ...). Keeping one
+			// lets the owner and the agent see what to fix instead of a bare "operation failed".
+			return "", errors.Join(ErrBackendOperation, capabilityErr, cleanupErr)
+		}
 		return "", errors.Join(ErrBackendOperation, cleanupErr)
 	}
 	if callErr != nil {
