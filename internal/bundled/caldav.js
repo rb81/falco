@@ -2,7 +2,7 @@
 ---
 id: caldav
 name: CalDAV calendar
-version: 1.1.0
+version: 1.1.1
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-16"
