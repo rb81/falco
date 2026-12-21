@@ -61,6 +61,7 @@ type FileEndpointDecision struct {
 	ReviewID                 string `json:"review_id"`
 	AllowPrivateNetwork      *bool  `json:"allow_private_network"`
 	ConfirmPeerIdentity      bool   `json:"confirm_peer_identity"`
+	PeerIdentity             string `json:"peer_identity"`
 	ConfirmServerJail        bool   `json:"confirm_server_jail"`
 	AcceptNonAtomicMutations bool   `json:"accept_non_atomic_mutations"`
 	AcceptCreateOnlyWrites   bool   `json:"accept_create_only_writes"`
@@ -131,8 +132,31 @@ func (s *Server) endpointReview(w http.ResponseWriter, r *http.Request) (FileEnd
 	return review, true
 }
 
+// peerFailure maps remote-server failures to fixed owner messages. It never shows server text.
+func peerFailure(err error) (int, string, bool) {
+	switch {
+	case errors.Is(err, files.ErrPeerIdentityMismatch):
+		return http.StatusConflict, "The server's key does not match the saved fingerprint, so Falco stopped. Check the server first. If the key changed, remove this account and add it again.", true
+	case errors.Is(err, files.ErrPeerTimeout):
+		return http.StatusGatewayTimeout, "The server did not answer in time. Try again later.", true
+	case errors.Is(err, files.ErrPeerUnreachable):
+		return http.StatusBadGateway, "The server could not be reached. Check the host and port.", true
+	case errors.Is(err, files.ErrPeerAuthFailed):
+		return http.StatusBadGateway, "The server rejected the login. Check the username and password.", true
+	case errors.Is(err, files.ErrPeerUnsupported):
+		return http.StatusNotImplemented, "The server needs a connection setting that Falco does not support.", true
+	case errors.Is(err, files.ErrPeerNotAllowed):
+		return http.StatusConflict, "The server address is not allowed. Check the host and the private-network choice.", true
+	}
+	return 0, "", false
+}
+
 // endpointFailure maps target decisions without exposing backend details.
 func (s *Server) endpointFailure(w http.ResponseWriter, err error) {
+	if status, msg, ok := peerFailure(err); ok {
+		s.fail(w, status, msg)
+		return
+	}
 	switch {
 	case errors.Is(err, files.ErrTargetUnapproved):
 		s.fail(w, http.StatusConflict, "the endpoint changed or needs approval; review it again")
@@ -236,6 +260,11 @@ func (s *Server) fileEndpointApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	if !review.RequiresCreateOnlyWriteConfirmation && decision.AcceptCreateOnlyWrites {
 		s.fail(w, http.StatusBadRequest, "this endpoint does not require separate create-only confirmation")
+		return
+	}
+	// The owner must confirm the exact identity shown in this review, not one typed or replayed later.
+	if decision.PeerIdentity != review.PeerIdentity {
+		s.fail(w, http.StatusConflict, "the endpoint changed; review it again")
 		return
 	}
 	if err := s.d.FileEndpoints.Approve(r.Context(), r.PathValue("id"), decision); err != nil {

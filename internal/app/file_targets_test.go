@@ -15,8 +15,14 @@ import (
 )
 
 // TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations checks grants without connecting remotely.
+// testSFTPPin is the host-key fingerprint the test SFTP account is saved with.
+const testSFTPPin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
 func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.T) {
 	ctx := context.Background()
+	restoreObserver := observeSFTPPeer
+	observeSFTPPeer = func(context.Context, string, bool) (string, error) { return testSFTPPin, nil }
+	t.Cleanup(func() { observeSFTPPeer = restoreObserver })
 	a, err := New(ctx, Options{DataDir: t.TempDir(), Origin: "http://127.0.0.1:8484"})
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +60,7 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 		t.Fatalf("unexpected WebDAV review: %#v", davReview)
 	}
 	allowPrivate := false
-	if err := a.FileTargets.Approve(ctx, davInstance.ID, webDecision(davReview.ReviewID, &allowPrivate, false, false)); err != nil {
+	if err := a.FileTargets.Approve(ctx, davInstance.ID, webDecision(davReview.ReviewID, &allowPrivate, "", false)); err != nil {
 		t.Fatal(err)
 	}
 	davPlugin, err := a.Plugins.GetPlugin(ctx, davInstance.PluginID, davInstance.PluginVersion)
@@ -97,7 +103,7 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 		Access: "full", Settings: map[string]any{
 			"host": "files.example.com", "port": 22, "root": "/srv/account/docs",
 			"server_root":     "/srv/account",
-			"host_key_sha256": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			"host_key_sha256": testSFTPPin,
 			"username":        "falco", "password": "test-secret",
 		},
 	})
@@ -116,10 +122,10 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 		sftpReview.CreateOnlyWritesAccepted {
 		t.Fatalf("unexpected SFTP review: %#v", sftpReview)
 	}
-	if err := a.FileTargets.Approve(ctx, sftpInstance.ID, webDecision(sftpReview.ReviewID, &allowPrivate, true, true)); !errors.Is(err, files.ErrTargetDecisionRequired) {
+	if err := a.FileTargets.Approve(ctx, sftpInstance.ID, webDecision(sftpReview.ReviewID, &allowPrivate, testSFTPPin, true)); !errors.Is(err, files.ErrTargetDecisionRequired) {
 		t.Fatalf("SFTP approval without mutation-risk acknowledgement = %v", err)
 	}
-	sftpDecision := webDecision(sftpReview.ReviewID, &allowPrivate, true, true)
+	sftpDecision := webDecision(sftpReview.ReviewID, &allowPrivate, testSFTPPin, true)
 	sftpDecision.AcceptNonAtomicMutations = true
 	if err := a.FileTargets.Approve(ctx, sftpInstance.ID, sftpDecision); err != nil {
 		t.Fatal(err)
@@ -185,7 +191,7 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	createDecision := webDecision(createReview.ReviewID, &allowPrivate, true, true)
+	createDecision := webDecision(createReview.ReviewID, &allowPrivate, testSFTPPin, true)
 	createDecision.AcceptNonAtomicMutations = true
 	createDecision.AcceptCreateOnlyWrites = true
 	if err := a.FileTargets.Approve(ctx, sftpInstance.ID, createDecision); err != nil {
@@ -217,7 +223,7 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	pendingDecision := webDecision(pendingReview.ReviewID, &allowPrivate, true, true)
+	pendingDecision := webDecision(pendingReview.ReviewID, &allowPrivate, testSFTPPin, true)
 	pendingDecision.AcceptNonAtomicMutations = true
 	pendingDecision.AcceptCreateOnlyWrites = true
 	cached, err := a.fileOwner.refs.Issue(ctx, sftpInstance.ID, sftp.ID, sftp.Version, []files.ReferenceInput{{
@@ -260,7 +266,7 @@ func TestRemoteTargetApprovalWiresWebDAVAndAcknowledgedSFTPMutations(t *testing.
 	if err := a.FileTargets.Approve(ctx, sftpInstance.ID, pendingDecision); !errors.Is(err, files.ErrTargetUnapproved) {
 		t.Fatalf("pending approval decision after owner revoke = %v", err)
 	}
-	freshDecision := webDecision(revokedReview.ReviewID, &allowPrivate, true, true)
+	freshDecision := webDecision(revokedReview.ReviewID, &allowPrivate, testSFTPPin, true)
 	freshDecision.AcceptNonAtomicMutations = true
 	freshDecision.AcceptCreateOnlyWrites = true
 	if err := a.FileTargets.Approve(ctx, sftpInstance.ID, freshDecision); err != nil {
@@ -309,9 +315,11 @@ func toolFor(t *testing.T, instance plugins.Instance, operation string) toolpoli
 }
 
 // webDecision translates explicit test choices to the owner endpoint callback contract.
-func webDecision(reviewID string, allowPrivate *bool, peer, jail bool) web.FileEndpointDecision {
+// An empty identity means the review showed no peer identity to confirm.
+func webDecision(reviewID string, allowPrivate *bool, peerIdentity string, jail bool) web.FileEndpointDecision {
 	return web.FileEndpointDecision{
 		ReviewID: reviewID, AllowPrivateNetwork: allowPrivate,
-		ConfirmPeerIdentity: peer, ConfirmServerJail: jail, Approve: true,
+		ConfirmPeerIdentity: peerIdentity != "", PeerIdentity: peerIdentity,
+		ConfirmServerJail: jail, Approve: true,
 	}
 }

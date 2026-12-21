@@ -123,7 +123,7 @@ func TestFileEndpointApproval(t *testing.T) {
 		!strings.Contains(preview.Body.String(), `"peer_identity":"SHA256:example"`) {
 		t.Fatalf("missing reviewed facts: %s", preview.Body)
 	}
-	body := `{"review_id":"revision1","allow_private_network":false,"confirm_peer_identity":true,"confirm_server_jail":true,"approve":true}`
+	body := `{"review_id":"revision1","allow_private_network":false,"confirm_peer_identity":true,"peer_identity":"SHA256:example","confirm_server_jail":true,"approve":true}`
 	requireOwnerStatus(t, call("POST", path, body, false), 403)
 	requireOwnerStatus(t, call("POST", path, `{"review_id":"revision1","confirm_peer_identity":true,"confirm_server_jail":true,"approve":true}`, true), 400)
 	requireOwnerStatus(t, call("POST", path, `{"review_id":"revision1","allow_private_network":false,"confirm_server_jail":true,"approve":true}`, true), 400)
@@ -319,5 +319,84 @@ func TestFileEndpointCreateOnlyWriteOptInIsSeparateFromMutationRisk(t *testing.T
 	requireOwnerStatus(t, call(strings.Replace(withCreate, `"revision"`, `"changed"`, 1)), http.StatusBadRequest)
 	if len(f.accepted) != 2 {
 		t.Fatal("unsupported create-only choice reached backend")
+	}
+}
+
+// TestFileEndpointPeerFailuresUseFixedMessages maps remote-server failures without showing server text.
+func TestFileEndpointPeerFailuresUseFixedMessages(t *testing.T) {
+	s, _, handler, token := ownerFilesFixture(t, nil)
+	f := &endpointFake{review: FileEndpointReview{ReviewID: "revision", Host: "files.example", Port: 22, Root: "/"}}
+	s.d.FileEndpoints = f
+	review := func() *httptest.ResponseRecorder {
+		return ownerRequest(s, handler, token, "GET", "/api/file-accounts/one/endpoint-review", "", "", false)
+	}
+	cases := []struct {
+		err    error
+		status int
+		text   string
+	}{
+		{files.ErrPeerIdentityMismatch, http.StatusConflict, "remove this account and add it again"},
+		{files.ErrPeerTimeout, http.StatusGatewayTimeout, "did not answer in time"},
+		{files.ErrPeerUnreachable, http.StatusBadGateway, "could not be reached"},
+		{files.ErrPeerAuthFailed, http.StatusBadGateway, "rejected the login"},
+		{files.ErrPeerUnsupported, http.StatusNotImplemented, "does not support"},
+		{files.ErrPeerNotAllowed, http.StatusConflict, "is not allowed"},
+	}
+	for _, tc := range cases {
+		f.err = fmt.Errorf("raw remote detail /private/path: %w", tc.err)
+		rec := review()
+		requireOwnerStatus(t, rec, tc.status)
+		if !strings.Contains(rec.Body.String(), tc.text) || strings.Contains(rec.Body.String(), "raw remote detail") ||
+			strings.Contains(rec.Body.String(), "/private/path") {
+			t.Fatalf("%v: unsafe or unexpected message: %s", tc.err, rec.Body)
+		}
+	}
+}
+
+// TestFileEndpointApprovalRequiresTheReviewedIdentity refuses an identity other than the one the owner saw.
+func TestFileEndpointApprovalRequiresTheReviewedIdentity(t *testing.T) {
+	s, _, handler, token := ownerFilesFixture(t, nil)
+	f := &endpointFake{review: FileEndpointReview{
+		ReviewID: "revision", Host: "files.example", Port: 22, Root: "/",
+		PeerIdentity: "SHA256:example", RequiresPeerIdentity: true,
+	}}
+	s.d.FileEndpoints = f
+	path := "/api/file-accounts/one/endpoint-approval"
+	call := func(identity string) *httptest.ResponseRecorder {
+		body := `{"review_id":"revision","allow_private_network":false,"confirm_peer_identity":true,"peer_identity":"` + identity + `","approve":true}`
+		return ownerRequest(s, handler, token, "POST", path, body, "application/json", true)
+	}
+	requireOwnerStatus(t, call("SHA256:typed"), http.StatusConflict)
+	if len(f.accepted) != 0 {
+		t.Fatal("a different identity reached the backend")
+	}
+	requireOwnerStatus(t, call("SHA256:example"), http.StatusNoContent)
+	if len(f.accepted) != 1 || f.accepted[0].PeerIdentity != "SHA256:example" {
+		t.Fatalf("confirmed identity was not passed on: %+v", f.accepted)
+	}
+}
+
+// TestFileAccountCheckAsksForReviewWhenApprovalIsNeeded marks unapproved checks so the browser can open the review.
+func TestFileAccountCheckAsksForReviewWhenApprovalIsNeeded(t *testing.T) {
+	s, store, _, token := ownerFilesFixture(t, nil)
+	mux := http.NewServeMux()
+	s.fileAccountRoutes(mux)
+	handler := s.requireSession(mux)
+	call := func() *httptest.ResponseRecorder {
+		return ownerRequest(s, handler, token, "POST", "/api/file-accounts/one/test", "", "application/json", true)
+	}
+	f := &fileAccountStatusFake{store: store, checkErr: fmt.Errorf("raw detail: %w", files.ErrTargetUnapproved)}
+	s.d.FileAccountStatus = f
+	rec := call()
+	requireOwnerStatus(t, rec, http.StatusConflict)
+	if !strings.Contains(rec.Body.String(), `"review_required":true`) || strings.Contains(rec.Body.String(), "raw detail") {
+		t.Fatalf("approval prompt missing or unsafe: %s", rec.Body)
+	}
+	f.checkErr = fmt.Errorf("raw remote detail: %w", files.ErrPeerIdentityMismatch)
+	rec = call()
+	requireOwnerStatus(t, rec, http.StatusConflict)
+	if !strings.Contains(rec.Body.String(), "remove this account and add it again") || strings.Contains(rec.Body.String(), "review_required") ||
+		strings.Contains(rec.Body.String(), "raw remote detail") {
+		t.Fatalf("changed-key message missing or unsafe: %s", rec.Body)
 	}
 }

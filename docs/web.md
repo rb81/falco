@@ -124,7 +124,10 @@ File-account cards also offer **Review endpoint**. The optional
 `Review(ctx, instanceID) (FileEndpointReview, error)` and
 `Approve(ctx, instanceID, FileEndpointDecision) error`. The authenticated
 `GET /api/file-accounts/{id}/endpoint-review` returns the server-derived host,
-port, remote root, optional peer identity and required confirmations. The
+port, remote root, optional peer identity and required confirmations. For SFTP
+accounts with no saved fingerprint, the peer identity is read from the server
+for this review and saved only when the owner approves it. A changed key or a
+failed read returns a fixed message. The
 server-enforced root is shown separately where applicable. The owner must
 explicitly choose whether private-network access is allowed and
 approve the target; a displayed peer identity and any required server-enforced
@@ -148,7 +151,8 @@ those.
 
 The authenticated, CSRF-protected `POST /api/file-accounts/{id}/test` returns
 200 after a successful check, 409 when the account is off, needs approval or
-the check was superseded, 501 when the check is unavailable, or a sanitized
+the check was superseded (a needs-approval reply sets `review_required`, so the
+browser can open the endpoint review), 409 for a changed server key, 501 when the check is unavailable, or a sanitized
 error on failure. A superseded check can be retried. Only
 safe generic health results are stored. Health describes the last completed
 check, not current connectivity; it is unchecked when status is unavailable

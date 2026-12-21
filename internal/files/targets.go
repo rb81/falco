@@ -31,7 +31,32 @@ var (
 	ErrTargetUnapproved = errors.New("files: remote target is not approved")
 	// ErrTargetDecisionRequired means an explicit network or server-root choice is missing.
 	ErrTargetDecisionRequired = errors.New("files: explicit target approval choice is required")
+	// ErrPeerUnreachable means the remote server could not be reached or did not complete setup.
+	ErrPeerUnreachable = errors.New("files: remote server could not be reached")
+	// ErrPeerTimeout means the remote server did not answer within the fixed time limit.
+	ErrPeerTimeout = errors.New("files: remote server did not answer in time")
+	// ErrPeerAuthFailed means the remote server rejected the account login.
+	ErrPeerAuthFailed = errors.New("files: remote server rejected the login")
+	// ErrPeerUnsupported means the remote server requires settings this backend does not support.
+	ErrPeerUnsupported = errors.New("files: remote server uses unsupported settings")
+	// ErrPeerNotAllowed means the remote address is not approved for this account.
+	ErrPeerNotAllowed = errors.New("files: remote server address is not allowed")
+	// ErrPeerIdentityMismatch means the server's identity differs from the saved fingerprint.
+	ErrPeerIdentityMismatch = errors.New("files: remote server identity does not match the saved fingerprint")
 )
+
+// IsPeerFailure reports whether err is one of the fixed remote-server categories that are safe to show the owner.
+func IsPeerFailure(err error) bool {
+	for _, category := range []error{
+		ErrPeerUnreachable, ErrPeerTimeout, ErrPeerAuthFailed,
+		ErrPeerUnsupported, ErrPeerNotAllowed, ErrPeerIdentityMismatch,
+	} {
+		if errors.Is(err, category) {
+			return true
+		}
+	}
+	return false
+}
 
 // TargetSpec is the canonical, non-secret target supplied by one registered backend policy.
 type TargetSpec struct {
@@ -95,9 +120,22 @@ type TargetApprovalDecision struct {
 	ProposalID               string
 	AllowPrivateNetwork      *bool
 	ConfirmPeerIdentity      bool
+	PeerIdentity             string
 	ConfirmServerRoot        *bool
 	AcceptNonAtomicMutations bool
 	AcceptCreateOnlyWrites   bool
+}
+
+// PeerIdentityObserver is an optional TargetPolicy extension. It reads the server's current identity
+// without saving anything. The endpoint is the canonical host:port from TargetSpec.
+type PeerIdentityObserver interface {
+	ObservePeerIdentity(ctx context.Context, endpoint string, allowPrivate bool) (string, error)
+}
+
+// PeerIdentityPinner is an optional TargetPolicy extension. It returns a copy of the
+// instance settings with a confirmed peer identity saved, so the approval can store it.
+type PeerIdentityPinner interface {
+	PinPeerIdentity(settings map[string]any, identity string) (map[string]any, error)
 }
 
 // TargetApprovalManager is the backend-neutral interface for host settings code.
@@ -189,10 +227,21 @@ func (s *TargetApprovals) ApproveTarget(ctx context.Context, instanceID string, 
 	} else if decision.ConfirmServerRoot != nil && *decision.ConfirmServerRoot {
 		return TargetProposal{}, ErrTargetUnapproved
 	}
+	// The identity is read live and must equal the owner's confirmed value. A saved pin must also match.
+	identity, err := observePeerIdentity(ctx, policy, spec, *decision.AllowPrivateNetwork)
+	if err != nil {
+		return TargetProposal{}, err
+	}
+	if policy.RequiresPeerIdentityConfirmation() && decision.PeerIdentity == "" {
+		return TargetProposal{}, ErrTargetDecisionRequired
+	}
+	if decision.PeerIdentity != identity {
+		return TargetProposal{}, ErrTargetUnapproved
+	}
 	approval := TargetApproval{
 		InstanceID: inst.ID, Backend: plugin.Meta.Backend, PluginDigest: plugin.Digest,
 		Endpoint: spec.Endpoint, Root: spec.Root, ServerRoot: spec.ServerRoot,
-		HostKeyPin: spec.HostKeyPin, AllowPrivateNetwork: *decision.AllowPrivateNetwork,
+		HostKeyPin: identity, AllowPrivateNetwork: *decision.AllowPrivateNetwork,
 		PeerIdentityConfirmed: decision.ConfirmPeerIdentity, ServerRootConfirmed: confirmed,
 		NonAtomicMutationsAccepted:          decision.AcceptNonAtomicMutations,
 		SupportsCreateOnlyWrites:            spec.SupportsCreateOnlyWrites,
@@ -248,6 +297,11 @@ func (s *TargetApprovals) ApproveTarget(ctx context.Context, instanceID string, 
 	if err != nil || currentSpec != spec {
 		return TargetProposal{}, ErrTargetUnapproved
 	}
+	if spec.HostKeyPin == "" && identity != "" {
+		if err := savePeerIdentity(ctx, tx, instanceID, policy, currentSettings, identity); err != nil {
+			return TargetProposal{}, err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO file_target_approvals
 		(instance_id, backend, plugin_digest, endpoint, root, server_root, host_key_pin,
 		 allow_private_network, peer_identity_confirmed, server_root_confirmed,
@@ -298,6 +352,55 @@ func (s *TargetApprovals) RevokeTarget(ctx context.Context, instanceID string) e
 	if reviewID := s.byInstance[instanceID]; reviewID != "" {
 		delete(s.reviews, reviewID)
 		delete(s.byInstance, instanceID)
+	}
+	return nil
+}
+
+// ObservePeerIdentity reads the server's current identity for a review. It saves nothing and grants nothing.
+// The owner's private-network setting decides whether private addresses may be read.
+func (s *TargetApprovals) ObservePeerIdentity(ctx context.Context, instanceID string) (string, error) {
+	inst, _, policy, spec, err := s.inspect(ctx, instanceID)
+	if err != nil {
+		return "", err
+	}
+	return observePeerIdentity(ctx, policy, spec, inst.ApprovedPrivateNet)
+}
+
+// observePeerIdentity asks an observing policy for the live identity. A saved pin must match it, or the
+// check fails closed. A policy without an observer keeps its settings identity (none for WebDAV).
+func observePeerIdentity(ctx context.Context, policy TargetPolicy, spec TargetSpec, allowPrivate bool) (string, error) {
+	observer, ok := policy.(PeerIdentityObserver)
+	if !ok {
+		return spec.HostKeyPin, nil
+	}
+	identity, err := observer.ObservePeerIdentity(ctx, spec.Endpoint, allowPrivate)
+	if err != nil {
+		return "", err
+	}
+	if spec.HostKeyPin != "" && identity != spec.HostKeyPin {
+		return "", ErrPeerIdentityMismatch
+	}
+	return identity, nil
+}
+
+// savePeerIdentity stores a newly confirmed identity in the instance settings inside the approval transaction.
+// The settings trigger removes older grants, so the new grant is inserted after this update.
+func savePeerIdentity(ctx context.Context, tx *sql.Tx, instanceID string, policy TargetPolicy, settings map[string]any, identity string) error {
+	pinner, ok := policy.(PeerIdentityPinner)
+	if !ok {
+		return ErrTargetUnapproved
+	}
+	pinned, err := pinner.PinPeerIdentity(settings, identity)
+	if err != nil {
+		return ErrTargetUnapproved
+	}
+	raw, err := json.Marshal(pinned)
+	if err != nil {
+		return fmt.Errorf("encode pinned file settings: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE plugin_instances SET settings_json = ?, updated_at = ? WHERE id = ?`,
+		string(raw), time.Now().UTC().Format(time.RFC3339Nano), instanceID); err != nil {
+		return fmt.Errorf("save files peer identity: %w", err)
 	}
 	return nil
 }

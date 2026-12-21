@@ -90,7 +90,11 @@ async function accountsTab(box, cfg) {
     if (cfg.id === "file-accounts") {
       if (r.ok) checkErrors.delete(c.id); else checkErrors.set(c.id, errMsg(r));
       await refresh();
-      if (r.ok) toast("File account check passed.");
+      if (r.ok) { toast("File account check passed."); return; }
+      if (r.status === 409 && r.data && r.data.review_required && await reviewFileEndpoint(c, null, true)) {
+        checkErrors.delete(c.id);
+        await refresh();
+      }
       return;
     }
     await refresh();
@@ -300,6 +304,11 @@ async function accountsTab(box, cfg) {
     if (!done) return;
     await refresh();
     await checkNew(added);
+    // A remote file account may need its server's fingerprint confirmed before it can be used.
+    if (cfg.id === "file-accounts") {
+      await reviewFileEndpoint(added, null, true);
+      await refresh();
+    }
     if (!pre.step) await offerPair(added);
   }
 

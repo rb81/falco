@@ -70,6 +70,7 @@ func (m *fileTargetManager) RevokeTarget(ctx context.Context, instanceID string)
 }
 
 // Review adapts backend-neutral target state to the web owner's confirmation contract.
+// A backend that can observe its peer identity reads it here; nothing is saved until approval.
 func (m *fileTargetManager) Review(ctx context.Context, instanceID string) (web.FileEndpointReview, error) {
 	proposal, err := m.InspectTarget(ctx, instanceID)
 	if err != nil {
@@ -79,9 +80,13 @@ func (m *fileTargetManager) Review(ctx context.Context, instanceID string) (web.
 	if err != nil {
 		return web.FileEndpointReview{}, err
 	}
+	peerIdentity, err := m.targets.ObservePeerIdentity(ctx, instanceID)
+	if err != nil {
+		return web.FileEndpointReview{}, err
+	}
 	return web.FileEndpointReview{
 		ReviewID: proposal.ProposalID, Host: host, Port: port, Root: proposal.Root,
-		ServerRoot: proposal.ServerRoot, PeerIdentity: proposal.HostKeyPin,
+		ServerRoot: proposal.ServerRoot, PeerIdentity: peerIdentity,
 		RequiresPeerIdentity:                proposal.RequiresPeerIdentityConfirmation,
 		RequiresServerJail:                  proposal.RequiresServerRootConfirmation,
 		NonAtomicMutations:                  proposal.NonAtomicMutations,
@@ -107,7 +112,8 @@ func (m *fileTargetManager) Approve(ctx context.Context, instanceID string, deci
 	confirmServerRoot := decision.ConfirmServerJail
 	_, err = m.targets.ApproveTarget(ctx, instanceID, files.TargetApprovalDecision{
 		ProposalID: decision.ReviewID, AllowPrivateNetwork: decision.AllowPrivateNetwork,
-		ConfirmPeerIdentity: decision.ConfirmPeerIdentity, ConfirmServerRoot: &confirmServerRoot,
+		ConfirmPeerIdentity: decision.ConfirmPeerIdentity, PeerIdentity: decision.PeerIdentity,
+		ConfirmServerRoot:        &confirmServerRoot,
 		AcceptNonAtomicMutations: decision.AcceptNonAtomicMutations,
 		AcceptCreateOnlyWrites:   decision.AcceptCreateOnlyWrites,
 	})
@@ -162,6 +168,21 @@ func (sftpFilesTargetPolicy) RequiresPeerIdentityConfirmation() bool {
 // RequiresServerRootConfirmation preserves the transport's jail confirmation requirement.
 func (sftpFilesTargetPolicy) RequiresServerRootConfirmation() bool {
 	return (filesftp.TargetPolicy{}).RequiresServerRootConfirmation()
+}
+
+// observeSFTPPeer reads an SFTP server's current host-key fingerprint. Tests replace it to avoid network access.
+var observeSFTPPeer = func(ctx context.Context, endpoint string, allowPrivate bool) (string, error) {
+	return (filesftp.TargetPolicy{}).ObservePeerIdentity(ctx, endpoint, allowPrivate)
+}
+
+// ObservePeerIdentity reads the current SFTP host key for the owner's review. It saves nothing.
+func (sftpFilesTargetPolicy) ObservePeerIdentity(ctx context.Context, endpoint string, allowPrivate bool) (string, error) {
+	return observeSFTPPeer(ctx, endpoint, allowPrivate)
+}
+
+// PinPeerIdentity saves one owner-confirmed SFTP host-key fingerprint in the account settings.
+func (sftpFilesTargetPolicy) PinPeerIdentity(settings map[string]any, identity string) (map[string]any, error) {
+	return (filesftp.TargetPolicy{}).PinPeerIdentity(settings, identity)
 }
 
 // registerRemoteFileBackends adds the host-owned wrappers and their fixed operation sets.

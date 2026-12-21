@@ -37,11 +37,14 @@ async function revokeFileEndpoint(account, note, control) {
 }
 
 // reviewFileEndpoint shows only server-derived facts and records separate choices.
-async function reviewFileEndpoint(account, note) {
+// note is an optional slot for failures. onlyPeer opens the review only when the server's fingerprint must be confirmed.
+// It returns true when the owner approved the endpoint.
+async function reviewFileEndpoint(account, note, onlyPeer) {
   const base = "/api/file-accounts/" + encodeURIComponent(account.id);
   const result = await api("GET", base + "/endpoint-review");
-  if (!result.ok) { failIn(note, errMsg(result)); return; }
+  if (!result.ok) { if (note) failIn(note, errMsg(result)); else toast(errMsg(result), "bad"); return false; }
   const target = result.data;
+  if (onlyPeer && !target.requires_peer_confirmation) return false;
   const approved = await openDialog("Review endpoint for " + account.name, (close) => {
     const out = slotEl();
     const network = select([
@@ -50,7 +53,7 @@ async function reviewFileEndpoint(account, note) {
       { value: "yes", label: "Allow private networks" },
     ], "", null, "Private network access");
     const trust = checkbox("I approve this endpoint and its displayed root.", false);
-    const peer = target.peer_identity ? checkbox("I checked and confirm the displayed peer identity.", false) : null;
+    const peer = target.peer_identity ? checkbox("I confirm this fingerprint is the server's.", false) : null;
     const jail = target.requires_server_jail ? checkbox("I confirm that the server independently enforces the displayed server root as a file boundary.", false) : null;
     const externalChange = target.non_atomic_mutations ? checkbox("I understand and accept this risk for this endpoint.", false) : null;
     const createOnly = target.requires_create_only_write_confirmation
@@ -62,6 +65,7 @@ async function reviewFileEndpoint(account, note) {
     const save = h("button", { type: "submit", class: "btn primary" }, "Approve endpoint");
     const form = h("form", { class: "dialog-body" },
       h("p", { class: "hint" }, target.approved ? "This target is currently approved. Changes to its target require a new approval." : "Review these server-provided details. Changes to the target require a new approval."),
+      !target.approved && target.peer_identity ? h("p", { class: "hint" }, "Falco read this fingerprint from the server for this review. Nothing is saved until you approve the endpoint.") : null,
       settingsFacts([["Host", target.host], ["Port", String(target.port)], ["Root on server", target.root],
         ["Server-enforced root", target.server_root || "Not reported"],
         ["Peer identity", target.peer_identity || "Not applicable or not reported"]]),
@@ -79,7 +83,8 @@ async function reviewFileEndpoint(account, note) {
         return;
       }
       const request = { review_id: target.review_id, allow_private_network: network.value === "yes",
-        confirm_peer_identity: !!peer && peer.box.checked, confirm_server_jail: !!jail && jail.box.checked,
+        confirm_peer_identity: !!peer && peer.box.checked, peer_identity: target.peer_identity || "",
+        confirm_server_jail: !!jail && jail.box.checked,
         accept_non_atomic_mutations: !!externalChange && externalChange.box.checked,
         accept_create_only_writes: !!createOnly && createOnly.box.checked, approve: true };
       const saved = await busy(save, "Approving…", () => api("POST", base + "/endpoint-approval", request));
@@ -88,7 +93,8 @@ async function reviewFileEndpoint(account, note) {
     });
     return form;
   });
-  if (approved) { setSlot(note); toast("Endpoint approved."); }
+  if (approved) { if (note) setSlot(note); toast("Endpoint approved."); }
+  return !!approved;
 }
 
 // filesView browses one account with opaque folder references and bounded pages.

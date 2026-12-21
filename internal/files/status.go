@@ -183,6 +183,9 @@ func (c *Client) Check(ctx context.Context, instanceID string) (result error) {
 		return ctx.Err()
 	}
 	if err != nil {
+		if IsPeerFailure(err) {
+			return err
+		}
 		return ErrBackendOperation
 	}
 	if _, err := c.AuthorizeRequest(ctx, tool, args); err != nil {

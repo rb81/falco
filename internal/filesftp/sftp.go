@@ -41,7 +41,7 @@ const (
 
 var (
 	// ErrHostKeyMismatch means the connected server did not present the approved key.
-	ErrHostKeyMismatch = errors.New("SFTP host key does not match the approved pin")
+	ErrHostKeyMismatch = errors.Join(errors.New("SFTP host key does not match the approved pin"), files.ErrPeerIdentityMismatch)
 	// ErrEndpointDenied means the endpoint or one of its resolved addresses is not approved.
 	ErrEndpointDenied = errors.New("SFTP endpoint is not approved")
 	// ErrRootMismatch means the server did not resolve an approved account or configured path exactly.
@@ -198,26 +198,12 @@ func Connect(ctx context.Context, approval EndpointApproval, credential Credenti
 
 	addresses, err := resolveApproved(connectCtx, approval)
 	if err != nil {
-		return nil, err
+		return nil, classifyPeerError(connectCtx, err)
 	}
 	endpoint := net.JoinHostPort(approval.host, strconv.Itoa(int(approval.port)))
-	var conn net.Conn
-	var dialErr error
-	for _, ip := range addresses {
-		conn, dialErr = (&net.Dialer{}).DialContext(
-			connectCtx,
-			"tcp",
-			net.JoinHostPort(ip.String(), strconv.Itoa(int(approval.port))),
-		)
-		if dialErr == nil {
-			break
-		}
-		if connectCtx.Err() != nil {
-			return nil, connectCtx.Err()
-		}
-	}
-	if conn == nil {
-		return nil, fmt.Errorf("connect to approved SFTP endpoint: %w", dialErr)
+	conn, err := dialAddresses(connectCtx, addresses, approval.port)
+	if err != nil {
+		return nil, classifyPeerError(connectCtx, err)
 	}
 	connected := false
 	defer func() {
@@ -262,7 +248,7 @@ func Connect(ctx context.Context, approval EndpointApproval, credential Credenti
 		if pinErr != nil {
 			return nil, pinErr
 		}
-		return nil, fmt.Errorf("establish pinned SSH connection: %w", err)
+		return nil, classifyPeerError(connectCtx, err)
 	}
 	sshClient := ssh.NewClient(clientConn, channels, requests)
 	fail := func(err error) (*Session, error) {
@@ -1112,17 +1098,38 @@ func validateCredential(credential Credential) error {
 
 // resolveApproved resolves an approved hostname once and rejects the whole answer if any address is unsafe.
 func resolveApproved(ctx context.Context, approval EndpointApproval) ([]net.IP, error) {
-	if ip := net.ParseIP(approval.host); ip != nil {
-		if err := validateAddress(ip, approval.allowPrivate); err != nil {
+	return resolveHost(ctx, approval.host, approval.allowPrivate)
+}
+
+// resolveHost checks one canonical host or IP literal against the private-network choice before any dial.
+func resolveHost(ctx context.Context, host string, allowPrivate bool) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if err := validateAddress(ip, allowPrivate); err != nil {
 			return nil, err
 		}
 		return []net.IP{ip}, nil
 	}
-	answers, err := net.DefaultResolver.LookupIPAddr(ctx, approval.host)
+	answers, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("resolve approved SFTP endpoint: %w", err)
 	}
-	return validateAddresses(answers, approval.allowPrivate)
+	return validateAddresses(answers, allowPrivate)
+}
+
+// dialAddresses connects to the first vetted address that accepts a TCP connection.
+func dialAddresses(ctx context.Context, addresses []net.IP, port uint16) (net.Conn, error) {
+	lastErr := errors.New("no vetted SFTP address")
+	for _, ip := range addresses {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(int(port))))
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("connect to approved SFTP endpoint: %w", lastErr)
 }
 
 // validateAddresses vets every DNS answer before any address can be dialed.

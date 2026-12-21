@@ -252,11 +252,15 @@ func (s *Server) testFileAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.d.FileAccountStatus.Check(r.Context(), cur.ID); err != nil {
+		status, msg, peer := peerFailure(err)
 		switch {
+		case peer:
+			s.fail(w, status, msg)
 		case errors.Is(err, files.ErrCheckSuperseded):
 			s.fail(w, http.StatusConflict, "the check was superseded; try again")
 		case errors.Is(err, files.ErrTargetUnapproved), errors.Is(err, files.ErrDisabled), errors.Is(err, files.ErrToolDenied), errors.Is(err, files.ErrToolChanged), errors.Is(err, plugins.ErrUnapproved):
-			s.fail(w, http.StatusConflict, "the file account needs approval")
+			// review_required tells the browser to open the endpoint review, which shows any identity to confirm.
+			s.json(w, http.StatusConflict, map[string]any{"error": "the file account needs approval", "review_required": true})
 		case errors.Is(err, files.ErrTargetUnavailable), errors.Is(err, files.ErrBackendUnavailable), errors.Is(err, files.ErrUnsupported):
 			s.fail(w, http.StatusNotImplemented, "file account connection checks are not available")
 		default:

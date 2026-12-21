@@ -102,7 +102,7 @@ var SFTPFiles = `/*
 ---
 id: sftp-files
 name: SFTP files
-version: 1.0.0
+version: 1.1.0
 adapter: files
 backend: sftp
 purpose: Read files from one host-approved SFTP account root.
@@ -134,8 +134,9 @@ settings:
     required: true
   - name: host_key_sha256
     label: SHA-256 host-key fingerprint
+    help: Leave empty to read the server's fingerprint when you review the endpoint. Falco saves it only after you confirm it.
     type: string
-    required: true
+    required: false
   - name: username
     label: Username
     type: string

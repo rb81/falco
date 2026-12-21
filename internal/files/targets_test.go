@@ -139,7 +139,7 @@ func TestTargetApprovalRequiresExplicitChoicesAndTracksCurrentSettings(t *testin
 	confirm := true
 	decision := TargetApprovalDecision{
 		ProposalID: proposal.ProposalID, AllowPrivateNetwork: &private,
-		ConfirmPeerIdentity: true, ConfirmServerRoot: &confirm,
+		ConfirmPeerIdentity: true, PeerIdentity: proposal.HostKeyPin, ConfirmServerRoot: &confirm,
 	}
 	if _, err := targets.ApproveTarget(ctx, instanceID, decision); err != nil {
 		t.Fatal(err)

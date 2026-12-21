@@ -307,7 +307,7 @@ func (b *filesBackend) DownloadBinary(ctx context.Context, relativePath, expecte
 	session, err := Connect(ctx, b.endpoint.approval, credential)
 	clear(credential.Password)
 	if err != nil {
-		return nil, safeBackendError(ctx)
+		return nil, safeConnectError(ctx, err)
 	}
 	defer session.Close()
 
@@ -363,7 +363,7 @@ func (b *filesBackend) createBinary(ctx context.Context, parent, name string, da
 	session, err := Connect(ctx, b.endpoint.approval, credential)
 	clear(credential.Password)
 	if err != nil {
-		return "", safeBackendError(ctx)
+		return "", safeConnectError(ctx, err)
 	}
 	defer session.Close()
 
@@ -422,7 +422,7 @@ func (b *filesBackend) moveBinaryToRoot(ctx context.Context, sourceLocator, name
 	session, err := Connect(ctx, b.endpoint.approval, credential)
 	clear(credential.Password)
 	if err != nil {
-		return safeBackendError(ctx)
+		return safeConnectError(ctx, err)
 	}
 	defer session.Close()
 
@@ -581,7 +581,7 @@ func (b *filesBackend) executeCreate(ctx context.Context, request files.BackendR
 	session, err := Connect(ctx, b.endpoint.approval, credential)
 	clear(credential.Password)
 	if err != nil {
-		return nil, safeBackendError(ctx)
+		return nil, safeConnectError(ctx, err)
 	}
 	defer session.Close()
 
@@ -642,7 +642,7 @@ func (b *filesBackend) executeMutation(ctx context.Context, request files.Backen
 	session, err := Connect(ctx, b.endpoint.approval, credential)
 	clear(credential.Password)
 	if err != nil {
-		return nil, safeBackendError(ctx)
+		return nil, safeConnectError(ctx, err)
 	}
 	defer session.Close()
 
@@ -856,7 +856,7 @@ func (b *filesBackend) executeRead(ctx context.Context, request files.BackendReq
 	session, err := Connect(ctx, b.endpoint.approval, credential)
 	clear(credential.Password)
 	if err != nil {
-		return nil, safeBackendError(ctx)
+		return nil, safeConnectError(ctx, err)
 	}
 	defer session.Close()
 

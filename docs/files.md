@@ -135,7 +135,8 @@ jail. Owner browsing and binary download use the same current endpoint grant;
 create-only upload uses a conditional no-overwrite request. The transport
 caps each upload and download at 16 MiB.
 
-SFTP owner browsing and binary download require a pinned host-key fingerprint,
+SFTP owner browsing and binary download require a confirmed host-key
+fingerprint (saved on first use, see [SFTP transport](filesftp.md)),
 an explicit server-root setting and confirmation that the remote account is
 jailed there. That confirmation is an operator assertion, not something the
 client can verify. SFTP owner downloads are capped at 16 MiB and do not have a
