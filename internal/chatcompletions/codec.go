@@ -48,6 +48,7 @@ const (
 	maxWorkerResponseBytes       = 6*(maxWorkerOutput+maxWorkerHistoryBytes+maxWorkerSummary+maxWorkerArguments) + (1 << 20)
 	maxConversationResponseBytes = 6*(maxConversationAnswer+maxConversationToolOutput+maxConversationArgument) + (1 << 20)
 	maxSchemaBytes               = 64 << 10
+	maxToolSchemaBytes           = 16 << 10
 )
 
 var (
@@ -769,6 +770,9 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 	if !request.WrapUp {
 		for _, name := range definition.Tools {
 			parameters := json.RawMessage(`{"type":"object","additionalProperties":true}`)
+			if schema, ok := request.ToolSchemas[name]; ok && len(schema) <= maxToolSchemaBytes && jsonObject(schema) {
+				parameters = append(json.RawMessage(nil), schema...)
+			}
 			description := "Call this configured worker tool. The runner checks the allowlist and JSON-object shape; its dispatcher must validate tool-specific arguments."
 			if name == runner.LoadSkillTool && request.CoreSkillLoading {
 				parameters = json.RawMessage(`{"type":"object","properties":{"skill_id":{"type":"string"}},"required":["skill_id"],"additionalProperties":false}`)

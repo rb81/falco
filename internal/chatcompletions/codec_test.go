@@ -1130,3 +1130,27 @@ func TestMemorySuggestionLabelCountsTowardContext(t *testing.T) {
 		t.Fatalf("one byte over the accounted context limit was accepted: %v", err)
 	}
 }
+
+// TestWorkerToolGetsItsSchema checks that a supplied argument schema reaches the model.
+func TestWorkerToolGetsItsSchema(t *testing.T) {
+	schema := `{"type":"object","properties":{"attendees":{"type":"array"}}}`
+	request := runner.Request{
+		Definition:  workers.Definition{Goal: "work", Model: "local", Tools: []string{"cal", "other"}, MaxToolCalls: 1, MaxSeconds: 1},
+		ToolSchemas: map[string]json.RawMessage{"cal": json.RawMessage(schema)},
+	}
+	encoded, err := EncodeWorker(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body chatRequest
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, tool := range body.Tools {
+		got[tool.Function.Name] = string(tool.Function.Parameters)
+	}
+	if got["cal"] != schema || got["other"] != `{"type":"object","additionalProperties":true}` {
+		t.Fatalf("unexpected tool parameters: %v", got)
+	}
+}

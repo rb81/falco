@@ -33,7 +33,9 @@ interruption. It does not use a worker tool-call slot. If a model replies in tex
 block, with extra fields or a missing summary); plain text becomes the output
 and the summary is taken from its start. The
 runner checks the worker's tool list before dispatch and passes the worker ID
-to the dispatcher. It does not yet enforce global enable/disable settings,
+to the dispatcher. The model sees each worker tool's real argument schema
+(`Request.ToolSchemas`, up to 16 KiB each; larger or missing schemas fall back to a
+bare object), so it sends arrays and objects as such. It does not yet enforce global enable/disable settings,
 tool-specific schemas or destination policy. Those controls must be implemented
 before connecting real tools. The worker's selected tools are not permission to
 bypass them.

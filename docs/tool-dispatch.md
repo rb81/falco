@@ -32,8 +32,10 @@ limitations of worker state.
 Arguments must be a nonempty, valid UTF-8 JSON object, including any surrounding
 JSON whitespace, of at most 32 KiB. Invalid or oversized arguments return
 `ErrInvalidArgs` without invoking the executor. The dispatcher preserves the
-input bytes; tool-specific schema validation remains the executor's
-responsibility.
+input bytes, with one repair: a top-level argument that the tool's schema
+declares as an array or object but the model sent as a string holding that JSON
+is unwrapped before execution. Tool-specific schema validation remains the
+executor's responsibility.
 
 The dispatcher holds a shared guard throughout each executor invocation.
 `Revoke`, `RevokeTool` and `RevokeServer` take the exclusive guard: they wait

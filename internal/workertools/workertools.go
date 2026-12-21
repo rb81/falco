@@ -143,6 +143,36 @@ func (t *Tools) Describe(ctx context.Context, aliases []string, maxBytes int) st
 	return b.String()
 }
 
+// Schemas returns the input schema of each named tool that has a usable one,
+// keyed by alias, so a model can be given real argument types.
+func (t *Tools) Schemas(ctx context.Context, aliases []string) map[string]json.RawMessage {
+	bindings, err := t.Bindings(ctx)
+	if err != nil || len(aliases) == 0 {
+		return nil
+	}
+	want := map[string]bool{}
+	for _, a := range aliases {
+		want[a] = true
+	}
+	out := map[string]json.RawMessage{}
+	for _, bind := range bindings {
+		if !want[bind.Name] {
+			continue
+		}
+		var def definition
+		if json.Unmarshal(bind.Tool.Definition, &def) != nil {
+			continue
+		}
+		var shape struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(def.InputSchema, &shape) == nil && shape.Type == "object" {
+			out[bind.Name] = def.InputSchema
+		}
+	}
+	return out
+}
+
 // oneLine collapses text to one line of at most n runes.
 func oneLine(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")

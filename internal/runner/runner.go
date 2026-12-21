@@ -3,6 +3,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -68,6 +69,9 @@ type Request struct {
 	Context string
 	// WorkerID identifies the worker making the call, for usage accounting.
 	WorkerID string
+	// ToolSchemas holds the argument schema of each worker tool, by tool name,
+	// so the model sees real argument types instead of a bare object.
+	ToolSchemas map[string]json.RawMessage
 	// Images are pictures the main agent handed to this worker. They are
 	// added by the model layer and sent with the goal; they are user data.
 	Images []attachments.Picture

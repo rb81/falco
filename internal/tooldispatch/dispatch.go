@@ -216,7 +216,53 @@ func (d *Dispatcher) CallWith(ctx context.Context, workerID, name string, args [
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return d.executor.Execute(ctx, workerID, copyTool(tool), args)
+	return d.executor.Execute(ctx, workerID, copyTool(tool), unwrapJSONStrings(tool.Definition, args))
+}
+
+// unwrapJSONStrings repairs a common model slip: an argument the tool's schema
+// declares as an array or object, sent as a string that holds that JSON. Only
+// top-level arguments whose string parses to the declared kind are changed;
+// everything else is passed through untouched and checked by the tool.
+func unwrapJSONStrings(definition, args []byte) []byte {
+	var def struct {
+		Schema struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		} `json:"input_schema"`
+	}
+	if json.Unmarshal(definition, &def) != nil || len(def.Schema.Properties) == 0 {
+		return args
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return args
+	}
+	changed := false
+	for name, raw := range fields {
+		kind := def.Schema.Properties[name].Type
+		if kind != "array" && kind != "object" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			continue
+		}
+		inner := bytes.TrimSpace([]byte(text))
+		if len(inner) == 0 || !json.Valid(inner) || (kind == "array") != (inner[0] == '[') || (kind == "object") != (inner[0] == '{') {
+			continue
+		}
+		fields[name] = json.RawMessage(inner)
+		changed = true
+	}
+	if !changed {
+		return args
+	}
+	out, err := json.Marshal(fields)
+	if err != nil || len(out) > MaxArgsBytes {
+		return args
+	}
+	return out
 }
 
 // authorized checks approval and current scope while the caller holds admission.

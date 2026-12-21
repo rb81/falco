@@ -159,6 +159,7 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 		if room := maxWorkerInstructionBytes - len(req.Definition.Instructions); room > 0 {
 			req.Definition.Instructions += m.tools.Describe(ctx, req.Definition.Tools, room)
 		}
+		req.ToolSchemas = m.tools.Schemas(ctx, req.Definition.Tools)
 	}
 	req = m.withFiles(ctx, req)
 	if req.WorkerID != "" {

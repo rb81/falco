@@ -536,3 +536,18 @@ func TestBindAfterStart(t *testing.T) {
 		t.Fatalf("second name for one tool: %v", err)
 	}
 }
+
+// TestUnwrapJSONStrings checks that a stringified array or object is repaired
+// only where the schema declares that kind.
+func TestUnwrapJSONStrings(t *testing.T) {
+	def := []byte(`{"input_schema":{"properties":{"attendees":{"type":"array"},"opts":{"type":"object"},"title":{"type":"string"}}}}`)
+	got := unwrapJSONStrings(def, []byte(`{"attendees":"[{\"email\":\"a@b.c\"}]","title":"[x]","opts":"[1]"}`))
+	want := `{"attendees":[{"email":"a@b.c"}],"opts":"[1]","title":"[x]"}`
+	if string(got) != want {
+		t.Fatalf("got %s want %s", got, want)
+	}
+	plain := []byte(`{"attendees":[1]}`)
+	if string(unwrapJSONStrings(def, plain)) != string(plain) {
+		t.Fatal("native array must pass unchanged")
+	}
+}
