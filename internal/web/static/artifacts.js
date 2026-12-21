@@ -16,16 +16,16 @@ function artifactLabel(a, alt) {
 
 // artifactEl draws one artifact as a figure with an image or an audio player.
 // alt is the description the reply gave; the stored one is the fallback.
-// Images carry their controls over the top-right corner; audio keeps its
-// download button at the right end of the caption line, so nothing floats on
-// its own row below the player.
+// Images carry their controls over the top-right corner; audio's caption
+// line ends in a plain Download text link, so nothing sits on its own row
+// below the player.
 function artifactEl(a, alt) {
   const label = artifactLabel(a, alt);
   const src = "/api/artifacts/" + a.id;
   const cap = () => h("figcaption", { class: "artifact-cap" }, h("span", { class: "artifact-text" }, label), h("span", { class: "hint artifact-meta" }, artifactMeta(a)));
   if (a.kind === "audio") {
     const caption = cap();
-    caption.append(artifactDownload(a, label));
+    caption.append(artifactDownloadLink(a, label));
     return h("figure", { class: "artifact" }, h("audio", { class: "artifact-audio", controls: true, preload: "none", src, "aria-label": label }), caption);
   }
   const img = h("img", { class: "artifact-img", src, alt: label, loading: "lazy" });
@@ -50,10 +50,17 @@ function artifactName(a) {
   return "falco-" + a.id.slice(0, 8) + "." + ext;
 }
 
-// artifactDownload is a download link styled as an icon button. The file is
-// served from the same origin, so the browser saves it instead of opening it.
+// artifactDownload is a download link styled as an icon button, for the image
+// overlay and the viewer. The file is served from the same origin, so the
+// browser saves it instead of opening it.
 function artifactDownload(a, label) {
   return h("a", { class: "icon-btn artifact-btn", href: "/api/artifacts/" + a.id, download: artifactName(a), title: "Download", "aria-label": "Download " + label }, icon("download"));
+}
+
+// artifactDownloadLink is the audio caption's download: a plain text link at
+// the end of the metadata line.
+function artifactDownloadLink(a, label) {
+  return h("a", { class: "artifact-dl", href: "/api/artifacts/" + a.id, download: artifactName(a), "aria-label": "Download " + label }, "Download");
 }
 
 // artifactViewer shows an image large, in a modal over the page.

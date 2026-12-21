@@ -29,8 +29,8 @@ for media and reading it), `internal/web/artifacts.go` (serving).
   plain text. The Tasks page and the chat's task note show a worker's files too.
   Images carry two icon buttons over their top-right corner: *View larger*
   opens the image in a modal, and *Download* saves it (same-origin `download`
-  link). Audio keeps its *Download* button at the right end of the caption
-  line under the player. Saved files are named `falco-<short id>.<ext>`, with
+  link). Audio's caption line under the player ends in a *Download* text link,
+  so no control sits on its own row below the player. Saved files are named `falco-<short id>.<ext>`, with
   the extension from the sniffed type (mpeg becomes mp3, jpeg becomes jpg);
   the server sends the same name in Content-Disposition for browsers that save
   the header's name over the link's `download` attribute.

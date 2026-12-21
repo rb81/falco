@@ -621,8 +621,13 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .artifact-btn { background: var(--surface); color: var(--text); border: 1px solid var(--line); box-shadow: var(--shadow-2); text-decoration: none; }
 .artifact-btn:hover { background: var(--hover); }
 .artifact-cap { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); align-items: center; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; margin: 0; }
-/* The download button of an audio artifact sits at the right end of its caption line. */
-.artifact-cap .artifact-btn { margin-left: auto; flex: none; }
+/* The audio caption's Download is a text link at the end of the meta line. */
+.artifact-cap .artifact-dl { flex: none; }
+/* An artifact never glues to what follows it, even as the last markdown block
+   (whose :last-child margin is zeroed), and keeps clear of the result text
+   above it inside a task note. */
+.md > .artifact:last-child { margin-bottom: var(--s3); }
+.note .artifacts { margin-top: var(--s3); }
 .artifact-text, .artifact-meta { min-width: 0; }
 .card-widget { margin: 0 0 var(--s3); display: flex; flex-direction: column; gap: var(--s1); min-width: 0; width: 100%; }
 .card-box { container-type: inline-size; width: 100%; }
