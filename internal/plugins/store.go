@@ -119,6 +119,10 @@ type Store struct {
 	records *records.Store
 	// protected holds the ids of plugins that cannot be uninstalled.
 	protected map[string]bool
+	// oauthMu guards the broker's pending consents and access-token cache.
+	oauthMu      sync.Mutex
+	oauthPending map[string]oauthPending
+	oauthTokens  map[string]oauthCachedToken
 }
 
 type authorizationLock struct {
@@ -266,10 +270,12 @@ func (s *Store) AcquireAuthorizationChange(ctx context.Context, instanceID strin
 // secretsStore and skillsStore may be nil in tests that do not exercise secrets or bundled skills.
 func NewStore(db *sql.DB, secretsStore *secrets.Store, skillsStore *skills.Store) *Store {
 	return &Store{
-		db:       db,
-		secrets:  secretsStore,
-		skills:   skillsStore,
-		redactor: &LiveRedactor{},
+		db:           db,
+		secrets:      secretsStore,
+		skills:       skillsStore,
+		redactor:     &LiveRedactor{},
+		oauthPending: map[string]oauthPending{},
+		oauthTokens:  map[string]oauthCachedToken{},
 	}
 }
 
@@ -1261,6 +1267,18 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 		bindings = append(bindings, pluginrt.SecretBinding{
 			Setting: b.Setting, Scheme: ad.Scheme, Hostname: ad.Hostname, Port: ad.Port, Header: b.Header,
 		})
+	}
+
+	// OAuth broker: replace the stored refresh token under its setting's name
+	// with a current access token, so the plugin's ordinary secret binding
+	// injects a Bearer header. The refresh token itself never leaves the
+	// secrets store, and plugin code never sees either token.
+	if plugin.Meta.OAuth != nil {
+		access, err := s.ensureOAuthToken(ctx, inst, plugin, dests)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		secretMap[plugin.Meta.OAuth.RefreshTokenSetting] = access
 	}
 
 	sockets := make([]pluginrt.ApprovedSocket, 0, len(plugin.Meta.Permissions.Sockets))

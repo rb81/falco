@@ -48,6 +48,20 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
 - `RefreshRedactor` decrypts all stored secrets and atomically replaces the
   `LiveRedactor` snapshot. If it fails, the snapshot is cleared so consumers
   fail closed rather than use a stale one.
+
+## OAuth broker
+
+`internal/plugins/oauth.go` runs the generic OAuth 2.0 broker for any plugin
+whose metadata declares an `oauth` block (see
+[plugin metadata](plugin-metadata.md#oauth-broker)). It builds consent URLs
+with a one-time state nonce and optional PKCE, exchanges authorization codes at
+the provider token endpoint through an egress client built from the instance's
+approved destinations, stores the refresh token encrypted under the declared
+secret setting, and keeps a bounded in-memory access-token cache that refreshes
+before expiry. `RuntimeConfig` substitutes the current access token under the
+refresh-token setting's name, so the plugin's ordinary secret binding injects a
+Bearer header; plugin code never sees a credential. Failures surface as
+`ErrOAuth`, which adapters map to their authentication error.
 - Creating, updating and deleting an instance changes settings and secrets in
   one transaction. A redactor for the new secret set is built before commit,
   so a change that cannot be redacted is rolled back and the old snapshot stays.

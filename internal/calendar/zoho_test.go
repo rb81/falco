@@ -1,0 +1,446 @@
+// These tests run the bundled zoho-calendar plugin through the real calendar
+// adapter and the real OAuth broker against fake Zoho REST and Accounts
+// servers over loopback. They prove the whole phase-0 path: consent, token
+// exchange, Bearer injection, and the calendar operations including
+// invitations that Zoho sends itself.
+package calendar
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"falco/internal/bundled"
+	"falco/internal/contacts"
+	"falco/internal/pluginmeta"
+	"falco/internal/plugins"
+	"falco/internal/secrets"
+	"falco/internal/skills"
+	"falco/internal/storage"
+	"falco/internal/toolpolicy"
+)
+
+// fakeAccounts is a fake Zoho Accounts server: token endpoint and user info.
+type fakeAccounts struct {
+	mu     sync.Mutex
+	grants []string
+}
+
+func (f *fakeAccounts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/oauth/v2/token":
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		f.grants = append(f.grants, r.Form.Get("grant_type"))
+		f.mu.Unlock()
+		switch r.Form.Get("grant_type") {
+		case "authorization_code":
+			if r.Form.Get("code") != "ok" || r.Form.Get("client_id") != "cid" || r.Form.Get("client_secret") != "csecret" {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":"invalid_request"}`)
+				return
+			}
+			fmt.Fprint(w, `{"access_token":"zoho-access-1","refresh_token":"zoho-refresh-1","expires_in":3600}`)
+		case "refresh_token":
+			if r.Form.Get("refresh_token") != "zoho-refresh-1" {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":"invalid_grant"}`)
+				return
+			}
+			fmt.Fprint(w, `{"access_token":"zoho-access-2","expires_in":3600}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"unsupported_grant_type"}`)
+		}
+	case r.Method == http.MethodGet && r.URL.Path == "/oauth/user/info":
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer zoho-access-") {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"invalid_token"}`)
+			return
+		}
+		fmt.Fprint(w, `{"Email":"me@example.com","FirstName":"Me"}`)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// fakeZohoAPI is a fake Zoho Calendar REST server. It checks the Bearer token
+// on every call and stores events as JSON objects.
+type fakeZohoAPI struct {
+	mu         sync.Mutex
+	events     map[string]map[string]any
+	next       int
+	token      string
+	authSeen   []string
+	lastCreate map[string]any
+	lastUpdate map[string]any
+	lastDelete map[string]any
+}
+
+func newFakeZohoAPI() *fakeZohoAPI {
+	return &fakeZohoAPI{events: map[string]map[string]any{}, token: "zoho-access-1"}
+}
+
+func (f *fakeZohoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	auth := r.Header.Get("Authorization")
+	f.authSeen = append(f.authSeen, auth)
+	if auth != "Bearer "+f.token {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"error":"invalid_token"}`)
+		return
+	}
+	const calPrefix = "/api/v1/calendars/cal-1/events"
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/calendars":
+		fmt.Fprint(w, `{"calendars":[{"uid":"cal-1","calname":"Work","description":"Main"}]}`)
+	case r.Method == http.MethodGet && r.URL.Path == calPrefix:
+		out := []map[string]any{}
+		for _, e := range f.events {
+			out = append(out, e)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"events": out})
+	case r.Method == http.MethodPost && r.URL.Path == calPrefix:
+		var data map[string]any
+		if err := json.Unmarshal([]byte(r.URL.Query().Get("eventdata")), &data); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"bad eventdata"}`)
+			return
+		}
+		f.next++
+		uid := fmt.Sprintf("evt-%d@zoho.com", f.next)
+		data["uid"] = uid
+		data["etag"] = fmt.Sprintf("e%d", f.next)
+		f.events[uid] = data
+		f.lastCreate = data
+		json.NewEncoder(w).Encode(map[string]any{"events": []map[string]any{data}})
+	case strings.HasPrefix(r.URL.Path, calPrefix+"/"):
+		uid := strings.TrimPrefix(r.URL.Path, calPrefix+"/")
+		cur, ok := f.events[uid]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"resource-not-found"}`)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			json.NewEncoder(w).Encode(map[string]any{"events": []map[string]any{cur}})
+		case http.MethodPut:
+			var data map[string]any
+			if err := json.Unmarshal([]byte(r.URL.Query().Get("eventdata")), &data); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if data["etag"] != cur["etag"] {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				fmt.Fprint(w, `{"error":"etag mismatch"}`)
+				return
+			}
+			for k, v := range data {
+				cur[k] = v
+			}
+			f.next++
+			cur["etag"] = fmt.Sprintf("e%d", f.next+100)
+			f.lastUpdate = data
+			json.NewEncoder(w).Encode(map[string]any{"events": []map[string]any{cur}})
+		case http.MethodDelete:
+			var data map[string]any
+			if err := json.Unmarshal([]byte(r.URL.Query().Get("eventdata")), &data); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if data["uid"] != uid || data["etag"] != cur["etag"] {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				fmt.Fprint(w, `{"error":"etag mismatch"}`)
+				return
+			}
+			f.lastDelete = data
+			delete(f.events, uid)
+			fmt.Fprint(w, `{}`)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// zohoFixture bundles the stores, the fake servers and a connected instance.
+type zohoFixture struct {
+	accounts *fakeAccounts
+	zoho     *fakeZohoAPI
+	accountsSrv *httptest.Server
+	zohoSrv     *httptest.Server
+	store    *plugins.Store
+	client   *Client
+	db       *sql.DB
+	contacts *contacts.Store
+}
+
+func newZohoFixture(t *testing.T, connect bool) *zohoFixture {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("linux key storage test")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dir, "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	keyDir := filepath.Join(dir, "keys")
+	if err := os.Mkdir(keyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sec, err := secrets.Initialize(ctx, db, filepath.Join(keyDir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := plugins.NewStore(db, sec, skills.New(db))
+	policy := toolpolicy.NewStore(db)
+
+	accounts := &fakeAccounts{}
+	accountsSrv := httptest.NewServer(accounts)
+	t.Cleanup(accountsSrv.Close)
+	zoho := newFakeZohoAPI()
+	zohoSrv := httptest.NewServer(zoho)
+	t.Cleanup(zohoSrv.Close)
+
+	p, err := store.InstallBuiltInFiles(ctx, bundled.ZohoCalendar, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "zoho", PluginID: p.ID, PluginVersion: p.Version, Name: "Zoho", Enabled: true, Deletable: true,
+		Settings: map[string]any{
+			"client_id":     "cid",
+			"client_secret": "csecret",
+			"accounts_url":  accountsSrv.URL,
+			"api_base":      zohoSrv.URL + "/api/v1",
+		},
+		Access: pluginmeta.AccessFull, ApprovePermissions: true, ApproveHTTPInsecure: true, ApprovePrivateNet: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	book := contacts.New(db)
+	c := New(testEngine, store, policy, Options{DB: db, Contacts: book, Mailer: &fakeMailer{}})
+	if err := c.Sync(ctx, "zoho"); err != nil {
+		t.Fatal(err)
+	}
+	f := &zohoFixture{accounts: accounts, zoho: zoho, accountsSrv: accountsSrv, zohoSrv: zohoSrv, store: store, client: c, db: db, contacts: book}
+	if connect {
+		f.connect(t)
+	}
+	return f
+}
+
+// connect runs the broker consent flow against the fake accounts server.
+func (f *zohoFixture) connect(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := f.store.OAuthAuthorizationURL(ctx, "zoho")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := u.Query().Get("state")
+	if state == "" {
+		t.Fatalf("consent url carries no state: %s", raw)
+	}
+	if err := f.store.ExchangeOAuthCode(ctx, "zoho", f.accountsSrv.URL+"/callback?code=ok&state="+state); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// exec runs a tool through Execute as a worker would.
+func (f *zohoFixture) exec(t *testing.T, name, args string) (string, error) {
+	t.Helper()
+	inst, err := f.store.GetInstance(context.Background(), "zoho")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := Tools("zoho", inst.Name, inst.Access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range tools {
+		if tl.Name == name {
+			return f.client.Execute(context.Background(), "w1", tl, []byte(args))
+		}
+	}
+	t.Fatalf("unknown tool %s", name)
+	return "", nil
+}
+
+func (f *zohoFixture) mustExec(t *testing.T, name, args string) string {
+	t.Helper()
+	out, err := f.exec(t, name, args)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return out
+}
+
+// approveZoho marks an address as an approved contact for the zoho instance.
+func approveZoho(t *testing.T, f *zohoFixture, addr string) {
+	t.Helper()
+	ctx := context.Background()
+	d, _, err := f.contacts.Touch(ctx, "zoho-calendar", "zoho", "email", addr, "", contacts.SourceOutbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.contacts.SetDetail(ctx, d.ID, contacts.Approved, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestZohoCalendarFlow drives the whole path: connect, list, create with an
+// attendee (Zoho sends the invitation), read back, update, conflict, delete.
+func TestZohoCalendarFlow(t *testing.T) {
+	f := newZohoFixture(t, true)
+
+	// list_calendars maps the Zoho calendar to an adapter-safe id.
+	out := payload(t, f.mustExec(t, OpListCalendars, `{}`))
+	cals := out["calendars"].([]any)
+	if len(cals) != 1 || cals[0].(map[string]any)["id"] != "/zoho/cal-1" {
+		t.Fatalf("calendars: %v", out)
+	}
+
+	// Create with an attendee: the adapter's invitation gate runs, the probe
+	// learns the account address, and Zoho receives the attendee in the write.
+	approveZoho(t, f, "ann@example.com")
+	created := payload(t, f.mustExec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Zoho Test","start":"2026-12-22T14:00:00+04:00","end":"2026-12-22T14:30:00+04:00","attendees":[{"email":"ann@example.com","name":"Ann"}]}`))
+	ev := created["event"].(map[string]any)
+	id, _ := ev["id"].(string)
+	if !strings.HasSuffix(id, "/events/evt-1%40zoho.com") {
+		t.Fatalf("created id: %v", ev)
+	}
+	if created["invitations"] != "sent by the calendar server" {
+		t.Fatalf("invitations: %v", created)
+	}
+	if ev["start"] != "2026-12-22T10:00:00Z" || ev["organizer"] != "me@example.com" {
+		t.Fatalf("created event: %v", ev)
+	}
+	// The fake Zoho received the attendee and the UTC-normalized times, with
+	// the Bearer token the broker issued.
+	f.zoho.mu.Lock()
+	create := f.zoho.lastCreate
+	authOK := len(f.zoho.authSeen) > 0 && f.zoho.authSeen[0] == "Bearer zoho-access-1"
+	f.zoho.mu.Unlock()
+	if !authOK {
+		t.Fatalf("zoho saw auth headers %v", f.zoho.authSeen)
+	}
+	atts, _ := create["attendees"].([]any)
+	if len(atts) != 1 || atts[0].(map[string]any)["email"] != "ann@example.com" {
+		t.Fatalf("zoho received attendees: %v", create)
+	}
+	dt := create["dateandtime"].(map[string]any)
+	if dt["start"] != "20261222T100000Z" || dt["end"] != "20261222T103000Z" {
+		t.Fatalf("zoho received times: %v", dt)
+	}
+
+	// get_event reads the attendee and organizer back.
+	back := payload(t, f.mustExec(t, OpGetEvent, `{"id":"`+id+`"}`))
+	bev := back["event"].(map[string]any)
+	if bev["organizer"] != "me@example.com" {
+		t.Fatalf("get_event organizer: %v", bev)
+	}
+	batts := bev["attendees"].([]any)
+	if len(batts) != 1 || batts[0].(map[string]any)["email"] != "ann@example.com" {
+		t.Fatalf("get_event attendees: %v", bev)
+	}
+	etag, _ := bev["etag"].(string)
+
+	// update_event changes the title and keeps the attendee; ownership passes
+	// because the probe learned the account address.
+	updated := payload(t, f.mustExec(t, OpUpdateEvent,
+		`{"id":"`+id+`","etag":"`+etag+`","changes":{"title":"Zoho Test 2","attendees":[{"email":"ann@example.com"}]}}`))
+	if updated["invitations"] != "sent by the calendar server" {
+		t.Fatalf("update invitations: %v", updated)
+	}
+	if updated["event"].(map[string]any)["title"] != "Zoho Test 2" {
+		t.Fatalf("updated event: %v", updated)
+	}
+	f.zoho.mu.Lock()
+	upd := f.zoho.lastUpdate
+	f.zoho.mu.Unlock()
+	if upd["etag"] == nil || upd["dateandtime"] == nil {
+		t.Fatalf("zoho received update: %v", upd)
+	}
+
+	// A stale etag is a conflict, and recurrence is refused as unsupported.
+	if _, err := f.exec(t, OpUpdateEvent, `{"id":"`+id+`","etag":"stale","changes":{"title":"X"}}`); !errors.Is(err, ErrConflict) {
+		t.Fatalf("want conflict, got %v", err)
+	}
+	if _, err := f.exec(t, OpUpdateEvent, `{"id":"`+id+`","changes":{"recurrence":"FREQ=WEEKLY"}}`); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("want unsupported, got %v", err)
+	}
+
+	// delete_event removes the event with its uid and etag.
+	deleted := payload(t, f.mustExec(t, OpDeleteEvent, `{"id":"`+id+`"}`))
+	if deleted["deleted"] != true || deleted["invitations"] != "sent by the calendar server" {
+		t.Fatalf("delete: %v", deleted)
+	}
+	f.zoho.mu.Lock()
+	del := f.zoho.lastDelete
+	remaining := len(f.zoho.events)
+	f.zoho.mu.Unlock()
+	if del["uid"] != "evt-1@zoho.com" || del["etag"] == nil || remaining != 0 {
+		t.Fatalf("zoho delete: %v remaining %d", del, remaining)
+	}
+}
+
+// TestZohoNotConnected checks that an unconnected account fails as an auth
+// error, not as a crash or a silent empty result.
+func TestZohoNotConnected(t *testing.T) {
+	f := newZohoFixture(t, false)
+	_, err := f.exec(t, OpListCalendars, `{}`)
+	if !errors.Is(err, ErrAuth) {
+		t.Fatalf("want ErrAuth, got %v", err)
+	}
+}
+
+// TestZohoAllDayAndList checks all-day events and range listing.
+func TestZohoAllDayAndList(t *testing.T) {
+	f := newZohoFixture(t, true)
+	created := payload(t, f.mustExec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"All day","start":"2026-12-24","end":"2026-12-25"}`))
+	ev := created["event"].(map[string]any)
+	if ev["all_day"] != true || ev["start"] != "2026-12-24" || ev["end"] != "2026-12-25" {
+		t.Fatalf("all-day event: %v", ev)
+	}
+	f.zoho.mu.Lock()
+	dt := f.zoho.lastCreate["dateandtime"].(map[string]any)
+	f.zoho.mu.Unlock()
+	if dt["start"] != "20261224" || dt["end"] != "20261225" {
+		t.Fatalf("zoho received all-day times: %v", dt)
+	}
+	list := payload(t, f.mustExec(t, OpListEvents,
+		`{"calendar_id":"/zoho/cal-1","start":"2026-12-01","end":"2026-12-31"}`))
+	events := list["events"].([]any)
+	if len(events) != 1 || events[0].(map[string]any)["title"] != "All day" {
+		t.Fatalf("list: %v", list)
+	}
+}

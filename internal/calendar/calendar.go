@@ -146,6 +146,9 @@ func (c *Client) invoke(ctx context.Context, inst plugins.Instance, op string, r
 		if errors.Is(err, plugins.ErrUnapproved) {
 			return nil, ErrDisabled
 		}
+		if errors.Is(err, plugins.ErrOAuth) {
+			return nil, ErrAuth
+		}
 		return nil, err
 	}
 	req["settings"] = settings

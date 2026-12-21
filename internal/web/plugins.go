@@ -22,8 +22,38 @@ func (s *Server) pluginRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/plugins/{id}", s.uninstallPlugin)
 	m.HandleFunc("PUT /api/plugins/{id}/enabled", s.setPluginEnabled)
 	m.HandleFunc("POST /api/instances/{id}/upgrade", s.upgradeInstance)
+	m.HandleFunc("GET /api/instances/{id}/oauth/url", s.oauthURL)
+	m.HandleFunc("POST /api/instances/{id}/oauth/exchange", s.oauthExchange)
 	m.HandleFunc("GET /api/updates", s.getUpdates)
 	s.uploadRoutes(m)
+}
+
+// oauthURL builds the provider consent URL for an instance whose plugin
+// declares an oauth block. The browser opens it; the user authorizes there
+// and pastes the resulting redirect URL back to oauthExchange.
+func (s *Server) oauthURL(w http.ResponseWriter, r *http.Request) {
+	u, err := s.d.Plugins.OAuthAuthorizationURL(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"url": u})
+}
+
+// oauthExchange finishes a consent: the core verifies the state nonce,
+// exchanges the code and stores the refresh token encrypted.
+func (s *Server) oauthExchange(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RedirectURL string `json:"redirect_url"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if err := s.d.Plugins.ExchangeOAuthCode(r.Context(), r.PathValue("id"), in.RedirectURL); err != nil {
+		s.pluginErr(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // upgradeInstance moves any instance, whatever its adapter, to its newer
@@ -207,6 +237,8 @@ type pluginView struct {
 	ReceiveOnly bool `json:"receive_only,omitempty"`
 	// PairGroup links plugins that belong together, such as sending and receiving email.
 	PairGroup string `json:"pair_group,omitempty"`
+	// OAuth marks a plugin whose accounts connect through the core OAuth broker.
+	OAuth bool `json:"oauth,omitempty"`
 }
 
 // accountBrief is one instance of a plugin: enough to list it, not to edit it.
@@ -268,7 +300,7 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose, Outdated: outdated,
 			Installed: true, Enabled: on, Permissions: perms, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn,
 			Author: p.Meta.Author, AuthorURL: p.Meta.AuthorURL, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Accounts: accounts, Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
-			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup})
+			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup, OAuth: p.Meta.OAuth != nil})
 	}
 	return out, nil
 }

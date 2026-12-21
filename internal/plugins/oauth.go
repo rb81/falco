@@ -1,0 +1,444 @@
+// This file is the generic OAuth 2.0 broker. Any plugin whose metadata
+// declares an oauth block gets its consent URL built here, its authorization
+// code exchanged here, and its tokens managed here: the refresh token stays
+// encrypted in the secrets store, the access token lives in a bounded
+// in-memory cache, and RuntimeConfig substitutes the current access token
+// under the refresh-token setting's name so the plugin's ordinary secret
+// binding injects a Bearer header. Plugin code never sees a credential, and
+// no provider is named anywhere in this file.
+package plugins
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"falco/internal/httpegress"
+	"falco/internal/pluginrt"
+)
+
+// ErrOAuth means the OAuth connection is missing, expired or revoked. The
+// user reconnects the account in Settings; adapters map this to their own
+// authentication error.
+var ErrOAuth = errors.New("plugins: oauth connection failed or expired; reconnect the account in Settings")
+
+// oauthPendingTTL bounds how long a consent state stays valid.
+const oauthPendingTTL = 10 * time.Minute
+
+// oauthExpirySkew refreshes an access token this long before it expires.
+const oauthExpirySkew = 60 * time.Second
+
+// oauthPending is one consent in flight: the PKCE verifier and redirect URI
+// the exchange must reuse, and when the state stops being accepted.
+type oauthPending struct {
+	instanceID  string
+	verifier    string
+	redirectURI string
+	expires     time.Time
+}
+
+// oauthCachedToken is a cached access token with its expiry.
+type oauthCachedToken struct {
+	access string
+	expiry time.Time
+}
+
+// OAuthStatus reports whether an instance's plugin uses the broker and
+// whether a refresh token is stored for it.
+type OAuthStatus struct {
+	Available bool
+	Connected bool
+}
+
+// OAuthStatusOf reports the broker status of one instance.
+func (s *Store) OAuthStatusOf(inst Instance, plugin Plugin) OAuthStatus {
+	if plugin.Meta.OAuth == nil {
+		return OAuthStatus{}
+	}
+	connected := false
+	for _, name := range inst.ConfiguredSecrets {
+		if name == plugin.Meta.OAuth.RefreshTokenSetting {
+			connected = true
+			break
+		}
+	}
+	return OAuthStatus{Available: true, Connected: connected}
+}
+
+// resolveOAuthTemplate replaces {setting} placeholders with the instance's
+// setting values. Validation already ensured every placeholder names a
+// declared non-secret setting.
+func resolveOAuthTemplate(tmpl string, settings map[string]any) string {
+	out := tmpl
+	for {
+		i := strings.Index(out, "{")
+		if i < 0 {
+			return out
+		}
+		j := strings.Index(out[i:], "}")
+		if j < 0 {
+			return out
+		}
+		name := out[i+1 : i+j]
+		val, _ := settings[name].(string)
+		out = out[:i] + val + out[i+j+1:]
+	}
+}
+
+// oauthSettingString reads one plain setting as a trimmed string.
+func oauthSettingString(settings map[string]any, name string) string {
+	if name == "" {
+		return ""
+	}
+	v, _ := settings[name].(string)
+	return strings.TrimSpace(v)
+}
+
+// randomToken returns n random bytes, hex or base64url encoded.
+func randomToken(n int, encoding string) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	if encoding == "hex" {
+		return hex.EncodeToString(b), nil
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// oauthInstance loads an instance and its plugin and requires an oauth block.
+func (s *Store) oauthInstance(ctx context.Context, instanceID string) (Instance, Plugin, error) {
+	inst, err := s.GetInstance(ctx, instanceID)
+	if err != nil {
+		return Instance{}, Plugin{}, err
+	}
+	plugin, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return Instance{}, Plugin{}, err
+	}
+	if plugin.Meta.OAuth == nil {
+		return Instance{}, Plugin{}, fmt.Errorf("%w: plugin does not use oauth", ErrInvalid)
+	}
+	if !inst.Enabled || inst.ApprovedDigest != inst.PluginDigest {
+		return Instance{}, Plugin{}, ErrUnapproved
+	}
+	return inst, plugin, nil
+}
+
+// OAuthAuthorizationURL builds the provider consent URL for an instance. It
+// records a one-time state nonce (and PKCE verifier when declared) that the
+// exchange must present, which protects the flow against forged redirects.
+func (s *Store) OAuthAuthorizationURL(ctx context.Context, instanceID string) (string, error) {
+	inst, plugin, err := s.oauthInstance(ctx, instanceID)
+	if err != nil {
+		return "", err
+	}
+	o := plugin.Meta.OAuth
+	clientID := oauthSettingString(inst.Settings, o.ClientIDSetting)
+	if clientID == "" {
+		return "", fmt.Errorf("%w: the oauth client id setting is empty", ErrInvalid)
+	}
+	state, err := randomToken(16, "hex")
+	if err != nil {
+		return "", err
+	}
+	pending := oauthPending{
+		instanceID:  instanceID,
+		redirectURI: o.RedirectURI,
+		expires:     time.Now().Add(oauthPendingTTL),
+	}
+	q := url.Values{}
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", o.RedirectURI)
+	q.Set("scope", o.Scope)
+	q.Set("state", state)
+	for k, v := range o.ExtraAuthParams {
+		q.Set(k, v)
+	}
+	if o.PKCE {
+		verifier, err := randomToken(32, "b64")
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256([]byte(verifier))
+		pending.verifier = verifier
+		q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
+		q.Set("code_challenge_method", "S256")
+	}
+	raw := resolveOAuthTemplate(o.AuthorizationURL, inst.Settings)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("%w: authorization url is not valid", ErrInvalid)
+	}
+	merged := u.Query()
+	for k, vs := range q {
+		for _, v := range vs {
+			merged.Add(k, v)
+		}
+	}
+	u.RawQuery = merged.Encode()
+
+	s.oauthMu.Lock()
+	// Bound the pending map: drop expired entries, then refuse beyond a cap.
+	now := time.Now()
+	for k, p := range s.oauthPending {
+		if now.After(p.expires) {
+			delete(s.oauthPending, k)
+		}
+	}
+	if len(s.oauthPending) >= 64 {
+		s.oauthMu.Unlock()
+		return "", fmt.Errorf("%w: too many consents in flight", ErrInvalid)
+	}
+	s.oauthPending[state] = pending
+	s.oauthMu.Unlock()
+	return u.String(), nil
+}
+
+// ExchangeOAuthCode finishes a consent: it verifies the state nonce, exchanges
+// the code at the provider token endpoint and stores the refresh token
+// encrypted under the plugin's refresh-token setting. The access token primes
+// the cache so the first plugin call needs no refresh round trip.
+func (s *Store) ExchangeOAuthCode(ctx context.Context, instanceID, redirectURL string) error {
+	inst, plugin, err := s.oauthInstance(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(strings.TrimSpace(redirectURL))
+	if err != nil {
+		return fmt.Errorf("%w: the pasted redirect url is not valid", ErrInvalid)
+	}
+	if errMsg := u.Query().Get("error"); errMsg != "" {
+		return fmt.Errorf("%w: the provider refused the consent: %s", ErrOAuth, boundedOAuthDetail(errMsg))
+	}
+	code := u.Query().Get("code")
+	state := u.Query().Get("state")
+	if code == "" || state == "" {
+		return fmt.Errorf("%w: the redirect url carries no code or state", ErrInvalid)
+	}
+
+	s.oauthMu.Lock()
+	pending, ok := s.oauthPending[state]
+	delete(s.oauthPending, state)
+	s.oauthMu.Unlock()
+	if !ok || pending.instanceID != instanceID || time.Now().After(pending.expires) {
+		return fmt.Errorf("%w: the consent state is unknown or expired; start the connection again", ErrOAuth)
+	}
+
+	params := url.Values{}
+	params.Set("grant_type", "authorization_code")
+	params.Set("code", code)
+	params.Set("redirect_uri", pending.redirectURI)
+	params.Set("client_id", oauthSettingString(inst.Settings, plugin.Meta.OAuth.ClientIDSetting))
+	if secret := s.oauthSecret(ctx, instanceID, plugin.Meta.OAuth.ClientSecretSetting); secret != "" {
+		params.Set("client_secret", secret)
+	}
+	if pending.verifier != "" {
+		params.Set("code_verifier", pending.verifier)
+	}
+	dests, err := s.approvedDestinations(inst, plugin)
+	if err != nil {
+		return err
+	}
+	resp, err := s.oauthTokenRequest(ctx, inst, plugin, params, dests)
+	if err != nil {
+		return err
+	}
+	refresh, _ := resp["refresh_token"].(string)
+	if refresh == "" {
+		return fmt.Errorf("%w: the provider returned no refresh token", ErrOAuth)
+	}
+	// Store the refresh token through the normal settings path so validation,
+	// encryption and redaction all apply. The update carries the instance's
+	// current plain settings too, because validation checks the complete set.
+	update := map[string]any{plugin.Meta.OAuth.RefreshTokenSetting: refresh}
+	for k, v := range inst.Settings {
+		update[k] = v
+	}
+	if _, err := s.UpdateSettings(ctx, instanceID, update, nil, nil, nil); err != nil {
+		return fmt.Errorf("store oauth refresh token: %w", err)
+	}
+	s.cacheOAuthToken(instanceID, resp)
+	return nil
+}
+
+// ensureOAuthToken returns a valid access token for an instance, refreshing
+// when the cached one is missing or near expiry. Called from RuntimeConfig
+// with the store lock held, so it must not take s.mu.
+func (s *Store) ensureOAuthToken(ctx context.Context, inst Instance, plugin Plugin, dests []pluginrt.ApprovedDestination) (string, error) {
+	o := plugin.Meta.OAuth
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	if tok, ok := s.oauthTokens[inst.ID]; ok && time.Now().Before(tok.expiry) {
+		return tok.access, nil
+	}
+	refresh := s.oauthSecret(ctx, inst.ID, o.RefreshTokenSetting)
+	if refresh == "" {
+		return "", fmt.Errorf("%w: the account is not connected", ErrOAuth)
+	}
+	params := url.Values{}
+	params.Set("grant_type", "refresh_token")
+	params.Set("refresh_token", refresh)
+	params.Set("client_id", oauthSettingString(inst.Settings, o.ClientIDSetting))
+	if secret := s.oauthSecret(ctx, inst.ID, o.ClientSecretSetting); secret != "" {
+		params.Set("client_secret", secret)
+	}
+	resp, err := s.oauthTokenRequest(ctx, inst, plugin, params, dests)
+	if err != nil {
+		delete(s.oauthTokens, inst.ID)
+		return "", err
+	}
+	access, _ := resp["access_token"].(string)
+	if access == "" {
+		delete(s.oauthTokens, inst.ID)
+		return "", fmt.Errorf("%w: the provider returned no access token", ErrOAuth)
+	}
+	s.cacheOAuthTokenLocked(inst.ID, resp)
+	return access, nil
+}
+
+// oauthSecret reads one secret setting of an instance, empty when unset.
+func (s *Store) oauthSecret(ctx context.Context, instanceID, name string) string {
+	if name == "" || s.secrets == nil {
+		return ""
+	}
+	raw, err := s.secrets.Get(ctx, secretScope(instanceID), name)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// cacheOAuthToken stores a fresh access token from a token response.
+func (s *Store) cacheOAuthToken(instanceID string, resp map[string]any) {
+	s.oauthMu.Lock()
+	defer s.oauthMu.Unlock()
+	s.cacheOAuthTokenLocked(instanceID, resp)
+}
+
+// cacheOAuthTokenLocked stores a token response; the caller holds oauthMu.
+func (s *Store) cacheOAuthTokenLocked(instanceID string, resp map[string]any) {
+	access, _ := resp["access_token"].(string)
+	if access == "" {
+		return
+	}
+	ttl := time.Hour
+	if n, ok := resp["expires_in"].(float64); ok && n > 0 {
+		ttl = time.Duration(n) * time.Second
+	}
+	expiry := time.Now().Add(ttl - oauthExpirySkew)
+	if !expiry.After(time.Now()) {
+		expiry = time.Now().Add(time.Minute)
+	}
+	// Bound the cache: one entry per instance, drop the oldest when full.
+	if len(s.oauthTokens) >= 256 {
+		var oldest string
+		var oldestAt time.Time
+		for id, tok := range s.oauthTokens {
+			if oldest == "" || tok.expiry.Before(oldestAt) {
+				oldest, oldestAt = id, tok.expiry
+			}
+		}
+		delete(s.oauthTokens, oldest)
+	}
+	s.oauthTokens[instanceID] = oauthCachedToken{access: access, expiry: expiry}
+}
+
+// oauthTokenRequest POSTs a form to the provider token endpoint through an
+// egress client built from the instance's approved destinations. The token
+// URL must resolve to one of those destinations, so the user's permission
+// approval covers the broker's calls exactly like the plugin's own.
+func (s *Store) oauthTokenRequest(ctx context.Context, inst Instance, plugin Plugin, params url.Values, dests []pluginrt.ApprovedDestination) (map[string]any, error) {
+	raw := resolveOAuthTemplate(plugin.Meta.OAuth.TokenURL, inst.Settings)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return nil, fmt.Errorf("%w: token url is not valid", ErrInvalid)
+	}
+	port := uint64(443)
+	if strings.EqualFold(u.Scheme, "http") {
+		port = 80
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil {
+			return nil, fmt.Errorf("%w: token url port is not valid", ErrInvalid)
+		}
+		port = n
+	}
+	allowed := false
+	allowPrivate, allowInsecure := false, false
+	destinations := make([]httpegress.Destination, 0, len(dests))
+	for _, d := range dests {
+		destinations = append(destinations, httpegress.Destination{Hostname: d.Hostname, Port: d.Port})
+		allowPrivate = allowPrivate || d.AllowPrivate
+		allowInsecure = allowInsecure || d.AllowInsecureHTTP
+		if strings.EqualFold(d.Hostname, u.Hostname()) && uint64(d.Port) == port &&
+			(d.Scheme == "" || strings.EqualFold(d.Scheme, u.Scheme)) {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return nil, fmt.Errorf("%w: the token endpoint is not an approved destination", ErrOAuth)
+	}
+	client, err := httpegress.NewWithOptions(destinations, httpegress.Options{
+		AllowPrivate: allowPrivate, AllowInsecureHTTP: allowInsecure, RequestTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrOAuth, err)
+	}
+	req := httpegress.Request{
+		Method:  http.MethodPost,
+		URL:     u.String(),
+		Headers: http.Header{"Content-Type": []string{"application/x-www-form-urlencoded"}},
+		Body:    []byte(params.Encode()),
+	}
+	res, err := client.Do(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: token request failed: %v", ErrOAuth, boundedOAuthDetail(err.Error()))
+	}
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("%w: the provider refused the token request (HTTP %d)", ErrOAuth, res.StatusCode)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		return nil, fmt.Errorf("%w: the token reply is not valid JSON", ErrOAuth)
+	}
+	if errCode, _ := out["error"].(string); errCode != "" {
+		return nil, fmt.Errorf("%w: the provider refused the token request: %s", ErrOAuth, boundedOAuthDetail(errCode))
+	}
+	return out, nil
+}
+
+// approvedDestinations resolves the instance's declared destinations the same
+// way RuntimeConfig does, for broker calls made outside a plugin call.
+func (s *Store) approvedDestinations(inst Instance, plugin Plugin) ([]pluginrt.ApprovedDestination, error) {
+	out := make([]pluginrt.ApprovedDestination, 0, len(plugin.Meta.Permissions.Destinations))
+	for _, d := range plugin.Meta.Permissions.Destinations {
+		ad, err := resolveDestination(d, inst.Settings, inst.ApprovedHTTPInsecure, inst.ApprovedPrivateNet)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ad)
+	}
+	return out, nil
+}
+
+// boundedOAuthDetail makes a short single-line detail safe for error text.
+func boundedOAuthDetail(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 120 {
+		s = s[:120] + "..."
+	}
+	return s
+}

@@ -54,6 +54,15 @@ type instanceView struct {
 	AllowPrivate      bool           `json:"allow_private_network"`
 	// Update is set when a newer version waits for the user's approval.
 	Update *updateView `json:"update,omitempty"`
+	// OAuth is set when the instance's plugin uses the core OAuth broker.
+	OAuth *oauthStatusView `json:"oauth,omitempty"`
+}
+
+// oauthStatusView tells the browser whether an account connects through the
+// OAuth broker and whether the connection is stored.
+type oauthStatusView struct {
+	Available bool `json:"available"`
+	Connected bool `json:"connected"`
 }
 
 // updateView tells the browser what a waiting plugin update asks for.
@@ -76,6 +85,10 @@ func (s *Server) viewOf(ctx context.Context, in plugins.Instance) instanceView {
 			adds = []string{}
 		}
 		view.Update = &updateView{Version: pending.Version, Current: pending.Current, Adds: adds, Blocked: pending.Blocked}
+	}
+	if plugin, err := s.d.Plugins.GetPlugin(ctx, in.PluginID, in.PluginVersion); err == nil && plugin.Meta.OAuth != nil {
+		st := s.d.Plugins.OAuthStatusOf(in, plugin)
+		view.OAuth = &oauthStatusView{Available: st.Available, Connected: st.Connected}
 	}
 	return view
 }

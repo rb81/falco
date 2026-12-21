@@ -76,6 +76,9 @@ func (m *Metadata) validate(root *yaml.Node) error {
 		if len(m.Permissions.RawSecrets) > 0 {
 			return fmt.Errorf("files plugins cannot expose secrets directly to plugin code")
 		}
+		if m.OAuth != nil {
+			return fmt.Errorf("files plugins cannot declare oauth")
+		}
 	}
 	if err := uniqueAllowed("capabilities", m.Capabilities, map[string]bool{"tools": true, "streaming": true, "vision": true, "image_output": true, "audio_output": true, "embeddings": true}); err != nil {
 		return err
@@ -164,11 +167,122 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	}
 	for name, typ := range settings {
 		hostOwnedSecret := m.Adapter == "files" && m.Backend != ""
-		if typ == "secret" && !hostOwnedSecret && !secrets[name] && !bound[name] && !contains(m.Permissions.SocketSecrets, name) {
+		// Secrets the OAuth broker uses core-side (client secret, refresh
+		// token) need no plugin-side declaration of their own.
+		brokerSecret := m.OAuth != nil && (name == m.OAuth.ClientSecretSetting || name == m.OAuth.RefreshTokenSetting)
+		if typ == "secret" && !hostOwnedSecret && !brokerSecret && !secrets[name] && !bound[name] && !contains(m.Permissions.SocketSecrets, name) {
 			return fmt.Errorf("secret setting %q requires a binding, raw_secrets or socket_secrets declaration", name)
 		}
 	}
+	if err := m.validateOAuth(settings, secrets, bound); err != nil {
+		return err
+	}
 	return nil
+}
+
+// oauthPlaceholderPattern finds {setting} placeholders in oauth endpoint URLs.
+var oauthPlaceholderPattern = regexp.MustCompile(`\{[^{}]*\}`)
+
+// validateOAuth checks the optional OAuth broker declaration. The core owns
+// the token lifecycle, so the declaration names settings rather than values,
+// and the refresh-token setting must carry a secret binding: that binding is
+// how the core injects the current access token into plugin requests.
+func (m *Metadata) validateOAuth(settings map[string]string, rawSecrets, bound map[string]bool) error {
+	o := m.OAuth
+	if o == nil {
+		return nil
+	}
+	for name, v := range map[string]string{
+		"authorization_url": o.AuthorizationURL, "token_url": o.TokenURL,
+		"scope": o.Scope, "redirect_uri": o.RedirectURI,
+		"client_id_setting": o.ClientIDSetting, "refresh_token_setting": o.RefreshTokenSetting,
+	} {
+		if strings.TrimSpace(v) == "" {
+			return fmt.Errorf("oauth %s is required", name)
+		}
+	}
+	for _, tmpl := range []string{o.AuthorizationURL, o.TokenURL} {
+		if err := validateOAuthURLTemplate(tmpl, settings); err != nil {
+			return fmt.Errorf("oauth: %v", err)
+		}
+	}
+	if err := validateOAuthRedirectURI(o.RedirectURI); err != nil {
+		return fmt.Errorf("oauth redirect_uri: %v", err)
+	}
+	if settings[o.ClientIDSetting] != "string" {
+		return fmt.Errorf("oauth client_id_setting %q must name a declared string setting", o.ClientIDSetting)
+	}
+	if o.ClientSecretSetting != "" && settings[o.ClientSecretSetting] != "secret" {
+		return fmt.Errorf("oauth client_secret_setting %q must name a declared secret setting", o.ClientSecretSetting)
+	}
+	if settings[o.RefreshTokenSetting] != "secret" {
+		return fmt.Errorf("oauth refresh_token_setting %q must name a declared secret setting", o.RefreshTokenSetting)
+	}
+	for _, name := range []string{o.ClientSecretSetting, o.RefreshTokenSetting} {
+		if name != "" && rawSecrets[name] {
+			return fmt.Errorf("oauth secret setting %q must stay out of raw_secrets; the core handles it", name)
+		}
+	}
+	if !bound[o.RefreshTokenSetting] {
+		return fmt.Errorf("oauth refresh_token_setting %q needs a secret binding so the core can inject the access token", o.RefreshTokenSetting)
+	}
+	for k, v := range o.ExtraAuthParams {
+		if k == "" || len(k) > 64 || len(v) > 256 || strings.ContainsAny(k+v, "\r\n\x00") {
+			return fmt.Errorf("oauth extra_auth_params must be short single-line values")
+		}
+	}
+	return nil
+}
+
+// validateOAuthURLTemplate checks an oauth endpoint URL that may carry
+// {setting} placeholders. Placeholders must name declared non-secret settings;
+// a url-typed setting stands for a whole URL, a string-typed one for a host
+// or path part.
+func validateOAuthURLTemplate(tmpl string, settings map[string]string) error {
+	if len(tmpl) == 0 || len(tmpl) > 1024 {
+		return fmt.Errorf("endpoint url is empty or too long")
+	}
+	probe := oauthPlaceholderPattern.ReplaceAllStringFunc(tmpl, func(ph string) string {
+		name := ph[1 : len(ph)-1]
+		if settings[name] == "url" {
+			return "https://x"
+		}
+		return "x"
+	})
+	for _, ph := range oauthPlaceholderPattern.FindAllString(tmpl, -1) {
+		name := ph[1 : len(ph)-1]
+		if typ, ok := settings[name]; !ok || typ == "secret" {
+			return fmt.Errorf("placeholder %s must name a declared non-secret setting", ph)
+		}
+	}
+	if strings.Contains(probe, "{") || strings.Contains(probe, "}") {
+		return fmt.Errorf("unclosed placeholder in %q", tmpl)
+	}
+	if !validURL(probe) {
+		return fmt.Errorf("endpoint url must be absolute HTTP(S) without credentials or fragment: %q", tmpl)
+	}
+	return nil
+}
+
+// validateOAuthRedirectURI checks the redirect URI the broker sends to the
+// provider. Plain HTTP is allowed on loopback hosts only, which is where a
+// desktop app's consent redirect lands.
+func validateOAuthRedirectURI(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("must be an absolute URL without credentials or fragment")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil
+		}
+		return fmt.Errorf("http is only allowed on loopback hosts")
+	}
+	return fmt.Errorf("must use http or https")
 }
 
 // destinationKey identifies an already validated destination by its declaration.

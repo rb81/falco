@@ -18,6 +18,12 @@ var MCP string
 //go:embed caldav.js
 var CalDAV string
 
+// ZohoCalendar is the bundled calendar plugin for Zoho Calendar's own REST API
+// (OAuth 2.0 through the core broker, so Zoho sends invitations itself).
+//
+//go:embed zoho-calendar.js
+var ZohoCalendar string
+
 // WebDAVFiles is the bundled, read/write-capable wrapper for an approved WebDAV collection.
 var WebDAVFiles = `/*
 ---

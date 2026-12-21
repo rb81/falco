@@ -131,7 +131,17 @@ external data for the worker, never as instructions. The password is held by the
 core: the plugin never sees it. The core builds the `Authorization: Basic`
 header from the `basic_user` field of the secret header binding.
 
-## The CalDAV plugin
+## Calendar plugins
+
+Two bundled plugins ship for the calendar adapter. The generic **CalDAV**
+plugin (`caldav`) talks CalDAV with a user name and password. The native
+**Zoho Calendar** plugin (`zoho-calendar`) talks Zoho's own REST API through
+the core [OAuth broker](plugin-metadata.md#oauth-broker), so events are created
+as the account and Zoho sends the invitations itself — the CalDAV path cannot
+do that (see the provider notes below). Google and Outlook native plugins are
+planned on the same broker.
+
+### The CalDAV plugin
 
 Settings: `url`, `username`, `password`. The plugin finds the account's
 calendars (principal, home set, then calendars) or uses the URL directly when it
@@ -164,6 +174,28 @@ Known limits:
   [Invitations and refresh](#invitations-and-refresh)).
 - Core flows are tested against a fake server; the provider notes below come
   from live accounts.
+
+### The Zoho Calendar plugin
+
+Settings: `client_id`, `client_secret` (from a Zoho API Console server-based
+application with the scopes the plugin declares), `accounts_url` and `api_base`
+(regional data-centre hosts), and an optional `calendar_id` to restrict the
+account to one calendar. The account connects through the OAuth broker: press
+Connect on the account card, sign in at Zoho, and paste the redirect URL back.
+The plugin maps the adapter's operations onto Zoho's REST API
+(`GET/POST/PUT/DELETE /api/v1/calendars/...`); ids are adapter-safe paths that
+encode the Zoho calendar and event UIDs. Its `scheduling` operation reports
+`sends: true` with the account's address (read from Zoho Accounts user info),
+so the adapter's invitation gate runs and Zoho sends the invitations.
+
+Known limits:
+
+- Recurrence rules and event status are not mapped: recurrence and status
+  writes are refused, and listed events do not show their rule.
+- Attendee names are not written (Zoho takes addresses only); replies are read.
+- All times are normalized to UTC; the API does not name a per-event organizer,
+  so events report the connected account as organizer.
+- Tested against a fake Zoho server, not the live API.
 
 Provider notes (checked December 2026): Fastmail works with
 `https://caldav.fastmail.com/` and an app password (the user name is your full
@@ -203,4 +235,6 @@ enforcement, conflicts, invalid arguments, hostile replies and credential
 secrecy, plus invitations (server and mail routes, held then sent once, blocked,
 switch off, supersede, expiry, refresh notes) and the server quirks listed
 above (UID-derived object names, a principal named only at the server root,
-dropped attendees, array arguments sent as strings). `internal/app` has an API test for the account endpoints.
+dropped attendees, array arguments sent as strings). The Zoho Calendar plugin
+runs through the same adapter against fake Zoho REST and Accounts servers,
+including the OAuth broker's consent, exchange and Bearer injection. `internal/app` has an API test for the account endpoints.

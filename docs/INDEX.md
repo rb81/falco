@@ -73,7 +73,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 
 Names only; each file starts with a comment saying what it is for.
 
-- `internal/bundled/`: caldav-agenda.html, caldav.js, heart-module.js, imap.js, kokoro-module.js, mcp.js, openai-compatible.js, smtp.js, stt-moonshine.js, stt-whisper.js, tts-elevenlabs.js, tts-heart.js, tts-kokoro.js, whisper-module.js
+- `internal/bundled/`: caldav-agenda.html, caldav.js, heart-module.js, imap.js, kokoro-module.js, mcp.js, openai-compatible.js, smtp.js, stt-moonshine.js, stt-whisper.js, tts-elevenlabs.js, tts-heart.js, tts-kokoro.js, whisper-module.js, zoho-calendar.js
 - `internal/web/static/`: app.css, app.js, artifacts.js, cards.js, chat-list.js, chat-steps.js, chat.js, files.js, index.html, library.js, notes.js, pages.js, refs.js, settings-accounts.js, settings-advanced.js, settings-agent.js, settings-common.js, settings-file-accounts.js, settings-memory.js, settings-models.js, settings-plugins.js, settings-providers.js, settings-search.js, settings-skills.js, settings-tools.js, settings-updates.js, settings-usage.js, settings-voice-model.js, settings-voice-remote.js, settings-voice.js, settings-workers.js, settings.js, tasks.js, ui-components.js, ui-dialogs.js, ui-format.js, ui-listbox.js, ui-markdown.js, ui-records.js, ui.js, voice-bench.js, voice-chat.js, voice-client.js, voice-frame.js, voice-protocol.js, voice-speaker.js, voice-worker.js, workspaces.js
 
 ## Docs

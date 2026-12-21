@@ -77,6 +77,37 @@ type Metadata struct {
 	Cards []CardTemplate `yaml:"cards"`
 	// Upgrades says how saved settings move from older versions; see upgrade.go.
 	Upgrades []Upgrade `yaml:"upgrades"`
+	// OAuth declares an authorization-code flow the core broker runs for this
+	// plugin's instances; see oauth.go in the plugins package. The core owns
+	// the token lifecycle and injects Bearer headers through the plugin's
+	// ordinary secret bindings, so plugin code never sees a credential.
+	OAuth *OAuth `yaml:"oauth"`
+}
+
+// OAuth declares an OAuth 2.0 authorization-code flow for a plugin. URLs may
+// contain {setting} placeholders that resolve from the instance's declared
+// non-secret settings, so one plugin can serve several regions or hosts. The
+// refresh token is stored encrypted by the core under RefreshTokenSetting; a
+// secret binding on that setting receives the current access token at call
+// time, which is how plugin requests carry the Bearer header.
+type OAuth struct {
+	AuthorizationURL string `yaml:"authorization_url"`
+	TokenURL         string `yaml:"token_url"`
+	Scope            string `yaml:"scope"`
+	RedirectURI      string `yaml:"redirect_uri"`
+	// PKCE adds a code challenge to the consent URL and the verifier to the
+	// exchange, for providers that require public clients.
+	PKCE bool `yaml:"pkce"`
+	// ExtraAuthParams are added to the consent URL query as given.
+	ExtraAuthParams map[string]string `yaml:"extra_auth_params"`
+	// ClientIDSetting names the declared string setting holding the OAuth
+	// client id. ClientSecretSetting optionally names the declared secret
+	// setting holding the client secret (confidential clients only).
+	ClientIDSetting     string `yaml:"client_id_setting"`
+	ClientSecretSetting string `yaml:"client_secret_setting"`
+	// RefreshTokenSetting names the declared secret setting the core stores
+	// the refresh token under. It must stay out of raw_secrets.
+	RefreshTokenSetting string `yaml:"refresh_token_setting"`
 }
 
 // Preset is a ready-made starting point for a new instance, such as a known

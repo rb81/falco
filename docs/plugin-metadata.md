@@ -88,10 +88,50 @@ specifies either `url` or `from_setting`; the latter must refer to a URL
 setting. Destinations require the `http` helper. A `raw_secrets` entry names a
 secret setting the plugin asks to read. Every other secret setting needs at
 least one `secret_bindings` entry naming a declared destination and an HTTP
-header. Bindings describe the intended injection scope; no injection or
-permission enforcement exists here. Actual secret handling, destination
-matching, redirects, DNS and network restrictions must be enforced by future
-code before a plugin is run.
+header. At call time the core decrypts the bound secrets and injects them into
+matching request headers — a plugin passes `{"secret": name, "prefix": ...,
+"suffix": ...}` (or `basic_user` for HTTP Basic) as a header value, and the
+runtime replaces it only when the binding matches the request's destination
+and header. Destination matching, redirects, DNS and network restrictions are
+enforced by the egress layer before a request leaves the machine.
+
+## OAuth broker
+
+A plugin may declare an `oauth` block to connect its accounts through the
+core's OAuth 2.0 broker instead of a pasted password. The core owns the whole
+token lifecycle, so plugin code never sees a credential:
+
+```yaml
+oauth:
+  authorization_url: "{accounts_url}/oauth/v2/auth"   # {setting} placeholders resolve from instance settings
+  token_url: "{accounts_url}/oauth/v2/token"
+  scope: "Scope.One Scope.Two"
+  redirect_uri: "http://localhost"                     # http allowed on loopback hosts only
+  pkce: false                                          # true adds a code challenge and verifier
+  extra_auth_params: {access_type: "offline"}          # extra consent-URL query parameters
+  client_id_setting: client_id                         # declared string setting
+  client_secret_setting: client_secret                 # declared secret setting, optional (PKCE clients omit it)
+  refresh_token_setting: refresh_token                 # declared secret setting the core stores the refresh token under
+```
+
+The browser flow: Settings shows a Connect button on the account card; the core
+builds the consent URL (with a one-time `state` nonce and a PKCE verifier when
+declared), the user authorizes at the provider and pastes the redirect URL
+back, and the core exchanges the code at `token_url` through the egress
+client built from the instance's approved destinations — the token URL must
+resolve to one of them. The refresh token is stored encrypted under
+`refresh_token_setting`; the access token lives in a bounded in-memory cache
+and is refreshed before expiry.
+
+At call time the core substitutes the current access token under the
+refresh-token setting's name, so a plain secret binding on that setting
+injects the header the plugin asks for. The bundled Zoho Calendar plugin, for
+example, declares a binding on `refresh_token` and sends
+`authorization: {secret: "refresh_token", prefix: "Bearer "}`; the header that
+leaves the core is `Authorization: Bearer <access token>`. Rules: the
+refresh-token setting must carry a secret binding (that is the injection
+path), and neither oauth secret setting may appear in `raw_secrets`. Files
+plugins cannot declare `oauth`.
 
 The `files` adapter accepts an optional `backend` key that names a registered
 host backend, never a plugin or vendor. Files plugins cannot request `http` or

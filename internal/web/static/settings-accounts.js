@@ -153,6 +153,50 @@ async function accountsTab(box, cfg) {
     return rows;
   }
 
+  // oauthRow builds the connection controls of an account whose plugin uses
+  // the core OAuth broker: a Connect button that opens the provider's sign-in
+  // page, and a paste field for the redirect URL that finishes the connection.
+  // The broker stores the refresh token encrypted; the page never sees it.
+  function oauthRow(c, note) {
+    if (!c.oauth || !c.oauth.available) return [];
+    if (c.oauth.connected) {
+      return [settingRow("Connection", "Signed in through the provider. Reconnect if the provider ever refuses the token.",
+        h("div", { class: "row" }, statusLight("ok", "Connected"), button("Reconnect", () => connectOAuth(c, note))))];
+    }
+    const controls = h("div", { class: "stack" },
+      h("div", { class: "row" },
+        button("Connect", () => connectOAuth(c, note)),
+        button("Finish connection", () => finishOAuth(c, note), "primary")),
+      field("Redirect URL",
+        input("text", "", { autocomplete: "off", id: "oauth-paste-" + c.id, placeholder: "Paste the redirect URL from the address bar" }),
+        "After you sign in, the browser shows a redirect URL that starts with http://localhost. Copy the whole address into this field."),
+      slotEl());
+    return [settingRow("Connection",
+      "Sign in with the provider so it sends invitations itself. The refresh token is stored encrypted on this computer.",
+      controls)];
+  }
+
+  // connectOAuth opens the provider consent page for the account.
+  async function connectOAuth(c, note) {
+    const r = await api("GET", "/api/instances/" + encodeURIComponent(c.id) + "/oauth/url");
+    if (!r.ok) { failIn(note, errMsg(r)); return; }
+    const url = r.data && r.data.url;
+    if (!url) { failIn(note, "The server returned no sign-in address."); return; }
+    window.open(url, "_blank", "noopener");
+    toast("Sign in with the provider, then paste the redirect URL on the account card.");
+  }
+
+  // finishOAuth exchanges the pasted redirect URL for a stored connection.
+  async function finishOAuth(c, note) {
+    const paste = document.getElementById("oauth-paste-" + c.id);
+    const redirect = paste ? paste.value.trim() : "";
+    if (!redirect) { failIn(note, "Paste the redirect URL first."); return; }
+    const r = await api("POST", "/api/instances/" + encodeURIComponent(c.id) + "/oauth/exchange", { redirect_url: redirect });
+    if (!r.ok) { failIn(note, errMsg(r)); return; }
+    toast(c.name + " is connected.");
+    refresh();
+  }
+
   // accountCard is one account: status in the head; switch, access level and
   // tools in the body; actions in the foot (Remove far left, main action last).
   function accountCard(c) {
@@ -177,6 +221,7 @@ async function accountsTab(box, cfg) {
       title: c.name, hint: detail, status: healthPill(c),
       body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
         field("What the agent may do", sel.el, levelText(c.access)),
+        ...oauthRow(c, note),
         ...invitationRows(c, note),
         settingsFacts([["Tools", !Array.isArray(c.tools) ? "Unavailable" : c.tools.length ? c.tools.join(", ") : "None"]]), dataPanel(c.id, c.name)],
       foot: [button("Remove", () => removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
@@ -271,6 +316,8 @@ async function accountsTab(box, cfg) {
       const sel = select(levelOptions(), data.default_access, () => upd(), "Access level");
       const level = field("What the agent may do", sel.el, levelText(data.default_access) || " ");
       const fieldBox = h("div", { class: "stack" });
+      const oauthHint = h("p", { class: "hint", hidden: true },
+        "This account type signs in with the provider. After adding it, use Connect on the account card.");
       const trust = trustBox("");
       let fields = [];
       const urlValue = () => { const f = fields.find((x) => x.url); return f ? f.read() : ""; };
@@ -283,6 +330,7 @@ async function accountsTab(box, cfg) {
         fields = p.settings.map((st) => { const x = settingField(st, (pre.settings || {})[st.name] || ""); x.url = st.type === "url"; x.type = st.type; x.name = st.name; return x; });
         fieldBox.replaceChildren(...fields.map((x) => x.el));
         fields.filter((x) => x.url).forEach((x) => x.el.querySelector("input").addEventListener("input", upd));
+        oauthHint.hidden = !(p && p.oauth);
         upd();
       }
       buildFields();
@@ -291,7 +339,7 @@ async function accountsTab(box, cfg) {
       const f = h("form", { class: "dialog-body" },
         pre.step ? h("p", { class: "hint" }, "Your login is filled in. Add the server details to finish.") : null,
         field("Name", nm),
-        !fixed && data.plugins.length > 1 ? field("Type", plug.el) : null, fieldBox,
+        !fixed && data.plugins.length > 1 ? field("Type", plug.el) : null, fieldBox, oauthHint,
         level, trust.el, out,
         dialogFoot(button(pre.step ? "Skip for now" : "Cancel", () => close(null), "ghost"), save));
       f.addEventListener("submit", async (e) => {

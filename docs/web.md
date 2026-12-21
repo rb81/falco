@@ -292,6 +292,13 @@ interface alone does not establish or enforce an endpoint grant.
   version is older than the newest one, with what the update adds; `GET /api/plugins`
   adds `outdated` (count of such instances). Settings shows a top notice, an
   **Update available** pill and an **Update** button from these.
+- OAuth broker: `GET /api/instances/{id}/oauth/url` builds the provider consent
+  URL for an instance whose plugin declares an `oauth` block (400 when it does
+  not); `POST /api/instances/{id}/oauth/exchange` with `{redirect_url}` verifies
+  the state nonce, exchanges the code and stores the refresh token encrypted.
+  Account payloads carry `oauth: {available, connected}` and plugin payloads
+  carry `oauth: true`, which the account card's Connect controls use. See
+  [plugin metadata](plugin-metadata.md#oauth-broker).
 - Voice: `GET /api/voice` (plugins, sources, download state, saved choices),
   `PUT /api/voice` (choices and source overrides), `POST voice/plugins/{id}/download`
   (body `approved_hosts`; queues the model, 409 when the queue is full),
