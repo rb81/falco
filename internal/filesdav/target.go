@@ -98,7 +98,10 @@ func canonicalTargetHost(raw string) (string, error) {
 	return host, nil
 }
 
-// validCollectionPath accepts only normalized, unescaped URL path segments.
+// validCollectionPath accepts only normalized, unescaped URL path segments. Besides
+// letters, digits and "-._~" it allows "@", "+", ",", "=" and ":", which real
+// servers use in user folders (for example /remote.php/dav/files/name@example.com).
+// Spaces and percent escapes stay refused so one folder has one spelling.
 func validCollectionPath(value string) bool {
 	if value == "" || value[0] != '/' || strings.Contains(value, "//") ||
 		strings.ContainsAny(value, `\?#%`) {
@@ -114,7 +117,7 @@ func validCollectionPath(value string) bool {
 				if (character < 'a' || character > 'z') &&
 					(character < 'A' || character > 'Z') &&
 					(character < '0' || character > '9') &&
-					!strings.ContainsRune("-._~", character) {
+					!strings.ContainsRune("-._~@+,=:", character) {
 					return false
 				}
 			}

@@ -4,6 +4,8 @@ package filesdav
 import (
 	"errors"
 	"testing"
+
+	"falco/internal/httpegress"
 )
 
 // TestTargetPolicyReturnsCanonicalOriginAndCollection keeps aliases out of persistent grants.
@@ -19,6 +21,15 @@ func TestTargetPolicyReturnsCanonicalOriginAndCollection(t *testing.T) {
 	}
 	if policy.RequiresServerRootConfirmation() {
 		t.Fatal("WebDAV must not claim server-side confinement")
+	}
+}
+
+// TestTargetPolicyAcceptsUserFolders checks a Nextcloud-style collection with an
+// address in its path is accepted and keeps its spelling.
+func TestTargetPolicyAcceptsUserFolders(t *testing.T) {
+	spec, err := (TargetPolicy{}).InspectTarget(map[string]any{"root_url": "https://cloud.example.com/remote.php/dav/files/alice@example.com/"})
+	if err != nil || spec.Root != "/remote.php/dav/files/alice@example.com" {
+		t.Fatalf("user folder target = %#v, %v", spec, err)
 	}
 }
 
@@ -43,5 +54,22 @@ func TestTargetPolicyRejectsAmbiguousCollectionURLs(t *testing.T) {
 	}
 	if _, err := (TargetPolicy{}).InspectTarget(map[string]any{"root_url": 1}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("non-text root error = %v", err)
+	}
+}
+
+// TestBackendAcceptsUserFolderRoot checks the backend itself (not just target
+// inspection) takes a root with an address in its path.
+func TestBackendAcceptsUserFolderRoot(t *testing.T) {
+	client, err := httpegress.NewWithOptions([]httpegress.Destination{{Hostname: "cloud.example.com", Port: 443}}, httpegress.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(client, "https://cloud.example.com/remote.php/dav/files/alice@example.com/", Credentials{})
+	if err != nil {
+		t.Fatalf("root with an address was refused: %v", err)
+	}
+	defer b.Close()
+	if b.rootPath != "/remote.php/dav/files/alice@example.com" {
+		t.Fatalf("root path = %q", b.rootPath)
 	}
 }

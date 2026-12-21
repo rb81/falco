@@ -144,3 +144,18 @@ func TestDeleteRequestClosesWhenFileGone(t *testing.T) {
 		t.Fatalf("pending after user delete: %d %v", n, err)
 	}
 }
+
+// TestAgentDuplicateDoesNotRescope checks the agent writing a user's exact
+// bytes leaves the file's workspace tags alone.
+func TestAgentDuplicateDoesNotRescope(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	user := addReady(t, s, "mine.txt", "scoped text", "w1")
+	if _, dup, err := s.AddForAgent(ctx, "x.md", "scoped text"); err != nil || !dup {
+		t.Fatalf("duplicate: %v %v", dup, err)
+	}
+	got, err := s.Get(ctx, user.ID)
+	if err != nil || len(got.Workspaces) != 1 || got.Workspaces[0] != "w1" {
+		t.Fatalf("tags changed: %+v %v", got, err)
+	}
+}

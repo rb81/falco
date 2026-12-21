@@ -232,11 +232,12 @@ func (s *Store) upload(ctx context.Context, name string, data []byte, workspace,
 		if err := verifyOriginal(existingData, existingSize, hash); err != nil {
 			return Upload{}, err
 		}
-		changed, err := mergeTag(ctx, tx, existing, workspace)
-		if err != nil {
-			return Upload{}, err
-		}
+		changed := false
 		if author == AuthorUser {
+			// Only the user's upload changes tags; the agent never re-scopes an existing file.
+			if changed, err = mergeTag(ctx, tx, existing, workspace); err != nil {
+				return Upload{}, err
+			}
 			// The user adding the same bytes makes the file theirs, so the agent can no longer delete it unasked.
 			if _, err := tx.ExecContext(ctx, `UPDATE library_files SET author = 'user' WHERE id = ?`, existing); err != nil {
 				return Upload{}, fmt.Errorf("add library file: %w", err)

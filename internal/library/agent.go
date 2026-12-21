@@ -168,10 +168,13 @@ func (s *Store) DeleteForAgent(ctx context.Context, id string) (AgentDeleteResul
 	if err != nil {
 		return AgentDeleteResult{}, err
 	}
-	if f.Author == AuthorAgent {
-		if err := s.Delete(ctx, id); err != nil {
-			return AgentDeleteResult{}, err
-		}
+	// The author is checked inside the delete itself, under the same lock the
+	// upload takes, so a user claiming the file in between cannot be missed.
+	deleted, err := s.deleteAgentFile(ctx, id)
+	if err != nil {
+		return AgentDeleteResult{}, err
+	}
+	if deleted {
 		return AgentDeleteResult{Deleted: true}, nil
 	}
 	if err := s.sweepRequests(ctx); err != nil {
@@ -302,4 +305,21 @@ func (s *Store) ApproveDelete(ctx context.Context, id int64) error {
 		return err
 	}
 	return s.decideRequest(ctx, id, DeleteApproved)
+}
+
+// deleteAgentFile deletes the file only if the agent is still its author and
+// reports whether it did.
+func (s *Store) deleteAgentFile(ctx context.Context, id string) (bool, error) {
+	s.addMu.Lock()
+	defer s.addMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("delete library file: %w", err)
+	}
+	defer tx.Rollback()
+	n, err := deleteTx(ctx, tx, `id = ? AND author = 'agent'`, id)
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
 }
