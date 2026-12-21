@@ -2,7 +2,7 @@
 ---
 id: caldav
 name: CalDAV calendar
-version: 1.1.2
+version: 1.1.3
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-21"
@@ -521,10 +521,18 @@ function attendeeLines(list, organizer, existing) {
 }
 
 // icsTime converts a neutral time (and optional zone) into the property
-// parameters and value iCalendar needs. Times with an offset become UTC.
+// parameters and value iCalendar needs. Times with an offset become UTC,
+// except when a zone is named too: the adapter resolves a local time plus
+// timezone into the same wall clock with its offset attached, and writing
+// that wall clock with TZID keeps the event local (and stable across DST for
+// recurring events), which is the semantics the caller asked for.
 function icsTime(text, zone) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return { params: ';VALUE=DATE', value: text.replace(/-/g, '') };
   if (/[Zz]$|[+-]\d{2}:\d{2}$/.test(text)) {
+    if (zone) {
+      const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/.exec(text);
+      if (m) return { params: ';TZID=' + zone, value: m[1].replace(/[-:]/g, '') };
+    }
     const d = new Date(text);
     if (isNaN(d.getTime())) fail('invalid', 'invalid time ' + short(text, 40));
     return { params: '', value: d.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z' };

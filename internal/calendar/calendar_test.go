@@ -277,23 +277,30 @@ func uidOf(text string) string {
 
 // stripPeopleLines removes ORGANIZER and ATTENDEE lines from a calendar object
 // and names the account as organizer instead, as a server that canonicalizes
-// scheduling data on a write does.
+// scheduling data on a write does. Fold continuation lines of a removed line
+// go with it, and the result keeps CRLF line endings, as a real server stores.
 func stripPeopleLines(text, account string) string {
 	var out []string
-	for _, line := range strings.Split(text, "\n") {
-		up := strings.ToUpper(strings.TrimRight(line, "\r"))
+	skipCont := false
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		up := strings.ToUpper(line)
 		if strings.HasPrefix(up, "ORGANIZER") || strings.HasPrefix(up, "ATTENDEE") {
+			skipCont = true
 			continue
 		}
+		if skipCont && strings.HasPrefix(line, " ") {
+			continue
+		}
+		skipCont = false
 		out = append(out, line)
 	}
 	for i, line := range out {
-		if strings.HasPrefix(strings.ToUpper(strings.TrimRight(line, "\r")), "END:VEVENT") {
+		if strings.HasPrefix(strings.ToUpper(line), "END:VEVENT") {
 			out = append(out[:i], append([]string{"ORGANIZER:mailto:" + account}, out[i:]...)...)
 			break
 		}
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\r\n")
 }
 
 const seedEvent = `BEGIN:VCALENDAR
@@ -885,5 +892,30 @@ func TestListEventsReturnsCard(t *testing.T) {
 	list, err := svc.List(context.Background(), "conv1")
 	if err != nil || len(list) != 1 || !strings.HasPrefix(list[0].Source, "plugin:") {
 		t.Fatalf("cards: %v %v", list, err)
+	}
+}
+
+// TestCreateEventLocalTimeWithZone checks that a local time plus a timezone
+// keeps its wall clock and zone on a CalDAV write (DTSTART;TZID=...), while
+// the instant it names is the one the zone rule gives — and that the
+// stored-instant check accepts the read-back form.
+func TestCreateEventLocalTimeWithZone(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessFull)
+	out := payload(t, mustExec(t, f, OpCreateEvent,
+		`{"calendar_id":"/cal/work/","title":"Dubai standup","start":"2026-12-22T10:00:00","end":"2026-12-22T10:15:00","timezone":"Asia/Dubai"}`))
+	ev := out["event"].(map[string]any)
+	if ev["start"] != "2026-12-22T10:00:00" || ev["timezone"] != "Asia/Dubai" {
+		t.Fatalf("read-back event: %v", ev)
+	}
+	txt := f.objectWith("Dubai standup")
+	if !strings.Contains(txt, "DTSTART;TZID=Asia/Dubai:20261222T100000") ||
+		!strings.Contains(txt, "DTEND;TZID=Asia/Dubai:20261222T101500") {
+		t.Fatalf("stored object lost the zone: %s", txt)
+	}
+	// A bare local time with no zone is refused on this path too.
+	_, err := f.exec(t, OpCreateEvent,
+		`{"calendar_id":"/cal/work/","title":"Bare","start":"2026-12-22T10:00:00","end":"2026-12-22T10:15:00"}`)
+	if !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("bare local time: %v", err)
 	}
 }

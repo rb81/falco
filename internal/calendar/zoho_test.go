@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"falco/internal/bundled"
 	"falco/internal/contacts"
@@ -103,6 +104,9 @@ type fakeZohoAPI struct {
 	lastCreate map[string]any
 	lastUpdate map[string]any
 	lastDelete map[string]any
+	// skewStart shifts the stored start one hour later on create, simulating
+	// a plugin that writes a different instant than requested.
+	skewStart bool
 }
 
 func newFakeZohoAPI() *fakeZohoAPI {
@@ -143,6 +147,14 @@ func (f *fakeZohoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data["etag"] = fmt.Sprintf("e%d", f.next)
 		// Zoho names the account as organizer on events it stores.
 		data["organizer"] = "me@example.com"
+		if f.skewStart {
+			dt, _ := data["dateandtime"].(map[string]any)
+			if st, _ := dt["start"].(string); st != "" {
+				if parsed, err := time.Parse("20060102T150405Z", st); err == nil {
+					dt["start"] = parsed.Add(time.Hour).Format("20060102T150405Z")
+				}
+			}
+		}
 		f.events[uid] = data
 		f.lastCreate = data
 		json.NewEncoder(w).Encode(map[string]any{"events": []map[string]any{data}})
@@ -548,5 +560,92 @@ func TestZohoAllDayAndList(t *testing.T) {
 	events := list["events"].([]any)
 	if len(events) != 1 || events[0].(map[string]any)["title"] != "All day" {
 		t.Fatalf("list: %v", list)
+	}
+}
+
+// TestZohoWriteTimes covers the write-time contract end to end: local times
+// plus a timezone are read in that zone (10:00 in Dubai is 06:00Z, not
+// 10:00Z), explicit offsets are honored, bare local times are refused instead
+// of being guessed as UTC, and a stored instant that differs from the
+// requested one fails loudly.
+func TestZohoWriteTimes(t *testing.T) {
+	f := newZohoFixture(t, true)
+
+	// The reported scenario: naive local times with an explicit timezone.
+	// 10:00 in Asia/Dubai (+04:00) must be stored as 06:00Z.
+	created := payload(t, f.mustExec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Dubai standup","start":"2026-12-22T10:00:00","end":"2026-12-22T10:15:00","timezone":"Asia/Dubai"}`))
+	ev := created["event"].(map[string]any)
+	if ev["start"] != "2026-12-22T06:00:00Z" || ev["end"] != "2026-12-22T06:15:00Z" {
+		t.Fatalf("naive+timezone stored as %v %v, want 06:00Z-06:15Z", ev["start"], ev["end"])
+	}
+	id, _ := ev["id"].(string)
+	f.zoho.mu.Lock()
+	dt := f.zoho.lastCreate["dateandtime"].(map[string]any)
+	f.zoho.mu.Unlock()
+	if dt["start"] != "20261222T060000Z" || dt["end"] != "20261222T061500Z" {
+		t.Fatalf("zoho received times: %v", dt)
+	}
+
+	// The round trip: get_event reads the same instant back, and delete works.
+	back := payload(t, f.mustExec(t, OpGetEvent, `{"id":"`+id+`"}`))
+	if back["event"].(map[string]any)["start"] != "2026-12-22T06:00:00Z" {
+		t.Fatalf("get_event start: %v", back["event"])
+	}
+	deleted := payload(t, f.mustExec(t, OpDeleteEvent, `{"id":"`+id+`"}`))
+	if deleted["deleted"] != true {
+		t.Fatalf("delete: %v", deleted)
+	}
+
+	// The same instant written with an explicit offset lands identically.
+	created = payload(t, f.mustExec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Offset form","start":"2026-12-22T10:00:00+04:00","end":"2026-12-22T10:15:00+04:00"}`))
+	if created["event"].(map[string]any)["start"] != "2026-12-22T06:00:00Z" {
+		t.Fatalf("offset form stored as %v", created["event"])
+	}
+
+	// A bare local time with no timezone is refused, never guessed as UTC.
+	_, err := f.exec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Bare","start":"2026-12-22T10:00:00","end":"2026-12-22T10:15:00"}`)
+	if !errors.Is(err, ErrInvalidArguments) || !strings.Contains(err.Error(), "never guesses") {
+		t.Fatalf("bare local time: %v", err)
+	}
+
+	// An offset together with a timezone is refused as ambiguous.
+	_, err = f.exec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Both","start":"2026-12-22T10:00:00+04:00","end":"2026-12-22T10:15:00+04:00","timezone":"Asia/Dubai"}`)
+	if !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("offset+timezone: %v", err)
+	}
+
+	// An unknown zone is refused by name.
+	_, err = f.exec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Mars","start":"2026-12-22T10:00:00","end":"2026-12-22T10:15:00","timezone":"Mars/Olympus"}`)
+	if !errors.Is(err, ErrInvalidArguments) || !strings.Contains(err.Error(), "Mars/Olympus") {
+		t.Fatalf("unknown zone: %v", err)
+	}
+
+	// Update shares the contract: local times plus a zone move the instant.
+	up := payload(t, f.mustExec(t, OpUpdateEvent,
+		`{"id":"`+created["event"].(map[string]any)["id"].(string)+`","changes":{"start":"2026-12-23T09:00:00","end":"2026-12-23T09:30:00","timezone":"Asia/Dubai"}}`))
+	if up["event"].(map[string]any)["start"] != "2026-12-23T05:00:00Z" {
+		t.Fatalf("update stored as %v", up["event"])
+	}
+
+	// A server that stores a different instant than requested fails loudly,
+	// naming both times and the event, instead of reporting success.
+	f.zoho.mu.Lock()
+	f.zoho.skewStart = true
+	f.zoho.mu.Unlock()
+	_, err = f.exec(t, OpCreateEvent,
+		`{"calendar_id":"/zoho/cal-1","title":"Skewed","start":"2026-12-22T10:00:00+04:00","end":"2026-12-22T10:15:00+04:00"}`)
+	f.zoho.mu.Lock()
+	f.zoho.skewStart = false
+	f.zoho.mu.Unlock()
+	if !errors.Is(err, ErrServer) {
+		t.Fatalf("skewed write: want ErrServer, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "2026-12-22T10:00:00+04:00") || !strings.Contains(err.Error(), "2026-12-22T07:00:00Z") {
+		t.Fatalf("skewed write error does not name both instants: %v", err)
 	}
 }

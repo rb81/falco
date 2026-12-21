@@ -332,6 +332,13 @@ func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []
 	if err := validateNewEvent(ev); err != nil {
 		return nil, err
 	}
+	// Resolve any local time against the timezone parameter so the plugin
+	// receives an unambiguous instant; bare local times were refused above.
+	normStart, normEnd, err := normalizeWriteTimes(ev.Start, ev.End, ev.Timezone)
+	if err != nil {
+		return nil, err
+	}
+	ev.Start, ev.End = normStart, normEnd
 	atts, err := checkAttendees(in.Attendees)
 	if err != nil {
 		return nil, err
@@ -348,6 +355,11 @@ func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []
 		}
 		created, err := cleanEvent(out.Event)
 		if err != nil {
+			return nil, err
+		}
+		// The write is checked against its own output: a stored instant that
+		// differs from the requested one is a loud error, not silent data.
+		if err := checkStoredTimes(ev.Start, ev.End, allDayOf(ev.Start), created); err != nil {
 			return nil, err
 		}
 		res := map[string]any{"event": created}
@@ -402,6 +414,18 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 	if err := validateChanges(in.Changes); err != nil {
 		return nil, err
 	}
+	// Resolve any local time in the changes against the timezone parameter,
+	// so the plugin receives an unambiguous instant.
+	if in.Changes.Start != nil {
+		tz := ""
+		if in.Changes.Timezone != nil {
+			tz = *in.Changes.Timezone
+		}
+		var err error
+		if *in.Changes.Start, *in.Changes.End, err = normalizeWriteTimes(*in.Changes.Start, *in.Changes.End, tz); err != nil {
+			return nil, err
+		}
+	}
 	if in.Changes.Attendees != nil {
 		checked, _ := checkAttendees(*in.Changes.Attendees)
 		in.Changes.Attendees = &checked
@@ -421,6 +445,12 @@ func (c *Client) updateEvent(ctx context.Context, inst plugins.Instance, args []
 		ev, err := cleanEvent(out.Event)
 		if err != nil {
 			return nil, err
+		}
+		// Same output check as on create, for the fields that changed.
+		if in.Changes.Start != nil {
+			if err := checkStoredTimes(*in.Changes.Start, *in.Changes.End, allDayOf(*in.Changes.Start), ev); err != nil {
+				return nil, err
+			}
 		}
 		c.dropCached(ctx, inst.ID, in.ID)
 		res := map[string]any{"event": ev}

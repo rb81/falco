@@ -209,7 +209,7 @@ func TestInviteSwitchOff(t *testing.T) {
 		t.Fatalf("want switch off, got %v", err)
 	}
 	// Events without attendees still work.
-	mustExec(t, f, OpCreateEvent, `{"calendar_id":"/cal/work/","title":"Solo","start":"2026-12-21T09:00:00","end":"2026-12-21T10:00:00"}`)
+	mustExec(t, f, OpCreateEvent, `{"calendar_id":"/cal/work/","title":"Solo","start":"2026-12-21T09:00:00Z","end":"2026-12-21T10:00:00Z"}`)
 }
 
 func TestNewerActionSupersedesHeld(t *testing.T) {

@@ -195,30 +195,123 @@ func parseTime(s string) (parsedTime, error) {
 	return parsedTime{}, fmt.Errorf("%q is not a valid time", boundedDetail(s))
 }
 
-// checkRange validates a start and end pair: same kind, end not before start
-// (strictly after for all-day), and a zone only with local times.
-func checkRange(start, end, tz string) error {
+// normalizeWriteTimes validates a start and end pair for a write and returns
+// them in an unambiguous form: date-only values stay date-only, times that
+// carry an offset stay as they are, and local times are resolved against tz
+// into the same wall clock with its correct UTC offset attached. Local times
+// without a zone are refused: a write never guesses a time zone, because a
+// guessed zone silently stores the wrong instant.
+func normalizeWriteTimes(start, end, tz string) (string, string, error) {
 	s, err := parseTime(start)
 	if err != nil {
-		return invalid("start: %v", err)
+		return "", "", invalid("start: %v", err)
 	}
 	e, err := parseTime(end)
 	if err != nil {
-		return invalid("end: %v", err)
+		return "", "", invalid("end: %v", err)
 	}
 	if s.allDay != e.allDay {
-		return invalid("start and end must both be dates or both be times")
-	}
-	if s.allDay && !e.t.After(s.t) {
-		return invalid("all-day end must be after start (end is exclusive)")
-	}
-	if e.t.Before(s.t) {
-		return invalid("end is before start")
+		return "", "", invalid("start and end must both be dates or both be times")
 	}
 	if tz != "" && (s.allDay || s.zoned || e.zoned) {
-		return invalid("timezone only applies to local times without Z or an offset")
+		return "", "", invalid("timezone only applies to local times without Z or an offset")
 	}
-	return nil
+	if s.allDay {
+		if !e.t.After(s.t) {
+			return "", "", invalid("all-day end must be after start (end is exclusive)")
+		}
+		return start, end, nil
+	}
+	if !s.zoned {
+		if tz == "" {
+			return "", "", invalid("start and end must carry a UTC offset (Z or +HH:MM), be date-only, or come with the timezone parameter; a write never guesses a time zone")
+		}
+		if err := checkZone(tz); err != nil {
+			return "", "", err
+		}
+		loc, err := time.LoadLocation(tz)
+		if err != nil {
+			return "", "", invalid("timezone %q is not a known time zone", boundedDetail(tz))
+		}
+		// parseTime read the local times as UTC clock fields; rebuild them as
+		// wall clock in the named zone and format with that zone's offset.
+		wall := func(t time.Time) time.Time {
+			return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, loc)
+		}
+		s.t, e.t = wall(s.t), wall(e.t)
+		start = s.t.Format("2006-01-02T15:04:05Z07:00")
+		end = e.t.Format("2006-01-02T15:04:05Z07:00")
+	}
+	if e.t.Before(s.t) {
+		return "", "", invalid("end is before start")
+	}
+	return start, end, nil
+}
+
+// allDayOf reports whether a validated time text is a date-only value.
+func allDayOf(text string) bool {
+	p, err := parseTime(text)
+	return err == nil && p.allDay
+}
+
+// eventInstant resolves one event time to an instant for comparison. Times
+// with an offset speak for themselves; local times are read in the event's
+// timezone when it names a known zone, and otherwise as UTC, which is the
+// form the plugin contract asks plugins to return.
+func eventInstant(text string, allDay bool, tz string) (time.Time, error) {
+	p, err := parseTime(text)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if p.allDay != allDay {
+		return time.Time{}, fmt.Errorf("kind mismatch")
+	}
+	if p.zoned || p.allDay || tz == "" {
+		return p.t, nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return p.t, nil // unknown zone: fall back to the UTC reading
+	}
+	return time.Date(p.t.Year(), p.t.Month(), p.t.Day(), p.t.Hour(), p.t.Minute(), p.t.Second(), 0, loc), nil
+}
+
+// checkStoredTimes compares the times a write asked for with the times the
+// stored event carries, and fails loudly when they name different moments.
+// A write API that validates its own output turns a silent wrong instant
+// into an error that names both times and the event, so it can be repaired.
+// want carries the normalized request times; unchanged fields pass empty.
+func checkStoredTimes(wantStart, wantEnd string, wantAllDay bool, got Event) error {
+	pair := func(want, gotText, field string) error {
+		if want == "" {
+			return nil
+		}
+		if wantAllDay != got.AllDay {
+			return fmt.Errorf("%w: the server stored %s as a different kind of time than the %s requested for event %s; inspect or delete it",
+				ErrServer, field, field, got.ID)
+		}
+		if wantAllDay {
+			if want != gotText {
+				return fmt.Errorf("%w: the server stored %s %s but %s was requested for event %s; inspect or delete it",
+					ErrServer, field, boundedDetail(gotText), boundedDetail(want), got.ID)
+			}
+			return nil
+		}
+		wi, werr := eventInstant(want, false, "")
+		gi, gerr := eventInstant(gotText, false, got.Timezone)
+		if werr != nil || gerr != nil {
+			return nil // unparseable sides were already rejected upstream
+		}
+		if !wi.Equal(gi) {
+			return fmt.Errorf("%w: the server stored %s %s but %s was requested for event %s; inspect or delete it",
+				ErrServer, field, boundedDetail(gotText), boundedDetail(want), got.ID)
+		}
+		return nil
+	}
+	if err := pair(wantStart, got.Start, "start"); err != nil {
+		return err
+	}
+	return pair(wantEnd, got.End, "end")
 }
 
 // checkZone validates an optional IANA zone name.
@@ -352,7 +445,8 @@ func validateNewEvent(e Event) error {
 	if err := checkStatus(e.Status); err != nil {
 		return err
 	}
-	return checkRange(e.Start, e.End, e.Timezone)
+	_, _, err := normalizeWriteTimes(e.Start, e.End, e.Timezone)
+	return err
 }
 
 // validateChanges checks a partial update. It must change something, and a
@@ -407,7 +501,8 @@ func validateChanges(c Changes) error {
 		if c.Timezone != nil {
 			tz = *c.Timezone
 		}
-		return checkRange(*c.Start, *c.End, tz)
+		_, _, err := normalizeWriteTimes(*c.Start, *c.End, tz)
+		return err
 	}
 	if c.Timezone != nil {
 		return invalid("change the timezone together with start and end")

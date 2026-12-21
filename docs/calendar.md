@@ -62,6 +62,20 @@ Tool names reach the model as `<instance>__<tool>`.
   replaces the whole list.
 - `delete_event`: `id`, optional `etag`.
 
+**Write times are never guessed.** On `create_event` and `update_event`,
+`start` and `end` must be RFC 3339 with a UTC offset (`2026-12-22T10:00:00+04:00`
+or `...T06:00:00Z`), an all-day date (`2026-12-24`), or a local time together
+with the `timezone` parameter (an IANA zone such as `Asia/Dubai`), which the
+adapter resolves into the same wall clock with its correct offset — DST
+included. A local time with neither offset nor zone is refused with a
+validation error; an offset together with a zone is refused as ambiguous. The
+rules sit in the tool schema's parameter descriptions, not only in prose. After
+every write the adapter compares the requested instant with the stored one and
+fails loudly (naming both times and the event id) when they differ, so a server
+or plugin that writes the wrong instant cannot report success. Search ranges in
+`list_events` keep the looser reading: a local time there is read as UTC,
+which is harmless for a filter.
+
 Events carry `organizer` and `attendees` in each reply (response is
 `needs_action`, `accepted`, `declined` or `tentative`). The calendar only
 creates, changes and deletes invitations; it does not handle invitations the
@@ -169,8 +183,11 @@ Known limits:
   the `scheduling` and `invitation_ics` operations and `SEQUENCE`, `ORGANIZER`
   and `ATTENDEE` handling; version 1.1.2 returns the stored event when a server
   files it under a UID-derived name and finds the principal at the server root
-  when the URL points at a collection.
-- Range bounds treat date-only and local times as UTC.
+  when the URL points at a collection; version 1.1.3 keeps the wall clock and
+  `TZID` when the adapter sends a local time resolved against its zone, so
+  recurring events stay local across DST.
+- Range bounds in `list_events` treat date-only and local times as UTC (a
+  range is only a filter); write times follow the strict rule above.
 - Some servers rewrite `ORGANIZER` to the account address and drop `ATTENDEE`
   lines on a write (Zoho does); the adapter reports this as a warning instead
   of claiming the invitations went out (see
@@ -197,7 +214,10 @@ Known limits:
 - Recurrence rules and event status are not mapped: recurrence and status
   writes are refused, and listed events do not show their rule.
 - Attendee names are not written (Zoho takes addresses only); replies are read.
-- All times are normalized to UTC.
+- All times are normalized to UTC. Write times always carry an offset or are
+  date-only: the adapter resolves the `timezone` parameter into the offset
+  before the call (10:00 with `Asia/Dubai` is written as 06:00Z), and a bare
+  local time is refused rather than read as UTC.
 - The organizer is read from the event JSON (Zoho names it per event). No
   Accounts profile call is made anywhere: that endpoint needs the extra
   `aaaserver.profile.READ` scope, and the calendar scopes alone are enough

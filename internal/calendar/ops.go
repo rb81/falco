@@ -37,9 +37,17 @@ type operation struct {
 
 // Shared schema fragments, so every tool describes the same fields the same way.
 var (
-	timeDesc = "Local time as YYYY-MM-DDTHH:MM:SS, UTC as YYYY-MM-DDTHH:MM:SSZ, " +
+	// rangeTimeDesc describes times in search ranges, where a local time is
+	// read as UTC (a range is only a filter, so slack is harmless).
+	rangeTimeDesc = "Local time as YYYY-MM-DDTHH:MM:SS, UTC as YYYY-MM-DDTHH:MM:SSZ, " +
 		"or an all-day date as YYYY-MM-DD. Times without an offset or Z are read as UTC in " +
 		"search ranges, so add the user's UTC offset (for example +01:00) when it matters."
+	// writeTimeDesc describes times on create_event and update_event, where
+	// the instant must be unambiguous: an offset, a date, or a named zone.
+	writeTimeDesc = "RFC 3339 with a UTC offset, for example 2026-12-22T10:00:00+04:00 or " +
+		"2026-12-22T06:00:00Z, or an all-day date as YYYY-MM-DD. A local time without an " +
+		"offset must come with the timezone parameter and is read in that zone; with neither " +
+		"offset nor timezone the call is refused — a write never guesses a time zone."
 	idProp   = map[string]any{"type": "string", "description": "Event id from list_events or get_event."}
 	calProp  = map[string]any{"type": "string", "description": "Calendar id from list_calendars."}
 	etagProp = map[string]any{"type": "string",
@@ -52,10 +60,11 @@ var (
 				"name":  map[string]any{"type": "string", "maxLength": maxAttendeeName},
 			}}}
 	eventProps = map[string]any{
-		"title":       map[string]any{"type": "string", "maxLength": MaxTitle},
-		"start":       map[string]any{"type": "string", "description": "Start. " + timeDesc},
-		"end":         map[string]any{"type": "string", "description": "End (exclusive for all-day). Same form as start."},
-		"timezone":    map[string]any{"type": "string", "description": "IANA zone such as Europe/London for local times."},
+		"title": map[string]any{"type": "string", "maxLength": MaxTitle},
+		"start": map[string]any{"type": "string", "description": "Start. " + writeTimeDesc},
+		"end":   map[string]any{"type": "string", "description": "End (exclusive for all-day). Same form as start."},
+		"timezone": map[string]any{"type": "string",
+			"description": "IANA zone such as Asia/Dubai. Required for local times without an offset, which are read in this zone; refused with times that carry Z or an offset and with all-day dates."},
 		"location":    map[string]any{"type": "string", "maxLength": MaxLocation},
 		"description": map[string]any{"type": "string", "maxLength": MaxDescription},
 		"recurrence":  map[string]any{"type": "string", "description": "iCalendar RRULE value, e.g. FREQ=WEEKLY;BYDAY=MO."},
@@ -73,7 +82,7 @@ var operations = []operation{
 		desc: "List events in a time range. Recurring events appear once with their recurrence rule.",
 		props: map[string]any{
 			"calendar_id": calProp,
-			"start":       map[string]any{"type": "string", "description": "Range start. " + timeDesc},
+			"start":       map[string]any{"type": "string", "description": "Range start. " + rangeTimeDesc},
 			"end":         map[string]any{"type": "string", "description": "Range end. Same form. At most 400 days after start."},
 			"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": MaxListLimit},
 		},
