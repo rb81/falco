@@ -452,10 +452,14 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if s.d.Library != nil {
 		libraryDeletes, _ = s.d.Library.CountPendingDeletes(r.Context())
 	}
+	calendarInvites := 0
+	if held, err := s.d.Calendar.Held(r.Context()); err == nil {
+		calendarInvites = len(held)
+	}
 	_, orchErr := s.d.Config.GetRole(r.Context(), appconfig.RoleOrchestrator)
 	_, workerErr := s.d.Config.GetRole(r.Context(), appconfig.RoleWorker)
 	s.json(w, http.StatusOK, map[string]any{
-		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined, "contact_changes": contactChanges, "library_deletes": libraryDeletes}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
+		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined, "contact_changes": contactChanges, "library_deletes": libraryDeletes, "calendar_invites": calendarInvites}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
 		"orchestrator_configured": orchErr == nil, "worker_configured": workerErr == nil,
 	})
 }

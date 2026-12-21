@@ -219,31 +219,35 @@ function navCount(n, unit, steady) {
 const offeredApprovals = new Set();
 const offeredChanges = new Set();
 const offeredDeletions = new Set();
+const offeredInvites = new Set();
 let askingApproval = false;
 
 // offerApprovals opens a dialog over whatever page is showing when a message is
 // waiting for approval (a send to someone not yet approved, or an edit or delete
-// of a contact, or a Library file deletion, that the agent asked for). It does not stack
+// of a contact, a Library file deletion, or an event with new attendees, that the agent asked for). It does not stack
 // on another open dialog. Undecided requests stay on the Review page and in the
 // sidebar count.
 async function offerApprovals() {
   if (askingApproval || document.hidden || document.querySelector("dialog[open]")) return;
   askingApproval = true;
   try {
-    const [r, cr, lr] = await Promise.all([api("GET", "/api/channel-messages?status=held"), api("GET", "/api/contact-changes?status=pending"), api("GET", "/api/library-deletions?status=pending")]);
+    const [r, cr, lr, ir] = await Promise.all([api("GET", "/api/channel-messages?status=held"), api("GET", "/api/contact-changes?status=pending"), api("GET", "/api/library-deletions?status=pending"), api("GET", "/api/calendar-invites")]);
     const fresh = r.ok ? (r.data.messages || []).filter((m) => !offeredApprovals.has(m.id)) : [];
     const freshChanges = cr.ok ? (cr.data.changes || []).filter((c) => !offeredChanges.has(c.id)) : [];
     const freshDeletions = lr.ok ? (lr.data.requests || []).filter((d) => !offeredDeletions.has(d.id)) : [];
-    if (!(fresh.length + freshChanges.length + freshDeletions.length) || document.querySelector("dialog[open]")) return;
+    const freshInvites = ir.ok ? (ir.data.invites || []).filter((a) => !offeredInvites.has(a.id)) : [];
+    if (!(fresh.length + freshChanges.length + freshDeletions.length + freshInvites.length) || document.querySelector("dialog[open]")) return;
     fresh.forEach((m) => offeredApprovals.add(m.id));
     freshChanges.forEach((c) => offeredChanges.add(c.id));
     freshDeletions.forEach((d) => offeredDeletions.add(d.id));
+    freshInvites.forEach((a) => offeredInvites.add(a.id));
     await openDialog("Approval needed", (close) => {
       const list = h("div", { class: "stack" });
       const decided = (el) => (ok) => { if (!ok) return; document.dispatchEvent(new Event("review-changed")); el.remove(); if (!list.children.length) close(true); };
       fresh.forEach((m) => { const el = heldCard(m, (ok) => decided(el)(ok)); list.append(el); });
       freshChanges.forEach((c) => { const el = contactChangeCard(c, (ok) => decided(el)(ok)); list.append(el); });
       freshDeletions.forEach((d) => { const el = libraryDeleteCard(d, (ok) => decided(el)(ok)); list.append(el); });
+      freshInvites.forEach((a) => { const el = calendarInviteCard(a, (ok) => decided(el)(ok)); list.append(el); });
       return h("div", { class: "dialog-body" },
         h("p", { class: "hint" }, "Your agent is asking for your approval. Nothing is sent or changed until you approve."), list,
         dialogFoot(button("Decide later", () => close(null), "ghost")));
@@ -291,7 +295,7 @@ const Activity = {
       ll.querySelector(".nav-count")?.remove();
       if (rv.library_deletes) ll.append(navCount(rv.library_deletes, "file changes waiting", true));
     }
-    if (rv.held || rv.contact_changes || rv.library_deletes) offerApprovals();
+    if (rv.held || rv.contact_changes || rv.library_deletes || rv.calendar_invites) offerApprovals();
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed
     this.listeners.forEach((f) => f());
   },

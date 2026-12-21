@@ -26,6 +26,9 @@ func (s *Server) calendarRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/calendars/{id}", s.deleteCalendar)
 	m.HandleFunc("POST /api/calendars/{id}/test", s.testCalendar)
 	m.HandleFunc("DELETE /api/calendars/{id}/actions/{action}", s.discardCalendarAction)
+	m.HandleFunc("GET /api/calendar-invites", s.getCalendarInvites)
+	m.HandleFunc("POST /api/calendar-invites/{id}/approve", s.approveCalendarInvite)
+	m.HandleFunc("POST /api/calendar-invites/{id}/discard", s.discardCalendarInvite)
 }
 
 // invitationsView is the invitation and refresh state of one calendar.
@@ -383,6 +386,73 @@ func (s *Server) discardCalendarAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.d.Calendar.Discard(r.Context(), cur.ID, id); err != nil {
 		s.fail(w, http.StatusNotFound, "that action is not waiting any more")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// inviteView is one held invitation action as the approval prompt shows it.
+type inviteView struct {
+	calendar.Action
+	Calendar string `json:"calendar"`
+}
+
+// getCalendarInvites lists invitation actions waiting for the user to approve
+// their attendees as contacts.
+func (s *Server) getCalendarInvites(w http.ResponseWriter, r *http.Request) {
+	held, err := s.d.Calendar.Held(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read invitations")
+		return
+	}
+	out := make([]inviteView, 0, len(held))
+	for _, a := range held {
+		name := a.InstanceID
+		if in, err := s.instanceOf(r.Context(), a.InstanceID, calendar.Adapter); err == nil {
+			name = in.Name
+		}
+		out = append(out, inviteView{Action: a, Calendar: name})
+	}
+	s.json(w, http.StatusOK, map[string]any{"invites": out})
+}
+
+// approveCalendarInvite approves the attendees of a held action and lets it run.
+func (s *Server) approveCalendarInvite(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusBadRequest, "bad invitation id")
+		return
+	}
+	switch err := s.d.Calendar.ApproveHeld(r.Context(), id); {
+	case errors.Is(err, calendar.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that invitation is not waiting any more")
+	case errors.Is(err, calendar.ErrContactBlocked):
+		s.fail(w, http.StatusConflict, "an attendee is blocked; unblock them in Contacts or discard the invitation")
+	case err != nil:
+		s.fail(w, http.StatusInternalServerError, "could not approve the attendees")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// discardCalendarInvite drops a held action from the approval prompt.
+func (s *Server) discardCalendarInvite(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusBadRequest, "bad invitation id")
+		return
+	}
+	a, err := s.d.Calendar.Held(r.Context())
+	if err == nil {
+		err = calendar.ErrNotFound
+		for _, h := range a {
+			if h.ID == id {
+				err = s.d.Calendar.Discard(r.Context(), h.InstanceID, id)
+			}
+		}
+	}
+	if err != nil {
+		s.fail(w, http.StatusNotFound, "that invitation is not waiting any more")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

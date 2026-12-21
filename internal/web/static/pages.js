@@ -103,6 +103,32 @@ function contactChangeCard(c, onChange, onLater) {
   return el;
 }
 
+// calendarInviteCard is the approval request for an event the agent wants to
+// save with attendees who are not approved contacts yet. Approving adds them to
+// the contacts and the invitations go out by themselves.
+function calendarInviteCard(a, onChange, onLater) {
+  const decide = (call, okText) => async () => onChange(await runDecision(el, call, okText));
+  const el = card({
+    title: a.summary || "Invite attendees",
+    status: pill("Needs your approval", "warn"),
+    body: [
+      h("dl", { class: "facts" },
+        h("dt", {}, "Calendar"), h("dd", {}, a.calendar),
+        h("dt", {}, "Invite"), h("dd", {}, a.attendees.join(", "))),
+      h("p", { class: "hint" }, "Approving adds these addresses to your contacts and sends the invitations."),
+    ],
+    foot: [
+      button("Discard", decide(() => api("POST", "/api/calendar-invites/" + a.id + "/discard"), "Discarded."), "ghost danger"),
+      h("span", { class: "spacer" }),
+      onLater ? button("Decide later", onLater, "ghost") : null,
+      button("Approve and invite", decide(() => api("POST", "/api/calendar-invites/" + a.id + "/approve"), "Approved. Invitations are going out."), "primary"),
+    ],
+    cls: "approval",
+  });
+  el.setAttribute("aria-label", "Approval request: " + (a.summary || "invitation"));
+  return el;
+}
+
 // libraryDeleteCard is the approval request for a change the agent wants to
 // make to a Library file it did not add: deleting it or replacing its text. It
 // is used in the approval dialog like contactChangeCard.

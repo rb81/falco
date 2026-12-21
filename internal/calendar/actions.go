@@ -9,7 +9,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"falco/internal/contacts"
 )
 
 // States of a stored action.
@@ -172,6 +175,50 @@ func (c *Client) heldActions(ctx context.Context) ([]Action, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// Held lists every held action, oldest first, for the user's approval prompt.
+func (c *Client) Held(ctx context.Context) ([]Action, error) {
+	if c.opts.DB == nil {
+		return []Action{}, nil
+	}
+	list, err := c.heldActions(ctx)
+	if list == nil {
+		list = []Action{}
+	}
+	return list, err
+}
+
+// ApproveHeld approves every attendee of a held action that is still pending,
+// which releases the action (the contact book calls Release after each
+// approval). It never approves a blocked contact.
+func (c *Client) ApproveHeld(ctx context.Context, id int64) error {
+	if c.opts.DB == nil || c.opts.Contacts == nil {
+		return ErrNotFound
+	}
+	a, err := c.getAction(ctx, id)
+	if err != nil || a.State != StateHeld {
+		return ErrNotFound
+	}
+	for _, email := range a.Attendees {
+		d, err := c.opts.Contacts.FindDetail(ctx, "email", email)
+		switch {
+		case errors.Is(err, contacts.ErrNotFound):
+			return ErrNotFound
+		case err != nil:
+			return err
+		case d.Status == contacts.Blocked:
+			return ErrContactBlocked
+		case d.Status == contacts.Pending:
+			if err := c.opts.Contacts.SetDetail(ctx, d.ID, contacts.Approved, false); err != nil {
+				return err
+			}
+		}
+	}
+	// Run it now too, in case every address was already approved. The claim
+	// step makes a second run impossible.
+	c.Release(ctx, "")
+	return nil
 }
 
 // getAction loads one action.

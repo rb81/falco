@@ -350,3 +350,36 @@ func TestServerSendsDetectionAndOverride(t *testing.T) {
 		t.Fatalf("bad mode: %v", err)
 	}
 }
+
+// TestApproveHeldSendsInvitation covers the one-click prompt: approving the
+// held action approves its attendees and the invitation goes out once.
+func TestApproveHeldSendsInvitation(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessFull)
+	useMail(t, f)
+	mustExec(t, f, OpCreateEvent, newMeeting)
+	ctx := context.Background()
+	held, err := f.client.Held(ctx)
+	if err != nil || len(held) != 1 {
+		t.Fatalf("held: %v %v", held, err)
+	}
+	if err := f.client.ApproveHeld(ctx, held[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if f.objectWith("Kickoff") == "" || f.mail.count() != 1 {
+		t.Fatalf("event %q mails %d", f.objectWith("Kickoff"), f.mail.count())
+	}
+	if err := f.client.ApproveHeld(ctx, held[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second approve: %v", err)
+	}
+}
+
+func TestApproveHeldRefusesBlocked(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessFull)
+	useMail(t, f)
+	mustExec(t, f, OpCreateEvent, newMeeting)
+	setStatus(t, f, "ann@example.com", contacts.Blocked)
+	held, _ := f.client.Held(context.Background())
+	if err := f.client.ApproveHeld(context.Background(), held[0].ID); !errors.Is(err, ErrContactBlocked) {
+		t.Fatalf("want blocked, got %v", err)
+	}
+}

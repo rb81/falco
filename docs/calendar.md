@@ -73,8 +73,10 @@ does it, under these rules (all in `internal/calendar`, no vendor named):
   attendees is refused. Events without attendees always work.
 - **Contacts.** Every attendee the action sends to must be an approved
   [contact](contacts.md). An unknown address becomes a pending contact and the
-  action is **held** (`calendar_actions`); when the user approves, the action
-  runs by itself, once. A **blocked** contact stops the action with a warning
+  action is **held** (`calendar_actions`). The user is prompted at once in the
+  shared approval dialog ("Approve and invite", or Discard; API
+  `/api/calendar-invites`). Approving approves the attendees and the action
+  runs by itself, once. Approving the address on the Contacts page works too. A **blocked** contact stops the action with a warning
   to the agent, and later also blocks a held action. Removed attendees are
   exempt. A newer action on the same event replaces the held one. Held actions
   are dropped after 30 days. A restart turns an action that was running into
