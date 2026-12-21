@@ -197,9 +197,12 @@ Known limits:
 - The organizer is read from the event JSON (Zoho names it per event). The
   Accounts profile call is used only by the scheduling probe and needs the
   `aaaserver.profile.READ` scope in the grant — the app's Connect consent URL
-  requests it automatically. A grant without it (for example one made from an
+  requests it automatically and carries `prompt=consent`, which forces Zoho to
+  show the consent screen again instead of silently reusing an older grant
+  with fewer scopes. A grant without the scope (for example one made from an
   older manual URL) still reads and writes events, but inviting fails with a
-  reconnect instruction; press Connect on the account card to re-authorize.
+  reconnect instruction naming Zoho's error code; press Connect on the account
+  card to re-authorize.
 - Tested against a fake Zoho server, not the live API.
 
 Provider notes (checked December 2026): Fastmail works with

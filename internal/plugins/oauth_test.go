@@ -42,6 +42,7 @@ oauth:
   redirect_uri: "http://localhost"
   extra_auth_params:
     access_type: "offline"
+    prompt: "consent"
   client_id_setting: client_id
   client_secret_setting: client_secret
   refresh_token_setting: refresh_token
@@ -201,7 +202,7 @@ func TestOAuthConsentURL(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"response_type": "code", "client_id": "cid", "redirect_uri": "http://localhost",
-		"scope": "TestScope", "access_type": "offline",
+		"scope": "TestScope", "access_type": "offline", "prompt": "consent",
 	} {
 		if q.Get(k) != want {
 			t.Fatalf("consent url %s=%q, want %q", k, q.Get(k), want)

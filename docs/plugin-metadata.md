@@ -121,7 +121,10 @@ back, and the core exchanges the code at `token_url` through the egress
 client built from the instance's approved destinations — the token URL must
 resolve to one of them. The refresh token is stored encrypted under
 `refresh_token_setting`; the access token lives in a bounded in-memory cache
-and is refreshed before expiry.
+and is refreshed before expiry. Providers that silently reuse an existing
+grant (Zoho, Google) need `prompt: "consent"` in `extra_auth_params`, otherwise
+a re-connect can re-issue a token with the old scope set instead of showing
+the consent screen where new scopes are granted.
 
 At call time the core substitutes the current access token under the
 refresh-token setting's name, so a plain secret binding on that setting

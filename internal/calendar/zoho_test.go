@@ -506,6 +506,9 @@ func TestZohoProfileScopeMissing(t *testing.T) {
 	if !strings.Contains(err.Error(), "aaaserver.profile.READ") {
 		t.Fatalf("error does not name the missing scope: %v", err)
 	}
+	if !strings.Contains(err.Error(), "INVALID_OAUTHSCOPE") {
+		t.Fatalf("error does not carry Zoho's error code: %v", err)
+	}
 }
 
 // TestZohoAllDayAndList checks all-day events and range listing.

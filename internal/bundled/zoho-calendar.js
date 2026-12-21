@@ -2,7 +2,7 @@
 ---
 id: zoho-calendar
 name: Zoho Calendar
-version: 1.0.1
+version: 1.0.2
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-21"
@@ -31,6 +31,7 @@ oauth:
   redirect_uri: "http://localhost"
   extra_auth_params:
     access_type: "offline"
+    prompt: "consent"   # force the consent screen so a re-connect grants new scopes instead of reusing the old grant
   client_id_setting: client_id
   client_secret_setting: client_secret
   refresh_token_setting: refresh_token
@@ -283,7 +284,15 @@ async function accountEmail(req) {
     fail('server', 'could not read the account profile: ' + short(String(e && e.message || e), 120));
   }
   if (res.status !== 200) {
-    fail('auth', 'could not read the account profile (HTTP ' + res.status + '); reconnect the account with the Connect button so the grant includes the aaaserver.profile.READ scope');
+    // Include Zoho's own error code when present (INVALID_OAUTHSCOPE vs
+    // invalid_token say very different things), bounded for the message.
+    let detail = '';
+    try {
+      const body = JSON.parse(String(res.body || '{}'));
+      detail = String(body.error || body.message || '');
+    } catch (e) { /* no JSON detail */ }
+    fail('auth', 'could not read the account profile (HTTP ' + res.status + (detail ? ': ' + short(detail, 80) : '') +
+      '); reconnect the account with the Connect button so the grant includes the aaaserver.profile.READ scope');
   }
   let data = {};
   try {
