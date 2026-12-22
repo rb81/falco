@@ -28,6 +28,7 @@ import (
 	"falco/internal/autopilot"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
+	"falco/internal/content"
 	"falco/internal/cards"
 	"falco/internal/channel"
 	"falco/internal/ctxprune"
@@ -391,7 +392,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if err := skillStore.SeedBundle(ctx, CoreSkills()); err != nil {
 		return nil, fmt.Errorf("seed core skills: %w", err)
 	}
-	if err := help.Seed(ctx, skillStore); err != nil {
+	if err := help.Seed(ctx, skillStore, content.New(db)); err != nil {
 		return nil, fmt.Errorf("seed help center: %w", err)
 	}
 	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn, files: a.files}, policy, skillStore, tools,
@@ -425,7 +426,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		}
 		return out, nil
 	})
-	run.SetFileTools(&workerFileTools{library: a.Library, workers: ws, skills: skillStore, created: map[string]map[string]bool{}})
+	run.SetFileTools(&workerFileTools{library: a.Library, workers: ws, skills: skillStore, content: content.New(db), meaning: a.Embed, created: map[string]map[string]bool{}})
 	a.runner = run
 	rt.runner = run
 	summaries, err := ctxprune.NewSQLStore(ctx, db)

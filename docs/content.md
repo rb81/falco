@@ -60,7 +60,9 @@ cannot later point at different content. Invalid UTF-8, empty or malformed kinds
 and refs, and out-of-range pages are refused with `ErrInvalid`. Stored text is
 untrusted data: whatever shows it to a model must say so.
 
-Vectors, hybrid search and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)); accepted mail under kind `mail` ([mail-search.md](mail-search.md)); Library files under kind `library` ([library.md](library.md)).
+Vectors, hybrid search and the background embedding worker are in [embeddings.md](embeddings.md). Plugin records are indexed under kind `record` ([plugin-records.md](plugin-records.md)); accepted mail under kind `mail` ([mail-search.md](mail-search.md)); Library files under kind `library` ([library.md](library.md)); bundled help files under the reserved kind `help` ([help center](help-center.md)).
+
+Some kinds are reserved for bundled application assets: `Save` and `SaveTx` refuse them with `ErrInvalid`, and only `SaveBundled` may write them, so no user, model, plugin or network path can forge bundled content. Saving the same ref again replaces the item and requeues its chunks.
 
 Chat user and assistant turns, user-written review notes and worker-completion
 messages use kind `chat`, with the turn ID as ref and conversation ID as thread.

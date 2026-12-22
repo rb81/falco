@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/content"
 	"falco/internal/help"
 	"falco/internal/library"
 	"falco/internal/runner"
@@ -34,14 +35,14 @@ func TestWorkerFileToolsAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := help.Seed(ctx, sk); err != nil {
+	if err := help.Seed(ctx, sk, content.New(db)); err != nil {
 		t.Fatal(err)
 	}
 	// A co-resident plugin skill must never leak through the help tools.
 	if err := sk.SeedBundle(ctx, []skills.CoreSkill{{ID: "caldav", Version: "1", Text: "calendar rules"}}); err != nil {
 		t.Fatal(err)
 	}
-	ft := &workerFileTools{library: lib, workers: ws, skills: sk, created: map[string]map[string]bool{}}
+	ft := &workerFileTools{library: lib, workers: ws, skills: sk, content: content.New(db), created: map[string]map[string]bool{}}
 
 	w, err := ws.Create(ctx, workers.Definition{Goal: "g", Model: "m", Tools: []string{"search"}, MaxToolCalls: 8, MaxSeconds: 30})
 	if err != nil {
@@ -136,21 +137,32 @@ func TestWorkerHelpTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := help.Seed(ctx, sk); err != nil {
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := content.New(db)
+	if err := help.Seed(ctx, sk, cs); err != nil {
 		t.Fatal(err)
 	}
 	if err := sk.SeedBundle(ctx, []skills.CoreSkill{{ID: "caldav", Version: "1", Text: "calendar rules"}}); err != nil {
 		t.Fatal(err)
 	}
-	ft := &workerFileTools{skills: sk}
+	// The meaning searcher stands in for the embed service, ranked by the
+	// content store's own chunk keywords.
+	fm := &fakeMeaningSearcher{store: cs}
+	ft := &workerFileTools{skills: sk, content: cs, meaning: fm}
 
-	// search_help finds the PPTX style guide for a pptx query.
+	// search_help finds the PPTX style guide for a pptx query, by meaning.
 	out, err := ft.Call(ctx, "w1", runner.SearchHelpTool, []byte(`{"query":"pptx tables columns"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "help/style-pptx") {
 		t.Fatalf("search_help did not find the pptx guide: %s", out)
+	}
+	if !strings.Contains(out, `"mode":"hybrid"`) {
+		t.Fatalf("search_help did not report hybrid mode: %s", out)
 	}
 	if strings.Contains(out, "caldav") {
 		t.Fatalf("plugin skill leaked into help search: %s", out)
@@ -176,4 +188,15 @@ func TestWorkerHelpTools(t *testing.T) {
 	if _, err := ft.Call(ctx, "w1", runner.SearchHelpTool, []byte(`{"query":"x","bogus":1}`)); err == nil {
 		t.Fatal("unknown argument accepted")
 	}
+}
+
+// fakeMeaningSearcher ranks help chunks by the content store's keyword index,
+// standing in for the embed service in tests.
+type fakeMeaningSearcher struct {
+	store *content.Store
+}
+
+func (f *fakeMeaningSearcher) MeaningChunkIDs(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string, error) {
+	ids, err := f.store.SearchChunkIDs(ctx, query, scope, kinds)
+	return ids, "meaning index ready", err
 }

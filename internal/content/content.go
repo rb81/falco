@@ -52,6 +52,13 @@ var (
 // kindPattern allows short lower-case names such as "result" or "plugin.notes".
 var kindPattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 
+// reservedKinds are kinds only the application may write, through SaveBundled:
+// bundled assets such as the help center. Save refuses them so no user, model
+// or plugin path can create them.
+var reservedKinds = map[string]bool{
+	"help": true,
+}
+
 // Item says where a piece of text came from and who may see it.
 type Item struct {
 	// Kind names the source, for example "result". Ref identifies the text
@@ -112,14 +119,39 @@ type Options struct {
 }
 
 // Save stores an item's text as chunks, replacing any item with the same kind
-// and ref, in one transaction.
+// and ref, in one transaction. Reserved kinds (bundled assets) are refused;
+// use SaveBundled for those.
 func (s *Store) Save(ctx context.Context, it Item, text string) (Info, error) {
+	if reservedKinds[it.Kind] {
+		return Info{}, fmt.Errorf("%w: kind %q is reserved for bundled content", ErrInvalid, it.Kind)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Info{}, fmt.Errorf("begin save: %w", err)
 	}
 	defer tx.Rollback()
-	info, err := SaveTx(ctx, tx, it, text, Options{})
+	info, err := saveTx(ctx, tx, it, text, Options{}, false)
+	if err != nil {
+		return Info{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Info{}, fmt.Errorf("commit save: %w", err)
+	}
+	return info, nil
+}
+
+// SaveBundled stores a bundled application asset (for example a help-center
+// file) under a reserved kind, so the embedding queue vectorizes it like any
+// other content. Only trusted application assets may reach this method —
+// never user, model, third-party plugin or network input; it is not a
+// user-facing path. See internal/help.
+func (s *Store) SaveBundled(ctx context.Context, it Item, text string) (Info, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Info{}, fmt.Errorf("begin save: %w", err)
+	}
+	defer tx.Rollback()
+	info, err := saveTx(ctx, tx, it, text, Options{}, true)
 	if err != nil {
 		return Info{}, err
 	}
@@ -132,8 +164,16 @@ func (s *Store) Save(ctx context.Context, it Item, text string) (Info, error) {
 // SaveTx does the work of Save inside a transaction the caller owns, so a
 // source can save its own rows and its content together or not at all.
 func SaveTx(ctx context.Context, tx *sql.Tx, it Item, text string, opt Options) (Info, error) {
+	return saveTx(ctx, tx, it, text, opt, false)
+}
+
+// saveTx is the shared implementation; allowReserved admits bundled kinds.
+func saveTx(ctx context.Context, tx *sql.Tx, it Item, text string, opt Options, allowReserved bool) (Info, error) {
 	if err := it.check(); err != nil {
 		return Info{}, err
+	}
+	if reservedKinds[it.Kind] && !allowReserved {
+		return Info{}, fmt.Errorf("%w: kind %q is reserved for bundled content", ErrInvalid, it.Kind)
 	}
 	if !utf8.ValidString(text) {
 		return Info{}, fmt.Errorf("%w: text is not valid UTF-8", ErrInvalid)

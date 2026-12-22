@@ -20,7 +20,7 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
 | `attachments` | text of files attached in chats, such as PDFs ([attachments](attachments.md)) | `read_result` |
 | `research` | what workers found: worker output and fetched web pages | `read_result` |
 | `plugin_data` | searchable text fields that plugins keep ([plugin records](plugin-records.md)) | the hit names plugin, collection, record and field |
-| `help` | the bundled help files: format style guides and tool guides ([help center](help-center.md)); keyword only | `read_help` |
+| `help` | the bundled help files: format style guides and tool guides ([help center](help-center.md)); meaning over vectorized chunks, then keywords | `read_help` |
 
 `attachments` and `research` share one store. A stored result whose task ID starts with `upload:` is the text of an attached file; every other result is research. The origin is recorded when the result is saved and filtered before ranking and paging.
 
@@ -53,7 +53,7 @@ the agent tool's 100-hit window.
 - Plugin data: only enabled, approved instances whose adapter allows records and access level allows reading; only `content` fields, re-checked against the current schema.
 - Attachments and research: the whole result store, as the older results search did.
 - Chats: all chats, regardless of workspace. `read_chat` follows the same rule.
-- Help: the bundled help files seeded into the skills store, matched by keyword over their `help/` IDs only (a line matches when it contains every query word, case-insensitively; files rank by the number of matching lines, then ID). Without a skills store the area is silently left out. It is keyword-only, so it is named in `not_covered` whenever meaning is requested.
+- Help: the bundled help files seeded into the skills store and the content store under the reserved kind `help`. When a meaning searcher is available the area searches by meaning over the vectorized `help` chunks first, then adds keyword hits over the `help/` IDs (a line matches when it contains every query word, case-insensitively; files rank by the number of matching lines, then ID), deduplicated by file, and reports mode `hybrid`. Without a skills store the area is silently left out; without a meaning searcher it is keyword-only, so it is named in `not_covered` whenever meaning is requested.
 
 ## Merging and paging
 

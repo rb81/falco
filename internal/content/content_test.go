@@ -135,6 +135,53 @@ func TestSaveRejectsBadInput(t *testing.T) {
 	}
 }
 
+// TestReservedKind checks the bundled "help" kind is refused on the public
+// save paths (Save and SaveTx) and admitted only through SaveBundled, and
+// that bundled content is keyword-searchable by kind and replaceable on
+// reseed.
+func TestReservedKind(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	it := Item{Kind: "help", Ref: "help/style-pdf", Title: "PDF style"}
+	if _, err := s.Save(ctx, it, "bundled pdf rules"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Save accepted a reserved kind: %v", err)
+	}
+	db, err := storage.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveTx(ctx, tx, it, "bundled pdf rules", Options{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("SaveTx accepted a reserved kind: %v", err)
+	}
+	tx.Rollback()
+	info, err := s.SaveBundled(ctx, it, "bundled pdf rules about tables")
+	if err != nil || info.ChunkCount == 0 {
+		t.Fatalf("SaveBundled: %+v %v", info, err)
+	}
+	if hits, _ := s.Search(ctx, "tables", Scope{Everywhere: true}, []string{"help"}, 0, 10); len(hits) != 1 || hits[0].Item.Ref != it.Ref {
+		t.Fatalf("bundled content not searchable by kind: %v", hits)
+	}
+	if hits, _ := s.Search(ctx, "tables", Scope{Everywhere: true}, []string{"result"}, 0, 10); len(hits) != 0 {
+		t.Fatalf("kind filter not applied: %v", hits)
+	}
+	// Reseeding the same ref replaces the item instead of duplicating it.
+	again, err := s.SaveBundled(ctx, it, "bundled pdf rules about margins")
+	if err != nil || again.ID == info.ID {
+		t.Fatalf("reseed: %+v %v", again, err)
+	}
+	if got, _ := s.Search(ctx, "tables", Scope{Everywhere: true}, []string{"help"}, 0, 10); len(got) != 0 {
+		t.Fatalf("replaced bundled text still indexed: %v", got)
+	}
+	if _, err := s.Find(ctx, "help", it.Ref); err != nil {
+		t.Fatalf("bundled item missing: %v", err)
+	}
+}
+
 // TestSearchScope is the containment test: a workspace sees its own content
 // and global content, never another workspace's, unless asked to look everywhere.
 func TestSearchScope(t *testing.T) {

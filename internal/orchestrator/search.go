@@ -241,7 +241,7 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 		add(areaPluginData, areaHits{hits, more, mode, note})
 	}
 	if pick(areaHelp) && l.skills != nil {
-		r, err := l.searchHelpArea(ctx, a.Query, depth)
+		r, err := l.searchHelpArea(ctx, a.Query, depth, a.Mode)
 		if err != nil {
 			return SearchOutput{}, err
 		}
@@ -262,16 +262,23 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 	return out, nil
 }
 
-// searchHelpArea keyword-searches the bundled help files kept in the skills
-// store, through the shared help.Search (workers use the same code via the
-// search_help core tool).
-func (l *Loop) searchHelpArea(ctx context.Context, query string, depth int) (areaHits, error) {
+// searchHelpArea searches the bundled help files through the shared
+// help.SearchAll (workers use the same code via the search_help core tool):
+// keywords over the skills store plus, unless the caller asked for keyword
+// only, meaning over the content store's vectorized help chunks.
+func (l *Loop) searchHelpArea(ctx context.Context, query string, depth int, mode string) (areaHits, error) {
 	r := areaHits{mode: embed.ModeKeyword}
-	hits, more, err := help.Search(ctx, l.skills, query, depth)
+	var searcher help.MeaningSearcher
+	if l.gateway.search != nil {
+		searcher = l.gateway.search
+	}
+	hits, more, usedMode, note, err := help.SearchAll(ctx, l.skills, content.New(l.db), searcher, query, depth, mode)
 	if err != nil {
 		return r, err
 	}
 	r.more = more
+	r.mode = usedMode
+	r.note = note
 	for _, h := range hits {
 		text, truncated := excerpt(strings.Join(h.Lines, "\n"), inbox.SearchMaxExcerptBytes)
 		r.hits = append(r.hits, SearchAreaHit{Area: areaHelp, ID: h.ID, Title: h.Title, Excerpt: text, ExcerptTruncated: truncated})

@@ -734,7 +734,7 @@ func helpSearchFixture(t *testing.T) *searchFixture {
 	t.Helper()
 	f := newSearchFixture(t)
 	store := skills.New(f.loop.db)
-	if err := help.Seed(context.Background(), store); err != nil {
+	if err := help.Seed(context.Background(), store, content.New(f.loop.db)); err != nil {
 		t.Fatal(err)
 	}
 	f.loop.skills = store

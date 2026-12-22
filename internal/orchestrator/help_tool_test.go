@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/content"
 	"falco/internal/help"
 	"falco/internal/skills"
 )
@@ -21,7 +22,7 @@ func helpToolFixture(t *testing.T) *Loop {
 		return ConversationTurn{}, nil
 	}), loopConfig())
 	store := skills.New(db)
-	if err := help.Seed(context.Background(), store); err != nil {
+	if err := help.Seed(context.Background(), store, content.New(db)); err != nil {
 		t.Fatal(err)
 	}
 	loop.skills = store

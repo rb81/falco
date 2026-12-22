@@ -9,7 +9,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"falco/internal/content"
 	"falco/internal/skills"
+	"falco/internal/storage"
 )
 
 // TestIDs checks the exact set of bundled help IDs.
@@ -42,7 +44,13 @@ func TestSeed(t *testing.T) {
 	if err := store.SeedBundle(ctx, []skills.CoreSkill{{ID: "weather", Version: "1", Text: "plugin skill"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Seed(ctx, store); err != nil {
+	db, err := storage.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c := content.New(db)
+	if err := Seed(ctx, store, c); err != nil {
 		t.Fatal(err)
 	}
 	list, err := store.List(ctx)
@@ -74,12 +82,27 @@ func TestSeed(t *testing.T) {
 	if skill, err := store.Get(ctx, "weather"); err != nil || skill.Core.Text != "plugin skill" {
 		t.Fatalf("plugin skill changed: %#v %v", skill, err)
 	}
+	// Every file is also in the content store under the reserved kind, with
+	// chunks ready for the embedding queue.
+	for _, id := range IDs() {
+		found, err := c.Find(ctx, Kind, id)
+		if err != nil {
+			t.Fatalf("content find %s: %v", id, err)
+		}
+		info, err := c.Info(ctx, found.ID)
+		if err != nil || info.ChunkCount == 0 || info.Item.Kind != Kind || info.Item.Ref != id {
+			t.Fatalf("content item %s: %#v %v", id, info, err)
+		}
+	}
 	// Repeated seeding is safe and keeps preferences.
 	if err := store.SetPreferences(ctx, IDs()[0], "prefer short answers"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Seed(ctx, store); err != nil {
+	if err := Seed(ctx, store, c); err != nil {
 		t.Fatal(err)
+	}
+	if hits, _ := c.Search(ctx, "style", content.Scope{Everywhere: true}, []string{Kind}, 0, 100); len(hits) == 0 {
+		t.Fatal("reseeded help files are not in the content search index")
 	}
 	skill, err := store.Get(ctx, IDs()[0])
 	if err != nil || skill.Preferences != "prefer short answers" {

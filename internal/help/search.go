@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"falco/internal/content"
 	"falco/internal/skills"
 )
 
@@ -162,6 +163,91 @@ func Read(ctx context.Context, s *skills.Store, id string, start, count int) (Pa
 		page.Lines = append(page.Lines, Line{Line: n, Text: lines[n-1]})
 	}
 	return page, nil
+}
+
+// MeaningSearcher ranks content chunks by meaning. embed.Service satisfies it.
+type MeaningSearcher interface {
+	MeaningChunkIDs(ctx context.Context, query string, scope content.Scope, kinds []string) ([]int64, string, error)
+}
+
+// SearchAll searches the help center by keywords and, when a meaning searcher
+// is given and mode is not "keyword", by meaning over the content store's
+// vectorized help chunks. Meaning hits come first in ranked order, then
+// keyword hits whose file is not already present. usedMode reports what ran
+// (keyword, meaning or hybrid); note explains when meaning was unavailable.
+func SearchAll(ctx context.Context, s *skills.Store, c *content.Store, m MeaningSearcher, query string, limit int, mode string) (hits []Hit, more bool, usedMode, note string, err error) {
+	kwHits, kwMore, err := Search(ctx, s, query, limit)
+	if err != nil {
+		return nil, false, "", "", err
+	}
+	usedMode = "keyword"
+	if mode != "keyword" && m != nil && c != nil {
+		chunkIDs, mNote, mErr := m.MeaningChunkIDs(ctx, query, content.Scope{Everywhere: true}, []string{Kind})
+		if mErr != nil {
+			return nil, false, "", "", mErr
+		}
+		note = mNote
+		if len(chunkIDs) > 0 {
+			items, err := c.ChunkItemsByID(ctx, chunkIDs)
+			if err != nil {
+				return nil, false, "", "", err
+			}
+			chunks, err := c.ChunksByID(ctx, chunkIDs)
+			if err != nil {
+				return nil, false, "", "", err
+			}
+			infos := map[int64]content.Info{}
+			meaningSet := map[string]bool{}
+			var meaningHits []Hit
+			for _, chunkID := range chunkIDs {
+				itemID, ok := items[chunkID]
+				if !ok {
+					continue
+				}
+				chunk, ok := chunks[chunkID]
+				if !ok {
+					continue
+				}
+				info, ok := infos[itemID]
+				if !ok {
+					info, err = c.Info(ctx, itemID)
+					if err != nil {
+						return nil, false, "", "", err
+					}
+					infos[itemID] = info
+				}
+				id := info.Item.Ref
+				if meaningSet[id] {
+					continue
+				}
+				meaningSet[id] = true
+				meaningHits = append(meaningHits, Hit{ID: id, Title: info.Item.Title, Lines: []string{chunk.Text}})
+				if len(meaningHits) >= limit {
+					break
+				}
+			}
+			if len(meaningHits) > 0 {
+				// Meaning hits first in ranked order, then keyword hits whose
+				// file meaning did not already return.
+				merged := meaningHits
+				for _, h := range kwHits {
+					if !meaningSet[h.ID] {
+						merged = append(merged, h)
+					}
+				}
+				usedMode = "hybrid"
+				if mode == "meaning" {
+					usedMode = "meaning"
+					merged = meaningHits
+				}
+				return merged, kwMore, usedMode, note, nil
+			}
+			if mode == "meaning" {
+				return nil, false, "keyword", note, nil
+			}
+		}
+	}
+	return kwHits, kwMore, usedMode, note, nil
 }
 
 // title takes the help file's first "# " heading line as its title, or the ID
