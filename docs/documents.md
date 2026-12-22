@@ -9,9 +9,25 @@ XLSX and PPTX; asking for a format that is not built yet returns
 
 The service is core Go, not a plugin. It is pure Go and standard library only
 in this phase: it never runs, opens or fetches anything, takes no path, URL or
-shell input, and writes no file to disk by itself. Storage of canonical
-sources and versions, the chat tools and the Library filing arrive in later
-phases; this phase is the input model, validation and generators.
+shell input, and writes no file to disk by itself. **The Library is the only
+file store**: generated files are saved into it as agent-added entries (see
+the chat tool below), and the service keeps no files of its own. Canonical
+sources, versions and document editing arrive with the Library's
+version-control tools in a later phase.
+
+## Chat tool
+
+`document_create` (chat agent only, offered when the Library is available;
+workers get it in a later, opt-in phase) takes `kind` (narrative, workbook or
+presentation) with exactly one matching input, an `output` (markdown, text or
+csv), and optional `title`, `description` and `sheet`. It decodes strictly
+(unknown fields are refused), generates the file and saves it to the Library
+as an agent-added entry through the Library's writer; the bytes decide the
+stored type. The result returns the file ID, name, status, fidelity,
+projection rule, warnings and a `ref:file/ID` marker the agent puts alone on
+a line in its reply, with one short sentence naming the format and any loss.
+Refusals — invalid input, a no-op request, an unsupported format, formula
+cells — come back as feedback the model can fix, and nothing is written.
 
 ## Input model
 

@@ -1,0 +1,105 @@
+// Tests for the document_create tool: generation saved into the Library as an
+// agent file, refusals that come back as feedback, strict decoding, and the
+// tool staying hidden without a Library.
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"falco/internal/library"
+)
+
+// TestDocumentCreateTool checks a narrative becomes a CSV saved in the
+// Library, and that refusals come back as feedback rather than faults.
+func TestDocumentCreateTool(t *testing.T) {
+	ctx := context.Background()
+	f := newRealFixture(t)
+	lib := library.New(f.loop.db)
+	f.loop.library = lib
+	call := func(args string) (string, bool, error) {
+		return f.loop.dispatchForConversation(ctx, f.conv, "document_create", []byte(args))
+	}
+
+	// A Markdown table becomes a CSV file in the Library, agent-authored.
+	out, mutating, err := call(`{"kind":"narrative","narrative":{"format":"markdown","content":"| A | B |\n| --- | --- |\n| x | 1 |\n"},"output":"csv","title":"report"}`)
+	if err != nil || !mutating {
+		t.Fatalf("create: %s %v %v", out, mutating, err)
+	}
+	for _, want := range []string{`"marker"`, "ref:file/", `"format":"csv"`, `"fidelity":"projected"`, `"projection_rule":"first-markdown-table"`, "report.csv"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q: %s", want, out)
+		}
+	}
+	files, _ := lib.List(ctx, library.Visible{All: true}, 0, 20)
+	found := false
+	for _, file := range files {
+		if file.Name == "report.csv" && file.Author == library.AuthorAgent {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no agent-authored report.csv in the Library: %+v", files)
+	}
+
+	// A workbook with several sheets needs a named sheet for CSV.
+	wb := `{"kind":"workbook","workbook":{"sheets":[{"name":"One","rows":[[{"type":"string","text":"a"}]]},{"name":"Two","rows":[[{"type":"number","number":2}]]}]},"output":"csv"}`
+	out, mutating, err = call(wb)
+	var fb libraryFeedback
+	if !errors.As(err, &fb) || mutating {
+		t.Fatalf("unnamed sheet must be feedback, not a fault: %v %v", out, mutating)
+	}
+	out, _, err = call(`{"kind":"workbook","workbook":{"sheets":[{"name":"One","rows":[[{"type":"string","text":"a"}]]},{"name":"Two","rows":[[{"type":"number","number":2}]]}]},"output":"csv","sheet":"Two"}`)
+	if err != nil || !strings.Contains(out, "2") {
+		t.Fatalf("named sheet: %s %v", out, err)
+	}
+
+	// A presentation becomes Markdown.
+	out, _, err = call(`{"kind":"presentation","presentation":{"title":"Deck","slides":[{"blocks":[{"type":"title","text":"Hi"}]}]},"output":"markdown","title":"deck"}`)
+	if err != nil || !strings.Contains(out, "deck.md") {
+		t.Fatalf("presentation: %s %v", out, err)
+	}
+
+	// Refusals come back as feedback, never as faults, and write nothing.
+	before, _ := lib.List(ctx, library.Visible{All: true}, 0, 50)
+	for _, args := range []string{
+		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"markdown"}`,                    // no-op
+		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"pdf"}`,                       // unsupported phase
+		`{"kind":"narrative","narrative":{"format":"text","content":"hi","extra":1},"output":"csv"}`,                   // unknown field
+		`{"kind":"narrative","narrative":{"format":"text","content":"hi"},"workbook":{"sheets":[]},"output":"csv"}`,   // mismatched member
+		`{"kind":"narrative","output":"csv"}`,                                                                         // missing member
+		`{"kind":"workbook","workbook":{"sheets":[{"name":"S","rows":[[{"type":"formula","formula":{"op":"SUM","args":[{"range":"A1:A2"}]}}]]}]},"output":"csv"}`, // formula cell
+	} {
+		_, mutating, err := call(args)
+		if !errors.As(err, &fb) || mutating {
+			t.Fatalf("args %s: err=%v mutating=%v, want feedback", args, err, mutating)
+		}
+	}
+	after, _ := lib.List(ctx, library.Visible{All: true}, 0, 50)
+	if len(after) != len(before) {
+		t.Fatalf("refused calls wrote files: before %d after %d", len(before), len(after))
+	}
+}
+
+// TestDocumentCreateHiddenWithoutLibrary checks the tool is neither offered
+// nor run when the loop has no Library writer.
+func TestDocumentCreateHiddenWithoutLibrary(t *testing.T) {
+	f := newRealFixture(t)
+	f.loop.library = nil
+	tools, err := f.loop.tools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools {
+		if tool.Name == "document_create" {
+			t.Fatal("offered document_create without a library")
+		}
+	}
+	_, _, err = f.loop.dispatchForConversation(context.Background(), f.conv, "document_create",
+		[]byte(`{"kind":"narrative","narrative":{"format":"text","content":"hi"},"output":"csv"}`))
+	if err == nil {
+		t.Fatal("document_create ran without a library")
+	}
+}

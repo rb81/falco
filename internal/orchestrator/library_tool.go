@@ -16,6 +16,8 @@ import (
 // that does not implement it leaves them out of the agent's tool list.
 type LibraryWriter interface {
 	AddForAgent(ctx context.Context, name, text string) (library.File, bool, error)
+	// AddFileForAgent saves a generated file of any supported format.
+	AddFileForAgent(ctx context.Context, name string, data []byte) (library.File, bool, error)
 	EditForAgent(ctx context.Context, id, name, text string) (library.AgentEditResult, error)
 	DeleteForAgent(ctx context.Context, id string) (library.AgentDeleteResult, error)
 }

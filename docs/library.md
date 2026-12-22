@@ -74,7 +74,7 @@ Library search is the `library` area of the chat agent's `search` tool ([search]
 
 ### Writing, editing and deleting (agent)
 
-The chat agent can also change the Library, with three more internal tools (offered whenever there is a Library; workers do not have them). It changes files it added freely; for a file the user added, it can only file a request that waits for the user's approval.
+The chat agent can also change the Library, with three more internal tools (offered whenever there is a Library; workers do not have them). It changes files it added freely; for a file the user added, it can only file a request that waits for the user's approval. Generated documents (`document_create`, see [documents](documents.md)) are saved through the same agent-authored path in any converter-supported format: the bytes decide the type, and a duplicate keeps the author it already has.
 
 - `write_library` (`name`, `content`) adds a text or Markdown file (up to 30,000 characters per call; a name with no extension gets `.md`). It is global and marked **Added by agent** in the table. If the same bytes already exist, nothing is added and the existing file keeps its author. A file the user uploads with the same bytes as an agent file becomes the user's.
 - `edit_library` (`file_id`, `content`, optional `name`) replaces the whole text of a file, then indexes it again; the old text stays searchable until the new text is ready. For a file the agent added this happens at once. For any other file it files an **edit request** and the file stays unchanged; a newer edit request for the same file replaces the waiting one.

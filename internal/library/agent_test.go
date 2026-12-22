@@ -179,3 +179,40 @@ func TestAgentDuplicateDoesNotRescope(t *testing.T) {
 		t.Fatalf("tags changed: %+v %v", got, err)
 	}
 }
+
+// TestAgentAddFile checks the agent can save a generated file of a supported
+// binary-or-text format, that unsupported bytes are refused, and that a
+// duplicate keeps the author it already has.
+func TestAgentAddFile(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	csv := []byte("name,qty\nalpha,1\n")
+	f, dup, err := s.AddFileForAgent(ctx, "report.csv", csv)
+	if err != nil || dup || f.Author != AuthorAgent || f.Name != "report.csv" {
+		t.Fatalf("add file: %+v %v %v", f, dup, err)
+	}
+	if _, err := s.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.Read(ctx, Visible{All: true}, f.ID, 1, 5)
+	if err != nil || len(page.Chunks) == 0 || !strings.Contains(page.Chunks[0].Text, "alpha") {
+		t.Fatalf("read generated file: %+v %v", page, err)
+	}
+	// Unsupported bytes and empty input are refused.
+	if _, _, err := s.AddFileForAgent(ctx, "bad.bin", []byte{0, 1, 2, 3, 4}); err == nil {
+		t.Fatal("unsupported bytes accepted")
+	}
+	if _, _, err := s.AddFileForAgent(ctx, "empty.txt", nil); err == nil {
+		t.Fatal("empty file accepted")
+	}
+	// A duplicate keeps the author it already has: the agent cannot claim
+	// a file the owner added.
+	user, _, err := s.Add(ctx, "user-copy.txt", []byte("shared words"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2, dup, err := s.AddFileForAgent(ctx, "agent-copy.txt", []byte("shared words"))
+	if err != nil || !dup || f2.ID != user.ID || f2.Author != AuthorUser {
+		t.Fatalf("duplicate: %+v %v %v", f2, dup, err)
+	}
+}

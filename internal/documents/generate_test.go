@@ -207,3 +207,26 @@ func readCSV(t *testing.T, data []byte) [][]string {
 	}
 	return rows
 }
+
+func TestFileName(t *testing.T) {
+	cases := []struct {
+		title string
+		f     Format
+		want  string
+	}{
+		{"report", FormatCSV, "report.csv"},
+		{"report.csv", FormatCSV, "report.csv"},
+		{"Report.CSV", FormatCSV, "Report.CSV"},
+		{"", FormatMarkdown, "document.md"},
+		{"  ", FormatText, "document.txt"},
+		{"notes", FormatMarkdown, "notes.md"},
+	}
+	for _, tc := range cases {
+		if got := FileName(tc.title, tc.f); got != tc.want {
+			t.Errorf("FileName(%q, %q) = %q, want %q", tc.title, tc.f, got, tc.want)
+		}
+	}
+	if Extension(Format("pdf")) != "" {
+		t.Error("pdf extension should be empty until that phase lands")
+	}
+}

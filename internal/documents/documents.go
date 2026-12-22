@@ -14,7 +14,10 @@
 // runs, opens or fetches anything. See docs/documents.md.
 package documents
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 // Kind identifies which member of the Input union is set.
 type Kind string
@@ -72,19 +75,19 @@ func (in Input) Kind() Kind {
 
 // Narrative is Markdown or plain text content.
 type Narrative struct {
-	Format  Format
-	Content string
+	Format  Format `json:"format"`
+	Content string `json:"content"`
 }
 
 // Workbook is named sheets of typed cells.
 type Workbook struct {
-	Sheets []Sheet
+	Sheets []Sheet `json:"sheets"`
 }
 
 // Sheet is one named grid of cells.
 type Sheet struct {
-	Name string
-	Rows [][]Cell
+	Name string `json:"name"`
+	Rows [][]Cell `json:"rows"`
 }
 
 // CellType is the type of one cell.
@@ -100,38 +103,38 @@ const (
 
 // Cell is one typed value. Only the field matching Type may be set.
 type Cell struct {
-	Type    CellType
-	Text    string   // string cells; date cells as YYYY-MM-DD
-	Number  *float64 // number cells
-	Boolean *bool    // boolean cells
-	Formula *Formula // formula cells
+	Type    CellType `json:"type"`
+	Text    string   `json:"text,omitempty"`    // string cells; date cells as YYYY-MM-DD
+	Number  *float64 `json:"number,omitempty"`  // number cells
+	Boolean *bool    `json:"boolean,omitempty"` // boolean cells
+	Formula *Formula `json:"formula,omitempty"` // formula cells
 }
 
 // Formula is a restricted syntax tree: arithmetic operators and a small
 // allowlisted function list over numbers, cell references and ranges. Raw
 // formula strings are never accepted.
 type Formula struct {
-	Op   string
-	Args []FormulaArg
+	Op   string        `json:"op"`
+	Args []FormulaArg `json:"args"`
 }
 
 // FormulaArg is one operand of a Formula. Exactly one field may be set.
 type FormulaArg struct {
-	Number *float64
-	Cell   string   // cell reference like "B2"
-	Range  string   // range reference like "B2:D4"
-	Nested *Formula // nested expression
+	Number *float64 `json:"number,omitempty"`
+	Cell   string   `json:"cell,omitempty"`   // cell reference like "B2"
+	Range  string   `json:"range,omitempty"`  // range reference like "B2:D4"
+	Nested *Formula `json:"nested,omitempty"` // nested expression
 }
 
 // Presentation is a title and slides of typed blocks.
 type Presentation struct {
-	Title  string
-	Slides []Slide
+	Title  string  `json:"title,omitempty"`
+	Slides []Slide `json:"slides"`
 }
 
 // Slide is one slide: an ordered list of blocks.
 type Slide struct {
-	Blocks []Block
+	Blocks []Block `json:"blocks"`
 }
 
 // BlockType is the type of one slide block.
@@ -146,10 +149,10 @@ const (
 
 // Block is one typed slide block. Only the fields matching Type may be set.
 type Block struct {
-	Type    BlockType
-	Text    string     // title and paragraph blocks
-	Bullets []string   // bullets blocks
-	Table   [][]string // table blocks: rows of text cells
+	Type    BlockType `json:"type"`
+	Text    string     `json:"text,omitempty"`    // title and paragraph blocks
+	Bullets []string   `json:"bullets,omitempty"` // bullets blocks
+	Table   [][]string `json:"table,omitempty"`   // table blocks: rows of text cells
 }
 
 // Meta is the title and description a created document carries. The limits are
@@ -193,3 +196,31 @@ type FieldError struct {
 }
 
 func (e *FieldError) Error() string { return "documents: " + e.Field + ": " + e.Problem }
+
+// Extension returns the file extension for a format, with the leading dot, or
+// "" for a format without one.
+func Extension(f Format) string {
+	switch f {
+	case FormatMarkdown:
+		return ".md"
+	case FormatText:
+		return ".txt"
+	case FormatCSV:
+		return ".csv"
+	}
+	return ""
+}
+
+// FileName builds a safe download name for a generated file: the title plus
+// the format's extension, or document<ext> when no title is given. The Library
+// cleans the name again on save; a name is a label, never a path.
+func FileName(title string, f Format) string {
+	name := strings.TrimSpace(title)
+	if name == "" {
+		name = "document"
+	}
+	if ext := Extension(f); ext != "" && !strings.HasSuffix(strings.ToLower(name), ext) {
+		name += ext
+	}
+	return name
+}
