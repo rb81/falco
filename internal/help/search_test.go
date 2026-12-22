@@ -5,6 +5,7 @@ package help
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -110,6 +111,44 @@ func TestReadPagesAndGuards(t *testing.T) {
 	}
 }
 
+// TestReadErrorSentinels checks the exported sentinels wrap the read errors a
+// caller can cause with its own arguments: an unknown or non-help id is
+// ErrNotFound, and a page range outside the file is ErrInvalidPage. Callers
+// can match the sentinels with errors.Is and report the human-readable
+// message as plain feedback instead of failing a run.
+func TestReadErrorSentinels(t *testing.T) {
+	ctx := context.Background()
+	s := seededStore(t)
+	page, err := Read(ctx, s, "help/style-pptx", 1, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unknown id and non-help id are both "no such help file".
+	if _, err := Read(ctx, s, "help/nope", 1, 10); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown id = %v, want ErrNotFound", err)
+	}
+	if _, err := Read(ctx, s, "caldav", 1, 10); !errors.Is(err, ErrNotFound) {
+		t.Errorf("non-help id = %v, want ErrNotFound", err)
+	}
+	if _, err := Read(ctx, s, "help/"+strings.Repeat("x", skills.MaxIDBytes+1), 1, 10); !errors.Is(err, ErrInvalidPage) {
+		t.Errorf("over-long id = %v, want ErrInvalidPage", err)
+	}
+	// A start past the end and out-of-range page arguments are invalid pages.
+	if _, err := Read(ctx, s, "help/style-pptx", page.TotalLines+1, 10); !errors.Is(err, ErrInvalidPage) {
+		t.Errorf("start past the end = %v, want ErrInvalidPage", err)
+	}
+	if _, err := Read(ctx, s, "help/style-pptx", 1, MaxReadLines+1); !errors.Is(err, ErrInvalidPage) {
+		t.Errorf("over-limit count = %v, want ErrInvalidPage", err)
+	}
+	if _, err := Read(ctx, s, "help/style-pptx", -1, 10); !errors.Is(err, ErrInvalidPage) {
+		t.Errorf("negative start = %v, want ErrInvalidPage", err)
+	}
+	// The messages stay human-readable and name the id.
+	if _, err := Read(ctx, s, "help/nope", 1, 10); err == nil || !strings.Contains(err.Error(), "help/nope") {
+		t.Errorf("missing id message lost the id: %v", err)
+	}
+}
+
 // fakeMeaning is a MeaningSearcher that returns fixed chunk IDs and records
 // that it was called.
 type fakeMeaning struct {
@@ -210,5 +249,37 @@ func TestSearchAllModes(t *testing.T) {
 	hits, _, mode, note, err = SearchAll(ctx, s, c, nil, "pdf tables", 10, "hybrid")
 	if err != nil || mode != "keyword" || note != "" || len(hits) == 0 {
 		t.Fatalf("nil searcher: hits %d mode %q note %q err %v", len(hits), mode, note, err)
+	}
+}
+
+// TestSearchAllMeaningFallsBackWhenNoChunkResolves checks that when the meaning
+// searcher ranks chunks but none of them resolve to a help item, a
+// meaning-mode search falls back to the keyword hits instead of returning
+// nothing while mislabeling the mode.
+func TestSearchAllMeaningFallsBackWhenNoChunkResolves(t *testing.T) {
+	ctx := context.Background()
+	s, c := seededPair(t)
+	// Chunk ids that exist in no store: vectors ranked something the content
+	// store cannot resolve to a help file.
+	bogus := &fakeMeaning{ids: []int64{1 << 40, 1 << 41}, note: "meaning index ready"}
+	hits, more, mode, note, err := SearchAll(ctx, s, c, bogus, "pdf tables", 10, "meaning")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode != "keyword" || note != "meaning index ready" {
+		t.Fatalf("meaning mode: mode %q note %q", mode, note)
+	}
+	if len(hits) == 0 || more {
+		t.Fatalf("keyword hits discarded in meaning mode: %#v more=%v", hits, more)
+	}
+	for _, h := range hits {
+		if !strings.HasPrefix(h.ID, Prefix) {
+			t.Fatalf("non-help id leaked: %s", h.ID)
+		}
+	}
+	// Hybrid mode behaves the same way.
+	hits, _, mode, _, err = SearchAll(ctx, s, c, bogus, "pdf tables", 10, "hybrid")
+	if err != nil || mode != "keyword" || len(hits) == 0 {
+		t.Fatalf("hybrid fallback: %#v mode %q err %v", hits, mode, err)
 	}
 }

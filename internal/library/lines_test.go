@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestApplyLineEdits(t *testing.T) {
@@ -135,5 +136,49 @@ func TestEditLinesForAgent(t *testing.T) {
 	}
 	if _, err := s.EditLinesForAgent(ctx, pdf.ID, []LineEdit{{Line: 1, Text: "x"}}); err == nil {
 		t.Fatal("line edit of a PDF accepted")
+	}
+}
+
+// TestEditLinesForAgentHoldsAddLock checks that the read-compute-write of a
+// line edit runs under the store's add lock: two edits started together must
+// both land, not overwrite each other last-writer-wins.
+func TestEditLinesForAgentHoldsAddLock(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	f, _, err := s.AddForAgent(ctx, "race.txt", "a\nb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold the add lock while both edits start, so both read the original
+	// before either can write. Serialized under the lock, each edit sees the
+	// other's result and both changes land.
+	s.addMu.Lock()
+	done := make(chan error, 2)
+	go func() {
+		_, err := s.EditLinesForAgent(ctx, f.ID, []LineEdit{{Line: 1, Text: "A"}})
+		done <- err
+	}()
+	go func() {
+		_, err := s.EditLinesForAgent(ctx, f.ID, []LineEdit{{Line: 2, Text: "B"}})
+		done <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // let both goroutines reach the lock
+	s.addMu.Unlock()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("edit: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("edit did not finish")
+		}
+	}
+	_, data, err := s.Original(ctx, f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "A\nB" {
+		t.Fatalf("interleaved edits lost one change; file is %q", data)
 	}
 }

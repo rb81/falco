@@ -95,8 +95,13 @@ func (a *archive) workbookParts(ctx context.Context, mainPart, relsPart, base, e
 	return refs, err
 }
 
-// sharedStrings reads the spreadsheet's string table. Strings past the memory
-// cap are left empty and the result is marked truncated.
+// maxSharedEntries caps how many shared-string entries one spreadsheet may
+// hold. The byte cap alone still lets millions of tiny entries through, and
+// each entry costs a slot in the table, so the count itself is capped.
+const maxSharedEntries = 1_000_000
+
+// sharedStrings reads the spreadsheet's string table. Entries past the memory
+// cap or the entry-count cap are left empty and the result is marked truncated.
 func sharedStrings(ctx context.Context, a *archive) ([]string, error) {
 	if !a.has("xl/sharedStrings.xml") {
 		return nil, nil
@@ -110,6 +115,7 @@ func sharedStrings(ctx context.Context, a *archive) ([]string, error) {
 		cur        strings.Builder
 		inT, inRPh bool
 		total      int
+		entries    int
 		overTheCap bool
 	)
 	err = walkXML(ctx, r, func(tok xml.Token, _ int) error {
@@ -130,12 +136,15 @@ func sharedStrings(ctx context.Context, a *archive) ([]string, error) {
 			case "rPh":
 				inRPh = false
 			case "si":
+				entries++
 				s := cur.String()
-				if total+len(s) > maxSharedBytes {
+				if entries > maxSharedEntries || total+len(s) > maxSharedBytes {
 					overTheCap = true
 					s = ""
 				}
 				total += len(s)
+				// The slot is kept even when the entry is cut, so cell
+				// references still line up with the table.
 				out = append(out, s)
 			}
 		case xml.CharData:

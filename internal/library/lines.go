@@ -51,8 +51,8 @@ type LinePage struct {
 	Lines  []NumberedLine
 	// First is the one-based number of Lines[0]; Total is the file's line count.
 	First, Total int
-	Untrusted   bool
-	Notice      string
+	Untrusted    bool
+	Notice       string
 }
 
 // splitLines splits text into lines. A trailing newline is remembered so an
@@ -183,8 +183,12 @@ func (s *Store) ReadLines(ctx context.Context, v Visible, id string, start, coun
 // file. A file the agent added changes at once and is indexed again; any
 // other file files an edit request holding the proposed text, and nothing
 // changes until the owner approves. Line numbers refer to the file as it is
-// now, so callers should read the lines first.
+// now, so callers should read the lines first. The whole read-compute-write
+// runs under the store's add lock, so two edits started together apply one
+// after the other instead of overwriting each other.
 func (s *Store) EditLinesForAgent(ctx context.Context, id string, edits []LineEdit) (AgentEditResult, error) {
+	s.addMu.Lock()
+	defer s.addMu.Unlock()
 	f, err := s.Get(ctx, id)
 	if err != nil {
 		return AgentEditResult{}, err
@@ -204,7 +208,8 @@ func (s *Store) EditLinesForAgent(ctx context.Context, id string, edits []LineEd
 		return AgentEditResult{}, err
 	}
 	if f.Author == AuthorAgent {
-		err := s.applyEdit(ctx, id, "", []byte(newText), true)
+		// applyEditLocked: the add lock is already held for the whole call.
+		err := s.applyEditLocked(ctx, id, "", []byte(newText), true)
 		if err == nil {
 			f, err = s.Get(ctx, id)
 			return AgentEditResult{File: f}, err

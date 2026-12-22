@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"falco/internal/cards"
+	"falco/internal/help"
 	"falco/internal/inbox"
 	"falco/internal/instructions"
 	"falco/internal/library"
@@ -649,6 +650,13 @@ func recoverableOperationError(err error) (string, bool) {
 		msg = "no worker with that worker_id exists; call list to see valid ids"
 	case errors.Is(err, results.ErrNotFound):
 		msg = "no stored result with that result_id exists"
+	case errors.Is(err, help.ErrNotFound), errors.Is(err, help.ErrInvalidPage):
+		// read_help with an unknown id or a page outside the file: plain
+		// feedback naming the problem, so the model can correct itself.
+		msg = err.Error()
+	case errors.Is(err, errSkillNotBound):
+		// load_skill with an unbound skill_id: same plain feedback.
+		msg = err.Error()
 	case strings.HasPrefix(err.Error(), "invalid "), strings.HasPrefix(err.Error(), "unauthorized internal operation"),
 		strings.HasPrefix(err.Error(), "missing required operation argument"),
 		strings.HasPrefix(err.Error(), "unknown operation argument"),

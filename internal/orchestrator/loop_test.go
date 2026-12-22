@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/help"
 	"falco/internal/inbox"
 	"falco/internal/results"
 	"falco/internal/runner"
@@ -803,6 +804,31 @@ func TestArgumentMistakesAreReturnedToTheModel(t *testing.T) {
 		if _, ok := recoverableOperationError(errors.New(msg)); !ok {
 			t.Errorf("%q should be recoverable", msg)
 		}
+	}
+}
+
+// TestHelpAndSkillSentinelsAreRecoverable checks the sentinels behind the
+// read_help and load_skill mistakes a model can make are reported back as
+// plain JSON errors instead of ending the run: an unknown or non-help id
+// (help.ErrNotFound), a page outside the file (help.ErrInvalidPage) and an
+// unbound skill_id (errSkillNotBound). A storage fault stays fatal.
+func TestHelpAndSkillSentinelsAreRecoverable(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("%w: %q; search the help files for the available ids", help.ErrNotFound, "help/nope"),
+		fmt.Errorf("%w: help file %q has 10 lines; start 11 is past the end", help.ErrInvalidPage, "help/style-pdf"),
+		fmt.Errorf("%w: nope", errSkillNotBound),
+	} {
+		feedback, ok := recoverableOperationError(err)
+		if !ok {
+			t.Errorf("%v should be recoverable", err)
+			continue
+		}
+		if !strings.Contains(feedback, `"error"`) {
+			t.Errorf("feedback %q is not a JSON error object", feedback)
+		}
+	}
+	if _, ok := recoverableOperationError(errors.New("disk I/O error")); ok {
+		t.Error("storage fault marked recoverable")
 	}
 }
 

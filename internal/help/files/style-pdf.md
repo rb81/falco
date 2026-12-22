@@ -9,7 +9,9 @@ theme (see `help/tools-document-create` for the call). PDFs carry at most
 - The theme's type scale and spacing; headings also add PDF outline bookmarks
   and keep-with-next, so a heading never sits alone at a page bottom.
 - Inline **bold**, *italic*, `code`, ~~strikethrough~~ and [links] as clickable,
-  underlined links in the accent colour.
+  underlined links in the accent colour. Only `http`, `https` and `mailto`
+  destinations become links; anything else is plain text and is named in
+  `warnings`.
 - Bullets with hanging indents, block quotes, fenced code blocks, horizontal
   rules.
 - Pipe tables as bordered grids: content-weighted column widths, a filled bold
@@ -33,5 +35,7 @@ theme (see `help/tools-document-create` for the call). PDFs carry at most
 `theme: "default"` (header fills, banded rows) or `"plain"` (monochrome,
 bold header over grid lines — printer friendly). The font is the embedded
 DejaVu family: Latin, Greek, Cyrillic, Arabic and Hebrew are covered;
-complex-script shaping is limited. PDF is not tagged (no PDF/UA), but the text
-layer is real and searchable.
+complex-script shaping is limited. Code spans always use the embedded DejaVu
+Sans Mono — the PDF's substitute for the theme's mono face (`Consolas`),
+which the Office files name instead. PDF is not tagged (no PDF/UA), but the
+text layer is real and searchable.

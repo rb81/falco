@@ -90,3 +90,42 @@ func TestCreateRefusalsSaveNothing(t *testing.T) {
 		t.Fatalf("refused creates saved files: %v", saver.calls)
 	}
 }
+
+// TestCreateRefusesBadSheetNameBeforeAnySave checks that a workbook whose
+// sheet name the XLSX writer rejects (like "a:b") is refused at validation
+// with a field path, before anything is saved — the sidecar XLSX could not be
+// generated after the main file was already stored.
+func TestCreateRefusesBadSheetNameBeforeAnySave(t *testing.T) {
+	saver := &fakeSaver{}
+	w := validWorkbook()
+	w.Sheets[0].Name = "a:b"
+	_, err := Create(context.Background(), Input{Workbook: w}, FormatPDF, Options{}, Meta{Title: "report"}, saver)
+	var fe *FieldError
+	if !errors.As(err, &fe) || !strings.Contains(fe.Field, "sheets[0].name") {
+		t.Fatalf("err=%v, want FieldError naming the sheet", err)
+	}
+	if len(saver.calls) != 0 {
+		t.Fatalf("refused create saved files: %v", saver.calls)
+	}
+}
+
+// TestCreateSidecarGenerationFailureIsSidecarError checks that when the
+// sidecar cannot be generated (here: the presentation's PPTX sidecar refuses
+// slide overflow that the PDF handout itself allows), Create wraps the
+// SidecarFor error in SidecarError — a mutating/partial-write classification
+// — and not a bare FieldError that callers would read as "nothing written".
+// The sidecar is generated before the main file is saved, so nothing is
+// stored in this case.
+func TestCreateSidecarGenerationFailureIsSidecarError(t *testing.T) {
+	saver := &fakeSaver{}
+	long := strings.Repeat("word ", 400) // fits the PDF handout, not a slide
+	p := &Presentation{Slides: []Slide{{Blocks: []Block{{Type: BlockParagraph, Text: long}}}}}
+	_, err := Create(context.Background(), Input{Presentation: p}, FormatPDF, Options{}, Meta{Title: "deck"}, saver)
+	var sidecar *SidecarError
+	if !errors.As(err, &sidecar) {
+		t.Fatalf("err=%v (%T), want SidecarError so the write classifies as partial", err, err)
+	}
+	if len(saver.calls) != 0 {
+		t.Fatalf("sidecar is generated before the main save, so nothing should be stored: %v", saver.calls)
+	}
+}

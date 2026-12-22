@@ -53,7 +53,7 @@ the agent tool's 100-hit window.
 - Plugin data: only enabled, approved instances whose adapter allows records and access level allows reading; only `content` fields, re-checked against the current schema.
 - Attachments and research: the whole result store, as the older results search did.
 - Chats: all chats, regardless of workspace. `read_chat` follows the same rule.
-- Help: the bundled help files seeded into the skills store and the content store under the reserved kind `help`. When a meaning searcher is available the area searches by meaning over the vectorized `help` chunks first, then adds keyword hits over the `help/` IDs (a line matches when it contains every query word, case-insensitively; files rank by the number of matching lines, then ID), deduplicated by file, and reports mode `hybrid`. Without a skills store the area is silently left out; without a meaning searcher it is keyword-only, so it is named in `not_covered` whenever meaning is requested.
+- Help: the bundled help files seeded into the skills store and the content store under the reserved kind `help`. When a meaning searcher is available the area searches by meaning over the vectorized `help` chunks first, then adds keyword hits over the `help/` IDs (a file matches when every query word appears somewhere in it, case-insensitively; the excerpt is its lines containing any query word; files rank by matching-line count, then ID), deduplicated by file, and reports mode `hybrid`. If the ranked chunks resolve to no help file, the area falls back to the keyword hits and reports mode `keyword`. Without a skills store the area is silently left out; without a meaning searcher it is keyword-only, so it is named in `not_covered` whenever meaning is requested.
 
 ## Merging and paging
 
@@ -73,4 +73,4 @@ sentence. Ranking uses memory proportional to the candidate count.
 
 ## Reading a help hit
 
-`read_help(id, start?, count?)` pages through one bundled help file by line: `start` is 1-based (default 1) and `count` is 1 to 200 (default 50). The answer has `id`, `total_lines`, `start` and the numbered `lines` of the page, and is untrusted reference data like every hit. Only IDs under `help/` are readable, so plugin skills are never exposed; a missing id comes back as a plain error naming it. See [the help center](help-center.md).
+`read_help(id, start?, count?)` pages through one bundled help file by line: `start` is 1-based (default 1) and `count` is 1 to 200 (default 50). The answer has `id`, `total_lines`, `start` and the numbered `lines` of the page, and is untrusted reference data like every hit. Only IDs under `help/` are readable, so plugin skills are never exposed; a missing id comes back as a plain error naming it, and a page outside the file (a start past the end or an out-of-range start or count) as a plain page error, so the agent can correct the call and continue. See [the help center](help-center.md).

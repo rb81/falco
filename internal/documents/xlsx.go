@@ -31,7 +31,7 @@ func generateXLSX(w *Workbook, th Theme) ([]byte, error) {
 		return nil, &FieldError{Field: "output", Problem: "xlsx: " + err.Error()}
 	}
 	for i, sheet := range w.Sheets {
-		if err := checkSheetName(sheet.Name); err != nil {
+		if err := checkSheetName(sheet.Name, fmt.Sprintf("workbook.sheets[%d].name", i)); err != nil {
 			return nil, err
 		}
 		if i == 0 {
@@ -230,13 +230,16 @@ func colName(n int) string {
 	return name
 }
 
-// checkSheetName enforces the spreadsheet format's sheet-name rules.
-func checkSheetName(name string) error {
+// checkSheetName enforces the spreadsheet format's own sheet-name rules: at
+// most 31 characters and none of : \ / ? * [ ]. Validation applies the same
+// rules to every workbook (see validateWorkbook), because a workbook always
+// also produces an XLSX sidecar; the writer checks again as defense in depth.
+func checkSheetName(name, field string) error {
 	if len(name) > 31 {
-		return &FieldError{Field: "workbook.sheets.name", Problem: fmt.Sprintf("sheet name %q is over 31 characters, which XLSX does not allow", name)}
+		return &FieldError{Field: field, Problem: fmt.Sprintf("sheet name %q is over 31 characters, which XLSX does not allow", name)}
 	}
 	if strings.ContainsAny(name, ":\\/?*[]") {
-		return &FieldError{Field: "workbook.sheets.name", Problem: fmt.Sprintf("sheet name %q contains a character XLSX does not allow (: \\ / ? * [ ])", name)}
+		return &FieldError{Field: field, Problem: fmt.Sprintf("sheet name %q contains a character XLSX does not allow (: \\ / ? * [ ])", name)}
 	}
 	return nil
 }

@@ -233,3 +233,85 @@ func TestFileName(t *testing.T) {
 		t.Error("odt extension should be empty: not a supported output")
 	}
 }
+
+// TestWorkbookMarkdownEscapesCellStructure checks that raw cell text cannot
+// inject fake table rows or columns in the Markdown projection: pipes and
+// backslashes are backslash-escaped (and unescape on parse-back), and line
+// breaks, which a table row cannot hold, become spaces. The text projection
+// keeps one row per line the same way (line breaks and tabs become spaces).
+func TestWorkbookMarkdownEscapesCellStructure(t *testing.T) {
+	w := validWorkbook()
+	w.Sheets = []Sheet{{Name: "S", Rows: [][]Cell{
+		{strCell("a|b"), strCell("x\ny"), strCell(`c\d`), strCell("e\tf")},
+	}}}
+
+	res, err := Generate(Input{Workbook: w}, FormatMarkdown, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Bytes)
+	// Exactly one table row line: the pipe and newline in the cells did not
+	// add rows or columns.
+	rowLines := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "| ") {
+			rowLines++
+		}
+	}
+	if rowLines != 1 {
+		t.Fatalf("want 1 table row line, got %d:\n%s", rowLines, out)
+	}
+	if !strings.Contains(out, "| a\\|b | x y | c\\\\d | e\tf |") {
+		t.Fatalf("row not escaped as expected:\n%s", out)
+	}
+	// The escaping holds on parse-back: the generated row parses as one row
+	// of four cells (the escaped pipe did not create a fifth column), and
+	// the line break in the cell became a space, as documented.
+	row := strings.TrimSpace(strings.Split(out, "\n\n")[1])
+	roundTrip := "| H1 | H2 | H3 | H4 |\n| --- | --- | --- | --- |\n" + row + "\n"
+	blocks, _ := parseMarkdown(roundTrip)
+	if len(blocks) != 1 || blocks[0].kind != "table" || len(blocks[0].table.rows) != 2 {
+		t.Fatalf("round-trip did not parse as one data row: %+v", blocks)
+	}
+	cells := blocks[0].table.rows[1]
+	if len(cells) != 4 || !strings.Contains(cells[0], "a") || !strings.Contains(cells[0], "b") ||
+		cells[1] != "x y" || cells[3] != "e\tf" {
+		t.Fatalf("round-trip cells = %q, want 4 cells with the original text", cells)
+	}
+
+	// The text projection keeps one row per line: newlines and tabs in cell
+	// text become spaces, so no fake rows or columns appear.
+	res, err = Generate(Input{Workbook: w}, FormatText, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(res.Bytes)
+	wantText := "--- sheet S ---\na|b\tx y\tc\\d\te f\n\n"
+	if text != wantText {
+		t.Fatalf("text projection = %q, want %q", text, wantText)
+	}
+}
+
+// TestPresentationTableBlockEscapesCells checks the presentation-to-Markdown
+// pipe table escapes cell text the same way.
+func TestPresentationTableBlockEscapesCells(t *testing.T) {
+	p := validPresentation()
+	p.Slides[0].Blocks = []Block{{Type: BlockTable, Table: [][]string{{"h1", "h2"}, {"a|b", "x"}}}}
+	res, err := Generate(Input{Presentation: p}, FormatMarkdown, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Bytes)
+	if !strings.Contains(out, "| a\\|b | x |") {
+		t.Fatalf("table block cell not escaped:\n%s", out)
+	}
+	rowLines := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "| ") {
+			rowLines++
+		}
+	}
+	if rowLines != 3 { // header, separator, one data row
+		t.Fatalf("want 3 table lines, got %d:\n%s", rowLines, out)
+	}
+}

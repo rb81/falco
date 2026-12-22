@@ -86,8 +86,12 @@ func checkZipPackage(data []byte) error {
 			return err
 		}
 		var ct struct {
-			Defaults  []struct{ Extension string `xml:"Extension,attr"` } `xml:"Default"`
-			Overrides []struct{ PartName  string `xml:"PartName,attr"` }  `xml:"Override"`
+			Defaults []struct {
+				Extension string `xml:"Extension,attr"`
+			} `xml:"Default"`
+			Overrides []struct {
+				PartName string `xml:"PartName,attr"`
+			} `xml:"Override"`
 		}
 		if err := xml.Unmarshal(content, &ct); err != nil {
 			return errors.New("the content-types part is not well-formed XML")

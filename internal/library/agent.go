@@ -216,10 +216,18 @@ var errNotAgentFile = errors.New("library: file was not added by the agent")
 // agentOnly is set it refuses a file whose author is not the agent, checked
 // under the same lock the upload takes.
 func (s *Store) applyEdit(ctx context.Context, id, name string, data []byte, agentOnly bool) error {
-	sum := sha256.Sum256(data)
-	hash := hex.EncodeToString(sum[:])
 	s.addMu.Lock()
 	defer s.addMu.Unlock()
+	return s.applyEditLocked(ctx, id, name, data, agentOnly)
+}
+
+// applyEditLocked is applyEdit without taking addMu, for callers that already
+// hold it across a whole read-compute-write (see EditLinesForAgent).
+func (s *Store) applyEditLocked(ctx context.Context, id, name string, data []byte, agentOnly bool) error {
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	// No addMu here: the caller holds it (applyEdit takes it, EditLinesForAgent
+	// holds it across its whole read-compute-write).
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("edit library file: %w", err)

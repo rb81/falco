@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -96,10 +97,15 @@ func ValidateMeta(m Meta) error {
 	return checkText("description", m.Description, MaxDescriptionBytes, true)
 }
 
-// validateNarrative checks a narrative input.
+// validateNarrative checks a narrative input: the format must be markdown or
+// text and the content must be non-empty (an empty document would generate
+// zero bytes and fault the file store) and pass the text checks.
 func validateNarrative(n *Narrative) error {
 	if n.Format != FormatMarkdown && n.Format != FormatText {
 		return &FieldError{Field: "narrative.format", Problem: fmt.Sprintf("must be %q or %q", FormatMarkdown, FormatText)}
+	}
+	if strings.TrimSpace(n.Content) == "" {
+		return &FieldError{Field: "narrative.content", Problem: "must not be empty or whitespace only"}
 	}
 	return checkText("narrative.content", n.Content, MaxNarrativeBytes, true)
 }
@@ -120,6 +126,12 @@ func validateWorkbook(w *Workbook) error {
 		}
 		if sheet.Name == "" {
 			return &FieldError{Field: path + ".name", Problem: "must not be empty"}
+		}
+		// A workbook always also produces an XLSX sidecar, so the sheet name
+		// must satisfy the XLSX writer's own rules here too, not only when
+		// XLSX itself is generated.
+		if err := checkSheetName(sheet.Name, path+".name"); err != nil {
+			return err
 		}
 		if names[sheet.Name] {
 			return &FieldError{Field: path + ".name", Problem: fmt.Sprintf("duplicate sheet name %q", sheet.Name)}
@@ -403,9 +415,12 @@ func checkSerializedSize(kind string, v any) error {
 	return nil
 }
 
-// checkText rejects invalid UTF-8, over-limit size and control characters.
-// Tab, newline and carriage return are allowed when allowBreaks is true;
-// every other control character and DEL are always rejected.
+// checkText rejects invalid UTF-8, over-limit size, control characters and
+// Unicode non-characters. Tab, newline and carriage return are the only
+// control characters allowed, and only when allowBreaks is true; every other
+// control character — the rest of C0, DEL and the whole C1 range U+0080-U+009F
+// — is always rejected, as are non-characters (U+FFFE, U+FFFF and their
+// plane variants, where the low 16 bits are all ones).
 func checkText(field, value string, maxBytes int, allowBreaks bool) error {
 	if !utf8.ValidString(value) {
 		return &FieldError{Field: field, Problem: "must be valid UTF-8"}
@@ -414,8 +429,12 @@ func checkText(field, value string, maxBytes int, allowBreaks bool) error {
 		return &FieldError{Field: field, Problem: fmt.Sprintf("must be at most %d bytes", maxBytes)}
 	}
 	for _, r := range value {
-		if r == 0x7f || (r < 0x20 && !(allowBreaks && (r == '\t' || r == '\n' || r == '\r'))) {
+		isBreak := r == '\t' || r == '\n' || r == '\r'
+		if unicode.IsControl(r) && !(isBreak && allowBreaks) {
 			return &FieldError{Field: field, Problem: "must not contain control characters"}
+		}
+		if r&0xFFFE == 0xFFFE {
+			return &FieldError{Field: field, Problem: "must not contain Unicode non-characters"}
 		}
 	}
 	return nil

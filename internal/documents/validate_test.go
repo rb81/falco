@@ -3,6 +3,7 @@
 package documents
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -249,5 +250,88 @@ func TestFieldErrorText(t *testing.T) {
 	}
 	if !strings.HasPrefix(fe.Error(), "documents: narrative.content: ") {
 		t.Fatalf("unexpected error text: %q", fe.Error())
+	}
+}
+
+// TestValidateNarrativeEmpty checks that empty or whitespace-only narrative
+// content is refused with a field error naming narrative.content (an empty
+// document would otherwise generate zero bytes and fault the Library saver).
+func TestValidateNarrativeEmpty(t *testing.T) {
+	for _, content := range []string{"", "   ", "\n\n", " \t\n "} {
+		err := Validate(Input{Narrative: &Narrative{Format: FormatMarkdown, Content: content}})
+		var fe *FieldError
+		if !errors.As(err, &fe) || fe.Field != "narrative.content" {
+			t.Fatalf("content %q: err=%v, want FieldError on narrative.content", content, err)
+		}
+		if _, err := Generate(Input{Narrative: &Narrative{Format: FormatText, Content: content}}, FormatCSV, Options{}); err == nil {
+			t.Fatalf("content %q generated a file", content)
+		}
+	}
+}
+
+// TestValidateControlChars checks the precise control-character rules: C0
+// and DEL are rejected, the C1 range (U+0080-U+009F) is rejected, and
+// Unicode non-characters (U+FFFE, U+FFFF, and their plane variants) are
+// rejected; tab, newline and carriage return stay allowed only where the
+// field allows line breaks.
+func TestValidateControlChars(t *testing.T) {
+	bad := []string{
+		"a\x00b", "a\x1fb", "a\x7fb", // C0 and DEL
+		"a\u0080b", "a\u009fb", "a\u0085b", // C1 range, including NEL
+		"a\ufffeb", "a\uffffb", "a\U0001FFFEb", "a\U0010FFFFb", // non-characters
+	}
+	for _, content := range bad {
+		err := Validate(Input{Narrative: &Narrative{Format: FormatText, Content: content}})
+		if err == nil {
+			t.Errorf("content %q accepted, want refusal", content)
+			continue
+		}
+		var fe *FieldError
+		if !errors.As(err, &fe) || fe.Field != "narrative.content" {
+			t.Errorf("content %q: err=%v, want FieldError on narrative.content", content, err)
+		}
+	}
+	// Tab/LF/CR are still allowed in content (and rejected in a title, where
+	// line breaks are not allowed).
+	if err := Validate(Input{Narrative: &Narrative{Format: FormatText, Content: "a\nb\tc\r"}}); err != nil {
+		t.Errorf("line breaks in content refused: %v", err)
+	}
+	if err := ValidateMeta(Meta{Title: "a\tb"}); err == nil {
+		t.Error("tab in a title accepted")
+	}
+	if err := ValidateMeta(Meta{Title: "a\u00a0b"}); err != nil {
+		t.Errorf("NBSP in a title refused: %v", err) // NBSP is not a control character
+	}
+	// NBSP and other non-control spaces pass content validation.
+	if err := Validate(Input{Narrative: &Narrative{Format: FormatText, Content: "a\u00a0\u2007b"}}); err != nil {
+		t.Errorf("NBSP/figure space in content refused: %v", err)
+	}
+}
+
+// TestValidateWorkbookSheetNames checks that sheet names follow the XLSX
+// writer's own rules (at most 31 characters, none of : \ / ? * [ ]) at
+// validation time, with the field path named — a workbook always also
+// produces an XLSX sidecar, so a bad name must be refused before anything is
+// generated or saved, for every output format.
+func TestValidateWorkbookSheetNames(t *testing.T) {
+	bad := []string{"a:b", `a\b`, "a/b", "a?b", "a*b", "a[b", "a]b", strings.Repeat("s", 32)}
+	for _, name := range bad {
+		w := validWorkbook()
+		w.Sheets[0].Name = name
+		err := Validate(Input{Workbook: w})
+		var fe *FieldError
+		if !errors.As(err, &fe) || !strings.Contains(fe.Field, "sheets[0].name") {
+			t.Errorf("name %q: err=%v, want FieldError naming workbook.sheets[0].name", name, err)
+		}
+		// Every output refuses it at validation, not just XLSX.
+		if _, err := Generate(Input{Workbook: w}, FormatCSV, Options{}); err == nil {
+			t.Errorf("name %q accepted for CSV output", name)
+		}
+	}
+	// Valid names (including one exactly 31 characters) still pass.
+	w := validWorkbook()
+	w.Sheets[0].Name = strings.Repeat("s", 31)
+	if err := Validate(Input{Workbook: w}); err != nil {
+		t.Errorf("31-character name refused: %v", err)
 	}
 }

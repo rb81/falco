@@ -170,3 +170,32 @@ func TestWorkerFileToolsGating(t *testing.T) {
 		t.Fatalf("status %s", got3.Status)
 	}
 }
+
+// TestReservedFileToolNamesWithoutBacking checks that the five core tool names
+// are reserved even when no file backing is configured: a worker scope that
+// lists one is refused, not silently passed through.
+func TestReservedFileToolNamesWithoutBacking(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 100, MaxBytes: 4096})
+	w, err := ws.Create(ctx, workers.Definition{Goal: "g", Model: "m",
+		Tools: []string{"search", ReadFileLinesTool}, MaxToolCalls: 4, MaxSeconds: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := modelFunc(func(_ context.Context, req Request) (Turn, error) {
+		return Turn{Complete: &Completion{Output: "done", Summary: "done"}}, nil
+	})
+	tools := toolFunc(func(context.Context, string, string, []byte) (string, error) { return "mcp", nil })
+	r, err := New(ctx, ws, rs, model, tools, 1, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately no SetFileTools: the reservation must not depend on it.
+	if _, runErr := r.RunNext(ctx); runErr == nil {
+		t.Fatal("a scope listing a reserved core tool must be refused without a backing")
+	}
+	got, _ := ws.Get(ctx, w.ID)
+	if got.Status != workers.Failed || got.Reason != workers.ExecutionError {
+		t.Fatalf("reserved-name scope must fail the worker, got %s %q", got.Status, got.Reason)
+	}
+}

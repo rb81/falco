@@ -213,12 +213,19 @@ func TestLoopToolsAndSkills(t *testing.T) {
 		case 2:
 			return ConversationTurn{Call: &ConversationCall{Name: "load_skill", Arguments: []byte(`{"skill_id":"exa-search"}`)}}, nil
 		}
+		// The unbound skill came back as a plain JSON error tool result.
+		last := req.Messages[len(req.Messages)-1]
+		if last.Kind != "tool" || last.Name != "load_skill" ||
+			!strings.Contains(last.Content, `"error"`) || !strings.Contains(last.Content, "exa-search") {
+			t.Fatalf("model did not see the error feedback: %#v", last)
+		}
 		return ConversationTurn{Answer: "done"}, nil
 	})
 	loop, _, id := loopWithOptions(t, gateway, path, model, WithSkills(store, map[string]string{"workers": "spawn"}))
-	// A disallowed skill is a plain failure that ends the run.
-	if _, err := loop.Run(ctx, id); err == nil {
-		t.Fatal("external skill was loaded")
+	// An unbound skill is recoverable feedback: the run continues to its answer.
+	answer, err := loop.Run(ctx, id)
+	if err != nil || answer != "done" {
+		t.Fatalf("run: %q, %v", answer, err)
 	}
 	var skillDesc string
 	var haveLogs, haveProfiles bool

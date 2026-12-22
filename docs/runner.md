@@ -139,16 +139,22 @@ markdown, text, csv, pdf, docx, xlsx or pptx and save it to the Library,
 through the same flow as the chat agent's tool, including source sidecars),
 `edit_file_lines` (targeted line rewrites and deletions on a text file) and
 `read_file_lines` (a 1-based line range of a text file's original content). A worker may read or edit only files handed
-to it at spawn or files it created itself; a file the agent added changes at
+to it at spawn or files it created itself; a `document_create` whose bytes
+already exist in the Library returns that existing file (the reply reports
+`duplicate` and `existing_author`) and does not hand it to the worker. A file
+the agent added changes at
 once, and any other file files an approval request that waits for the owner.
-`search_help` (keyword search over the bundled help center, returning
-help-file ids with excerpts) and `read_help` (one help file, paged by lines)
+`search_help` (hybrid meaning-and-keyword search over the bundled help center,
+falling back to keyword-only without a meaning searcher; returns help-file ids
+with excerpts capped at 1,024 bytes) and `read_help` (one help file, paged by
+lines)
 give workers the same system-wide reference the chat agent reaches through
 search area `help` — format style guides and tool guides; see
 [the help center](help-center.md). Workers get no delete tool: deletion stays
 with the chat agent. The names are
-reserved like `read_result`: a worker scope that lists one fails, and without
-the application backing the tools are not offered. See
+reserved like `read_result`: a worker scope that lists one fails, whether or
+not the application backing is set, and without
+the backing the tools are not offered. See
 [documents](documents.md) for the input model and limits.
 
 ## Tool budget and wrap-up

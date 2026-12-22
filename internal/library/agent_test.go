@@ -9,6 +9,16 @@ import (
 	"testing"
 )
 
+// TestCleanNameDotDot checks that a bare ".." (and names that reduce to it)
+// falls back to the plain label instead of surviving as "..".
+func TestCleanNameDotDot(t *testing.T) {
+	for _, in := range []string{"..", "a/..", "../..", `..\..`, "x/../../.."} {
+		if got := CleanName(in); got != "file" {
+			t.Errorf("CleanName(%q) = %q, want %q", in, got, "file")
+		}
+	}
+}
+
 // TestAgentAddAndEdit checks the agent's file is marked, named, converted and
 // can be edited, and that edits convert the new text.
 func TestAgentAddAndEdit(t *testing.T) {

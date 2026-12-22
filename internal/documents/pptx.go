@@ -23,18 +23,18 @@ const pptTableStyleID = "{8B7A2C1D-3F4E-4A5B-9C6D-1E2F3A4B5C6D}"
 
 // Slide geometry in EMU (914400 per inch), 16:9.
 const (
-	pptSlideCX     = 12192000
-	pptSlideCY     = 6858000
-	pptMarginX     = 457200   // 0.5 in
-	pptTextCX      = 11277600 // 12.33 in
-	pptTitleY      = 274638   // 0.3 in
-	pptTitleCY     = 822960   // 0.9 in
-	pptBodyY       = 1371600  // 1.5 in
-	pptFitBottom   = 6400800  // 7.0 in: content must end above this
-	pptMaxTableCols = 10      // wider tables render as aligned text lines
-	pptTableMarH   = 91440    // cell horizontal margin, EMU
-	pptTableMarV   = 45720    // cell vertical margin, EMU
-	pptTableMinCol = 685800   // 0.75 in minimum column width
+	pptSlideCX      = 12192000
+	pptSlideCY      = 6858000
+	pptMarginX      = 457200   // 0.5 in
+	pptTextCX       = 11277600 // 12.33 in
+	pptTitleY       = 274638   // 0.3 in
+	pptTitleCY      = 822960   // 0.9 in
+	pptBodyY        = 1371600  // 1.5 in
+	pptFitBottom    = 6400800  // 7.0 in: content must end above this
+	pptMaxTableCols = 10       // wider tables render as aligned text lines
+	pptTableMarH    = 91440    // cell horizontal margin, EMU
+	pptTableMarV    = 45720    // cell vertical margin, EMU
+	pptTableMinCol  = 685800   // 0.75 in minimum column width
 )
 
 // pptCharsPerLine estimates the characters that fit one line at a font size
@@ -349,8 +349,9 @@ func tableFrameXML(t *mdTable, y int, th Theme, links *linkSet, id int) (string,
 			}
 			fmt.Fprintf(&b, `<a:tc><a:txBody><a:bodyPr wrap="square" anchor="t" marL="%d" marR="%d" marT="%d" marB="%d"/><a:lstStyle/><a:p><a:pPr marL="0" indent="0"%s/>%s</a:p></a:txBody><a:tcPr marL="%d" marR="%d" marT="%d" marB="%d" anchor="t">`,
 				pptTableMarH, pptTableMarH, pptTableMarV, pptTableMarV, algn, pptxRuns(spans, size, false, th, links), pptTableMarH, pptTableMarH, pptTableMarV, pptTableMarV)
-			// Fill: header row accent-soft, banded body rows zebra.
-			if (header && th.TableHeaderFill && th.AccentSoft != "") || (!header && th.Zebra != "" && ri%2 == 1) {
+			// Fill: header row accent-soft, banded body rows zebra — the
+			// same phase as DOCX and PDF (even body row index).
+			if (header && th.TableHeaderFill && th.AccentSoft != "") || (!header && th.Zebra != "" && ri%2 == 0) {
 				fill := th.Zebra
 				if header {
 					fill = th.AccentSoft
@@ -371,9 +372,9 @@ func tableFrameXML(t *mdTable, y int, th Theme, links *linkSet, id int) (string,
 
 // paraOpts controls one paragraph's pPr.
 type paraOpts struct {
-	bullet  bool // real bullet
-	ordered bool // auto number
-	lvl     int  // nesting level
+	bullet  bool   // real bullet
+	ordered bool   // auto number
+	lvl     int    // nesting level
 	task    string // "☒ " or "☐ " prefix instead of a bullet
 	quote   bool   // indented, muted
 	code    bool   // monospace
@@ -549,7 +550,7 @@ func mdBlockToBlock(block mdBlock) []Block {
 		return []Block{{Type: BlockParagraph, Text: spansToMarkdown(block.spans)}}
 	case "list":
 		var out []Block
-		for _, line := range listFlat(block.list, 0) {
+		for _, line := range listFlat(block.list) {
 			if line.ordered {
 				// Ordered lists keep their numbers as literal prefixes.
 				out = append(out, Block{Type: BlockParagraph, Text: line.prefix() + spansToMarkdown(line.spans)})

@@ -28,6 +28,9 @@ paper, no dark variant, no decoration.
 
 One sans family (`Sans`, DejaVu Sans — embedded in the PDF, named in the
 Office files where the viewer substitutes) and one mono (`Mono`) for code.
+The PDF substitutes its embedded DejaVu Sans Mono for the theme's mono face
+(the only mono font embedded); the Office files name `Mono` (Consolas) and
+the viewer substitutes there.
 
 Document scale, in points, one job each: `H1` 20, `H2` 15, `H3` 12, `Body` 10,
 `Small` 9 (tables, handout rows), `Footer` 8. Headings 4-6 render at `H3`.
@@ -47,6 +50,9 @@ a row across a page.
 
 ## Structure rules per format
 
+- Zebra banding uses the same phase in every format that bands (PDF, DOCX,
+  PPTX): body rows with an even index get the `Zebra` fill, so a table looks
+  the same across formats.
 - **DOCX** carries a styles part (document defaults plus Heading 1-3 with
   outline levels, List, Quote, Code, Hyperlink) and a numbering part, so
   headings appear in the navigation pane and lists are real lists. Tables

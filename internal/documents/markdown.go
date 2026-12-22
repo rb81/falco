@@ -3,19 +3,21 @@
 // autolinks) into the package's own block and span model, which every
 // generator (PDF, DOCX, PPTX, CSV, XLSX, Markdown, text) then projects from.
 // One parser means one meaning of the input in every format. Content that no
-// format can show (images, raw HTML) is counted and returned as a warning,
-// never dropped silently. Plain-text input is not parsed; it becomes
-// paragraph blocks (textBlocks).
+// format can show (images, raw HTML, link destinations outside the http/https/
+// mailto allowlist) is counted and returned as a warning, never dropped
+// silently. Plain-text input is not parsed; it becomes paragraph blocks
+// (textBlocks).
 package documents
 
 import (
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 )
 
@@ -33,19 +35,21 @@ type span struct {
 
 // mdBlock is one parsed Markdown block.
 type mdBlock struct {
-	kind   string   // "heading", "para", "list", "table", "quote", "code", "hr"
-	level  int      // heading level 1-6
-	spans  []span   // heading and paragraph text; a code block is one code span
-	lang   string   // fenced code block's info string (not rendered)
-	list   *mdList  // list blocks
-	table  *mdTable // table blocks
+	kind   string    // "heading", "para", "list", "table", "quote", "code", "hr"
+	level  int       // heading level 1-6
+	spans  []span    // heading and paragraph text; a code block is one code span
+	lang   string    // fenced code block's info string (not rendered)
+	list   *mdList   // list blocks
+	table  *mdTable  // table blocks
 	blocks []mdBlock // quote children
 }
 
-// mdList is an ordered or unordered list.
+// mdList is an ordered or unordered list. depth is the list's nesting level,
+// already capped at maxListDepth-1 by walkList.
 type mdList struct {
 	ordered bool
 	start   int
+	depth   int
 	items   []mdListItem
 }
 
@@ -71,10 +75,45 @@ var mdParser = goldmark.New(goldmark.WithExtensions(extension.GFM))
 // maxQuoteDepth caps blockquote nesting; deeper quotes flatten to paragraphs.
 const maxQuoteDepth = 4
 
+// maxListDepth caps list nesting, mirroring the quote cap; deeper levels are
+// flattened to the cap so the emitted list levels stay bounded (the DOCX
+// numbering part defines a fixed set of levels and PDF indents grow with
+// depth).
+const maxListDepth = 8
+
+// linkSchemes is the allowlist of URL schemes a generated file may link to.
+// Link destinations come from untrusted narrative text and end up as
+// clickable annotations in PDF, DOCX and PPTX, so only these schemes are
+// kept; anything else renders as plain text.
+var linkSchemes = map[string]bool{"http": true, "https": true, "mailto": true}
+
+// sanitizeLinkDest checks one parsed link destination against the scheme
+// allowlist and returns the destination to keep, or "" when the link must
+// render as plain text. Control characters are stripped first: browsers
+// ignore them inside URLs, so an obfuscated scheme like "java\tscript:" must
+// not slip past the check. Dropped links are counted so the result's warnings
+// name them.
+func sanitizeLinkDest(raw string, w *mdWarnings) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	dest := b.String()
+	if i := strings.IndexByte(dest, ':'); i >= 0 && linkSchemes[strings.ToLower(dest[:i])] {
+		return dest
+	}
+	w.links++
+	return ""
+}
+
 // mdWarnings collects what the input contains but no format can render.
 type mdWarnings struct {
 	images int
 	html   int // raw HTML, inline spans and blocks
+	links  int // link destinations outside the scheme allowlist
 }
 
 // strings returns the plain-language warnings, or nil when nothing was lost.
@@ -85,6 +124,10 @@ func (w *mdWarnings) strings() []string {
 	}
 	if w.html > 0 {
 		out = append(out, strconv.Itoa(w.html)+plural(w.html, " raw HTML part is", " raw HTML parts are")+" not rendered")
+	}
+	if w.links > 0 {
+		out = append(out, strconv.Itoa(w.links)+plural(w.links, " link is", " links are")+
+			" rendered as plain text: only http, https and mailto destinations are kept")
 	}
 	return out
 }
@@ -118,7 +161,7 @@ func walkBlocks(n ast.Node, src []byte, w *mdWarnings, depth int) []mdBlock {
 		case *ast.Paragraph, *ast.TextBlock:
 			out = append(out, mdBlock{kind: "para", spans: walkInline(c, src, w, inlineCtx{})})
 		case *ast.List:
-			out = append(out, mdBlock{kind: "list", list: walkList(node, src, w)})
+			out = append(out, mdBlock{kind: "list", list: walkList(node, src, w, 0)})
 		case *ast.Blockquote:
 			if depth < maxQuoteDepth {
 				out = append(out, mdBlock{kind: "quote", blocks: walkBlocks(node, src, w, depth+1)})
@@ -145,9 +188,11 @@ func walkBlocks(n ast.Node, src []byte, w *mdWarnings, depth int) []mdBlock {
 	return out
 }
 
-// walkList converts an ast.List to an mdList.
-func walkList(n *ast.List, src []byte, w *mdWarnings) *mdList {
-	l := &mdList{ordered: n.Marker == '.' || n.Marker == ')', start: n.Start}
+// walkList converts an ast.List to an mdList. depth is the list's own nesting
+// level; a nested list deeper than maxListDepth is flattened to the cap, so
+// no emitted list level exceeds maxListDepth-1.
+func walkList(n *ast.List, src []byte, w *mdWarnings, depth int) *mdList {
+	l := &mdList{ordered: n.Marker == '.' || n.Marker == ')', start: n.Start, depth: depth}
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 		item, ok := c.(*ast.ListItem)
 		if !ok {
@@ -157,7 +202,13 @@ func walkList(n *ast.List, src []byte, w *mdWarnings) *mdList {
 		for ic := item.FirstChild(); ic != nil; ic = ic.NextSibling() {
 			switch child := ic.(type) {
 			case *ast.List:
-				li.children = walkList(child, src, w)
+				// Flatten nesting deeper than the cap to the cap, so no
+				// emitted list level exceeds maxListDepth-1.
+				childDepth := depth + 1
+				if childDepth >= maxListDepth {
+					childDepth = maxListDepth - 1
+				}
+				li.children = walkList(child, src, w, childDepth)
 			case *ast.Paragraph, *ast.TextBlock:
 				// A GFM task checkbox sits as the first inline child.
 				if cb := firstChildOf(child, func(n ast.Node) bool {
@@ -225,7 +276,9 @@ type inlineCtx struct {
 
 // walkInline converts a node's inline children to spans, applying the
 // inherited style context. Emphasis nests; code spans and links carry their
-// own meaning; images and raw HTML are counted as warnings.
+// own meaning; images and raw HTML are counted as warnings. Link destinations
+// pass through the scheme allowlist (sanitizeLinkDest), so a disallowed
+// destination leaves plain text and a warning instead of a clickable target.
 func walkInline(n ast.Node, src []byte, w *mdWarnings, ctx inlineCtx) []span {
 	var out []span
 	emit := func(s span) {
@@ -267,11 +320,18 @@ func walkInline(n ast.Node, src []byte, w *mdWarnings, ctx inlineCtx) []span {
 			child.strike = true
 			out = append(out, walkInline(node, src, w, child)...)
 		case *ast.Link:
+			// Only an allowlisted destination becomes a link; anything else
+			// renders as plain text and is counted in the warnings.
 			child := ctx
-			child.link = string(node.Destination)
+			child.link = sanitizeLinkDest(string(node.Destination), w)
 			out = append(out, walkInline(node, src, w, child)...)
 		case *ast.AutoLink:
-			emit(span{text: string(node.Label(src)), link: string(node.URL(src))})
+			dest := string(node.URL(src))
+			if node.AutoLinkType == ast.AutoLinkEmail {
+				// An email autolink is a mailto link by definition.
+				dest = "mailto:" + string(node.Label(src))
+			}
+			emit(span{text: string(node.Label(src)), link: sanitizeLinkDest(dest, w)})
 		case *ast.Image:
 			w.images++
 			// Keep the alt text as plain text so nothing is lost.
@@ -399,7 +459,7 @@ func blockHasText(b mdBlock) bool {
 	case "heading", "para":
 		return strings.TrimSpace(spansPlain(b.spans)) != ""
 	case "list":
-		for _, line := range listFlat(b.list, 0) {
+		for _, line := range listFlat(b.list) {
 			if strings.TrimSpace(spansPlain(line.spans)) != "" {
 				return true
 			}
@@ -427,15 +487,16 @@ func blockHasText(b mdBlock) bool {
 // listFlat flattens a list into display lines: ordered lists number from the
 // start, task items carry a checkbox glyph, nested lists indent. The prefix
 // is separate from the spans so DOCX and PPTX can use real list numbering
-// instead of literal prefix text.
-func listFlat(l *mdList, depth int) []mdListLine {
+// instead of literal prefix text. Each line's depth is the list's own capped
+// nesting level.
+func listFlat(l *mdList) []mdListLine {
 	var out []mdListLine
 	n := l.start
 	if n == 0 {
 		n = 1
 	}
 	for _, item := range l.items {
-		line := mdListLine{spans: item.spans, depth: depth, task: item.task, ordered: l.ordered, num: n}
+		line := mdListLine{spans: item.spans, depth: l.depth, task: item.task, ordered: l.ordered, num: n}
 		if !l.ordered {
 			line.num = 0
 		} else {
@@ -443,7 +504,7 @@ func listFlat(l *mdList, depth int) []mdListLine {
 		}
 		out = append(out, line)
 		if item.children != nil {
-			out = append(out, listFlat(item.children, depth+1)...)
+			out = append(out, listFlat(item.children)...)
 		}
 	}
 	return out

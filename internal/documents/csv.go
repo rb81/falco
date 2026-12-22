@@ -7,6 +7,7 @@ package documents
 import (
 	"bytes"
 	"encoding/csv"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -33,13 +34,16 @@ func writeCSV(rows [][]string) ([]byte, error) {
 
 // neutraliseCell prefixes a leading apostrophe when the first non-space
 // character could start a formula in a spreadsheet program: =, +, -, @, a
-// tab, CR or LF, or their full-width forms. Anything else is returned
-// unchanged.
+// tab, CR or LF, or their full-width forms. "Space" means any Unicode space
+// (ASCII space, NBSP U+00A0, figure space U+2007, narrow NBSP U+202F,
+// ideographic space U+3000, ...) except tab/CR/LF, which are themselves
+// formula-starting characters and are never skipped. Anything else is
+// returned unchanged.
 func neutraliseCell(cell string) string {
 	i := 0
 	for i < len(cell) {
 		r, size := utf8.DecodeRuneInString(cell[i:])
-		if r != ' ' && r != '　' {
+		if !unicode.IsSpace(r) || r == '\t' || r == '\n' || r == '\r' {
 			break
 		}
 		i += size

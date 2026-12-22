@@ -97,3 +97,26 @@ func TestParseMarkdownTablesNone(t *testing.T) {
 		t.Fatal("outside content not detected")
 	}
 }
+
+// TestNeutraliseCellUnicodeSpaces checks that any Unicode space — NBSP
+// (U+00A0), figure space (U+2007), narrow NBSP (U+202F), ideographic space —
+// before a formula-starting character triggers the leading apostrophe, not
+// just ASCII space and U+3000.
+func TestNeutraliseCellUnicodeSpaces(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"\u00a0=cmd", "'\u00a0=cmd"}, // NBSP then equals
+		{"\u2007=cmd", "'\u2007=cmd"}, // figure space
+		{"\u202f=cmd", "'\u202f=cmd"}, // narrow no-break space
+		{"\u00a0\u202f@cmd", "'\u00a0\u202f@cmd"},
+		{"\u00a0safe", "\u00a0safe"}, // space then safe text: unchanged
+		{"\u2007\u3000-1", "'\u2007\u3000-1"},
+	}
+	for _, tc := range cases {
+		if got := neutraliseCell(tc.in); got != tc.want {
+			t.Errorf("neutraliseCell(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

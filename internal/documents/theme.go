@@ -43,10 +43,10 @@ type Theme struct {
 	Footer     float64
 
 	// Deck type scale in points.
-	DeckTitle   float64
-	SlideTitle  float64
-	SlideBody   float64
-	SlideSmall  float64 // slide tables
+	DeckTitle  float64
+	SlideTitle float64
+	SlideBody  float64
+	SlideSmall float64 // slide tables
 
 	// Spacing, as factors of the line height (size * LineFactor).
 	LineFactor       float64 // leading inside a paragraph

@@ -175,10 +175,21 @@ func generateWorkbook(w *Workbook, target Format, opts Options, th Theme) (Resul
 				return Result{}, err
 			}
 			for _, row := range rows {
+				// Cell text is escaped so it cannot inject table structure
+				// (a pipe would split the cell, a line break would split the
+				// row) — see mdTableCell and textLineCell.
+				cells := make([]string, len(row))
+				for ci, cell := range row {
+					if target == FormatMarkdown {
+						cells[ci] = mdTableCell(cell)
+					} else {
+						cells[ci] = textLineCell(cell)
+					}
+				}
 				if target == FormatMarkdown {
-					b.WriteString("| " + strings.Join(row, " | ") + " |\n")
+					b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
 				} else {
-					b.WriteString(strings.Join(row, "\t") + "\n")
+					b.WriteString(strings.Join(cells, "\t") + "\n")
 				}
 			}
 			b.WriteString("\n")
@@ -316,12 +327,45 @@ func writeBlock(b *strings.Builder, block Block, target Format) {
 	}
 }
 
+// mdTableCell escapes raw cell text for a Markdown pipe table, so cell text
+// cannot inject fake rows or columns: backslash and pipe are backslash-escaped
+// (and unescape when the table is parsed back), and line breaks, which a
+// table row cannot hold, become spaces.
+func mdTableCell(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "|", `\|`)
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return s
+}
+
+// textLineCell renders raw cell text for the line-based text projection, where
+// tab is the column separator: line breaks and tabs become spaces so one row
+// stays one line and one column.
+func textLineCell(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	return s
+}
+
 // writeTableBlock appends a table block: a pipe table in Markdown, rows
-// joined with " | " in text.
+// joined with " | " in text. Cell text is escaped the same way as the
+// workbook projections, so it cannot inject structure.
 func writeTableBlock(b *strings.Builder, table [][]string, target Format) {
 	for ri, row := range table {
+		cells := make([]string, len(row))
+		for ci, cell := range row {
+			if target == FormatMarkdown {
+				cells[ci] = mdTableCell(cell)
+			} else {
+				cells[ci] = textLineCell(cell)
+			}
+		}
 		if target == FormatMarkdown {
-			b.WriteString("| " + strings.Join(row, " | ") + " |\n")
+			b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
 			if ri == 0 {
 				sep := make([]string, len(row))
 				for i := range sep {
@@ -330,7 +374,7 @@ func writeTableBlock(b *strings.Builder, table [][]string, target Format) {
 				b.WriteString("| " + strings.Join(sep, " | ") + " |\n")
 			}
 		} else {
-			b.WriteString(strings.Join(row, " | ") + "\n")
+			b.WriteString(strings.Join(cells, " | ") + "\n")
 		}
 	}
 	b.WriteString("\n")

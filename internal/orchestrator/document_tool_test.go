@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -81,11 +82,11 @@ func TestDocumentCreateTool(t *testing.T) {
 	// Refusals come back as feedback, never as faults, and write nothing.
 	before, _ := lib.List(ctx, library.Visible{All: true}, 0, 50)
 	for _, args := range []string{
-		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"markdown"}`,                    // no-op
-		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"odt"}`,                        // unsupported format
-		`{"kind":"narrative","narrative":{"format":"text","content":"hi","extra":1},"output":"csv"}`,                   // unknown field
-		`{"kind":"narrative","narrative":{"format":"text","content":"hi"},"workbook":{"sheets":[]},"output":"csv"}`,   // mismatched member
-		`{"kind":"narrative","output":"csv"}`,                                                                         // missing member
+		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"markdown"}`,                 // no-op
+		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"odt"}`,                      // unsupported format
+		`{"kind":"narrative","narrative":{"format":"text","content":"hi","extra":1},"output":"csv"}`,                // unknown field
+		`{"kind":"narrative","narrative":{"format":"text","content":"hi"},"workbook":{"sheets":[]},"output":"csv"}`, // mismatched member
+		`{"kind":"narrative","output":"csv"}`, // missing member
 		`{"kind":"workbook","workbook":{"sheets":[{"name":"S","rows":[[{"type":"formula","formula":{"op":"SUM","args":[{"range":"A1:A2"}]}}]]}]},"output":"csv"}`, // formula cell
 	} {
 		_, mutating, err := call(args)
@@ -144,5 +145,40 @@ func TestDocumentCreatePDFSidecar(t *testing.T) {
 	}
 	if names["report.pdf"] != library.AuthorAgent || names["report.md"] != library.AuthorAgent {
 		t.Fatalf("expected agent-authored report.pdf and report.md, got %v", names)
+	}
+}
+
+// TestDocumentCreateSidecarFailureIsMutating checks that when the source
+// sidecar cannot be generated (here: the presentation's PPTX sidecar refuses
+// slide overflow that the PDF handout itself allows), the tool reports a
+// mutating fault naming the sidecar — a partial write — and never feedback
+// that would tell the model nothing was written.
+func TestDocumentCreateSidecarFailureIsMutating(t *testing.T) {
+	ctx := context.Background()
+	f := newRealFixture(t)
+	lib := library.New(f.loop.db)
+	f.loop.library = lib
+	long := strings.Repeat("word ", 400) // fits the PDF handout, not a slide
+	args := fmt.Sprintf(`{"kind":"presentation","presentation":{"slides":[{"blocks":[{"type":"paragraph","text":%q}]}]},"output":"pdf","title":"deck"}`, long)
+	out, mutating, err := f.loop.dispatchForConversation(ctx, f.conv, "document_create", []byte(args))
+	if err == nil || !mutating {
+		t.Fatalf("out=%s mutating=%v err=%v, want a mutating fault", out, mutating, err)
+	}
+	var fb libraryFeedback
+	if errors.As(err, &fb) {
+		t.Fatalf("sidecar failure came back as non-mutating feedback: %v", err)
+	}
+	if !strings.Contains(err.Error(), "sidecar") {
+		t.Fatalf("error should name the sidecar: %v", err)
+	}
+	// The sidecar is generated before the main file is saved, so no new file
+	// appears in the Library.
+	before, _ := lib.List(ctx, library.Visible{All: true}, 0, 50)
+	if _, _, err := f.loop.dispatchForConversation(ctx, f.conv, "document_create", []byte(args)); err == nil {
+		t.Fatal("expected the sidecar failure again")
+	}
+	after, _ := lib.List(ctx, library.Visible{All: true}, 0, 50)
+	if len(after) != len(before) {
+		t.Fatalf("files were saved despite the sidecar failure: before %d after %d", len(before), len(after))
 	}
 }

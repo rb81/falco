@@ -76,15 +76,17 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			}
 			def.Tools = append(def.Tools, ReadResultTool)
 		}
-		// A worker with tools gets the core file tools when the application
-		// supplies them; deletion stays with the chat agent.
+		// The five core tool names are reserved no matter whether the
+		// application supplies the backing: a worker scope that lists one is
+		// refused, so an external tool cannot shadow a core tool. Without the
+		// backing the tools are simply not offered.
 		fts := r.fileToolsOrNil()
 		canFile := len(worker.Definition.Tools) > 0 && fts != nil
-		if canFile {
-			for _, name := range []string{DocumentCreateTool, EditFileLinesTool, ReadFileLinesTool, SearchHelpTool, ReadHelpTool} {
-				if allowed(def.Tools, name) {
-					return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: errors.New("worker scope uses reserved core tool")}
-				}
+		for _, name := range []string{DocumentCreateTool, EditFileLinesTool, ReadFileLinesTool, SearchHelpTool, ReadHelpTool} {
+			if allowed(def.Tools, name) {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: errors.New("worker scope uses reserved core tool")}
+			}
+			if canFile {
 				def.Tools = append(def.Tools, name)
 			}
 		}

@@ -10,13 +10,15 @@ projection and is refused.
 - Minimal 16:9 packages; slides use the layout's **title and body placeholders**,
   so Outline view and screen readers work.
 - Inline bold, italic, code and strikethrough render as styled runs; links are
-  real hyperlinks; bullets are real list bullets and ordered lists keep their
-  numbers.
+  real hyperlinks (only `http`, `https` and `mailto` destinations); bullets
+  are real list bullets and ordered lists keep their numbers.
 - Tables become real table objects up to **10 columns** (content-weighted grid,
-  filled bold header, banded rows, thin borders). Wider tables fall back to
-  aligned text lines.
-- **Slide overflow is refused, never shrunk or cut**: content that does not fit
-  the 16:9 slide comes back as an error; split the section and call again.
+  filled bold header, banded rows in the same phase as the other formats —
+  even body rows, thin borders). Wider tables fall back to aligned text
+  lines.
+- **Slide overflow is refused, never shrunk or cut**: the fit is an estimate
+  from the content, and content the estimate says will not fit the 16:9 slide
+  comes back as an error; split the section and call again.
 
 ## Theme
 

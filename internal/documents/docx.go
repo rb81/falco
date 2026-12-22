@@ -16,7 +16,7 @@ import (
 // linkSet collects the external hyperlink targets of one generated file and
 // hands out relationship IDs for them (shared by the DOCX and PPTX writers).
 type linkSet struct {
-	urls []string
+	urls  []string
 	byURL map[string]string
 }
 
@@ -34,6 +34,20 @@ func (l *linkSet) relID(url string) string {
 	l.urls = append(l.urls, url)
 	l.byURL[url] = id
 	return id
+}
+
+// docxMaxListLevel is the deepest list level the numbering part defines
+// (levels 0-2). List items nested deeper (the parser caps list depth at
+// maxListDepth) flatten to this level, so every emitted w:ilvl references a
+// defined level and the file stays valid.
+const docxMaxListLevel = 2
+
+// docxIlvl clamps a parsed list depth to the levels the numbering part defines.
+func docxIlvl(depth int) int {
+	if depth > docxMaxListLevel {
+		return docxMaxListLevel
+	}
+	return depth
 }
 
 // narrativeToDOCX projects narrative content to a DOCX in the fixed profile.
@@ -143,13 +157,13 @@ func writeDOCX(blocks []mdBlock, th Theme) ([]byte, error) {
 		case "para":
 			fmt.Fprintf(&body, `<w:p>%s</w:p>`, docxRuns(b.spans, links, 0, th.Mono))
 		case "list":
-			for _, line := range listFlat(b.list, 0) {
+			for _, line := range listFlat(b.list) {
 				numID := 1
 				if line.ordered {
 					numID = 2
 				}
 				fmt.Fprintf(&body, `<w:p><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="%d"/><w:numId w:val="%d"/></w:numPr></w:pPr>%s</w:p>`,
-					line.depth, numID, docxRuns(line.spans, links, 0, th.Mono))
+					docxIlvl(line.depth), numID, docxRuns(line.spans, links, 0, th.Mono))
 			}
 		case "table":
 			writeDOCXTable(&body, b.table, links, th)
@@ -159,12 +173,12 @@ func writeDOCX(blocks []mdBlock, th Theme) ([]byte, error) {
 				case "para", "heading":
 					fmt.Fprintf(&body, `<w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>%s</w:p>`, docxRuns(child.spans, links, 0, th.Mono))
 				case "list":
-					for _, line := range listFlat(child.list, 0) {
+					for _, line := range listFlat(child.list) {
 						numID := 1
 						if line.ordered {
 							numID = 2
 						}
-						fmt.Fprintf(&body, `<w:p><w:pPr><w:pStyle w:val="Quote"/><w:numPr><w:ilvl w:val="%d"/><w:numId w:val="%d"/></w:numPr></w:pPr>%s</w:p>`, line.depth, numID, docxRuns(line.spans, links, 0, th.Mono))
+						fmt.Fprintf(&body, `<w:p><w:pPr><w:pStyle w:val="Quote"/><w:numPr><w:ilvl w:val="%d"/><w:numId w:val="%d"/></w:numPr></w:pPr>%s</w:p>`, docxIlvl(line.depth), numID, docxRuns(line.spans, links, 0, th.Mono))
 					}
 				default:
 					emit(child)

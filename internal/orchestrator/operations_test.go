@@ -575,3 +575,44 @@ func TestAmbiguousTimeFeedback(t *testing.T) {
 		t.Fatalf("fold feedback = %q, recoverable=%t", feedback, ok)
 	}
 }
+
+// TestRunSurvivesUnboundSkillID checks a Loop.Run whose model calls
+// load_skill with an unbound skill_id: the error is stored as a JSON error
+// tool result and the run carries on to its answer instead of dying.
+func TestRunSurvivesUnboundSkillID(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		if calls == 1 {
+			return ConversationTurn{Call: &ConversationCall{
+				Name: "load_skill", Arguments: []byte(`{"skill_id":"nope"}`),
+			}}, nil
+		}
+		last := req.Messages[len(req.Messages)-1]
+		if last.Kind != "tool" || last.Name != "load_skill" ||
+			!strings.Contains(last.Content, `"error"`) || !strings.Contains(last.Content, "nope") {
+			t.Fatalf("model did not see the error feedback: %#v", last)
+		}
+		return ConversationTurn{Answer: "recovered"}, nil
+	})
+	base, db, id := loopFixture(t, model, loopConfig())
+	store := skills.New(db)
+	if err := store.SeedBundle(ctx, []skills.CoreSkill{
+		{ID: "document-create", Version: "1", Text: "core rules text"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loop, err := NewLoop(ctx, db, base.gateway, model, loopConfig(),
+		WithSkills(store, map[string]string{"document-create": "document_create"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := loop.Run(ctx, id)
+	if err != nil || answer != "recovered" {
+		t.Fatalf("run: %q, %v", answer, err)
+	}
+}

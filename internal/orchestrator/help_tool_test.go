@@ -12,6 +12,7 @@ import (
 
 	"falco/internal/content"
 	"falco/internal/help"
+	"falco/internal/inbox"
 	"falco/internal/skills"
 )
 
@@ -129,5 +130,73 @@ func TestReadHelpNeedsSkillsStore(t *testing.T) {
 	}), loopConfig())
 	if _, err := readHelp(t, loop, `{"id":"help/help-center"}`); err == nil {
 		t.Fatal("read_help ran without a skills store")
+	}
+}
+
+// TestRunSurvivesUnknownHelpID checks a Loop.Run whose model calls read_help
+// with an unknown id: the error is stored as a JSON error tool result and the
+// run carries on to its answer instead of dying.
+func TestRunSurvivesUnknownHelpID(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		if calls == 1 {
+			return ConversationTurn{Call: &ConversationCall{
+				Name: "read_help", Arguments: []byte(`{"id":"help/no-such-file"}`),
+			}}, nil
+		}
+		last := req.Messages[len(req.Messages)-1]
+		if last.Kind != "tool" || last.Name != "read_help" ||
+			!strings.Contains(last.Content, `"error"`) || !strings.Contains(last.Content, "help/no-such-file") {
+			t.Fatalf("model did not see the error feedback: %#v", last)
+		}
+		return ConversationTurn{Answer: "recovered"}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	store := skills.New(db)
+	if err := help.Seed(ctx, store, content.New(db)); err != nil {
+		t.Fatal(err)
+	}
+	loop.skills = store
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := loop.Run(ctx, id)
+	if err != nil || answer != "recovered" {
+		t.Fatalf("run: %q, %v", answer, err)
+	}
+}
+
+// TestRunSurvivesPastEndHelpPage checks a read_help start past the end of the
+// file is also plain feedback and the run carries on.
+func TestRunSurvivesPastEndHelpPage(t *testing.T) {
+	ctx := context.Background()
+	var calls int
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		calls++
+		if calls == 1 {
+			return ConversationTurn{Call: &ConversationCall{
+				Name: "read_help", Arguments: []byte(`{"id":"help/help-center","start":100000,"count":5}`),
+			}}, nil
+		}
+		last := req.Messages[len(req.Messages)-1]
+		if last.Kind != "tool" || !strings.Contains(last.Content, `"error"`) || !strings.Contains(last.Content, "past the end") {
+			t.Fatalf("model did not see the error feedback: %#v", last)
+		}
+		return ConversationTurn{Answer: "recovered"}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	store := skills.New(db)
+	if err := help.Seed(ctx, store, content.New(db)); err != nil {
+		t.Fatal(err)
+	}
+	loop.skills = store
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := loop.Run(ctx, id)
+	if err != nil || answer != "recovered" {
+		t.Fatalf("run: %q, %v", answer, err)
 	}
 }

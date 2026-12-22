@@ -272,7 +272,11 @@ func (l *Loop) searchHelpArea(ctx context.Context, query string, depth int, mode
 	if l.gateway.search != nil {
 		searcher = l.gateway.search
 	}
-	hits, more, usedMode, note, err := help.SearchAll(ctx, l.skills, content.New(l.db), searcher, query, depth, mode)
+	// The shared help search bounds one call at help.MaxSearchHits, while depth
+	// can reach the whole 100-hit window (offset+limit). Clamp the per-call
+	// limit the same way the other areas do in collect(), and let mergeAreas
+	// apply the offset to the merged list afterwards.
+	hits, more, usedMode, note, err := help.SearchAll(ctx, l.skills, content.New(l.db), searcher, query, min(depth, help.MaxSearchHits), mode)
 	if err != nil {
 		return r, err
 	}

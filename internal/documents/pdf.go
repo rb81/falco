@@ -211,13 +211,25 @@ func writePDFText(c *pdfCtx, op pdfOp) {
 	if op.color != "" {
 		textHex = op.color
 	}
-	newline := func() {
-		y += lineH
+	// ensureVertical makes room for one more line: when it would not fit,
+	// break the page first. Without this check fpdf's own auto page break
+	// would fire inside CellFormat and desync the tracked y, pushing every
+	// later line onto its own page.
+	ensureVertical := func() {
 		if y+lineH > pdfPageBreakY() {
 			pdf.AddPage()
 			c.checkCap()
 			y = pdf.GetY()
+			if x <= firstX+0.01 {
+				x = firstX
+			} else {
+				x = wrapX
+			}
 		}
+	}
+	newline := func() {
+		y += lineH
+		ensureVertical()
 		x = wrapX
 		pdf.SetXY(x, y)
 	}
@@ -244,6 +256,7 @@ func writePDFText(c *pdfCtx, op pdfOp) {
 			// current line, so the PDF text layer keeps words together; only
 			// wrap word by word when it does not fit.
 			if w := pdf.GetStringWidth(seg); seg != "" && x+w <= right+0.01 {
+				ensureVertical()
 				pdf.SetXY(x, y)
 				pdf.CellFormat(w+0.05, lineH, seg, "0", 0, "L", false, 0, "")
 				if s.strike {
@@ -265,6 +278,7 @@ func writePDFText(c *pdfCtx, op pdfOp) {
 					if x+w > right+0.01 && x > wrapX+0.01 {
 						newline()
 					}
+					ensureVertical()
 					pdf.SetXY(x, y)
 					pdf.CellFormat(w+0.05, lineH, tok, "0", 0, "L", false, 0, "")
 					if s.strike {
@@ -617,7 +631,7 @@ func markdownPDFOps(content string, th Theme) ([]pdfOp, []string) {
 			ops = append(ops, pdfOp{kind: "text", spans: b.spans, size: th.Body, indent: indent, color: color,
 				spaceAfter: pdfLineHeight(th.Body, th) * th.ParaAfterFactor})
 		case "list":
-			for _, line := range listFlat(b.list, 0) {
+			for _, line := range listFlat(b.list) {
 				spans := append([]span{{text: line.prefix()}}, line.spans...)
 				ops = append(ops, pdfOp{kind: "text", spans: spans, size: th.Body, indent: indent + 5*float64(line.depth), hanging: 4, color: color})
 			}
@@ -642,8 +656,8 @@ func markdownPDFOps(content string, th Theme) ([]pdfOp, []string) {
 				spaceAfter: pdfLineHeight(th.Small, th) * th.ParaAfterFactor})
 		case "hr":
 			ops = append(ops, pdfOp{kind: "rule",
-				spaceBefore:  pdfLineHeight(th.Body, th) * th.ParaAfterFactor,
-				spaceAfter:   pdfLineHeight(th.Body, th) * th.ParaAfterFactor})
+				spaceBefore: pdfLineHeight(th.Body, th) * th.ParaAfterFactor,
+				spaceAfter:  pdfLineHeight(th.Body, th) * th.ParaAfterFactor})
 		}
 	}
 	for _, b := range blocks {

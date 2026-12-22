@@ -124,18 +124,32 @@ func Search(ctx context.Context, s *skills.Store, query string, limit int) (hits
 	return hits, more, nil
 }
 
+// ErrNotFound marks a Read for an id that is not a bundled help file: an
+// unknown id, or one outside the help/ prefix (a plugin skill). The wrapped
+// error keeps the human-readable message naming the id, and callers can match
+// the sentinel with errors.Is to report it as plain feedback to the model
+// instead of failing a run.
+var ErrNotFound = errors.New("help file not found")
+
+// ErrInvalidPage marks a Read whose page arguments do not fit the request or
+// the file: an out-of-range start or count, an over-long id, or a start past
+// the end of the file. The wrapped error keeps the human-readable message, so
+// callers can report it as plain feedback the same way.
+var ErrInvalidPage = errors.New("invalid help page")
+
 // Read pages one bundled help file by 1-based lines. Only IDs under Prefix are
 // readable; start defaults to 1 and count to DefaultReadLines, bounded by
-// MaxReadLines. A missing file is a plain error naming the ID.
+// MaxReadLines. A missing file is a plain error naming the ID, wrapped with
+// ErrNotFound; page arguments outside the file are wrapped with ErrInvalidPage.
 func Read(ctx context.Context, s *skills.Store, id string, start, count int) (Page, error) {
 	if s == nil {
 		return Page{}, errors.New("the help center is not configured")
 	}
 	if !strings.HasPrefix(id, Prefix) {
-		return Page{}, fmt.Errorf("help reads only bundled files under %q, not %q", Prefix, id)
+		return Page{}, fmt.Errorf("%w: help reads only bundled files under %q, not %q", ErrNotFound, Prefix, id)
 	}
 	if len(id) > skills.MaxIDBytes {
-		return Page{}, fmt.Errorf("help id is over %d bytes", skills.MaxIDBytes)
+		return Page{}, fmt.Errorf("%w: help id is over %d bytes", ErrInvalidPage, skills.MaxIDBytes)
 	}
 	if start == 0 {
 		start = 1
@@ -144,18 +158,18 @@ func Read(ctx context.Context, s *skills.Store, id string, start, count int) (Pa
 		count = DefaultReadLines
 	}
 	if start < 1 || count < 1 || count > MaxReadLines {
-		return Page{}, fmt.Errorf("invalid help page: start is 1-based and count is 1 to %d", MaxReadLines)
+		return Page{}, fmt.Errorf("%w: start is 1-based and count is 1 to %d", ErrInvalidPage, MaxReadLines)
 	}
 	skill, err := s.Get(ctx, id)
 	if errors.Is(err, skills.ErrNotFound) {
-		return Page{}, fmt.Errorf("no help file %q; search the help files for the available ids", id)
+		return Page{}, fmt.Errorf("%w: %q; search the help files for the available ids", ErrNotFound, id)
 	}
 	if err != nil {
 		return Page{}, err
 	}
 	lines := strings.Split(skill.Core.Text, "\n")
 	if start > len(lines) {
-		return Page{}, fmt.Errorf("help file %q has %d lines; start %d is past the end", id, len(lines), start)
+		return Page{}, fmt.Errorf("%w: help file %q has %d lines; start %d is past the end", ErrInvalidPage, id, len(lines), start)
 	}
 	end := min(start+count, len(lines)+1)
 	page := Page{ID: id, TotalLines: len(lines), Start: start, Lines: make([]Line, 0, end-start)}
@@ -175,6 +189,8 @@ type MeaningSearcher interface {
 // vectorized help chunks. Meaning hits come first in ranked order, then
 // keyword hits whose file is not already present. usedMode reports what ran
 // (keyword, meaning or hybrid); note explains when meaning was unavailable.
+// When meaning ranks no chunk that resolves to a help file, the keyword hits
+// are returned and usedMode says keyword, whatever mode was requested.
 func SearchAll(ctx context.Context, s *skills.Store, c *content.Store, m MeaningSearcher, query string, limit int, mode string) (hits []Hit, more bool, usedMode, note string, err error) {
 	kwHits, kwMore, err := Search(ctx, s, query, limit)
 	if err != nil {
@@ -242,9 +258,9 @@ func SearchAll(ctx context.Context, s *skills.Store, c *content.Store, m Meaning
 				}
 				return merged, kwMore, usedMode, note, nil
 			}
-			if mode == "meaning" {
-				return nil, false, "keyword", note, nil
-			}
+			// Vectors ranked chunks but none resolved to a help item, so
+			// meaning found nothing usable: fall through to the keyword
+			// hits below instead of returning nothing, whatever the mode.
 		}
 	}
 	return kwHits, kwMore, usedMode, note, nil

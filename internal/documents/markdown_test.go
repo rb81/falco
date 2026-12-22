@@ -119,7 +119,7 @@ func TestListFlatPrefixes(t *testing.T) {
 	var lines []mdListLine
 	for _, b := range blocks {
 		if b.kind == "list" {
-			lines = append(lines, listFlat(b.list, 0)...)
+			lines = append(lines, listFlat(b.list)...)
 		}
 	}
 	if len(lines) != 5 {
@@ -127,5 +127,79 @@ func TestListFlatPrefixes(t *testing.T) {
 	}
 	if lines[0].prefix() != "- " || lines[2].prefix() != "1. " || lines[3].prefix() != "2. " || lines[4].prefix() != "☒ " {
 		t.Errorf("prefixes: %q %q %q %q", lines[0].prefix(), lines[2].prefix(), lines[3].prefix(), lines[4].prefix())
+	}
+}
+
+// TestParseMarkdownLinkAllowlist checks that only http, https and mailto link
+// destinations survive parsing: anything else (javascript:, data:, file:,
+// tab-obfuscated schemes, protocol-relative or relative URLs) renders as
+// plain text and is counted in the parse warnings.
+func TestParseMarkdownLinkAllowlist(t *testing.T) {
+	md := "[ok](https://example.com) [mail](mailto:a@b.c) [js](javascript:alert(1)) " +
+		"[data](data:text/html,<b>) [file](file:///etc/passwd) [tab](<java\tscript:alert(1)>) " +
+		"[proto](//evil.com) [rel](/local) <https://auto.example> <a@b.com>"
+	blocks, warnings := parseMarkdown(md)
+	if len(blocks) != 1 {
+		t.Fatalf("blocks: %d", len(blocks))
+	}
+	var links []string
+	for _, s := range blocks[0].spans {
+		if s.link != "" {
+			links = append(links, s.link)
+		}
+	}
+	want := []string{"https://example.com", "mailto:a@b.c", "https://auto.example", "mailto:a@b.com"}
+	if strings.Join(links, ",") != strings.Join(want, ",") {
+		t.Fatalf("kept links = %v, want %v", links, want)
+	}
+	// Dropped destinations render as plain text: no scheme survives in the text.
+	plain := spansPlain(blocks[0].spans)
+	for _, bad := range []string{"javascript", "data:", "file:", "evil.com", "/local"} {
+		if strings.Contains(plain, bad) {
+			t.Errorf("dropped destination %q leaked into text: %q", bad, plain)
+		}
+	}
+	// The drop is counted and named in the warnings.
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "6 links") || !strings.Contains(warnings[0], "plain text") {
+		t.Fatalf("warnings = %v, want one warning naming 6 dropped links", warnings)
+	}
+}
+
+// TestParseMarkdownListDepthCap checks that list nesting is capped at
+// maxListDepth: deeper levels flatten to the cap (items are kept, not
+// dropped) so emitted list levels stay bounded.
+func TestParseMarkdownListDepthCap(t *testing.T) {
+	deep := strings.Repeat("- ", 3000) + "x"
+	blocks, _ := parseMarkdown(deep)
+	if len(blocks) != 1 || blocks[0].kind != "list" {
+		t.Fatalf("blocks: %+v", blocks)
+	}
+	lines := listFlat(blocks[0].list)
+	if len(lines) != 3000 {
+		t.Fatalf("flattened list should keep every item, got %d lines", len(lines))
+	}
+	max := 0
+	for _, line := range lines {
+		if line.depth > max {
+			max = line.depth
+		}
+	}
+	if max != maxListDepth-1 {
+		t.Fatalf("max depth = %d, want the cap %d", max, maxListDepth-1)
+	}
+	if spanText(lines[len(lines)-1].spans) != "x" {
+		t.Fatalf("innermost item text lost: %q", spanText(lines[len(lines)-1].spans))
+	}
+	// A moderately nested list keeps every level up to the cap.
+	md := strings.Repeat("- ", maxListDepth+3) + "y"
+	blocks, _ = parseMarkdown(md)
+	max = 0
+	for _, line := range listFlat(blocks[0].list) {
+		if line.depth > max {
+			max = line.depth
+		}
+	}
+	if max != maxListDepth-1 {
+		t.Fatalf("max depth = %d, want %d", max, maxListDepth-1)
 	}
 }

@@ -96,26 +96,26 @@ func TestRenderPDFPageCap(t *testing.T) {
 func TestSidecarFor(t *testing.T) {
 	n := narrativeIn(FormatMarkdown, "# Hi")
 	// Narrative converted to a non-text format keeps its source.
-	sc, err := SidecarFor(n, FormatPDF)
+	sc, err := SidecarFor(n, FormatPDF, Options{})
 	if err != nil || sc == nil || sc.Format != FormatMarkdown {
 		t.Fatalf("narrative to PDF sidecar: %+v %v", sc, err)
 	}
 	// Text-format outputs need no sidecar.
-	if sc, _ := SidecarFor(n, FormatCSV); sc != nil {
+	if sc, _ := SidecarFor(n, FormatCSV, Options{}); sc != nil {
 		t.Fatal("text-format output should not have a sidecar")
 	}
 	// A workbook converted to PDF gets a native XLSX sidecar; to XLSX itself, none.
 	wb := Input{Workbook: validWorkbook()}
-	sc, err = SidecarFor(wb, FormatPDF)
+	sc, err = SidecarFor(wb, FormatPDF, Options{})
 	if err != nil || sc == nil || sc.Format != FormatXLSX || !zipHasPart(sc.Bytes, "xl/workbook.xml") {
 		t.Fatalf("workbook to PDF sidecar: %+v %v", sc, err)
 	}
-	if sc, _ := SidecarFor(wb, FormatXLSX); sc != nil {
+	if sc, _ := SidecarFor(wb, FormatXLSX, Options{}); sc != nil {
 		t.Fatal("workbook to XLSX is the source itself; no sidecar")
 	}
 	// A presentation converted to PDF gets a native PPTX sidecar.
 	pr := Input{Presentation: validPresentation()}
-	sc, err = SidecarFor(pr, FormatPDF)
+	sc, err = SidecarFor(pr, FormatPDF, Options{})
 	if err != nil || sc == nil || sc.Format != FormatPPTX || !zipHasPart(sc.Bytes, "ppt/presentation.xml") {
 		t.Fatalf("presentation to PDF sidecar: %+v %v", sc, err)
 	}
@@ -139,5 +139,45 @@ func TestPDFRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(out.Text, "Quarterly numbers look good") {
 		t.Fatalf("text layer missing content: %q", out.Text)
+	}
+}
+
+// TestSidecarForUsesCallerTheme checks that a generated sidecar is rendered in
+// the caller's theme (Options.Theme), not always the default: the plain preset
+// styles the sidecar XLSX without the default header fill.
+func TestSidecarForUsesCallerTheme(t *testing.T) {
+	wb := Input{Workbook: validWorkbook()}
+	def, err := SidecarFor(wb, FormatPDF, Options{})
+	if err != nil || def == nil {
+		t.Fatalf("default sidecar: %v %v", def, err)
+	}
+	if styles := readZipPart(t, def.Bytes, "xl/styles.xml"); !strings.Contains(styles, "ECEFFF") {
+		t.Error("default-theme sidecar XLSX missing the accent-soft header fill")
+	}
+	plain, err := SidecarFor(wb, FormatPDF, Options{Theme: "plain"})
+	if err != nil || plain == nil {
+		t.Fatalf("plain sidecar: %v %v", plain, err)
+	}
+	if styles := readZipPart(t, plain.Bytes, "xl/styles.xml"); strings.Contains(styles, "ECEFFF") {
+		t.Error("plain-theme sidecar XLSX still carries the default header fill")
+	}
+	// The same for a presentation's PPTX sidecar: the table header fill is
+	// the accent-soft colour in the default theme and absent in plain.
+	pr := Input{Presentation: validPresentation()}
+	pr.Presentation.Slides[0].Blocks = append(pr.Presentation.Slides[0].Blocks,
+		Block{Type: BlockTable, Header: true, Table: [][]string{{"h"}, {"v"}}})
+	defP, err := SidecarFor(pr, FormatPDF, Options{})
+	if err != nil || defP == nil {
+		t.Fatalf("default pptx sidecar: %v %v", defP, err)
+	}
+	if slide := readZipPart(t, defP.Bytes, "ppt/slides/slide1.xml"); !strings.Contains(slide, "ECEFFF") {
+		t.Error("default-theme sidecar PPTX slide missing the accent-soft header fill")
+	}
+	plainP, err := SidecarFor(pr, FormatPDF, Options{Theme: "plain"})
+	if err != nil || plainP == nil {
+		t.Fatalf("plain pptx sidecar: %v %v", plainP, err)
+	}
+	if slide := readZipPart(t, plainP.Bytes, "ppt/slides/slide1.xml"); strings.Contains(slide, "ECEFFF") {
+		t.Error("plain-theme sidecar PPTX slide still carries the default header fill")
 	}
 }

@@ -28,9 +28,9 @@ import (
 	"falco/internal/autopilot"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
-	"falco/internal/content"
 	"falco/internal/cards"
 	"falco/internal/channel"
+	"falco/internal/content"
 	"falco/internal/ctxprune"
 	"falco/internal/deletion"
 	"falco/internal/embed"
@@ -426,7 +426,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 		}
 		return out, nil
 	})
-	run.SetFileTools(&workerFileTools{library: a.Library, workers: ws, skills: skillStore, content: content.New(db), meaning: a.Embed, created: map[string]map[string]bool{}})
+	fileTools := &workerFileTools{library: a.Library, workers: ws, skills: skillStore, content: content.New(db), meaning: a.Embed, created: map[string]map[string]bool{}}
+	run.SetFileTools(fileTools)
 	a.runner = run
 	rt.runner = run
 	summaries, err := ctxprune.NewSQLStore(ctx, db)
@@ -523,7 +524,13 @@ func New(ctx context.Context, o Options) (*App, error) {
 			}
 			return s.MaxConcurrentWorkers, nil
 		},
-		OnRun:   func(id string, _ error) { waker.WakeWorker(context.Background(), id) },
+		OnRun: func(id string, _ error) {
+			// A worker whose run ended no longer creates files: drop its
+			// created-files entry when it is terminal, so that map stays
+			// bounded by live workers.
+			fileTools.forgetIfTerminal(context.Background(), id)
+			waker.WakeWorker(context.Background(), id)
+		},
 		OnError: func(err error) { hub.SetError("", errorText(err, redactor)) },
 	})
 	if err != nil {

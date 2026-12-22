@@ -35,16 +35,19 @@ type CreateResult struct {
 	Warnings []string
 }
 
-// SidecarError reports that the converted file was saved but its source
-// sidecar was not. The write outcome is partial and must be surfaced as an
-// uncertain write, never as "nothing happened".
+// SidecarError reports a failure in the source sidecar of a converted
+// output. The write outcome is partial (or would have been), so it must be
+// surfaced as a mutating write, never as "nothing was written".
 type SidecarError struct {
-	File SavedFile
+	File SavedFile // the converted file, when it was already saved
 	Err  error
 }
 
 func (e *SidecarError) Error() string {
-	return fmt.Sprintf("documents: saved %s but the source sidecar failed: %v", e.File.Name, e.Err)
+	if e.File.Name != "" {
+		return fmt.Sprintf("documents: saved %s but the source sidecar failed: %v", e.File.Name, e.Err)
+	}
+	return fmt.Sprintf("documents: the source sidecar failed: %v", e.Err)
 }
 
 func (e *SidecarError) Unwrap() error { return e.Err }
@@ -60,15 +63,21 @@ func Create(ctx context.Context, in Input, out Format, opts Options, meta Meta, 
 	if err != nil {
 		return CreateResult{}, err
 	}
+	// Generate the sidecar before saving anything, so a sidecar failure
+	// cannot leave a half-written pair. Any SidecarFor error is still wrapped
+	// in SidecarError: once generation has succeeded the write is mutating,
+	// and a partial write must never be reported as "nothing was written".
+	sidecar, serr := SidecarFor(in, res.Format, opts)
+	if serr != nil {
+		return CreateResult{}, &SidecarError{Err: serr}
+	}
 	created := CreateResult{Format: res.Format, Fidelity: res.Fidelity, Rule: res.Rule, Warnings: res.Warnings}
 	f, err := saver.Save(ctx, FileName(meta.Title, res.Format), res.Bytes)
 	if err != nil {
 		return CreateResult{}, err
 	}
 	created.File = f
-	if sidecar, serr := SidecarFor(in, res.Format); serr != nil {
-		return CreateResult{}, serr
-	} else if sidecar != nil {
+	if sidecar != nil {
 		sf, saveErr := saver.Save(ctx, FileName(meta.Title, sidecar.Format), sidecar.Bytes)
 		if saveErr != nil {
 			return CreateResult{}, &SidecarError{File: f, Err: saveErr}

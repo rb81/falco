@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -767,19 +768,35 @@ func TestSearchHelpArea(t *testing.T) {
 			t.Fatalf("plugin skill leaked into the help area: %#v", h)
 		}
 	}
-	// Every query word must match the same line.
+	// Every query word must appear somewhere in the same file.
 	if out := f.search(t, `{"query":"pdf zzz-no-such-word","areas":["help"],"limit":10}`); len(out.Hits) != 0 {
 		t.Fatalf("all-words rule broken: %#v", out.Hits)
 	}
-	// A query matching one line of one file ranks that file first, and the
-	// excerpt is the matching line.
+	// Files rank by matching-line count, then ID. Recompute the expected
+	// order from the seeded store so the check does not depend on the exact
+	// wording of the bundled files.
 	out = f.search(t, `{"query":"overflow refused","areas":["help"],"limit":10}`)
-	if len(out.Hits) == 0 || out.Hits[0].ID != "help/style-pptx" ||
-		!strings.Contains(strings.ToLower(out.Hits[0].Excerpt), "overflow") {
-		t.Fatalf("ranking: %#v", out.Hits)
+	if len(out.Hits) == 0 {
+		t.Fatal("no help hits for overflow refused")
+	}
+	got := make([]string, len(out.Hits))
+	for i, h := range out.Hits {
+		got[i] = h.ID
+	}
+	if want := rankedHelpIDs(t, f.loop.skills, []string{"overflow", "refused"}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ranking: got %v, want %v", got, want)
 	}
 	// A hit reads back with read_help.
-	raw, mutating, err := f.loop.dispatchForConversation(ctx, f.conv, "read_help", []byte(fmt.Sprintf(`{"id":%q}`, out.Hits[0].ID)))
+	var hit SearchAreaHit
+	for _, h := range out.Hits {
+		if h.ID == "help/style-pptx" {
+			hit = h
+		}
+	}
+	if hit.ID == "" || !strings.Contains(strings.ToLower(hit.Excerpt), "overflow") {
+		t.Fatalf("style-pptx hit: %#v", hit)
+	}
+	raw, mutating, err := f.loop.dispatchForConversation(ctx, f.conv, "read_help", []byte(fmt.Sprintf(`{"id":%q}`, hit.ID)))
 	if err != nil || mutating {
 		t.Fatalf("read_help: %v (mutating %v)", err, mutating)
 	}
@@ -790,6 +807,60 @@ func TestSearchHelpArea(t *testing.T) {
 	if page.ID != "help/style-pptx" || page.TotalLines == 0 || len(page.Lines) == 0 || page.Lines[0].Line != 1 || !page.Untrusted {
 		t.Fatalf("help page: %#v", page)
 	}
+}
+
+// rankedHelpIDs computes the expected keyword order of the help area for the
+// given query words: files under "help/" that contain every word, ranked by
+// the number of lines containing any word, then by ID.
+func rankedHelpIDs(t *testing.T, s *skills.Store, words []string) []string {
+	t.Helper()
+	list, err := s.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	type match struct {
+		id    string
+		lines int
+	}
+	var matches []match
+	for _, skill := range list {
+		if !strings.HasPrefix(skill.Core.ID, "help/") {
+			continue
+		}
+		text := strings.ToLower(skill.Core.Text)
+		all := true
+		for _, word := range words {
+			if !strings.Contains(text, word) {
+				all = false
+				break
+			}
+		}
+		if !all {
+			continue
+		}
+		lines := 0
+		for _, line := range strings.Split(skill.Core.Text, "\n") {
+			lower := strings.ToLower(line)
+			for _, word := range words {
+				if strings.Contains(lower, word) {
+					lines++
+					break
+				}
+			}
+		}
+		matches = append(matches, match{skill.Core.ID, lines})
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].lines != matches[j].lines {
+			return matches[i].lines > matches[j].lines
+		}
+		return matches[i].id < matches[j].id
+	})
+	out := make([]string, len(matches))
+	for i, m := range matches {
+		out[i] = m.id
+	}
+	return out
 }
 
 // TestSearchHelpAreaInDefaultMerge checks the help area joins the default
@@ -818,6 +889,64 @@ func TestSearchHelpAreaAbsentWithoutStore(t *testing.T) {
 	for _, s := range out.Searched {
 		if s.Area == areaHelp {
 			t.Fatalf("help searched without a store: %#v", out.Searched)
+		}
+	}
+}
+
+// TestSearchHelpAreaPaginated checks that a paged search (offset >= 1) still
+// succeeds: the help area is in every default search, and its per-call limit
+// is clamped to the shared help.MaxSearchHits instead of failing the whole
+// search with "help limit is 1 to 20". The offset is applied to the merged list
+// afterwards, so pages stay slices of one deterministic order.
+func TestSearchHelpAreaPaginated(t *testing.T) {
+	f := helpSearchFixture(t)
+	// Default areas include help, so the second page of a default search
+	// must not fail.
+	out := f.search(t, `{"query":"pdf","limit":20,"offset":1}`)
+	if len(out.Hits) == 0 {
+		t.Fatalf("no hits on page 2 of a default search: %#v", out)
+	}
+	searchedHelp := false
+	for _, s := range out.Searched {
+		if s.Area == areaHelp {
+			searchedHelp = true
+		}
+	}
+	if !searchedHelp {
+		t.Fatalf("help not searched on a paginated default search: %#v", out.Searched)
+	}
+	// Help only, paginated.
+	out = f.search(t, `{"query":"pdf","areas":["help"],"limit":20,"offset":1}`)
+	if len(out.Searched) != 1 || out.Searched[0].Area != areaHelp || len(out.Hits) == 0 {
+		t.Fatalf("help-only page 2: %#v", out)
+	}
+	for _, h := range out.Hits {
+		if h.Area != areaHelp || !strings.HasPrefix(h.ID, "help/") {
+			t.Fatalf("bad help hit: %#v", h)
+		}
+	}
+	// The deepest allowed window (offset 80 + limit 20) also works.
+	out = f.search(t, `{"query":"style","limit":20,"offset":80}`)
+	searchedHelp = false
+	for _, s := range out.Searched {
+		if s.Area == areaHelp {
+			searchedHelp = true
+		}
+	}
+	if !searchedHelp {
+		t.Fatalf("deep window did not search help: %#v", out.Searched)
+	}
+	// Paging stays consistent: page 2 of the help area continues page 1.
+	first := f.search(t, `{"query":"the","areas":["help"],"limit":2,"offset":0}`)
+	second := f.search(t, `{"query":"the","areas":["help"],"limit":2,"offset":2}`)
+	full := f.search(t, `{"query":"the","areas":["help"],"limit":20,"offset":0}`)
+	joined := append(append([]SearchAreaHit(nil), first.Hits...), second.Hits...)
+	if len(joined) > len(full.Hits) {
+		t.Fatalf("pages exceed the full list: %d > %d", len(joined), len(full.Hits))
+	}
+	for i := range joined {
+		if joined[i].ID != full.Hits[i].ID {
+			t.Fatalf("hit %d differs across pages: %s vs %s", i, joined[i].ID, full.Hits[i].ID)
 		}
 	}
 }

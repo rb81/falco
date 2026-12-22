@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"falco/internal/attachments"
 	"falco/internal/inference"
@@ -176,8 +177,11 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 		}
 	}
 	if hasFileTools {
+		// Fit the doc into the room left under the instruction cap, the same
+		// way the external tools' reference is fitted: never append it whole
+		// past maxWorkerInstructionBytes.
 		if room := maxWorkerInstructionBytes - len(req.Definition.Instructions); room > 0 {
-			req.Definition.Instructions += runner.FileToolsDoc
+			req.Definition.Instructions += fitRoom(runner.FileToolsDoc, room)
 		}
 	}
 	req = m.withFiles(ctx, req)
@@ -190,6 +194,19 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 		}
 	}
 	return m.inner.Next(ctx, req)
+}
+
+// fitRoom cuts text to at most room bytes without splitting a UTF-8 character,
+// so a worker's instructions stay within maxWorkerInstructionBytes.
+func fitRoom(text string, room int) string {
+	if len(text) <= room {
+		return text
+	}
+	end := room
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
 }
 
 // withFiles tells a worker which files it was given and, for pictures, passes

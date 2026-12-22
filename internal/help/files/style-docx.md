@@ -10,12 +10,14 @@ supported outputs named.
 - The package carries a **styles part** (document defaults plus Heading 1-3
   with outline levels and keep-with-next, List, Quote, Code, Hyperlink) and a
   **numbering part** (real bullet and decimal lists, three levels), so headings
-  appear in the navigation pane and lists are real lists.
+  appear in the navigation pane and lists are real lists. Markdown list nesting
+  is capped at 8 levels; deeper items flatten to the deepest numbering level.
 - Block quotes, fenced code blocks and horizontal rules render.
 - Tables get explicit borders, a **repeating header row** (`tblHeader`), whole
   rows (`cantSplit`), cell margins and content-weighted column widths.
 - Inline **bold**, *italic*, `code`, ~~strike~~ and [links] render as styled
-  runs; links are true hyperlinks.
+  runs; links are true hyperlinks, but only `http`, `https` and `mailto`
+  destinations — anything else is plain text and named in `warnings`.
 
 ## Not rendered
 

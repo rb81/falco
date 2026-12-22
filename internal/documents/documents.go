@@ -9,8 +9,12 @@
 // against fixed limits before anything is generated, unsupported structure is
 // refused rather than trimmed, and each result states its fidelity class and
 // any warnings in plain language. A lossy projection names the rule it used.
-// The package is pure Go and standard library only in this phase: it never
-// runs, opens or fetches anything. See docs/documents.md.
+// The phase uses three pinned libraries plus the standard library: goldmark
+// v1.8.8 (MIT) parses the Markdown input, go-pdf/fpdf v0.12.0 (MIT) renders
+// PDF with the embedded DejaVu fonts, and excelize v2.11.1 (BSD-3-Clause)
+// writes XLSX; DOCX and PPTX are written by bounded standard-library writers
+// on archive/zip and encoding/xml. The package itself never runs, opens or
+// fetches anything. See docs/documents.md.
 package documents
 
 import (
@@ -89,7 +93,7 @@ type Workbook struct {
 
 // Sheet is one named grid of cells.
 type Sheet struct {
-	Name string `json:"name"`
+	Name string   `json:"name"`
 	Rows [][]Cell `json:"rows"`
 }
 
@@ -117,7 +121,7 @@ type Cell struct {
 // allowlisted function list over numbers, cell references and ranges. Raw
 // formula strings are never accepted.
 type Formula struct {
-	Op   string        `json:"op"`
+	Op   string       `json:"op"`
 	Args []FormulaArg `json:"args"`
 }
 
@@ -152,7 +156,7 @@ const (
 
 // Block is one typed slide block. Only the fields matching Type may be set.
 type Block struct {
-	Type    BlockType `json:"type"`
+	Type    BlockType  `json:"type"`
 	Text    string     `json:"text,omitempty"`    // title and paragraph blocks
 	Bullets []string   `json:"bullets,omitempty"` // bullets blocks
 	Table   [][]string `json:"table,omitempty"`   // table blocks: rows of text cells
@@ -260,10 +264,17 @@ type Sidecar struct {
 //
 // Text-format outputs need no sidecar, and an output in the input's native
 // format (workbook to XLSX, presentation to PPTX) is the source itself.
-func SidecarFor(in Input, out Format) (*Sidecar, error) {
+// Generated sidecars (XLSX, PPTX) are rendered in the caller's theme
+// (Options.Theme), the same theme as the output itself.
+func SidecarFor(in Input, out Format, opts Options) (*Sidecar, error) {
 	isText := out == FormatMarkdown || out == FormatText || out == FormatCSV
 	if isText {
 		return nil, nil
+	}
+	// The sidecar is generated in the same theme the caller asked for.
+	th, err := themeFor(opts.Theme)
+	if err != nil {
+		return nil, err
 	}
 	switch in.Kind() {
 	case KindNarrative:
@@ -272,7 +283,7 @@ func SidecarFor(in Input, out Format) (*Sidecar, error) {
 		if out == FormatXLSX {
 			return nil, nil
 		}
-		data, err := generateXLSX(in.Workbook, Themes[DefaultThemeName])
+		data, err := generateXLSX(in.Workbook, th)
 		if err != nil {
 			return nil, err
 		}
@@ -281,7 +292,7 @@ func SidecarFor(in Input, out Format) (*Sidecar, error) {
 		if out == FormatPPTX {
 			return nil, nil
 		}
-		data, err := generatePPTX(in.Presentation, Themes[DefaultThemeName])
+		data, err := generatePPTX(in.Presentation, th)
 		if err != nil {
 			return nil, err
 		}

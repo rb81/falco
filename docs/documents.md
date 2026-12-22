@@ -32,8 +32,12 @@ converted to a non-text format, the editable source is also saved alongside as
 a **sidecar** file paired by name, so it stays editable next to the derived
 file: the original Markdown/text for narratives (`report.pdf` with
 `report.md`), a native XLSX for workbooks, a native PPTX for presentations.
-Text-format outputs need no sidecar, and an output in the input's native
-format (workbook to XLSX, presentation to PPTX) is the source itself. The
+The sidecar is generated in the same theme as the output, before the main file
+is saved, so a sidecar failure cannot leave a half-written pair; if it ever
+fails after the main file was stored, the result reports a partial
+(mutating) write, never "nothing was written". Text-format outputs need no
+sidecar, and an output in the input's native format (workbook to XLSX,
+presentation to PPTX) is the source itself. The
 result returns the file ID, name, status, fidelity, projection rule, warnings,
 the sidecar's ID and name when one was saved, and a `ref:file/ID` marker the
 agent puts alone on a line in its reply, with one short sentence naming the
@@ -69,13 +73,16 @@ Workers get no delete tool: deletion stays with the chat agent. See
 
 The input is a tagged union with exactly one member:
 
-- `narrative`: `format` is `markdown` or `text`, `content` is UTF-8 text. The
-  simple default for documents, reports and letters. Markdown is full
-  CommonMark plus the GFM extensions (parsed with goldmark): headings 1-6,
-  ordered/unordered/nested and task lists, block quotes, fenced code blocks,
-  rules, pipe tables with alignment colons, and inline bold, italic, code,
-  strikethrough, links and autolinks. Images and raw HTML are not rendered;
-  they are counted and named in the result warnings.
+- `narrative`: `format` is `markdown` or `text`, `content` is non-empty UTF-8
+  text (empty or whitespace-only content is refused). The simple default for
+  documents, reports and letters. Markdown is full CommonMark plus the GFM
+  extensions (parsed with goldmark): headings 1-6, ordered/unordered/nested
+  and task lists, block quotes, fenced code blocks, rules, pipe tables with
+  alignment colons, and inline bold, italic, code, strikethrough, links and
+  autolinks. Links keep only `http`, `https` and `mailto` destinations; any
+  other destination (for example `javascript:`, `data:`, `file:`) renders as
+  plain text and is counted and named in the result warnings, as are images
+  and raw HTML, which are not rendered.
 - `workbook`: named sheets of rows of typed cells. Cell types are `string`,
   `number`, `boolean`, `date` (as `YYYY-MM-DD`) and `formula`.
 - `presentation`: a title and slides of typed blocks: `title`, `paragraph`,
@@ -85,10 +92,11 @@ The input is a tagged union with exactly one member:
 
 Only the value field matching a cell's or block's type may be set; anything
 else is refused. Unknown fields, invalid UTF-8, control characters (tab,
-newline and carriage return are allowed in content), non-finite numbers,
-duplicate sheet names and malformed references are all rejected with a
-`FieldError` that names the exact field path and a plain fix. Nothing is
-trimmed or clipped.
+newline and carriage return are allowed in content; every other control
+character, including the C1 range U+0080-U+009F, and Unicode non-characters
+such as U+FFFE/U+FFFF are rejected), non-finite numbers, duplicate sheet
+names and malformed references are all rejected with a `FieldError` that
+names the exact field path and a plain fix. Nothing is trimmed or clipped.
 
 ## Formulas
 
@@ -127,11 +135,15 @@ projection was used and the result names the rule.
   bulleted lists, quotes, code blocks and rules render, tables get borders, a
   repeating header row and weighted column widths, and inline **bold**,
   *italic*, `code`, ~~strike~~ and [links] render as styled runs with true
-  hyperlinks. Images and raw HTML are not rendered, which the warning names.
+  hyperlinks (only `http`, `https` and `mailto` destinations). Lists are real
+  numbered or bulleted lists over three numbering levels; Markdown list
+  nesting is capped at 8 levels and deeper items flatten to the deepest
+  level. Images and raw HTML are not rendered, which the warning names.
 - Narrative to PPTX: one slide per heading section (rule `heading-sections`);
   plain text becomes a single slide. Slides use the layout's title and body
   placeholders. Inline bold, italic, code and strikethrough render as styled
-  runs, links are real hyperlinks, bullets are real list bullets (ordered
+  runs, links are real hyperlinks (only `http`, `https` and `mailto`
+  destinations), bullets are real list bullets (ordered
   lists keep their numbers), and tables become real table objects (up to 10
   columns; wider tables fall back to aligned text lines). The projected deck
   is validated against the presentation limits first.
@@ -140,12 +152,17 @@ projection was used and the result names the rule.
   Sheets are styled in the theme: default font, a bold header row on the
   accent-soft fill with a frozen pane, thin borders and content-based column
   widths. Sheet names must satisfy the format's rules (at most 31 characters,
-  no `: \ / ? * [ ]`), checked with a field error naming the sheet.
+  no `: \ / ? * [ ]`); they are checked at validation for every workbook
+  output, with a field error naming the sheet, because a workbook always also
+  produces an XLSX sidecar.
 - Workbook to CSV: one sheet. With several sheets the caller must name one
   (`Options.Sheet`); Falco never picks silently. Cells render as text:
   numbers as written, booleans as `TRUE`/`FALSE`, dates as `YYYY-MM-DD`.
 - Workbook to Markdown or text: every sheet labelled (`## name` or
-  `--- sheet name ---`), rows in order.
+  `--- sheet name ---`), rows in order. Cell text is escaped so it cannot
+  inject table structure: in Markdown a backslash becomes `\` and a pipe
+  becomes `\|`, and line breaks become spaces; in the text projection (rows
+  joined with tabs) line breaks and tabs become spaces.
 - Presentation to PPTX: its native format, full fidelity.
 - Presentation to Markdown or text: slides labelled, blocks in order; tables
   as pipe tables or ` | ` rows. Every block type is supported, so nothing is
@@ -153,7 +170,8 @@ projection was used and the result names the rule.
 - Any input to PDF: a paginated A4 report in the theme. A **Markdown
   narrative renders formatted** (rule `markdown-report`): the type scale and
   spacing, headings (which also add outline bookmarks), inline
-  bold/italic/code/strikethrough, clickable links, bullets with hanging
+  bold/italic/code/strikethrough, clickable links (only `http`, `https` and
+  `mailto` destinations), bullets with hanging
   indents, quotes, code blocks, rules, and tables as bordered grids with
   content-weighted column widths, a filled bold header row repeated on every
   page, banded rows and plain cells (tables wider than 8 columns render as
@@ -179,7 +197,10 @@ projection was used and the result names the rule.
   with `go:embed`; about 3.1 MB total in the binary): DejaVu Sans regular,
   bold, oblique and bold-oblique for styled text, and DejaVu Sans Mono for
   code spans. The permissive Bitstream Vera-derived licence is kept at
-  `internal/documents/font/LICENSE` as the licence requires. DejaVu covers
+  `internal/documents/font/LICENSE` as the licence requires. The PDF always
+  uses this embedded DejaVu Sans Mono for code spans — its substitute for the
+  theme's `Mono` face, which the Office files name (the viewer substitutes
+  there). DejaVu covers
   Latin, Greek, Cyrillic, Arabic, Hebrew and many symbols; complex-script
   shaping is limited, and this coverage range is part of the format
   contract. Text is flowed word by word (links, strikethrough lines, hanging
@@ -207,7 +228,8 @@ so generated PDF, DOCX, XLSX and PPTX files are searchable like uploaded ones
 
 ## CSV safety
 
-CSV uses standard quoting. Text cells whose first non-space character could
+CSV uses standard quoting. Text cells whose first non-whitespace character
+(any Unicode space, not just ASCII space or the ideographic space) could
 start a formula in a spreadsheet program — `=`, `+`, `-`, `@`, tab, CR, LF or
 their full-width forms — get a visible leading apostrophe. Some spreadsheet
 programs remove that apostrophe when the file is saved, so prefer XLSX text
@@ -226,9 +248,10 @@ own budget:
 | Presentation | 50 slides, 50 blocks/slide, 2,000 characters/block |
 | Table block | 50 rows, 50 columns |
 | Formula | depth 8, 16 operands |
+| Markdown list nesting | 8 levels; deeper levels flatten to the cap |
 | PDF | 200 pages |
-| XLSX sheet name | 31 characters, no `: \ / ? * [ ]` |
-| PPTX slide content | must fit the 16:9 slide; overflow is refused |
+| XLSX sheet name | 31 characters, no `: \ / ? * [ ]` — checked for every workbook (a sidecar XLSX is always produced) |
+| PPTX slide content | must fit the 16:9 slide (fit is an estimate from the content); overflow is refused |
 | Generated output | 10 MiB |
 | Title / description | 255 / 1,000 UTF-8 bytes (the Library's rules) |
 
@@ -246,6 +269,9 @@ type, so strict consumers accept the file.
 - Errors name the field path and a plain fix; their text is safe to show.
 - The service takes no executable, URL, path, environment variable or shell
   input, and uses no plugin or adapter.
+- Hyperlink destinations from untrusted text are allowlisted to `http`,
+  `https` and `mailto`; anything else renders as plain text and is named in
+  the result warnings.
 - Output files contain no macros, scripts or active content.
 
 ## Tests
@@ -259,6 +285,10 @@ and outline), the Office generators (XLSX cells, formulas and styling, DOCX
 styles/tables/hyperlinks, PPTX placeholders, real tables and fit refusals,
 matrix refusals), the theme (token-only enforcement, WCAG contrast, preset
 resolution), the package gates (well-formed parts, content types) and
-round-trips of PDF, DOCX, XLSX and PPTX through the Library's converter.
+round-trips of PDF, DOCX, XLSX and PPTX through the Library's converter, the
+hyperlink scheme allowlist across PDF/DOCX/PPTX, the list-depth cap and DOCX
+numbering validity, control-character and non-character rejection, the CSV
+Unicode-space neutralisation, cell-text escaping in the Markdown and text
+projections, sheet-name validation, and the sidecar's ordering and theme.
 Opening generated files in real applications (Word, PowerPoint, LibreOffice)
 remains an owner-run check.
