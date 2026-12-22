@@ -230,7 +230,7 @@ func pickSheet(w *Workbook, name string) (int, Sheet, error) {
 }
 
 // cellText renders one cell as text for CSV, Markdown and text output. Formula
-// cells are refused: only the XLSX generator (a later phase) can hold them.
+// cells are refused: only the XLSX generator can hold them.
 func cellText(c Cell, path string) (string, error) {
 	switch c.Type {
 	case CellString, CellDate:
@@ -243,7 +243,7 @@ func cellText(c Cell, path string) (string, error) {
 		}
 		return "FALSE", nil
 	case CellFormula:
-		return "", &FieldError{Field: path, Problem: "formula cells need XLSX output, which arrives in a later phase; this format cannot hold them"}
+		return "", &FieldError{Field: path, Problem: "formula cells need XLSX output; this format cannot hold them"}
 	}
 	panic("unreachable")
 }
