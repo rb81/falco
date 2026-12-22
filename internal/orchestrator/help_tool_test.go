@@ -50,7 +50,7 @@ func TestReadHelpPaging(t *testing.T) {
 	if page.ID != "help/help-center" || page.Start != 1 || page.TotalLines < 10 || !page.Untrusted || page.Notice == "" {
 		t.Fatalf("default page: %#v", page)
 	}
-	if len(page.Lines) != min(defaultHelpLines, page.TotalLines) || page.Lines[0].Line != 1 || !strings.HasPrefix(page.Lines[0].Text, "# ") {
+	if len(page.Lines) != min(help.DefaultReadLines, page.TotalLines) || page.Lines[0].Line != 1 || !strings.HasPrefix(page.Lines[0].Text, "# ") {
 		t.Fatalf("first lines: %#v", page.Lines[:min(3, len(page.Lines))])
 	}
 	second, err := readHelp(t, loop, `{"id":"help/help-center","start":2,"count":3}`)
@@ -65,7 +65,7 @@ func TestReadHelpPaging(t *testing.T) {
 	}
 	// The maximum count is accepted.
 	big, err := readHelp(t, loop, `{"id":"help/help-center","start":1,"count":200}`)
-	if err != nil || len(big.Lines) != min(maxHelpLines, big.TotalLines) {
+	if err != nil || len(big.Lines) != min(help.MaxReadLines, big.TotalLines) {
 		t.Fatalf("max page: %#v %v", big, err)
 	}
 	// A start past the end is an error naming the line count.

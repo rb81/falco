@@ -164,7 +164,7 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 	}
 	// Core file tools are documented by the runner, not by external bindings.
 	hasFileTools := false
-	for _, name := range []string{runner.DocumentCreateTool, runner.EditFileLinesTool, runner.ReadFileLinesTool} {
+	for _, name := range []string{runner.DocumentCreateTool, runner.EditFileLinesTool, runner.ReadFileLinesTool, runner.SearchHelpTool, runner.ReadHelpTool} {
 		for _, tool := range req.Definition.Tools {
 			if tool == name {
 				hasFileTools = true

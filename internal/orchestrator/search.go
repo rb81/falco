@@ -263,73 +263,20 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 }
 
 // searchHelpArea keyword-searches the bundled help files kept in the skills
-// store: a line matches when it contains every query word (case-insensitive),
-// a file matches when it has at least one matching line, and hits rank by the
-// number of matching lines, then by ID. Only IDs under the help prefix count,
-// so plugin skills never surface here. Help files are bundled reference, so
-// the area is keyword-only; without a skills store it is silently not covered.
+// store, through the shared help.Search (workers use the same code via the
+// search_help core tool).
 func (l *Loop) searchHelpArea(ctx context.Context, query string, depth int) (areaHits, error) {
 	r := areaHits{mode: embed.ModeKeyword}
-	list, err := l.skills.List(ctx)
+	hits, more, err := help.Search(ctx, l.skills, query, depth)
 	if err != nil {
 		return r, err
 	}
-	words := strings.Fields(strings.ToLower(query))
-	type match struct {
-		id    string
-		title string
-		lines []string
-	}
-	var matches []match
-	for _, skill := range list {
-		if !strings.HasPrefix(skill.Core.ID, help.Prefix) {
-			continue
-		}
-		var lines []string
-		for _, line := range strings.Split(skill.Core.Text, "\n") {
-			lower := strings.ToLower(line)
-			all := true
-			for _, word := range words {
-				if !strings.Contains(lower, word) {
-					all = false
-					break
-				}
-			}
-			if all {
-				lines = append(lines, line)
-			}
-		}
-		if len(lines) > 0 {
-			matches = append(matches, match{id: skill.Core.ID, title: helpTitle(skill.Core.ID, skill.Core.Text), lines: lines})
-		}
-	}
-	sort.Slice(matches, func(i, j int) bool {
-		if len(matches[i].lines) != len(matches[j].lines) {
-			return len(matches[i].lines) > len(matches[j].lines)
-		}
-		return matches[i].id < matches[j].id
-	})
-	for _, m := range matches {
-		if len(r.hits) >= depth {
-			r.more = true
-			break
-		}
-		text, truncated := excerpt(strings.Join(m.lines, "\n"), inbox.SearchMaxExcerptBytes)
-		r.hits = append(r.hits, SearchAreaHit{Area: areaHelp, ID: m.id, Title: m.title, Excerpt: text, ExcerptTruncated: truncated})
+	r.more = more
+	for _, h := range hits {
+		text, truncated := excerpt(strings.Join(h.Lines, "\n"), inbox.SearchMaxExcerptBytes)
+		r.hits = append(r.hits, SearchAreaHit{Area: areaHelp, ID: h.ID, Title: h.Title, Excerpt: text, ExcerptTruncated: truncated})
 	}
 	return r, nil
-}
-
-// helpTitle takes the help file's first "# " heading line as its title, or
-// the ID when the file has none.
-func helpTitle(id, text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "# ") {
-			return strings.TrimSpace(line[2:])
-		}
-	}
-	return id
 }
 
 // searchChatArea combines durable keywords and indexed meaning hits, grouping

@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/help"
 	"falco/internal/library"
 	"falco/internal/runner"
+	"falco/internal/skills"
 	"falco/internal/storage"
 	"falco/internal/workers"
 )
@@ -28,7 +30,18 @@ func TestWorkerFileToolsAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ft := &workerFileTools{library: lib, workers: ws, created: map[string]map[string]bool{}}
+	sk, err := skills.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := help.Seed(ctx, sk); err != nil {
+		t.Fatal(err)
+	}
+	// A co-resident plugin skill must never leak through the help tools.
+	if err := sk.SeedBundle(ctx, []skills.CoreSkill{{ID: "caldav", Version: "1", Text: "calendar rules"}}); err != nil {
+		t.Fatal(err)
+	}
+	ft := &workerFileTools{library: lib, workers: ws, skills: sk, created: map[string]map[string]bool{}}
 
 	w, err := ws.Create(ctx, workers.Definition{Goal: "g", Model: "m", Tools: []string{"search"}, MaxToolCalls: 8, MaxSeconds: 30})
 	if err != nil {
@@ -111,6 +124,56 @@ func TestWorkerFileToolsAdapter(t *testing.T) {
 
 	// Unknown fields are refused strictly.
 	if _, err := ft.Call(ctx, w.ID, runner.ReadFileLinesTool, []byte(`{"file_id":"`+id+`","bogus":1}`)); err == nil {
+		t.Fatal("unknown argument accepted")
+	}
+}
+
+// TestWorkerHelpTools exercises the worker search_help and read_help core
+// tools against the seeded help center, including the help/-prefix guard.
+func TestWorkerHelpTools(t *testing.T) {
+	ctx := context.Background()
+	sk, err := skills.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := help.Seed(ctx, sk); err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.SeedBundle(ctx, []skills.CoreSkill{{ID: "caldav", Version: "1", Text: "calendar rules"}}); err != nil {
+		t.Fatal(err)
+	}
+	ft := &workerFileTools{skills: sk}
+
+	// search_help finds the PPTX style guide for a pptx query.
+	out, err := ft.Call(ctx, "w1", runner.SearchHelpTool, []byte(`{"query":"pptx tables columns"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "help/style-pptx") {
+		t.Fatalf("search_help did not find the pptx guide: %s", out)
+	}
+	if strings.Contains(out, "caldav") {
+		t.Fatalf("plugin skill leaked into help search: %s", out)
+	}
+
+	// read_help pages one file by lines.
+	out, err = ft.Call(ctx, "w1", runner.ReadHelpTool, []byte(`{"id":"help/style-pptx","start":1,"count":5}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"total_lines"`) || !strings.Contains(out, `"line":1`) {
+		t.Fatalf("read_help page wrong: %s", out)
+	}
+
+	// The help/ prefix guard refuses plugin skills and unknown ids.
+	if _, err := ft.Call(ctx, "w1", runner.ReadHelpTool, []byte(`{"id":"caldav"}`)); err == nil {
+		t.Fatal("read_help exposed a plugin skill")
+	}
+	if _, err := ft.Call(ctx, "w1", runner.ReadHelpTool, []byte(`{"id":"help/nope"}`)); err == nil {
+		t.Fatal("missing help file accepted")
+	}
+	// Unknown fields are refused strictly.
+	if _, err := ft.Call(ctx, "w1", runner.SearchHelpTool, []byte(`{"query":"x","bogus":1}`)); err == nil {
 		t.Fatal("unknown argument accepted")
 	}
 }

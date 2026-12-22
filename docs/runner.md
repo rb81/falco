@@ -133,7 +133,7 @@ placeholder tells the worker to use `read_result` to bring it back.
 
 ## Core file tools
 
-A worker that has tools also gets three reserved file tools when the
+A worker that has tools also gets five reserved core tools when the
 application supplies the backing: `document_create` (generate a document in
 markdown, text, csv, pdf, docx, xlsx or pptx and save it to the Library,
 through the same flow as the chat agent's tool, including source sidecars),
@@ -141,7 +141,12 @@ through the same flow as the chat agent's tool, including source sidecars),
 `read_file_lines` (a 1-based line range of a text file's original content). A worker may read or edit only files handed
 to it at spawn or files it created itself; a file the agent added changes at
 once, and any other file files an approval request that waits for the owner.
-Workers get no delete tool: deletion stays with the chat agent. The names are
+`search_help` (keyword search over the bundled help center, returning
+help-file ids with excerpts) and `read_help` (one help file, paged by lines)
+give workers the same system-wide reference the chat agent reaches through
+search area `help` — format style guides and tool guides; see
+[the help center](help-center.md). Workers get no delete tool: deletion stays
+with the chat agent. The names are
 reserved like `read_result`: a worker scope that lists one fails, and without
 the application backing the tools are not offered. See
 [documents](documents.md) for the input model and limits.

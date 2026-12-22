@@ -64,7 +64,7 @@ func TestWorkerFileTools(t *testing.T) {
 	if got.Status != workers.Completed {
 		t.Fatalf("status %s (%s)", got.Status, got.Reason)
 	}
-	for _, name := range []string{DocumentCreateTool, EditFileLinesTool, ReadFileLinesTool, ReadResultTool} {
+	for _, name := range []string{DocumentCreateTool, EditFileLinesTool, ReadFileLinesTool, SearchHelpTool, ReadHelpTool, ReadResultTool} {
 		found := false
 		for _, offeredName := range offered {
 			found = found || offeredName == name
@@ -97,6 +97,9 @@ func TestWorkerFileToolsGating(t *testing.T) {
 				if isFileTool(name) {
 					t.Errorf("file tool %s offered to a tool-less worker", name)
 				}
+				if isHelpTool(name) {
+					t.Errorf("help tool %s offered to a tool-less worker", name)
+				}
 			}
 			return Turn{Call: &ToolCall{Name: DocumentCreateTool, Arguments: []byte(`{}`)}}, nil
 		}
@@ -121,7 +124,7 @@ func TestWorkerFileToolsGating(t *testing.T) {
 
 	// A scope that lists a core file tool is refused as spoofing.
 	ws2, rs2 := stores(t, results.Limits{ChunkBytes: 100, MaxBytes: 4096})
-	w2, err := ws2.Create(ctx, workers.Definition{Goal: "g", Model: "m", Tools: []string{DocumentCreateTool}, MaxToolCalls: 4, MaxSeconds: 30})
+	w2, err := ws2.Create(ctx, workers.Definition{Goal: "g", Model: "m", Tools: []string{DocumentCreateTool, SearchHelpTool, ReadHelpTool}, MaxToolCalls: 4, MaxSeconds: 30})
 	if err != nil {
 		t.Fatal(err)
 	}

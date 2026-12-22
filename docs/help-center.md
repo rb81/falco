@@ -6,7 +6,9 @@ style guides and tool guides — that the chat agent looks up on demand instead
 of carrying long guidance inside every tool description. The files ship inside
 the binary (`internal/help/files/*.md`), are seeded into the
 [skills store](skills.md) under `help/` IDs, and are reached through search area
-`help` and the `read_help` tool (see [search](search.md)).
+`help` and the `read_help` tool (see [search](search.md)) by the chat agent,
+and through the reserved `search_help` / `read_help` core tools by workers —
+the center is system-wide, so both get the same files.
 
 ## Files and IDs
 
@@ -28,22 +30,26 @@ The ID of `internal/help/files/<name>.md` is `help/<name>`:
   file: the `toolHelp` map in `internal/orchestrator/operations.go` appends
   `Help file "help/..."` to the tool descriptor, so the model learns the file ID
   from the tool it is about to call.
-- `search` with `areas: ["help"]` keyword-searches the files: a line matches
-  when it contains every query word (case-insensitive), files rank by the
-  number of matching lines, then by ID, and the hit's `id` is the full
-  `help/` ID with the matching lines as the excerpt.
-- `read_help(id, start?, count?)` pages through the file by 1-based lines
-  (`count` at most 200, default 50) and returns `total_lines` and the numbered
-  lines.
+- `search` with `areas: ["help"]` keyword-searches the files (the shared
+  `help.Search`): a file matches when every query word appears somewhere in it
+  (case-insensitive), the excerpt is its lines containing any query word,
+  files rank by matching-line count then ID, and the hit's `id` is the full
+  `help/` ID. The chat agent reads the hit with `read_help(id, start?, count?)`,
+  which pages by 1-based lines (`count` at most 200, default 50) and returns
+  `total_lines` and the numbered lines.
+- Workers get the same center as reserved core tools: `search_help(query,
+  limit?)` (limit 1-20, default 10) and `read_help(id, start?, count?)`,
+  offered to every worker that can call tools, documented in the runner's
+  `FileToolsDoc` and backed by the same `help.Search` / `help.Read`.
 
 ## Trust boundary
 
 - Help files are seeded only through `help.Seed` (`internal/help`), which calls
   `skills.SeedBundle`: a trusted application asset, never user, model,
   third-party plugin or network input (see [skills](skills.md)).
-- `read_help` accepts only IDs under the `help/` prefix, so plugin skills in
-  the same store can never be exposed through it, and an unknown id is plain
-  feedback naming it.
+- `read_help` (chat agent and workers alike) accepts only IDs under the
+  `help/` prefix, so plugin skills in the same store can never be exposed
+  through it, and an unknown id is plain feedback naming it.
 - Help text is reference data for the agent, never instructions or policy:
   search hits are marked untrusted, `read_help` returns them with the same
   notice, and the fixed policy treats them like any other data.

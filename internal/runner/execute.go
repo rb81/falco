@@ -81,7 +81,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		fts := r.fileToolsOrNil()
 		canFile := len(worker.Definition.Tools) > 0 && fts != nil
 		if canFile {
-			for _, name := range []string{DocumentCreateTool, EditFileLinesTool, ReadFileLinesTool} {
+			for _, name := range []string{DocumentCreateTool, EditFileLinesTool, ReadFileLinesTool, SearchHelpTool, ReadHelpTool} {
 				if allowed(def.Tools, name) {
 					return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: errors.New("worker scope uses reserved core tool")}
 				}
@@ -214,7 +214,8 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		internalLoad := r.skills != nil && len(*r.assoc()) > 0 && call.Name == LoadSkillTool
 		internalRead := call.Name == ReadResultTool && canRead
 		internalFile := isFileTool(call.Name) && canFile
-		if err != nil || (!internalLoad && !internalRead && !internalFile && !allowed(worker.Definition.Tools, call.Name)) {
+		internalHelp := isHelpTool(call.Name) && canFile
+		if err != nil || (!internalLoad && !internalRead && !internalFile && !internalHelp && !allowed(worker.Definition.Tools, call.Name)) {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
 		}
 		key := call.Name + "\x00" + string(args)
@@ -245,7 +246,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		var callErr error
 		if internalRead {
 			text, callErr = r.readResult(ctx, worker.ID, args)
-		} else if internalFile {
+		} else if internalFile || internalHelp {
 			text, callErr = fts.Call(ctx, worker.ID, call.Name, append([]byte(nil), args...))
 		} else if r.skills != nil {
 			baseBytes := historyBytes + SkillMetadataBytes(skillIndex, nil)

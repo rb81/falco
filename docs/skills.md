@@ -122,6 +122,8 @@ current index is empty. The default runner leaves it false: an external alias
 named `load_skill` keeps ordinary tool behavior and cannot acquire core metadata,
 the core schema or historical core-load replay privileges from its name.
 
+Workers reach the bundled help files (the `help/` IDs — a separate reference set from skills) through the reserved `search_help` and `read_help` core tools, backed by the same store; see [the help center](help-center.md) and [runner](runner.md).
+
 Orchestrators cannot
 load these external-tool skills and gain no external tools. There is no
 persisted enabled flag or metadata-derived role policy; the trusted constructor
