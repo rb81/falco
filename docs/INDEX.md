@@ -28,7 +28,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/ctxprune` | Package ctxprune shrinks the context sent to a model without touching stored history. | [ctxprune](ctxprune.md) |
 | `internal/deletion` | Package deletion runs chat deletions as background jobs. | [chat-deletion](chat-deletion.md) |
 | `internal/docconv` | Package docconv turns a document into plain text. | [library](library.md) |
-| `internal/documents` | Package documents creates simple documents from bounded, typed input: the chat agent turns a narrative (Markd… | [documents](documents.md) |
+| `internal/documents` | Package documents creates simple documents from bounded, typed input: the chat agent turns a narrative (Markd… | [documents](documents.md), [design-language](design-language.md), [document-design-language](document-design-language.md) |
 | `internal/embed` | Package embed is Falco's local embedding layer. | [embeddings](embeddings.md) |
 | `internal/fileaccess` | Package fileaccess resolves source-qualified file references to stored bytes. |  |
 | `internal/files` | Package files defines fixed file tools and routes authorized calls to registered, host-owned backends. | [files](files.md) |
@@ -97,6 +97,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Content](content.md) | Describes the content store: how searchable text is saved, chunked, searched and read. |
 | [Context pruning (`internal/ctxprune`)](ctxprune.md) | One shared strategy keeps model context inside the model's window for both the orchestrator and workers. |
 | [Design language](design-language.md) | The rules every screen of the web interface follows. |
+| [Document design language](document-design-language.md) | The rules every generated document (PDF, DOCX, PPTX, XLSX) follows. |
 | [Documents](documents.md) | `internal/documents` creates simple documents from bounded, typed input: the chat agent turns a narrative (Ma… |
 | [Embeddings](embeddings.md) | Describes the local embedding layer: what runs, what is checked, how the queue works and how to set it up. |
 | [Files adapter](files.md) | Describes the fixed files-adapter contract and its current integration status. |

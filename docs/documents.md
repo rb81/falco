@@ -13,12 +13,19 @@ it as agent-added entries (see the chat tool below), and the service keeps no
 files of its own. Canonical sources, versions and document editing arrive
 with the Library's version-control tools in a later phase.
 
+Every format is rendered from one shared theme (colours, fonts, type scale,
+spacing; presets `default` and `plain`), so a report looks like the same
+document in PDF, DOCX and PPTX. The rules live in
+[the document design language](document-design-language.md); the values live
+only in `internal/documents/theme.go`, enforced by a test.
+
 ## Chat tool
 
 `document_create` (offered when the Library is available) takes `kind`
 (narrative, workbook or presentation) with exactly one matching input, an
 `output` (markdown, text, csv, pdf, docx, xlsx or pptx), and optional `title`,
-`description` and `sheet`. It decodes strictly (unknown fields are refused),
+`description`, `sheet` and `theme` (`default` or `plain`; the look every format
+shares). It decodes strictly (unknown fields are refused),
 generates the file and saves it to the Library as an agent-added entry through
 the Library's writer; the bytes decide the stored type. When a source is
 converted to a non-text format, the editable source is also saved alongside as
@@ -63,11 +70,18 @@ Workers get no delete tool: deletion stays with the chat agent. See
 The input is a tagged union with exactly one member:
 
 - `narrative`: `format` is `markdown` or `text`, `content` is UTF-8 text. The
-  simple default for documents, reports and letters.
+  simple default for documents, reports and letters. Markdown is full
+  CommonMark plus the GFM extensions (parsed with goldmark): headings 1-6,
+  ordered/unordered/nested and task lists, block quotes, fenced code blocks,
+  rules, pipe tables with alignment colons, and inline bold, italic, code,
+  strikethrough, links and autolinks. Images and raw HTML are not rendered;
+  they are counted and named in the result warnings.
 - `workbook`: named sheets of rows of typed cells. Cell types are `string`,
   `number`, `boolean`, `date` (as `YYYY-MM-DD`) and `formula`.
 - `presentation`: a title and slides of typed blocks: `title`, `paragraph`,
-  `bullets` or `table` (rows of text cells).
+  `bullets` or `table` (rows of text cells; a table block accepts
+  `header: true` to style its first row as a header). Block text accepts the
+  same inline Markdown as a narrative.
 
 Only the value field matching a cell's or block's type may be set; anything
 else is refused. Unknown fields, invalid UTF-8, control characters (tab,
@@ -107,19 +121,26 @@ projection was used and the result names the rule.
   one column (rule `one-row-per-line`). XLSX cells are written as text and
   need no CSV neutralisation.
 - Narrative to DOCX: Markdown blocks map to the fixed profile (rule
-  `fixed-profile-blocks`); plain text becomes paragraphs. Inline **bold**,
-  *italic* and `code` spans render as styled runs (code in a monospace font
-  the viewer substitutes); links, images and other styling are not preserved,
-  which the warning names.
+  `fixed-profile-blocks`); plain text becomes paragraphs. The package carries
+  a styles part and a numbering part: headings use real Heading styles (with
+  outline levels, so the navigation pane works), lists are real numbered or
+  bulleted lists, quotes, code blocks and rules render, tables get borders, a
+  repeating header row and weighted column widths, and inline **bold**,
+  *italic*, `code`, ~~strike~~ and [links] render as styled runs with true
+  hyperlinks. Images and raw HTML are not rendered, which the warning names.
 - Narrative to PPTX: one slide per heading section (rule `heading-sections`);
-  plain text becomes a single slide. Inline bold, italic and code render as
-  styled runs, bullets are real list bullets, and table rows render in a
-  monospace font so columns align. The projected deck is validated against
-  the presentation limits first.
+  plain text becomes a single slide. Slides use the layout's title and body
+  placeholders. Inline bold, italic, code and strikethrough render as styled
+  runs, links are real hyperlinks, bullets are real list bullets (ordered
+  lists keep their numbers), and tables become real table objects (up to 10
+  columns; wider tables fall back to aligned text lines). The projected deck
+  is validated against the presentation limits first.
 - Workbook to XLSX: its native format, full fidelity. Typed cells are written
   as their types (dates as ISO text); formula trees become formula strings.
-  Sheet names must satisfy the format's rules (at most 31 characters, no
-  `: \ / ? * [ ]`), checked with a field error naming the sheet.
+  Sheets are styled in the theme: default font, a bold header row on the
+  accent-soft fill with a frozen pane, thin borders and content-based column
+  widths. Sheet names must satisfy the format's rules (at most 31 characters,
+  no `: \ / ? * [ ]`), checked with a field error naming the sheet.
 - Workbook to CSV: one sheet. With several sheets the caller must name one
   (`Options.Sheet`); Falco never picks silently. Cells render as text:
   numbers as written, booleans as `TRUE`/`FALSE`, dates as `YYYY-MM-DD`.
@@ -129,13 +150,17 @@ projection was used and the result names the rule.
 - Presentation to Markdown or text: slides labelled, blocks in order; tables
   as pipe tables or ` | ` rows. Every block type is supported, so nothing is
   lost.
-- Any input to PDF: a paginated A4 report. A **Markdown narrative renders
-  formatted** (rule `markdown-report`): headings sized and bold, inline
-  bold/italic/code, indented bullets, and tables as bordered grids with plain
-  cells (tables wider than 8 columns render as ` | ` text lines instead).
-  Links, images and raw HTML are not rendered, which the warning names; a
-  plain-text narrative stays a plain full-fidelity report. Workbook and
-  presentation inputs become **content-only handouts** (rule
+- Any input to PDF: a paginated A4 report in the theme. A **Markdown
+  narrative renders formatted** (rule `markdown-report`): the type scale and
+  spacing, headings (which also add outline bookmarks), inline
+  bold/italic/code/strikethrough, clickable links, bullets with hanging
+  indents, quotes, code blocks, rules, and tables as bordered grids with
+  content-weighted column widths, a filled bold header row repeated on every
+  page, banded rows and plain cells (tables wider than 8 columns render as
+  ` | ` text lines instead). Every page has a footer with the document title
+  and "Page X of Y". Images and raw HTML are not rendered, which the warning
+  names; a plain-text narrative stays a plain full-fidelity report. Workbook
+  and presentation inputs become **content-only handouts** (rule
   `content-handout`): every sheet or slide labelled, values and text in
   order, with a visible warning that layout, styling and graphics are not
   rendered. Formula cells are refused. PDFs carry at most 200 pages.
@@ -145,6 +170,10 @@ projection was used and the result names the rule.
 
 ## Engines and font
 
+- **Markdown parsing** uses `github.com/yuin/goldmark` pinned at v1.8.8 (MIT)
+  with the GFM extensions, so the accepted input is standard Markdown, not a
+  private subset. The parser builds an AST that is walked under the input
+  limits; images and raw HTML are counted into warnings.
 - **PDF** uses `codeberg.org/go-pdf/fpdf` pinned at v0.12.0 (MIT licence) and
   five embedded **DejaVu** font files (`internal/documents/font/`, embedded
   with `go:embed`; about 3.1 MB total in the binary): DejaVu Sans regular,
@@ -153,18 +182,23 @@ projection was used and the result names the rule.
   `internal/documents/font/LICENSE` as the licence requires. DejaVu covers
   Latin, Greek, Cyrillic, Arabic, Hebrew and many symbols; complex-script
   shaping is limited, and this coverage range is part of the format
-  contract. Inline spans do not nest, and table cells render as plain text.
+  contract. Text is flowed word by word (links, strikethrough lines, hanging
+  indents); table cells render as plain text.
 - **XLSX** uses `github.com/xuri/excelize/v2` pinned at v2.11.1 (BSD-3-Clause;
   v2.11.1 or later is required for the CVE-2026-107214 fix). Due diligence for
-  both dependencies, including transitive licences, is in the plan notes.
+  all dependencies, including transitive licences, is in the plan notes.
 - **DOCX and PPTX** use bounded fixed-profile writers on `archive/zip` and
-  `encoding/xml` — no dependency. DOCX renders headings bold and larger (no
-  styles part), bullets as `• ` paragraphs, simple tables, and inline
-  bold/italic/code as styled runs (`w:b`, `w:i`, a monospace font name for
-  code). PPTX writes minimal 16:9 packages (master, layout, theme, slides)
-  with stacked text shapes, real list bullets and styled runs; content that
-  does not fit a slide is refused, never shrunk or cut. pptx-go was reviewed
-  and rejected for adoption (pre-1.0, minimal adoption).
+  `encoding/xml` — no dependency. DOCX writes a styles part (document
+  defaults, Heading 1-3 with outline levels and keep-with-next, List, Quote,
+  Code, Hyperlink), a numbering part (real bullet and decimal lists, three
+  levels), tables with explicit borders, a repeating header row, whole rows,
+  cell margins and weighted column widths, and hyperlink relationships. PPTX
+  writes minimal 16:9 packages (master, layout with title and body
+  placeholders, theme, table styles, slides) whose slides use those
+  placeholders, with styled runs, real list bullets/auto numbers and real
+  `a:tbl` table objects; content that does not fit a slide is refused, never
+  shrunk or cut. pptx-go was reviewed and rejected for adoption (pre-1.0,
+  minimal adoption).
 
 Generated files have real text layers: the Library's converter extracts them,
 so generated PDF, DOCX, XLSX and PPTX files are searchable like uploaded ones
@@ -201,7 +235,9 @@ own budget:
 Generated bytes are sniffed before being returned: text must be valid UTF-8
 with no NUL, CSV must parse back, PDF must start with `%PDF-`, and the Office
 formats must be ZIP packages containing their required part (`word/document.xml`,
-`xl/workbook.xml`, `ppt/presentation.xml`).
+`xl/workbook.xml`, `ppt/presentation.xml`). Office packages are checked
+further: every XML part must be well-formed and every part must have a content
+type, so strict consumers accept the file.
 
 ## Security rules
 
@@ -217,8 +253,12 @@ formats must be ZIP packages containing their required part (`word/document.xml`
 `go test ./internal/documents` covers normal paths (each input kind with each
 output format), exact limits and over-limit refusals, failure paths (invalid
 UTF-8, mixed type fields, bad references, over-deep formulas), the CSV
-neutralisation and quoting rules, PDF generation (reports, handouts, page cap),
-the Office generators (XLSX cells and formulas, DOCX blocks, PPTX slides and
-fit refusals, matrix refusals) and round-trips of PDF, DOCX, XLSX and PPTX
-through the Library's converter. Opening generated files in real applications
+neutralisation and quoting rules, the goldmark parsing (blocks, list variants,
+inline spans, warnings), PDF generation (reports, handouts, page cap, footer
+and outline), the Office generators (XLSX cells, formulas and styling, DOCX
+styles/tables/hyperlinks, PPTX placeholders, real tables and fit refusals,
+matrix refusals), the theme (token-only enforcement, WCAG contrast, preset
+resolution), the package gates (well-formed parts, content types) and
+round-trips of PDF, DOCX, XLSX and PPTX through the Library's converter.
+Opening generated files in real applications (Word, PowerPoint, LibreOffice)
 remains an owner-run check.
