@@ -14,11 +14,13 @@ import (
 	"falco/internal/attachments"
 	"falco/internal/content"
 	"falco/internal/embed"
+	"falco/internal/help"
 	"falco/internal/inbox"
 	"falco/internal/library"
 	"falco/internal/mailindex"
 	"falco/internal/recordsearch"
 	"falco/internal/results"
+	"falco/internal/skills"
 	"falco/internal/workspaces"
 )
 
@@ -723,5 +725,99 @@ func TestSearchReportsMeaningStatus(t *testing.T) {
 	raw, _ := json.Marshal(f.search(t, `{"query":"needle","areas":["this_chat"],"limit":5}`))
 	if !strings.Contains(string(raw), `"meaning_search"`) {
 		t.Fatalf("status missing from the answer: %s", raw)
+	}
+}
+
+// helpSearchFixture seeds the bundled help files into a skills store on the
+// fixture database and attaches the store to the loop.
+func helpSearchFixture(t *testing.T) *searchFixture {
+	t.Helper()
+	f := newSearchFixture(t)
+	store := skills.New(f.loop.db)
+	if err := help.Seed(context.Background(), store); err != nil {
+		t.Fatal(err)
+	}
+	f.loop.skills = store
+	return f
+}
+
+// TestSearchHelpArea checks the help area keyword-searches the bundled help
+// files: every query word in one line, ranked by matching lines then ID,
+// plugin skills never exposed, and hits readable with read_help.
+func TestSearchHelpArea(t *testing.T) {
+	ctx := context.Background()
+	f := helpSearchFixture(t)
+	if err := f.loop.skills.SeedBundle(ctx, []skills.CoreSkill{
+		{ID: "weather-plugin", Version: "1", Text: "pdf charts and pptx slides about weather"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := f.search(t, `{"query":"pdf","areas":["help"],"limit":10}`)
+	if len(out.Searched) != 1 || out.Searched[0].Area != areaHelp || out.Searched[0].Mode != embed.ModeKeyword {
+		t.Fatalf("searched: %#v", out.Searched)
+	}
+	if len(out.Hits) == 0 {
+		t.Fatal("no help hits for pdf")
+	}
+	for _, h := range out.Hits {
+		if h.Area != areaHelp || !strings.HasPrefix(h.ID, "help/") || h.Excerpt == "" || h.Title == "" || !h.Untrusted {
+			t.Fatalf("hit: %#v", h)
+		}
+		if h.ID == "weather-plugin" {
+			t.Fatalf("plugin skill leaked into the help area: %#v", h)
+		}
+	}
+	// Every query word must match the same line.
+	if out := f.search(t, `{"query":"pdf zzz-no-such-word","areas":["help"],"limit":10}`); len(out.Hits) != 0 {
+		t.Fatalf("all-words rule broken: %#v", out.Hits)
+	}
+	// A query matching one line of one file ranks that file first, and the
+	// excerpt is the matching line.
+	out = f.search(t, `{"query":"overflow refused","areas":["help"],"limit":10}`)
+	if len(out.Hits) == 0 || out.Hits[0].ID != "help/style-pptx" ||
+		!strings.Contains(strings.ToLower(out.Hits[0].Excerpt), "overflow") {
+		t.Fatalf("ranking: %#v", out.Hits)
+	}
+	// A hit reads back with read_help.
+	raw, mutating, err := f.loop.dispatchForConversation(ctx, f.conv, "read_help", []byte(fmt.Sprintf(`{"id":%q}`, out.Hits[0].ID)))
+	if err != nil || mutating {
+		t.Fatalf("read_help: %v (mutating %v)", err, mutating)
+	}
+	var page HelpPage
+	if err := json.Unmarshal([]byte(raw), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.ID != "help/style-pptx" || page.TotalLines == 0 || len(page.Lines) == 0 || page.Lines[0].Line != 1 || !page.Untrusted {
+		t.Fatalf("help page: %#v", page)
+	}
+}
+
+// TestSearchHelpAreaInDefaultMerge checks the help area joins the default
+// search between plugin_data and the chats when a skills store is configured.
+func TestSearchHelpAreaInDefaultMerge(t *testing.T) {
+	f := helpSearchFixture(t)
+	out := f.search(t, `{"query":"needle","limit":20}`)
+	var searched []string
+	for _, s := range out.Searched {
+		searched = append(searched, s.Area)
+	}
+	if want := "library,attachments,research,email,plugin_data,help,all_chats"; strings.Join(searched, ",") != want {
+		t.Fatalf("searched: %v, want %s", searched, want)
+	}
+}
+
+// TestSearchHelpAreaAbsentWithoutStore checks the help area is silently not
+// covered when no skills store is configured, even when named.
+func TestSearchHelpAreaAbsentWithoutStore(t *testing.T) {
+	f := newSearchFixture(t)
+	out := f.search(t, `{"query":"pdf","areas":["help"],"limit":5}`)
+	if len(out.Hits) != 0 || len(out.Searched) != 0 {
+		t.Fatalf("help without a store: %#v", out)
+	}
+	out = f.search(t, `{"query":"needle","limit":20}`)
+	for _, s := range out.Searched {
+		if s.Area == areaHelp {
+			t.Fatalf("help searched without a store: %#v", out.Searched)
+		}
 	}
 }

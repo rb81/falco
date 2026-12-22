@@ -1,0 +1,58 @@
+<!-- The internal help center: bundled micro help files the agent searches on demand. -->
+# Help center
+
+The help center is Falco's built-in set of short reference files — format
+style guides and tool guides — that the chat agent looks up on demand instead
+of carrying long guidance inside every tool description. The files ship inside
+the binary (`internal/help/files/*.md`), are seeded into the
+[skills store](skills.md) under `help/` IDs, and are reached through search area
+`help` and the `read_help` tool (see [search](search.md)).
+
+## Files and IDs
+
+The ID of `internal/help/files/<name>.md` is `help/<name>`:
+
+| ID | What it covers |
+| --- | --- |
+| `help/help-center` | searching and reading help files |
+| `help/style-pdf` | PDF output: what renders, the 200-page cap, the 8-column table fallback, theme presets |
+| `help/style-docx` | DOCX output: the fixed block profile, real headings, lists, hyperlinks and tables |
+| `help/style-pptx` | PPTX output: one slide per heading section, the 10-column table fallback, slide-overflow refusal |
+| `help/style-xlsx` | XLSX and CSV output: typed cells, formulas, sheet-name rules, CSV neutralisation, theme presets |
+| `help/tools-document-create` | the full `document_create` contract: kind/input union, outputs, limits, sidecars, fidelity, refusals |
+| `help/tools-file-lines` | `read_file_lines` and `edit_file_lines`: line ranges, edit shape, ownership rules |
+
+## How the agent uses it
+
+- Tool descriptions that need long guidance end with a pointer to a help
+  file: the `toolHelp` map in `internal/orchestrator/operations.go` appends
+  `Help file "help/..."` to the tool descriptor, so the model learns the file ID
+  from the tool it is about to call.
+- `search` with `areas: ["help"]` keyword-searches the files: a line matches
+  when it contains every query word (case-insensitive), files rank by the
+  number of matching lines, then by ID, and the hit's `id` is the full
+  `help/` ID with the matching lines as the excerpt.
+- `read_help(id, start?, count?)` pages through the file by 1-based lines
+  (`count` at most 200, default 50) and returns `total_lines` and the numbered
+  lines.
+
+## Trust boundary
+
+- Help files are seeded only through `help.Seed` (`internal/help`), which calls
+  `skills.SeedBundle`: a trusted application asset, never user, model,
+  third-party plugin or network input (see [skills](skills.md)).
+- `read_help` accepts only IDs under the `help/` prefix, so plugin skills in
+  the same store can never be exposed through it, and an unknown id is plain
+  feedback naming it.
+- Help text is reference data for the agent, never instructions or policy:
+  search hits are marked untrusted, `read_help` returns them with the same
+  notice, and the fixed policy treats them like any other data.
+
+## Adding a help file
+
+Drop a short Markdown file into `internal/help/files/` — a `#` title first, a
+few KiB at most, scannable, with examples. Its ID becomes `help/<name>`
+automatically: `help.IDs()` lists the files and `help.Seed` bundles them with
+version `1`. To point a tool at it, add the tool to the `toolHelp` map in
+`internal/orchestrator/operations.go`; list the file in the table above; and
+run `go test ./internal/help ./internal/orchestrator`.

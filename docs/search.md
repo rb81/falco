@@ -20,6 +20,7 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
 | `attachments` | text of files attached in chats, such as PDFs ([attachments](attachments.md)) | `read_result` |
 | `research` | what workers found: worker output and fetched web pages | `read_result` |
 | `plugin_data` | searchable text fields that plugins keep ([plugin records](plugin-records.md)) | the hit names plugin, collection, record and field |
+| `help` | the bundled help files: format style guides and tool guides ([help center](help-center.md)); keyword only | `read_help` |
 
 `attachments` and `research` share one store. A stored result whose task ID starts with `upload:` is the text of an attached file; every other result is research. The origin is recorded when the result is saved and filtered before ranking and paging.
 
@@ -52,10 +53,11 @@ the agent tool's 100-hit window.
 - Plugin data: only enabled, approved instances whose adapter allows records and access level allows reading; only `content` fields, re-checked against the current schema.
 - Attachments and research: the whole result store, as the older results search did.
 - Chats: all chats, regardless of workspace. `read_chat` follows the same rule.
+- Help: the bundled help files seeded into the skills store, matched by keyword over their `help/` IDs only (a line matches when it contains every query word, case-insensitively; files rank by the number of matching lines, then ID). Without a skills store the area is silently left out. It is keyword-only, so it is named in `not_covered` whenever meaning is requested.
 
 ## Merging and paging
 
-Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. When meaning is used, only the best-ranked chunk per file, stored result, message or plugin content field, or turn per chat, is returned. Grouping happens before paging. Keyword-only results are unchanged. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
+Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, `help`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. When meaning is used, only the best-ranked chunk per file, stored result, message or plugin content field, or turn per chat, is returned. Grouping happens before paging. Keyword-only results are unchanged. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
 
 Chat search uses all query words if any turn matches them all; otherwise it
 matches any word. The choice is the same on every page. Keyword search covers
@@ -68,3 +70,7 @@ sentence. Ranking uses memory proportional to the candidate count.
 ## Reading a chat hit
 
 `read_chat(chat_id, turn_id, before?, after?)` returns the turn and up to 4 turns on each side (text capped at 4,000 bytes per turn; tool calls and results are skipped). The turn must belong to the specified chat.
+
+## Reading a help hit
+
+`read_help(id, start?, count?)` pages through one bundled help file by line: `start` is 1-based (default 1) and `count` is 1 to 200 (default 50). The answer has `id`, `total_lines`, `start` and the numbered `lines` of the page, and is untrusted reference data like every hit. Only IDs under `help/` are readable, so plugin skills are never exposed; a missing id comes back as a plain error naming it. See [the help center](help-center.md).

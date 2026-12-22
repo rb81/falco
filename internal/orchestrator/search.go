@@ -2,7 +2,8 @@
 // `search` looks in every area the agent may see at once and merges the hits.
 // It adds no access of its own: each area is asked through the same door, with
 // the same visibility rules, as before: the Library, mail through
-// the channel adapter, plugin data through the record search, and all chats.
+// the channel adapter, plugin data through the record search, the bundled
+// help files through the skills store, and all chats.
 // An area the agent may not see is silently left out. See docs/search.md.
 package orchestrator
 
@@ -17,6 +18,7 @@ import (
 
 	"falco/internal/content"
 	"falco/internal/embed"
+	"falco/internal/help"
 	"falco/internal/inbox"
 	"falco/internal/library"
 )
@@ -30,10 +32,11 @@ const (
 	areaAttachments = "attachments"
 	areaResearch    = "research"
 	areaPluginData  = "plugin_data"
+	areaHelp        = "help"
 )
 
 // searchAreas is the fixed order of areas. It is also the tie order of the merge.
-var searchAreas = []string{areaLibrary, areaAttachments, areaResearch, areaEmail, areaPluginData, areaThisChat, areaAllChats}
+var searchAreas = []string{areaLibrary, areaAttachments, areaResearch, areaEmail, areaPluginData, areaHelp, areaThisChat, areaAllChats}
 
 const (
 	// maxSearchWindow bounds offset+limit, so one call never reads deep into any area.
@@ -237,6 +240,13 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 		}
 		add(areaPluginData, areaHits{hits, more, mode, note})
 	}
+	if pick(areaHelp) && l.skills != nil {
+		r, err := l.searchHelpArea(ctx, a.Query, depth)
+		if err != nil {
+			return SearchOutput{}, err
+		}
+		add(areaHelp, r)
+	}
 	if (chatsAll || chatsThis) && conversationID != "" {
 		area := areaThisChat
 		if chatsAll {
@@ -250,6 +260,76 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 	}
 	out := mergeAreas(found, order, a.Areas, a.Mode, a.Offset, a.Limit, l.gateway.meaningStatus(ctx))
 	return out, nil
+}
+
+// searchHelpArea keyword-searches the bundled help files kept in the skills
+// store: a line matches when it contains every query word (case-insensitive),
+// a file matches when it has at least one matching line, and hits rank by the
+// number of matching lines, then by ID. Only IDs under the help prefix count,
+// so plugin skills never surface here. Help files are bundled reference, so
+// the area is keyword-only; without a skills store it is silently not covered.
+func (l *Loop) searchHelpArea(ctx context.Context, query string, depth int) (areaHits, error) {
+	r := areaHits{mode: embed.ModeKeyword}
+	list, err := l.skills.List(ctx)
+	if err != nil {
+		return r, err
+	}
+	words := strings.Fields(strings.ToLower(query))
+	type match struct {
+		id    string
+		title string
+		lines []string
+	}
+	var matches []match
+	for _, skill := range list {
+		if !strings.HasPrefix(skill.Core.ID, help.Prefix) {
+			continue
+		}
+		var lines []string
+		for _, line := range strings.Split(skill.Core.Text, "\n") {
+			lower := strings.ToLower(line)
+			all := true
+			for _, word := range words {
+				if !strings.Contains(lower, word) {
+					all = false
+					break
+				}
+			}
+			if all {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) > 0 {
+			matches = append(matches, match{id: skill.Core.ID, title: helpTitle(skill.Core.ID, skill.Core.Text), lines: lines})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if len(matches[i].lines) != len(matches[j].lines) {
+			return len(matches[i].lines) > len(matches[j].lines)
+		}
+		return matches[i].id < matches[j].id
+	})
+	for _, m := range matches {
+		if len(r.hits) >= depth {
+			r.more = true
+			break
+		}
+		text, truncated := excerpt(strings.Join(m.lines, "\n"), inbox.SearchMaxExcerptBytes)
+		r.hits = append(r.hits, SearchAreaHit{Area: areaHelp, ID: m.id, Title: m.title, Excerpt: text, ExcerptTruncated: truncated})
+	}
+	return r, nil
+}
+
+// helpTitle takes the help file's first "# " heading line as its title, or
+// the ID when the file has none.
+func helpTitle(id, text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "# ") {
+			return strings.TrimSpace(line[2:])
+		}
+	}
+	return id
 }
 
 // searchChatArea combines durable keywords and indexed meaning hits, grouping
