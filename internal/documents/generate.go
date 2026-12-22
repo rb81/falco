@@ -20,19 +20,23 @@ func Generate(in Input, target Format, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	switch target {
-	case FormatMarkdown, FormatText, FormatCSV:
+	case FormatMarkdown, FormatText, FormatCSV, FormatPDF:
 	default:
 		return Result{}, fmt.Errorf("%w (%s)", ErrUnsupported, target)
 	}
 	var res Result
 	var err error
-	switch in.Kind() {
-	case KindNarrative:
-		res, err = generateNarrative(in.Narrative, target)
-	case KindWorkbook:
-		res, err = generateWorkbook(in.Workbook, target, opts)
-	case KindPresentation:
-		res, err = generatePresentation(in.Presentation, target)
+	if target == FormatPDF {
+		res, err = generatePDF(in)
+	} else {
+		switch in.Kind() {
+		case KindNarrative:
+			res, err = generateNarrative(in.Narrative, target)
+		case KindWorkbook:
+			res, err = generateWorkbook(in.Workbook, target, opts)
+		case KindPresentation:
+			res, err = generatePresentation(in.Presentation, target)
+		}
 	}
 	if err != nil {
 		return Result{}, err
@@ -311,6 +315,10 @@ func checkOutput(res *Result) error {
 		r.FieldsPerRecord = -1
 		if _, err := r.ReadAll(); err != nil {
 			return &FieldError{Field: "output", Problem: "the generated CSV does not parse"}
+		}
+	case FormatPDF:
+		if !bytes.HasPrefix(res.Bytes, []byte("%PDF-")) {
+			return &FieldError{Field: "output", Problem: "the generated file is not a PDF"}
 		}
 	}
 	return nil

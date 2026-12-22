@@ -66,7 +66,7 @@ func TestDocumentCreateTool(t *testing.T) {
 	before, _ := lib.List(ctx, library.Visible{All: true}, 0, 50)
 	for _, args := range []string{
 		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"markdown"}`,                    // no-op
-		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"pdf"}`,                       // unsupported phase
+		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"docx"}`,                       // unsupported phase
 		`{"kind":"narrative","narrative":{"format":"text","content":"hi","extra":1},"output":"csv"}`,                   // unknown field
 		`{"kind":"narrative","narrative":{"format":"text","content":"hi"},"workbook":{"sheets":[]},"output":"csv"}`,   // mismatched member
 		`{"kind":"narrative","output":"csv"}`,                                                                         // missing member
@@ -101,5 +101,32 @@ func TestDocumentCreateHiddenWithoutLibrary(t *testing.T) {
 		[]byte(`{"kind":"narrative","narrative":{"format":"text","content":"hi"},"output":"csv"}`))
 	if err == nil {
 		t.Fatal("document_create ran without a library")
+	}
+}
+
+// TestDocumentCreatePDFSidecar checks a narrative converted to PDF saves both
+// the derived file and its name-paired source sidecar in the Library.
+func TestDocumentCreatePDFSidecar(t *testing.T) {
+	ctx := context.Background()
+	f := newRealFixture(t)
+	lib := library.New(f.loop.db)
+	f.loop.library = lib
+	out, mutating, err := f.loop.dispatchForConversation(ctx, f.conv, "document_create",
+		[]byte(`{"kind":"narrative","narrative":{"format":"markdown","content":"# Report\n\nbody"},"output":"pdf","title":"report"}`))
+	if err != nil || !mutating {
+		t.Fatalf("create pdf: %s %v %v", out, mutating, err)
+	}
+	for _, want := range []string{`"format":"pdf"`, "report.pdf", `"source_name":"report.md"`, `"source_file_id"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q: %s", want, out)
+		}
+	}
+	files, _ := lib.List(ctx, library.Visible{All: true}, 0, 20)
+	names := map[string]string{}
+	for _, file := range files {
+		names[file.Name] = file.Author
+	}
+	if names["report.pdf"] != library.AuthorAgent || names["report.md"] != library.AuthorAgent {
+		t.Fatalf("expected agent-authored report.pdf and report.md, got %v", names)
 	}
 }

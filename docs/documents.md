@@ -3,31 +3,33 @@
 `internal/documents` creates simple documents from bounded, typed input: the
 chat agent turns a narrative (Markdown or text), a workbook (typed cells) or a
 presentation (typed slides) into a file the user can download. This phase
-writes **Markdown, text and CSV**. PDF arrives in a later phase, then DOCX,
-XLSX and PPTX; asking for a format that is not built yet returns
-`ErrUnsupported`.
+writes **Markdown, text, CSV and PDF**. DOCX, XLSX and PPTX arrive in a later
+phase; asking for a format that is not built yet returns `ErrUnsupported`.
 
-The service is core Go, not a plugin. It is pure Go and standard library only
-in this phase: it never runs, opens or fetches anything, takes no path, URL or
-shell input, and writes no file to disk by itself. **The Library is the only
-file store**: generated files are saved into it as agent-added entries (see
-the chat tool below), and the service keeps no files of its own. Canonical
-sources, versions and document editing arrive with the Library's
-version-control tools in a later phase.
+The service is core Go, not a plugin. It never runs, opens or fetches
+anything, takes no path, URL or shell input, and writes no file to disk by
+itself. **The Library is the only file store**: generated files are saved into
+it as agent-added entries (see the chat tool below), and the service keeps no
+files of its own. Canonical sources, versions and document editing arrive
+with the Library's version-control tools in a later phase.
 
 ## Chat tool
 
 `document_create` (chat agent only, offered when the Library is available;
 workers get it in a later, opt-in phase) takes `kind` (narrative, workbook or
-presentation) with exactly one matching input, an `output` (markdown, text or
-csv), and optional `title`, `description` and `sheet`. It decodes strictly
-(unknown fields are refused), generates the file and saves it to the Library
-as an agent-added entry through the Library's writer; the bytes decide the
-stored type. The result returns the file ID, name, status, fidelity,
-projection rule, warnings and a `ref:file/ID` marker the agent puts alone on
-a line in its reply, with one short sentence naming the format and any loss.
-Refusals — invalid input, a no-op request, an unsupported format, formula
-cells — come back as feedback the model can fix, and nothing is written.
+presentation) with exactly one matching input, an `output` (markdown, text,
+csv or pdf), and optional `title`, `description` and `sheet`. It decodes
+strictly (unknown fields are refused), generates the file and saves it to the
+Library as an agent-added entry through the Library's writer; the bytes decide
+the stored type. When a narrative source is converted to PDF, the original is
+also saved alongside as a **sidecar** file paired by name (`report.pdf` with
+`report.md`), so the source stays editable next to the derived file. The
+result returns the file ID, name, status, fidelity, projection rule, warnings,
+the sidecar's ID and name when one was saved, and a `ref:file/ID` marker the
+agent puts alone on a line in its reply, with one short sentence naming the
+format and any loss. Refusals — invalid input, a no-op request, an unsupported
+format, formula cells — come back as feedback the model can fix, and nothing
+is written.
 
 ## Input model
 
@@ -81,6 +83,25 @@ projection was used and the result names the rule.
 - Presentation to Markdown or text: slides labelled, blocks in order; tables
   as pipe tables or ` | ` rows. Every block type is supported, so nothing is
   lost. A presentation does not project to CSV.
+- Any input to PDF: a paginated A4 text report. Narrative keeps its text whole
+  (Markdown markers stay visible, with a warning). Workbook and presentation
+  inputs become **content-only handouts** (rule `content-handout`): every
+  sheet or slide labelled, values and text in order, with a visible warning
+  that layout, styling and graphics are not rendered. Formula cells are
+  refused. PDFs carry at most 200 pages.
+
+## PDF engine and font
+
+PDF output uses `codeberg.org/go-pdf/fpdf` pinned at v0.12.0 (MIT licence;
+due diligence in the plan notes) and one embedded font, **DejaVu Sans**
+(`internal/documents/font/DejaVuSans.ttf`, embedded with `go:embed`; its
+permissive Bitstream Vera-derived licence is kept at
+`internal/documents/font/LICENSE` as the licence requires). DejaVu Sans covers
+Latin, Greek, Cyrillic, Arabic, Hebrew and many symbols; complex-script
+shaping is limited, and this coverage range is part of the format contract.
+Generated PDFs have a real text layer: the Library's converter extracts it, so
+generated PDFs are searchable like uploaded ones (covered by a round-trip
+test).
 
 ## CSV safety
 
@@ -103,11 +124,12 @@ own budget:
 | Presentation | 50 slides, 50 blocks/slide, 2,000 characters/block |
 | Table block | 50 rows, 50 columns |
 | Formula | depth 8, 16 operands |
+| PDF | 200 pages |
 | Generated output | 10 MiB |
 | Title / description | 255 / 1,000 UTF-8 bytes (the Library's rules) |
 
 Generated bytes are sniffed before being returned: text must be valid UTF-8
-with no NUL, and CSV must parse back.
+with no NUL, CSV must parse back, and PDF must start with `%PDF-`.
 
 ## Security rules
 
@@ -122,5 +144,7 @@ with no NUL, and CSV must parse back.
 
 `go test ./internal/documents` covers normal paths (each input kind with each
 output format), exact limits and over-limit refusals, failure paths (invalid
-UTF-8, mixed type fields, bad references, over-deep formulas) and the CSV
-neutralisation and quoting rules.
+UTF-8, mixed type fields, bad references, over-deep formulas), the CSV
+neutralisation and quoting rules, PDF generation (reports, handouts, page cap)
+and a PDF round-trip through the Library's converter. Opening generated files
+in real applications (a viewer for PDF) remains an owner-run check.

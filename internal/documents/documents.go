@@ -2,8 +2,8 @@
 // chat agent turns a narrative (Markdown or text), a workbook (typed cells) or
 // a presentation (typed slides) into a file the user can download.
 //
-// This phase writes Markdown, text and CSV. PDF arrives in a later phase,
-// then DOCX, XLSX and PPTX; asking for a format that is not built yet returns
+// This phase writes Markdown, text, CSV and PDF. DOCX, XLSX and PPTX arrive in
+// a later phase; asking for a format that is not built yet returns
 // ErrUnsupported.
 //
 // The input comes from a model, so it is untrusted. Every field is validated
@@ -35,6 +35,7 @@ const (
 	FormatMarkdown Format = "markdown"
 	FormatText     Format = "text"
 	FormatCSV      Format = "csv"
+	FormatPDF      Format = "pdf"
 )
 
 // Fidelity says how much of the input a result keeps.
@@ -207,6 +208,8 @@ func Extension(f Format) string {
 		return ".txt"
 	case FormatCSV:
 		return ".csv"
+	case FormatPDF:
+		return ".pdf"
 	}
 	return ""
 }
@@ -223,4 +226,20 @@ func FileName(title string, f Format) string {
 		name += ext
 	}
 	return name
+}
+
+// SidecarSource returns the narrative source to save alongside a converted
+// output, or nil when no sidecar applies. A sidecar is saved when a narrative
+// (Markdown or text) input is converted to a non-text format (PDF now; DOCX,
+// XLSX and PPTX in later phases): the original stays editable next to the
+// derived file, paired by name. Text-format outputs need no sidecar.
+func SidecarSource(in Input, out Format) *Narrative {
+	if in.Narrative == nil {
+		return nil
+	}
+	switch out {
+	case FormatPDF:
+		return in.Narrative
+	}
+	return nil
 }

@@ -3,6 +3,7 @@ module falco
 go 1.26.0
 
 require (
+	codeberg.org/go-pdf/fpdf v0.12.0
 	github.com/ledongthuc/pdf v0.0.0-20261209143936-5d80f2d4399e
 	github.com/pkg/sftp v1.13.13
 	github.com/tetratelabs/wazero v1.12.0

@@ -69,6 +69,21 @@ func (l *Loop) documentTool(ctx context.Context, name string, raw []byte) (any, 
 		out["note"] = "A file with exactly these bytes already exists, so nothing new was added."
 		out["existing_author"] = f.Author
 	}
+	// Save the original source alongside a converted format, paired by name,
+	// so it stays editable next to the derived file.
+	if src := documents.SidecarSource(in, res.Format); src != nil {
+		sf, sdup, serr := w.AddFileForAgent(ctx, documents.FileName(a.Title, src.Format), []byte(src.Content))
+		if serr != nil {
+			// The converted file is already saved; report the sidecar failure
+			// as an uncertain write so nothing claims nothing happened.
+			return nil, true, serr
+		}
+		out["source_file_id"] = sf.ID
+		out["source_name"] = sf.Name
+		if sdup {
+			out["source_note"] = "A file with exactly this source already exists; it was kept as is."
+		}
+	}
 	return out, true, nil
 }
 
