@@ -128,5 +128,36 @@ persisted enabled flag or metadata-derived role policy; the trusted constructor
 configuration, dispatcher approvals and worker scope are the eligibility
 boundary. No real services are connected.
 
+## Chat-agent skills for internal tools
+
+The chat agent (the orchestrator loop) has a separate skill path for its own
+internal tools. At startup `internal/app` seeds the bundled core skills
+(`CoreSkills`, currently `document-create`) into the same store with
+`SeedBundle`, and builds the loop with
+`orchestrator.WithSkills(store, map[skillID]tool)`, binding each skill ID to
+one internal orchestrator tool (`document-create` to `document_create`).
+`WithSkills` keeps only entries whose tool is a known internal tool name and
+drops every other entry, so skills for external or MCP tools can never be
+configured; if nothing valid remains, or the store is nil, `load_skill` is
+neither listed nor callable. `NewLoop` additionally requires the skills store
+to share the file-backed conversation database.
+
+With the option set, `tools()` offers `load_skill` and appends the available
+skill IDs to its description. Calling it with `{"skill_id":"document-create"}`
+returns the seeded core text and the user's preferences as separate fields; the
+reply is stored as the tool result like any other call, so context pruning can
+later replace it with a reload hint that points back to `load_skill` and the
+same `skill_id`. An unknown or unbound `skill_id` is a plain error. (On the
+worker side a loaded core is emitted as a subordinate developer instruction; the
+chat loop keeps the reply in the transcript as a tool result.) Workers never
+load these internal-tool skills; the worker path above is unchanged.
+
+Skills and help files are two different layers: a **skill** is a short set of
+always-on rules that enters the context when loaded, while a **help file** (a
+`help/…` ID in the same store, seeded separately by `internal/help`) is a
+longer reference document that the agent finds with search area `help` and reads
+on demand with `read_help` — see [help center](help-center.md). Help files are
+never injected as instructions.
+
 Run focused tests with
-`go test ./internal/skills ./internal/runner ./internal/tooldispatch ./internal/chatcompletions`.
+`go test ./internal/skills ./internal/runner ./internal/tooldispatch ./internal/chatcompletions ./internal/orchestrator`.

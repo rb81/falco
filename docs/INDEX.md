@@ -35,6 +35,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/filesdav` | Package filesdav implements a bounded WebDAV backend for trusted host code. | [filesdav](filesdav.md) |
 | `internal/filesftp` | Package filesftp provides pinned SFTP connections and bounded file operations for trusted host code. | [filesftp](filesftp.md) |
 | `internal/guardian` | Package guardian is a core service that judges material against a policy. | [guardian](guardian.md) |
+| `internal/help` | Package help bundles the internal help center: short, searchable reference files (format style guides and too… |  |
 | `internal/httpegress` | Package httpegress makes bounded HTTPS requests to explicitly approved destinations. |  |
 | `internal/inbox` | Package inbox stores ordered messages for conversations and workers. | [inbox](inbox.md) |
 | `internal/inference` | Package inference is Falco's inference adapter. | [inference](inference.md), [artifacts](artifacts.md) |
@@ -44,7 +45,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/mcpclient` | Package mcpclient is Falco's MCP adapter. | [cards](cards.md) |
 | `internal/memory` | Package memory is the agent's deliberate memory bank: short notes the owner asked it to keep, or that it chos… | [memory](memory.md) |
 | `internal/nowctx` | Package nowctx builds the short "current date, time and place" note that is sent to the model with every requ… |  |
-| `internal/orchestrator` | Package orchestrator exposes internal worker and result operations. | [orchestrator](orchestrator.md), [cards](cards.md), [memory](memory.md) |
+| `internal/orchestrator` | Package orchestrator exposes internal worker and result operations. | [orchestrator](orchestrator.md), [cards](cards.md), [help-center](help-center.md) |
 | `internal/pluginmeta` | Package pluginmeta parses and validates plugin metadata without running JavaScript. | [cards](cards.md) |
 | `internal/pluginpkg` | Package pluginpkg reads, checks and stages plugin packages that users add through the web page. | [cards](cards.md) |
 | `internal/pluginrt` | Package pluginrt runs single-file JavaScript plugins inside a contained QuickJS/WASI runtime. |  |
@@ -104,6 +105,7 @@ Names only; each file starts with a comment saying what it is for.
 | [WebDAV backend](filesdav.md) | `internal/filesdav` provides a standalone host-side WebDAV backend and a one-call wrapper for the generic `fi… |
 | [SFTP transport foundation](filesftp.md) | `internal/filesftp` establishes one approved SSH connection and opens only SFTP subsystems on it. |
 | [Guardian](guardian.md) | The guardian is a core service that checks material against a policy using a model the user chooses in Settin… |
+| [Help center](help-center.md) | The internal help center: bundled micro help files the agent searches on demand. |
 | [Outbound HTTPS egress](http-egress.md) | `internal/httpegress` is a standalone request adapter. |
 | [Message inbox](inbox.md) | Describes message delivery and internal conversation search. |
 | [Inference adapter](inference.md) | Package `internal/inference` sends chat requests to a model through an inference plugin (bundled: `openai-com… |

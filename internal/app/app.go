@@ -36,6 +36,7 @@ import (
 	"falco/internal/fileaccess"
 	"falco/internal/files"
 	"falco/internal/guardian"
+	"falco/internal/help"
 	"falco/internal/inbox"
 	"falco/internal/inference"
 	"falco/internal/instructions"
@@ -383,6 +384,15 @@ func New(ctx context.Context, o Options) (*App, error) {
 	// earlier version seeded; removing an unknown skill is harmless.
 	if err := skillStore.Remove(ctx, "worker-delegation"); err != nil {
 		return nil, fmt.Errorf("remove retired delegation skill: %w", err)
+	}
+	// Seed the bundled core skills (see core_skills.go) and the help center
+	// files, so the chat agent can load them by id with load_skill and read
+	// them on demand with read_help.
+	if err := skillStore.SeedBundle(ctx, CoreSkills()); err != nil {
+		return nil, fmt.Errorf("seed core skills: %w", err)
+	}
+	if err := help.Seed(ctx, skillStore); err != nil {
+		return nil, fmt.Errorf("seed help center: %w", err)
 	}
 	rt, err := newToolRuntime(ctx, ws, &routedExecutor{plugins: pluginStore, mcp: mcp, calendar: cal, channel: chn, files: a.files}, policy, skillStore, tools,
 		func(c context.Context, instanceID string) (string, error) {

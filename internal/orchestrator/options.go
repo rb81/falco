@@ -91,15 +91,32 @@ func WithWorkerUsage(source WorkerUsageSource) GatewayOption {
 type LoopOption func(*Loop)
 
 // WithSkills enables the load_skill tool. The map binds each loadable skill ID
-// to the internal tool it explains; every tool must be an internal orchestrator
-// tool, so skills for external or MCP tools can never be loaded here.
+// to the internal tool it explains. Only entries whose tool is a known
+// internal orchestrator tool (a name in internalTools, never load_skill itself)
+// are kept; every other entry is ignored, so skills for external or MCP tools
+// can never be loaded here. A map cannot repeat an ID, so one ID always maps
+// to exactly one tool. If store is nil or no valid entry remains, l.skills and
+// l.skillTools stay nil and load_skill is neither listed nor callable. NewLoop
+// still rejects a skills store that does not share the conversation database.
 func WithSkills(store *skills.Store, internalToolBySkill map[string]string) LoopOption {
 	return func(l *Loop) {
-		l.skills = store
-		l.skillTools = make(map[string]string, len(internalToolBySkill))
-		for id, tool := range internalToolBySkill {
-			l.skillTools[id] = tool
+		if store == nil {
+			return
 		}
+		valid := make(map[string]string, len(internalToolBySkill))
+		for id, tool := range internalToolBySkill {
+			// Only a skill that explains a known internal tool may ever be
+			// loaded here; anything else is dropped, never dispatched.
+			if id == "" || len(id) > skills.MaxIDBytes || tool == "load_skill" || findTool(tool) == nil {
+				continue
+			}
+			valid[id] = tool
+		}
+		if len(valid) == 0 {
+			return
+		}
+		l.skills = store
+		l.skillTools = valid
 	}
 }
 

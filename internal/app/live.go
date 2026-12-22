@@ -198,7 +198,10 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
 		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),
 		orchestrator.WithVoiceTextFunc(a.voiceInstruction),
-		orchestrator.WithAutopilot(a.autopilotOn, autopilot.Instruction))
+		orchestrator.WithAutopilot(a.autopilotOn, autopilot.Instruction),
+		// Bundled internal-tool skills (see core_skills.go) become loadable
+		// with load_skill; each skill ID is bound to its internal tool.
+		orchestrator.WithSkills(a.skills, map[string]string{documentCreateSkillID: "document_create"}))
 }
 
 // seenSet remembers which names were already reported, so a warning is shown once.

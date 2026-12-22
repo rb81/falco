@@ -246,7 +246,8 @@ func TestLoopToolsAndSkills(t *testing.T) {
 	}
 }
 
-// TestSkillsConfigurationRejectsExternalTools checks only internal tools can be bound.
+// TestSkillsConfigurationRejectsExternalTools checks that only internal tools
+// can be bound: entries for anything else are ignored and load_skill stays off.
 func TestSkillsConfigurationRejectsExternalTools(t *testing.T) {
 	ctx := context.Background()
 	gateway, _, path := optionFixture(t, Limits{MaxToolCalls: 20, MaxSeconds: 600})
@@ -264,8 +265,26 @@ func TestSkillsConfigurationRejectsExternalTools(t *testing.T) {
 		return ConversationTurn{Answer: "x"}, nil
 	})
 	for _, tool := range []string{"mcp_search", "load_skill", ""} {
-		if _, err := NewLoop(ctx, db, gateway, model, loopConfig(), WithSkills(store, map[string]string{"s": tool})); err == nil {
-			t.Fatalf("tool %q accepted", tool)
+		// An entry that is not an internal tool is ignored, not an error:
+		// with nothing valid left, load_skill is neither listed nor callable.
+		loop, err := NewLoop(ctx, db, gateway, model, loopConfig(), WithSkills(store, map[string]string{"s": tool}))
+		if err != nil {
+			t.Fatalf("tool %q: %v", tool, err)
+		}
+		if loop.skills != nil || loop.skillTools != nil {
+			t.Fatalf("tool %q enabled skills", tool)
+		}
+		tools, terr := loop.tools(ctx)
+		if terr != nil {
+			t.Fatal(terr)
+		}
+		for _, descriptor := range tools {
+			if descriptor.Name == "load_skill" {
+				t.Fatalf("tool %q: load_skill offered", tool)
+			}
+		}
+		if _, _, derr := loop.dispatch(ctx, "load_skill", []byte(`{"skill_id":"s"}`)); derr == nil {
+			t.Fatalf("tool %q: load_skill ran", tool)
 		}
 	}
 	// Without skills configured the tool is neither listed nor callable.
