@@ -40,6 +40,7 @@ func (l *Loop) documentTool(ctx context.Context, name string, raw []byte) (any, 
 		Title        string          `json:"title"`
 		Description  string          `json:"description"`
 		Sheet        string          `json:"sheet"`
+		Theme        string          `json:"theme"`
 	}
 	if err := decodeArgs(name, raw, &a); err != nil {
 		return nil, false, err
@@ -52,7 +53,7 @@ func (l *Loop) documentTool(ctx context.Context, name string, raw []byte) (any, 
 	if err != nil {
 		return nil, false, libraryFeedback{err}
 	}
-	created, err := documents.Create(ctx, in, documents.Format(a.Output), documents.Options{Sheet: a.Sheet},
+	created, err := documents.Create(ctx, in, documents.Format(a.Output), documents.Options{Sheet: a.Sheet, Theme: a.Theme, Title: a.Title},
 		documents.Meta{Title: a.Title, Description: a.Description}, librarySaver{w})
 	if err != nil {
 		var sidecar *documents.SidecarError

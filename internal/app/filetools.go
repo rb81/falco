@@ -55,6 +55,7 @@ func (t *workerFileTools) create(ctx context.Context, workerID string, args []by
 		Title        string          `json:"title"`
 		Description  string          `json:"description"`
 		Sheet        string          `json:"sheet"`
+		Theme        string          `json:"theme"`
 	}
 	if err := decodeStrictArgs(args, &a); err != nil {
 		return "", err
@@ -63,7 +64,7 @@ func (t *workerFileTools) create(ctx context.Context, workerID string, args []by
 	if err != nil {
 		return "", err
 	}
-	created, err := documents.Create(ctx, in, documents.Format(a.Output), documents.Options{Sheet: a.Sheet},
+	created, err := documents.Create(ctx, in, documents.Format(a.Output), documents.Options{Sheet: a.Sheet, Theme: a.Theme, Title: a.Title},
 		documents.Meta{Title: a.Title, Description: a.Description}, workerSaver{t: t, workerID: workerID})
 	if err != nil {
 		var sidecar *documents.SidecarError

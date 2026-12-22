@@ -156,6 +156,7 @@ type Block struct {
 	Text    string     `json:"text,omitempty"`    // title and paragraph blocks
 	Bullets []string   `json:"bullets,omitempty"` // bullets blocks
 	Table   [][]string `json:"table,omitempty"`   // table blocks: rows of text cells
+	Header  bool       `json:"header,omitempty"`  // table blocks: style row 1 as a header
 }
 
 // Meta is the title and description a created document carries. The limits are
@@ -170,6 +171,11 @@ type Options struct {
 	// Sheet names the sheet to export when a workbook has several sheets.
 	// Falco never picks a sheet silently.
 	Sheet string
+	// Theme names a preset from Themes ("" means the default). The PDF
+	// footer also shows Title, when set.
+	Theme string
+	// Title is the document title (from Meta), used in the PDF footer.
+	Title string
 }
 
 // Result is one generated file.
@@ -266,7 +272,7 @@ func SidecarFor(in Input, out Format) (*Sidecar, error) {
 		if out == FormatXLSX {
 			return nil, nil
 		}
-		data, err := generateXLSX(in.Workbook)
+		data, err := generateXLSX(in.Workbook, Themes[DefaultThemeName])
 		if err != nil {
 			return nil, err
 		}
@@ -275,7 +281,7 @@ func SidecarFor(in Input, out Format) (*Sidecar, error) {
 		if out == FormatPPTX {
 			return nil, nil
 		}
-		data, err := generatePPTX(in.Presentation)
+		data, err := generatePPTX(in.Presentation, Themes[DefaultThemeName])
 		if err != nil {
 			return nil, err
 		}

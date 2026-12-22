@@ -1,12 +1,14 @@
 // This file writes PPTX output with a bounded fixed-profile writer on
 // archive/zip and encoding/xml — no dependency (pptx-go was reviewed and
-// rejected for adoption). The profile is 16:9 content-only slides: a title
-// shape and stacked text shapes. Inline bold, italic and code render as
-// styled runs; bullets are real list bullets; tables render as monospace
-// rows so columns align. A presentation input is its native format; a
-// narrative projects one slide per heading section. Content that does not
-// fit a slide is refused, never shrunk or cut. Real-application opening
-// checks remain an owner-run gate.
+// rejected for adoption). The profile is 16:9 slides that use the layout's
+// real title and body placeholders (so Outline view and screen readers work),
+// with stacked text shapes for content, real a:tbl table objects (up to 10
+// columns; wider tables fall back to aligned text lines), real list bullets
+// and auto numbers, and hyperlinks. Inline bold, italic, code and
+// strikethrough render as styled runs in the theme's colours and fonts.
+// A presentation input is its native format; a narrative projects one slide
+// per heading section. Content that does not fit a slide is refused, never
+// shrunk or cut. Real-application opening checks remain an owner-run gate.
 package documents
 
 import (
@@ -14,16 +16,25 @@ import (
 	"strings"
 )
 
+// pptTableStyleID is the GUID of the table style defined in
+// ppt/tableStyles.xml (our own, so the look follows the theme; cell fills and
+// borders are set explicitly on top of it).
+const pptTableStyleID = "{8B7A2C1D-3F4E-4A5B-9C6D-1E2F3A4B5C6D}"
+
 // Slide geometry in EMU (914400 per inch), 16:9.
 const (
-	pptSlideCX   = 12192000
-	pptSlideCY   = 6858000
-	pptMarginX   = 457200   // 0.5 in
-	pptTextCX    = 11277600 // 12.33 in
-	pptTitleY    = 274638   // 0.3 in
-	pptTitleCY   = 822960   // 0.9 in
-	pptBodyY     = 1371600  // 1.5 in
-	pptFitBottom = 6400800  // 7.0 in: content must end above this
+	pptSlideCX     = 12192000
+	pptSlideCY     = 6858000
+	pptMarginX     = 457200   // 0.5 in
+	pptTextCX      = 11277600 // 12.33 in
+	pptTitleY      = 274638   // 0.3 in
+	pptTitleCY     = 822960   // 0.9 in
+	pptBodyY       = 1371600  // 1.5 in
+	pptFitBottom   = 6400800  // 7.0 in: content must end above this
+	pptMaxTableCols = 10      // wider tables render as aligned text lines
+	pptTableMarH   = 91440    // cell horizontal margin, EMU
+	pptTableMarV   = 45720    // cell vertical margin, EMU
+	pptTableMinCol = 685800   // 0.75 in minimum column width
 )
 
 // pptCharsPerLine estimates the characters that fit one line at a font size
@@ -41,15 +52,22 @@ func pptLineCY(size int) int {
 	return int(float64(size)/100*12700*1.2 + 0.5)
 }
 
+// pptTextWidthEMU estimates the width of text at a font size in EMU.
+func pptTextWidthEMU(text string, size int) int {
+	return int(float64(len([]rune(text))) * 0.5 * float64(size) / 100 * 12700)
+}
+
 // generatePPTX writes a presentation as a PPTX package in the fixed profile.
-func generatePPTX(p *Presentation) ([]byte, error) {
+func generatePPTX(p *Presentation, th Theme) ([]byte, error) {
 	slides := make([]string, len(p.Slides))
+	rels := make([]string, len(p.Slides))
 	for i, slide := range p.Slides {
-		xml, err := slideXML(p, i, slide)
+		xml, rel, err := slideXML(p, i, slide, th)
 		if err != nil {
 			return nil, err
 		}
 		slides[i] = xml
+		rels[i] = rel
 	}
 	parts := [][2]string{
 		{"[Content_Types].xml", pptContentTypes(len(slides))},
@@ -60,27 +78,31 @@ func generatePPTX(p *Presentation) ([]byte, error) {
 		{"ppt/slideMasters/_rels/slideMaster1.xml.rels", pptSlideMasterRels},
 		{"ppt/slideLayouts/slideLayout1.xml", pptSlideLayoutXML},
 		{"ppt/slideLayouts/_rels/slideLayout1.xml.rels", pptSlideLayoutRels},
-		{"ppt/theme/theme1.xml", pptThemeXML},
+		{"ppt/theme/theme1.xml", pptThemeXML(th)},
+		{"ppt/tableStyles.xml", pptTableStylesXML},
 	}
 	for i, slide := range slides {
 		name := fmt.Sprintf("ppt/slides/slide%d.xml", i+1)
 		parts = append(parts, [2]string{name, slide})
-		parts = append(parts, [2]string{fmt.Sprintf("ppt/slides/_rels/slide%d.xml.rels", i+1), pptSlideRels})
+		parts = append(parts, [2]string{fmt.Sprintf("ppt/slides/_rels/slide%d.xml.rels", i+1), rels[i]})
 	}
 	return zipPackage(parts)
 }
 
-// pptShape is one positioned text shape: its vertical slot and its txBody
-// inner XML (the a:p elements).
+// pptShape is one positioned element on a slide: a text shape, a table frame
+// or a rule, with its vertical slot.
 type pptShape struct {
 	y, cy int
-	body  string
+	xml   string
 }
 
-// slideXML builds one slide: the deck title on the first slide, then the
-// slide's blocks as stacked text shapes. Content that would run past the
-// bottom of the slide is refused with the slide named.
-func slideXML(p *Presentation, index int, slide Slide) (string, error) {
+// slideXML builds one slide and its relationships part. The slide title goes
+// in the layout's title placeholder (the deck title when the slide has none
+// on the first slide); the first text shape is the body placeholder; tables
+// are real graphicFrame objects. Content that would run past the bottom of
+// the slide is refused with the slide named.
+func slideXML(p *Presentation, index int, slide Slide, th Theme) (string, string, error) {
+	links := newLinkSet()
 	var shapes []pptShape
 	y := pptBodyY
 	fit := func(cy int) error {
@@ -89,80 +111,273 @@ func slideXML(p *Presentation, index int, slide Slide) (string, error) {
 		}
 		return nil
 	}
-	if index == 0 && p.Title != "" {
-		body := paragraphXML(parseInline(p.Title), 3200, true, false, false)
-		shapes = append(shapes, pptShape{y: pptTitleY, cy: pptTitleCY, body: body})
+	// The slide title: the slide's own title block, else the deck title on
+	// the first slide, else an empty placeholder (PowerPoint and screen
+	// readers still see a title slot).
+	titleText := ""
+	titleUsed := -1
+	for bi, block := range slide.Blocks {
+		if block.Type == BlockTitle {
+			titleText = block.Text
+			titleUsed = bi
+			break
+		}
 	}
-	for _, block := range slide.Blocks {
+	if titleText == "" && index == 0 && p.Title != "" {
+		titleText = p.Title
+	}
+	var titleRuns string
+	if titleText != "" {
+		titleRuns = pptxRuns(parseInline(titleText), int(th.SlideTitle*100), true, th, links)
+	} else {
+		titleRuns = `<a:r><a:rPr lang="en-US" dirty="0"/></a:r>`
+	}
+	shapes = append(shapes, pptShape{y: pptTitleY, cy: pptTitleCY, xml: pptTitleShapeXML(titleRuns)})
+	bodyPlaceholderUsed := false
+	addTextShape := func(cy int, body string) error {
+		if err := fit(cy); err != nil {
+			return err
+		}
+		ph := ""
+		if !bodyPlaceholderUsed {
+			ph = `<p:ph idx="1"/>`
+			bodyPlaceholderUsed = true
+		}
+		shapes = append(shapes, pptShape{y: y, cy: cy, xml: pptTextShapeXML(len(shapes)+2, y, cy, ph, body)})
+		y += cy
+		return nil
+	}
+	for bi, block := range slide.Blocks {
+		if bi == titleUsed {
+			// Already in the title placeholder. If the deck title also sits on
+			// this slide, keep it as the first body line.
+			if index == 0 && p.Title != "" && block.Text != p.Title {
+				spans := parseInline(p.Title)
+				cy := estimateCY(spans, int(th.SlideTitle*100)-400, 1) + pptLineCY(int(th.SlideTitle*100)-400)/2
+				if err := addTextShape(cy, paragraphXML(spans, int(th.SlideTitle*100)-400, true, th, links, paraOpts{spacing: true})); err != nil {
+					return "", "", err
+				}
+			}
+			continue
+		}
 		switch block.Type {
 		case BlockTitle:
 			spans := parseInline(block.Text)
-			cy := estimateCY(spans, 2800, 1) + pptLineCY(2800)/2
-			if err := fit(cy); err != nil {
-				return "", err
+			cy := estimateCY(spans, int(th.SlideTitle*100), 1) + pptLineCY(int(th.SlideTitle*100))/2
+			if err := addTextShape(cy, paragraphXML(spans, int(th.SlideTitle*100), true, th, links, paraOpts{spacing: true})); err != nil {
+				return "", "", err
 			}
-			shapes = append(shapes, pptShape{y: y, cy: cy, body: paragraphXML(spans, 2800, true, false, true)})
-			y += cy
 		case BlockParagraph:
 			spans := parseInline(block.Text)
-			cy := estimateCY(spans, 1800, 1) + pptLineCY(1800)/2
-			if err := fit(cy); err != nil {
-				return "", err
+			size := int(th.SlideBody * 100)
+			cy := estimateCY(spans, size, 1) + pptLineCY(size)/2
+			if err := addTextShape(cy, paragraphXML(spans, size, false, th, links, paraOpts{spacing: true})); err != nil {
+				return "", "", err
 			}
-			shapes = append(shapes, pptShape{y: y, cy: cy, body: paragraphXML(spans, 1800, false, false, true)})
-			y += cy
 		case BlockBullets:
 			var body strings.Builder
 			lines := 0
 			for _, bullet := range block.Bullets {
 				spans := parseInline(bullet)
-				lines += estimateLines(spans, 1800)
-				body.WriteString(bulletParagraphXML(spans, 1800))
+				lines += estimateLines(spans, int(th.SlideBody*100))
+				body.WriteString(paragraphXML(spans, int(th.SlideBody*100), false, th, links, paraOpts{bullet: true}))
 			}
-			cy := lines*pptLineCY(1800) + pptLineCY(1800)/2
-			if err := fit(cy); err != nil {
-				return "", err
+			size := int(th.SlideBody * 100)
+			cy := lines*pptLineCY(size) + pptLineCY(size)/2
+			if err := addTextShape(cy, body.String()); err != nil {
+				return "", "", err
 			}
-			shapes = append(shapes, pptShape{y: y, cy: cy, body: body.String()})
-			y += cy
 		case BlockTable:
-			var body strings.Builder
-			lines := 0
-			for _, row := range block.Table {
-				text := strings.Join(row, " | ")
-				lines += len(text)/pptCharsPerLine(1200) + 1
-				body.WriteString(monoParagraphXML(text, 1200))
+			t := &mdTable{header: block.Header, rows: block.Table}
+			if tableCols(block.Table) > pptMaxTableCols {
+				// Too wide for a real table on a slide: aligned text lines.
+				var body strings.Builder
+				lines := 0
+				size := int(th.SlideSmall * 100)
+				for _, row := range block.Table {
+					text := strings.Join(row, " | ")
+					lines += len(text)/pptCharsPerLine(size) + 1
+					body.WriteString(monoParagraphXML(text, size, th))
+				}
+				cy := lines*pptLineCY(size) + pptLineCY(size)/2
+				if err := addTextShape(cy, body.String()); err != nil {
+					return "", "", err
+				}
+			} else {
+				frame, cy, err := tableFrameXML(t, y, th, links, len(shapes)+2)
+				if err != nil {
+					return "", "", &FieldError{Field: fmt.Sprintf("presentation.slides[%d]", index), Problem: err.Error()}
+				}
+				if err := fit(cy); err != nil {
+					return "", "", err
+				}
+				shapes = append(shapes, pptShape{y: y, cy: cy, xml: frame})
+				y += cy
 			}
-			cy := lines*pptLineCY(1200) + pptLineCY(1200)/2
-			if err := fit(cy); err != nil {
-				return "", err
-			}
-			shapes = append(shapes, pptShape{y: y, cy: cy, body: body.String()})
-			y += cy
 		}
 	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
 	b.WriteString(`<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree>`)
 	b.WriteString(`<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`)
-	for i, s := range shapes {
-		fmt.Fprintf(&b, `<p:sp><p:nvSpPr><p:cNvPr id="%d" name="Text %d"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>`, i+2, i+1)
-		fmt.Fprintf(&b, `<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`, pptMarginX, s.y, pptTextCX, s.cy)
-		b.WriteString(`<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>`)
-		b.WriteString(s.body)
-		b.WriteString(`</p:txBody></p:sp>`)
+	for _, s := range shapes {
+		b.WriteString(s.xml)
 	}
 	b.WriteString(`</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`)
-	return b.String(), nil
+	return b.String(), pptSlideRels(links), nil
 }
 
-// spanText returns the plain text of spans, for line estimation.
-func spanText(spans []span) string {
-	var b strings.Builder
-	for _, s := range spans {
-		b.WriteString(s.text)
+// pptTitleShapeXML builds the slide's title placeholder shape.
+func pptTitleShapeXML(runs string) string {
+	return fmt.Sprintf(`<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p>%s</a:p></p:txBody></p:sp>`,
+		pptMarginX, pptTitleY, pptTextCX, pptTitleCY, runs)
+}
+
+// pptTextShapeXML builds one positioned text shape; ph is the placeholder
+// element ("<p:ph idx="1"/>") for the body placeholder, else "".
+func pptTextShapeXML(id, y, cy int, ph, body string) string {
+	return fmt.Sprintf(`<p:sp><p:nvSpPr><p:cNvPr id="%d" name="Text %d"/><p:cNvSpPr txBox="1"/><p:nvPr>%s</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>%s</p:txBody></p:sp>`,
+		id, id-1, ph, pptMarginX, y, pptTextCX, cy, body)
+}
+
+// tableFrameXML builds a real a:tbl table in a graphicFrame at y, returning
+// the XML and the frame's height in EMU. Column widths are content-weighted;
+// the header row is filled and bold; rows keep their height and the caller
+// refuses overflow.
+func tableFrameXML(t *mdTable, y int, th Theme, links *linkSet, id int) (string, int, error) {
+	rows := t.rows
+	cols := tableCols(rows)
+	if cols == 0 {
+		return "", 0, nil
 	}
-	return b.String()
+	size := int(th.SlideSmall * 100)
+	lineCY := pptLineCY(size)
+	// Content-weighted column widths across the full text width.
+	weights := make([]int, cols)
+	for ci := range weights {
+		weights[ci] = pptTableMinCol
+	}
+	for _, row := range rows {
+		for ci := 0; ci < cols && ci < len(row); ci++ {
+			if w := pptTextWidthEMU(row[ci], size) + 2*pptTableMarH; w > weights[ci] {
+				weights[ci] = w
+			}
+		}
+	}
+	total := 0
+	for _, w := range weights {
+		total += w
+	}
+	widths := make([]int, cols)
+	if total <= pptTextCX {
+		for ci := range widths {
+			widths[ci] = weights[ci] * pptTextCX / total
+		}
+	} else {
+		excess := total - pptTextCX
+		for ci := range widths {
+			widths[ci] = weights[ci]
+		}
+		for excess > 0 {
+			progressed := false
+			for ci := range widths {
+				if widths[ci] > pptTableMinCol && excess > 0 {
+					cut := widths[ci] - pptTableMinCol
+					if cut > excess {
+						cut = excess
+					}
+					widths[ci] -= cut
+					excess -= cut
+					progressed = true
+				}
+			}
+			if !progressed {
+				break
+			}
+		}
+	}
+	// Row heights from wrapped line estimates.
+	rowH := make([]int, len(rows))
+	cy := 0
+	for ri, row := range rows {
+		h := lineCY + 2*pptTableMarV
+		for ci := 0; ci < cols; ci++ {
+			cell := ""
+			if ci < len(row) {
+				cell = row[ci]
+			}
+			avail := widths[ci] - 2*pptTableMarH
+			lines := pptTextWidthEMU(cell, size)/avail + 1
+			if lh := lines*lineCY + 2*pptTableMarV; lh > h {
+				h = lh
+			}
+		}
+		rowH[ri] = h
+		cy += h
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="%d" name="Table %d"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>%s</a:tableStyleId></a:tblPr><a:tblGrid>`,
+		id, id-1, pptMarginX, y, pptTextCX, cy, pptTableStyleID)
+	for ci := 0; ci < cols; ci++ {
+		fmt.Fprintf(&b, `<a:gridCol w="%d"/>`, widths[ci])
+	}
+	b.WriteString(`</a:tblGrid>`)
+	for ri, row := range rows {
+		header := t.header && ri == 0
+		fmt.Fprintf(&b, `<a:tr h="%d">`, rowH[ri])
+		for ci := 0; ci < cols; ci++ {
+			cell := ""
+			if ci < len(row) {
+				cell = row[ci]
+			}
+			spans := parseInline(cell)
+			if header {
+				for i := range spans {
+					spans[i].bold = true
+				}
+			}
+			align := "l"
+			if ci < len(t.aligns) {
+				align = t.aligns[ci]
+			}
+			algn := ""
+			switch align {
+			case "c":
+				algn = ` algn="ctr"`
+			case "r":
+				algn = ` algn="r"`
+			}
+			fmt.Fprintf(&b, `<a:tc><a:txBody><a:bodyPr wrap="square" anchor="t" marL="%d" marR="%d" marT="%d" marB="%d"/><a:lstStyle/><a:p><a:pPr marL="0" indent="0"%s/>%s</a:p></a:txBody><a:tcPr marL="%d" marR="%d" marT="%d" marB="%d" anchor="t">`,
+				pptTableMarH, pptTableMarH, pptTableMarV, pptTableMarV, algn, pptxRuns(spans, size, false, th, links), pptTableMarH, pptTableMarH, pptTableMarV, pptTableMarV)
+			// Fill: header row accent-soft, banded body rows zebra.
+			if (header && th.TableHeaderFill && th.AccentSoft != "") || (!header && th.Zebra != "" && ri%2 == 1) {
+				fill := th.Zebra
+				if header {
+					fill = th.AccentSoft
+				}
+				fmt.Fprintf(&b, `<a:solidFill><a:srgbClr val="%s"/></a:solidFill>`, fill)
+			}
+			// Thin borders on every cell edge.
+			for _, edge := range []string{"lnL", "lnT", "lnR", "lnB"} {
+				fmt.Fprintf(&b, `<a:%s w="6350" cap="flat"><a:solidFill><a:srgbClr val="%s"/></a:solidFill></a:%s>`, edge, th.Border, edge)
+			}
+			b.WriteString(`</a:tcPr></a:tc>`)
+		}
+		b.WriteString(`</a:tr>`)
+	}
+	b.WriteString(`</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`)
+	return b.String(), cy, nil
+}
+
+// paraOpts controls one paragraph's pPr.
+type paraOpts struct {
+	bullet  bool // real bullet
+	ordered bool // auto number
+	lvl     int  // nesting level
+	task    string // "☒ " or "☐ " prefix instead of a bullet
+	quote   bool   // indented, muted
+	code    bool   // monospace
+	spacing bool   // space after the paragraph
 }
 
 // estimateLines estimates the wrapped line count of spans at a font size.
@@ -171,7 +386,11 @@ func estimateLines(spans []span, size int) int {
 	if text == "" {
 		return 1
 	}
-	return len(text)/pptCharsPerLine(size) + 1
+	lines := 0
+	for _, seg := range strings.Split(text, "\n") {
+		lines += len(seg)/pptCharsPerLine(size) + 1
+	}
+	return lines
 }
 
 // estimateCY estimates a shape's height: wrapped lines plus half a line of
@@ -181,9 +400,10 @@ func estimateCY(spans []span, size int, paras int) int {
 }
 
 // pptxRuns builds the run elements for inline spans at a font size
-// (hundredths of a point). Code spans use a monospace typeface the viewer
-// substitutes if absent.
-func pptxRuns(spans []span, size int, baseBold bool) string {
+// (hundredths of a point), in the theme's colours and fonts. Links get the
+// accent colour, an underline and an hlinkClick relationship; code uses the
+// mono typeface; strikethrough sets strike.
+func pptxRuns(spans []span, size int, baseBold bool, th Theme, links *linkSet) string {
 	var b strings.Builder
 	for _, s := range spans {
 		if s.text == "" {
@@ -196,63 +416,107 @@ func pptxRuns(spans []span, size int, baseBold bool) string {
 		if s.italic {
 			attrs += ` i="1"`
 		}
-		font := ""
-		if s.code {
-			font = `<a:latin typeface="Consolas"/>`
+		if s.strike {
+			attrs += ` strike="sngStrike"`
 		}
-		fmt.Fprintf(&b, `<a:r><a:rPr %s>%s</a:rPr><a:t>%s</a:t></a:r>`, attrs, font, xmlEscape(s.text))
+		font := fmt.Sprintf(`<a:latin typeface="%s"/>`, th.Sans)
+		color := th.Ink
+		if s.code {
+			font = fmt.Sprintf(`<a:latin typeface="%s"/>`, th.Mono)
+		}
+		if s.link != "" {
+			attrs += ` u="sng"`
+			color = th.Accent
+		}
+		var inner strings.Builder
+		fmt.Fprintf(&inner, `<a:solidFill><a:srgbClr val="%s"/></a:solidFill>%s`, color, font)
+		if s.link != "" {
+			fmt.Fprintf(&inner, `<a:hlinkClick r:id="%s"/>`, links.relID(s.link))
+		}
+		// Literal newlines become line breaks inside the run.
+		parts := strings.Split(s.text, "\n")
+		var text strings.Builder
+		for i, p := range parts {
+			if i > 0 {
+				text.WriteString("<a:br/>")
+			}
+			fmt.Fprintf(&text, `<a:t>%s</a:t>`, xmlEscape(p))
+		}
+		fmt.Fprintf(&b, `<a:r><a:rPr %s>%s</a:rPr>%s</a:r>`, attrs, inner.String(), text.String())
 	}
 	return b.String()
 }
 
-// paragraphXML builds one a:p for styled spans, with optional spacing after.
-func paragraphXML(spans []span, size int, bold, bullet, spacing bool) string {
+// paragraphXML builds one a:p for styled spans according to opts.
+func paragraphXML(spans []span, size int, baseBold bool, th Theme, links *linkSet, o paraOpts) string {
 	ppr := ""
-	if bullet {
-		ppr = `<a:pPr marL="285750" indent="-285750"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>`
-	} else if spacing {
+	switch {
+	case o.task != "":
+		ppr = `<a:pPr marL="285750" indent="-285750"><a:buNone/></a:pPr>`
+		spans = append([]span{{text: o.task}}, spans...)
+	case o.bullet:
+		ppr = fmt.Sprintf(`<a:pPr marL="%d" indent="-285750" lvl="%d"><a:buFont typeface="%s"/><a:buChar char="•"/></a:pPr>`, 285750*(o.lvl+1), o.lvl, th.Sans)
+	case o.ordered:
+		ppr = fmt.Sprintf(`<a:pPr marL="%d" indent="-285750" lvl="%d"><a:buAutoNum type="arabicPeriod"/></a:pPr>`, 285750*(o.lvl+1), o.lvl)
+	case o.quote:
+		ppr = `<a:pPr marL="571500"/>`
+	case o.code:
+		ppr = `<a:pPr marL="285750"/>`
+	case o.spacing:
 		ppr = `<a:pPr><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr>`
 	}
-	return "<a:p>" + ppr + pptxRuns(spans, size, bold) + "</a:p>"
+	if o.quote || o.code {
+		// Muted colour for quotes; mono for code.
+		styled := make([]span, len(spans))
+		for i, s := range spans {
+			styled[i] = s
+			if o.quote && s.link == "" {
+				styled[i].italic = true
+			}
+			if o.code {
+				styled[i].code = true
+			}
+		}
+		spans = styled
+	}
+	return "<a:p>" + ppr + pptxRuns(spans, size, baseBold, th, links) + "</a:p>"
 }
 
-// bulletParagraphXML builds one bulleted a:p for styled spans.
-func bulletParagraphXML(spans []span, size int) string {
-	return paragraphXML(spans, size, false, true, false)
-}
-
-// monoParagraphXML builds one a:p in a monospace typeface (table rows, so
-// the " | " separators align into columns).
-func monoParagraphXML(text string, size int) string {
-	return fmt.Sprintf(`<a:p><a:pPr><a:spcAft><a:spcPts val="200"/></a:spcAft></a:pPr><a:r><a:rPr lang="en-US" sz="%d" dirty="0"><a:latin typeface="Consolas"/></a:rPr><a:t>%s</a:t></a:r></a:p>`, size, xmlEscape(text))
+// monoParagraphXML builds one a:p in the theme's mono typeface (the fallback
+// for tables too wide for a real table object, so the " | " separators align).
+func monoParagraphXML(text string, size int, th Theme) string {
+	return fmt.Sprintf(`<a:p><a:pPr><a:spcAft><a:spcPts val="200"/></a:spcAft></a:pPr><a:r><a:rPr lang="en-US" sz="%d" dirty="0"><a:solidFill><a:srgbClr val="%s"/></a:solidFill><a:latin typeface="%s"/></a:rPr><a:t>%s</a:t></a:r></a:p>`, size, th.Ink, th.Mono, xmlEscape(text))
 }
 
 // narrativeToPPTX projects narrative content to slides: one slide per Markdown
 // heading section (rule heading-sections), or a single slide for plain text.
 // The projected deck is validated against the presentation limits before
 // generation, so oversized projections are refused with field errors.
-func narrativeToPPTX(n *Narrative) (Result, error) {
+func narrativeToPPTX(n *Narrative, th Theme) (Result, error) {
 	var pres *Presentation
+	var parseWarnings []string
 	if n.Format == FormatMarkdown {
-		pres = markdownToPresentation(n.Content)
+		pres, parseWarnings = markdownToPresentation(n.Content)
 	} else {
 		pres = &Presentation{Slides: []Slide{{Blocks: textBlocksToSlide(textBlocks(n.Content))}}}
 	}
 	if err := Validate(Input{Presentation: pres}); err != nil {
 		return Result{}, err
 	}
-	data, err := generatePPTX(pres)
+	data, err := generatePPTX(pres, th)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Format: FormatPPTX, Fidelity: FidelityProjected, Rule: "heading-sections",
-		Warnings: []string{"fixed-profile PPTX: one slide per heading section, text and tables only; inline bold, italic and code render, but links, images, transitions and layout are not preserved"}, Bytes: data}, nil
+	warnings := []string{"fixed-profile PPTX: one slide per heading section, real tables up to 10 columns, text lines beyond; links render; images, raw HTML, transitions and free layout are not preserved"}
+	warnings = append(warnings, parseWarnings...)
+	return Result{Format: FormatPPTX, Fidelity: FidelityProjected, Rule: "heading-sections", Warnings: warnings, Bytes: data}, nil
 }
 
 // markdownToPresentation builds a deck with one slide per heading section.
-// Content before the first heading forms its own slide.
-func markdownToPresentation(content string) *Presentation {
-	blocks := parseMarkdownBlocks(content)
+// Content before the first heading forms its own slide. Inline styling
+// survives through re-emitted Markdown in the block text.
+func markdownToPresentation(content string) (*Presentation, []string) {
+	blocks, warnings := parseMarkdown(content)
 	pres := &Presentation{}
 	var current *Slide
 	flush := func() {
@@ -261,32 +525,67 @@ func markdownToPresentation(content string) *Presentation {
 		}
 	}
 	for _, block := range blocks {
-		if strings.HasPrefix(block.kind, "h") {
+		if block.kind == "heading" {
 			flush()
-			current = &Slide{Blocks: []Block{{Type: BlockTitle, Text: block.text}}}
+			current = &Slide{Blocks: []Block{{Type: BlockTitle, Text: spansToMarkdown(block.spans)}}}
 			continue
 		}
 		if current == nil {
 			current = &Slide{}
 		}
-		current.Blocks = append(current.Blocks, mdBlockToBlock(block))
+		current.Blocks = append(current.Blocks, mdBlockToBlock(block)...)
 	}
 	flush()
 	if len(pres.Slides) == 0 {
 		pres.Slides = []Slide{{Blocks: []Block{{Type: BlockParagraph, Text: content}}}}
 	}
-	return pres
+	return pres, warnings
 }
 
-// mdBlockToBlock maps a parsed Markdown block to a slide block.
-func mdBlockToBlock(block mdBlock) Block {
+// mdBlockToBlock maps a parsed Markdown block to slide blocks.
+func mdBlockToBlock(block mdBlock) []Block {
 	switch block.kind {
-	case "bullets":
-		return Block{Type: BlockBullets, Bullets: block.bullets}
+	case "para":
+		return []Block{{Type: BlockParagraph, Text: spansToMarkdown(block.spans)}}
+	case "list":
+		var out []Block
+		for _, line := range listFlat(block.list, 0) {
+			if line.ordered {
+				// Ordered lists keep their numbers as literal prefixes.
+				out = append(out, Block{Type: BlockParagraph, Text: line.prefix() + spansToMarkdown(line.spans)})
+			} else {
+				text := spansToMarkdown(line.spans)
+				if line.task != nil {
+					text = line.prefix() + text
+				}
+				out = append(out, Block{Type: BlockBullets, Bullets: []string{text}})
+			}
+		}
+		if len(out) == 0 {
+			out = append(out, Block{Type: BlockParagraph, Text: ""})
+		}
+		return out
 	case "table":
-		return Block{Type: BlockTable, Table: block.table}
-	default:
-		return Block{Type: BlockParagraph, Text: block.text}
+		return []Block{{Type: BlockTable, Table: block.table.rows, Header: block.table.header}}
+	case "quote":
+		var paras []string
+		for _, child := range block.blocks {
+			if child.kind == "para" || child.kind == "heading" {
+				paras = append(paras, spansToMarkdown(child.spans))
+			}
+		}
+		if len(paras) == 0 {
+			return nil
+		}
+		return []Block{{Type: BlockParagraph, Text: strings.Join(paras, "\n")}}
+	case "code":
+		var out []Block
+		for _, line := range strings.Split(spanText(block.spans), "\n") {
+			out = append(out, Block{Type: BlockParagraph, Text: "`" + line + "`"})
+		}
+		return out
+	default: // hr and anything else structural: not represented on a slide
+		return nil
 	}
 }
 
@@ -294,12 +593,14 @@ func mdBlockToBlock(block mdBlock) Block {
 func textBlocksToSlide(blocks []mdBlock) []Block {
 	out := make([]Block, 0, len(blocks))
 	for _, block := range blocks {
-		out = append(out, mdBlockToBlock(block))
+		out = append(out, mdBlockToBlock(block)...)
 	}
 	return out
 }
 
-// Fixed package parts for the PPTX writer.
+// Fixed package parts for the PPTX writer. The slide layout carries a real
+// title placeholder and a body placeholder so slides work in Outline view
+// and with screen readers.
 const pptRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`
 
@@ -310,16 +611,44 @@ const pptSlideMasterRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>`
 
 const pptSlideLayoutXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="274638"/><a:ext cx="11277600" cy="822960"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Content 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="1371600"/><a:ext cx="11277600" cy="5029200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`
 
 const pptSlideLayoutRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`
 
-const pptSlideRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`
+// pptSlideRels builds one slide's relationships: the layout, then one external
+// relationship per collected hyperlink.
+func pptSlideRels(links *linkSet) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
+	b.WriteString(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`)
+	for i, u := range links.urls {
+		fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="%s" TargetMode="External"/>`, 10+i, xmlEscape(u))
+	}
+	b.WriteString(`</Relationships>`)
+	return b.String()
+}
 
-const pptThemeXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Falco"><a:themeElements><a:clrScheme name="Falco"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F1F1F"/></a:dk2><a:lt2><a:srgbClr val="F2F2F2"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="Falco"><a:majorFont><a:latin typeface="DejaVu Sans"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="DejaVu Sans"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Falco"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`
+// pptThemeXML builds the theme part from the document theme: ink text, white
+// background, the accent colour for accent1 and links, the theme font.
+func pptThemeXML(th Theme) string {
+	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n" +
+		`<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Falco"><a:themeElements><a:clrScheme name="Falco">` +
+		fmt.Sprintf(`<a:dk1><a:srgbClr val="%s"/></a:dk1><a:lt1><a:srgbClr val="%s"/></a:lt1><a:dk2><a:srgbClr val="%s"/></a:dk2><a:lt2><a:srgbClr val="%s"/></a:lt2>`, th.Ink, th.Paper, th.Ink, orWhite(th.Zebra, th.Paper)) +
+		fmt.Sprintf(`<a:accent1><a:srgbClr val="%s"/></a:accent1><a:accent2><a:srgbClr val="%s"/></a:accent2><a:accent3><a:srgbClr val="%s"/></a:accent3><a:accent4><a:srgbClr val="%s"/></a:accent4><a:accent5><a:srgbClr val="%s"/></a:accent5><a:accent6><a:srgbClr val="%s"/></a:accent6><a:hlink><a:srgbClr val="%s"/></a:hlink><a:folHlink><a:srgbClr val="%s"/></a:folHlink>`,
+			th.Accent, th.Muted, th.Muted, th.Muted, th.Muted, th.Muted, th.Accent, th.Muted) +
+		`</a:clrScheme>` +
+		fmt.Sprintf(`<a:fontScheme name="Falco"><a:majorFont><a:latin typeface="%s"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="%s"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>`, th.Sans, th.Sans) +
+		`<a:fmtScheme name="Falco"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`
+}
+
+// orWhite returns hex when non-empty, else the paper colour.
+func orWhite(hex, paper string) string {
+	if hex == "" {
+		return paper
+	}
+	return hex
+}
 
 // pptContentTypes builds the content-types part for a deck of n slides.
 func pptContentTypes(n int) string {
@@ -330,6 +659,7 @@ func pptContentTypes(n int) string {
 	b.WriteString(`<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>`)
 	b.WriteString(`<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>`)
 	b.WriteString(`<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>`)
+	b.WriteString(`<Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>`)
 	for i := 1; i <= n; i++ {
 		fmt.Fprintf(&b, `<Override PartName="/ppt/slides/slide%d.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`, i)
 	}
@@ -357,6 +687,13 @@ func pptPresentationRels(n int) string {
 	for i := 1; i <= n; i++ {
 		fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide%d.xml"/>`, i+1, i)
 	}
+	b.WriteString(`<Relationship Id="rId100" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/>`)
 	b.WriteString(`</Relationships>`)
 	return b.String()
 }
+
+// pptTableStylesXML defines the one table style our decks reference: empty
+// base formatting (cells carry explicit fills and borders), with the header
+// row and banding flags on.
+const pptTableStylesXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:tableStyleLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="` + pptTableStyleID + `"><p:tableStyle styleId="` + pptTableStyleID + `" firstRow="1" bandRow="1"><a:wholeTbl><a:tblPr/><a:tcPr/></a:wholeTbl></p:tableStyle></p:tableStyleLst>`

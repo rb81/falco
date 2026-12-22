@@ -8,7 +8,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"io"
+	"path"
+	"strings"
 )
 
 // zipPackage writes the named parts into an in-memory ZIP archive, first part
@@ -55,4 +59,79 @@ func xmlEscape(s string) string {
 		return ""
 	}
 	return buf.String()
+}
+
+// checkZipPackage verifies a generated Office package beyond the required
+// part: every XML part must be well-formed, and every part must have a content
+// type (a Default extension or an Override), so strict consumers accept the
+// file. It runs on DOCX, XLSX and PPTX output before the bytes are returned.
+func checkZipPackage(data []byte) error {
+	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return err
+	}
+	defaults := map[string]bool{}
+	overrides := map[string]bool{}
+	for _, f := range r.File {
+		if f.Name != "[Content_Types].xml" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		content, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return err
+		}
+		var ct struct {
+			Defaults  []struct{ Extension string `xml:"Extension,attr"` } `xml:"Default"`
+			Overrides []struct{ PartName  string `xml:"PartName,attr"` }  `xml:"Override"`
+		}
+		if err := xml.Unmarshal(content, &ct); err != nil {
+			return errors.New("the content-types part is not well-formed XML")
+		}
+		for _, d := range ct.Defaults {
+			defaults[strings.ToLower(d.Extension)] = true
+		}
+		for _, o := range ct.Overrides {
+			overrides[o.PartName] = true
+		}
+	}
+	if len(defaults) == 0 && len(overrides) == 0 {
+		return errors.New("the package declares no content types")
+	}
+	for _, f := range r.File {
+		name := f.Name
+		if name == "[Content_Types].xml" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(name, ".xml") || strings.HasSuffix(name, ".rels") {
+			dec := xml.NewDecoder(rc)
+			for {
+				_, err := dec.Token()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					rc.Close()
+					return fmt.Errorf("part %s is not well-formed XML: %w", name, err)
+				}
+			}
+		}
+		rc.Close()
+		if overrides["/"+name] {
+			continue
+		}
+		ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
+		if !defaults[ext] {
+			return fmt.Errorf("part %s has no content type", name)
+		}
+	}
+	return nil
 }

@@ -83,11 +83,12 @@ func TestGeneratePDFHandouts(t *testing.T) {
 
 func TestRenderPDFPageCap(t *testing.T) {
 	// Directly exercise the page cap: more ops than fit in MaxPDFPages.
+	th := Themes[DefaultThemeName]
 	ops := make([]pdfOp, 0, MaxPDFPages*60)
 	for i := 0; i < MaxPDFPages*60; i++ {
-		ops = append(ops, pdfOp{kind: "text", spans: plainSpan(strings.Repeat("line ", 10)), size: pdfBodySize})
+		ops = append(ops, pdfOp{kind: "text", spans: plainSpan(strings.Repeat("line ", 10)), size: th.Body})
 	}
-	if _, err := renderPDF(ops); err == nil {
+	if _, err := renderPDF(ops, th, ""); err == nil {
 		t.Fatal("over-page-cap PDF accepted")
 	}
 }
