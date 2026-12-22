@@ -6,6 +6,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -160,6 +161,24 @@ func (m *workerModel) Next(ctx context.Context, req runner.Request) (runner.Turn
 			req.Definition.Instructions += m.tools.Describe(ctx, req.Definition.Tools, room)
 		}
 		req.ToolSchemas = m.tools.Schemas(ctx, req.Definition.Tools)
+	}
+	// Core file tools are documented by the runner, not by external bindings.
+	hasFileTools := false
+	for _, name := range []string{runner.DocumentCreateTool, runner.EditFileLinesTool, runner.ReadFileLinesTool} {
+		for _, tool := range req.Definition.Tools {
+			if tool == name {
+				hasFileTools = true
+				if req.ToolSchemas == nil {
+					req.ToolSchemas = map[string]json.RawMessage{}
+				}
+				req.ToolSchemas[name] = runner.FileToolSchemas[name]
+			}
+		}
+	}
+	if hasFileTools {
+		if room := maxWorkerInstructionBytes - len(req.Definition.Instructions); room > 0 {
+			req.Definition.Instructions += runner.FileToolsDoc
+		}
 	}
 	req = m.withFiles(ctx, req)
 	if req.WorkerID != "" {

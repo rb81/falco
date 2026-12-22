@@ -200,6 +200,8 @@ type LibraryReader interface {
 	Search(ctx context.Context, v library.Visible, query string, offset, limit int, mode string) (library.Page, error)
 	SearchItems(ctx context.Context, v library.Visible, query string, offset, limit int, mode string) (library.Page, error)
 	Read(ctx context.Context, v library.Visible, id string, start, count int) (library.ReadPage, error)
+	// ReadLines returns a 1-based line range of a text file's original content.
+	ReadLines(ctx context.Context, v library.Visible, id string, start, count int) (library.LinePage, error)
 	ListForAgent(ctx context.Context, v library.Visible, offset, limit int) (library.ListPage, error)
 }
 

@@ -415,6 +415,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		}
 		return out, nil
 	})
+	run.SetFileTools(&workerFileTools{library: a.Library, workers: ws, created: map[string]map[string]bool{}})
 	a.runner = run
 	rt.runner = run
 	summaries, err := ctxprune.NewSQLStore(ctx, db)

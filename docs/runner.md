@@ -131,6 +131,21 @@ that already holds a tool called `read_result` fails. Workers without tools
 get no `read_result`. When context pruning drops an old result, the
 placeholder tells the worker to use `read_result` to bring it back.
 
+## Core file tools
+
+A worker that has tools also gets three reserved file tools when the
+application supplies the backing: `document_create` (generate a document and
+save it to the Library, through the same flow as the chat agent's tool,
+including the PDF source sidecar), `edit_file_lines` (targeted line rewrites
+and deletions on a text file) and `read_file_lines` (a 1-based line range of
+a text file's original content). A worker may read or edit only files handed
+to it at spawn or files it created itself; a file the agent added changes at
+once, and any other file files an approval request that waits for the owner.
+Workers get no delete tool: deletion stays with the chat agent. The names are
+reserved like `read_result`: a worker scope that lists one fails, and without
+the application backing the tools are not offered. See
+[documents](documents.md) for the input model and limits.
+
 ## Tool budget and wrap-up
 
 Each request tells the model how many tool calls are left, and asks it to

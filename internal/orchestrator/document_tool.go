@@ -1,8 +1,9 @@
 // This file runs the chat agent's document_create tool: it validates a typed
 // document input, generates one file with internal/documents and saves it to
-// the Library as a file the agent added. The Library is the only file store:
-// the document service keeps no files of its own. Mistakes the model can
-// correct come back as feedback; a saved file is reported with its ref marker.
+// the Library as a file the agent added, through the shared create flow in
+// documents.Create. The Library is the only file store: the document service
+// keeps no files of its own. Mistakes the model can correct come back as
+// feedback; a saved file is reported with its ref marker.
 package orchestrator
 
 import (
@@ -15,8 +16,20 @@ import (
 	"falco/internal/documents"
 )
 
-// documentTool runs document_create. The write is mutating once generation
-// succeeded; refusals before that are feedback the model can act on.
+// librarySaver adapts the Library writer to documents.Saver.
+type librarySaver struct{ w LibraryWriter }
+
+func (s librarySaver) Save(ctx context.Context, name string, data []byte) (documents.SavedFile, error) {
+	f, dup, err := s.w.AddFileForAgent(ctx, name, data)
+	if err != nil {
+		return documents.SavedFile{}, err
+	}
+	return documents.SavedFile{ID: f.ID, Name: f.Name, Status: f.Status, Author: f.Author, Duplicate: dup}, nil
+}
+
+// documentTool runs document_create through the shared create flow. The write
+// is mutating once generation succeeded; refusals before that are feedback the
+// model can act on.
 func (l *Loop) documentTool(ctx context.Context, name string, raw []byte) (any, bool, error) {
 	var a struct {
 		Kind         string          `json:"kind"`
@@ -35,62 +48,54 @@ func (l *Loop) documentTool(ctx context.Context, name string, raw []byte) (any, 
 	if w == nil {
 		return nil, false, errors.New("unauthorized internal operation")
 	}
-	in, err := documentInput(a.Kind, a.Narrative, a.Workbook, a.Presentation)
+	in, err := ParseDocumentInput(a.Kind, a.Narrative, a.Workbook, a.Presentation)
 	if err != nil {
 		return nil, false, libraryFeedback{err}
 	}
-	if err := documents.ValidateMeta(documents.Meta{Title: a.Title, Description: a.Description}); err != nil {
-		return nil, false, libraryFeedback{err}
-	}
-	res, err := documents.Generate(in, documents.Format(a.Output), documents.Options{Sheet: a.Sheet})
+	created, err := documents.Create(ctx, in, documents.Format(a.Output), documents.Options{Sheet: a.Sheet},
+		documents.Meta{Title: a.Title, Description: a.Description}, librarySaver{w})
 	if err != nil {
+		var sidecar *documents.SidecarError
+		if errors.As(err, &sidecar) {
+			// The converted file is saved; report the partial write honestly.
+			return nil, true, err
+		}
 		return documentFailure(err)
 	}
-	f, dup, err := w.AddFileForAgent(ctx, documents.FileName(a.Title, res.Format), res.Bytes)
-	if err != nil {
-		return libraryWriteFailure(err)
-	}
 	out := map[string]any{
-		"file_id":  f.ID,
-		"name":     f.Name,
-		"status":   f.Status,
-		"format":   string(res.Format),
-		"fidelity": string(res.Fidelity),
-		"marker":   fmt.Sprintf("![Library file](ref:file/%s)", f.ID),
+		"file_id":  created.File.ID,
+		"name":     created.File.Name,
+		"status":   created.File.Status,
+		"format":   string(created.Format),
+		"fidelity": string(created.Fidelity),
+		"marker":   fmt.Sprintf("![Library file](ref:file/%s)", created.File.ID),
 		"note":     "Saved to the Library, marked as added by you; it is indexed in the background. Put the marker alone on a line in your reply, with one short sentence naming the format and any loss.",
 	}
-	if res.Rule != "" {
-		out["projection_rule"] = res.Rule
+	if created.Rule != "" {
+		out["projection_rule"] = created.Rule
 	}
-	if len(res.Warnings) > 0 {
-		out["warnings"] = res.Warnings
+	if len(created.Warnings) > 0 {
+		out["warnings"] = created.Warnings
 	}
-	if dup {
+	if created.File.Duplicate {
 		out["note"] = "A file with exactly these bytes already exists, so nothing new was added."
-		out["existing_author"] = f.Author
+		out["existing_author"] = created.File.Author
 	}
-	// Save the original source alongside a converted format, paired by name,
-	// so it stays editable next to the derived file.
-	if src := documents.SidecarSource(in, res.Format); src != nil {
-		sf, sdup, serr := w.AddFileForAgent(ctx, documents.FileName(a.Title, src.Format), []byte(src.Content))
-		if serr != nil {
-			// The converted file is already saved; report the sidecar failure
-			// as an uncertain write so nothing claims nothing happened.
-			return nil, true, serr
-		}
-		out["source_file_id"] = sf.ID
-		out["source_name"] = sf.Name
-		if sdup {
+	if created.Source != nil {
+		out["source_file_id"] = created.Source.ID
+		out["source_name"] = created.Source.Name
+		if created.Source.Duplicate {
 			out["source_note"] = "A file with exactly this source already exists; it was kept as is."
 		}
 	}
 	return out, true, nil
 }
 
-// documentInput builds the input union from the member named by kind,
-// decoding it strictly: unknown fields are refused, and a member that does
-// not match kind is an error rather than silently ignored.
-func documentInput(kind string, narrative, workbook, presentation json.RawMessage) (documents.Input, error) {
+// ParseDocumentInput builds the input union from tool arguments, decoding the
+// named member strictly: unknown fields are refused, and a member that does
+// not match kind is an error rather than silently ignored. Shared by the chat
+// agent's tool and the workers' file tools so both follow one flow.
+func ParseDocumentInput(kind string, narrative, workbook, presentation json.RawMessage) (documents.Input, error) {
 	var in documents.Input
 	members := map[string]json.RawMessage{
 		"narrative":    narrative,

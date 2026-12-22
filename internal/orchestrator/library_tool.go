@@ -19,6 +19,8 @@ type LibraryWriter interface {
 	// AddFileForAgent saves a generated file of any supported format.
 	AddFileForAgent(ctx context.Context, name string, data []byte) (library.File, bool, error)
 	EditForAgent(ctx context.Context, id, name, text string) (library.AgentEditResult, error)
+	// EditLinesForAgent applies targeted line rewrites and deletions.
+	EditLinesForAgent(ctx context.Context, id string, edits []library.LineEdit) (library.AgentEditResult, error)
 	DeleteForAgent(ctx context.Context, id string) (library.AgentDeleteResult, error)
 }
 

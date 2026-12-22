@@ -167,12 +167,19 @@ func (s *Store) EditForAgent(ctx context.Context, id, name, text string) (AgentE
 	if name != "" {
 		name = agentName(name)
 	}
+	return s.fileEditRequest(ctx, f, name, data)
+}
+
+// fileEditRequest files (or replaces) the pending edit request for a file the
+// agent did not add, holding the proposed name and text for the owner. One
+// request per file; a newer one replaces the older.
+func (s *Store) fileEditRequest(ctx context.Context, f File, name string, data []byte) (AgentEditResult, error) {
 	if err := s.sweepRequests(ctx); err != nil {
 		return AgentEditResult{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var existing int64
-	err = s.db.QueryRowContext(ctx, `SELECT id FROM library_delete_requests WHERE file_id = ? AND kind = 'edit' AND status = 'pending'`, id).Scan(&existing)
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM library_delete_requests WHERE file_id = ? AND kind = 'edit' AND status = 'pending'`, f.ID).Scan(&existing)
 	switch {
 	case err == nil:
 		if _, err := s.db.ExecContext(ctx, `UPDATE library_delete_requests SET new_name = ?, content = ?, file_name = ?, created_at = ? WHERE id = ?`,
@@ -192,7 +199,7 @@ func (s *Store) EditForAgent(ctx context.Context, id, name, text string) (AgentE
 		return AgentEditResult{}, ErrTooManyRequests
 	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO library_delete_requests(file_id, file_name, kind, new_name, content, status, created_at) VALUES (?, ?, 'edit', ?, ?, 'pending', ?)`,
-		id, f.Name, name, data, now)
+		f.ID, f.Name, name, data, now)
 	if err != nil {
 		return AgentEditResult{}, fmt.Errorf("edit library file: %w", err)
 	}

@@ -15,21 +15,44 @@ with the Library's version-control tools in a later phase.
 
 ## Chat tool
 
-`document_create` (chat agent only, offered when the Library is available;
-workers get it in a later, opt-in phase) takes `kind` (narrative, workbook or
-presentation) with exactly one matching input, an `output` (markdown, text,
-csv or pdf), and optional `title`, `description` and `sheet`. It decodes
-strictly (unknown fields are refused), generates the file and saves it to the
-Library as an agent-added entry through the Library's writer; the bytes decide
-the stored type. When a narrative source is converted to PDF, the original is
-also saved alongside as a **sidecar** file paired by name (`report.pdf` with
-`report.md`), so the source stays editable next to the derived file. The
-result returns the file ID, name, status, fidelity, projection rule, warnings,
-the sidecar's ID and name when one was saved, and a `ref:file/ID` marker the
-agent puts alone on a line in its reply, with one short sentence naming the
-format and any loss. Refusals — invalid input, a no-op request, an unsupported
-format, formula cells — come back as feedback the model can fix, and nothing
-is written.
+`document_create` (offered when the Library is available) takes `kind`
+(narrative, workbook or presentation) with exactly one matching input, an
+`output` (markdown, text, csv or pdf), and optional `title`, `description`
+and `sheet`. It decodes strictly (unknown fields are refused), generates the
+file and saves it to the Library as an agent-added entry through the Library's
+writer; the bytes decide the stored type. When a narrative source is
+converted to PDF, the original is also saved alongside as a **sidecar** file
+paired by name (`report.pdf` with `report.md`), so the source stays editable
+next to the derived file. The result returns the file ID, name, status,
+fidelity, projection rule, warnings, the sidecar's ID and name when one was
+saved, and a `ref:file/ID` marker the agent puts alone on a line in its
+reply, with one short sentence naming the format and any loss. Refusals —
+invalid input, a no-op request, an unsupported format, formula cells — come
+back as feedback the model can fix, and nothing is written.
+
+## Line tools
+
+`read_file_lines` returns a 1-based line range of a text file's original
+content (text, Markdown and CSV files only; other formats are refused), with
+line numbers and the total count. `edit_file_lines` applies targeted changes:
+each edit is `{"line":N,"text":"..."}` to rewrite line N or
+`{"delete_from":N,"delete_to":M}` to delete lines N to M, at most 100 edits,
+with line numbers referring to the file as it is now. A line may not be
+rewritten twice or both rewritten and deleted, delete ranges may not overlap,
+and the result must keep at least one line. Edits follow the Library's
+ownership rules: a file the agent added changes at once and is indexed again;
+any other file files an approval request holding the proposed text, and
+nothing changes until the owner approves. A range whose text exceeds 24 KiB
+is refused, never cut short.
+
+## Worker file tools
+
+Workers with tools get the same three capabilities as reserved core tools
+(`document_create`, `edit_file_lines`, `read_file_lines`), dispatched through
+the runner to the application, which enforces the rules above. A worker may
+read or edit only files handed to it at spawn or files it created itself.
+Workers get no delete tool: deletion stays with the chat agent. See
+[runner](runner.md) for the gating and reservation rules.
 
 ## Input model
 
