@@ -84,16 +84,31 @@ func TestRenderPDFPageCap(t *testing.T) {
 	}
 }
 
-func TestSidecarSource(t *testing.T) {
+func TestSidecarFor(t *testing.T) {
 	n := narrativeIn(FormatMarkdown, "# Hi")
-	if SidecarSource(n, FormatPDF) == nil {
-		t.Fatal("narrative to PDF should have a sidecar source")
+	// Narrative converted to a non-text format keeps its source.
+	sc, err := SidecarFor(n, FormatPDF)
+	if err != nil || sc == nil || sc.Format != FormatMarkdown {
+		t.Fatalf("narrative to PDF sidecar: %+v %v", sc, err)
 	}
-	if SidecarSource(n, FormatCSV) != nil {
+	// Text-format outputs need no sidecar.
+	if sc, _ := SidecarFor(n, FormatCSV); sc != nil {
 		t.Fatal("text-format output should not have a sidecar")
 	}
-	if SidecarSource(Input{Workbook: validWorkbook()}, FormatPDF) != nil {
-		t.Fatal("workbook input should not have a sidecar yet")
+	// A workbook converted to PDF gets a native XLSX sidecar; to XLSX itself, none.
+	wb := Input{Workbook: validWorkbook()}
+	sc, err = SidecarFor(wb, FormatPDF)
+	if err != nil || sc == nil || sc.Format != FormatXLSX || !zipHasPart(sc.Bytes, "xl/workbook.xml") {
+		t.Fatalf("workbook to PDF sidecar: %+v %v", sc, err)
+	}
+	if sc, _ := SidecarFor(wb, FormatXLSX); sc != nil {
+		t.Fatal("workbook to XLSX is the source itself; no sidecar")
+	}
+	// A presentation converted to PDF gets a native PPTX sidecar.
+	pr := Input{Presentation: validPresentation()}
+	sc, err = SidecarFor(pr, FormatPDF)
+	if err != nil || sc == nil || sc.Format != FormatPPTX || !zipHasPart(sc.Bytes, "ppt/presentation.xml") {
+		t.Fatalf("presentation to PDF sidecar: %+v %v", sc, err)
 	}
 }
 

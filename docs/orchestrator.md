@@ -100,7 +100,7 @@ before its final answer.
 | `write_library` | `name`, `content` (text or Markdown, up to 30,000 characters); adds a file marked as the agent's |
 | `edit_library` | `file_id`, `content`, optional `name`; only for files the agent added |
 | `delete_library` | `file_id`; at once for the agent's own files, otherwise an owner approval request (see [library](library.md)) |
-| `document_create` | `kind` plus exactly one input (`narrative`, `workbook` or `presentation`), `output` (`markdown`, `text`, `csv`, `pdf`), optional `title`, `description`, `sheet`; generates a document and saves it to the Library as the agent's, with a name-paired source sidecar when a narrative is converted to PDF (see [documents](documents.md)) |
+| `document_create` | `kind` plus exactly one input (`narrative`, `workbook` or `presentation`), `output` (`markdown`, `text`, `csv`, `pdf`, `docx`, `xlsx`, `pptx`), optional `title`, `description`, `sheet`; generates a document and saves it to the Library as the agent's, with a name-paired source sidecar when a source is converted to a non-text format (see [documents](documents.md)) |
 | `read_file_lines` | `file_id`, optional `start` (default 1) and `count` (default 50, at most 200); a 1-based line range of a text file's original content |
 | `edit_file_lines` | `file_id` plus `edits` (line rewrites or delete ranges, at most 100); targeted line changes with the ownership flow (see [documents](documents.md)) |
 | `memory` | `action`, plus memory fields; see [memory](memory.md) (available whenever a memory bank exists, even with suggestions off) |

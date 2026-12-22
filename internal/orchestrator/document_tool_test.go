@@ -66,7 +66,7 @@ func TestDocumentCreateTool(t *testing.T) {
 	before, _ := lib.List(ctx, library.Visible{All: true}, 0, 50)
 	for _, args := range []string{
 		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"markdown"}`,                    // no-op
-		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"docx"}`,                       // unsupported phase
+		`{"kind":"narrative","narrative":{"format":"markdown","content":"hi"},"output":"odt"}`,                        // unsupported format
 		`{"kind":"narrative","narrative":{"format":"text","content":"hi","extra":1},"output":"csv"}`,                   // unknown field
 		`{"kind":"narrative","narrative":{"format":"text","content":"hi"},"workbook":{"sheets":[]},"output":"csv"}`,   // mismatched member
 		`{"kind":"narrative","output":"csv"}`,                                                                         // missing member

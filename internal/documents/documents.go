@@ -2,9 +2,8 @@
 // chat agent turns a narrative (Markdown or text), a workbook (typed cells) or
 // a presentation (typed slides) into a file the user can download.
 //
-// This phase writes Markdown, text, CSV and PDF. DOCX, XLSX and PPTX arrive in
-// a later phase; asking for a format that is not built yet returns
-// ErrUnsupported.
+// This phase writes Markdown, text, CSV, PDF, DOCX, XLSX and PPTX; asking for
+// a format that is not built returns ErrUnsupported.
 //
 // The input comes from a model, so it is untrusted. Every field is validated
 // against fixed limits before anything is generated, unsupported structure is
@@ -36,6 +35,9 @@ const (
 	FormatText     Format = "text"
 	FormatCSV      Format = "csv"
 	FormatPDF      Format = "pdf"
+	FormatDOCX     Format = "docx"
+	FormatXLSX     Format = "xlsx"
+	FormatPPTX     Format = "pptx"
 )
 
 // Fidelity says how much of the input a result keeps.
@@ -210,6 +212,12 @@ func Extension(f Format) string {
 		return ".csv"
 	case FormatPDF:
 		return ".pdf"
+	case FormatDOCX:
+		return ".docx"
+	case FormatXLSX:
+		return ".xlsx"
+	case FormatPPTX:
+		return ".pptx"
 	}
 	return ""
 }
@@ -228,18 +236,50 @@ func FileName(title string, f Format) string {
 	return name
 }
 
-// SidecarSource returns the narrative source to save alongside a converted
-// output, or nil when no sidecar applies. A sidecar is saved when a narrative
-// (Markdown or text) input is converted to a non-text format (PDF now; DOCX,
-// XLSX and PPTX in later phases): the original stays editable next to the
-// derived file, paired by name. Text-format outputs need no sidecar.
-func SidecarSource(in Input, out Format) *Narrative {
-	if in.Narrative == nil {
-		return nil
+// Sidecar describes a source file saved alongside a converted output.
+type Sidecar struct {
+	Format Format
+	Bytes  []byte
+}
+
+// SidecarFor returns the source sidecar for a converted output, or nil when
+// none applies. The rules, so the editable source always sits next to the
+// derived file, paired by name:
+//   - a narrative (Markdown or text) converted to a non-text format keeps its
+//     original content as the sidecar;
+//   - a workbook converted to a non-text format other than its native XLSX
+//     gets an XLSX of the same workbook as the sidecar;
+//   - a presentation converted to a non-text format other than its native
+//     PPTX gets a PPTX of the same deck as the sidecar.
+//
+// Text-format outputs need no sidecar, and an output in the input's native
+// format (workbook to XLSX, presentation to PPTX) is the source itself.
+func SidecarFor(in Input, out Format) (*Sidecar, error) {
+	isText := out == FormatMarkdown || out == FormatText || out == FormatCSV
+	if isText {
+		return nil, nil
 	}
-	switch out {
-	case FormatPDF:
-		return in.Narrative
+	switch in.Kind() {
+	case KindNarrative:
+		return &Sidecar{Format: in.Narrative.Format, Bytes: []byte(in.Narrative.Content)}, nil
+	case KindWorkbook:
+		if out == FormatXLSX {
+			return nil, nil
+		}
+		data, err := generateXLSX(in.Workbook)
+		if err != nil {
+			return nil, err
+		}
+		return &Sidecar{Format: FormatXLSX, Bytes: data}, nil
+	case KindPresentation:
+		if out == FormatPPTX {
+			return nil, nil
+		}
+		data, err := generatePPTX(in.Presentation)
+		if err != nil {
+			return nil, err
+		}
+		return &Sidecar{Format: FormatPPTX, Bytes: data}, nil
 	}
-	return nil
+	return nil, nil
 }

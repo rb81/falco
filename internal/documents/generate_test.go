@@ -20,8 +20,8 @@ func TestGenerateNoOpAndUnsupported(t *testing.T) {
 	if _, err := Generate(narrativeIn(FormatText, "hi"), FormatText, Options{}); !errors.Is(err, ErrNoOp) {
 		t.Fatalf("text to text: err=%v, want ErrNoOp", err)
 	}
-	if _, err := Generate(narrativeIn(FormatText, "hi"), Format("docx"), Options{}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("docx: err=%v, want ErrUnsupported", err)
+	if _, err := Generate(narrativeIn(FormatText, "hi"), Format("odt"), Options{}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("odt: err=%v, want ErrUnsupported", err)
 	}
 }
 
@@ -226,10 +226,10 @@ func TestFileName(t *testing.T) {
 			t.Errorf("FileName(%q, %q) = %q, want %q", tc.title, tc.f, got, tc.want)
 		}
 	}
-	if Extension(FormatPDF) != ".pdf" {
-		t.Error("pdf extension should be .pdf")
+	if Extension(FormatPDF) != ".pdf" || Extension(FormatDOCX) != ".docx" || Extension(FormatXLSX) != ".xlsx" || Extension(FormatPPTX) != ".pptx" {
+		t.Error("office extensions wrong")
 	}
-	if Extension(Format("docx")) != "" {
-		t.Error("docx extension should be empty until that phase lands")
+	if Extension(Format("odt")) != "" {
+		t.Error("odt extension should be empty: not a supported output")
 	}
 }

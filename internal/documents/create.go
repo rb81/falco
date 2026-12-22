@@ -66,10 +66,12 @@ func Create(ctx context.Context, in Input, out Format, opts Options, meta Meta, 
 		return CreateResult{}, err
 	}
 	created.File = f
-	if src := SidecarSource(in, res.Format); src != nil {
-		sf, serr := saver.Save(ctx, FileName(meta.Title, src.Format), []byte(src.Content))
-		if serr != nil {
-			return CreateResult{}, &SidecarError{File: f, Err: serr}
+	if sidecar, serr := SidecarFor(in, res.Format); serr != nil {
+		return CreateResult{}, serr
+	} else if sidecar != nil {
+		sf, saveErr := saver.Save(ctx, FileName(meta.Title, sidecar.Format), sidecar.Bytes)
+		if saveErr != nil {
+			return CreateResult{}, &SidecarError{File: f, Err: saveErr}
 		}
 		created.Source = &sf
 	}

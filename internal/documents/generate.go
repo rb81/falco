@@ -13,30 +13,28 @@ import (
 )
 
 // Generate validates the input and produces one file in the target format.
-// A request for the input's own format is refused as a no-op; a format that is
-// not built in this phase returns ErrUnsupported.
+// A narrative already in the target format is refused as a no-op; a workbook
+// to XLSX or a presentation to PPTX is a creation, not a conversion, so it is
+// allowed. A format the input kind does not project to is refused with a
+// clear error naming the supported outputs.
 func Generate(in Input, target Format, opts Options) (Result, error) {
 	if err := Validate(in); err != nil {
 		return Result{}, err
 	}
 	switch target {
-	case FormatMarkdown, FormatText, FormatCSV, FormatPDF:
+	case FormatMarkdown, FormatText, FormatCSV, FormatPDF, FormatDOCX, FormatXLSX, FormatPPTX:
 	default:
 		return Result{}, fmt.Errorf("%w (%s)", ErrUnsupported, target)
 	}
 	var res Result
 	var err error
-	if target == FormatPDF {
-		res, err = generatePDF(in)
-	} else {
-		switch in.Kind() {
-		case KindNarrative:
-			res, err = generateNarrative(in.Narrative, target)
-		case KindWorkbook:
-			res, err = generateWorkbook(in.Workbook, target, opts)
-		case KindPresentation:
-			res, err = generatePresentation(in.Presentation, target)
-		}
+	switch in.Kind() {
+	case KindNarrative:
+		res, err = generateNarrative(in.Narrative, target)
+	case KindWorkbook:
+		res, err = generateWorkbook(in.Workbook, target, opts)
+	case KindPresentation:
+		res, err = generatePresentation(in.Presentation, target)
 	}
 	if err != nil {
 		return Result{}, err
@@ -67,6 +65,14 @@ func generateNarrative(n *Narrative, target Format) (Result, error) {
 		}
 	case FormatCSV:
 		return narrativeToCSV(n)
+	case FormatPDF:
+		return generatePDF(Input{Narrative: n})
+	case FormatDOCX:
+		return narrativeToDOCX(n)
+	case FormatXLSX:
+		return narrativeToXLSX(n)
+	case FormatPPTX:
+		return narrativeToPPTX(n)
 	}
 	return res, nil
 }
@@ -76,33 +82,36 @@ func generateNarrative(n *Narrative, target Format) (Result, error) {
 // Extra tables and content outside the first table are named in warnings,
 // never dropped silently.
 func narrativeToCSV(n *Narrative) (Result, error) {
-	res := Result{Format: FormatCSV, Fidelity: FidelityProjected}
-	var rows [][]string
-	if n.Format == FormatMarkdown {
-		tables, outside := parseMarkdownTables(n.Content)
-		if len(tables) > 0 {
-			res.Rule = "first-markdown-table"
-			rows = tables[0]
-			for i := 1; i < len(tables); i++ {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("table %d after the first is not included", i+1))
-			}
-			if hasContent(outside) {
-				res.Warnings = append(res.Warnings, "content outside the first table is not included")
-			}
-		} else {
-			res.Rule = "one-row-per-line"
-			rows = oneRowPerLine(n.Content)
-		}
-	} else {
-		res.Rule = "one-row-per-line"
-		rows = oneRowPerLine(n.Content)
+	rows, rule, warnings, err := narrativeRows(n)
+	if err != nil {
+		return Result{}, err
 	}
 	data, err := writeCSV(rows)
 	if err != nil {
 		return Result{}, err
 	}
-	res.Bytes = data
-	return res, nil
+	return Result{Format: FormatCSV, Fidelity: FidelityProjected, Rule: rule, Warnings: warnings, Bytes: data}, nil
+}
+
+// narrativeRows projects narrative content to rows of text: the first
+// Markdown pipe table, or one row per line. It returns the rows, the rule
+// name and the warnings; CSV and XLSX both build on it.
+func narrativeRows(n *Narrative) (rows [][]string, rule string, warnings []string, err error) {
+	if n.Format == FormatMarkdown {
+		tables, outside := parseMarkdownTables(n.Content)
+		if len(tables) > 0 {
+			rule = "first-markdown-table"
+			rows = tables[0]
+			for i := 1; i < len(tables); i++ {
+				warnings = append(warnings, fmt.Sprintf("table %d after the first is not included", i+1))
+			}
+			if hasContent(outside) {
+				warnings = append(warnings, "content outside the first table is not included")
+			}
+			return rows, rule, warnings, nil
+		}
+	}
+	return oneRowPerLine(n.Content), "one-row-per-line", nil, nil
 }
 
 // oneRowPerLine makes one single-column row per line of content.
@@ -129,7 +138,8 @@ func hasContent(lines []string) bool {
 }
 
 // generateWorkbook turns a workbook into CSV (one sheet, named by the caller
-// when there are several) or into labelled Markdown or text.
+// when there are several), labelled Markdown or text, a PDF handout, or its
+// native XLSX. Other formats are refused with the supported list named.
 func generateWorkbook(w *Workbook, target Format, opts Options) (Result, error) {
 	switch target {
 	case FormatCSV:
@@ -168,8 +178,17 @@ func generateWorkbook(w *Workbook, target Format, opts Options) (Result, error) 
 			b.WriteString("\n")
 		}
 		return Result{Format: target, Fidelity: FidelityFull, Bytes: []byte(b.String())}, nil
+	case FormatPDF:
+		return generatePDF(Input{Workbook: w})
+	case FormatXLSX:
+		data, err := generateXLSX(w)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Format: FormatXLSX, Fidelity: FidelityFull, Bytes: data}, nil
+	default:
+		return Result{}, &FieldError{Field: "format", Problem: fmt.Sprintf("a workbook does not project to %s; supported outputs: csv, markdown, text, pdf, xlsx", target)}
 	}
-	panic("unreachable")
 }
 
 // sheetRows renders every cell of a sheet as text, naming the exact cell in
@@ -229,11 +248,24 @@ func cellText(c Cell, path string) (string, error) {
 	panic("unreachable")
 }
 
-// generatePresentation turns a presentation into labelled Markdown or text.
-// Every block type is supported, so nothing is lost.
+// generatePresentation turns a presentation into labelled Markdown or text, a
+// PDF handout, or its native PPTX. CSV and the remaining formats are refused
+// with the supported list named.
 func generatePresentation(p *Presentation, target Format) (Result, error) {
-	if target == FormatCSV {
-		return Result{}, &FieldError{Field: "format", Problem: "a presentation projects to Markdown or text, not CSV"}
+	switch target {
+	case FormatCSV:
+		return Result{}, &FieldError{Field: "format", Problem: "a presentation projects to markdown, text, pdf or pptx, not csv"}
+	case FormatPDF:
+		return generatePDF(Input{Presentation: p})
+	case FormatPPTX:
+		data, err := generatePPTX(p)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Format: FormatPPTX, Fidelity: FidelityFull, Bytes: data}, nil
+	case FormatMarkdown, FormatText:
+	default:
+		return Result{}, &FieldError{Field: "format", Problem: fmt.Sprintf("a presentation does not project to %s; supported outputs: markdown, text, pdf, pptx", target)}
 	}
 	var b strings.Builder
 	if p.Title != "" {
@@ -319,6 +351,18 @@ func checkOutput(res *Result) error {
 	case FormatPDF:
 		if !bytes.HasPrefix(res.Bytes, []byte("%PDF-")) {
 			return &FieldError{Field: "output", Problem: "the generated file is not a PDF"}
+		}
+	case FormatDOCX:
+		if !zipHasPart(res.Bytes, "word/document.xml") {
+			return &FieldError{Field: "output", Problem: "the generated file is not a DOCX"}
+		}
+	case FormatXLSX:
+		if !zipHasPart(res.Bytes, "xl/workbook.xml") {
+			return &FieldError{Field: "output", Problem: "the generated file is not an XLSX"}
+		}
+	case FormatPPTX:
+		if !zipHasPart(res.Bytes, "ppt/presentation.xml") {
+			return &FieldError{Field: "output", Problem: "the generated file is not a PPTX"}
 		}
 	}
 	return nil
