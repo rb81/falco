@@ -19,9 +19,9 @@ const (
 )
 
 // narrativeToDOCX projects narrative content to a DOCX in the fixed profile.
-// Markdown structure maps to headings, paragraphs, bullets and tables; plain
-// text becomes paragraphs. The projection is lossy about styling, which the
-// warning names.
+// Markdown structure maps to headings, paragraphs, bullets and tables, and
+// inline bold, italic and code render as styled runs; plain text becomes
+// paragraphs. The projection is lossy about styling, which the warning names.
 func narrativeToDOCX(n *Narrative) (Result, error) {
 	var blocks []mdBlock
 	if n.Format == FormatMarkdown {
@@ -33,11 +33,43 @@ func narrativeToDOCX(n *Narrative) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	warnings := []string{"fixed-profile DOCX: headings are bold and larger, bullets are • paragraphs, and no styling, images or layout are preserved"}
+	warnings := []string{"fixed-profile DOCX: headings are bold and larger, bullets are • paragraphs; inline bold, italic and code render, but links, images and other styling are not preserved"}
 	if n.Format == FormatMarkdown {
-		warnings = append(warnings, "Markdown markers outside recognized blocks are kept as paragraph text")
+		warnings = append(warnings, "Markdown markers outside recognized blocks or spans are kept as literal text")
 	}
 	return Result{Format: FormatDOCX, Fidelity: FidelityProjected, Rule: "fixed-profile-blocks", Warnings: warnings, Bytes: data}, nil
+}
+
+// docxRuns builds the run elements for inline spans. baseBold applies bold to
+// every run (headings); size is the font size in half-points, 0 for the
+// document default. Code spans use a monospace font name the viewer
+// substitutes if absent.
+func docxRuns(spans []span, baseBold bool, size int) string {
+	var b strings.Builder
+	for _, s := range spans {
+		if s.text == "" {
+			continue
+		}
+		var props strings.Builder
+		if s.bold || baseBold {
+			props.WriteString("<w:b/>")
+		}
+		if s.italic {
+			props.WriteString("<w:i/>")
+		}
+		if s.code {
+			props.WriteString(`<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>`)
+		}
+		if size > 0 {
+			fmt.Fprintf(&props, `<w:sz w:val="%d"/>`, size)
+		}
+		rpr := ""
+		if props.Len() > 0 {
+			rpr = "<w:rPr>" + props.String() + "</w:rPr>"
+		}
+		fmt.Fprintf(&b, `<w:r>%s<w:t xml:space="preserve">%s</w:t></w:r>`, rpr, xmlEscape(s.text))
+	}
+	return b.String()
 }
 
 // writeDOCX builds a minimal DOCX package from parsed blocks.
@@ -49,19 +81,19 @@ func writeDOCX(blocks []mdBlock) ([]byte, error) {
 		switch block.kind {
 		case "h1", "h2", "h3":
 			size := map[string]int{"h1": 32, "h2": 28, "h3": 24}[block.kind]
-			fmt.Fprintf(&body, `<w:p><w:r><w:rPr><w:b/><w:sz w:val="%d"/></w:rPr><w:t xml:space="preserve">%s</w:t></w:r></w:p>`, size, xmlEscape(block.text))
+			fmt.Fprintf(&body, `<w:p>%s</w:p>`, docxRuns(parseInline(block.text), true, size))
 		case "para":
-			fmt.Fprintf(&body, `<w:p><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p>`, xmlEscape(block.text))
+			fmt.Fprintf(&body, `<w:p>%s</w:p>`, docxRuns(parseInline(block.text), false, 0))
 		case "bullets":
 			for _, bullet := range block.bullets {
-				fmt.Fprintf(&body, `<w:p><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p>`, xmlEscape("• "+bullet))
+				fmt.Fprintf(&body, `<w:p>%s%s</w:p>`, docxRuns(plainSpan("• "), false, 0), docxRuns(parseInline(bullet), false, 0))
 			}
 		case "table":
 			body.WriteString("<w:tbl>")
 			for _, row := range block.table {
 				body.WriteString("<w:tr>")
 				for _, cell := range row {
-					fmt.Fprintf(&body, `<w:tc><w:p><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p></w:tc>`, xmlEscape(cell))
+					fmt.Fprintf(&body, `<w:tc><w:p>%s</w:p></w:tc>`, docxRuns(parseInline(cell), false, 0))
 				}
 				body.WriteString("</w:tr>")
 			}

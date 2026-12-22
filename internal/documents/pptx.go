@@ -1,11 +1,12 @@
 // This file writes PPTX output with a bounded fixed-profile writer on
 // archive/zip and encoding/xml — no dependency (pptx-go was reviewed and
 // rejected for adoption). The profile is 16:9 content-only slides: a title
-// shape and stacked text shapes for headings, paragraphs, bullets (as "• "
-// lines) and tables (as " | " rows). A presentation input is its native
-// format; a narrative projects one slide per heading section. Content that
-// does not fit a slide is refused, never shrunk or cut. Real-application
-// opening checks remain an owner-run gate.
+// shape and stacked text shapes. Inline bold, italic and code render as
+// styled runs; bullets are real list bullets; tables render as monospace
+// rows so columns align. A presentation input is its native format; a
+// narrative projects one slide per heading section. Content that does not
+// fit a slide is refused, never shrunk or cut. Real-application opening
+// checks remain an owner-run gate.
 package documents
 
 import (
@@ -15,17 +16,30 @@ import (
 
 // Slide geometry in EMU (914400 per inch), 16:9.
 const (
-	pptSlideCX = 12192000
-	pptSlideCY = 6858000
-	pptMarginX = 457200  // 0.5 in
-	pptTextCX  = 11277600 // 12.33 in
-	pptTitleY  = 274638  // 0.3 in
-	pptTitleCY = 822960  // 0.9 in
-	pptBodyY   = 1371600 // 1.5 in
-	pptLineCY  = 274320  // 0.3 in per text line
-	pptFitBottom = 6400800 // 7.0 in: content must end above this
-	pptCharsPerLine = 95    // at 18pt across the text width
+	pptSlideCX   = 12192000
+	pptSlideCY   = 6858000
+	pptMarginX   = 457200   // 0.5 in
+	pptTextCX    = 11277600 // 12.33 in
+	pptTitleY    = 274638   // 0.3 in
+	pptTitleCY   = 822960   // 0.9 in
+	pptBodyY     = 1371600  // 1.5 in
+	pptFitBottom = 6400800  // 7.0 in: content must end above this
 )
+
+// pptCharsPerLine estimates the characters that fit one line at a font size
+// (hundredths of a point), assuming an average glyph advance of half the size.
+func pptCharsPerLine(size int) int {
+	cpl := int(float64(pptTextCX) / (0.5 * float64(size) / 100 * 12700))
+	if cpl < 10 {
+		cpl = 10
+	}
+	return cpl
+}
+
+// pptLineCY returns the line height in EMU for a font size (1.2 spacing).
+func pptLineCY(size int) int {
+	return int(float64(size)/100*12700*1.2 + 0.5)
+}
 
 // generatePPTX writes a presentation as a PPTX package in the fixed profile.
 func generatePPTX(p *Presentation) ([]byte, error) {
@@ -56,64 +70,74 @@ func generatePPTX(p *Presentation) ([]byte, error) {
 	return zipPackage(parts)
 }
 
+// pptShape is one positioned text shape: its vertical slot and its txBody
+// inner XML (the a:p elements).
+type pptShape struct {
+	y, cy int
+	body  string
+}
+
 // slideXML builds one slide: the deck title on the first slide, then the
 // slide's blocks as stacked text shapes. Content that would run past the
 // bottom of the slide is refused with the slide named.
 func slideXML(p *Presentation, index int, slide Slide) (string, error) {
-	type shape struct {
-		y, cy  int
-		sz     int // font size in hundredths of a point
-		bold   bool
-		paras  []string
-	}
-	var shapes []shape
+	var shapes []pptShape
 	y := pptBodyY
-	if index == 0 && p.Title != "" {
-		shapes = append(shapes, shape{y: pptTitleY, cy: pptTitleCY, sz: 3200, bold: true, paras: []string{p.Title}})
-	}
-	addText := func(text string, sz int, bold bool) error {
-		lines := len(text)/pptCharsPerLine + 1
-		cy := lines * pptLineCY
+	fit := func(cy int) error {
 		if y+cy > pptFitBottom {
 			return &FieldError{Field: fmt.Sprintf("presentation.slides[%d]", index), Problem: "the content does not fit on the slide; shorten it or split it into more slides"}
 		}
-		shapes = append(shapes, shape{y: y, cy: cy, sz: sz, bold: bold, paras: []string{text}})
-		y += cy
 		return nil
+	}
+	if index == 0 && p.Title != "" {
+		body := paragraphXML(parseInline(p.Title), 3200, true, false, false)
+		shapes = append(shapes, pptShape{y: pptTitleY, cy: pptTitleCY, body: body})
 	}
 	for _, block := range slide.Blocks {
 		switch block.Type {
 		case BlockTitle:
-			if err := addText(block.Text, 2800, true); err != nil {
+			spans := parseInline(block.Text)
+			cy := estimateCY(spans, 2800, 1) + pptLineCY(2800)/2
+			if err := fit(cy); err != nil {
 				return "", err
 			}
+			shapes = append(shapes, pptShape{y: y, cy: cy, body: paragraphXML(spans, 2800, true, false, true)})
+			y += cy
 		case BlockParagraph:
-			if err := addText(block.Text, 1800, false); err != nil {
+			spans := parseInline(block.Text)
+			cy := estimateCY(spans, 1800, 1) + pptLineCY(1800)/2
+			if err := fit(cy); err != nil {
 				return "", err
 			}
+			shapes = append(shapes, pptShape{y: y, cy: cy, body: paragraphXML(spans, 1800, false, false, true)})
+			y += cy
 		case BlockBullets:
-			var paras []string
+			var body strings.Builder
 			lines := 0
 			for _, bullet := range block.Bullets {
-				paras = append(paras, "• "+bullet)
-				lines += len(bullet)/pptCharsPerLine + 1
+				spans := parseInline(bullet)
+				lines += estimateLines(spans, 1800)
+				body.WriteString(bulletParagraphXML(spans, 1800))
 			}
-			cy := lines * pptLineCY
-			if y+cy > pptFitBottom {
-				return "", &FieldError{Field: fmt.Sprintf("presentation.slides[%d]", index), Problem: "the content does not fit on the slide; shorten it or split it into more slides"}
+			cy := lines*pptLineCY(1800) + pptLineCY(1800)/2
+			if err := fit(cy); err != nil {
+				return "", err
 			}
-			shapes = append(shapes, shape{y: y, cy: cy, sz: 1800, paras: paras})
+			shapes = append(shapes, pptShape{y: y, cy: cy, body: body.String()})
 			y += cy
 		case BlockTable:
-			var paras []string
+			var body strings.Builder
+			lines := 0
 			for _, row := range block.Table {
-				paras = append(paras, strings.Join(row, " | "))
+				text := strings.Join(row, " | ")
+				lines += len(text)/pptCharsPerLine(1200) + 1
+				body.WriteString(monoParagraphXML(text, 1200))
 			}
-			cy := len(paras) * pptLineCY
-			if y+cy > pptFitBottom {
-				return "", &FieldError{Field: fmt.Sprintf("presentation.slides[%d]", index), Problem: "the content does not fit on the slide; shorten it or split it into more slides"}
+			cy := lines*pptLineCY(1200) + pptLineCY(1200)/2
+			if err := fit(cy); err != nil {
+				return "", err
 			}
-			shapes = append(shapes, shape{y: y, cy: cy, sz: 1400, paras: paras})
+			shapes = append(shapes, pptShape{y: y, cy: cy, body: body.String()})
 			y += cy
 		}
 	}
@@ -125,17 +149,82 @@ func slideXML(p *Presentation, index int, slide Slide) (string, error) {
 		fmt.Fprintf(&b, `<p:sp><p:nvSpPr><p:cNvPr id="%d" name="Text %d"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>`, i+2, i+1)
 		fmt.Fprintf(&b, `<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`, pptMarginX, s.y, pptTextCX, s.cy)
 		b.WriteString(`<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>`)
-		for _, para := range s.paras {
-			bold := ""
-			if s.bold {
-				bold = ` b="1"`
-			}
-			fmt.Fprintf(&b, `<a:p><a:r><a:rPr lang="en-US" sz="%d"%s dirty="0"/><a:t>%s</a:t></a:r></a:p>`, s.sz, bold, xmlEscape(para))
-		}
+		b.WriteString(s.body)
 		b.WriteString(`</p:txBody></p:sp>`)
 	}
 	b.WriteString(`</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`)
 	return b.String(), nil
+}
+
+// spanText returns the plain text of spans, for line estimation.
+func spanText(spans []span) string {
+	var b strings.Builder
+	for _, s := range spans {
+		b.WriteString(s.text)
+	}
+	return b.String()
+}
+
+// estimateLines estimates the wrapped line count of spans at a font size.
+func estimateLines(spans []span, size int) int {
+	text := spanText(spans)
+	if text == "" {
+		return 1
+	}
+	return len(text)/pptCharsPerLine(size) + 1
+}
+
+// estimateCY estimates a shape's height: wrapped lines plus half a line of
+// trailing space.
+func estimateCY(spans []span, size int, paras int) int {
+	return estimateLines(spans, size)*pptLineCY(size)*paras + pptLineCY(size)/2
+}
+
+// pptxRuns builds the run elements for inline spans at a font size
+// (hundredths of a point). Code spans use a monospace typeface the viewer
+// substitutes if absent.
+func pptxRuns(spans []span, size int, baseBold bool) string {
+	var b strings.Builder
+	for _, s := range spans {
+		if s.text == "" {
+			continue
+		}
+		attrs := fmt.Sprintf(`lang="en-US" sz="%d" dirty="0"`, size)
+		if s.bold || baseBold {
+			attrs += ` b="1"`
+		}
+		if s.italic {
+			attrs += ` i="1"`
+		}
+		font := ""
+		if s.code {
+			font = `<a:latin typeface="Consolas"/>`
+		}
+		fmt.Fprintf(&b, `<a:r><a:rPr %s>%s</a:rPr><a:t>%s</a:t></a:r>`, attrs, font, xmlEscape(s.text))
+	}
+	return b.String()
+}
+
+// paragraphXML builds one a:p for styled spans, with optional spacing after.
+func paragraphXML(spans []span, size int, bold, bullet, spacing bool) string {
+	ppr := ""
+	if bullet {
+		ppr = `<a:pPr marL="285750" indent="-285750"><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>`
+	} else if spacing {
+		ppr = `<a:pPr><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr>`
+	}
+	return "<a:p>" + ppr + pptxRuns(spans, size, bold) + "</a:p>"
+}
+
+// bulletParagraphXML builds one bulleted a:p for styled spans.
+func bulletParagraphXML(spans []span, size int) string {
+	return paragraphXML(spans, size, false, true, false)
+}
+
+// monoParagraphXML builds one a:p in a monospace typeface (table rows, so
+// the " | " separators align into columns).
+func monoParagraphXML(text string, size int) string {
+	return fmt.Sprintf(`<a:p><a:pPr><a:spcAft><a:spcPts val="200"/></a:spcAft></a:pPr><a:r><a:rPr lang="en-US" sz="%d" dirty="0"><a:latin typeface="Consolas"/></a:rPr><a:t>%s</a:t></a:r></a:p>`, size, xmlEscape(text))
 }
 
 // narrativeToPPTX projects narrative content to slides: one slide per Markdown
@@ -157,7 +246,7 @@ func narrativeToPPTX(n *Narrative) (Result, error) {
 		return Result{}, err
 	}
 	return Result{Format: FormatPPTX, Fidelity: FidelityProjected, Rule: "heading-sections",
-		Warnings: []string{"fixed-profile PPTX: one slide per heading section, text and tables only; no styling, images, transitions or layout are preserved"}, Bytes: data}, nil
+		Warnings: []string{"fixed-profile PPTX: one slide per heading section, text and tables only; inline bold, italic and code render, but links, images, transitions and layout are not preserved"}, Bytes: data}, nil
 }
 
 // markdownToPresentation builds a deck with one slide per heading section.

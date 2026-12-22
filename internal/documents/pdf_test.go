@@ -12,7 +12,7 @@ import (
 )
 
 func TestGeneratePDFNarrative(t *testing.T) {
-	// Markdown keeps its text whole, markers visible, with a warning.
+	// Markdown renders formatted: projected with the markdown-report rule.
 	res, err := Generate(narrativeIn(FormatMarkdown, "# Title\n\nbody text\n"), FormatPDF, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -20,17 +20,25 @@ func TestGeneratePDFNarrative(t *testing.T) {
 	if !bytes.HasPrefix(res.Bytes, []byte("%PDF-")) {
 		t.Fatal("output is not a PDF")
 	}
-	if res.Fidelity != FidelityFull || len(res.Warnings) != 1 {
-		t.Fatalf("unexpected fidelity/warnings: %+v", res)
+	if res.Fidelity != FidelityProjected || res.Rule != "markdown-report" || len(res.Warnings) != 1 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	// The rendered text layer carries the words without Markdown markers.
+	text := roundTrip(t, res.Bytes, docconv.PDF)
+	if !strings.Contains(text, "Title") || !strings.Contains(text, "body text") {
+		t.Fatalf("rendered text missing content: %q", text)
+	}
+	if strings.Contains(text, "# Title") {
+		t.Fatalf("Markdown markers still visible in rendered PDF: %q", text)
 	}
 
-	// Plain text needs no marker warning.
+	// Plain text stays a plain full-fidelity report.
 	res, err = Generate(narrativeIn(FormatText, "plain body"), FormatPDF, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Warnings) != 0 {
-		t.Fatalf("unexpected warnings: %v", res.Warnings)
+	if res.Fidelity != FidelityFull || len(res.Warnings) != 0 {
+		t.Fatalf("unexpected result: %+v", res)
 	}
 
 	// Unicode renders through the embedded font.
@@ -74,12 +82,12 @@ func TestGeneratePDFHandouts(t *testing.T) {
 }
 
 func TestRenderPDFPageCap(t *testing.T) {
-	// Directly exercise the page cap: more paragraphs than fit in MaxPDFPages.
-	paragraphs := make([]string, 0, MaxPDFPages*60)
+	// Directly exercise the page cap: more ops than fit in MaxPDFPages.
+	ops := make([]pdfOp, 0, MaxPDFPages*60)
 	for i := 0; i < MaxPDFPages*60; i++ {
-		paragraphs = append(paragraphs, strings.Repeat("line ", 10))
+		ops = append(ops, pdfOp{kind: "text", spans: plainSpan(strings.Repeat("line ", 10)), size: pdfBodySize})
 	}
-	if _, err := renderPDF(paragraphs); err == nil {
+	if _, err := renderPDF(ops); err == nil {
 		t.Fatal("over-page-cap PDF accepted")
 	}
 }

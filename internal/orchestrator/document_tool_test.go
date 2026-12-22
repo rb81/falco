@@ -5,6 +5,7 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -52,8 +53,23 @@ func TestDocumentCreateTool(t *testing.T) {
 		t.Fatalf("unnamed sheet must be feedback, not a fault: %v %v", out, mutating)
 	}
 	out, _, err = call(`{"kind":"workbook","workbook":{"sheets":[{"name":"One","rows":[[{"type":"string","text":"a"}]]},{"name":"Two","rows":[[{"type":"number","number":2}]]}]},"output":"csv","sheet":"Two"}`)
-	if err != nil || !strings.Contains(out, "2") {
+	if err != nil {
 		t.Fatalf("named sheet: %s %v", out, err)
+	}
+	// The saved CSV holds sheet Two's rows; read it back from the Library
+	// (the tool output itself carries no content, only the file id).
+	var created struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal([]byte(out), &created); err != nil || created.FileID == "" {
+		t.Fatalf("named sheet output has no file id: %s", out)
+	}
+	_, data, err := lib.Original(ctx, created.FileID)
+	if err != nil {
+		t.Fatalf("read saved csv: %v", err)
+	}
+	if !strings.Contains(string(data), "2") || strings.Contains(string(data), "a") {
+		t.Fatalf("named sheet csv has wrong content: %q", data)
 	}
 
 	// A presentation becomes Markdown.

@@ -107,9 +107,14 @@ projection was used and the result names the rule.
   one column (rule `one-row-per-line`). XLSX cells are written as text and
   need no CSV neutralisation.
 - Narrative to DOCX: Markdown blocks map to the fixed profile (rule
-  `fixed-profile-blocks`); plain text becomes paragraphs.
+  `fixed-profile-blocks`); plain text becomes paragraphs. Inline **bold**,
+  *italic* and `code` spans render as styled runs (code in a monospace font
+  the viewer substitutes); links, images and other styling are not preserved,
+  which the warning names.
 - Narrative to PPTX: one slide per heading section (rule `heading-sections`);
-  plain text becomes a single slide. The projected deck is validated against
+  plain text becomes a single slide. Inline bold, italic and code render as
+  styled runs, bullets are real list bullets, and table rows render in a
+  monospace font so columns align. The projected deck is validated against
   the presentation limits first.
 - Workbook to XLSX: its native format, full fidelity. Typed cells are written
   as their types (dates as ISO text); formula trees become formula strings.
@@ -124,12 +129,16 @@ projection was used and the result names the rule.
 - Presentation to Markdown or text: slides labelled, blocks in order; tables
   as pipe tables or ` | ` rows. Every block type is supported, so nothing is
   lost.
-- Any input to PDF: a paginated A4 text report. Narrative keeps its text whole
-  (Markdown markers stay visible, with a warning). Workbook and presentation
-  inputs become **content-only handouts** (rule `content-handout`): every
-  sheet or slide labelled, values and text in order, with a visible warning
-  that layout, styling and graphics are not rendered. Formula cells are
-  refused. PDFs carry at most 200 pages.
+- Any input to PDF: a paginated A4 report. A **Markdown narrative renders
+  formatted** (rule `markdown-report`): headings sized and bold, inline
+  bold/italic/code, indented bullets, and tables as bordered grids with plain
+  cells (tables wider than 8 columns render as ` | ` text lines instead).
+  Links, images and raw HTML are not rendered, which the warning names; a
+  plain-text narrative stays a plain full-fidelity report. Workbook and
+  presentation inputs become **content-only handouts** (rule
+  `content-handout`): every sheet or slide labelled, values and text in
+  order, with a visible warning that layout, styling and graphics are not
+  rendered. Formula cells are refused. PDFs carry at most 200 pages.
 - Formats an input kind does not project to (workbook to DOCX/PPTX,
   presentation to CSV/DOCX/XLSX) are refused with the supported outputs
   named.
@@ -137,21 +146,25 @@ projection was used and the result names the rule.
 ## Engines and font
 
 - **PDF** uses `codeberg.org/go-pdf/fpdf` pinned at v0.12.0 (MIT licence) and
-  one embedded font, **DejaVu Sans** (`internal/documents/font/DejaVuSans.ttf`,
-  embedded with `go:embed`; its permissive Bitstream Vera-derived licence is
-  kept at `internal/documents/font/LICENSE` as the licence requires). DejaVu
-  Sans covers Latin, Greek, Cyrillic, Arabic, Hebrew and many symbols;
-  complex-script shaping is limited, and this coverage range is part of the
-  format contract.
+  five embedded **DejaVu** font files (`internal/documents/font/`, embedded
+  with `go:embed`; about 3.1 MB total in the binary): DejaVu Sans regular,
+  bold, oblique and bold-oblique for styled text, and DejaVu Sans Mono for
+  code spans. The permissive Bitstream Vera-derived licence is kept at
+  `internal/documents/font/LICENSE` as the licence requires. DejaVu covers
+  Latin, Greek, Cyrillic, Arabic, Hebrew and many symbols; complex-script
+  shaping is limited, and this coverage range is part of the format
+  contract. Inline spans do not nest, and table cells render as plain text.
 - **XLSX** uses `github.com/xuri/excelize/v2` pinned at v2.11.1 (BSD-3-Clause;
   v2.11.1 or later is required for the CVE-2026-107214 fix). Due diligence for
   both dependencies, including transitive licences, is in the plan notes.
 - **DOCX and PPTX** use bounded fixed-profile writers on `archive/zip` and
   `encoding/xml` — no dependency. DOCX renders headings bold and larger (no
-  styles part), bullets as `• ` paragraphs and simple tables. PPTX writes
-  minimal 16:9 packages (master, layout, theme, slides) with stacked text
-  shapes; content that does not fit a slide is refused, never shrunk or cut.
-  pptx-go was reviewed and rejected for adoption (pre-1.0, minimal adoption).
+  styles part), bullets as `• ` paragraphs, simple tables, and inline
+  bold/italic/code as styled runs (`w:b`, `w:i`, a monospace font name for
+  code). PPTX writes minimal 16:9 packages (master, layout, theme, slides)
+  with stacked text shapes, real list bullets and styled runs; content that
+  does not fit a slide is refused, never shrunk or cut. pptx-go was reviewed
+  and rejected for adoption (pre-1.0, minimal adoption).
 
 Generated files have real text layers: the Library's converter extracts them,
 so generated PDF, DOCX, XLSX and PPTX files are searchable like uploaded ones
