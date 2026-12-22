@@ -1,0 +1,317 @@
+// This file generates one file from a validated input. Each generator states
+// its fidelity class and, for a lossy projection, the rule it used and plain
+// language warnings for what was not kept. Nothing is trimmed silently.
+package documents
+
+import (
+	"bytes"
+	"encoding/csv"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// Generate validates the input and produces one file in the target format.
+// A request for the input's own format is refused as a no-op; a format that is
+// not built in this phase returns ErrUnsupported.
+func Generate(in Input, target Format, opts Options) (Result, error) {
+	if err := Validate(in); err != nil {
+		return Result{}, err
+	}
+	switch target {
+	case FormatMarkdown, FormatText, FormatCSV:
+	default:
+		return Result{}, fmt.Errorf("%w (%s)", ErrUnsupported, target)
+	}
+	var res Result
+	var err error
+	switch in.Kind() {
+	case KindNarrative:
+		res, err = generateNarrative(in.Narrative, target)
+	case KindWorkbook:
+		res, err = generateWorkbook(in.Workbook, target, opts)
+	case KindPresentation:
+		res, err = generatePresentation(in.Presentation, target)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if err := checkOutput(&res); err != nil {
+		return Result{}, err
+	}
+	return res, nil
+}
+
+// generateNarrative turns Markdown or text content into the target format.
+func generateNarrative(n *Narrative, target Format) (Result, error) {
+	if n.Format == target {
+		return Result{}, ErrNoOp
+	}
+	res := Result{Format: target, Fidelity: FidelityFull}
+	switch target {
+	case FormatMarkdown:
+		// Plain text labelled as Markdown: the bytes are kept as they are.
+		res.Bytes = []byte(n.Content)
+		if n.Format == FormatText {
+			res.Warnings = []string{"the content is plain text; no Markdown formatting was added"}
+		}
+	case FormatText:
+		res.Bytes = []byte(n.Content)
+		if n.Format == FormatMarkdown {
+			res.Warnings = []string{"Markdown markers are kept as visible plain text"}
+		}
+	case FormatCSV:
+		return narrativeToCSV(n)
+	}
+	return res, nil
+}
+
+// narrativeToCSV projects narrative content to CSV. A Markdown pipe table
+// becomes the rows; without a table, each line becomes one row in one column.
+// Extra tables and content outside the first table are named in warnings,
+// never dropped silently.
+func narrativeToCSV(n *Narrative) (Result, error) {
+	res := Result{Format: FormatCSV, Fidelity: FidelityProjected}
+	var rows [][]string
+	if n.Format == FormatMarkdown {
+		tables, outside := parseMarkdownTables(n.Content)
+		if len(tables) > 0 {
+			res.Rule = "first-markdown-table"
+			rows = tables[0]
+			for i := 1; i < len(tables); i++ {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("table %d after the first is not included", i+1))
+			}
+			if hasContent(outside) {
+				res.Warnings = append(res.Warnings, "content outside the first table is not included")
+			}
+		} else {
+			res.Rule = "one-row-per-line"
+			rows = oneRowPerLine(n.Content)
+		}
+	} else {
+		res.Rule = "one-row-per-line"
+		rows = oneRowPerLine(n.Content)
+	}
+	data, err := writeCSV(rows)
+	if err != nil {
+		return Result{}, err
+	}
+	res.Bytes = data
+	return res, nil
+}
+
+// oneRowPerLine makes one single-column row per line of content.
+func oneRowPerLine(content string) [][]string {
+	lines := strings.Split(content, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	rows := make([][]string, len(lines))
+	for i, line := range lines {
+		rows[i] = []string{line}
+	}
+	return rows
+}
+
+// hasContent reports whether any line has non-whitespace text.
+func hasContent(lines []string) bool {
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// generateWorkbook turns a workbook into CSV (one sheet, named by the caller
+// when there are several) or into labelled Markdown or text.
+func generateWorkbook(w *Workbook, target Format, opts Options) (Result, error) {
+	switch target {
+	case FormatCSV:
+		si, sheet, err := pickSheet(w, opts.Sheet)
+		if err != nil {
+			return Result{}, err
+		}
+		rows, err := sheetRows(sheet, si)
+		if err != nil {
+			return Result{}, err
+		}
+		data, err := writeCSV(rows)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Format: FormatCSV, Fidelity: FidelityFull, Bytes: data}, nil
+	case FormatMarkdown, FormatText:
+		var b strings.Builder
+		for si, sheet := range w.Sheets {
+			if target == FormatMarkdown {
+				b.WriteString("## " + sheet.Name + "\n\n")
+			} else {
+				b.WriteString("--- sheet " + sheet.Name + " ---\n")
+			}
+			rows, err := sheetRows(sheet, si)
+			if err != nil {
+				return Result{}, err
+			}
+			for _, row := range rows {
+				if target == FormatMarkdown {
+					b.WriteString("| " + strings.Join(row, " | ") + " |\n")
+				} else {
+					b.WriteString(strings.Join(row, "\t") + "\n")
+				}
+			}
+			b.WriteString("\n")
+		}
+		return Result{Format: target, Fidelity: FidelityFull, Bytes: []byte(b.String())}, nil
+	}
+	panic("unreachable")
+}
+
+// sheetRows renders every cell of a sheet as text, naming the exact cell in
+// any error.
+func sheetRows(sheet Sheet, si int) ([][]string, error) {
+	rows := make([][]string, len(sheet.Rows))
+	for ri, row := range sheet.Rows {
+		rows[ri] = make([]string, len(row))
+		for ci, cell := range row {
+			text, err := cellText(cell, fmt.Sprintf("workbook.sheets[%d].rows[%d][%d]", si, ri, ci))
+			if err != nil {
+				return nil, err
+			}
+			rows[ri][ci] = text
+		}
+	}
+	return rows, nil
+}
+
+// pickSheet returns the index and the sheet to export. With several sheets
+// the caller must name one; Falco never picks silently.
+func pickSheet(w *Workbook, name string) (int, Sheet, error) {
+	if len(w.Sheets) == 1 && name == "" {
+		return 0, w.Sheets[0], nil
+	}
+	for i, sheet := range w.Sheets {
+		if sheet.Name == name {
+			return i, sheet, nil
+		}
+	}
+	if name == "" {
+		names := make([]string, len(w.Sheets))
+		for i, sheet := range w.Sheets {
+			names[i] = sheet.Name
+		}
+		return 0, Sheet{}, &FieldError{Field: "sheet", Problem: fmt.Sprintf("name the sheet to export; the workbook has %d sheets: %s", len(w.Sheets), strings.Join(names, ", "))}
+	}
+	return 0, Sheet{}, &FieldError{Field: "sheet", Problem: fmt.Sprintf("no sheet named %q", name)}
+}
+
+// cellText renders one cell as text for CSV, Markdown and text output. Formula
+// cells are refused: only the XLSX generator (a later phase) can hold them.
+func cellText(c Cell, path string) (string, error) {
+	switch c.Type {
+	case CellString, CellDate:
+		return c.Text, nil
+	case CellNumber:
+		return strconv.FormatFloat(*c.Number, 'g', -1, 64), nil
+	case CellBoolean:
+		if *c.Boolean {
+			return "TRUE", nil
+		}
+		return "FALSE", nil
+	case CellFormula:
+		return "", &FieldError{Field: path, Problem: "formula cells need XLSX output, which arrives in a later phase; this format cannot hold them"}
+	}
+	panic("unreachable")
+}
+
+// generatePresentation turns a presentation into labelled Markdown or text.
+// Every block type is supported, so nothing is lost.
+func generatePresentation(p *Presentation, target Format) (Result, error) {
+	if target == FormatCSV {
+		return Result{}, &FieldError{Field: "format", Problem: "a presentation projects to Markdown or text, not CSV"}
+	}
+	var b strings.Builder
+	if p.Title != "" {
+		if target == FormatMarkdown {
+			b.WriteString("# " + p.Title + "\n\n")
+		} else {
+			b.WriteString(p.Title + "\n\n")
+		}
+	}
+	for si, slide := range p.Slides {
+		if target == FormatMarkdown {
+			b.WriteString(fmt.Sprintf("## Slide %d\n\n", si+1))
+		} else {
+			b.WriteString(fmt.Sprintf("--- slide %d ---\n", si+1))
+		}
+		for _, block := range slide.Blocks {
+			writeBlock(&b, block, target)
+		}
+		b.WriteString("\n")
+	}
+	return Result{Format: target, Fidelity: FidelityFull, Bytes: []byte(b.String())}, nil
+}
+
+// writeBlock appends one slide block in the target format.
+func writeBlock(b *strings.Builder, block Block, target Format) {
+	switch block.Type {
+	case BlockTitle:
+		if target == FormatMarkdown {
+			b.WriteString("### " + block.Text + "\n\n")
+		} else {
+			b.WriteString(block.Text + "\n")
+		}
+	case BlockParagraph:
+		b.WriteString(block.Text + "\n\n")
+	case BlockBullets:
+		for _, bullet := range block.Bullets {
+			b.WriteString("- " + bullet + "\n")
+		}
+		b.WriteString("\n")
+	case BlockTable:
+		writeTableBlock(b, block.Table, target)
+	}
+}
+
+// writeTableBlock appends a table block: a pipe table in Markdown, rows
+// joined with " | " in text.
+func writeTableBlock(b *strings.Builder, table [][]string, target Format) {
+	for ri, row := range table {
+		if target == FormatMarkdown {
+			b.WriteString("| " + strings.Join(row, " | ") + " |\n")
+			if ri == 0 {
+				sep := make([]string, len(row))
+				for i := range sep {
+					sep[i] = "---"
+				}
+				b.WriteString("| " + strings.Join(sep, " | ") + " |\n")
+			}
+		} else {
+			b.WriteString(strings.Join(row, " | ") + "\n")
+		}
+	}
+	b.WriteString("\n")
+}
+
+// checkOutput verifies a generated file before it is returned: the size cap
+// and a sniff test that the bytes match the claimed format. The service never
+// trusts a name or a declared type.
+func checkOutput(res *Result) error {
+	if len(res.Bytes) > MaxOutputBytes {
+		return &FieldError{Field: "output", Problem: fmt.Sprintf("the generated file must be at most %d bytes", MaxOutputBytes)}
+	}
+	switch res.Format {
+	case FormatMarkdown, FormatText:
+		if !utf8.Valid(res.Bytes) || bytes.IndexByte(res.Bytes, 0) >= 0 {
+			return &FieldError{Field: "output", Problem: "the generated text is not valid UTF-8"}
+		}
+	case FormatCSV:
+		r := csv.NewReader(bytes.NewReader(res.Bytes))
+		r.FieldsPerRecord = -1
+		if _, err := r.ReadAll(); err != nil {
+			return &FieldError{Field: "output", Problem: "the generated CSV does not parse"}
+		}
+	}
+	return nil
+}

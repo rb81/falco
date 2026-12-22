@@ -1,0 +1,195 @@
+// Package documents creates simple documents from bounded, typed input: the
+// chat agent turns a narrative (Markdown or text), a workbook (typed cells) or
+// a presentation (typed slides) into a file the user can download.
+//
+// This phase writes Markdown, text and CSV. PDF arrives in a later phase,
+// then DOCX, XLSX and PPTX; asking for a format that is not built yet returns
+// ErrUnsupported.
+//
+// The input comes from a model, so it is untrusted. Every field is validated
+// against fixed limits before anything is generated, unsupported structure is
+// refused rather than trimmed, and each result states its fidelity class and
+// any warnings in plain language. A lossy projection names the rule it used.
+// The package is pure Go and standard library only in this phase: it never
+// runs, opens or fetches anything. See docs/documents.md.
+package documents
+
+import "errors"
+
+// Kind identifies which member of the Input union is set.
+type Kind string
+
+const (
+	KindNarrative    Kind = "narrative"
+	KindWorkbook     Kind = "workbook"
+	KindPresentation Kind = "presentation"
+)
+
+// Format is a document format the service can write.
+type Format string
+
+const (
+	FormatMarkdown Format = "markdown"
+	FormatText     Format = "text"
+	FormatCSV      Format = "csv"
+)
+
+// Fidelity says how much of the input a result keeps.
+type Fidelity string
+
+const (
+	// FidelityFull means nothing was dropped or re-interpreted.
+	FidelityFull Fidelity = "full"
+	// FidelityProjected means a lossy projection was used; Result.Rule names it.
+	FidelityProjected Fidelity = "projected"
+)
+
+// Input is a tagged union: exactly one member must be set.
+type Input struct {
+	Narrative    *Narrative
+	Workbook     *Workbook
+	Presentation *Presentation
+}
+
+// Kind returns which member is set, or "" when the union is invalid.
+func (in Input) Kind() Kind {
+	set := Kind("")
+	count := 0
+	if in.Narrative != nil {
+		set, count = KindNarrative, count+1
+	}
+	if in.Workbook != nil {
+		set, count = KindWorkbook, count+1
+	}
+	if in.Presentation != nil {
+		set, count = KindPresentation, count+1
+	}
+	if count != 1 {
+		return ""
+	}
+	return set
+}
+
+// Narrative is Markdown or plain text content.
+type Narrative struct {
+	Format  Format
+	Content string
+}
+
+// Workbook is named sheets of typed cells.
+type Workbook struct {
+	Sheets []Sheet
+}
+
+// Sheet is one named grid of cells.
+type Sheet struct {
+	Name string
+	Rows [][]Cell
+}
+
+// CellType is the type of one cell.
+type CellType string
+
+const (
+	CellString  CellType = "string"
+	CellNumber  CellType = "number"
+	CellBoolean CellType = "boolean"
+	CellDate    CellType = "date"
+	CellFormula CellType = "formula"
+)
+
+// Cell is one typed value. Only the field matching Type may be set.
+type Cell struct {
+	Type    CellType
+	Text    string   // string cells; date cells as YYYY-MM-DD
+	Number  *float64 // number cells
+	Boolean *bool    // boolean cells
+	Formula *Formula // formula cells
+}
+
+// Formula is a restricted syntax tree: arithmetic operators and a small
+// allowlisted function list over numbers, cell references and ranges. Raw
+// formula strings are never accepted.
+type Formula struct {
+	Op   string
+	Args []FormulaArg
+}
+
+// FormulaArg is one operand of a Formula. Exactly one field may be set.
+type FormulaArg struct {
+	Number *float64
+	Cell   string   // cell reference like "B2"
+	Range  string   // range reference like "B2:D4"
+	Nested *Formula // nested expression
+}
+
+// Presentation is a title and slides of typed blocks.
+type Presentation struct {
+	Title  string
+	Slides []Slide
+}
+
+// Slide is one slide: an ordered list of blocks.
+type Slide struct {
+	Blocks []Block
+}
+
+// BlockType is the type of one slide block.
+type BlockType string
+
+const (
+	BlockTitle     BlockType = "title"
+	BlockParagraph BlockType = "paragraph"
+	BlockBullets   BlockType = "bullets"
+	BlockTable     BlockType = "table"
+)
+
+// Block is one typed slide block. Only the fields matching Type may be set.
+type Block struct {
+	Type    BlockType
+	Text    string     // title and paragraph blocks
+	Bullets []string   // bullets blocks
+	Table   [][]string // table blocks: rows of text cells
+}
+
+// Meta is the title and description a created document carries. The limits are
+// the Library's: 255 UTF-8 bytes for the title, 1,000 for the description.
+type Meta struct {
+	Title       string
+	Description string
+}
+
+// Options carries the choices a generation needs beyond the input.
+type Options struct {
+	// Sheet names the sheet to export when a workbook has several sheets.
+	// Falco never picks a sheet silently.
+	Sheet string
+}
+
+// Result is one generated file.
+type Result struct {
+	Format   Format
+	Bytes    []byte
+	Fidelity Fidelity
+	// Rule names the projection used when Fidelity is FidelityProjected.
+	Rule string
+	// Warnings list, in plain language, what the result does not keep.
+	Warnings []string
+}
+
+// Errors. Their text is safe to show.
+var (
+	// ErrNoOp means the input is already in the requested format.
+	ErrNoOp = errors.New("documents: the input is already in that format; nothing was created")
+	// ErrUnsupported means the requested format is not built in this phase.
+	ErrUnsupported = errors.New("documents: that format is not available in this phase")
+)
+
+// FieldError names the exact field that failed and why. Its text is safe to
+// show to the user and to the model.
+type FieldError struct {
+	Field   string
+	Problem string
+}
+
+func (e *FieldError) Error() string { return "documents: " + e.Field + ": " + e.Problem }

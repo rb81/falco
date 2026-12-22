@@ -1,0 +1,209 @@
+// Tests for generation: every input kind with each Phase 1 output format,
+// the projection rules and warnings, the no-op refusal and the failure paths.
+package documents
+
+import (
+	"encoding/csv"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func narrativeIn(format Format, content string) Input {
+	return Input{Narrative: &Narrative{Format: format, Content: content}}
+}
+
+func TestGenerateNoOpAndUnsupported(t *testing.T) {
+	if _, err := Generate(narrativeIn(FormatMarkdown, "# Hi"), FormatMarkdown, Options{}); !errors.Is(err, ErrNoOp) {
+		t.Fatalf("markdown to markdown: err=%v, want ErrNoOp", err)
+	}
+	if _, err := Generate(narrativeIn(FormatText, "hi"), FormatText, Options{}); !errors.Is(err, ErrNoOp) {
+		t.Fatalf("text to text: err=%v, want ErrNoOp", err)
+	}
+	if _, err := Generate(narrativeIn(FormatText, "hi"), Format("pdf"), Options{}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("pdf: err=%v, want ErrUnsupported", err)
+	}
+}
+
+func TestGenerateNarrative(t *testing.T) {
+	// Markdown to text keeps the bytes and warns.
+	res, err := Generate(narrativeIn(FormatMarkdown, "# Hi\n\ntext"), FormatText, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(res.Bytes) != "# Hi\n\ntext" || res.Fidelity != FidelityFull || len(res.Warnings) != 1 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	// Text to Markdown keeps the bytes and warns.
+	res, err = Generate(narrativeIn(FormatText, "plain"), FormatMarkdown, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(res.Bytes) != "plain" || len(res.Warnings) != 1 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestGenerateNarrativeToCSV(t *testing.T) {
+	// A Markdown table becomes the rows; extra tables and outside content warn.
+	md := "# Report\n\n| Name | Qty |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n\ntext after\n\n| X |\n| --- |\n| y |\n"
+	res, err := Generate(narrativeIn(FormatMarkdown, md), FormatCSV, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Fidelity != FidelityProjected || res.Rule != "first-markdown-table" {
+		t.Fatalf("unexpected fidelity/rule: %+v", res)
+	}
+	if len(res.Warnings) != 2 {
+		t.Fatalf("want 2 warnings, got %v", res.Warnings)
+	}
+	rows := readCSV(t, res.Bytes)
+	if len(rows) != 3 || rows[0][0] != "Name" || rows[2][1] != "2" {
+		t.Fatalf("unexpected rows: %v", rows)
+	}
+
+	// No table: one row per line. The blank line is kept as a blank CSV line
+	// (csv.Reader skips blank lines on read-back, so check the raw bytes).
+	res, err = Generate(narrativeIn(FormatMarkdown, "# Title\n\nsome text\n"), FormatCSV, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Rule != "one-row-per-line" {
+		t.Fatalf("unexpected rule: %q", res.Rule)
+	}
+	if string(res.Bytes) != "# Title\n\nsome text\n" {
+		t.Fatalf("unexpected bytes: %q", res.Bytes)
+	}
+
+	// Plain text: one row per line.
+	res, err = Generate(narrativeIn(FormatText, "a\nb\n"), FormatCSV, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = readCSV(t, res.Bytes)
+	if len(rows) != 2 || rows[1][0] != "b" {
+		t.Fatalf("unexpected rows: %v", rows)
+	}
+}
+
+func TestGenerateWorkbookToCSV(t *testing.T) {
+	// Single sheet: no name needed.
+	res, err := Generate(Input{Workbook: validWorkbook()}, FormatCSV, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Fidelity != FidelityFull {
+		t.Fatalf("unexpected fidelity: %v", res.Fidelity)
+	}
+	rows := readCSV(t, res.Bytes)
+	if len(rows) != 1 || rows[0][0] != "a" || rows[0][1] != "1.5" || rows[0][2] != "TRUE" {
+		t.Fatalf("unexpected rows: %v", rows)
+	}
+
+	// Several sheets: the caller must name one.
+	w := validWorkbook()
+	w.Sheets = append(w.Sheets, Sheet{Name: "Second", Rows: [][]Cell{{strCell("b")}}})
+	if _, err := Generate(Input{Workbook: w}, FormatCSV, Options{}); err == nil {
+		t.Fatal("multi-sheet export without a name accepted")
+	}
+	if _, err := Generate(Input{Workbook: w}, FormatCSV, Options{Sheet: "Nope"}); err == nil {
+		t.Fatal("unknown sheet name accepted")
+	}
+	res, err = Generate(Input{Workbook: w}, FormatCSV, Options{Sheet: "Second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = readCSV(t, res.Bytes)
+	if len(rows) != 1 || rows[0][0] != "b" {
+		t.Fatalf("unexpected rows: %v", rows)
+	}
+
+	// Formula cells are refused with the cell path named.
+	w = validWorkbook()
+	w.Sheets[0].Rows = [][]Cell{{{Type: CellFormula, Formula: &Formula{Op: "SUM", Args: []FormulaArg{{Range: "A1:A2"}}}}}}
+	_, err = Generate(Input{Workbook: w}, FormatCSV, Options{})
+	var fe *FieldError
+	if !errors.As(err, &fe) || !strings.Contains(fe.Field, "rows[0][0]") {
+		t.Fatalf("err=%v, want FieldError naming the cell", err)
+	}
+}
+
+func TestGenerateWorkbookToMarkdownAndText(t *testing.T) {
+	w := validWorkbook()
+	w.Sheets = append(w.Sheets, Sheet{Name: "Second", Rows: [][]Cell{{numCell(2)}}})
+
+	res, err := Generate(Input{Workbook: w}, FormatMarkdown, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Bytes)
+	if !strings.Contains(out, "## Sheet1") || !strings.Contains(out, "## Second") || !strings.Contains(out, "| a | 1.5 | TRUE |") {
+		t.Fatalf("unexpected markdown:\n%s", out)
+	}
+
+	res, err = Generate(Input{Workbook: w}, FormatText, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = string(res.Bytes)
+	if !strings.Contains(out, "--- sheet Sheet1 ---") || !strings.Contains(out, "a\t1.5\tTRUE") {
+		t.Fatalf("unexpected text:\n%s", out)
+	}
+}
+
+func TestGeneratePresentation(t *testing.T) {
+	p := validPresentation()
+	p.Slides[0].Blocks = append(p.Slides[0].Blocks,
+		Block{Type: BlockParagraph, Text: "body"},
+		Block{Type: BlockTable, Table: [][]string{{"h1", "h2"}, {"c1", "c2"}}},
+	)
+
+	res, err := Generate(Input{Presentation: p}, FormatMarkdown, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Bytes)
+	for _, want := range []string{"# Deck", "## Slide 1", "### Hello", "- one", "- two", "body", "| h1 | h2 |", "| --- | --- |", "| c1 | c2 |"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("markdown missing %q:\n%s", want, out)
+		}
+	}
+	if res.Fidelity != FidelityFull || len(res.Warnings) != 0 {
+		t.Fatalf("unexpected fidelity/warnings: %+v", res)
+	}
+
+	res, err = Generate(Input{Presentation: p}, FormatText, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = string(res.Bytes)
+	if !strings.Contains(out, "--- slide 1 ---") || !strings.Contains(out, "h1 | h2") {
+		t.Fatalf("unexpected text:\n%s", out)
+	}
+
+	// CSV is refused for presentations.
+	if _, err := Generate(Input{Presentation: p}, FormatCSV, Options{}); err == nil {
+		t.Fatal("presentation to CSV accepted")
+	}
+}
+
+func TestGenerateValidatesFirst(t *testing.T) {
+	// Invalid input never reaches a generator.
+	bad := narrativeIn(FormatText, "\x00")
+	if _, err := Generate(bad, FormatCSV, Options{}); err == nil {
+		t.Fatal("invalid input generated")
+	}
+}
+
+// readCSV parses generated CSV back for assertions.
+func readCSV(t *testing.T, data []byte) [][]string {
+	t.Helper()
+	r := csv.NewReader(strings.NewReader(string(data)))
+	r.FieldsPerRecord = -1
+	rows, err := r.ReadAll()
+	if err != nil {
+		t.Fatalf("generated CSV does not parse: %v", err)
+	}
+	return rows
+}
