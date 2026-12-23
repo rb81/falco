@@ -37,12 +37,15 @@ function adapterTab(page) {
     if (page.layout === "accounts") {
       return accountsTab(box, { id: page.id, url: "/api/" + page.id, list: page.id, noun: page.noun, article: /^[aeiou]/.test(page.noun) ? "an" : "a",
         title: page.heading, hint: page.hint, empty: page.empty, removeNote: page.remove_note, group: page.grouped, testPrompt: page.check_by_message,
-        checkUnavailable: page.check_unavailable, notices: page.notices });
+        checkUnavailable: page.check_unavailable, notices: page.notices, icon: page.icon });
     }
     const draw = PAGE_LAYOUTS[page.layout];
     if (!draw) { box.replaceChildren(errorNote("This page cannot be shown by this version of Falco.")); return; }
     const body = h("div", {});
-    box.replaceChildren(page.notices.length ? h("div", { class: "stack-lg" }, noticeEls(page.notices), body) : body);
+    // The storage layout (fileAccountsTab) renders and refreshes its own
+    // notices, so the shell must not draw a second, stale copy above it.
+    const ownNotices = page.layout === "storage";
+    box.replaceChildren(!ownNotices && page.notices.length ? h("div", { class: "stack-lg" }, noticeEls(page.notices), body) : body);
     return draw(body, page);
   };
   return { id: page.id, label: page.title, icon: page.icon, lede: page.lede, build, raw: page.raw };

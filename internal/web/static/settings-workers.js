@@ -4,10 +4,11 @@
 // picker come from settings-models.js.
 "use strict";
 
-// workersTab shows the built-in worker and the user's presets.
+// workersTab shows the built-in worker and the user's presets. /api/models is
+// fetched once per render, inside render itself, so opening the tab does not
+// ask for it twice.
 async function workersTab(box) {
-  let models = await loadOr(box, "/api/models");
-  if (!models) return;
+  let models = null;
   const render = async () => {
     const m = await loadOr(box, "/api/models");
     if (!m) return;
@@ -27,9 +28,9 @@ async function workersTab(box) {
   }
 
   // presetsCard lists the workers, one card each with its details in an
-  // aligned block. The first card is the default, the worker the agent gets
-  // when it does not name one. The built-in worker has no Edit or Remove
-  // because it has no model of its own.
+  // aligned block and its own advice for the agent as the card hint. The first
+  // card is the default, the worker the agent gets when it does not name one.
+  // The built-in worker has no Edit or Remove because it has no model of its own.
   function presetsCard() {
     const add = () => presetDialog(null);
     const words = { image: "images", audio: "audio", text: "text" };
@@ -46,13 +47,13 @@ async function workersTab(box) {
         rows.push(["Voice", String(w.options.audio_voice)]);
       }
       const status = [w.built_in ? pill("Built-in", "ok") : null, models.worker_models[0] === w ? pill("Default", "info") : null];
-      return card({ title: w.name, hint: w.built_in ? w.notes || "" : "", status,
-        body: [settingsFacts(rows), missed.length ? h("p", { class: "notice warn" }, "This model can make " + missed.join(" and ") + " but the preset only asks for text. Edit the preset to allow them.") : null],
+      return card({ title: w.name, hint: w.notes || "", status,
+        body: [settingsFacts(rows), missed.length ? h("p", { class: "notice warn", role: "status" }, "This model can make " + missed.join(" and ") + " but the preset asks for " + list(w.capabilities) + ". Edit the preset to allow them.") : null],
         foot: w.built_in ? [] : [button("Remove", () => removePreset(w), "ghost danger", { "aria-label": "Remove " + w.name }), h("span", { class: "spacer" }),
           button("Edit", () => presetDialog(w), "", { "aria-label": "Edit " + w.name })] });
     };
     return h("section", { class: "section" },
-      sectionHead("Worker presets", "Named workers the agent can pick for a task, for example “fast” for simple lookups and “deep” for hard problems. The agent only chooses a name; the model and limits are yours to set. The first card is the default. A preset named “general” replaces the built-in worker.", button("Add preset", add, "small")),
+      sectionHead("Worker presets", "Named workers the agent can pick for a task, for example “fast” for simple lookups and “deep” for hard problems; the agent chooses only the name, and the model and limits are yours to set.", button("Add preset", add, "small")),
       recordList(models.worker_models, one, SETTINGS_PAGE));
   }
 
@@ -65,7 +66,7 @@ async function workersTab(box) {
 
   // presetDialog adds a preset, or edits one when cur is given (the name stays).
   async function presetDialog(cur) {
-    if (!models.providers.some((p) => p.enabled)) { toast("Add a provider under Models first.", "bad"); return; }
+    if (!models.providers.some((p) => p.enabled)) { toast("Add a provider under Providers first.", "bad"); return; }
     const outdated = models.providers.filter((p) => p.update);
     const done = await openDialog(cur ? "Edit " + cur.name : "Add a worker model preset", (close) => {
       const nm = input("text", cur ? cur.name : "", { maxlength: 64, placeholder: "fast" });
@@ -86,8 +87,19 @@ async function workersTab(box) {
       const inImage = checkbox("Images", haveIn.includes("image"));
       const inAudio = checkbox("Audio", haveIn.includes("audio"));
       const makesMedia = () => outImage.box.checked || outAudio.box.checked;
+      // mediaLock is the note under the "What it makes" field that says why the
+      // mode and test controls are disabled while a media kind is ticked.
+      const mediaLock = slotEl();
       const syncMedia = () => {
-        if (makesMedia()) { mode.value = "one-shot"; touched = true; }
+        const media = makesMedia();
+        // A media preset is always one-shot and skips the model check, so the
+        // controls that would say otherwise are disabled and the note says why.
+        mode.btn.disabled = media;
+        test.el.disabled = media;
+        if (media) { mode.value = "one-shot"; touched = true; test.set(false); }
+        save.textContent = label();
+        const kinds = [outImage.box.checked && "images", outAudio.box.checked && "audio"].filter(Boolean);
+        setSlot(mediaLock, media ? h("p", { class: "notice info", role: "status" }, "This preset makes " + kinds.join(" and ") + ", so it is always one-shot and the model check is skipped: the check would create a file and may cost money.") : null);
       };
       for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", syncMedia);
       // The Images and Audio boxes follow the model list until the user touches them.
@@ -135,11 +147,11 @@ async function workersTab(box) {
       const save = h("button", { type: "submit", class: "btn primary" }, label());
       const anyway = button("Save without this check", () => submit(true));
       anyway.hidden = true;
-      const staleNote = outdated.length ? h("p", { class: "notice warn", role: "status" }, "A provider is out of date (" + outdated.map((p) => p.name).join(", ") + "), which can stop images and audio working. Close this and press Update next to it under Models first.") : null;
+      const staleNote = outdated.length ? h("p", { class: "notice warn", role: "status" }, "A provider is out of date (" + outdated.map((p) => p.name).join(", ") + "), which can stop images and audio working. Close this and press Update next to it under Providers first.") : null;
       const f = h("form", { class: "dialog-body" }, staleNote, field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."), pk.el,
-        field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them. Files are saved with the task result and shown in the chat and on the task page. These presets are always one-shot, and the model check is skipped because it would create a file and may cost money."),
-        mediaNote, voiceRow,
-        field("How it works", mode.el, "One-shot suits search models that cannot call tools. The agent gives it everything in the instructions and gets one reply back. Presets that make images or audio are always one-shot."),
+        field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them; files are saved with the task result and shown in the chat and on the task page."),
+        mediaLock, mediaNote, voiceRow,
+        field("How it works", mode.el, "One-shot suits search models that cannot call tools: the agent gives it everything in the instructions and gets one reply back."),
         field("What it takes in", h("div", { class: "check-row" }, inImage.el, inAudio.el), "Text is always accepted. Tick Images or Audio if this model can read them. The agent only hands a worker the images or audio it can take."),
         field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
         field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."),
@@ -156,7 +168,9 @@ async function workersTab(box) {
         if (outAudio.box.checked && voice.value.trim() !== "") opts.audio_voice = voice.value.trim();
         else delete opts.audio_voice;
         if (Object.keys(opts).length > 0) v.options = opts;
-        if (makesMedia()) v.mode = "one-shot";
+        // A media preset is always one-shot and never tested, whatever the
+        // (disabled) controls show; the server refuses any other mode.
+        if (makesMedia()) { v.mode = "one-shot"; v.skip_test = true; }
         if (cur) v.sort_order = cur.sort_order || 0;
         if (!nm.value.trim() || !v.model) { setSlot(out, errorNote("Enter a name and a model.")); return; }
         if (force) v.force = true;

@@ -15,8 +15,12 @@ function modelFactRows(i) {
   const rows = [];
   if (i.window && i.window.tokens) rows.push(["Context", fmtTokens(i.window.tokens) + " tokens" + (i.window.source === "override" ? " (set by you)" : "")]);
   else if (i.context_length) rows.push(["Context", fmtTokens(i.context_length) + " tokens"]);
-  rows.push(["Price", (i.input_per_million || i.output_per_million)
-    ? "$" + (i.input_per_million || 0).toFixed(2) + " in / $" + (i.output_per_million || 0).toFixed(2) + " out per million tokens" : "Not listed, or free"]);
+  // Each price side is printed only when the list knows it, so an unknown
+  // side never reads as "$0.00".
+  const price = [];
+  if (i.input_per_million) price.push("$" + i.input_per_million.toFixed(2) + " in");
+  if (i.output_per_million) price.push("$" + i.output_per_million.toFixed(2) + " out");
+  rows.push(["Price", price.length ? price.join(" / ") + " per million tokens" : "Not listed, or free"]);
   if (i.features) rows.push(["Tools", i.features.tools ? "Can use tools" + (i.features.structured_output ? " · structured answers" : "") : "No tool support listed"]);
   if (!i.exact) rows.push(["Closest match", i.matched_id]);
   if (!i.from_provider) rows.push(["Source", "A public list, so figures are approximate"]);
@@ -37,7 +41,7 @@ function contextWindowBox(i, instanceID, model, refresh) {
     if (r.ok) { toast("Saved the context size."); refresh(); } else toast(errMsg(r), "bad");
   };
   const size = input("number", w.source === "override" ? w.tokens : "", { min: "1024", max: "10000000", placeholder: "Tokens, for example 131072" });
-  const row = h("div", { class: "field-row" }, field("Context size in tokens", size), button("Save", () => save(parseInt(size.value, 10) || 0), "primary"),
+  const row = h("div", { class: "field-row" }, field("Context size in tokens", size), button("Save", () => save(parseInt(size.value, 10) || 0), "small"),
     w.source === "override" ? button("Reset", () => save(0)) : null);
   const picks = (w.candidates || []).map((c) => button(fmtTokens(c.context_length) + " tokens: " + c.id, () => save(c.context_length)));
   const lead = w.source === "unknown"
@@ -75,7 +79,8 @@ function modelPicker(models, current, onInfo) {
       setSlot(facts, h("p", { class: "hint" }, "Looking up size and price…"));
       const r = await api("GET", "/api/model-info?model=" + encodeURIComponent(name) + "&provider=" + encodeURIComponent(prov.value || ""));
       if (n !== factsSeq) return;
-      if (!r.ok) { setSlot(facts); return; }
+      // A failed lookup says so in muted text instead of showing nothing.
+      if (!r.ok) { setSlot(facts, h("p", { class: "hint" }, "The size and price could not be loaded just now.")); return; }
       if (onInfo) onInfo(r.data);
       const noTools = r.data.features && !r.data.features.tools;
       setSlot(facts, settingsFacts(modelFactRows(r.data)), contextWindowBox(r.data, prov.value, name, showFacts),
@@ -121,26 +126,32 @@ function failReport(r) {
 }
 
 // modelsTab chooses the chat, background and guardian models from the providers
-// that are connected.
+// that are connected. /api/models is fetched once per render, inside render
+// itself, so opening the tab does not ask for it twice.
 async function modelsTab(box) {
-  let models = await loadOr(box, "/api/models");
-  if (!models) return;
+  let models = null;
   const render = async () => {
     const m = await loadOr(box, "/api/models");
     if (!m) return;
     models = m;
     box.replaceChildren(h("div", { class: "stack" },
-      roleCard("Chat model", "The model that talks with you and decides what to do. It must be able to call tools; saving runs a quick check.", "orchestrator"),
-      roleCard("Background task model", "Used for background tasks. Leave it unset to use the chat model. A cheaper, faster model often works well here.", "worker"),
-      roleCard("Guardian model", "Checks incoming messages before the agent sees them, and holds suspicious ones for you. It only reads and answers, so any model that replies with text will do; a careful one is best. Without it, incoming messages are held for you.", "guardian")));
+      roleCard("Chat model", "The model that talks with you and decides what to do; it must be able to call tools.", "orchestrator"),
+      roleCard("Background task model", "Used for background tasks; a cheaper, faster model often works well here.", "worker"),
+      roleCard("Guardian model", "Checks incoming messages before the agent sees them and holds suspicious ones for you.", "guardian")));
   };
 
   // roleCard edits one role (chat, background or guardian) with test-then-save.
+  // The pre-filled picker already shows the model in use, so the card repeats
+  // it nowhere else. An optional role that is unset says so in muted text
+  // rather than a pill, because its fallback is not a problem.
   function roleCard(title, desc, role) {
     const cur = models.roles[role];
     const pk = modelPicker(models, cur);
     const out = slotEl();
-    const status = pill(cur ? "Active" : "Not set", cur ? "ok" : "");
+    let status;
+    if (cur) status = pill("Active", "ok");
+    else if (role === "orchestrator") status = pill("Not set", "");
+    else status = h("span", { class: "hint" }, role === "worker" && models.roles.orchestrator ? "Using the chat model" : "Not set");
     if (!pk.hasProviders) return card({ title, hint: desc, status, body: emptyIn("sliders", "No provider yet", "Connect a provider first, then choose a model here.", h("a", { class: "btn", href: "#/settings/providers" }, "Open Providers")) });
     const saveBtn = h("button", { type: "button", class: "btn primary" }, "Test and save");
     saveBtn.addEventListener("click", () => saveRole(role, pk, out, saveBtn));
@@ -150,8 +161,10 @@ async function modelsTab(box) {
       const r = await busy(useChat, "Testing…", () => api("PUT", "/api/roles/" + role, { instance_id: chat.instance_id, model: chat.model, stream: chat.stream }));
       if (r.ok) { toast("Saved. The model passed its checks and is in use now."); render(); } else failIn(out, errMsg(r));
     }) : null;
+    // The guardian's consequences sit in a body notice, not in the card hint.
+    const guardianNote = role === "guardian" && !cur ? h("p", { class: "notice info", role: "status" }, "No guardian model is set, so incoming messages are held for you. Any model that replies with text will do; a careful one is best.") : null;
     return card({ title, hint: desc, status,
-      body: [settingsFacts([["In use", cur ? cur.model : "Not set"]]), pk.el, out],
+      body: [guardianNote, pk.el, out],
       foot: [useChat, saveBtn] });
   }
 

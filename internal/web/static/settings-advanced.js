@@ -60,8 +60,9 @@ async function advancedTab(box) {
 // leftoverCard offers to remove data that chats deleted by older versions left
 // behind (their workers, summaries, thoughts, markers, local reminders and
 // links from plugin records). It shows how many leftover items remain, starts
-// the clean-up job and follows its progress. A failed status check keeps the
-// job and offers Retry, which resumes following it, and never reports success.
+// the clean-up job and follows its progress. A failed count shows the error
+// and keeps the button disarmed. A failed status check keeps the job and
+// offers Retry, which resumes following it, and never reports success.
 async function leftoverCard() {
   const out = slotEl();
   const btn = h("button", { type: "button", class: "btn ghost danger" }, "Remove data from deleted chats");
@@ -70,10 +71,13 @@ async function leftoverCard() {
     setSlot(out, h("p", { class: "hint" }, n === 0 ? "No data is left over from deleted chats."
       : n + (n === 1 ? " leftover item" : " leftover items") + " found: finished background tasks that belong to no chat, and data of chats that no longer exist. Plugin records stay, unlinked from the deleted chat."));
   };
+  // count fetches how many leftover items remain. A failed count shows the
+  // error and disarms the button, so an unknown count never leaves an armed
+  // button next to it.
   const count = async () => {
     const r = await api("GET", "/api/deletions/leftover");
     if (r.ok) show(r.data.chats);
-    else setSlot(out, errorNote("Could not check for leftover data. " + errMsg(r)));
+    else { btn.disabled = true; setSlot(out, errorNote("Could not check for leftover data. " + errMsg(r))); }
   };
 
   const pollFailed = (job, message) => {

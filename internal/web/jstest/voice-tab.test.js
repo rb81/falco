@@ -122,7 +122,8 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
   check(!/Download/.test(text(nc)) && nc.querySelector("input[type=password]").value === "" && nc.querySelector("input[type=checkbox]"), "online voice has no download, an empty key box and an agreement box");
   calls.length = 0;
   nc.querySelector("input[type=checkbox]").checked = true;
-  nc.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  // The remote card's form wraps the card (form in the body, Save in the foot).
+  nc.closest("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
   await tick();
   check(calls.some((c) => c.startsWith("PUT /api/voice/plugins/t-net/remote") && c.includes('"consent":true')), "saving sends the agreement");
   // A ready online voice with account voices loads them into the voice list and searches on Enter.

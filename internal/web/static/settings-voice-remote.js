@@ -6,7 +6,9 @@
 // comes from the plugin; this file names no provider.
 "use strict";
 
-// voiceRemoteCard shows one remote voice. ctx.refresh reloads the tab.
+// voiceRemoteCard shows one remote voice. ctx.refresh reloads the tab. The
+// card is built with card(): the facts and the form sit in the body and Save
+// in the foot, so the form never looks like a disabled status panel.
 function voiceRemoteCard(p, ctx) {
   const r = p.remote;
   const ready = p.status.state === "ready";
@@ -16,9 +18,12 @@ function voiceRemoteCard(p, ctx) {
   if (p.voices.length && !r.account_voices) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
 
   const out = slotEl();
+  // humanWord turns a raw enum value into a capitalised word for the option
+  // list; plugins declare no labels of their own.
+  const humanWord = (o) => { const s = String(o); return s.charAt(0).toUpperCase() + s.slice(1); };
   const controls = r.fields.map((f) => {
     if (f.type === "enum") {
-      const sel = select([{ value: "", label: "Plugin default" }].concat(f.options.map((o) => ({ value: o, label: o }))), f.value, () => {}, f.label);
+      const sel = select([{ value: "", label: "Plugin default" }].concat(f.options.map((o) => ({ value: o, label: humanWord(o) }))), f.value, () => {}, f.label);
       return { f, el: field(f.label, sel.el, f.help), read: () => sel.value };
     }
     const secret = f.secret;
@@ -29,11 +34,8 @@ function voiceRemoteCard(p, ctx) {
     return { f, el: field(f.label, inp, f.help), read: () => inp.value.trim() };
   });
   const agree = checkbox("I agree to send the text described above to " + host + ".", r.consent);
-  const save = h("button", { type: "submit", class: "btn primary" }, "Save");
+  const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
   const keyField = r.fields.find((f) => f.secret);
-  const form = h("form", { class: "stack", "aria-label": "Settings of " + p.name }, out, controls.map((c) => c.el), agree.el,
-    h("div", { class: "record-actions" }, save,
-      keyField && keyField.configured ? button("Remove key", () => remove(), "ghost danger", { "aria-label": "Remove the saved key of " + p.name }) : null));
 
   // send stores the entered values and the agreement, then reloads the tab.
   async function send(values, clear, consent, label) {
@@ -43,19 +45,28 @@ function voiceRemoteCard(p, ctx) {
     toast(label);
     ctx.refresh();
   }
+  // remove deletes the saved key. This also withdraws the agreement (consent
+  // is sent as false), so the toast says so.
+  async function remove() {
+    if (!await confirmDialog("Remove the saved key?", "The key is deleted from this computer. The voice stops working until you add a key again.", "Remove", true)) return;
+    send({}, [keyField.name], false, "Key removed. The agreement is withdrawn too; nothing is sent until you tick it again.");
+  }
+
+  const form = h("form", { "aria-label": "Settings of " + p.name }, card({
+    title: p.name, hint: p.purpose, cls: "record",
+    status: ready ? pill("Ready", "ok") : pill("Needs setup", "warn"),
+    actions: [pill("Online", "warn")],
+    body: [settingsFacts(rows),
+      h("p", { class: "hint" }, ready ? "Spoken text is sent to " + host + " when this voice is chosen." : "Add the key and agree below to use it. Nothing is sent before then."),
+      out, ...controls.map((c) => c.el), agree.el],
+    // Remove key sits alone at the far left; Save changes is the primary, last.
+    foot: [keyField && keyField.configured ? [button("Remove key", () => remove(), "ghost danger", { "aria-label": "Remove the saved key of " + p.name }), h("span", { class: "spacer" })] : null, save],
+  }));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const values = {};
     for (const c of controls) values[c.f.name] = c.read();
     send(values, [], agree.box.checked, agree.box.checked ? "Saved." : "Saved. Nothing is sent until you agree.");
   });
-  async function remove() {
-    if (!await confirmDialog("Remove the saved key?", "The key is deleted from this computer. The voice stops working until you add a key again.", "Remove", true)) return;
-    send({}, [keyField.name], false, "Key removed.");
-  }
-
-  const status = [h("div", { class: "status-line" }, ready ? pill("Ready", "ok") : pill("Needs setup", "warn"),
-    h("span", { class: "hint" }, ready ? "Spoken text is sent to " + host + " when this voice is chosen." : "Add the key and agree below to use it. Nothing is sent before then.")), form];
-  return recordCard({ title: p.name, label: p.name, text: p.purpose, status, stacked: true, table: settingsFacts(rows),
-    pills: [pill("Text to speech", "info"), pill("Online", "warn")] });
+  return form;
 }

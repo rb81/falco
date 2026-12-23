@@ -1,8 +1,8 @@
-// Falco web UI: one voice model as a card, its download status and the
-// approval dialog. A model is downloaded once, after the user approves the
-// hosts the files come from, checked against pinned hashes and then runs fully
-// on this device. Downloads wait in a queue and run one at a time. A source can
-// be replaced by the user's own mirror, in the dialog.
+// Falco web UI: one voice model as a card, its download status, a read-only
+// details view and the approval dialog. A model is downloaded once, after the
+// user approves the hosts the files come from, checked against pinned hashes
+// and then runs fully on this device. Downloads wait in a queue and run one at
+// a time. A source can be replaced by the user's own mirror, in the dialog.
 "use strict";
 
 // voiceSize formats a byte count for people.
@@ -49,7 +49,8 @@ function voiceStatus(p) {
     if (s.state === "downloading" && s.file) bits.push(s.file);
     return [
       h("div", { class: "status-line" }, s.state === "downloading" ? pill("Downloading", "info") : pill("Partly downloaded", "warn"),
-        h("span", { class: "hint" }, s.state === "downloading" ? bits.join(" · ") : voiceSize(s.done) + " of " + size + " kept. A new download continues from there.")),
+        // The numbers are separate facts on one meta line, not a hand-joined string.
+        s.state === "downloading" ? metaLine(bits) : h("span", { class: "hint" }, voiceSize(s.done) + " of " + size + " kept. A new download continues from there.")),
       h("progress", { max: s.total || 1, value: s.done, "aria-label": "Download progress of " + p.name })];
   }
   if (s.state === "error") {
@@ -65,25 +66,49 @@ function voiceStatus(p) {
 function voiceCard(p, ctx) {
   const st = p.status.state;
   const licences = [...new Set(p.sources.map((s) => s.licence).filter(Boolean))];
-  const rows = [["Download size", voiceSize(p.status.total)], ["Version", p.version]];
+  // A model that is already downloaded has a size, not a download size.
+  const rows = [[st === "ready" ? "Size" : "Download size", voiceSize(p.status.total)], ["Version", p.version]];
   if (p.kind === "tts" && p.voices.length) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
   if (voiceNeeds(p)) rows.push(["Needs", voiceNeeds(p)]);
   if (licences.length) rows.push(["Licence", licences.join(", ")]);
   const label = (t) => ({ "aria-label": t + " " + p.name });
-  const details = button("Sources & details", () => ctx.approve(p, false), "small ghost", label("Sources and details of"));
+  const details = button("Sources & details", () => voiceDetails(p), "small ghost", label("Sources and details of"));
   let actions;
   if (st === "queued" || st === "downloading") actions = [button(st === "queued" ? "Remove from queue" : "Cancel download", () => ctx.cancel(p), "small", label("Cancel the download of")), details];
   else if (st === "ready") actions = [button("Delete files", () => ctx.remove(p), "small ghost danger", label("Delete the files of")), details];
   else actions = [button(st === "error" ? "Retry" : "Download (" + voiceSize(p.status.total) + ")", () => ctx.approve(p, true), "small primary", label(st === "error" ? "Retry the download of" : "Download")),
     st === "partial" ? button("Delete files", () => ctx.remove(p), "small ghost danger", label("Delete the files of")) : null, details];
-  return recordCard({ title: p.name, label: p.name, text: p.purpose, status: voiceStatus(p), actions, stacked: true, table: settingsFacts(rows),
-    pills: [pill(p.kind === "tts" ? "Text to speech" : "Speech recognition", "info")] });
+  return recordCard({ title: p.name, label: p.name, text: p.purpose, status: voiceStatus(p), actions, stacked: true, table: settingsFacts(rows) });
+}
+
+// voiceDetails opens a read-only dialog with a model's facts and the sources
+// its files come from. It sends nothing: approving a download happens in the
+// download dialog (voiceDialog), never here.
+function voiceDetails(p) {
+  const licences = [...new Set(p.sources.map((s) => s.licence).filter(Boolean))];
+  const rows = [["Version", p.version], ["Size", voiceSize(p.status.total)]];
+  if (p.kind === "tts" && p.voices.length) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
+  if (voiceNeeds(p)) rows.push(["Needs", voiceNeeds(p)]);
+  if (licences.length) rows.push(["Licence", licences.join(", ")]);
+  return openDialog("Sources and details of " + p.name, (close) => h("div", { class: "dialog-body" },
+    h("p", { class: "hint" }, p.purpose),
+    settingsFacts(rows),
+    p.sources.length ? h("fieldset", { class: "group" }, h("legend", {}, "Sources"),
+      p.sources.map((s) => {
+        const addr = s.override || s.base_url;
+        return h("div", { class: "stack" },
+          h("p", { class: "hint" }, "Source “" + s.id + "”: files from " + (voiceHostOf(addr) || addr)),
+          settingsFacts([["Address", addr], ["Licence", s.licence || "Not stated"], ["Version", s.version]]));
+      })) : null,
+    dialogFoot(button("Close", () => close(null), "ghost"))), true);
 }
 
 // voiceDialog asks the user to approve downloading one or more models and
 // sends the requests. With one model it also shows its facts and lets the user
-// replace each source address with their own mirror. onDone runs after the
-// requests were accepted.
+// replace each source address with their own mirror. When every model is
+// already downloaded there is nothing to approve and the main button only
+// refreshes the statuses. onDone runs after the requests were accepted (or
+// after that refresh).
 function voiceDialog(d, ps, focusAction, onDone) {
   const one = ps.length === 1 ? ps[0] : null;
   const title = one ? one.name : "Download " + ps.length + " models";
@@ -99,8 +124,12 @@ function voiceDialog(d, ps, focusAction, onDone) {
     const out = slotEl();
     const total = ps.reduce((n, p) => n + p.status.total, 0);
     const busyNow = ps.every((p) => p.status.state === "queued" || p.status.state === "downloading");
-    const go = h("button", { type: "button", class: "btn primary", autofocus: focusAction ? "" : null }, ps.every((p) => p.status.state === "ready") ? "Check again" : "Approve and download " + voiceSize(total));
+    const allReady = ps.every((p) => p.status.state === "ready");
+    const go = h("button", { type: "button", class: "btn primary", autofocus: focusAction ? "" : null }, allReady ? "Check again" : "Approve and download " + voiceSize(total));
     go.addEventListener("click", async () => {
+      // With every model already downloaded there is nothing to approve:
+      // "Check again" reloads the statuses instead of posting another download.
+      if (allReady) { close(null); onDone(); return; }
       if (allHosts().some((x) => !x)) { failIn(out, "Every source must be an https address."); return; }
       const r = await busy(go, "Queueing…", async () => {
         const m = use();
@@ -120,7 +149,7 @@ function voiceDialog(d, ps, focusAction, onDone) {
     });
     const facts = one ? settingsFacts([["Version", one.version], ["Size", voiceSize(one.status.total)],
       ["Licence", [...new Set(one.sources.map((s) => s.licence))].join(", ")], ["Needs", voiceNeeds(one) || "Nothing special"]]) :
-      h("ul", { class: "update-list" }, ps.map((p) => h("li", {}, p.name + " (" + voiceSize(p.status.total) + ")")));
+      h("ul", { class: "plain" }, ps.map((p) => h("li", {}, p.name + " (" + voiceSize(p.status.total) + ")")));
     return h("div", { class: "dialog-body" },
       one ? h("p", { class: "hint" }, one.purpose) : null,
       facts,
@@ -129,8 +158,11 @@ function voiceDialog(d, ps, focusAction, onDone) {
         h("strong", {}, "Files will be fetched from"), chips,
         h("p", {}, "Each file is checked against a fixed hash and rejected if it differs. Only file requests go to these hosts."))),
       one ? h("fieldset", { class: "group" }, h("legend", {}, "Sources"),
-        ...one.sources.map((s, i) => field("Source “" + s.id + "”, " + s.licence + ", version " + s.version, inputs[i],
-          "Leave empty to use " + s.base_url + ". Your own mirror must serve the same files."))) : null,
+        // The label stays the same for every source; the source's id, licence
+        // and version move into the hint, out of the label.
+        ...one.sources.map((s, i) => field("Mirror address (optional)", inputs[i],
+          "Source “" + s.id + "”" + (s.licence ? ", " + s.licence : "") + (s.version ? ", version " + s.version : "") +
+          ". Leave empty to use " + s.base_url + ". Your own mirror must serve the same files."))) : null,
       out,
       dialogFoot(button("Cancel", () => close(null), "ghost"), busyNow ? null : go));
   }, true);

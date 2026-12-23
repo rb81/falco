@@ -59,9 +59,13 @@ async function adapterNotices(id) {
   return page ? page.notices || [] : [];
 }
 
-// privateHost says whether a host name is on the local machine or a private network.
+// privateHost says whether a host name is on the local machine or a private
+// network. Every alternative is fully anchored: a public name that merely
+// starts like a private one (localhost.evil.com, 10.anything.com) must not
+// match, because the answer sets the allow_private_network flag sent to the
+// server.
 function privateHost(host) {
-  return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/.test(host) || host.endsWith(".local");
+  return /^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|\[?::1\]?)$/.test(host) || host.endsWith(".local");
 }
 
 // trustBox is the "I trust this address" checkbox. set() changes its sentence.

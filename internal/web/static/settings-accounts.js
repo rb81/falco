@@ -13,11 +13,28 @@ async function accountsTab(box, cfg) {
   if (!data) return;
   let gone = false;
   let notes = cfg.notices || [];
+  // pageNote sits above the list and carries a failed reload, so a refresh
+  // problem never blanks the accounts that are already on screen.
+  const pageNote = slotEl();
+  // emptyIcon is the icon the page config gives this adapter's empty states.
+  const emptyIcon = cfg.icon || "userplus";
 
-  // refresh reloads the accounts and the adapter's notices, which may change with them.
+  // refresh reloads the accounts and the adapter's notices, which may change
+  // with them. A failed reload keeps the current list on screen and reports
+  // the problem in the page note, with Retry, instead of blanking the page.
   const refresh = async () => {
-    const [d, n] = await Promise.all([loadOr(box, cfg.url), adapterNotices(cfg.id)]);
-    if (d && !gone) { data = d; notes = n; render(); }
+    const [d, n] = await Promise.all([api("GET", cfg.url), adapterNotices(cfg.id)]);
+    if (gone) return;
+    if (!d.ok) {
+      setSlot(pageNote, h("div", { class: "notice bad", role: "alert" },
+        h("div", {}, h("strong", {}, "Could not refresh the list"), h("p", {}, errMsg(d))),
+        h("div", { class: "row" }, button("Retry", refresh, "small"))));
+      return;
+    }
+    data = d.data;
+    notes = n;
+    setSlot(pageNote);
+    render();
   };
   const levelOptions = () => data.access_levels.map((l) => ({ value: l.name, label: l.label }));
   const levelText = (name) => (data.access_levels.find((l) => l.name === name) || {}).description || "";
@@ -39,42 +56,47 @@ async function accountsTab(box, cfg) {
     const when = hl.checked_at ? "Last checked " + relTime(hl.checked_at) : "";
     if (hl.state === "ok") return h("p", { class: "hint" }, when || "Connected");
     if (hl.state === "error") return statusLight("bad", (hl.detail || "Cannot connect") + (when ? " · " + when : ""));
-    return h("p", { class: "hint" }, "Never checked. Run a check.");
+    return h("p", { class: "hint" }, cfg.checkUnavailable ? "Never checked. Checking is not available for this kind of account." : "Never checked. Run a check.");
   };
+  // statusLine is what an account's status slot shows: the last check and any
+  // receiving error.
+  const statusLine = (c) => [healthLine(c), c.receive_error ? h("p", { class: "notice warn", role: "status" }, "Receiving failed: " + c.receive_error) : null];
 
   const render = () => {
     if (cfg.group) { renderGroups(); return; }
-    if (!data.plugins.length) { fill(box, noPlugin()); return; }
+    if (!data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, pageNote, noPlugin())); return; }
     const add = () => addAccount();
     const accounts = data[cfg.list];
-    fill(box, h("div", { class: "stack-lg" }, noticeEls(notes), h("section", { class: "section" },
+    fill(box, h("div", { class: "stack-lg" }, pageNote, noticeEls(notes), h("section", { class: "section" },
       sectionHead(cfg.title, cfg.hint, button("Add " + cfg.article + " " + cfg.noun, add)),
       accounts.length ? h("div", { class: "stack" }, accounts.map(accountCard))
-        : emptyCard("tasks", "No " + cfg.noun + "s yet", cfg.empty, button("Add " + cfg.article + " " + cfg.noun, add)))));
+        : emptyCard(emptyIcon, "No " + cfg.noun + "s yet", cfg.empty, button("Add " + cfg.article + " " + cfg.noun, add)))));
   };
   // renderGroups shows one section per installed plugin: its own accounts and
   // its own "Add" button, so each service is set up on its own.
   const renderGroups = () => {
-    if (!data.plugins.length) { fill(box, noPlugin()); return; }
-    fill(box, h("div", { class: "stack-lg" }, noticeEls(notes.filter((n) => !n.plugin)), data.plugins.map((p) => {
+    if (!data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, pageNote, noPlugin())); return; }
+    fill(box, h("div", { class: "stack-lg" }, pageNote, noticeEls(notes.filter((n) => !n.plugin)), data.plugins.map((p) => {
       const mine = data[cfg.list].filter((c) => c.plugin_id === p.id);
       const add = () => addAccount({ plugin_id: p.id, name: p.name });
       return h("section", { class: "section", "aria-label": p.name },
-        sectionHead(p.name, p.purpose, button("Add " + p.name + " account", add)),
+        sectionHead(p.name, p.purpose, button("Add " + p.name + " " + cfg.noun, add)),
         noticeEls(notes.filter((n) => n.plugin === p.id)),
         mine.length ? h("div", { class: "stack" }, mine.map(accountCard))
-          : emptyCard("mail", "No " + p.name + " account yet", "Add one to let the agent use this service.", button("Add " + p.name + " account", add)));
+          : emptyCard(emptyIcon, "No " + p.name + " " + cfg.noun + " yet", "Add one to let the agent use this service.", button("Add " + p.name + " " + cfg.noun, add)));
     })));
   };
   const put = (c, body) => api("PUT", cfg.url + "/" + encodeURIComponent(c.id), body);
 
-  // test checks the login and updates the account's status.
-  async function test(c, slot) {
+  // test checks the login and updates the account's status. A failure keeps
+  // the current card on screen and is reported in the card's note, never as a
+  // toast alone.
+  async function test(c, slot, note) {
     setSlot(slot, statusLight("busy", "Checking…"));
     const r = await api("POST", cfg.url + "/" + encodeURIComponent(c.id) + "/test");
     if (gone) return;
+    if (!r.ok) { setSlot(slot, statusLine(c)); failIn(note, c.name + ": " + errMsg(r)); return; }
     await refresh();
-    if (!r.ok) toast(c.name + ": " + errMsg(r), "bad");
   }
 
   // testByMessage asks for an address, sends one test message to it and updates the status.
@@ -96,18 +118,20 @@ async function accountsTab(box, cfg) {
 
   // settingField builds one input for a declared plugin setting.
   function settingField(st, current) {
+    // A label that already says "(optional)" must not get a second one.
+    const optional = st.required || /\(optional\)/i.test(st.label) ? "" : " (optional)";
     if ((st.type === "select" || st.type === "enum") && st.options && st.options.length) {
       const sel = select(st.options.map((o) => ({ value: o, label: o })), current || st.default || st.options[0], null, st.label);
       return { el: field(st.label, sel.el, st.help), read: () => sel.value, name: st.name };
     }
     if (st.type === "integer" || st.type === "number") {
       const num = input("text", current != null ? String(current) : st.default != null ? String(st.default) : "", { autocomplete: "off", inputmode: "numeric" });
-      return { el: field(st.label + (st.required ? "" : " (optional)"), num, st.help), read: () => (num.value.trim() === "" ? "" : Number(num.value.trim())), name: st.name };
+      return { el: field(st.label + optional, num, st.help), read: () => (num.value.trim() === "" ? "" : Number(num.value.trim())), name: st.name };
     }
     const secret = st.type === "secret";
     const type = secret ? "password" : st.type === "url" ? "url" : "text";
     const inp = input(type, secret ? String(current || "") : (current == null ? (st.default == null ? "" : String(st.default)) : String(current)), { autocomplete: secret ? "new-password" : "off" });
-    return { el: field(st.label + (st.required ? "" : " (optional)"), inp, st.help), read: () => inp.value.trim(), secret, name: st.name };
+    return { el: field(st.label + optional, inp, st.help), read: () => inp.value.trim(), secret, name: st.name };
   }
 
   const refreshChoices = [[60, "Every minute"], [300, "Every 5 minutes"], [900, "Every 15 minutes"], [1800, "Every 30 minutes"], [3600, "Every hour"]];
@@ -145,35 +169,35 @@ async function accountsTab(box, cfg) {
       rows.push(h("div", { class: "stack" }, h("p", { class: "hint" }, "Waiting for you to approve a contact:"),
         held.map((a) => h("div", { class: "row" }, h("span", {}, a.summary + " (" + a.attendees.join(", ") + ")"),
           button("Discard", async () => {
+            if (!await confirmDialog("Discard this action?", a.summary + " is deleted. Nothing is created or sent.", "Discard", true)) return;
             const r = await api("DELETE", cfg.url + "/" + encodeURIComponent(c.id) + "/actions/" + a.id);
             if (!r.ok) { failIn(note, errMsg(r)); return; }
             toast("Discarded."); refresh();
-          }, "ghost", { "aria-label": "Discard: " + a.summary })))));
+          }, "ghost danger", { "aria-label": "Discard: " + a.summary })))));
     }
     return rows;
   }
 
-  // oauthRow builds the connection controls of an account whose plugin uses
+  // oauthRows builds the connection controls of an account whose plugin uses
   // the core OAuth broker: a Connect button that opens the provider's sign-in
   // page, and a paste field for the redirect URL that finishes the connection.
-  // The broker stores the refresh token encrypted; the page never sees it.
-  function oauthRow(c, note) {
-    if (!c.oauth || !c.oauth.available) return [];
+  // Each control gets its own row in the card body and the buttons sit in the
+  // foot, so the card keeps one primary action. The broker stores the refresh
+  // token encrypted; the page never sees it. Returns the body rows plus the
+  // Reconnect button (connected) or the Finish connection button (pending).
+  function oauthRows(c, note) {
+    if (!c.oauth || !c.oauth.available) return { body: [], reconnect: null, finish: null };
     if (c.oauth.connected) {
-      return [settingRow("Connection", "Signed in through the provider. Reconnect if the provider ever refuses the token.",
-        h("div", { class: "row" }, statusLight("ok", "Connected"), button("Reconnect", () => connectOAuth(c, note))))];
+      return { body: [statusLight("ok", "Connected"),
+          h("p", { class: "hint" }, "Signed in through the provider. Reconnect if the provider ever refuses the token.")],
+        reconnect: button("Reconnect", () => connectOAuth(c, note)), finish: null };
     }
-    const controls = h("div", { class: "stack" },
-      h("div", { class: "row" },
-        button("Connect", () => connectOAuth(c, note)),
-        button("Finish connection", () => finishOAuth(c, note), "primary")),
-      field("Redirect URL",
-        input("text", "", { autocomplete: "off", id: "oauth-paste-" + c.id, placeholder: "Paste the redirect URL from the address bar" }),
-        "After you sign in, the browser shows a redirect URL that starts with http://localhost. Copy the whole address into this field."),
-      slotEl());
-    return [settingRow("Connection",
-      "Sign in with the provider so it sends invitations itself. The refresh token is stored encrypted on this computer.",
-      controls)];
+    return { body: [h("p", { class: "hint" }, "Sign in with the provider so it sends invitations itself. The refresh token is stored encrypted on this computer."),
+        h("div", { class: "row" }, button("Connect", () => connectOAuth(c, note))),
+        field("Redirect URL",
+          input("text", "", { autocomplete: "off", id: "oauth-paste-" + c.id, placeholder: "Paste the redirect URL from the address bar" }),
+          "After you sign in, the browser shows a redirect URL that starts with http://localhost. Copy the whole address into this field.")],
+      reconnect: null, finish: button("Finish connection", () => finishOAuth(c, note), "primary") };
   }
 
   // connectOAuth opens the provider consent page for the account.
@@ -197,11 +221,12 @@ async function accountsTab(box, cfg) {
     refresh();
   }
 
-  // accountCard is one account: status in the head; switch, access level and
-  // tools in the body; actions in the foot (Remove far left, main action last).
+  // accountCard is one account: status in the head; switch, access level,
+  // settings, connection and tools in the body; actions in the foot (Remove
+  // far left, one primary last).
   function accountCard(c) {
     const slot = slotEl();
-    setSlot(slot, healthLine(c), c.receive_error ? h("p", { class: "notice warn", role: "status" }, "Receiving failed: " + c.receive_error) : null);
+    setSlot(slot, statusLine(c));
     const note = slotEl();
     const en = switchEl("Enabled", c.enabled, async (v) => {
       const r = await put(c, { enabled: v });
@@ -214,22 +239,41 @@ async function accountsTab(box, cfg) {
       refresh();
     }, "Access level for " + c.name);
     const p = pluginOf(c.plugin_id);
-    const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
-    const detail = [].concat(shown.map((st) => st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]))).filter(Boolean).join(" · ");
+    // The account's saved settings as labelled facts, never a dot-joined line.
+    const facts = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "")
+      .map((st) => [st.label, st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name])])
+      .filter((row) => row[1]);
+    const oauth = oauthRows(c, note);
     const byMessage = cfg.testPrompt && !c.receive_only;
+    // While a sign-in is unfinished, finishing it is the card's one primary
+    // action and the check steps back to a secondary button.
+    const checkBtn = c.enabled && !cfg.checkUnavailable
+      ? button(byMessage ? "Send a test" : "Check now", () => (byMessage ? testByMessage(c, slot) : test(c, slot, note)), oauth.finish ? "" : "primary")
+      : null;
     return card({
-      title: c.name, hint: detail, status: healthPill(c),
+      title: c.name, status: healthPill(c),
       body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
         field("What the agent may do", sel.el, levelText(c.access)),
-        ...oauthRow(c, note),
+        facts.length ? settingsFacts(facts) : null,
+        ...oauth.body,
         ...invitationRows(c, note),
-        settingsFacts([["Tools", !Array.isArray(c.tools) ? "Unavailable" : c.tools.length ? c.tools.join(", ") : "None"]]), dataPanel(c.id, c.name)],
+        toolsFacts(c), dataPanel(c.id, c.name)],
       foot: [button("Remove", () => removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
         c.update ? button("Update", () => updateInstance(c, refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,
         button("Rename", () => renameAccount(c, note)),
         p && p.settings.length ? button("Edit settings", () => editSettings(c, p, note)) : null,
-        c.enabled && !cfg.checkUnavailable ? button(byMessage ? "Send a test" : "Check now", () => (byMessage ? testByMessage(c, slot) : test(c, slot)), "primary") : null],
+        oauth.reconnect, checkBtn, oauth.finish],
     });
+  }
+
+  // toolsFacts shows how many tools an account has. The names themselves wait
+  // behind a fold, so one long list does not stretch the card.
+  function toolsFacts(c) {
+    if (!Array.isArray(c.tools)) return settingsFacts([["Tools", "Unavailable"]]);
+    if (!c.tools.length) return settingsFacts([["Tools", "None"]]);
+    return h("div", { class: "stack" },
+      settingsFacts([["Tools", c.tools.length === 1 ? "1 tool" : c.tools.length + " tools"]]),
+      h("details", { class: "fold" }, h("summary", {}, "Show the tool names"), h("p", { class: "hint" }, c.tools.join(", "))));
   }
 
   // editSettings changes any saved setting of an account, such as the server,

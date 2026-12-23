@@ -83,11 +83,14 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   const mbox = w.document.createElement("div");
   w.document.body.append(mbox);
   await w.providersTab(mbox);
-  const cards = [...mbox.querySelectorAll(".record")];
+  const cards = [...mbox.querySelectorAll(".card")];
   const main = cards.find((c) => /Main/.test(text(c)));
-  check(main && /Endpoint: api\.example\.com/.test(text(main)) && /Update available/.test(text(main)) && ["Turn off", "Update", "Change key", "Remove"].every((t) => btns(main).includes(t)), "provider card has endpoint, update pill and four actions");
+  check(main && /Endpoint\s*api\.example\.com/.test(text(main)) && /API key\s*Saved/.test(text(main)) && /Update available/.test(text(main)) &&
+    ["Update", "Change key", "Remove"].every((t) => btns(main).includes(t)) && !btns(main).includes("Turn off") &&
+    main.querySelector("[role=switch]") && /Connected providers/.test(text(mbox)),
+  "provider card has facts, update pill, foot actions and an Enabled switch");
   const local = cards.find((c) => /Local/.test(text(c)));
-  check(local && /Endpoint: not set/.test(text(local)) && /No key/.test(text(local)) && !btns(local).includes("Remove"), "provider without key or endpoint");
+  check(local && /Endpoint\s*Not set/.test(text(local)) && /API key\s*Not set/.test(text(local)) && !btns(local).includes("Remove") && local.querySelector("[role=switch]"), "provider without key or endpoint");
   check(!cards.some((c) => /fast|general/.test(text(c))), "worker presets are not on the Providers page");
   const notes = w.document.createElement("div");
   notes.append(...w.noticeEls([{ id: "a", level: "warn", title: "T", text: "<b>x</b>", link: { label: "Go", href: "#/settings/models" } }, { id: "b", level: "info", title: "U", text: "u", link: { label: "Out", href: "https://example.org" } }]));

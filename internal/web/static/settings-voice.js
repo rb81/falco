@@ -3,11 +3,25 @@
 // speed, tries the voice, and downloads the models. Models are fetched once,
 // after the user approves the hosts, checked against pinned hashes and then run
 // fully on this device. Downloads wait in a queue and run one at a time. The
-// model cards and the approval dialog are in settings-voice-model.js.
+// model cards, the read-only details view and the approval dialog are in
+// settings-voice-model.js.
 "use strict";
 
 const VOICE_SAMPLE = "Hello, this is how I sound. I will read my short replies aloud.";
 const VOICE_BUSY = ["queued", "downloading"];
+
+// benchSummary condenses a speed test report into a few short facts for one
+// quiet line: how fast speech and recognition ran against real time, and the
+// recognition word error rate when it was measured.
+function benchSummary(rep) {
+  const bits = [];
+  const sentences = rep.tts && rep.tts.sentences ? rep.tts.sentences.map((s) => s.times_real_time).filter((x) => x > 0) : [];
+  if (sentences.length) bits.push("Speech " + Math.round(Math.min(...sentences) * 10) / 10 + "× real time (slowest sentence)");
+  const run = rep.stt && rep.stt.run;
+  if (run && run.times_real_time) bits.push("Recognition " + run.times_real_time + "× real time");
+  if (run && run.word_error_rate != null) bits.push("Word error rate " + run.word_error_rate);
+  return bits;
+}
 
 // voiceTab builds the Voice tab: the choices card, then one section per kind of model.
 async function voiceTab(box) {
@@ -16,9 +30,11 @@ async function voiceTab(box) {
   if (!first.available) { box.replaceChildren(emptyCard("wave", "Voice is not available", "This build of Falco has no voice support.")); return; }
   let latest = first;
   let timer = 0;
+  let pollBad = false;
   let sync = () => {};
   const previous = new Map(first.plugins.map((p) => [p.id, p.status.state]));
   const modelsBox = h("div", { class: "stack-lg" });
+  const pollNote = slotEl();
   const ctx = {
     refresh: () => refresh(),
     approve: (p, focus) => voiceDialog(latest, [p], focus, refresh),
@@ -83,11 +99,14 @@ async function voiceTab(box) {
 
   // refresh reloads the models and, while anything is queued or downloading,
   // schedules the next reload. It tells about downloads that just finished.
+  // A failed reload is shown, not swallowed: an inline notice with Retry, and
+  // the last good data stays visible.
   async function refresh() {
     clearTimeout(timer);
     const r = await api("GET", "/api/voice");
     if (!modelsBox.isConnected) return;
     if (r.ok) {
+      if (pollBad) { pollBad = false; setSlot(pollNote); }
       for (const p of r.data.plugins) {
         const was = previous.get(p.id);
         if (was && VOICE_BUSY.includes(was) && p.status.state === "ready") toast(p.name + " is ready.");
@@ -95,6 +114,11 @@ async function voiceTab(box) {
         previous.set(p.id, p.status.state);
       }
       draw(r.data);
+    } else if (!pollBad) {
+      pollBad = true;
+      setSlot(pollNote, h("div", { class: "notice bad", role: "alert" },
+        h("div", {}, h("strong", {}, "Could not refresh the voice models."), h("p", {}, errMsg(r))),
+        h("div", { class: "row" }, button("Retry", refresh))));
     }
     if (latest.plugins.some((p) => VOICE_BUSY.includes(p.status.state))) timer = setTimeout(refresh, 1500);
   }
@@ -109,32 +133,33 @@ async function voiceTab(box) {
     const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, null, "Voice");
     const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Text to speech");
     const search = input("search", "", { placeholder: "Type a name, accent or style" });
-    const searchField = field("Search voices", search, "Filters your account's voices by name, accent or style (not models; the model is set on the card below). Only the key and your search word are sent.");
-    const voiceNote = h("p", { class: "hint", "aria-live": "polite" });
+    const searchField = field("Search voices", search, "Filters your account's voices by name, accent or style, not the models, which are chosen above. Only the key and your search word are sent.");
+    const voiceNote = slotEl();
     // accountVoices is the chosen online plugin when it can list the account's voices and is ready.
     const accountVoices = () => { const t = latest.plugins.find((x) => x.id === tts.value); return t && t.remote && t.remote.account_voices && t.status.state === "ready" ? t : null; };
     // findVoices loads the account's voices (matching the search word) into the voice list,
-    // keeping the voice that is chosen now so a search never drops it.
+    // keeping the voice that is chosen now so a search never drops it. Results go in the
+    // note slot under the Voice field; a failure shows as an error notice there.
     let searchSeq = 0;
     async function findVoices() {
       const t = accountVoices();
       searchField.hidden = !t;
-      voiceNote.textContent = "";
+      setSlot(voiceNote);
       if (!t) return;
       const keep = voice.value, mine = ++searchSeq;
-      voiceNote.textContent = "Loading voices…";
+      setSlot(voiceNote, h("p", { class: "hint" }, "Loading voices…"));
       const r = await api("GET", "/api/voice/plugins/" + encodeURIComponent(t.id) + "/voices?search=" + encodeURIComponent(search.value.trim()));
       if (mine !== searchSeq) return;
-      if (!accountVoices() || accountVoices().id !== t.id) { voiceNote.textContent = ""; return; }
-      if (!r.ok) { voice.setOptions(keep ? [{ value: keep, label: "Current voice" }] : []); voiceNote.textContent = "Could not load your voices: " + errMsg(r); return; }
+      if (!accountVoices() || accountVoices().id !== t.id) { setSlot(voiceNote); return; }
+      if (!r.ok) { voice.setOptions(keep ? [{ value: keep, label: "Current voice" }] : []); setSlot(voiceNote, errorNote("Could not load your voices: " + errMsg(r))); return; }
       const list = (r.data.voices || []).map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") }));
       const found = list.length;
       if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: ((voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label) + " (saved choice)" });
       voice.setOptions(list);
       if (keep && list.some((o) => o.value === keep)) voice.value = keep;
       const q = search.value.trim();
-      voiceNote.textContent = found ? found + " voice" + (found === 1 ? "" : "s") + (q ? " match “" + q + "”." : " in your account.")
-        : (q ? "No voice in your account matches “" + q + "”. Clear the box to see them all." : "Your account has no voices yet.");
+      setSlot(voiceNote, h("p", { class: "hint" }, found ? found + " voice" + (found === 1 ? "" : "s") + (q ? " match “" + q + "”." : " in your account.")
+        : (q ? "No voice in your account matches “" + q + "”. Clear the box to see them all." : "Your account has no voices yet.")));
     }
     // The search runs as you type, after a short pause, and at once on Enter.
     let searchTimer = 0;
@@ -181,7 +206,8 @@ async function voiceTab(box) {
       sync();
     });
     // runBench times the chosen (downloaded) models on this device and shows a
-    // result that can be copied into a comparison or bug report.
+    // one-line summary; the full JSON result sits behind a fold and can be
+    // copied into a comparison or bug report.
     async function runBench() {
       Speaker.stop();
       benchBtn.disabled = true;
@@ -191,8 +217,11 @@ async function voiceTab(box) {
       try {
         const rep = await voiceBench({ tts: usable(tts.value), stt: usable(stt.value) }, { voice: voice.value, speed: speedNow(), ttsRemote: !!(latest.plugins.find((x) => x.id === tts.value) || {}).remote }, (t) => { status.textContent = t; });
         const text = JSON.stringify(rep, null, 2);
-        benchOut.replaceChildren(h("p", { class: "hint" }, "Done. Copy this result when comparing models or reporting a slowdown. It holds no audio or personal data."),
-          h("pre", { class: "bench-result", tabindex: "0", "aria-label": "Speed test result" }, text),
+        const bits = benchSummary(rep);
+        fill(benchOut,
+          h("p", { class: "hint" }, "Done. Copy the full result when comparing models or reporting a slowdown. It holds no audio or personal data."),
+          bits.length ? metaLine(bits) : null,
+          h("details", { class: "fold" }, h("summary", {}, "Full result"), h("pre", { tabindex: "0", "aria-label": "Speed test result" }, text)),
           button("Copy result", async () => { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch (e) { toast("Copying is not available in this browser.", "bad"); } }));
       } catch (e) {
         benchOut.replaceChildren(h("p", { class: "notice bad", role: "alert" }, "The speed test failed: " + e.message));
@@ -218,15 +247,21 @@ async function voiceTab(box) {
       }
     }
 
-    const form = h("form", { class: "voice-choices" }, card({ title: "Speech and voice", hint: "Everything runs on this device. Pick a model, download it below, then use the microphone button in a chat.",
-      body: [out, h("div", { class: "form-grid" },
-        field("Speech recognition", stt.el, "Turns what you say into text."),
-        field("Text to speech", tts.el, "Speaks the agent's short replies aloud."),
-        searchField, field("Voice", voice.el), voiceNote,
-        field("Speed", speed, "From 0.5 (slow) to 2 (fast)."),
-        field("Reply depth", depth.el, "In voice mode, \"faster\" asks the model to think less before it answers. Replies start sooner but may be less thorough. Models that cannot adjust their thinking ignore it.")),
-      h("div", { class: "voice-actions" }, tryBtn, recBtn, benchBtn), say, benchOut],
-      foot: save }));
+    // The form holds two cards: the speech and voice choices, and reply depth
+    // (a model-thinking setting) in its own card with its own head. The one
+    // save button, in the first card's foot, saves both.
+    const form = h("form", { class: "voice-choices" }, h("div", { class: "stack-lg" },
+      card({ title: "Speech and voice", hint: "Downloaded models run on this device; online voices send text to the service their card names. Pick a model, download it below, then use the microphone button in a chat.",
+        body: [out, h("div", { class: "form-grid" },
+          field("Speech recognition", stt.el),
+          field("Text to speech", tts.el),
+          searchField,
+          field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
+        // The Voice field and its status line sit under the grid, not in it.
+        field("Voice", voice.el), voiceNote, say, benchOut],
+        foot: [tryBtn, recBtn, benchBtn, save] }),
+      card({ title: "Reply depth", hint: "In voice mode, how much the model thinks before it answers; it is saved with the speech and voice choices above.",
+        body: [field("Reply depth", depth.el, "\"Faster\" asks the model to think less before it answers. Replies start sooner but may be less thorough. Models that cannot adjust their thinking ignore it.")] })));
     findVoices();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -240,7 +275,7 @@ async function voiceTab(box) {
     return form;
   }
 
-  box.replaceChildren(h("div", { class: "stack-lg" }, choicesCard(first), modelsBox));
+  box.replaceChildren(h("div", { class: "stack-lg" }, choicesCard(first), pollNote, modelsBox));
   draw(first);
   if (first.plugins.some((p) => VOICE_BUSY.includes(p.status.state))) timer = setTimeout(refresh, 1500);
   return () => clearTimeout(timer);

@@ -300,7 +300,9 @@ interface alone does not establish or enforce an endpoint grant.
 - Updates: `GET /api/updates` lists every instance (any adapter) whose pinned
   version is older than the newest one, with what the update adds; `GET /api/plugins`
   adds `outdated` (count of such instances). Settings shows a top notice, an
-  **Update available** pill and an **Update** button from these.
+  **Update available** pill and an **Update** button from these. A failed check
+  shows an inline notice with Retry instead of looking current, and an update
+  that grants new access focuses Cancel, not Update.
 - OAuth broker: `GET /api/instances/{id}/oauth/url` builds the provider consent
   URL for an instance whose plugin declares an `oauth` block (400 when it does
   not); `POST /api/instances/{id}/oauth/exchange` with `{redirect_url}` verifies

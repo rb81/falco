@@ -106,17 +106,20 @@ function currentDialog(label) {
 
   const calls = [];
   let pending;
+  // The accounts payload answers both the opening loadOr and the api() GET that
+  // refresh() now makes directly, so a reload keeps rendering the same list.
+  const accountsPayload = {
+    plugins: [{ id: "local", settings: [] }],
+    access_levels: [{ name: "read", label: "Read" }],
+    accounts: [{ id: "account", name: "Account", plugin_id: "local", enabled: true, access: "read", settings: {}, tools: [] }],
+  };
   ctx.slotEl = () => ctx.h("div", {});
   ctx.setSlot = (slot, ...children) => slot.replaceChildren(...children.filter(Boolean));
   ctx.api = async (method, url) => {
     calls.push(method + " " + url);
-    return { ok: true, data: {} };
+    return { ok: true, data: method === "GET" && url === "/api/file-accounts" ? accountsPayload : {} };
   };
-  ctx.loadOr = async () => ({
-    plugins: [{ id: "local", settings: [] }],
-    access_levels: [{ name: "read", label: "Read" }],
-    accounts: [{ id: "account", name: "Account", plugin_id: "local", enabled: true, access: "read", settings: {}, tools: [] }],
-  });
+  ctx.loadOr = async () => accountsPayload;
   ctx.noticeEls = () => null;
   ctx.adapterNotices = async () => [];
   ctx.switchEl = () => ({ el: ctx.h("div", {}) });
