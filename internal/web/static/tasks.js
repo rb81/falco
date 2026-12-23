@@ -21,7 +21,7 @@ const TASK_REASONS = {
 
 // taskStatus returns the status pill for a task status and a stop flag.
 function taskStatus(status, stopping) {
-  const w = TASK_WORDS[status] || ["", status];
+  const w = TASK_WORDS[status] || ["", "Unknown"];
   return pill(w[1] + (stopping ? " (stopping)" : ""), w[0]);
 }
 
@@ -37,6 +37,13 @@ const chatName = (t) => t.chat_title || "Untitled chat";
 // factList draws key-value data as a .facts list. pairs is [[key, value], ...].
 function factList(pairs) {
   return h("dl", { class: "facts" }, pairs.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+}
+
+// resultSize writes a stored result's size in plain words.
+function resultSize(info) {
+  const kb = info.bytes / 1024;
+  const size = kb >= 1024 ? (kb / 1024).toFixed(1).replace(".0", "") + " MB" : kb >= 1 ? Math.round(kb) + " KB" : info.bytes + " bytes";
+  return size + " in " + info.chunk_count + (info.chunk_count === 1 ? " part" : " parts");
 }
 
 // showCardError puts a failure notice at the top of a card's body, creating
@@ -71,17 +78,16 @@ async function taskList(root) {
   let page = 0; // the page shown; a new search or filter goes back to the first
   let lastQuery = "";
   const pages = pagerBar((n) => { page = n; shown = ""; load(); });
-  const q = input("search", "", { maxlength: 100, placeholder: "Search by chat, brief or task number" });
+  const q = input("search", "", { maxlength: 100, placeholder: "Search by chat, brief or task number", id: "task-search" });
   const filter = select([
     { value: "", label: "All tasks" }, { value: "active", label: "Working or waiting" },
     { value: "done", label: "Done" }, { value: "problem", label: "Stopped or failed" },
   ], "", (v) => { status = v; load(); }, "Show");
   const bar = h("div", { class: "toolbar", role: "search" },
-    h("div", { class: "field grow" }, h("label", { for: "task-search" }, "Search tasks"), q),
-    h("div", { class: "field" }, h("span", { class: "label", id: "task-filter-label" }, "Show"), filter.el));
-  q.id = "task-search";
+    h("div", { class: "grow" }, field("Search tasks", q)),
+    field("Show", filter.el));
   root.replaceChildren(h("div", { class: "page" },
-    pageHead("Tasks", "When a job is too big for one reply, such as research, your agent sends a worker to do it in the background. Every worker's job shows up here."),
+    pageHead("Tasks", "When a job is too big for one reply, your agent sends a worker to do it in the background; every worker's job shows up here."),
     bar, box,
     searchCard()));
 
@@ -91,7 +97,12 @@ async function taskList(root) {
     const words = q.value.trim();
     if (words + "|" + status !== lastQuery) { page = 0; lastQuery = words + "|" + status; }
     const r = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status) + "&limit=" + TASK_PAGE + "&offset=" + page * TASK_PAGE);
-    if (!r.ok) { shown = ""; box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+    if (!r.ok) {
+      shown = "";
+      box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)),
+        h("div", { class: "row" }, button("Retry", load, "small")));
+      return;
+    }
     const list = r.data.workers, total = r.data.total || 0;
     if (!list.length && page > 0) { page = Math.max(Math.ceil(total / TASK_PAGE) - 1, 0); shown = ""; return load(); }
     const sig = JSON.stringify([words, status, page, total, list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at])]);
@@ -99,14 +110,13 @@ async function taskList(root) {
     shown = sig;
     if (!list.length) {
       const narrowed = words || status;
-      box.replaceChildren(h("div", { class: "table-wrap" }, narrowed
+      box.replaceChildren(narrowed
         ? emptyState("tasks", "No tasks match", "Try other words, or show all tasks.")
-        : emptyState("tasks", "No tasks yet", "Ask for something big in a chat, like researching a topic, and the task will appear here.")));
+        : emptyState("tasks", "No tasks yet", "Ask for something big in a chat, like researching a topic, and the task will appear here."));
       return;
     }
     const table = dataTable([
-      { label: "Chat", cls: "main", cell: (t) => h("a", { href: "#/tasks/" + t.id }, chatName(t)) },
-      { label: "Task", cls: "num", cell: (t) => "#" + t.number },
+      { label: "Task", cls: "main", cell: (t) => ["#" + t.number, h("span", { class: "sub" }, chatName(t))] },
       { label: "Brief", cls: "text", cell: (t) => t.brief },
       { label: "Status", cell: (t) => taskStatus(t.status, t.stop_requested) },
       { label: "Started", cls: "muted", cell: (t) => startedAt(t.created_at) },
@@ -125,23 +135,29 @@ async function taskList(root) {
 }
 
 // taskDetail shows one task. The page is rebuilt when the task's status
-// changes, so a finished task shows its result without a reload.
+// changes, so a finished task shows its result without a reload. A rebuild
+// keeps the reader's open tab and keyboard focus, so the self-updating page
+// never yanks them back to the first tab.
 async function taskDetail(root, id) {
   const page = h("div", { class: "page" });
   root.replaceChildren(page);
   let shown = "";
+  let openTab = "";
   let timer = null;
 
   // draw loads the task and builds the page when something has changed.
   async function draw(first) {
-    const r = await api("GET", "/api/workers/" + id);
+    const [r, u] = await Promise.all([api("GET", "/api/workers/" + id), api("GET", "/api/workers/" + id + "/usage")]);
     if (!r.ok) { page.replaceChildren(backLink(), h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
     const w = r.data;
-    const sig = w.status + ":" + (w.stop_requested ? "s" : "") + ":" + (w.summary || "").length;
+    const meter = u.ok ? usageSummary(u.data) : null;
+    const sig = w.status + ":" + (w.stop_requested ? "s" : "") + ":" + (w.summary || "").length + ":" + (w.result ? "r" : "") + ":" + ((w.artifacts || []).length);
     if (sig === shown) return;
     shown = sig;
+    const hadFocus = !first && page.contains(document.activeElement) && document.activeElement !== document.body;
     const active = w.status === "queued" || w.status === "running";
-    const head = pageHead("#" + w.number + " " + chatName(w), "Started " + startedAt(w.created_at), taskStatus(w.status, w.stop_requested));
+    const lede = "Started " + startedAt(w.created_at) + (meter ? " · " + meter.label : "");
+    const head = pageHead("#" + w.number + " " + chatName(w), lede, taskStatus(w.status, w.stop_requested));
     const title = head.querySelector("h1");
     title.id = "task-title";
     title.tabIndex = -1;
@@ -149,17 +165,9 @@ async function taskDetail(root, id) {
       { id: "overview", label: "Overview", build: (b) => overviewTab(b, w, id, active, () => { shown = ""; draw(); }) },
       { id: "activity", label: "Activity", build: (b) => activityTab(b, id, active) },
       { id: "technical", label: "Technical", build: (b) => technicalTab(b, w, id) },
-    ], "Task sections"));
+    ], "Task sections", { initial: openTab || undefined, onPick: (tid) => { openTab = tid; } }));
     if (first) title.focus();
-    loadMeter(head, w);
-  }
-
-  // loadMeter adds this worker's own context and cost to the head's one-line lede.
-  async function loadMeter(head, w) {
-    const u = await api("GET", "/api/workers/" + id + "/usage");
-    const m = u.ok ? usageSummary(u.data) : null;
-    const lede = head.querySelector(".lede");
-    if (m && lede && head.isConnected) lede.textContent = "Started " + startedAt(w.created_at) + " · This worker: " + m.label;
+    else if (hadFocus) { const cur = page.querySelector(".subtab.current"); if (cur) cur.focus(); }
   }
 
   // backLink goes back to the list of tasks.
@@ -183,7 +191,6 @@ function overviewTab(box, w, id, active, refresh) {
   if (active) {
     const stop = card({
       title: "Working on it", hint: "The worker is busy in the background. This page updates by itself.",
-      status: taskStatus(w.status, w.stop_requested),
       foot: [button("Stop this task", async (e) => {
         const s = await busy(e.currentTarget, "Stopping…", () => api("POST", "/api/workers/" + id + "/stop"));
         showCardError(stop, s.ok ? "" : errMsg(s));
@@ -219,7 +226,6 @@ function overviewTab(box, w, id, active, refresh) {
   if (media) body.push(media);
   if (!active && !body.length) body.push(h("p", { class: "hint" }, "This task finished without leaving an answer."));
   if (body.length) cards.push(card({ title: "What it found", body }));
-  if (!active) cards.push(card({ title: "Add context", body: h("p", { class: "hint" }, "This task is over, so it cannot take new notes. Ask your agent in the chat to start a new one if you want more.") }));
   box.append(h("div", { class: "stack" }, cards));
 }
 
@@ -295,7 +301,7 @@ function activityTab(box, id, active) {
 // entries (like raw tool results) that only matter to power users.
 function activityLine(e) {
   if (e.kind === "tool_call") return toolLabel(e.name, true);
-  if (e.kind === "tool_error") return "A step did not work out: " + toolLabel(e.name, true).toLowerCase();
+  if (e.kind === "tool_error") return "A step did not work out: " + toolLabel(e.name, true);
   if (e.kind === "model_error") return "Hit a problem talking to its model";
   return null;
 }
@@ -307,7 +313,7 @@ function technicalTab(box, w, id) {
   if (w.one_shot) facts.push(["Kind", "One-shot (a single reply, no tools)"]);
   else facts.push(["Tool-call limit", String(w.max_tool_calls)]);
   facts.push(["Time limit", w.max_seconds + " s"]);
-  if (w.result) facts.push(["Result ID", w.result.info.id], ["Result size", w.result.info.bytes + " bytes in " + w.result.info.chunk_count + " part(s)"]);
+  if (w.result) facts.push(["Result ID", w.result.info.id], ["Result size", resultSize(w.result.info)]);
   const cards = [
     card({ title: "Details", body: factList(facts) }),
     card({ title: "Lifecycle events", body: w.events.length ? factList(w.events.map((e) => [new Date(e.at).toLocaleTimeString(), e.status + (e.detail ? " · " + e.detail : "")])) : h("p", { class: "hint" }, "No events recorded.") }),
@@ -348,7 +354,9 @@ function chunkReader(rid) {
   const box = h("div", { class: "stack" });
   let next = 1;
   const btn = button("Read the answer", async () => {
-    const c = await api("GET", "/api/results/" + rid + "/chunks?start=" + next + "&count=3");
+    const c = await busy(btn, "Reading…", () => api("GET", "/api/results/" + rid + "/chunks?start=" + next + "&count=3"));
+    const old = box.querySelector(".notice");
+    if (old) old.remove();
     if (!c.ok) { box.append(h("p", { class: "notice bad", role: "alert" }, errMsg(c))); return; }
     for (const ch of c.data.chunks) box.append(h("h4", {}, "Part " + ch.number + " of " + c.data.info.chunk_count), resultText(ch.text));
     if (c.data.next_chunk) { next = c.data.next_chunk; btn.textContent = "Read more"; } else btn.hidden = true;
@@ -374,5 +382,5 @@ function searchCard() {
       ? factList(r.data.hits.map((x) => ["Result " + x.result_id + ", part " + x.chunk, x.excerpt]))
       : h("p", { class: "hint" }, "No matches."));
   });
-  return card({ title: "Search what workers found", hint: "Look for words in what finished tasks found.", body: [form, hits], foot: go });
+  return card({ title: "Search finished answers", hint: "Look for words inside what finished tasks found — not the task list above.", body: [form, hits], foot: go });
 }

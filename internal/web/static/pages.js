@@ -3,15 +3,19 @@
 // messages the guardian quarantined. A row opens a dialog with the whole
 // message and the decision buttons. Contacts is the user's contact book:
 // people, each with their contact details, a "This is me" mark and the edits
-// the agent asked for. Timers lists scheduled reminders and actions. Each page works for
-// every plugin. Components and spacing follow docs/design-language.md.
+// the agent asked for. Timers lists scheduled reminders and actions; a row
+// opens a dialog with the full reminder. Each page works for every plugin and
+// fetches only the data its shown sections need, and each section loads and
+// fails on its own. Components and spacing follow docs/design-language.md.
 "use strict";
 
 // PAGES describes the core pages. They belong to Falco itself, not to any
-// plugin, so they sit beside Tasks and Settings in the sidebar.
+// plugin, so they sit beside Tasks and Settings in the sidebar. Each lede is
+// one sentence; the rest of the explanation lives in section hints and empty
+// states.
 const PAGES = {
-  review: { title: "Review", lede: "Outgoing messages wait here for your approval, and incoming messages the guardian flagged wait for your release. Nothing is sent, and the agent sees nothing, until you decide.", sections: ["review"] },
-  contacts: { title: "Contacts", lede: "Your people and how to reach them. The agent can only message approved addresses, and can ask to edit or delete contacts, but only you decide. Contacts are shared by every plugin and stay here even if a plugin is removed.", sections: ["contacts"] },
+  review: { title: "Review", lede: "Outgoing messages wait for your approval, and incoming messages the guardian flagged wait for your release.", sections: ["review"] },
+  contacts: { title: "Contacts", lede: "Your people and how to reach them; the agent can only message approved addresses.", sections: ["contacts"] },
   timers: { title: "Timers", lede: "Reminders and actions the agent has scheduled, such as sending a message later.", sections: ["timers"] },
 };
 
@@ -27,6 +31,37 @@ function pageView(root, id) {
 
 // personLabel shows a person as "Name <address>" or just the address.
 function personLabel(r) { return r.name ? r.name + " <" + r.identifier + ">" : r.identifier; }
+
+// whenText shows an ISO timestamp in the user's locale, or the raw value when
+// it cannot be parsed.
+const whenText = (iso) => { const t = new Date(iso); return isNaN(t) ? iso : t.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }); };
+
+// VERDICT_WORDS gives the guardian's verdicts in plain words. Each channel
+// plugin declares its own scale, so verdictText uses a generic phrase for a
+// verdict outside this table, never the raw value.
+const VERDICT_WORDS = {
+  unchecked: "Not checked by the guardian",
+  malicious: "Flagged as malicious",
+  suspicious: "Flagged as suspicious",
+  undetermined: "Flagged for review",
+  benign: "Passed the guardian check",
+};
+
+// verdictText turns a stored verdict into plain words.
+function verdictText(v) { return VERDICT_WORDS[v] || "Flagged by the guardian"; }
+
+// senderChecksText turns the stored sender-check line ("spf=pass dkim=none
+// dmarc=none") into one plain sentence, the same decision the core makes:
+// passed when DMARC passed or SPF and DKIM both passed, failed when DMARC
+// failed or both failed, inconclusive otherwise.
+function senderChecksText(auth) {
+  if (!auth) return "No sender checks were reported.";
+  const got = {};
+  auth.split(/\s+/).forEach((f) => { const kv = f.split("="); if (kv.length === 2) got[kv[0]] = kv[1]; });
+  if (got.dmarc === "pass" || (got.spf === "pass" && got.dkim === "pass")) return "The sender's domain checks passed.";
+  if (got.dmarc === "fail" || (got.spf === "fail" && got.dkim === "fail")) return "The sender's domain checks failed.";
+  return "The sender's domain checks were inconclusive.";
+}
 
 // runDecision runs one action for a message card. It locks the card's buttons
 // while the request runs, shows a failure inline at the top of the card body
@@ -59,7 +94,7 @@ function heldCard(m, onChange, onLater) {
       h("dl", { class: "facts" },
         h("dt", {}, "To"), h("dd", {}, m.recipients.map(personLabel).join(", ")),
         h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
-      m.timer_id ? h("p", {}, "Scheduled for " + m.timer_run_at + ". ", h("a", { href: "#/timers" }, "View timers")) : null,
+      m.timer_id ? h("p", {}, "Scheduled for " + whenText(m.timer_run_at) + ". ", h("a", { href: "#/timers" }, "View timers")) : null,
       h("pre", { class: "msg-text" }, m.body),
       m.attachments && m.attachments.length ? h("div", { class: "stack" },
         h("h3", {}, "Attachments"),
@@ -187,20 +222,57 @@ function coreSections(box, which, actions) {
     return h("div", { class: "table-wrap" }, e);
   };
 
-  // draw loads everything the page needs and redraws the sections.
+  // loaders fetch exactly the datasets one shown section needs. A failed
+  // request resolves null so the section shows its own notice instead of
+  // blanking the others. The guardian model is optional on Review: without it
+  // the page simply cannot warn that none is set.
+  const loaders = {
+    review: async () => {
+      const [held, quar, guard] = await Promise.all([
+        load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), load("/api/models")]);
+      return held && quar ? { held: held.messages, quar: quar.messages, noGuardian: !!(guard && guard.roles && !guard.roles.guardian) } : null;
+    },
+    contacts: async () => {
+      const [book, changes] = await Promise.all([loadPeople(), load("/api/contact-changes?status=pending")]);
+      return book && changes ? { book, changes: changes.changes } : null;
+    },
+    timers: async () => {
+      const tm = await load("/api/timers");
+      return tm ? { timers: tm.timers } : null;
+    },
+  };
+
+  // renderers turn one section's loaded data into its content.
+  const renderers = {
+    review: (d) => reviewSection(d.held, d.quar, d.noGuardian),
+    contacts: (d) => contactSection(d.book, d.changes),
+    timers: (d) => timerSection(d.timers),
+  };
+
+  // Each section keeps its own slot, so a redraw replaces only what changed
+  // and one section's failure never blanks the others.
+  const slots = new Map(which.map((k) => [k, h("div", { class: "stack" })]));
+  let drawSeq = 0;
+
+  // reload fills one section's slot: a loading line on the first load, the old
+  // content kept while a refresh runs, and its own failure notice with Retry.
+  async function reload(k, seq) {
+    const slot = slots.get(k);
+    if (!slot.childNodes.length) slot.replaceChildren(h("p", { class: "hint" }, "Loading…"));
+    let data = null;
+    try { data = await loaders[k](); } catch (e) { data = null; }
+    if (gone || seq !== drawSeq) return;
+    slot.replaceChildren(data ? renderers[k](data) : h("p", { class: "notice bad", role: "alert" },
+      "This section could not be loaded. ", button("Retry", () => draw(), "small ghost")));
+  }
+
+  // draw reloads only the datasets the shown sections need and redraws each
+  // section in its own slot.
   async function draw() {
-    const [held, quar, book, changes, tm, guard] = await Promise.all([
-      load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), loadPeople(), load("/api/contact-changes?status=pending"), load("/api/timers"), load("/api/models")]);
     if (gone) return;
-    if (!held || !quar || !book || !changes || !tm) { wrap.replaceChildren(notice("This page could not be loaded. Reload it to try again.")); return; }
-    const noGuardian = !!(guard && guard.roles && !guard.roles.guardian);
-    const details = book.people.flatMap((p) => p.details);
-    const parts = {
-      review: () => reviewSection(held.messages, quar.messages, details, noGuardian),
-      contacts: () => contactSection(book, changes.changes),
-      timers: () => timerSection(tm.timers),
-    };
-    wrap.replaceChildren(...(problem ? [notice(problem)] : []), ...which.map((k) => parts[k]()));
+    const seq = ++drawSeq;
+    wrap.replaceChildren(...(problem ? [notice(problem)] : []), ...which.map((k) => slots.get(k)));
+    await Promise.all(which.map((k) => reload(k, seq)));
   }
 
   // act runs one row action (a contact or timer change), toasts okText when it
@@ -215,7 +287,7 @@ function coreSections(box, which, actions) {
   // reviewSection shows the two Review tabs with counts. The open tab survives
   // a refresh, so deciding on one message does not jump to the other tab. It
   // is a hand-made strip (not subTabs) because subTabs cannot restore a tab.
-  function reviewSection(heldList, quarList, contacts, noGuardian) {
+  function reviewSection(heldList, quarList, noGuardian) {
     if (!tab) tab = heldList.length || !quarList.length ? "held" : "quarantine";
     const defs = [
       { id: "held", label: "Waiting for you", n: heldList.length, alert: true },
@@ -230,7 +302,7 @@ function coreSections(box, which, actions) {
       tab = id;
       defs.forEach((d, i) => { const on = d.id === id; buttons[i].classList.toggle("current", on); buttons[i].setAttribute("aria-selected", String(on)); buttons[i].tabIndex = on ? 0 : -1; if (on && focus) buttons[i].focus(); });
       panel.setAttribute("aria-labelledby", "review-tab-" + id);
-      panel.replaceChildren(id === "held" ? heldPanel(heldList) : quarantinePanel(quarList, contacts, noGuardian));
+      panel.replaceChildren(id === "held" ? heldPanel(heldList) : quarantinePanel(quarList, noGuardian));
     }
     strip.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
@@ -251,17 +323,35 @@ function coreSections(box, which, actions) {
       make((ok) => { if (ok) { document.dispatchEvent(new Event("review-changed")); close(true); } }, () => close(null))), true);
   }
 
-  // heldPanel lists outgoing messages waiting for approval, one per row.
+  // openQuarantined opens one quarantined message's decision card. The Review
+  // page does not load the contact book, so the sender's contact is looked up
+  // on demand: the card offers trusting or blocking the sender when the lookup
+  // finds a contact, and a failed lookup simply leaves those actions out.
+  async function openQuarantined(m) {
+    const from = m.recipients[0];
+    let known = null;
+    if (from) {
+      try {
+        const r = await api("GET", "/api/people?q=" + encodeURIComponent(from.identifier));
+        if (r.ok) known = (r.data.people || []).flatMap((p) => p.details || [])
+          .find((d) => d.identifier === from.identifier && d.identifier_type === from.identifier_type) || null;
+      } catch (e) { known = null; }
+    }
+    if (gone) return;
+    openMessage("Quarantined message", (changed, later) => quarantineCard(m, known, changed, later));
+  }
+
+  // heldPanel lists outgoing messages waiting for approval, one per row. The
+  // row itself opens the decision card, so it carries no per-row button and no
+  // constant status column.
   function heldPanel(list) {
     if (!list.length) return emptyBox("review", "Nothing is waiting for you", "When the agent writes to someone you have not approved, the message waits here before anything is sent.");
     const open = (m) => openMessage("Approval needed", (changed, later) => heldCard(m, changed, later));
     return dataTable([
       { label: "Subject", cls: "main", cell: (m) => m.subject || "(no subject)" },
-      { label: "Status", cell: () => pill("Needs your approval", "warn") },
       { label: "To", cls: "muted", cell: (m) => firstRecipient(m.recipients) },
       { label: "Received", cls: "muted", cell: (m) => relTime(m.created_at) },
       { label: "Message", cls: "text", cell: (m) => m.body },
-      { label: "Actions", cls: "actions", cell: (m) => button("Review", () => open(m), "primary small", { "aria-label": "Review " + (m.subject || "message") }) },
     ], list, { onOpen: open, caption: "Messages waiting for your approval" });
   }
 
@@ -281,11 +371,24 @@ function coreSections(box, which, actions) {
       if (!r.ok || !trust || !trust.box.checked) return r;
       return api("PUT", "/api/details/" + known.id, { status: "approved", release_held: true });
     };
+    // Reject and Block sender cannot be undone, so each asks first. Reject is
+    // the single ghost danger at the far left; Block sender is a confirmed
+    // secondary action with the other decisions.
+    const reject = async () => {
+      if (await confirmDialog("Reject this message?", "The message is discarded and the agent never sees it. This cannot be undone.", "Reject", true)) await decide(discard, "Rejected.")();
+    };
+    const block = async () => {
+      if (await confirmDialog("Block " + from.identifier + "?", "Future messages from this sender are rejected automatically and this message is discarded. You can unblock the sender on the Contacts page.", "Block sender", true)) await decide(async () => {
+        const b = await api("PUT", "/api/details/" + known.id, { status: "blocked" });
+        return b.ok ? discard() : b;
+      }, "Sender blocked and message rejected.")();
+    };
     const el = card({
       title: m.subject || "(no subject)",
-      status: pill("Verdict: " + (m.verdict || "unchecked"), "warn"),
+      status: pill(verdictText(m.verdict), "warn"),
       body: [
-        h("dl", { class: "facts" }, h("dt", {}, "From"), h("dd", {}, personLabel(from)), h("dt", {}, "Sender checks"), h("dd", {}, m.auth ? m.auth.toUpperCase().replace(/ /g, ", ") : "Unknown"), h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
+        h("dl", { class: "facts" }, h("dt", {}, "From"), h("dd", {}, personLabel(from)), h("dt", {}, "Sender checks"), h("dd", {}, senderChecksText(m.auth)), h("dt", {}, "Received"), h("dd", {}, relTime(m.created_at))),
+        m.auth ? h("details", { class: "tech" }, h("summary", {}, "Technical detail"), h("p", { class: "hint" }, m.auth)) : null,
         m.detail ? h("p", { class: "hint" }, m.detail) : null,
         h("pre", { class: "msg-text" }, m.body),
         trust ? trust.el : null,
@@ -293,12 +396,9 @@ function coreSections(box, which, actions) {
         h("p", { class: "hint" }, "The agent cannot see this message until you approve it."),
       ],
       foot: [
-        button("Reject", decide(discard, "Rejected."), "ghost danger"),
-        known && known.status !== "blocked" ? button("Block sender", decide(async () => {
-          const b = await api("PUT", "/api/details/" + known.id, { status: "blocked" });
-          return b.ok ? discard() : b;
-        }, "Sender blocked and message rejected."), "ghost danger") : null,
+        button("Reject", reject, "ghost danger"),
         h("span", { class: "spacer" }),
+        known && known.status !== "blocked" ? button("Block sender", block, "") : null,
         button("Decide later", later, "ghost"),
         button("Approve", decide(approve, trust && trust.box.checked ? "Approved; sender trusted." : "Approved."), "primary"),
       ],
@@ -308,19 +408,18 @@ function coreSections(box, which, actions) {
   }
 
   // quarantinePanel lists incoming messages the agent cannot see, one per row.
-  function quarantinePanel(list, contacts, noGuardian) {
+  // The row itself opens the decision card, so it carries no per-row button.
+  function quarantinePanel(list, noGuardian) {
     const warn = noGuardian ? h("p", { class: "notice bad", role: "alert" }, "No guardian model is set, so every incoming message is quarantined. Choose one in Settings, Models.") : null;
-    const sender = (m) => { const f = m.recipients[0]; return f && contacts.find((c) => c.identifier === f.identifier && c.identifier_type === f.identifier_type); };
-    const open = (m) => openMessage("Quarantined message", (changed, later) => quarantineCard(m, sender(m), changed, later));
+    const open = (m) => openQuarantined(m);
     const table = list.length ? dataTable([
       { label: "Subject", cls: "main", cell: (m) => m.subject || "(no subject)" },
-      { label: "Status", cell: (m) => pill("Verdict: " + (m.verdict || "unchecked"), "warn") },
+      { label: "Status", cell: (m) => pill(verdictText(m.verdict), "warn") },
       { label: "From", cls: "muted", cell: (m) => (m.recipients[0] ? personLabel(m.recipients[0]) : "unknown") },
       { label: "Received", cls: "muted", cell: (m) => relTime(m.created_at) },
       { label: "Message", cls: "text", cell: (m) => m.body },
-      { label: "Actions", cls: "actions", cell: (m) => button("Review", () => open(m), "primary small", { "aria-label": "Review " + (m.subject || "message") }) },
     ], list, { onOpen: open, caption: "Quarantined incoming messages" })
-      : emptyBox("review", "Nothing is quarantined", "Incoming messages the guardian flags appear here.");
+      : emptyBox("review", "Nothing is quarantined", "Incoming messages the guardian flags appear here, and the agent cannot see them until you approve.");
     return h("div", { class: "stack" }, warn, table);
   }
 
@@ -336,15 +435,34 @@ function coreSections(box, which, actions) {
   const dIcon = { approved: "check", pending: "timers", blocked: "hand" };
   const dLabel = { approved: "Approved", pending: "Waiting for a decision", blocked: "Blocked" };
 
-  // changeSection lists the edits and deletes the agent asked for. Nothing
-  // changes until the user approves.
+  // statusKind, statusLabel and detailText give a timer's state and note in
+  // plain words; a value outside the maps gets a human fallback, never the raw
+  // value.
+  const statusKind = { pending: "info", running: "info", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
+  const statusLabel = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
+  const detailText = {
+    missed: "An occurrence was missed.",
+    account: "The sending account needs attention.",
+    approval: "A recipient needs approval first.",
+    recipient: "A recipient needs attention.",
+    attachment_missing: "An attachment is unavailable.",
+    attachment_changed: "An attachment changed.",
+    attachment_unsupported: "This account no longer supports attachments.",
+    attachment_limit: "An attachment exceeds the supported limit.",
+    rejected: "The provider rejected the message or a recipient.",
+    uncertain: "The outcome is unknown.",
+    unknown: "The outcome is unknown.",
+  };
+
+  // changeSection lists the edits and deletes the agent asked for as approval
+  // cards stacked 16 apart, so the decision looks and works like the approval
+  // dialog. Nothing changes until the user approves.
   function changeSection(changes) {
     if (!changes.length) return null;
-    const rows = changes.map((c) => h("div", { class: "row" },
-      h("p", { class: "grow" }, c.summary),
-      button("Discard", () => act(api("POST", "/api/contact-changes/" + c.id + "/reject"), "Discarded."), "small ghost danger", { "aria-label": "Discard: " + c.summary }),
-      button("Approve", () => act(api("POST", "/api/contact-changes/" + c.id + "/approve"), "Change applied."), "small primary", { "aria-label": "Approve: " + c.summary })));
-    return card({ title: "The agent asks to change your contacts", hint: "Nothing changes until you approve.", status: pill(changes.length + " waiting", "warn"), body: h("div", { class: "stack" }, rows) });
+    return h("div", { class: "stack" },
+      sectionHead("The agent asks to change your contacts", "The agent can ask to edit or delete a contact, but nothing changes until you approve.",
+        pill(changes.length + " waiting", "warn")),
+      ...changes.map((c) => contactChangeCard(c, (ok) => { if (ok) document.dispatchEvent(new Event("review-changed")); })));
   }
 
   // contactSection is the contact book: a notice if nobody is marked "me", the
@@ -359,7 +477,7 @@ function coreSections(box, which, actions) {
     const pendingChanges = changeSection(changes);
     if (pendingChanges) parts.push(pendingChanges);
     if (!people.length) {
-      parts.push(emptyBox("contacts", "No contacts yet", "People appear here when the agent first writes to them or they write to you. You can also add one yourself.", button("Add a person", addPerson, "primary")));
+      parts.push(emptyBox("contacts", "No contacts yet", "People appear here when the agent first writes to them or they write to you; contacts are shared by every plugin. You can also add one yourself.", button("Add a person", addPerson, "primary")));
       return h("div", { class: "stack-lg" }, parts);
     }
     const list = h("div", { class: "stack" });
@@ -374,12 +492,14 @@ function coreSections(box, which, actions) {
     const groups = [{ value: "", label: "All groups" }].concat((book.groups || []).map((g) => ({ value: g, label: g })));
     if (contactGroup && !groups.some((g) => g.value === contactGroup)) contactGroup = "";
     const groupPick = select(groups, contactGroup, (v) => { contactGroup = v; show(); }, "Group");
-    parts.push(h("div", { class: "toolbar", role: "search" }, h("div", { class: "grow" }, field("Search", search)), h("div", { class: "field" }, h("span", { class: "label" }, "Group"), groupPick.el)));
+    parts.push(h("div", { class: "toolbar", role: "search" }, h("div", { class: "grow" }, field("Search", search)), field("Group", groupPick.el)));
     show();
     parts.push(list);
     return h("div", { class: "stack-lg" }, parts);
 
-    // personCard is one person with their details and the actions on them.
+    // personCard is one person with their details and the actions on them. The
+    // title falls back to the first address when the name is empty, and the
+    // notes sit in the body so a long note cannot wrap the card head.
     function personCard(p) {
       const detailRows = p.details.length ? dataTable([
         { label: "Address", cls: "main", cell: (d) => d.identifier },
@@ -397,9 +517,10 @@ function coreSections(box, which, actions) {
         ] },
       ], p.details, { caption: "Contact details of " + personName(p) }) : h("p", { class: "hint" }, "No contact details yet.");
       return card({
-        title: p.name, hint: [p.group, p.notes].filter(Boolean).join(" · ") || null,
+        title: p.name || (p.details.length ? p.details[0].identifier : "Unnamed person"),
+        hint: p.group || null,
         status: p.is_me ? pill("This is me", "info") : null,
-        body: detailRows,
+        body: [p.notes ? h("p", { class: "hint" }, p.notes) : null, detailRows],
         foot: [
           button("Delete", async () => {
             if (await confirmDialog("Delete " + personName(p) + "?", "The person and all their addresses are removed. Logged messages keep their copy.", "Delete", true)) act(api("DELETE", "/api/people/" + p.id), "Person deleted.");
@@ -441,7 +562,7 @@ function coreSections(box, which, actions) {
     const label = input("text", "", { maxlength: 100 });
     const me = checkbox("This is me", false);
     const done = await formDialog("Add a person", [field("Name", nm), field("Group (optional)", grp), field("Notes (optional)", notes),
-      field("First address (optional)", addr), h("div", { class: "field" }, h("span", { class: "label" }, "Kind of address"), type.el), field("Label (optional)", label, "For example work or personal."), me.el], "Add", () => {
+      field("First address (optional)", addr), field("Kind of address", type.el), field("Label (optional)", label, "For example work or personal."), me.el], "Add", () => {
       const body = { name: nm.value.trim(), group: grp.value.trim(), notes: notes.value.trim(), is_me: me.box.checked, details: [] };
       if (addr.value.trim()) body.details.push({ identifier_type: type.value, identifier: addr.value.trim(), label: label.value.trim() });
       return api("POST", "/api/people", body);
@@ -465,7 +586,7 @@ function coreSections(box, which, actions) {
     const type = select(typeOptions, "email", null, "Kind of address");
     const addr = input("text", "");
     const label = input("text", "", { maxlength: 100 });
-    const done = await formDialog("Add an address to " + personName(p), [h("div", { class: "field" }, h("span", { class: "label" }, "Kind of address"), type.el), field("Address", addr), field("Label (optional)", label, "For example work or personal.")], "Add",
+    const done = await formDialog("Add an address to " + personName(p), [field("Kind of address", type.el), field("Address", addr), field("Label (optional)", label, "For example work or personal.")], "Add",
       () => api("POST", "/api/people/" + p.id + "/details", { identifier_type: type.value, identifier: addr.value.trim(), label: label.value.trim() }));
     if (done) { toast("Address added."); draw(); }
   }
@@ -477,9 +598,6 @@ function coreSections(box, which, actions) {
       () => api("PUT", "/api/details/" + d.id, { label: label.value.trim() }));
     if (done) { toast("Saved."); draw(); }
   }
-
-  // whenText shows a timer's time in the user's locale.
-  const whenText = (iso) => { const t = new Date(iso); return isNaN(t) ? iso : t.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }); };
 
   // repeatText says how often a timer repeats, in plain words ("Once" if never).
   function repeatText(s) {
@@ -496,31 +614,46 @@ function coreSections(box, which, actions) {
     return chars.length > 120 ? chars.slice(0, 120).join("") + "…" : s;
   }
 
-  // timerSection lists timers as a table, scheduled ones first and soonest first.
+  // timerSection lists timers as a table, scheduled ones first and soonest
+  // first. A row opens a dialog with the full reminder text and every fact, so
+  // the cut preview never hides information.
   function timerSection(list) {
     if (!list.length) return emptyBox("timers", "No timers", "When the agent sets a reminder or schedules an action, it appears here.");
-    const kind = { pending: "info", running: "info", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
-    const label = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
     const sorted = list.filter((t) => !t.scheduled_send).sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || Date.parse(a.run_at) - Date.parse(b.run_at));
     const columns = [
       { label: "Name", cls: "main", cell: (t) => [t.title, t.reminder ? h("span", { class: "sub" }, reminderPreview(t.reminder)) : null] },
       { label: "Schedule", cls: "muted", cell: (t) => repeatText(t.every_seconds) },
       { label: "Next run", cell: (t) => whenText(t.run_at) },
-      { label: "Status", cell: (t) => pill(label[t.status] || t.status, kind[t.status]) },
+      { label: "Status", cell: (t) => pill(statusLabel[t.status] || "Unknown status", statusKind[t.status] || "") },
     ];
-    if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => t.detail === "missed"
-      ? "An occurrence was missed." : t.detail ? "Check the timer outcome before taking further action." : "" });
+    if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => detailText[t.detail] || "Check the timer outcome before taking further action." });
     columns.push({ label: "Actions", cls: "actions", cell: (t) => (t.status === "pending"
       ? button("Cancel", () => act(api("DELETE", "/api/timers/" + t.id), "Timer cancelled."), "small ghost danger", { "aria-label": "Cancel timer " + t.title }) : null) });
     const sends = list.filter((t) => t.scheduled_send);
     return h("div", { class: "stack" },
       sends.map((t) => scheduledCard(t)),
-      sorted.length ? dataTable(columns, sorted, { caption: "Timers" }) : null);
+      sorted.length ? dataTable(columns, sorted, { caption: "Timers", onOpen: timerDetail }) : null);
   }
 
-  // scheduleTime reports the saved wall time and the offset at its instant.
+  // timerDetail opens a dialog with everything about one timer: the full
+  // reminder text (the table cuts it to one line), the schedule, the status
+  // and the note, all in plain words.
+  function timerDetail(t) {
+    return openDialog(t.title || "Timer", (close) => h("div", { class: "dialog-body" },
+      settingsFacts([
+        ["Status", pill(statusLabel[t.status] || "Unknown status", statusKind[t.status] || "")],
+        ["Schedule", repeatText(t.every_seconds)],
+        ["Next run", whenText(t.run_at)],
+        ...(t.detail ? [["Note", detailText[t.detail] || "Check the timer outcome before taking further action."]] : []),
+      ]),
+      t.reminder ? h("pre", { class: "msg-text" }, t.reminder) : null,
+      dialogFoot(button("Close", () => close(null), "ghost"))));
+  }
+
+  // scheduleTime reports the saved wall time and the offset at its instant,
+  // with the run instant in the user's locale rather than raw ISO.
   function scheduleTime(t) {
-    if (!t.local_time || !t.time_zone) return t.run_at + " (original time zone unknown)";
+    if (!t.local_time || !t.time_zone) return whenText(t.run_at) + " (original time zone unknown)";
     const seconds = Math.round((Date.parse(t.local_time + "Z") - Date.parse(t.run_at)) / 1000);
     let offset = "offset unavailable";
     if (Number.isFinite(seconds)) {
@@ -528,7 +661,7 @@ function coreSections(box, which, actions) {
       offset = "UTC" + (seconds < 0 ? "-" : "+") + pad(Math.floor(n / 3600)) + ":" + pad(Math.floor(n % 3600 / 60)) +
         (n % 60 ? ":" + pad(n % 60) : "");
     }
-    return t.local_time + " " + t.time_zone + " (" + offset + "; " + t.run_at + ")";
+    return t.local_time.replace("T", " ") + " " + t.time_zone + " (" + offset + "; " + whenText(t.run_at) + ")";
   }
 
   // scheduleDetails shows every fact needed to approve a message.
@@ -565,7 +698,7 @@ function coreSections(box, which, actions) {
         s.state === "held" ? h("p", {}, h("a", { href: "#/review" }, "Review held message"), " or ", h("a", { href: "#/contacts" }, "manage contacts")) : null,
         s.state === "failed" && (t.detail === "account" || t.detail === "approval") ? h("p", {}, h("a", { href: "#/settings/channels" }, "Review channel settings")) : null,
         s.state === "failed" && t.detail === "recipient" ? h("p", {}, h("a", { href: "#/contacts" }, "Review contacts")) : null,
-        s.latest ? h("p", {}, "Previous occurrence: " + s.latest.run_at + " — " + s.latest.status + ".") : null],
+        s.latest ? h("p", {}, "Previous occurrence: " + whenText(s.latest.run_at) + " — " + (labels[s.latest.status] || "Outcome unknown") + ".") : null],
       foot: s.can_cancel ? [button("Cancel schedule", cancel, "ghost danger"), s.can_edit ? h("span", { class: "spacer" }) : null,
         s.can_edit ? button("Edit or reschedule", () => editSchedule(t), "primary") : null] : null,
     });

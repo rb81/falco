@@ -44,7 +44,10 @@ w.api = async (method, url, body) => {
   const text = root.textContent.replace(/\s+/g, " ");
   check(root.querySelector("h1").textContent === "Library", "page head");
   check(text.includes("from any chat") && !text.includes("own workspace"), "file access is described accurately");
-  check(/2\.1 KiB|2 KiB/.test(text) && text.includes("of 1 GiB used"), "files heading says used of quota");
+  check(/2\.1 KiB|2 KiB/.test(text) && text.includes("of 1 GiB"), "quota facts sit above the table");
+  check(root.querySelector(".facts"), "quota is a facts block, not a hint line");
+  const headHint = root.querySelector("section .section-head .hint");
+  check(headHint && headHint.textContent === "2 files", "section head keeps only the count: " + (headHint && headHint.textContent));
   check(text.includes("2 files"), "file count");
   const rows = root.querySelectorAll("tbody tr");
   check(rows.length === 2, "one row per file");
@@ -52,14 +55,37 @@ w.api = async (method, url, body) => {
   check(rows[0].querySelector('[title*="2 of 4 parts"]'), "partial search preparation is shown");
   check(rows[1].textContent.includes("Failed"), "failed status shown");
   check(rows[0].textContent.includes("Added by agent") && !rows[1].textContent.includes("Added by agent"), "files the agent added are marked");
-  check(root.textContent.includes("bad.docx: Password protected"), "failure reason shown in a notice");
-  check(rows[0].querySelector('button[aria-label="Delete report.pdf"]') && !rows[0].querySelector('button[aria-label^="Try processing"]'), "a ready file has Delete but no retry");
-  check(rows[0].querySelector('a[aria-label="View report.pdf"]').getAttribute("href") === "/api/library/f1/content?view=1", "PDF has a view link");
-  check(rows[0].querySelector('a[download]').getAttribute("href") === "/api/library/f1/content", "file has a download link");
-  check(!rows[1].querySelector('a[aria-label="View bad.docx"]') && rows[1].querySelector('a[download]'), "Office files download without an inline preview");
-  check(rows[1].querySelector('button[aria-label="Try processing bad.docx again"]'), "a failed file has a labelled Try again");
-  check(!text.includes("Reading") && !text.includes("Change"), "no vague Reading or Change wording");
+  check(rows[1].textContent.includes("Password protected"), "failure reason shows under the file name");
+  check(![...root.querySelectorAll(".notice")].some((n) => n.textContent.includes("Password protected")), "the failure reason is not repeated in a detached notice");
+
+  // openMenu clicks a row's actions menu open (once) and returns its items.
+  const openMenu = (row) => {
+    const btn = row.querySelector('button[aria-haspopup="menu"]');
+    if (btn.getAttribute("aria-expanded") !== "true") btn.click();
+    return [...row.querySelectorAll('[role="menuitem"]')];
+  };
+  const item = (row, label) => openMenu(row).find((b) => b.textContent.trim() === label);
+  check(JSON.stringify(openMenu(rows[0]).map((b) => b.textContent.trim())) === JSON.stringify(["View", "Download", "Change where used…", "Delete"]),
+    "a ready PDF row menu lists its actions in plain words");
+  check(JSON.stringify(openMenu(rows[1]).map((b) => b.textContent.trim())) === JSON.stringify(["Download", "Change where used…", "Try again", "Delete"]),
+    "a failed Office row menu lists its actions in plain words");
+
+  // View and Download open the file's content URLs.
+  const opened = [];
+  w.open = (url) => { opened.push(url); };
+  const saved = [];
+  const anchorClick = w.HTMLAnchorElement.prototype.click;
+  w.HTMLAnchorElement.prototype.click = function () { saved.push([this.getAttribute("href"), this.getAttribute("download")]); };
+  item(rows[0], "View").click();
+  item(rows[0], "Download").click();
+  w.HTMLAnchorElement.prototype.click = anchorClick;
+  check(opened[0] === "/api/library/f1/content?view=1", "View opens the inline preview: " + opened[0]);
+  check(saved.some(([href, name]) => href === "/api/library/f1/content" && name === "report.pdf"), "Download fetches the original file: " + JSON.stringify(saved));
+  check(!item(rows[1], "View") && item(rows[1], "Download"), "Office files download without an inline preview");
+  check(item(rows[0], "Delete") && !item(rows[0], "Try again"), "a ready file has Delete but no retry");
+  check(item(rows[1], "Try again"), "a failed file has Try again");
   check(root.querySelector(".dropzone") && root.querySelector('input[type="file"]'), "drop zone and file picker exist");
+  check(root.textContent.includes("or use Add files above"), "the drop zone points at the Add files button");
   check(root.querySelector('[role="search"]'), "search form exists");
 
   w.refViewer({ type: "file", title: "report.pdf", media: { kind: "file", name: "report.pdf", url: "/api/library/f1/content", preview_url: "/api/library/f1/content?view=1" } });
@@ -74,16 +100,17 @@ w.api = async (method, url, body) => {
   check(oldDialog.querySelector('a[href="/api/attachments/a?download=1"]').textContent.includes("processed image"), "historical download is labelled as processed");
   oldDialog.querySelector("button.primary").click();
 
-  // "Used in" is one button whose text is the value.
-  const scope = (row) => row.querySelector(".scope-text").textContent;
-  check(scope(rows[0]) === "Global", "global file shows Global");
-  check(scope(rows[1]) === "Work, Deleted workspace", "workspace file lists its workspaces: " + scope(rows[1]));
-  check(root.textContent.includes("bad.docx: one of its workspaces no longer exists."), "a gone workspace is noted");
+  // "Used in" shows read-only chips; the row menu carries the change action.
+  const scope = (row) => [...row.querySelectorAll(".tag-chip")].map((c) => c.textContent).join(", ");
+  check(scope(rows[0]) === "Global", "global file shows a Global chip");
+  check(scope(rows[1]) === "Work, Deleted workspace", "workspace file lists its workspaces as chips: " + scope(rows[1]));
+  check(root.textContent.includes("1 file links to a workspace that no longer exists."), "a gone workspace is noted once");
+  check(!root.querySelector("button.scope-btn"), "no cut-off scope button remains");
 
-  // The tag dialog is a multi-select with a Global option.
+  // The tag dialog is a multi-select with a Global option, opened from the row menu.
   const toasts = [];
   w.toast = (t) => toasts.push(t);
-  rows[0].querySelector('button.scope-btn').click();
+  item(rows[0], "Change where used…").click();
   await new Promise((r) => setTimeout(r, 20));
   const dlg = w.document.querySelector("dialog");
   const boxes = [...dlg.querySelectorAll('input[type="checkbox"]')];
@@ -100,8 +127,10 @@ w.api = async (method, url, body) => {
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/f1" && JSON.stringify(c[2]) === '{"workspaces":["w1","w2"]}'), "saving sends the workspace list: " + JSON.stringify(calls.filter((c) => c[0] === "PUT")));
   check(!w.document.querySelector("dialog") && toasts.some((t) => t.includes("linked to Work, Home")), "dialog closes and a toast names the links");
 
-  // Choosing Global sends global:true and clears the boxes.
-  rows[1].querySelector('button.scope-btn').click();
+  // Choosing Global sends global:true and clears the boxes. The save reloaded
+  // the list, so the rows are queried again.
+  const rows2 = root.querySelectorAll("tbody tr");
+  item(rows2[1], "Change where used…").click();
   await new Promise((r) => setTimeout(r, 20));
   const dlg2 = w.document.querySelector("dialog");
   const b2 = [...dlg2.querySelectorAll('input[type="checkbox"]')];
@@ -123,6 +152,24 @@ w.api = async (method, url, body) => {
   check(toasts[2] === "a.pdf is already in the Library and remains global; no workspace link or context mode was added.",
     "unchanged global duplicate reports that it was not linked");
   check(toasts[3].startsWith("Added a.pdf"), "new file toast");
+
+  // An unknown status falls back to a human word, not the raw value.
+  check(w.libStatus({ status: "mine" })[1] === "Unknown", "unknown status shows as Unknown");
+
+  // A failed upload shows one inline notice, not a notice plus a toast.
+  const badToasts = [];
+  w.toast = (t, kind) => { if (kind === "bad") badToasts.push(t); };
+  const goodApi = w.api;
+  w.api = async (method, url, body) => (method === "POST"
+    ? { ok: false, status: 500, data: { error: "The Library could not store the file." } }
+    : goodApi(method, url, body));
+  const upInput = root.querySelector('input[type="file"]');
+  Object.defineProperty(upInput, "files", { value: [new w.File(["hello"], "note.txt")], configurable: true });
+  upInput.dispatchEvent(new w.Event("change"));
+  await new Promise((r) => setTimeout(r, 20));
+  w.api = goodApi;
+  check(root.textContent.includes("note.txt: The Library could not store the file."), "a failed upload shows an inline notice");
+  check(badToasts.length === 0, "a failed upload is not also reported as a toast: " + JSON.stringify(badToasts));
 
   list = [];
   const root2 = w.document.createElement("div");

@@ -104,7 +104,7 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
   const btn = (label) => [...bar().querySelectorAll("button")].find((b) => b.textContent === label);
   check(btn("Move").disabled && btn("Delete").disabled, "actions are off with nothing picked");
   check(/Select chats/.test(bar().textContent) && btn("Done").className.includes("btn") && !btn("Done").className.includes("ghost"), "header says Select chats; Done is bordered (not ghost)");
-  btn("Select all").click();
+  btn("Select all shown").click();
   check(convs.picked.size === 5 && btn("Delete 5") && btn("Clear selection") && /5 selected/.test(bar().textContent), "Select all picks every chat and Delete shows the count");
   btn("Clear selection").click();
   check(convs.picked.size === 0, "Clear selection empties the picks");

@@ -28,6 +28,7 @@ const document = {
   createElementNS: (_, tag) => new Element(tag),
   createTextNode: (text) => ({ text }),
 };
+document.activeElement = document.body; // pagerBar hands focus to a pager button
 const ctx = vm.createContext({ document, Node: Element, URLSearchParams });
 for (const name of ["ui.js", "ui-components.js", "ui-dialogs.js", "files.js", "settings-accounts.js"]) {
   const file = path.join(__dirname, "..", "static", name);

@@ -1,11 +1,13 @@
 // Falco web UI: the Library screen. The Library holds reference files the user
 // adds on purpose (PDF, Word, Excel, PowerPoint, OpenDocument, text). Each file
-// is a table row with its status, type, size, where it is used (a button that
-// opens the choice: Global, or the workspace names) and actions. A drop zone
-// adds files, a search card looks through all files by keyword or meaning, and
-// the Files section shows how much of the quota is used. libTable, libNotices,
-// libTags and libUploaded are shared with the workspace settings, which lists
-// one workspace's files. Components and spacing follow docs/design-language.md.
+// is a table row: its name with the type (and, for a failed file, the reason)
+// on a small line underneath, its status, its size, where it is used (read-only
+// chips) and one menu holding all its actions. A drop zone adds files, a search
+// card looks through all files by keyword or meaning, and the Files section
+// keeps only the count in its head, shows the quota as facts above the table
+// and pages the list one server page at a time. libTable, libNotices, libTags
+// and libUploaded are shared with the workspace settings, which lists one
+// workspace's files. Components and spacing follow docs/design-language.md.
 "use strict";
 
 // LIB_STATUS gives each file status its pill colour, its word and what the
@@ -21,7 +23,7 @@ const LIB_TYPES = {
   pdf: "PDF", text: "Text, Markdown or CSV", docx: "Word", xlsx: "Excel", pptx: "PowerPoint",
   odt: "OpenDocument text", ods: "OpenDocument spreadsheet", odp: "OpenDocument presentation",
 };
-// LIB_PAGE is how many files load at first and each time "Show more" is used.
+// LIB_PAGE is how many files one page of the list holds.
 const LIB_PAGE = 100;
 // LIB_ACCEPT lists the file types the picker offers; the server decides by content.
 const LIB_ACCEPT = ".pdf,.txt,.md,.csv,.docx,.xlsx,.pptx,.odt,.ods,.odp";
@@ -34,33 +36,28 @@ function libSize(n) {
   return n + " bytes";
 }
 
-// libNotices returns one notice per file that needs the user's attention: a file
-// that could not be read, one that was cut short, or one tagged with a workspace
-// that is gone.
+// libNotices returns at most one page-level notice about the files on show
+// that need attention beyond what their rows say: files cut short because they
+// are very long, and files linked to a workspace that is gone. A file that
+// failed shows its reason under its name, so it gets no notice of its own.
 function libNotices(files) {
-  const out = [];
-  for (const f of files) {
-    if (f.status === "failed") out.push(h("p", { class: "notice bad", role: "alert" }, f.name + ": " + (f.reason || "The file could not be read.")));
-    if (f.truncated) out.push(h("p", { class: "notice warn", role: "status" }, f.name + ": only the first part of its text was kept because it is very long."));
-    if ((f.workspaces || []).some((id) => !Workspaces.nameOf(id))) out.push(h("p", { class: "notice warn", role: "status" }, f.name + ": one of its workspaces no longer exists."));
-  }
-  return out;
+  const cut = files.filter((f) => f.truncated).length;
+  const gone = files.filter((f) => (f.workspaces || []).some((id) => !Workspaces.nameOf(id))).length;
+  const sentences = [];
+  if (cut) sentences.push(cut === 1 ? "1 file is very long, so only its first part was kept." : cut + " files are very long, so only their first parts were kept.");
+  if (gone) sentences.push(gone === 1 ? "1 file links to a workspace that no longer exists." : gone + " files link to a workspace that no longer exists.");
+  return sentences.length ? [h("p", { class: "notice warn", role: "status" }, sentences.join(" "))] : [];
 }
 
 // libStatus returns the pill word, colour and meaning for a file. A ready file
 // whose meaning search is still being prepared shows as Indexing: exact-word
-// search already works, search by meaning follows.
+// search already works, search by meaning follows. A status this page does not
+// know shows as Unknown, never as the raw value.
 function libStatus(f) {
   if (f.status === "ready" && f.chunks && f.embedded < f.chunks) {
     return ["info", "Indexing", "Exact-word search works. Search by meaning is being prepared: " + f.embedded + " of " + f.chunks + " parts done."];
   }
-  return LIB_STATUS[f.status] || ["", f.status, ""];
-}
-
-// libScopeText names a file's workspace links, or "Global" when it has none.
-function libScopeText(f) {
-  if (f.global) return "Global";
-  return f.workspaces.map((id) => Workspaces.nameOf(id) || "Deleted workspace").join(", ");
+  return LIB_STATUS[f.status] || ["", "Unknown", ""];
 }
 
 // libTags draws where a file is used as read-only chips: one "Global" chip, or
@@ -121,43 +118,62 @@ function libUploaded(file, data, workspace) {
   toast("Already in your Library \u2013 " + where, "info");
 }
 
-// libTable draws files as a table: name, status, type, size, where the file is
-// used, and actions. opts.reload redraws after a change; opts.fixed shows the
-// "Used in" column as read-only chips instead of a button (the workspace
-// settings list one workspace's files and manage tags themselves);
-// opts.extra(f) adds more buttons to a row.
+// libTable draws files as a table: name (with the type and, for a failed file,
+// the reason, on small lines underneath), status, size, where the file is used
+// as read-only chips, and one actions menu per row. opts.reload redraws after a
+// change; opts.fixed marks the workspace settings list, which manages a file's
+// tags itself, so its menu omits "Change where used…"; opts.extra(f) returns
+// extra action buttons for a row, which join the same menu.
 function libTable(files, opts) {
-  // The "Used in" value is itself the button that changes it, so there is no
-  // separate Change button to read next to it.
-  const scope = (f) => h("button", {
-    type: "button", class: "btn small ghost scope-btn", title: f.global ? "This file has no workspace links." : null,
-    "aria-label": "Used in " + libScopeText(f) + ". Change where " + f.name + " is used",
-    onclick: async () => { if (await libTagsDialog(f)) opts.reload(); },
-  }, h("span", { class: "scope-text" }, libScopeText(f)), icon("down"));
-  // Only a file that failed can be read again; a ready file never needs it.
-  const retry = (f) => f.status !== "failed" ? null : button("Try again", async () => {
-    const r = await api("POST", "/api/library/" + f.id + "/reindex");
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    toast("Processing " + f.name + " again.");
-    opts.reload();
-  }, "small ghost", { "aria-label": "Try processing " + f.name + " again" });
-  const remove = (f) => iconButton("trash", "Delete " + f.name, async () => {
-    if (!await confirmDialog("Delete " + f.name + "?", "The file and its text are removed for good. Chats that already used it keep what they quoted.", "Delete", true)) return;
-    const r = await api("DELETE", "/api/library/" + f.id);
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
-    toast("Deleted " + f.name + ".");
-    opts.reload();
-  }, "danger");
+  // menuOf builds the one actions menu of a row. View and Download open the
+  // file's content, the rest act on the file itself; Delete is the danger item.
+  const menuOf = (f) => {
+    const items = [];
+    if (f.format === "pdf" || f.format === "text") {
+      items.push({ label: "View", onclick: () => window.open("/api/library/" + f.id + "/content?view=1", "_blank", "noopener,noreferrer") });
+    }
+    items.push({ label: "Download", onclick: () => {
+      const a = h("a", { href: "/api/library/" + f.id + "/content", download: f.name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+    } });
+    if (!opts.fixed) {
+      items.push({ label: "Change where used…", onclick: async () => { if (await libTagsDialog(f)) opts.reload(); } });
+    }
+    // Extra actions arrive as buttons (the workspace settings build them); each
+    // becomes a menu item that presses its button.
+    for (const b of (opts.extra ? opts.extra(f) : [])) {
+      if (b) items.push({ label: b.textContent, danger: b.classList.contains("danger"), onclick: () => b.click() });
+    }
+    // Only a file that failed can be read again; a ready file never needs it.
+    if (f.status === "failed") {
+      items.push({ label: "Try again", onclick: async () => {
+        const r = await api("POST", "/api/library/" + f.id + "/reindex");
+        if (!r.ok) { toast(errMsg(r), "bad"); return; }
+        toast("Processing " + f.name + " again.");
+        opts.reload();
+      } });
+    }
+    items.push({ label: "Delete", danger: true, onclick: async () => {
+      if (!await confirmDialog("Delete " + f.name + "?", "The file and its text are removed for good. Chats that already used it keep what they quoted.", "Delete", true)) return;
+      const r = await api("DELETE", "/api/library/" + f.id);
+      if (!r.ok) { toast(errMsg(r), "bad"); return; }
+      toast("Deleted " + f.name + ".");
+      opts.reload();
+    } });
+    return menuButton("more", "Actions for " + f.name, items);
+  };
   const cols = [
-    { label: "Name", cls: "main", cell: (f) => (f.author === "agent" ? [f.name + " ", pill("Added by agent", "")] : f.name) },
+    { label: "Name", cls: "main", cell: (f) => [
+      f.author === "agent" ? [f.name + " ", pill("Added by agent", "")] : f.name,
+      h("span", { class: "sub" }, LIB_TYPES[f.format] || f.format),
+      f.status === "failed" ? h("span", { class: "sub" }, f.reason || "The file could not be read.") : null,
+    ] },
     { label: "Status", cell: (f) => { const st = libStatus(f); return h("span", { title: st[2] || null }, pill(st[1], st[0]), st[2] ? h("span", { class: "sr-only" }, ". " + st[2]) : null); } },
-    { label: "Type", cls: "muted", cell: (f) => LIB_TYPES[f.format] || f.format },
     { label: "Size", cls: "num", cell: (f) => libSize(f.size) },
-    { label: "Used in", cell: (f) => (opts.fixed ? libTags(f) : scope(f)) },
-    { label: "Actions", cls: "actions", cell: (f) => [
-      f.format === "pdf" || f.format === "text" ? h("a", { class: "btn small ghost", href: "/api/library/" + f.id + "/content?view=1", target: "_blank", rel: "noopener noreferrer", "aria-label": "View " + f.name }, "View") : null,
-      h("a", { class: "btn small ghost", href: "/api/library/" + f.id + "/content", download: f.name, "aria-label": "Download " + f.name }, "Download"),
-      opts.extra ? opts.extra(f) : null, retry(f), remove(f)] },
+    { label: "Used in", cell: (f) => libTags(f) },
+    { label: "Actions", cls: "actions", cell: (f) => menuOf(f) },
   ];
   return dataTable(cols, files, { caption: "Library files" });
 }
@@ -166,7 +182,7 @@ function libTable(files, opts) {
 // returns a cleanup function that stops the refresh.
 async function libraryView(root) {
   let data = null;
-  let limit = LIB_PAGE;
+  let page = 0;
   let shown = "";
   let target = ""; // workspace tag for files added next; empty means global
   const notes = h("div", { class: "stack" }); // upload problems, shown until the next upload
@@ -188,12 +204,13 @@ async function libraryView(root) {
       }
       const r = await api("POST", "/api/library?name=" + encodeURIComponent(file.name) + "&workspace=" + encodeURIComponent(target), file, "application/octet-stream");
       if (!r.ok) {
+        // The inline notice is the report; a toast would say the same thing twice.
         notes.append(h("p", { class: "notice bad", role: "alert" }, file.name + ": " + errMsg(r)));
-        toast("Could not add " + file.name + ".", "bad");
       } else {
         libUploaded(file, r.data, target);
       }
     }
+    page = 0; // new files are newest first
     shown = "";
     await load();
   }
@@ -202,7 +219,7 @@ async function libraryView(root) {
   const drop = h("div", { class: "dropzone" },
     icon("download"),
     h("div", { class: "dropzone-text" },
-      h("strong", {}, "Drop files here"),
+      h("strong", {}, "Drop files here, or use Add files above"),
       h("p", { class: "hint" }, "PDF, Word, Excel, PowerPoint, OpenDocument, text, Markdown and CSV. Old .doc, .xls and .ppt files and scans without text are not supported.")),
     h("div", { class: "dropzone-side" },
       h("div", { class: "field" }, h("label", { for: "lib-target" }, "Add new files to"), tagSelect.el)));
@@ -222,11 +239,11 @@ async function libraryView(root) {
   q.id = "lib-search";
   const modeSelect = select([
     { value: "auto", label: "Automatic" }, { value: "keyword", label: "Exact words" }, { value: "meaning", label: "Meaning" },
-  ], mode, (v) => { mode = v; }, "How to search");
+  ], mode, (v) => { mode = v; }, "Match by");
   const go = h("button", { type: "submit", class: "btn" }, "Search");
   const form = h("form", { class: "toolbar", role: "search", "aria-label": "Search the Library" },
     h("div", { class: "field grow" }, h("label", { for: "lib-search" }, "Search inside your files"), q),
-    h("div", { class: "field" }, h("span", { class: "label" }, "How"), modeSelect.el), go);
+    field("Match by", modeSelect.el), go);
   const searchCard = card({ title: "Search", hint: "Look through every file by exact words or by meaning.", body: form });
   let filesHead = sectionHead("Files");
   form.addEventListener("submit", async (e) => {
@@ -246,37 +263,55 @@ async function libraryView(root) {
   });
 
   const filesBox = h("div", { class: "stack" });
+  // pages pages the list one server page at a time; drawList reports the range.
+  const pages = pagerBar((n) => { page = n; shown = ""; load(); });
   root.replaceChildren(h("div", { class: "page" },
     pageHead("Library", "Reference files your agent can search and read from any chat.", add),
     notes, drop, searchCard, results,
     h("section", { class: "stack" }, filesHead, filesBox), picker));
 
-  // load fetches the files and redraws when something changed.
+  // matching is how many files the list holds in total. The server counts the
+  // files the filter selects; an answer without that count falls back to
+  // files_total, which is the same number on this unfiltered page.
+  const matching = () => (data.files_matching == null ? data.files_total : data.files_matching);
+
+  // load fetches one page of files and redraws when something changed. A page
+  // past the end (files were removed) steps back to the last page.
   async function load() {
-    const r = await api("GET", "/api/library?limit=" + limit);
+    const r = await api("GET", "/api/library?limit=" + LIB_PAGE + "&offset=" + page * LIB_PAGE);
     if (!r.ok) { shown = ""; filesBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
     data = r.data;
-    const sig = JSON.stringify([data, Workspaces.list.map((w) => [w.id, w.name])]);
+    const lastPage = Math.max(Math.ceil(matching() / LIB_PAGE) - 1, 0);
+    if (page > lastPage) { page = lastPage; shown = ""; return load(); }
+    const sig = JSON.stringify([page, data, Workspaces.list.map((w) => [w.id, w.name])]);
     if (sig === shown) return;
     shown = sig;
     tagSelect.setOptions(tags());
     drawList();
   }
 
-  // drawList draws the Files heading (with how much space is used), the notices
-  // about problem files and the table of files, or the empty state.
+  // drawList draws the Files heading with the count, the quota facts, at most
+  // one notice about problem files and the table of files, or the empty state.
   function drawList() {
     const count = data.files_total === 1 ? "1 file" : data.files_total.toLocaleString() + " files";
-    filesHead.replaceWith(filesHead = sectionHead("Files", count + " \u00b7 " + libSize(data.bytes) + " of " + libSize(data.quota) + " used. Each file can be up to " + libSize(data.max_file_bytes) + "."));
+    filesHead.replaceWith(filesHead = sectionHead("Files", count));
     if (!data.files.length) {
       filesBox.replaceChildren(emptyCard("library", "No files yet", "Files you add appear here, with whether they are ready to search.", null));
       return;
     }
-    const parts = [...libNotices(data.files), libTable(data.files, { reload })];
+    const from = page * LIB_PAGE;
+    const table = libTable(data.files, { reload });
+    pages.set(page, (from + 1) + "–" + (from + data.files.length) + " of " + matching(), from + data.files.length < matching());
+    table.append(pages.el);
+    const parts = [
+      settingsFacts([
+        ["Space used", libSize(data.bytes) + " of " + libSize(data.quota)],
+        ["File size limit", libSize(data.max_file_bytes)],
+      ]),
+      ...libNotices(data.files),
+      table,
+    ];
     if (data.bytes >= data.quota * 0.9) parts.unshift(h("p", { class: "notice warn", role: "status" }, "The Library is almost full. Delete files to make room for new ones."));
-    if (data.files.length < data.files_total && limit < 500) {
-      parts.push(h("div", { class: "row end" }, button("Show more", () => { limit = Math.min(limit + LIB_PAGE, 500); shown = ""; load(); }, "small")));
-    }
     filesBox.replaceChildren(...parts);
   }
   // reload redraws after a change made from a row.

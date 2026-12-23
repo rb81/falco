@@ -3,9 +3,9 @@
 // embedding) so a search finds passages by meaning. That happens on this
 // computer with a small model it downloads once; no text is sent to any
 // service unless the user chooses an inference provider already set up in
-// Falco, which needs a passed test and explicit consent. This page shows and controls it: on or off, which
-// model or provider, progress, and the actions to download, clear, rebuild and
-// retry. See docs/embeddings.md.
+// Falco, which needs a passed test and explicit consent. This page shows and
+// controls it: on or off, which model or provider, progress, and the actions
+// to download, clear, rebuild and retry. See docs/embeddings.md.
 "use strict";
 
 // searchSize formats a byte count for people.
@@ -42,12 +42,17 @@ async function searchTab(box) {
   let d = first;
   let timer = 0;
   const holder = h("div", { class: "stack-lg" });
+  // errSlot carries a failed action's inline notice; pollNote a failed status
+  // check. Both sit above the cards so a failure is never only a toast.
+  const errSlot = slotEl();
+  const pollNote = slotEl();
 
   // act sends one change or action and redraws with the reply. btn may be null
   // when the caller manages its own busy state (for example a switch or select).
   async function act(btn, label, method, path, body, done) {
     const r = await (btn ? busy(btn, label, () => api(method, path, body)) : api(method, path, body));
-    if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+    if (!r.ok) { failIn(errSlot, errMsg(r)); return false; }
+    setSlot(errSlot);
     d = r.data;
     draw();
     if (done) toast(done);
@@ -64,7 +69,14 @@ async function searchTab(box) {
     clearTimeout(timer);
     const r = await api("GET", "/api/embeddings");
     if (!holder.isConnected) return;
-    if (r.ok) { d = r.data; draw(); }
+    if (r.ok) { setSlot(pollNote); d = r.data; draw(); return; }
+    // A failed check is shown, not swallowed: the last good data stays and
+    // Retry tries again.
+    const retry = button("Retry", () => { setSlot(pollNote); refresh(); }, "small");
+    setSlot(pollNote, h("div", { class: "notice bad", role: "alert" },
+      h("div", {}, h("strong", {}, "Could not check the indexing status"), h("p", {}, errMsg(r) + " The status below may be out of date.")),
+      h("div", { class: "row" }, retry)));
+    if (downloading() || working()) timer = setTimeout(refresh, 4000);
   }
 
   const model = () => d.models.find((m) => m.id === d.model) || d.models[0];
@@ -75,7 +87,7 @@ async function searchTab(box) {
   // switchCard holds the on/off switch, the model choice and the privacy line.
   function switchCard() {
     const m = model();
-    const sw = switchEl("Search by meaning", d.enabled, (on) => act(null, "", "PUT", "/api/embeddings", { enabled: on }, on ? "Search by meaning is on." : "Search by meaning is off. Keyword search still works."));
+    const sw = switchEl("Search by meaning", d.enabled, (on) => act(null, "", "PUT", "/api/embeddings", { enabled: on }, on ? "Search by meaning is on." : "Search by meaning is off. Keyword search still works."), ["Off", "On"]);
     const pick = select(d.models.map((x) => ({ value: x.id, label: x.name })), d.model, async (id) => {
       if (id === d.model) return;
       const ok = await confirmDialog("Change the model?", "Changing the model clears every stored embedding and builds them again. Search falls back to keywords until that has finished.", "Clear and re-index", true);
@@ -88,16 +100,14 @@ async function searchTab(box) {
       if (ok) await withSelect(dimsPick, () => act(null, "", "PUT", "/api/embeddings", { dims: Number(v) }, "Re-indexing started."));
       else dimsPick.value = String(d.dims);
     }, "Vector size");
+    const body = [settingRow("Enabled", "When off, search uses keywords only and nothing is embedded.", sw.el)];
     if (remote()) {
-      return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
-        body: [settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
-          h("p", { class: "notice warn" }, d.provider_consent_valid ? "An inference provider is in use: the text listed below is sent to it to be embedded. Switch back to this computer to stop that." : "Provider requests are blocked until you renew consent below.")] });
+      body.push(h("p", { class: "hint" }, "An inference provider does the embedding instead of this computer; its card below shows where the text goes."));
+    } else {
+      body.push(h("div", { class: "form-grid" }, field("Model", pick.el, m.name + (m.note ? ". " + m.note : ".")), field("Vector size", dimsPick.el, "The default suits most people.")),
+        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Searchable content includes accepted mail; held or rejected mail and plugin settings are excluded. Content is not automatically redacted."));
     }
-    return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.",
-      body: [
-        settingRow("Search by meaning", "When off, search uses keywords only and nothing is embedded.", sw.el),
-        h("div", { class: "form-grid" }, field("Model", pick.el, m.name + ", " + searchSize(m.bytes) + ", " + m.licence + (m.note ? ". " + m.note : ".")), field("Vector size", dimsPick.el, "The default suits most people.")),
-        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Searchable content includes accepted mail; held or rejected mail and plugin settings are excluded. Content is not automatically redacted.")] });
+    return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.", body });
   }
 
   // modelCard shows whether the engine and the model file are on disk and
@@ -123,13 +133,14 @@ async function searchTab(box) {
         d.download && d.download.finished && d.download.error ? h("p", { class: "notice bad", role: "alert" }, "The last download failed: " + d.download.error) : null];
       foot = button("Download (" + searchSize(size) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
     }
-    const rows = [["Engine", d.engine_ready ? "Installed" : d.engine_managed ? "Not downloaded (" + searchSize(d.engine_bytes) + ")" : "Not found"],
-      ["Model", m.present ? "Downloaded" : "Not downloaded (" + searchSize(m.bytes) + ")"], ["Memory while running", "about " + m.memory_mb + " MB"], ["Model licence", m.licence]];
-    return card({ title: "Engine and model", hint: hosts.length ? "Fetched once from " + hosts.join(" and ") + " and checked against fixed hashes. Nothing is fetched until you press Download." : "Both are on this computer. Nothing more is fetched.",
+    const rows = [["Memory while running", "about " + m.memory_mb + " MB"], ["Model licence", m.licence]];
+    return card({ title: "Model on this computer", hint: hosts.length ? "Fetched once from " + hosts.join(" and ") + " and checked against fixed hashes. Nothing is fetched until you press Download." : "Both are on this computer. Nothing more is fetched.",
       body: [status, settingsFacts(rows)], foot });
   }
 
-  // indexCard shows progress and the actions on the stored embeddings.
+  // indexCard shows progress and the actions on the stored embeddings. The
+  // counts appear once: the status line, the problem notices and the per-source
+  // breakdown. The full counter list stays in the Technical tab's raw data.
   function indexCard() {
     const done = d.done, total = Math.max(0, d.total - d.skipped);
     const bits = [];
@@ -141,7 +152,7 @@ async function searchTab(box) {
     else if ((remote() && !d.provider_consent_valid) || (!remote() && (!d.engine_ready || !model().present))) pillEl = pill("Unavailable", "warn");
     else if (d.engine === "error") pillEl = pill("Problem", "bad");
     else if (d.reindexing) pillEl = pill("Re-indexing", "info");
-    else if (d.failed || d.skipped || d.chat_failed || d.chat_skipped || d.source_failed || d.source_truncated) pillEl = pill("Incomplete", "warn");
+    else if (d.failed || d.chat_failed || d.source_failed || d.source_truncated) pillEl = pill("Incomplete", "warn");
     else if (d.pending > 0 || d.chat_pending > 0 || d.source_pending > 0) pillEl = pill("Indexing", "info");
     else pillEl = pill("Up to date", "ok");
     const body = [
@@ -149,18 +160,13 @@ async function searchTab(box) {
       d.enabled && total ? h("progress", { max: total, value: done, "aria-label": "Indexing progress" }) : null,
       d.engine === "error" ? h("p", { class: "notice bad", role: "alert" }, "The embedding engine could not run: " + (d.detail || d.last_error || "unknown reason") + ". Search uses keywords until it works.") : null,
       d.enabled && d.engine !== "error" && d.last_error ? h("p", { class: "notice warn", role: "status" }, d.last_error) : null,
-      d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + " pieces could not be embedded. They are still found by keyword.") : null,
-      d.chat_failed ? h("p", { class: "notice warn", role: "status" }, d.chat_failed + " chat turns could not be indexed for meaning search.") : null,
-      (d.failed || d.chat_failed) && Object.keys(d.failures || {}).length ? h("p", { class: "hint" }, Object.entries(d.failures).map(([k, n]) => n + "× " + k).join("; ")) : null,
+      d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + (d.failed === 1 ? " piece could not be embedded. It is still found by keyword." : " pieces could not be embedded. They are still found by keyword.")) : null,
+      d.chat_failed ? h("p", { class: "notice warn", role: "status" }, d.chat_failed + (d.chat_failed === 1 ? " chat turn could not be indexed for meaning search." : " chat turns could not be indexed for meaning search.")) : null,
       d.mail_failed ? h("p", { class: "notice warn", role: "status" }, d.mail_failed + " accepted messages could not be indexed. Falco will retry them.") : null,
-      d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null,
-      settingsFacts([["Pieces stored", String(d.total)], ["Embedded", String(d.done)], ["Waiting", String(d.pending)], ["Empty, skipped", String(d.skipped)], ["Failed", String(d.failed)],
-        ["Chat turns waiting", String(d.chat_pending)], ["Chat turns skipped", String(d.chat_skipped)], ["Chat turns failed", String(d.chat_failed)],
-        ["Other sources waiting", String(d.source_pending)], ["Other sources failed", String(d.source_failed)], ["Sources truncated", String(d.source_truncated)],
-        ["Received mail indexed", d.mail_indexed + " of " + d.mail_total]])];
+      d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null];
     // sourceRows lists every embedding source with its own counts, so sources
-    // like the bundled help center are visible instead of folded into the
-    // aggregate rows above.
+    // like the bundled help center are visible instead of folded into an
+    // aggregate row.
     const sourceRows = (d.pieces_by_kind || []).map((k) => {
       let v = k.done + " of " + k.total + " embedded";
       if (k.pending) v += " · " + k.pending + " waiting";
@@ -174,28 +180,32 @@ async function searchTab(box) {
       }
     }, "ghost danger");
     const pause = d.enabled && (d.pending > 0 || d.reindexing || d.paused)
-      ? button(d.paused ? "Resume" : "Pause", (e) => act(e.currentTarget, "…", "PUT", "/api/embeddings", { paused: !d.paused }, d.paused ? "Indexing resumed." : "Indexing paused. Search keeps using what is already embedded."), "")
+      ? button(d.paused ? "Resume" : "Pause", (e) => act(e.currentTarget, d.paused ? "Resuming…" : "Pausing…", "PUT", "/api/embeddings", { paused: !d.paused }, d.paused ? "Indexing resumed." : "Indexing paused. Search keeps using what is already embedded."), "")
       : null;
-    const foot = [clear, pause,
-      d.failed || d.chat_failed || d.mail_failed ? button("Retry failed", (e) => act(e.currentTarget, "…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null];
-    return card({ title: "Index", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
+    const retry = d.failed || d.chat_failed || d.mail_failed ? button("Retry failed", (e) => act(e.currentTarget, "Retrying…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null;
+    const foot = [clear, h("span", { class: "spacer" }), pause, retry];
+    return card({ title: "Indexing", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 
   // speedCard sets how many processor threads indexing may use.
   function speedCard() {
     const normal = input("number", d.threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
     const rebuild = input("number", d.reindex_threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
-    const save = h("button", { type: "submit", class: "btn primary" }, "Save");
+    const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
     const form = h("form", {}, card({ title: "Speed", hint: "Threads are processor cores. The engine runs at low priority, so fewer is gentler on the computer and more is faster.",
       body: h("div", { class: "form-grid" }, field("Threads while working normally", normal, "Used for new content and for search questions."), field("Threads while re-indexing", rebuild, "Used after a model change or a rebuild.")),
       foot: save }));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      act(save, "Saving…", "PUT", "/api/embeddings", { threads: parseInt(normal.value, 10), reindex_threads: parseInt(rebuild.value, 10) }, "Saved.");
+      const t = Number(normal.value), r = Number(rebuild.value);
+      if (!Number.isInteger(t) || t < 1 || t > 64 || !Number.isInteger(r) || r < 1 || r > 64) {
+        failIn(errSlot, "Threads must be a whole number between 1 and 64.");
+        return;
+      }
+      act(save, "Saving…", "PUT", "/api/embeddings", { threads: t, reindex_threads: r }, "Saved.");
     });
     return form;
   }
-
 
   // providerCard is the optional inference provider. It reuses a provider set up
   // in the inference settings and lists the models that provider offers. Text
@@ -208,14 +218,24 @@ async function searchTab(box) {
       ? h("div", { class: "status-line" }, pill("Inference provider", "warn"), h("span", { class: "hint" }, "Text is sent to " + d.provider_instance + " (" + d.provider_model + "). Agreed " + new Date(d.provider_consent_at * 1000).toLocaleDateString() + "."))
       : h("div", { class: "status-line" }, pill("This computer", "ok"), h("span", { class: "hint" }, "Nothing is sent anywhere. This is the default."));
     const out = slotEl();
-    const agree = checkbox(d.consent_text, false);
+    const agree = checkbox(d.consent_text, remote() && d.provider_consent_valid);
     const kinds = h("ul", {}, d.consent_kinds.map((k) => h("li", {}, k)));
     const save = h("button", { type: "submit", class: "btn primary", disabled: true }, remote() ? "Save changes" : "Use this provider");
+    const test = button("Test", async (e) => {
+      const r = await busy(e.currentTarget, "Testing…", () => api("POST", "/api/embeddings/provider/test", { instance, model: modelName }));
+      if (!r.ok) { tested = false; sync(); failIn(out, errMsg(r)); return; }
+      const t = r.data;
+      tested = true; sync();
+      setSlot(out, h("p", { class: "notice ok", role: "status" }, "Works. " + t.dims + " numbers per piece, " + t.latency_ms + " ms for one request. Indexing " + t.chunks + " pieces would take roughly " + Math.max(1, Math.round(t.seconds / 60)) + " min. Only a fixed sample was sent, none of your content."));
+    }, "");
     const provSlot = h("div", {}), modelSlot = h("div", {});
-    let tested = false, instance = remote() ? d.provider_instance : "", modelName = remote() ? d.provider_model : "";
+    // A valid consent for the unchanged provider and model counts as tested, so
+    // opening the page does not demand a re-test of an agreement already given.
+    let tested = remote() && d.provider_consent_valid, instance = remote() ? d.provider_instance : "", modelName = remote() ? d.provider_model : "";
     const sync = () => { save.disabled = !(tested && agree.box.checked && instance && modelName); };
     const stale = () => { tested = false; sync(); setSlot(out); };
     agree.box.addEventListener("change", sync);
+    sync();
 
     // showModels lists what the chosen provider offers; if it offers nothing
     // that can be listed, the model name is typed instead.
@@ -251,17 +271,9 @@ async function searchTab(box) {
     }
     showProviders();
 
-    const test = button("Test", async (e) => {
-      const r = await busy(e.currentTarget, "Testing…", () => api("POST", "/api/embeddings/provider/test", { instance, model: modelName }));
-      if (!r.ok) { tested = false; sync(); failIn(out, errMsg(r)); return; }
-      const t = r.data;
-      tested = true; sync();
-      setSlot(out, h("p", { class: "notice ok", role: "status" }, "Works. " + t.dims + " numbers per piece, " + t.latency_ms + " ms for one request. Indexing " + t.chunks + " pieces would take roughly " + Math.max(1, Math.round(t.seconds / 60)) + " min. Only a fixed sample was sent, none of your content."));
-    }, "");
     const form = h("form", { class: "stack", "aria-label": "Inference embedding provider" },
       h("div", { class: "form-grid" }, provSlot, modelSlot),
-      out, h("div", { class: "notice warn" }, h("p", {}, "Text leaves this computer and goes to the provider without automatic redaction. Check that you trust it, even if it runs on your own network:"), kinds), agree.el,
-      h("div", { class: "record-actions" }, test, save));
+      out, h("div", { class: "notice warn" }, h("p", {}, "Text leaves this computer and goes to the provider without automatic redaction. Check that you trust it, even if it runs on your own network:"), kinds), agree.el);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const ok = await confirmDialog("Send your text to this provider?", "Text will leave this computer: " + d.consent_kinds.join("; ") + ". Changing provider or model clears existing embeddings. Keyword search keeps working.", "Send text", true);
@@ -272,9 +284,10 @@ async function searchTab(box) {
       if (await confirmDialog("Stop sending text?", "Your agreement is withdrawn. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true)) {
         await act(e.currentTarget, "Switching…", "PUT", "/api/embeddings", { provider: "local" }, "Switched back. Nothing is sent anywhere now.");
       }
-    }, "") : null;
+    }, "ghost danger") : null;
     return card({ title: "Embedding provider", hint: "Optional. Use an inference provider you already set up instead of the model on this computer.",
-      body: [stateLine, form], foot: back });
+      body: [stateLine, form],
+      foot: [back, h("span", { class: "spacer" }), test, save] });
   }
 
   // Keep interactive cards alive across two-second status refreshes so open
@@ -296,8 +309,8 @@ async function searchTab(box) {
   const indexSlot = h("div", {});
   let indexSig = "";
   const speedEl = speedCard();
-  holder.replaceChildren(h("div", { class: "stack-lg" }));
-  const sections = holder.firstChild;
+  holder.replaceChildren(errSlot, pollNote, h("div", { class: "stack-lg" }));
+  const sections = holder.lastChild;
 
   // draw updates only the cards whose data changed and schedules the next poll.
   function draw() {
@@ -313,7 +326,7 @@ async function searchTab(box) {
       modelSig = "";
       modelSlot.replaceChildren();
     }
-    const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.failures, d.pieces_by_kind]);
+    const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.pieces_by_kind]);
     if (is !== indexSig) { indexSig = is; indexSlot.replaceChildren(indexCard()); }
     const want = [sw, pv, remote() ? null : modelSlot, indexSlot, speedEl].filter(Boolean);
     if (want.length !== sections.children.length || want.some((el, i) => sections.children[i] !== el)) {

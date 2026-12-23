@@ -93,6 +93,14 @@ w.confirmDialog = async () => true;
   const el = ev("Workspaces").libraryPanel("w1");
   w.document.getElementById("root").append(el);
   await tick();
+  // rowMenu opens the actions menu of the row holding `name` and returns its items.
+  const rowMenu = (name) => {
+    const row = [...el.querySelectorAll("tbody tr")].find((r) => r.textContent.includes(name));
+    const btn = row.querySelector('button[aria-haspopup="menu"]');
+    if (btn.getAttribute("aria-expanded") !== "true") btn.click();
+    return [...row.querySelectorAll('[role="menuitem"]')];
+  };
+  const menuItem = (name, label) => rowMenu(name).find((b) => b.textContent.trim() === label);
   check(el.querySelector("h3").textContent === "Library files", "section is titled");
   check(calls[0][1] === "/api/library?limit=200&offset=0&workspace=w1", "lists the first page of this workspace: " + calls[0][1]);
   const rows = el.querySelectorAll("tbody tr");
@@ -149,7 +157,7 @@ w.confirmDialog = async () => true;
   check(el.querySelectorAll("tbody tr").length === 3, "moved file now listed");
 
   // Make a file global again.
-  [...el.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Make brief.pdf global").click();
+  menuItem("brief.pdf", "Make global").click();
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/m1" && c[2].global === true), "make global clears the tag");
   check(!el.textContent.includes("brief.pdf"), "file left the list");
@@ -178,12 +186,12 @@ w.confirmDialog = async () => true;
   dup = null;
 
   // Delete a file outright.
-  el.querySelector('button[aria-label="Delete spare.pdf"]').click();
+  menuItem("spare.pdf", "Delete").click();
   await tick();
   check(calls.some((c) => c[0] === "DELETE" && c[1] === "/api/library/s2"), "delete removes the file");
 
   // Removing a shared file's tag needs no choice.
-  const removeBtn = (name) => [...el.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Remove " + name + " from this workspace");
+  const removeBtn = (name) => menuItem(name, "Remove from workspace");
   removeBtn("shared.pdf").click();
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/s1" && c[2].remove_workspace === "w1" && c[2].when_last === undefined) && !w.document.querySelector("dialog"), "removing one of several tags asks nothing");

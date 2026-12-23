@@ -25,7 +25,7 @@ w.api = async (_m, p) => ({ ok: true, data: p === "/api/embeddings" || p === "/a
   const stop = await w.searchTab(box);
   const text = box.textContent;
   if (!text.includes("Consent must be renewed") || !text.includes("Chat messages") ||
-      !text.includes("Chat turns failed") || !text.includes("Retry failed")) {
+      !text.includes("chat turn could not be indexed") || !text.includes("Retry failed")) {
     throw new Error("consent or incomplete coverage is not shown");
   }
   if (!text.includes("Pieces by source") || !text.includes("Built-in help files") ||

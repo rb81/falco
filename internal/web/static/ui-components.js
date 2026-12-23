@@ -295,7 +295,11 @@ function emptyState(iconName, title, text) {
 // content goes in the first tab; technical detail goes in a later one so it is
 // easy to find but out of the way. Each tab is { id, label, build(box) }; the
 // content is built the first time its tab is opened. Arrow keys move between tabs.
-function subTabs(tabs, label) {
+// opts.initial names the tab to open first (default the first), and
+// opts.onPick(id) runs whenever a tab is picked, so a page that redraws itself
+// can keep the reader's tab open.
+function subTabs(tabs, label, opts) {
+  opts = opts || {};
   const uid = "st" + Math.random().toString(36).slice(2, 7);
   const list = h("div", { class: "subtabs", role: "tablist", "aria-label": label || "Sections" });
   const panel = h("div", { class: "subpanel", role: "tabpanel", tabindex: "-1" });
@@ -309,6 +313,7 @@ function subTabs(tabs, label) {
     panel.setAttribute("aria-labelledby", uid + t.id);
     if (!built.has(t)) { const box = h("div", {}); built.set(t, box); Promise.resolve(t.build(box)); }
     panel.replaceChildren(built.get(t));
+    if (opts.onPick) opts.onPick(t.id);
   }
   list.addEventListener("keydown", (e) => {
     const i = buttons.indexOf(document.activeElement);
@@ -318,7 +323,7 @@ function subTabs(tabs, label) {
     buttons[n].focus();
     pick(tabs[n]);
   });
-  pick(tabs[0]);
+  pick(opts.initial ? (tabs.find((t) => t.id === opts.initial) || tabs[0]) : tabs[0]);
   return h("div", { class: "subtabs-wrap" }, list, panel);
 }
 

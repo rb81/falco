@@ -3,14 +3,15 @@
 // New ones appear in one small pop-up card for three seconds; several that
 // arrive together are grouped in that card with back, forward and close
 // controls. The bell panel lets you mark items read, delete them, and change
-// which pop-ups you want. The server keeps the list; the pop-up choices are
+// which pop-ups you want. Clicking a row marks it read and follows its link.
+// The server keeps the list; the pop-up choices are
 // kept in this browser. Failures show as a notice inside the panel; bulk
 // actions confirm with a toast.
 "use strict";
 
 const Notes = {
   items: [], unread: 0, known: null, timer: null, open: false, view: "list",
-  err: "", sig: "", gearBtn: null, backBtn: null,
+  err: "", loadError: "", sig: "", gearBtn: null, backBtn: null,
   group: [], at: 0, hide: null, hover: false,
   prefs: { popups: true, replies: true, tasks: true },
 
@@ -62,10 +63,17 @@ const Notes = {
   },
 
   // refresh loads the list. Items not seen on an earlier load pop up; the
-  // first load only sets the baseline, so old ones stay quiet.
+  // first load only sets the baseline, so old ones stay quiet. A failed load
+  // is not swallowed: the panel shows an inline notice with Retry and the
+  // last good list stays visible.
   async refresh() {
     const r = await api("GET", "/api/notifications");
-    if (!r.ok) return;
+    if (!r.ok) {
+      this.loadError = errMsg(r);
+      if (this.open) this.draw();
+      return;
+    }
+    this.loadError = "";
     const list = r.data.notifications || [];
     const fresh = this.known ? list.filter((n) => !this.known.has(n.id) && !n.read && this.wanted(n)) : [];
     this.known = new Set(list.map((n) => n.id));
@@ -119,17 +127,21 @@ const Notes = {
 
   // drawPop renders the card for the current group. A problem is marked with an
   // alert icon and the word "Problem" (hidden, for screen readers), not only
-  // with the red edge.
+  // with the red edge. Previous and Next disable at the ends of the group.
   drawPop() {
     const n = this.group[this.at];
     if (!n) { this.closePop(); return; }
     const many = this.group.length > 1;
     const bad = n.kind === "task_failed" || n.kind === "reply_problem";
+    const prev = iconButton("back", "Previous notification", () => this.step(-1), "mini");
+    prev.disabled = this.at === 0;
+    const next = iconButton("next", "Next notification", () => this.step(1), "mini");
+    next.disabled = this.at === this.group.length - 1;
     const controls = h("span", { class: "pop-controls" },
       many ? [
-        iconButton("back", "Previous notification", () => this.step(-1), "mini"),
+        prev,
         h("span", { class: "pop-count", "aria-label": (this.at + 1) + " of " + this.group.length }, (this.at + 1) + "/" + this.group.length),
-        iconButton("next", "Next notification", () => this.step(1), "mini"),
+        next,
       ] : null,
       iconButton("x", many ? "Dismiss all" : "Dismiss", () => this.closePop(), "mini"));
     const text = [h("strong", {}, bad ? h("span", { class: "sr-only" }, "Problem: ") : null, n.title), n.body ? h("span", { class: "pop-body" }, n.body) : null];
@@ -167,7 +179,7 @@ const Notes = {
   // when nothing it shows has changed, so a refresh never replaces a button
   // while it is being pressed, and keeps focus inside the panel.
   draw() {
-    const sig = this.view + "|" + this.err + "|" + this.items.map((n) => n.id + (n.read ? "r" : "u")).join(",");
+    const sig = this.view + "|" + this.err + "|" + this.loadError + "|" + this.items.map((n) => n.id + (n.read ? "r" : "u")).join(",");
     if (sig === this.sig) return;
     this.sig = sig;
     const had = this.panel.contains(document.activeElement);
@@ -177,6 +189,16 @@ const Notes = {
 
   // problemNotice is the panel's inline error, or nothing.
   problemNotice() { return this.err ? h("p", { class: "notice bad", role: "alert" }, this.err) : null; },
+
+  // loadNotice is the inline notice when the last load failed. The last good
+  // list stays visible under it; Retry loads again.
+  loadNotice() {
+    if (!this.loadError) return null;
+    const retry = button("Retry", async () => { retry.disabled = true; await this.refresh(); retry.disabled = false; }, "small");
+    return h("div", { class: "notice bad", role: "alert" },
+      h("div", {}, h("strong", {}, "Could not load notifications"), h("p", {}, this.loadError)),
+      h("div", { class: "row" }, retry));
+  },
 
   // drawList shows the notifications, unread first.
   drawList() {
@@ -188,9 +210,11 @@ const Notes = {
         this.gearBtn));
     const fresh = this.items.filter((n) => !n.read), older = this.items.filter((n) => n.read);
     const section = (label, list) => (list.length ? [h("h3", { class: "note-label" }, label), h("ul", { class: "note-list" }, list.map((n) => this.row(n)))] : []);
+    // With no list loaded yet a failed load shows its notice alone, not a
+    // contradicting empty state.
     const body = this.items.length ? [section("New", fresh), section("Earlier", older)]
-      : emptyState("bell", "Nothing yet", "Finished tasks and new replies will show up here.");
-    fill(this.panel, head, this.problemNotice(), body);
+      : (this.loadError ? [] : emptyState("bell", "Nothing yet", "Finished tasks and new replies will show up here."));
+    fill(this.panel, head, this.problemNotice(), this.loadNotice(), body);
   },
 
   // setPref saves one pop-up choice. If the browser refuses to store it the
@@ -217,6 +241,7 @@ const Notes = {
     fill(this.panel,
       h("div", { class: "note-head" }, h("div", { class: "row" }, this.backBtn, h("h2", {}, "Notification settings"))),
       this.problemNotice(),
+      this.loadNotice(),
       h("div", { class: "note-prefs" },
         pref("popups", "Show pop-ups", "A small card in the corner when something new arrives."),
         pref("replies", "Agent replies", "Pop up when your agent answers a chat you are not looking at."),
@@ -225,16 +250,30 @@ const Notes = {
   },
 
   // row renders one notification: text on the left, small actions on the right.
-  // A problem carries a "Problem" pill, so it never relies on colour alone.
+  // The whole row is clickable: a click marks the notification read and, when
+  // it has a link, follows it and closes the panel; the row's own links and
+  // buttons keep their behaviour. An unread row carries a hidden "Unread" word
+  // and a problem a "Problem" pill, so neither relies on colour alone.
   row(n) {
     const read = () => { if (!n.read) this.act("POST", "/api/notifications/" + n.id + "/read"); };
     const bad = n.kind === "task_failed" || n.kind === "reply_problem";
-    const text = [h("strong", {}, n.title), n.body ? h("span", { class: "note-body" }, n.body) : null,
+    const text = [h("strong", {}, n.read ? null : h("span", { class: "sr-only" }, "Unread: "), n.title), n.body ? h("span", { class: "note-body" }, n.body) : null,
       h("span", { class: "note-time" }, bad ? [pill("Problem", "bad"), " "] : null, relTime(n.created_at))];
     const main = n.link
-      ? h("a", { class: "note-main", href: n.link, onclick: () => { read(); this.toggle(false); } }, text)
+      ? h("a", { class: "note-main", href: n.link }, text)
       : h("div", { class: "note-main" }, text);
-    return h("li", { class: "note-item" + (n.read ? "" : " unread") + (bad ? " bad" : "") },
+    // forwarded keeps the click sent on to the link from being handled twice.
+    let forwarded = false;
+    return h("li", { class: "note-item" + (n.read ? "" : " unread") + (bad ? " bad" : ""), onclick: (e) => {
+      if (forwarded || e.target.closest("button")) return; // the row's buttons act on their own
+      read();
+      if (!n.link) return;
+      this.toggle(false);
+      if (e.target.closest("a")) return; // the link itself navigates
+      forwarded = true;
+      main.click(); // a click anywhere else on the row follows the link too
+      forwarded = false;
+    } },
       h("span", { class: "note-dot", "aria-hidden": "true" }),
       main,
       h("span", { class: "note-acts" },
@@ -244,5 +283,5 @@ const Notes = {
 
   // start begins polling; stop ends it (on sign-out).
   start() { this.refresh(); if (!this.timer) this.timer = setInterval(() => { if (!document.hidden) this.refresh(); }, 4000); },
-  stop() { clearInterval(this.timer); this.timer = null; this.known = null; this.items = []; this.closePop(); if (this.panel) this.toggle(false); },
+  stop() { clearInterval(this.timer); this.timer = null; this.known = null; this.items = []; this.loadError = ""; this.closePop(); if (this.panel) this.toggle(false); },
 };

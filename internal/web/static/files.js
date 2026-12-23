@@ -1,6 +1,12 @@
 // Falco web UI: owner file browsing for remote file accounts.
 "use strict";
 
+// FILES_PAGE is how many entries one browse page holds.
+const FILES_PAGE = 50;
+// OWNER_UPLOAD_LIMIT is the largest upload the server accepts. No API response
+// carries the limit, so the page keeps its own copy; the server enforces it too.
+const OWNER_UPLOAD_LIMIT = 50 * 1024 * 1024;
+
 // ownerFileSize labels bytes in binary units.
 function ownerFileSize(n) {
   if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(1) + " GiB";
@@ -11,19 +17,35 @@ function ownerFileSize(n) {
 
 // filesView browses one account with opaque folder references and bounded pages.
 async function filesView(root) {
-  let gone = false, generation = 0, accounts = [], selected = "", folder = "", cursor = "";
+  let gone = false, generation = 0, accounts = [], selected = "", folder = "", cursor = "", nextCursor = "";
   let history = [], crumbs = [], canWrite = false, canUpload = false, canDelete = false, focusList = false, mutating = false;
   const notice = slotEl();
   const contents = h("div", { class: "stack" });
-  const options = h("div", {});
+  // options is the toolbar directly under the page head; it holds the account
+  // picker once the accounts are loaded.
+  const options = h("div", { class: "toolbar", hidden: true });
   const accessNote = slotEl();
   const picker = h("input", { type: "file", hidden: true, "aria-label": "File to upload" });
   const upload = button("Upload file", () => picker.click(), "primary");
   upload.disabled = true;
+  // pager pages the listing one cursor page at a time; browse reports the range.
+  const pager = pagerBar((n) => {
+    if (n === history.length + 1) {
+      if (!nextCursor) return;
+      history.push(cursor);
+      cursor = nextCursor;
+    } else if (n === history.length - 1) {
+      if (!history.length) return;
+      cursor = history.pop() || "";
+    } else {
+      return;
+    }
+    focusList = true;
+    browse();
+  });
   root.replaceChildren(h("div", { class: "page" },
     pageHead("Files", "Browse files in an account. These are separate from the Library.", upload),
-    h("p", { class: "notice info" }, "Your access here follows the account's access level, set in Settings > File accounts."),
-    notice, options, accessNote, contents, picker));
+    options, notice, accessNote, contents, picker));
 
   // error keeps a failure visible rather than reporting an empty listing.
   const error = (text) => setSlot(notice, h("p", { class: "notice bad", role: "alert" }, text));
@@ -171,12 +193,14 @@ async function filesView(root) {
     upload.disabled = true;
     if (!selected) return;
     contents.replaceChildren(h("p", { class: "loading" }, "Loading files…"));
-    const q = new URLSearchParams({ limit: "50" });
+    const q = new URLSearchParams({ limit: String(FILES_PAGE) });
     if (folder) q.set("folder_id", folder);
     if (cursor) q.set("cursor", cursor);
     const result = await api("GET", base() + "/browse?" + q.toString());
     if (gone || token !== generation) return;
     if (!result.ok) {
+      // A failed browse leaves Upload as the account allows it, not disabled.
+      upload.disabled = !canUpload;
       contents.replaceChildren(errorNote(errMsg(result)), h("div", { class: "row" },
         button("Retry", () => browse(), "small"),
         button("Return to root", () => { folder = ""; cursor = ""; history = []; crumbs = []; focusList = true; browse(); }, "small ghost")));
@@ -184,6 +208,7 @@ async function filesView(root) {
     }
     setSlot(notice);
     upload.disabled = !canUpload;
+    nextCursor = result.data.next_cursor || "";
     const goFolder = (item) => {
       crumbs.push({ id: folder, name: item.name });
       folder = item.id; cursor = ""; history = []; focusList = true;
@@ -202,23 +227,23 @@ async function filesView(root) {
     const rows = entries.length ? dataTable([
       { label: "Name", cls: "main", cell: (item) => item.kind === "folder"
         ? button(item.name, () => goFolder(item), "small ghost", { "aria-label": "Open folder " + item.name })
-        : item.name },
+        : [item.name, canWrite && item.mutation_available !== true ? h("span", { class: "sub" }, "Move and delete unavailable: file version unknown.") : null] },
       { label: "Type", cell: (item) => item.kind === "folder" ? "Folder" : "File" },
       { label: "Size", cls: "num", cell: (item) => item.size == null ? "Not reported" : ownerFileSize(item.size) },
       { label: "Actions", cls: "actions", cell: (item) => item.kind === "file" ? [
         button("Download", () => download(item), "small ghost", { "aria-label": "Download " + item.name }),
         canWrite && item.mutation_available === true ? button("Move or rename", () => move(item), "small ghost", { "aria-label": "Move or rename " + item.name }) : null,
         canDelete && item.mutation_available === true ? button("Delete", () => deleteFile(item), "small ghost danger", { "aria-label": "Delete " + item.name }) : null,
-        canWrite && item.mutation_available !== true ? h("span", { class: "hint" }, "Move and delete unavailable: file version unknown.") : null,
       ] : null },
-    ], entries, { caption: "Files in this folder" }) : emptyCard("folder", "No files in this folder", "Files in this folder will appear here.", null);
-    const previous = button("Previous", () => { cursor = history.pop() || ""; focusList = true; browse(); }, "small");
-    previous.disabled = !history.length;
-    const next = button("Next", () => { history.push(cursor); cursor = result.data.next_cursor; focusList = true; browse(); }, "small");
-    next.disabled = !result.data.next_cursor;
+    ], entries, { caption: "Files in this folder" }) : emptyCard("folder", "No files in this folder",
+      canUpload ? "Files you upload appear here." : "Files in this folder will appear here.",
+      canUpload ? button("Upload file", () => picker.click(), "primary") : null);
+    const page = history.length;
+    const from = page * FILES_PAGE;
+    pager.set(page, entries.length ? (from + 1) + "–" + (from + entries.length) : "0 files", !!nextCursor);
     const heading = h("h2", { tabindex: "-1" }, "Folder contents");
     contents.replaceChildren(h("nav", { class: "row", "aria-label": "Folder breadcrumb" }, trail),
-      heading, rows, h("div", { class: "row end" }, previous, next));
+      heading, rows, pager.el);
     if (focusList) { focusList = false; heading.focus(); }
   }
 
@@ -226,7 +251,7 @@ async function filesView(root) {
     const file = picker.files[0];
     picker.value = "";
     if (!file || !selected || !canUpload) return;
-    if (file.size > 50 * 1024 * 1024) { error("The file is over 50 MiB."); return; }
+    if (file.size > OWNER_UPLOAD_LIMIT) { error("The file is over 50 MiB."); return; }
     const q = new URLSearchParams({ name: file.name });
     if (folder) q.set("parent_id", folder);
     upload.disabled = true;
@@ -254,12 +279,13 @@ async function filesView(root) {
     canUpload = canWrite && account.owner_upload_available === true;
     canDelete = !!account && account.access === "full";
     setSlot(accessNote, !canWrite
-      ? h("p", { class: "notice info" }, "This account is read-only for you and the agent. Change its access level in File accounts to allow changes.")
+      ? h("p", { class: "notice info" }, "This account is read-only for you and the agent.")
       : !canUpload ? h("p", { class: "notice info" }, "Binary uploads are unavailable for this account. Use an account with upload support.") : null);
     browse();
   };
   const choice = select(accounts.map((a) => ({ value: a.id, label: a.name })), selected, change, "File account");
   options.replaceChildren(field("File account", choice.el, "Change access in Settings → File accounts."));
+  options.hidden = false;
   change(selected);
   return () => { gone = true; generation++; };
 }

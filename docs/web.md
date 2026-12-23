@@ -346,7 +346,7 @@ every "accounts" page uses), `settings-plugins.js`,
 `settings-skills.js` and `settings-advanced.js`, then `settings.js` (the tab
 shell: the sidebar is built from the core tabs and `GET adapters`, see [adapters](adapters.md); last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
-are in `app.css` (tokens first; toasts, notices and the feedback rules are described in the design language); the rules they follow are in [design-language](design-language.md). A message waiting for approval (a send to someone not yet approved) opens an **Approval needed** dialog over whatever page is showing, with **Approve and send**, **Discard** and **Decide later**. The same dialog carries edits and deletes of contacts and deletes of Library files that the agent asked for. The app checks `review` in `GET status` every few seconds and, when a message is held, fetches `GET channel-messages?status=held` (plus the pending contact changes and Library deletions) and offers each request once; it never stacks on another open dialog. Anything not decided stays on the Review page, and the Review link in the sidebar shows a count of waiting messages. Everything is built with `textContent`; Markdown is rendered
+are in `app.css` (tokens first; toasts, notices and the feedback rules are described in the design language); the rules they follow are in [design-language](design-language.md). Dialogs keep their head fixed and scroll their content, so a long form never pushes the foot buttons out of reach. A message waiting for approval (a send to someone not yet approved) opens an **Approval needed** dialog over whatever page is showing, with **Approve and send**, **Discard** and **Decide later**. The same dialog carries edits and deletes of contacts and deletes of Library files that the agent asked for. The app checks `review` in `GET status` every few seconds and, when a message is held, fetches `GET channel-messages?status=held` (plus the pending contact changes and Library deletions) and offers each request once; it never stacks on another open dialog. Anything not decided stays on the Review page, and the Review link in the sidebar shows a count of waiting messages. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
 your messages and the agent's. Tool requests, results, worker logs and task
 results that are valid JSON are shown indented. Markdown supports tables.
@@ -362,7 +362,10 @@ Everyday content comes first and technical data sits one click away.
 second **Technical** tab with the page's raw JSON (never API keys). A task
 opens at `#/tasks/<id>` with **Overview** (brief, result, add context, stop),
 **Activity** (plain-language steps) and **Technical** (IDs, limits, events, raw
-log). Tool steps in chat use short friendly phrases (`toolLabel`); the raw
+log). A task page that refreshes itself keeps the reader's open tab and
+keyboard focus across redraws (`subTabs` takes `initial` and `onPick`), and a
+failed status check shows an inline notice with Retry instead of freezing.
+Tool steps in chat use short friendly phrases (`toolLabel`); the raw
 request and result are inside "Technical details". Every few seconds the page
 checks `status`: a pulsing badge in the top bar and on the Tasks link shows
 running tasks, and a chat shows a note while only workers are still busy.

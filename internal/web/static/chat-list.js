@@ -3,8 +3,9 @@
 // Menu key on it) opens a menu to select, move or delete it. The list also has
 // a select mode, started from that menu or by a long press on a chat: every chat
 // gets a checkbox (Shift-click picks a range) and every workspace heading one
-// (picks that workspace's chats), with a panel to select all, move the picked chats
-// to a workspace or delete them in one go (with a progress bar and a Retry for failures). Done or Escape leaves the mode.
+// (picks that workspace's chats), with a panel to select all shown, move the
+// picked chats to a workspace or delete them in one go (with a progress bar and
+// a Retry for failures). Done or Escape leaves the mode.
 "use strict";
 
 const LONG_PRESS_MS = 500; // how long a touch must stay down to start select mode
@@ -134,11 +135,19 @@ const Convs = {
     const chats = this.recent();
     const loose = chats.filter((c) => !c.workspace_id || !Workspaces.nameOf(c.workspace_id));
     this.order = Workspaces.list.filter((w) => !Workspaces.shut.has(w.id)).flatMap((w) => chats.filter((c) => c.workspace_id === w.id)).concat(loose).map((c) => c.id);
-    const looseBox = this.groupBox("chats outside any workspace", loose, "");
-    fill(this.box, this.progress(), this.mode ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), (w, list) => this.groupBox(w.name, list, w.id)),
-      loose.length && Workspaces.list.length ? h("div", { class: "side-head-row loose-head" }, looseBox, h("h2", { class: "side-label" }, "No workspace")) : null,
-      loose.length ? h("ul", { class: "conv-list", "aria-label": "Chats outside any workspace" }, loose.map((c) => h("li", {}, this.link(c))))
-        : (this.list.length ? null : h("p", { class: "conv-empty" }, "Your chats will appear here.")));
+    // The chats outside any workspace sit under one "No workspace" heading,
+    // named the same in the heading, the list's aria-label and the group
+    // checkbox. The select-mode bar steps aside while a deletion job shows its
+    // own panel, so two sticky bars never stack.
+    const looseBox = this.groupBox("No workspace", loose, "");
+    fill(this.box, this.progress(), (this.mode && !this.job) ? this.bar() : null, Workspaces.groups(chats, (c) => this.link(c), (w, list) => this.groupBox(w.name, list, w.id)),
+      loose.length ? h("div", { class: "side-head-row loose-head" }, looseBox, h("h2", { class: "side-label" }, "No workspace")) : null,
+      loose.length ? h("ul", { class: "conv-list", "aria-label": "No workspace" }, loose.map((c) => h("li", {}, this.link(c))))
+        : (this.list.length ? null : h("div", { class: "empty-state" },
+            icon("chat"),
+            h("strong", {}, "No chats yet"),
+            h("p", {}, "Your chats will appear here."),
+            button("New chat", () => Workspaces.startChat(""), "primary"))));
     if (keep) [...this.box.querySelectorAll("a, input")].find((a) => keyOf(a) === keep)?.focus();
   },
 
@@ -197,15 +206,16 @@ const Convs = {
 
   // bar is the panel shown in select mode. Top row: a short count ("3
   // selected" or "Select chats") and a bordered Done button. Second row: a
-  // Select all / Clear toggle. Last row: Move and Delete (with the count) at
-  // full width. Picking a whole workspace is also possible with its heading box.
+  // Select all shown / Clear selection toggle for the chats on screen (the
+  // open groups). Last row: Move and Delete (with the count) at full width.
+  // Picking a whole workspace is also possible with its heading box.
   bar() {
     const n = this.picked.size;
     const all = this.order.length > 0 && this.order.every((id) => this.picked.has(id));
     const move = button("Move", () => this.moveChats([...this.picked]), "grow");
     const del = button(n ? "Delete " + n : "Delete", () => this.deleteChats([...this.picked]), "grow danger");
     move.disabled = del.disabled = n === 0;
-    const toggle = button(all ? "Clear selection" : "Select all", () => this.chooseAll(!all), "small ghost", { disabled: this.order.length === 0 });
+    const toggle = button(all ? "Clear selection" : "Select all shown", () => this.chooseAll(!all), "small ghost", { disabled: this.order.length === 0 });
     return h("div", { class: "bulk-bar", role: "group", "aria-label": "Manage chats", tabindex: "-1" },
       h("div", { class: "bulk-top" },
         h("p", { class: "bulk-count", "aria-live": "polite" }, n === 0 ? "Select chats" : n + " selected"),

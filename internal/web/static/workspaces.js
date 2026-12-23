@@ -8,15 +8,12 @@
 "use strict";
 
 const MAX_WS_NAME = 80; // bytes, same as the server
-const MAX_WS_TEXT = 16384; // bytes, same as the server
+const MAX_WS_TEXT = 16384; // characters the dialog counts and caps; the server limits the saved text to 16384 bytes
 const WORKSPACE_LIBRARY_PAGE = 200;
 const WORKSPACE_CONTEXT_MODES = [
   { value: "reference", label: "Reference" },
   { value: "full_text", label: "Full text" },
 ];
-
-// byteLength is the size of a string as the server counts it (UTF-8).
-function byteLength(s) { return new TextEncoder().encode(s).length; }
 
 const Workspaces = {
   list: [], // {id, name, instructions_bytes}
@@ -76,7 +73,7 @@ const Workspaces = {
     const listId = "grp-" + w.id;
     const toggle = h("button", { type: "button", class: "grp-toggle", "aria-expanded": String(open), "aria-controls": listId, onclick: () => this.toggle(w.id) },
       icon(open ? "down" : "next"), icon("folder"), h("span", { class: "conv-title" }, w.name),
-      h("span", { class: "nav-count steady" }, String(chats.length), h("span", { class: "sr-only" }, chats.length === 1 ? " chat" : " chats")));
+      h("span", { class: "count" }, String(chats.length), h("span", { class: "sr-only" }, chats.length === 1 ? " chat" : " chats")));
     const body = chats.length
       ? h("ul", { class: "conv-list", id: listId }, chats.map((c) => h("li", {}, link(c))))
       : h("p", { class: "conv-empty", id: listId }, "No chats yet.");
@@ -120,13 +117,20 @@ const Workspaces = {
       const name = input("text", w.name, { maxlength: MAX_WS_NAME, required: true });
       const text = textarea(w.instructions, 8, { maxlength: MAX_WS_TEXT, placeholder: "Rules and background for chats in this workspace" });
       const count = h("span", {});
+      const byteNote = h("span", { class: "hint", hidden: true }, " This text is too long once non-ASCII characters are counted; shorten it to save.");
       const slot = h("div", {});
       const library = this.libraryPanel(id);
       const save = h("button", { type: "submit", class: "btn primary" }, "Save");
       const update = () => {
-        const n = byteLength(text.value);
-        count.textContent = n.toLocaleString() + " of " + MAX_WS_TEXT.toLocaleString() + " bytes used";
-        save.disabled = n > MAX_WS_TEXT;
+        // Characters, the same unit maxlength caps, so the count and the cap agree.
+        const n = text.value.length;
+        count.textContent = n.toLocaleString() + " of " + MAX_WS_TEXT.toLocaleString() + " characters";
+        // The server caps the saved text at MAX_WS_TEXT bytes, so text heavy in
+        // non-ASCII characters can run out of room before the character count
+        // does; say so and refuse the save here instead of at the server.
+        const tooManyBytes = new TextEncoder().encode(text.value).length > MAX_WS_TEXT;
+        save.disabled = n > MAX_WS_TEXT || tooManyBytes;
+        byteNote.hidden = !tooManyBytes;
       };
       text.addEventListener("input", update);
       update();
@@ -139,7 +143,7 @@ const Workspaces = {
       const form = h("form", { class: "dialog-body" }, slot,
         field("Name", name),
         field("Instructions", text, "Added after your personality and general instructions, for the agent in this workspace's chats only. Workers never see them."),
-        h("p", { class: "hint", "aria-live": "polite" }, count),
+        h("p", { class: "hint", "aria-live": "polite" }, count, byteNote),
         library,
         h("div", { class: "row between" }, del, dialogFoot(button("Cancel", () => done(null), "ghost"), save)));
       form.addEventListener("submit", async (e) => {
@@ -373,21 +377,35 @@ const Workspaces = {
   },
 
   // move opens a dialog to put a chat in a workspace or take it out of one.
+  // Like moveMany it asks with a radio list of places (.dest rows, never a
+  // dropdown); the chat's current workspace is chosen to start with, so Move
+  // is on from the start.
   async move(convId) {
-    const current = (Convs.list.find((c) => c.id === convId) || {}).workspace_id || "";
-    const options = [{ value: "", label: "No workspace" }].concat(this.list.map((w) => ({ value: w.id, label: w.name })));
+    let current = (Convs.list.find((c) => c.id === convId) || {}).workspace_id || "";
+    if (!this.list.some((w) => w.id === current)) current = ""; // a deleted workspace counts as none
+    const dests = [{ value: "", label: "No workspace", icon: "chat" }].concat(this.list.map((w) => ({ value: w.id, label: w.name, icon: "folder" })));
     const picked = await openDialog("Move chat", (done) => {
-      const sel = select(options, current, null, "Workspace");
-      sel.btn.id = nextId("f");
       const slot = h("div", {});
       const go = h("button", { type: "submit", class: "btn primary" }, "Move");
+      let chosen = current;
+      const name = nextId("dest");
+      const rows = dests.map((d) => {
+        const radio = h("input", { type: "radio", name, value: d.value });
+        radio.checked = d.value === current;
+        const row = h("label", { class: "dest" + (d.value === current ? " on" : "") }, radio, icon(d.icon), h("span", { class: "dest-name" }, d.label));
+        radio.addEventListener("change", () => {
+          chosen = d.value;
+          rows.forEach((r) => r.classList.toggle("on", r === row));
+        });
+        return row;
+      });
       const form = h("form", { class: "dialog-body" }, slot,
-        h("div", { class: "field" }, h("label", { for: sel.btn.id }, "Workspace"), sel.el,
+        h("fieldset", { class: "dest-set" }, h("legend", {}, "Move to"), h("div", { class: "dest-list" }, rows),
           h("p", { class: "hint" }, "The chat uses the workspace's instructions from its next reply.")),
         dialogFoot(button("Cancel", () => done(null), "ghost"), go));
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const r = await busy(go, "Moving…", () => api("PUT", "/api/conversations/" + convId + "/workspace", { workspace_id: sel.value || null }));
+        const r = await busy(go, "Moving…", () => api("PUT", "/api/conversations/" + convId + "/workspace", { workspace_id: chosen || null }));
         if (!r.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
         done(true);
       });
