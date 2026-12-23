@@ -446,3 +446,66 @@ func TestReceiveOnlyAccount(t *testing.T) {
 		t.Fatalf("quarantine list: %s", q)
 	}
 }
+
+// TestTimerReminderPreview checks that the timers API carries a reminder's
+// text, redacted like any other shown text, and that plugin action timers
+// never get a preview read from their arguments.
+func TestTimerReminderPreview(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	ctx := context.Background()
+	c.must(http.StatusNoContent, "POST", "/api/plugins/smtp/install", nil)
+	c.must(http.StatusCreated, "POST", "/api/channels", map[string]any{
+		"id": "mail", "name": "Mail", "plugin_id": "smtp", "approve": true, "access": "send",
+		"settings": map[string]any{"host": "mail.invalid", "port": 465, "security": "tls",
+			"username": "me", "password": "example-password", "from_address": "me@example.com"},
+	})
+	conv, err := inbox.CreateConversation(ctx, s.app.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reminder, err := s.app.timers.Create(ctx, timers.CreateInput{ConversationID: conv,
+		Text: "Bring the report example-password", Title: "Standup", RunAt: time.Now().Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, err := s.app.timers.Create(ctx, timers.CreateInput{InstanceID: "mail", Operation: "send",
+		Args:  []byte(`{"recipients":[{"identifier":"new@example.com","role":"to"}],"subject":"s","body":"b"}`),
+		Title: "Action", RunAt: time.Now().Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previews := func() map[int64]string {
+		var out struct {
+			Timers []struct {
+				ID       int64  `json:"id"`
+				Reminder string `json:"reminder"`
+			} `json:"timers"`
+		}
+		decode(t, c.must(http.StatusOK, "GET", "/api/timers", nil), &out)
+		byID := map[int64]string{}
+		for _, tm := range out.Timers {
+			byID[tm.ID] = tm.Reminder
+		}
+		return byID
+	}
+	byID := previews()
+	if got := byID[reminder.ID]; got != "Bring the report [REDACTED]" {
+		t.Fatalf("reminder preview = %q", got)
+	}
+	if got := byID[action.ID]; got != "" {
+		t.Fatalf("plugin action timer carried a reminder preview: %q", got)
+	}
+	if body := c.must(http.StatusOK, "GET", "/api/timers", nil); strings.Contains(body, "example-password") {
+		t.Fatal("timer response exposed a secret")
+	}
+	// A reminder row whose arguments cannot be read shows no preview, not an error.
+	if _, err := s.app.DB.ExecContext(ctx, `UPDATE timers SET args_json = 'not json' WHERE id = ?`, reminder.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := previews()[reminder.ID]; got != "" {
+		t.Fatalf("unreadable arguments produced a preview: %q", got)
+	}
+}

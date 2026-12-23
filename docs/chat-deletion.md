@@ -30,7 +30,9 @@ immediate.
 **Kept, but unlinked from the chat**
 - Records that plugins own: sent or received messages, contact changes and timers
   set up by a plugin. They keep their data, lose their chat link and the plugin
-  manages them from there.
+  manages them from there; an unlinked timer cannot notify the deleted chat, and
+  a reminder that fires after the deletion queues nothing (the inbox accepts a
+  system note only for an existing conversation).
 
 ## Leaving no trace in the file
 

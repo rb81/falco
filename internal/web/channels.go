@@ -397,6 +397,18 @@ func (s *Server) discardMessage(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, safeScheduledMessage(got))
 }
 
+// reminderText extracts a reminder timer's text from its stored arguments.
+// Plugin action arguments are never read here.
+func reminderText(args json.RawMessage) string {
+	var a struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(args, &a) != nil {
+		return ""
+	}
+	return a.Text
+}
+
 // getTimers lists timers, pending first.
 func (s *Server) getTimers(w http.ResponseWriter, r *http.Request) {
 	list, err := s.d.Timers.List(r.Context(), r.URL.Query().Get("pending") == "1", listLimit(r))
@@ -407,11 +419,18 @@ func (s *Server) getTimers(w http.ResponseWriter, r *http.Request) {
 	type timerView struct {
 		timers.Timer
 		ScheduledSend *channel.ScheduledView `json:"scheduled_send,omitempty"`
+		Reminder      string                 `json:"reminder,omitempty"`
 	}
 	out := make([]timerView, 0, len(list))
 	for _, timer := range list {
 		timer.Detail = s.redact(timer.Detail)
 		view := timerView{Timer: timer}
+		if timer.InstanceID == "" {
+			// A reminder's text is shown on the Timers page, redacted like detail.
+			// Its raw arguments are not read by the page and stay out of the response.
+			view.Reminder = s.redact(reminderText(timer.Args))
+			view.Args = nil
+		}
 		if timer.InstanceID != "" && timer.Operation == channel.OpSend {
 			_, err := s.instanceOf(r.Context(), timer.InstanceID, channel.Adapter)
 			if err == nil {

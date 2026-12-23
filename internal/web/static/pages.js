@@ -489,6 +489,13 @@ function coreSections(box, which, actions) {
     return "Every " + (n === 1 ? name : n + " " + name + "s");
   }
 
+  // reminderPreview cuts a reminder's text for the table. The cut is marked
+  // with an ellipsis and never splits a character in half.
+  function reminderPreview(s) {
+    const chars = Array.from(s);
+    return chars.length > 120 ? chars.slice(0, 120).join("") + "…" : s;
+  }
+
   // timerSection lists timers as a table, scheduled ones first and soonest first.
   function timerSection(list) {
     if (!list.length) return emptyBox("timers", "No timers", "When the agent sets a reminder or schedules an action, it appears here.");
@@ -496,7 +503,7 @@ function coreSections(box, which, actions) {
     const label = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
     const sorted = list.filter((t) => !t.scheduled_send).sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || Date.parse(a.run_at) - Date.parse(b.run_at));
     const columns = [
-      { label: "Name", cls: "main", cell: (t) => t.title },
+      { label: "Name", cls: "main", cell: (t) => [t.title, t.reminder ? h("span", { class: "sub" }, reminderPreview(t.reminder)) : null] },
       { label: "Schedule", cls: "muted", cell: (t) => repeatText(t.every_seconds) },
       { label: "Next run", cell: (t) => whenText(t.run_at) },
       { label: "Status", cell: (t) => pill(label[t.status] || t.status, kind[t.status]) },

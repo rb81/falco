@@ -25,10 +25,12 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
     account: "Primary", state: "pending", can_edit: true, can_cancel: true };
   const timer = { id: 1, title: "Later", instance_id: "mail", operation: "send", status: "pending", run_at: "2030-01-01T10:00:00Z",
     local_time: "2030-01-01T05:00", time_zone: "America/New_York", args: { recipients: message.recipients, subject: message.subject, body: message.body }, scheduled_send: message };
+  const reminderTimer = { id: 2, title: "Standup", operation: "reminder", status: "pending", run_at: "2030-01-01T09:00:00Z",
+    reminder: "Bring the report <img src=x onerror=alert(1)>" };
   const calls = [];
   w.api = async (method, url, data) => {
     calls.push({ method, url, data });
-    if (url === "/api/timers") return { ok: true, data: { timers: [timer] } };
+    if (url === "/api/timers") return { ok: true, data: { timers: [timer, reminderTimer] } };
     if (url.startsWith("/api/people")) return { ok: true, data: { people: [], more: false } };
     if (url === "/api/contact-changes?status=pending") return { ok: true, data: { changes: [] } };
     if (url.startsWith("/api/channel-messages")) return { ok: true, data: { messages: [] } };
@@ -45,6 +47,9 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   check(main.textContent.includes("BCC: person@example.org") && main.textContent.includes("pending"), "recipient role and trust are visible");
   check(main.textContent.includes("UTC-05:00") && main.textContent.includes("America/New_York") && main.textContent.includes("test.txt") && main.textContent.includes("Exact body"), "stored time, offset, file and body are visible");
   check(main.textContent.includes("<img") && !main.querySelector("img"), "untrusted subject is text, not markup");
+  check(main.textContent.includes("Bring the report"), "reminder text is visible on the Timers page");
+  const sub = main.querySelector(".col-main .sub");
+  check(sub && sub.textContent.includes("Bring the report <img"), "the reminder preview sits under the timer name as text");
   check(button("Edit or reschedule") && button("Cancel schedule"), "pending schedule offers both actions");
   button("Edit or reschedule").focus();
   check(w.document.activeElement === button("Edit or reschedule"), "edit is keyboard focusable at 320px");
@@ -118,6 +123,15 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
     check([...main.querySelectorAll(".notice.bad")].some((n) => n.textContent.includes(guidance)), reason + " shows corrective guidance");
     check(![...main.querySelectorAll("button")].some((b) => /retry/i.test(b.textContent)), reason + " offers no retry");
   }
+  reminderTimer.reminder = "x".repeat(200);
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  const cut = main.querySelector(".col-main .sub");
+  check(cut && cut.textContent === "x".repeat(120) + "…", "a long reminder is cut at 120 characters with a marked ellipsis");
+  delete reminderTimer.reminder;
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  check(!main.querySelector(".col-main .sub"), "a timer without reminder text shows no preview line");
   console.log("timers.test.js: " + checks + " checks passed");
   process.exit(0);
 })().catch((e) => { console.error(e.stack || e); process.exit(1); });

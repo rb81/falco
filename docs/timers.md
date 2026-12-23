@@ -19,7 +19,8 @@ clock-change gaps are rejected, and a repeated clock time requires an explicit
 `first` or `second` choice. If it is ambiguous, both offset-qualified
 candidates are returned so the caller can choose. The selected instant must
 be strictly in the future and no more than 366 days away. The user lists and
-cancels timers on the Timers page.
+cancels timers on the Timers page; a reminder row shows a bounded preview of
+its text there (redacted, cut at 120 characters with a marked ellipsis).
 The timer stores the UTC instant and the original local date/time and resolved
 zone. Creation checks again that this instant is still in the future. Legacy
 timers retain empty local-time metadata and their existing time tolerance.
@@ -37,6 +38,11 @@ timers retain empty local-time metadata and their existing time tolerance.
 - Timer diagnostics expose only bounded reason codes. Historical free-text
   details are treated as unknown, not shown to the user or agent.
 - Timers belong to their instance: uninstalling the plugin deletes them.
+- Deleting a conversation removes its reminders in the same transaction. A
+  plugin timer stays but loses the conversation link and cannot notify anyone:
+  problem notes go only to a linked conversation. A reminder that fires after
+  its conversation was deleted queues nothing, because the inbox accepts a
+  system note only for an existing conversation.
 
 An adapter may implement `Preparer` to validate arguments and return a `Prepared`
 snapshot writer. The service persists arguments and snapshots in the same

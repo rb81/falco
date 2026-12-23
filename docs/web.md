@@ -234,8 +234,10 @@ interface alone does not establish or enforce an endpoint grant.
   Block a sender with `PUT details/{id}` and `status: blocked`
   and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). Timer rows include
   `local_time` and `time_zone` for schedules created with the local-time
-  contract; legacy timers leave both empty. See [channels](channels.md) and
-  [timers](timers.md).
+  contract; legacy timers leave both empty. A reminder row also carries its
+  text as `reminder`, redacted like `detail`, and omits its raw `args`; plugin
+  action rows keep `args` for the reschedule dialog. See [channels](channels.md)
+  and [timers](timers.md).
   Scheduled sends include a `scheduled_send` projection with their payload,
   current contact states and effective status. Failure guidance uses fixed
   adapter reason codes, not raw timer or provider errors. Scheduled messages
