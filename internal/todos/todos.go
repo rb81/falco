@@ -20,6 +20,7 @@ import (
 
 	_ "time/tzdata"
 
+	"falco/internal/cards"
 	"falco/internal/content"
 )
 
@@ -204,6 +205,9 @@ type Options struct {
 	// as each data change. Only active groups and their non-archived tasks are
 	// indexed; owner labels and due details are not indexed.
 	Content *content.Store
+	// Cards, when set, lets the service build the two To-dos chat cards
+	// through the generic cards path.
+	Cards *cards.Service
 	// Now is the clock; tests use it. Defaults to time.Now.
 	Now func() time.Time
 }
@@ -212,6 +216,7 @@ type Options struct {
 type Service struct {
 	db    *sql.DB
 	index indexer
+	cards *cards.Service
 	now   func() time.Time
 	// Caps are fields so tests can lower them.
 	maxActiveGroups int
@@ -225,7 +230,7 @@ func New(db *sql.DB, opts Options) *Service {
 		opts.Now = time.Now
 	}
 	s := &Service{
-		db: db, now: opts.Now,
+		db: db, cards: opts.Cards, now: opts.Now,
 		maxActiveGroups: MaxActiveGroups, maxTotalGroups: MaxTotalGroups, maxTotalTasks: MaxTotalTasks,
 	}
 	if opts.Content != nil {

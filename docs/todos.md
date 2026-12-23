@@ -60,6 +60,24 @@ under an archived group stays out of the index until its group is restored.
 A failed index write rolls back the whole change. Stored text is data, never
 an instruction.
 
+## Chat cards
+
+When a cards service is configured, the service builds two fixed-template cards
+through the generic `cards.Service.Create` path (lint, redaction, render check,
+snapshot); `internal/cards` itself stays meaning-agnostic:
+
+- **Group task list** (`todo-group`): name, description, the first 8 active
+  tasks with status label, due text and a prerequisite count, and a truthful
+  "N more" note.
+- **Single task** (`todo-task`): title, group, owner, priority, status label,
+  due text with zone, and up to 3 prerequisite names with their states plus an
+  "and N more" count.
+
+Every status is shown as a word with a tone class, never colour alone. Text is
+truncated at a UTF-8 boundary and marked "(truncated)". Cards hold no controls
+or scripts and are snapshots, not live views. A card failure is reported as an
+error and never claimed as a marker; list and edit work without it.
+
 ## Boundary
 
 To-dos do not reuse the worker, timer, contact or workspace stores, badges or
