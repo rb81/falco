@@ -1,10 +1,10 @@
 // Package todos is Falco's personal to-do store: named groups of tasks with an
-// owner label, status, priority, an optional due time, same-group prerequisites
-// and an explicit order. To-dos are core data: no adapter, plugin or vendor
-// is involved, they are separate from workers and timers, and deleting means
-// archiving, which is always reversible. When a content store is configured,
-// names and descriptions are indexed under the "todo" kind in the same
-// transaction as the data change. See docs/todos.md.
+// owner label, status, priority, an optional due time, same-group prerequisites,
+// recurrence, task-native reminders and an explicit order. To-dos are core
+// data: no adapter, plugin or vendor is involved, they are separate from
+// workers and timers, and deleting means archiving, which is always reversible.
+// When a content store is configured, names and descriptions are indexed under
+// the "todo" kind in the same transaction as the data change. See docs/todos.md.
 package todos
 
 import (
@@ -61,6 +61,18 @@ const (
 	PriorityHigh   = "high"
 )
 
+// Recurrence rules. An empty rule means a one-off task; completing a recurring
+// task spawns the next occurrence in the same group.
+const (
+	RecurrenceNone    = ""
+	RecurrenceDaily   = "daily"
+	RecurrenceWeekly  = "weekly"
+	RecurrenceMonthly = "monthly"
+)
+
+// MaxRemindBeforeMinutes caps the task-native reminder offset (about a year).
+const MaxRemindBeforeMinutes = 525600
+
 // Errors a caller can test with errors.Is.
 var (
 	ErrInvalid  = errors.New("todos: invalid input")
@@ -90,24 +102,30 @@ type Group struct {
 }
 
 // Task is one to-do. DueAt is zero when the task has no due time; CompletedAt
-// and CancelledAt are zero unless the matching status was set.
+// and CancelledAt are zero unless the matching status was set. Recurrence is
+// one of the Recurrence* rules (empty for a one-off task); RemindBefore is the
+// task-native reminder offset in minutes (0 means no reminder) and PrereqsDone
+// counts how many prerequisites are completed.
 type Task struct {
-	ID          string
-	GroupID     string
-	Title       string
-	Description string
-	Owner       string
-	Status      string
-	Priority    string
-	DueAt       time.Time
-	DueZone     string
-	SortOrder   int
-	Archived    bool
-	CompletedAt time.Time
-	CancelledAt time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	Prereqs     []string
+	ID           string
+	GroupID      string
+	Title        string
+	Description  string
+	Owner        string
+	Status       string
+	Priority     string
+	DueAt        time.Time
+	DueZone      string
+	Recurrence   string
+	RemindBefore int
+	SortOrder    int
+	Archived     bool
+	CompletedAt  time.Time
+	CancelledAt  time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	Prereqs      []string
+	PrereqsDone  int
 }
 
 // Overdue reports whether the task is overdue at now. Only open or in-progress,
@@ -121,11 +139,13 @@ func (t Task) Overdue(now time.Time) bool {
 }
 
 // ListQuery is one paged, filtered, text-searched list call. Invalid filters
-// are errors, not ignored.
+// are errors, not ignored. Status, Owner and Priority apply to task lists only.
 type ListQuery struct {
 	Query    string         // case-insensitive substring over name/title and description
 	Archived ArchivedFilter // empty means active only
 	Status   string         // task lists only; empty means every status
+	Owner    string         // task lists only; exact owner label, ASCII case-insensitive
+	Priority string         // task lists only; empty means every priority
 	Limit    int            // empty means MaxLimit
 	Offset   int
 }
@@ -148,27 +168,37 @@ type TaskList struct {
 
 // GroupPatch is a partial update of a group. ExpectedUpdatedAt, when non-zero,
 // must match the stored updated_at; a stale version fails with ErrConflict.
+// Archived toggles the reversible archive, so editing can restore an archived
+// group; restoring over the active-group cap fails with ErrConflict.
 type GroupPatch struct {
 	Name              *string
 	Description       *string
+	Archived          *bool
 	ExpectedUpdatedAt time.Time
 }
 
 // TaskInput describes a new task.
 type TaskInput struct {
-	GroupID     string
-	Title       string
-	Description string
-	Owner       string
-	Priority    string // empty means normal
-	DueAt       time.Time
-	DueZone     string
-	Prereqs     []string
+	GroupID      string
+	Title        string
+	Description  string
+	Owner        string
+	Priority     string // empty means normal
+	DueAt        time.Time
+	DueZone      string
+	Recurrence   string // empty means a one-off task
+	RemindBefore int    // minutes before the due time; 0 means no reminder
+	Prereqs      []string
 }
 
 // TaskPatch is a partial update of a task. Prereqs, when non-nil, replaces the
 // whole prerequisite set atomically. A DueAt pointer to the zero time clears
-// the due time.
+// the due time. GroupID, when set to another group, moves the task there: it
+// keeps its own archived flag, is appended at the end of the target group's
+// order, and its prerequisites are cleared unless the same patch supplies new
+// ones valid in the target group (prerequisites are always same-group). The
+// target group must exist and be active. Archived toggles the reversible
+// archive flag, so editing can restore an archived task.
 type TaskPatch struct {
 	Title             *string
 	Description       *string
@@ -177,6 +207,10 @@ type TaskPatch struct {
 	Priority          *string
 	DueAt             *time.Time
 	DueZone           *string
+	Recurrence        *string
+	RemindBefore      *int
+	GroupID           *string
+	Archived          *bool
 	Prereqs           *[]string
 	ExpectedUpdatedAt time.Time
 }
@@ -212,6 +246,11 @@ type Options struct {
 	// Zone returns the owner's saved display zone (UTC when none is saved), used
 	// for due times that carry no zone of their own.
 	Zone func(context.Context) string
+	// Remind, when set, is called once per task when its reminder time arrives
+	// (due time minus RemindBefore). It is conversation-independent, so a
+	// task-native reminder follows the owner anywhere. A task whose reminder
+	// could not be delivered stays armed and is retried on the next sweep.
+	Remind func(ctx context.Context, t Task) error
 	// Now is the clock; tests use it. Defaults to time.Now.
 	Now func() time.Time
 }
@@ -224,10 +263,13 @@ type Service struct {
 	search  Searcher
 	cards   *cards.Service
 	zone    func(context.Context) string
+	remind  func(context.Context, Task) error
 	now     func() time.Time
 	// wmu serializes write transactions in-process, so the store is safe even on
 	// a database handle with more than one connection (library does the same).
 	wmu sync.Mutex
+	// rmu serializes reminder sweeps so one nudge is delivered once.
+	rmu sync.Mutex
 	// Caps are fields so tests can lower them.
 	maxActiveGroups int
 	maxTotalGroups  int
@@ -240,7 +282,7 @@ func New(db *sql.DB, opts Options) *Service {
 		opts.Now = time.Now
 	}
 	s := &Service{
-		db: db, content: opts.Content, cards: opts.Cards, zone: opts.Zone, now: opts.Now,
+		db: db, content: opts.Content, cards: opts.Cards, zone: opts.Zone, remind: opts.Remind, now: opts.Now,
 		maxActiveGroups: MaxActiveGroups, maxTotalGroups: MaxTotalGroups, maxTotalTasks: MaxTotalTasks,
 	}
 	if opts.Content != nil {
@@ -327,6 +369,20 @@ func validPriority(p string) bool {
 	return false
 }
 
+// validRecurrence accepts the empty rule (a one-off task) or a known rule.
+func validRecurrence(r string) bool {
+	switch r {
+	case RecurrenceNone, RecurrenceDaily, RecurrenceWeekly, RecurrenceMonthly:
+		return true
+	}
+	return false
+}
+
+// validRemind bounds the reminder offset in minutes.
+func validRemind(m int) bool {
+	return m >= 0 && m <= MaxRemindBeforeMinutes
+}
+
 // validZone accepts an empty zone or a real IANA zone name ("Local" is refused).
 func validZone(z string) bool {
 	if z == "" {
@@ -358,6 +414,12 @@ func (q *ListQuery) normalize() error {
 	}
 	if q.Status != "" && !validStatus(q.Status) {
 		return fmt.Errorf("%w: status filter", ErrInvalid)
+	}
+	if q.Priority != "" && !validPriority(q.Priority) {
+		return fmt.Errorf("%w: priority filter", ErrInvalid)
+	}
+	if q.Owner != "" && !validRunes(q.Owner, MaxOwnerRunes) {
+		return fmt.Errorf("%w: owner filter", ErrInvalid)
 	}
 	if q.Limit == 0 {
 		q.Limit = MaxLimit

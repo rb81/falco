@@ -290,6 +290,17 @@ func New(ctx context.Context, o Options) (*App, error) {
 				return "UTC"
 			}
 			return st.Timezone
+		},
+		// A task-native reminder lands in the notification bell, so the nudge
+		// follows the owner instead of only the conversation that set a timer.
+		// The notifications table is created with the web server, which this
+		// constructor runs before, so the insert is safe from the first sweep.
+		Remind: func(ctx context.Context, tk todos.Task) error {
+			_, err := db.ExecContext(ctx, `INSERT INTO notifications(kind, title, body, link, conversation_id, created_at)
+				VALUES ('todo_reminder', 'Task due soon', substr(?, 1, 200), '#/todos/' || ?, '', ?)`,
+				tk.Title+" — due "+tk.DueAt.UTC().Format("2006-01-02 15:04")+" UTC", tk.GroupID,
+				time.Now().UTC().Format(time.RFC3339))
+			return err
 		}})
 	a.todos.SetSearcher(a.Embed)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
@@ -570,9 +581,10 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(10)
+	wg.Add(11)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
+	go func() { defer wg.Done(); a.todos.Run(ctx) }()
 	go func() {
 		defer wg.Done()
 		inbox.RunChatIndex(ctx, a.DB, func(error) {

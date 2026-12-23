@@ -97,7 +97,9 @@ func (s *Service) CreateGroup(ctx context.Context, name, description string) (Gr
 }
 
 // UpdateGroup applies a partial update. A stale ExpectedUpdatedAt fails with
-// ErrConflict and changes nothing.
+// ErrConflict and changes nothing. An Archived flag toggles the reversible
+// archive in the same transaction (with the same index effects and the same
+// active-cap conflict as RestoreGroup), so editing can un-archive a group.
 func (s *Service) UpdateGroup(ctx context.Context, id string, p GroupPatch) (Group, error) {
 	if err := checkID(id); err != nil {
 		return Group{}, err
@@ -128,11 +130,83 @@ func (s *Service) UpdateGroup(ctx context.Context, id string, p GroupPatch) (Gro
 	if p.Description != nil {
 		description = *p.Description
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE todo_groups SET name = ?, description = ?, updated_at = ? WHERE id = ?`,
-		name, description, stamp(s.now()), id); err != nil {
+	archived := g.Archived
+	if p.Archived != nil {
+		archived = *p.Archived
+	}
+	if archived && !g.Archived {
+		// Archiving hides the group and its tasks from the index.
+		if err := s.indexDeleteGroup(ctx, tx, id); err != nil {
+			return Group{}, err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM todo_tasks WHERE group_id = ?`, id)
+		if err != nil {
+			return Group{}, err
+		}
+		var taskIDs []string
+		for rows.Next() {
+			var tid string
+			if err := rows.Scan(&tid); err != nil {
+				rows.Close()
+				return Group{}, err
+			}
+			taskIDs = append(taskIDs, tid)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return Group{}, err
+		}
+		for _, tid := range taskIDs {
+			if err := s.indexDeleteTask(ctx, tx, tid); err != nil {
+				return Group{}, err
+			}
+		}
+	} else if !archived && g.Archived {
+		// Restoring over the active-group cap is a conflict, as in RestoreGroup.
+		var active int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM todo_groups WHERE archived = 0`).Scan(&active); err != nil {
+			return Group{}, err
+		}
+		if active >= s.maxActiveGroups {
+			return Group{}, fmt.Errorf("%w: restoring would exceed %d active groups", ErrConflict, s.maxActiveGroups)
+		}
+		if err := s.indexSaveGroup(ctx, tx, id, name, description); err != nil {
+			return Group{}, err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, title, description FROM todo_tasks WHERE group_id = ? AND archived = 0`, id)
+		if err != nil {
+			return Group{}, err
+		}
+		type entry struct{ id, title, description string }
+		var entries []entry
+		for rows.Next() {
+			var e entry
+			if err := rows.Scan(&e.id, &e.title, &e.description); err != nil {
+				rows.Close()
+				return Group{}, err
+			}
+			entries = append(entries, e)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return Group{}, err
+		}
+		for _, e := range entries {
+			if err := s.indexSaveTask(ctx, tx, e.id, e.title, e.description); err != nil {
+				return Group{}, err
+			}
+		}
+	}
+	archInt := 0
+	if archived {
+		archInt = 1
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE todo_groups SET name = ?, description = ?, archived = ?, updated_at = ? WHERE id = ?`,
+		name, description, archInt, stamp(s.now()), id); err != nil {
 		return Group{}, err
 	}
-	if !g.Archived {
+	if archived == g.Archived && !archived {
+		// An active group's name or description may have changed.
 		if err := s.indexSaveGroup(ctx, tx, id, name, description); err != nil {
 			return Group{}, err
 		}

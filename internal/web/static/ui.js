@@ -50,6 +50,7 @@ const ICONS = {
   copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
   check: "M20 6L9 17l-5-5",
   down: "M6 9l6 6 6-6",
+  up: "M18 15l-6-6-6 6",
   back: "M15 18l-6-6 6-6",
   menu: "M3 12h18M3 6h18M3 18h18",
   x: "M18 6L6 18M6 6l12 12",

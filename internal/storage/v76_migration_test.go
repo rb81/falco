@@ -8,7 +8,7 @@ import (
 )
 
 // TestV76TodoTables checks the To-do tables exist with their constraints and
-// foreign keys, and that the database reopens at version 76.
+// foreign keys, and that a fresh database opens at the current version.
 func TestV76TodoTables(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "falco.db")
@@ -17,7 +17,7 @@ func TestV76TodoTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 76 {
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != CurrentSchemaVersion {
 		t.Fatalf("user_version = %d, %v", version, err)
 	}
 	// A task needs a known group; a dependency needs known tasks; a self-link
@@ -60,13 +60,13 @@ func TestV76TodoTables(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Reopening keeps version 76 and runs the migration idempotently.
+	// Reopening keeps the current version and runs the migrations idempotently.
 	db, err = Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != 76 {
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != CurrentSchemaVersion {
 		t.Fatalf("user_version after reopen = %d, %v", version, err)
 	}
 }

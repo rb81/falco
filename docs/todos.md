@@ -16,12 +16,17 @@ reversible; nothing is ever permanently deleted.
   100 code points, blank means unassigned; a label confers no rights), a status
   (`open`, `in_progress`, `completed`, `cancelled`), a priority (`low`,
   `normal`, `high`, default `normal`), an optional due time (an explicit
-  instant plus an optional IANA display zone), up to 20 same-group
-  prerequisites, an explicit order and an archived flag.
+  instant plus an optional IANA display zone), a recurrence rule (empty,
+  `daily`, `weekly` or `monthly`), a reminder offset (`remind_before`, minutes
+  before the due time, 0 means none), up to 20 same-group prerequisites, an
+  explicit order and an archived flag.
 - IDs are 32-character lowercase hex from `crypto/rand` and are never reused.
   Timestamps are UTC RFC3339Nano. Lists sort by `sort_order`, then
   `created_at`, then ID. Reordering swaps `sort_order` with the neighbour in the
   same list.
+- Reads also derive two readouts, never stored: `overdue` (below) and
+  `prereqs_done`, the count of a task's prerequisites whose status is
+  `completed`, so "1 of 2 done" is visible instead of a silent count.
 
 ## Rules
 
@@ -39,16 +44,38 @@ reversible; nothing is ever permanently deleted.
   duplicates, unknown IDs, cross-group links, more than 20 and any cycle are
   rejected; the whole affected graph is checked in the same transaction as
   the write, so a rejected write leaves no partial change.
-- Archive hides: archiving a group hides its tasks. Restore is always available.
+- Archive hides: archiving a group hides its tasks. Restore is always
+  available, including through an edit — a patch with `archived: false`
+  un-archives, so editing closes the loop without a separate restore call.
+- **Moving a task to another group** sets `group_id` on an edit: the task
+  keeps its own archived flag, is appended at the end of the target group's
+  order, and its prerequisites are cleared unless the same edit supplies new
+  ones valid in the target group (reverse links from tasks of the old group are
+  dropped, because prerequisites are always same-group). The target group must
+  exist and be active; an unknown target is not-found, an archived one is
+  refused with a corrective message.
+- **Recurring tasks**: completing a task whose `recurrence` is set spawns the
+  next occurrence in the same group, in the same transaction — same fields and
+  prerequisites, due time advanced by the rule in the task's zone (monthly
+  clamps to the target month's last day), past occurrences skipped, open
+  status, fresh reminder, appended at the end of the order. At the total-task
+  cap the completion still stands and nothing is spawned.
+- **Task-native reminders**: `remind_before` arms a one-shot nudge at due time
+  minus the offset. A background sweep (every 30 s) delivers it through the
+  configured `Remind` hook exactly once per task — conversation-independent,
+  so the nudge follows the owner instead of one chat. A failed delivery stays
+  armed and is retried; changing the due time or the offset re-arms it.
+  Completed, cancelled and archived tasks never fire.
 - Lists are paged (`limit` 1–50, `offset` 0–10,000, returning `total`, `more`
   and `next_offset`; the web UI pages by 20) and text-searched with a literal
   substring, case-insensitive for ASCII (SQLite LIKE folds ASCII case only),
-  wildcards escaped, applied before paging. Invalid filters are errors, not
-  ignored. The due zone is validated as an IANA name ("Local" refused);
-  wall-clock resolution and gap/ambiguity handling live with the callers that
-  accept local times. A due time without its own zone is displayed in the
-  owner's saved zone (UTC when none is saved); a saved task keeps its captured
-  zone.
+  wildcards escaped, applied before paging. Task lists also filter by status,
+  by exact owner label (ASCII case-insensitive) and by priority. Invalid
+  filters are errors, not ignored. The due zone is validated as an IANA name
+  ("Local" refused); wall-clock resolution and gap/ambiguity handling live
+  with the callers that accept local times. A due time without its own zone is
+  displayed in the owner's saved zone (UTC when none is saved); a saved task
+  keeps its captured zone.
 
 ## Search index
 
@@ -65,17 +92,22 @@ an instruction.
 
 ## Chat tools and search
 
-Only the chat orchestrator has the eight To-dos tools; workers never see them.
+Only the chat orchestrator has the ten To-dos tools; workers never see them.
 Each has a strict schema (no extra properties, bounded lengths, enums); unknown
 fields, `null` and trailing JSON are rejected. `list_groups` and `list_tasks`
 are paged (`limit` 1–50, `offset` 0–10,000, returning `total`, `more`,
 `next_offset`) and return stable IDs; `list_tasks` with a `task_id` returns the
-single-task card instead of a list. `add_task` and `edit_task` return the task
-card; `add_group` returns the group card. The `delete_*` tools archive (never
-permanently delete) and only when the user asked for removal. Writes are marked
-mutating, so a storage failure is never reported as success. Tool descriptions
-say these are personal plans, not workers or timers, and that a status is not
-proof that external work happened. See [orchestrator](orchestrator.md).
+single-task card instead of a list, and its list form filters by query,
+status, owner and priority. `add_task` and `edit_task` return the task card;
+`add_group` returns the group card. `edit_task` also moves a task to another
+group (`group_id`), sets its recurrence and reminder, and un-archives it
+(`archived: false`); `edit_group` likewise un-archives. `move_task` and
+`move_group` swap a row with its neighbour (up/down). The `delete_*` tools
+archive (never permanently delete) and only when the user asked for removal.
+Writes are marked mutating, so a storage failure is never reported as success.
+Tool descriptions say these are personal plans, not workers or timers, and that
+a status is not proof that external work happened. See
+[orchestrator](orchestrator.md).
 
 The unified `search` tool has a `todos` area over the indexed names and
 descriptions: keyword, and meaning when the embedding layer is on. Task hits
@@ -92,8 +124,8 @@ snapshot); `internal/cards` itself stays meaning-agnostic:
   tasks with status label, due text and a prerequisite count, and a truthful
   "N more" note.
 - **Single task** (`todo-task`): title, group, owner, priority, status label,
-  due text with zone, and up to 3 prerequisite names with their states plus an
-  "and N more" count.
+  repeat rule and reminder, due text with zone, and up to 3 prerequisite names
+  with their states plus an "x of y done" count and an "and N more" note.
 
 Every status is shown as a word with a tone class, never colour alone. Text is
 truncated at a UTF-8 boundary and marked "(truncated)". Cards hold no controls
@@ -104,31 +136,46 @@ error and never claimed as a marker; list and edit work without it.
 
 An accessible To-dos page at `#/todos` (own sidebar item; the Tasks page and
 `/api/workers` keep their worker meaning) lists groups with search, an
-active/archived/all filter, server paging by 20, Move up/down buttons (never
+active/archived/all filter, server paging by 20, up/down icon buttons (never
 drag-only), archive with a confirmation that says what gets hidden, restore,
-and a create/edit form. `#/todos/<group id>` shows the group's tasks with
-query/status/archived filters, paging, the same reorder and archive actions,
-a task form (title, description, owner, priority, status, due as a local wall
-time plus an IANA zone prefilled with the owner's saved zone and a live
-preview of the resolved instant, and a same-group prerequisite picker capped at
-20), and a 60-second overdue-label refresh that stops on route cleanup. Empty
-states distinguish no groups, an empty group, no matches and no archived items;
-errors stay inline with Retry. Follows `docs/design-language.md` and WCAG 2.2 AA.
+and a create/edit dialog. `#/todos/<group id>` shows the group's tasks with
+query, status, owner, priority and archived filters, paging, a selection
+checkbox per row with a bulk bar (archive, restore, move to group…, mark
+completed), the same reorder and archive actions, a task dialog (title,
+description, owner, priority, status, group — changing it moves the task —,
+due as a local wall time plus an IANA zone prefilled with the owner's saved
+zone and a live preview of the resolved instant, repeat rule, reminder,
+an archived switch that un-archives on save, and a same-group prerequisite
+picker capped at 20), the "x of y done" prerequisite readout (with an
+"out of order" note when a completed task has unmet ones), and a 60-second
+overdue-label refresh that stops on route cleanup. Empty states distinguish no
+groups, an empty group, no matches and no archived items; errors stay inline
+with Retry. Follows `docs/design-language.md` and WCAG 2.2 AA.
 
 The API is under `/api/todos` behind the session, CSRF and origin checks with
 strict JSON and bounded query parameters: `GET|POST /api/todos/groups`,
 `GET|PUT /api/todos/groups/{id}`, `POST …/{id}/archive|restore|move`,
 `GET|POST /api/todos/groups/{id}/tasks`, `GET|PUT /api/todos/tasks/{id}`,
-`POST /api/todos/tasks/{id}/archive|restore|move`. Status codes: 400 invalid
-input, 404 unknown ID, 409 stale `updated_at` or restore over the active-group
-cap, 413 body too large, 500 otherwise. Due times accept `due_at` (RFC3339 with
-offset) or `due_local` + `due_zone` + optional `fold`, resolved server-side:
-gaps are rejected, ambiguous times need `first`/`second`. Web edits carry
-`updated_at`; a stale version returns 409 and the form keeps the entered values.
+`POST /api/todos/tasks/{id}/archive|restore|move`, `POST /api/todos/tasks/bulk`.
+Status codes: 400 invalid input, 404 unknown ID, 409 stale `updated_at` or
+restore over the active-group cap, 413 body too large, 500 otherwise. Due times
+accept `due_at` (RFC3339 with offset) or `due_local` + `due_zone` + optional
+`fold`, resolved server-side: gaps are rejected, ambiguous times need
+`first`/`second`. Web edits carry `updated_at`; a stale version returns 409 and
+the form keeps the entered values. Task bodies also accept `recurrence`,
+`remind_before`, `group_id` (move) and `archived` (restore on edit); group
+bodies accept `archived`. Task list queries accept `status`, `owner`,
+`priority`, `q`, `archived`, `limit`, `offset` (the task-only filters are
+rejected on group lists). The bulk endpoint takes `{action, ids (1–50),
+group_id?, status?}` with action `archive`, `restore`, `move_group` or
+`status`, applies each id on its own, and answers `{done, failed:[{id,
+error}]}`.
 
 ## Boundary
 
 To-dos do not reuse the worker, timer, contact or workspace stores, badges or
 approval flows, and the existing Tasks page and `/api/workers` keep their
-behaviour and names. See [storage](storage.md) for the schema (version 76)
+behaviour and names. A task-native reminder is not a timer row: it is stored
+on the task and delivered once through the notification bell, so it is not
+bound to a conversation. See [storage](storage.md) for the schema (version 77)
 and [content](content.md) for the index.

@@ -139,9 +139,10 @@ func WithMemory(service *memory.Service) LoopOption {
 	return func(l *Loop) { l.memory = service }
 }
 
-// WithTodos enables the eight To-dos tools (list_groups, add_group, edit_group,
-// delete_group, list_tasks, add_task, edit_task, delete_task) and the todos
-// search area for the chat agent. Workers never see To-dos.
+// WithTodos enables the ten To-dos tools (list_groups, add_group, edit_group,
+// delete_group, list_tasks, add_task, edit_task, move_task, move_group,
+// delete_task) and the todos search area for the chat agent. Workers never see
+// To-dos.
 func WithTodos(service *todos.Service) LoopOption {
 	return func(l *Loop) { l.todos = service }
 }

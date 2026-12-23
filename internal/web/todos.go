@@ -1,12 +1,14 @@
 // This file serves the To-dos API and page data: list, create, read, update,
-// archive, restore and reorder for groups and tasks. Routes sit behind the
-// existing session, CSRF and origin checks; bodies are strict JSON with bounded
-// query parameters. Status codes: 400 invalid input, 404 unknown ID, 409 stale
-// version or conflict (including restore over the active-group cap), 413 body
-// too large, 500 otherwise. See docs/todos.md.
+// archive, restore, reorder, move-between-groups and bulk actions for groups
+// and tasks. Routes sit behind the existing session, CSRF and origin checks;
+// bodies are strict JSON with bounded query parameters. Status codes: 400
+// invalid input, 404 unknown ID, 409 stale version or conflict (including
+// restore over the active-group cap), 413 body too large, 500 otherwise. See
+// docs/todos.md.
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,6 +34,7 @@ func (s *Server) todosRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/todos/tasks/{id}/archive", s.archiveTodoTask)
 	m.HandleFunc("POST /api/todos/tasks/{id}/restore", s.restoreTodoTask)
 	m.HandleFunc("POST /api/todos/tasks/{id}/move", s.moveTodoTask)
+	m.HandleFunc("POST /api/todos/tasks/bulk", s.bulkTodoTasks)
 }
 
 // groupJSON is one group as the page shows it.
@@ -45,25 +48,29 @@ type groupJSON struct {
 	UpdatedAt   string `json:"updated_at"`
 }
 
-// taskJSON is one task as the page shows it. Overdue is derived here, never stored.
+// taskJSON is one task as the page shows it. Overdue is derived here, never
+// stored; PrereqsDone is the "x of y done" readout for the prerequisite list.
 type taskJSON struct {
-	ID          string   `json:"id"`
-	GroupID     string   `json:"group_id"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Owner       string   `json:"owner,omitempty"`
-	Status      string   `json:"status"`
-	Priority    string   `json:"priority"`
-	DueAt       string   `json:"due_at,omitempty"`
-	DueZone     string   `json:"due_zone,omitempty"`
-	Overdue     bool     `json:"overdue"`
-	Archived    bool     `json:"archived"`
-	SortOrder   int      `json:"sort_order"`
-	Prereqs     []string `json:"prereqs,omitempty"`
-	CompletedAt string   `json:"completed_at,omitempty"`
-	CancelledAt string   `json:"cancelled_at,omitempty"`
-	CreatedAt   string   `json:"created_at"`
-	UpdatedAt   string   `json:"updated_at"`
+	ID           string   `json:"id"`
+	GroupID      string   `json:"group_id"`
+	Title        string   `json:"title"`
+	Description  string   `json:"description,omitempty"`
+	Owner        string   `json:"owner,omitempty"`
+	Status       string   `json:"status"`
+	Priority     string   `json:"priority"`
+	DueAt        string   `json:"due_at,omitempty"`
+	DueZone      string   `json:"due_zone,omitempty"`
+	Recurrence   string   `json:"recurrence,omitempty"`
+	RemindBefore int      `json:"remind_before,omitempty"`
+	Overdue      bool     `json:"overdue"`
+	Archived     bool     `json:"archived"`
+	SortOrder    int      `json:"sort_order"`
+	Prereqs      []string `json:"prereqs,omitempty"`
+	PrereqsDone  int      `json:"prereqs_done"`
+	CompletedAt  string   `json:"completed_at,omitempty"`
+	CancelledAt  string   `json:"cancelled_at,omitempty"`
+	CreatedAt    string   `json:"created_at"`
+	UpdatedAt    string   `json:"updated_at"`
 }
 
 func jTime(t time.Time) string {
@@ -80,8 +87,9 @@ func groupOf(g todos.Group) groupJSON {
 
 func taskOf(t todos.Task, now time.Time) taskJSON {
 	return taskJSON{ID: t.ID, GroupID: t.GroupID, Title: t.Title, Description: t.Description, Owner: t.Owner,
-		Status: t.Status, Priority: t.Priority, DueAt: jTime(t.DueAt), DueZone: t.DueZone, Overdue: t.Overdue(now),
-		Archived: t.Archived, SortOrder: t.SortOrder, Prereqs: t.Prereqs,
+		Status: t.Status, Priority: t.Priority, DueAt: jTime(t.DueAt), DueZone: t.DueZone, Recurrence: t.Recurrence,
+		RemindBefore: t.RemindBefore, Overdue: t.Overdue(now),
+		Archived: t.Archived, SortOrder: t.SortOrder, Prereqs: t.Prereqs, PrereqsDone: t.PrereqsDone,
 		CompletedAt: jTime(t.CompletedAt), CancelledAt: jTime(t.CancelledAt),
 		CreatedAt: jTime(t.CreatedAt), UpdatedAt: jTime(t.UpdatedAt)}
 }
@@ -126,12 +134,27 @@ func (s *Server) todosFail(w http.ResponseWriter, err error) {
 	}
 }
 
-// todosListQuery reads the shared list query parameters, bounded.
-func (s *Server) todosListQuery(w http.ResponseWriter, r *http.Request) (todos.ListQuery, bool) {
+// todosListQuery reads the shared list query parameters, bounded. The
+// owner/priority filters exist on task lists only; on a group list they are
+// rejected, because invalid filters are errors, not ignored.
+func (s *Server) todosListQuery(w http.ResponseWriter, r *http.Request, tasks bool) (todos.ListQuery, bool) {
 	q := r.URL.Query()
 	var out todos.ListQuery
 	out.Query = q.Get("q")
 	out.Status = q.Get("status")
+	if tasks {
+		out.Owner = q.Get("owner")
+		out.Priority = q.Get("priority")
+		switch out.Priority {
+		case "", todos.PriorityLow, todos.PriorityNormal, todos.PriorityHigh:
+		default:
+			s.fail(w, http.StatusBadRequest, "priority must be low, normal or high")
+			return out, false
+		}
+	} else if q.Get("owner") != "" || q.Get("priority") != "" || q.Get("status") != "" {
+		s.fail(w, http.StatusBadRequest, "status, owner and priority filters apply to task lists only")
+		return out, false
+	}
 	switch a := q.Get("archived"); a {
 	case "", "active", "archived", "all":
 		out.Archived = todos.ArchivedFilter(a)
@@ -169,7 +192,7 @@ func (s *Server) listTodoGroups(w http.ResponseWriter, r *http.Request) {
 	if !s.todosReady(w) {
 		return
 	}
-	q, ok := s.todosListQuery(w, r)
+	q, ok := s.todosListQuery(w, r, false)
 	if !ok {
 		return
 	}
@@ -186,10 +209,12 @@ func (s *Server) listTodoGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 // groupInput is the body of a group create or edit. Pointers distinguish an
-// omitted field (keep) from an empty one (clear).
+// omitted field (keep) from an empty one (clear); archived toggles the
+// reversible archive, so an edit can restore an archived group.
 type groupInput struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
+	Archived    *bool   `json:"archived"`
 	UpdatedAt   string  `json:"updated_at"`
 }
 
@@ -201,6 +226,9 @@ func (b groupInput) patch() (todos.GroupPatch, error) {
 	}
 	if b.Description != nil {
 		p.Description = b.Description
+	}
+	if b.Archived != nil {
+		p.Archived = b.Archived
 	}
 	if b.UpdatedAt != "" {
 		t, err := time.Parse(time.RFC3339Nano, b.UpdatedAt)
@@ -345,7 +373,7 @@ func (s *Server) listTodoTasks(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.todosReady(w) {
 		return
 	}
-	q, ok := s.todosListQuery(w, r)
+	q, ok := s.todosListQuery(w, r, true)
 	if !ok {
 		return
 	}
@@ -362,19 +390,26 @@ func (s *Server) listTodoTasks(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, map[string]any{"group_id": gid, "tasks": out, "total": list.Total, "more": list.More, "next_offset": list.NextOffset})
 }
 
-// taskInput is the body of a task create or edit.
+// taskInput is the body of a task create or edit. On create the group comes
+// from the path, so a group_id in a create body is refused. On edit, group_id
+// moves the task to another group and archived toggles the reversible archive
+// (editing can restore an archived task).
 type taskInput struct {
-	Title       *string   `json:"title"`
-	Description *string   `json:"description"`
-	Owner       *string   `json:"owner"`
-	Status      *string   `json:"status"`
-	Priority    *string   `json:"priority"`
-	DueAt       *string   `json:"due_at"` // RFC3339 with offset; "" clears
-	DueLocal    string    `json:"due_local"`
-	DueZone     *string   `json:"due_zone"`
-	Fold        string    `json:"fold"`
-	Prereqs     *[]string `json:"prereqs"`
-	UpdatedAt   string    `json:"updated_at"`
+	Title        *string   `json:"title"`
+	Description  *string   `json:"description"`
+	Owner        *string   `json:"owner"`
+	Status       *string   `json:"status"`
+	Priority     *string   `json:"priority"`
+	DueAt        *string   `json:"due_at"` // RFC3339 with offset; "" clears
+	DueLocal     string    `json:"due_local"`
+	DueZone      *string   `json:"due_zone"`
+	Fold         string    `json:"fold"`
+	Recurrence   *string   `json:"recurrence"`
+	RemindBefore *int      `json:"remind_before"`
+	GroupID      *string   `json:"group_id"`
+	Archived     *bool     `json:"archived"`
+	Prereqs      *[]string `json:"prereqs"`
+	UpdatedAt    string    `json:"updated_at"`
 }
 
 // resolveDue turns the due fields of a request body into the stored instant and
@@ -408,8 +443,12 @@ func (b taskInput) resolveDue() (due time.Time, zone string, err error) {
 	return time.Time{}, zone, nil
 }
 
-// toTaskInput converts a create body.
+// toTaskInput converts a create body. The group comes from the path, so a
+// group_id in the body is refused rather than silently ignored.
 func (b taskInput) toTaskInput(gid string) (todos.TaskInput, error) {
+	if b.GroupID != nil {
+		return todos.TaskInput{}, fmt.Errorf("%w: the group comes from the path, not the body", todos.ErrInvalid)
+	}
 	in := todos.TaskInput{GroupID: gid}
 	if b.Title != nil {
 		in.Title = *b.Title
@@ -422,6 +461,12 @@ func (b taskInput) toTaskInput(gid string) (todos.TaskInput, error) {
 	}
 	if b.Priority != nil {
 		in.Priority = *b.Priority
+	}
+	if b.Recurrence != nil {
+		in.Recurrence = *b.Recurrence
+	}
+	if b.RemindBefore != nil {
+		in.RemindBefore = *b.RemindBefore
 	}
 	due, zone, err := b.resolveDue()
 	if err != nil {
@@ -470,6 +515,18 @@ func (b taskInput) toPatch() (todos.TaskPatch, error) {
 		p.DueZone = &zone
 	} else if b.DueZone != nil {
 		p.DueZone = b.DueZone
+	}
+	if b.Recurrence != nil {
+		p.Recurrence = b.Recurrence
+	}
+	if b.RemindBefore != nil {
+		p.RemindBefore = b.RemindBefore
+	}
+	if b.GroupID != nil {
+		p.GroupID = b.GroupID
+	}
+	if b.Archived != nil {
+		p.Archived = b.Archived
 	}
 	if b.Prereqs != nil {
 		p.Prereqs = b.Prereqs
@@ -568,4 +625,97 @@ func (s *Server) taskArchiveRestore(w http.ResponseWriter, r *http.Request, arch
 		return
 	}
 	s.json(w, http.StatusOK, taskOf(t, time.Now()))
+}
+
+// bulkInput is the body of POST /api/todos/tasks/bulk: one action for a list of
+// task ids. move_group needs group_id, status needs a valid status.
+type bulkInput struct {
+	Action  string   `json:"action"` // archive, restore, move_group, status
+	IDs     []string `json:"ids"`
+	GroupID string   `json:"group_id"`
+	Status  string   `json:"status"`
+}
+
+// maxBulkIDs caps one bulk call.
+const maxBulkIDs = 50
+
+// bulkTodoTasks applies one action to many tasks. Each id is processed on its
+// own, so one bad id does not stop the rest; the reply lists the failures.
+func (s *Server) bulkTodoTasks(w http.ResponseWriter, r *http.Request) {
+	if !s.todosReady(w) {
+		return
+	}
+	var body bulkInput
+	if !s.readJSON(w, r, &body) {
+		return
+	}
+	switch body.Action {
+	case "archive", "restore", "move_group", "status":
+	default:
+		s.fail(w, http.StatusBadRequest, "action must be archive, restore, move_group or status")
+		return
+	}
+	if len(body.IDs) < 1 || len(body.IDs) > maxBulkIDs {
+		s.fail(w, http.StatusBadRequest, "ids must hold 1 to 50 task ids")
+		return
+	}
+	if body.Action == "move_group" && body.GroupID == "" {
+		s.fail(w, http.StatusBadRequest, "move_group needs group_id")
+		return
+	}
+	if body.Action == "status" {
+		switch body.Status {
+		case todos.StatusOpen, todos.StatusInProgress, todos.StatusCompleted, todos.StatusCancelled:
+		default:
+			s.fail(w, http.StatusBadRequest, "status must be open, in_progress, completed or cancelled")
+			return
+		}
+	}
+	type failure struct {
+		ID    string `json:"id"`
+		Error string `json:"error"`
+	}
+	failed := []failure{}
+	done := 0
+	for _, id := range body.IDs {
+		if err := s.bulkOne(r.Context(), body, id); err != nil {
+			msg := err.Error()
+			if errors.Is(err, todos.ErrNotFound) {
+				msg = "no such task"
+			}
+			failed = append(failed, failure{ID: id, Error: msg})
+			continue
+		}
+		done++
+	}
+	s.json(w, http.StatusOK, map[string]any{"done": done, "failed": failed})
+}
+
+// bulkOne runs one bulk action on one task id.
+func (s *Server) bulkOne(ctx context.Context, body bulkInput, id string) error {
+	if len(id) != 32 {
+		return fmt.Errorf("%w: id", todos.ErrInvalid)
+	}
+	for _, c := range id {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return fmt.Errorf("%w: id", todos.ErrInvalid)
+		}
+	}
+	switch body.Action {
+	case "archive":
+		_, err := s.d.Todos.ArchiveTask(ctx, id)
+		return err
+	case "restore":
+		_, err := s.d.Todos.RestoreTask(ctx, id)
+		return err
+	case "move_group":
+		gid := body.GroupID
+		_, err := s.d.Todos.UpdateTask(ctx, id, todos.TaskPatch{GroupID: &gid})
+		return err
+	case "status":
+		st := body.Status
+		_, err := s.d.Todos.UpdateTask(ctx, id, todos.TaskPatch{Status: &st})
+		return err
+	}
+	return fmt.Errorf("%w: action", todos.ErrInvalid)
 }

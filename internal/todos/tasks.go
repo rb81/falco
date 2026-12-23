@@ -14,15 +14,16 @@ import (
 	"unicode/utf8"
 )
 
-const taskCols = `id, group_id, title, description, owner, status, priority, due_at, due_zone, sort_order, archived, completed_at, cancelled_at, created_at, updated_at`
+const taskCols = `id, group_id, title, description, owner, status, priority, due_at, due_zone, recurrence, remind_before, sort_order, archived, completed_at, cancelled_at, created_at, updated_at, reminder_sent`
 
-// scanTask reads one task row.
+// scanTask reads one task row. reminder_sent is stored but not part of Task:
+// it only arms the poller, and the owner never edits it.
 func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
-	var archived int
+	var archived, sent int
 	var due, completed, cancelled, created, updated string
 	err := sc.Scan(&t.ID, &t.GroupID, &t.Title, &t.Description, &t.Owner, &t.Status, &t.Priority,
-		&due, &t.DueZone, &t.SortOrder, &archived, &completed, &cancelled, &created, &updated)
+		&due, &t.DueZone, &t.Recurrence, &t.RemindBefore, &t.SortOrder, &archived, &completed, &cancelled, &created, &updated, &sent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -54,25 +55,32 @@ func getTaskTx(ctx context.Context, tx *sql.Tx, id string) (Task, error) {
 	return scanTask(tx.QueryRowContext(ctx, `SELECT `+taskCols+` FROM todo_tasks WHERE id = ?`, id))
 }
 
-// prereqsOf loads a task's prerequisite ids, sorted.
-func prereqsOf(ctx context.Context, q querier, id string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT depends_on FROM todo_task_deps WHERE task_id = ? ORDER BY depends_on`, id)
+// prereqsOf loads a task's prerequisite ids, sorted, and how many of them are
+// completed. Prerequisites are informational, so the done count is a readout,
+// never a gate.
+func prereqsOf(ctx context.Context, q querier, id string) ([]string, int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT d.depends_on, t.status FROM todo_task_deps d
+		JOIN todo_tasks t ON t.id = d.depends_on WHERE d.task_id = ? ORDER BY d.depends_on`, id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []string
+	done := 0
 	for rows.Next() {
-		var dep string
-		if err := rows.Scan(&dep); err != nil {
-			return nil, err
+		var dep, status string
+		if err := rows.Scan(&dep, &status); err != nil {
+			return nil, 0, err
 		}
 		out = append(out, dep)
+		if status == StatusCompleted {
+			done++
+		}
 	}
-	return out, rows.Err()
+	return out, done, rows.Err()
 }
 
-// GetTask loads one task with its prerequisites.
+// GetTask loads one task with its prerequisites and their done count.
 func (s *Service) GetTask(ctx context.Context, id string) (Task, error) {
 	if err := checkID(id); err != nil {
 		return Task{}, err
@@ -81,7 +89,7 @@ func (s *Service) GetTask(ctx context.Context, id string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if t.Prereqs, err = prereqsOf(ctx, s.db, t.ID); err != nil {
+	if t.Prereqs, t.PrereqsDone, err = prereqsOf(ctx, s.db, t.ID); err != nil {
 		return Task{}, err
 	}
 	return t, nil
@@ -175,8 +183,9 @@ func graphReach(graph map[string][]string, start, target string) bool {
 	return false
 }
 
-// validateTaskFields checks the editable text fields of a task.
-func validateTaskFields(title, description, owner, priority, zone string) error {
+// validateTaskFields checks the editable fields of a task: text limits, the
+// priority, the due zone, the recurrence rule and the reminder offset.
+func validateTaskFields(title, description, owner, priority, zone, recurrence string, remind int) error {
 	if !validRunes(title, MaxTaskTitleRunes) || utf8.RuneCountInString(title) < 1 {
 		return fmt.Errorf("%w: title is required and limited to %d code points", ErrInvalid, MaxTaskTitleRunes)
 	}
@@ -192,11 +201,18 @@ func validateTaskFields(title, description, owner, priority, zone string) error 
 	if !validZone(zone) {
 		return fmt.Errorf("%w: due zone must be an IANA time zone", ErrInvalid)
 	}
+	if !validRecurrence(recurrence) {
+		return fmt.Errorf("%w: recurrence must be empty, daily, weekly or monthly", ErrInvalid)
+	}
+	if !validRemind(remind) {
+		return fmt.Errorf("%w: remind_before must be 0 to %d minutes", ErrInvalid, MaxRemindBeforeMinutes)
+	}
 	return nil
 }
 
 // CreateTask validates and stores a new open task at the end of its group's
-// order, with its prerequisites, and indexes it when its group is active.
+// order, with its prerequisites, recurrence rule and reminder offset, and
+// indexes it when its group is active.
 func (s *Service) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 	if err := checkID(in.GroupID); err != nil {
 		return Task{}, err
@@ -208,7 +224,7 @@ func (s *Service) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 	if in.DueZone != "" && in.DueAt.IsZero() {
 		return Task{}, fmt.Errorf("%w: a due zone needs a due time", ErrInvalid)
 	}
-	if err := validateTaskFields(in.Title, in.Description, in.Owner, priority, in.DueZone); err != nil {
+	if err := validateTaskFields(in.Title, in.Description, in.Owner, priority, in.DueZone, in.Recurrence, in.RemindBefore); err != nil {
 		return Task{}, err
 	}
 	defer s.lockWrite()()
@@ -244,9 +260,9 @@ func (s *Service) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 	if !in.DueAt.IsZero() {
 		due = stamp(in.DueAt)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO todo_tasks(id, group_id, title, description, owner, status, priority, due_at, due_zone, sort_order, archived, completed_at, cancelled_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, 0, '', '', ?, ?)`,
-		id, in.GroupID, in.Title, in.Description, in.Owner, priority, due, in.DueZone, order, now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO todo_tasks(id, group_id, title, description, owner, status, priority, due_at, due_zone, recurrence, remind_before, sort_order, archived, completed_at, cancelled_at, created_at, updated_at, reminder_sent)
+		VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?, 0)`,
+		id, in.GroupID, in.Title, in.Description, in.Owner, priority, due, in.DueZone, in.Recurrence, in.RemindBefore, order, now, now); err != nil {
 		return Task{}, err
 	}
 	for _, p := range in.Prereqs {
@@ -267,8 +283,15 @@ func (s *Service) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 
 // UpdateTask applies a partial update. Prerequisites are replaced atomically;
 // status transitions maintain completed_at/cancelled_at; a stale
-// ExpectedUpdatedAt fails with ErrConflict. Every accepted write bumps
-// updated_at.
+// ExpectedUpdatedAt fails with ErrConflict. A GroupID pointing at another group
+// moves the task: it is appended at the end of the target group's order and its
+// prerequisites are cleared unless the same patch supplies new ones valid in
+// the target group (reverse links from the old group are dropped, because
+// prerequisites are always same-group). An Archived flag toggles the
+// reversible archive, so editing can restore an archived task. Completing a
+// recurring task spawns its next occurrence in the same transaction. Every
+// accepted write bumps updated_at and re-arms the one-shot reminder when the
+// due time or the reminder offset changed.
 func (s *Service) UpdateTask(ctx context.Context, id string, p TaskPatch) (Task, error) {
 	if err := checkID(id); err != nil {
 		return Task{}, err
@@ -286,9 +309,32 @@ func (s *Service) UpdateTask(ctx context.Context, id string, p TaskPatch) (Task,
 	if !p.ExpectedUpdatedAt.IsZero() && !t.UpdatedAt.Equal(p.ExpectedUpdatedAt) {
 		return Task{}, fmt.Errorf("%w: stale task version", ErrConflict)
 	}
+	// Resolve a group move first: the target group rules the prerequisite
+	// checks and the search-index decision below.
+	groupID := t.GroupID
+	moving := false
+	var g Group
+	if p.GroupID != nil && *p.GroupID != t.GroupID {
+		if err := checkID(*p.GroupID); err != nil {
+			return Task{}, err
+		}
+		if g, err = getGroupTx(ctx, tx, *p.GroupID); err != nil {
+			return Task{}, err
+		}
+		if g.Archived {
+			return Task{}, fmt.Errorf("%w: the target group is archived; restore it first", ErrInvalid)
+		}
+		groupID = *p.GroupID
+		moving = true
+	} else if g, err = getGroupTx(ctx, tx, groupID); err != nil {
+		return Task{}, err
+	}
 	title, description, owner := t.Title, t.Description, t.Owner
 	status, priority, zone := t.Status, t.Priority, t.DueZone
+	recurrence, remind := t.Recurrence, t.RemindBefore
+	archived := t.Archived
 	due := t.DueAt
+	sortOrder := t.SortOrder
 	if p.Title != nil {
 		title = *p.Title
 	}
@@ -315,14 +361,60 @@ func (s *Service) UpdateTask(ctx context.Context, id string, p TaskPatch) (Task,
 	if p.DueZone != nil {
 		zone = *p.DueZone
 	}
+	if p.Recurrence != nil {
+		recurrence = *p.Recurrence
+	}
+	if p.RemindBefore != nil {
+		remind = *p.RemindBefore
+	}
+	if p.Archived != nil {
+		archived = *p.Archived
+	}
+	if moving {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM todo_tasks WHERE group_id = ?`, groupID).Scan(&sortOrder); err != nil {
+			return Task{}, err
+		}
+	}
 	if zone != "" && due.IsZero() {
 		return Task{}, fmt.Errorf("%w: a due zone needs a due time", ErrInvalid)
 	}
-	if err := validateTaskFields(title, description, owner, priority, zone); err != nil {
+	if err := validateTaskFields(title, description, owner, priority, zone, recurrence, remind); err != nil {
 		return Task{}, err
 	}
 	if p.Status != nil && !validStatus(status) {
 		return Task{}, fmt.Errorf("%w: status", ErrInvalid)
+	}
+	// Prerequisites: the new set replaces the old one atomically. A group move
+	// without a new set clears them, because they can only live in one group.
+	oldPrereqs, _, err := prereqsOf(ctx, tx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	newPrereqs := oldPrereqs
+	if p.Prereqs != nil {
+		newPrereqs = *p.Prereqs
+	} else if moving {
+		newPrereqs = nil
+	}
+	if p.Prereqs != nil || moving {
+		if err := checkPrereqs(ctx, tx, groupID, id, newPrereqs); err != nil {
+			return Task{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM todo_task_deps WHERE task_id = ?`, id); err != nil {
+			return Task{}, err
+		}
+		for _, dep := range newPrereqs {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO todo_task_deps(task_id, depends_on) VALUES (?, ?)`, id, dep); err != nil {
+				return Task{}, err
+			}
+		}
+	}
+	if moving {
+		// Tasks of the old group that depended on this one lose the link: a
+		// prerequisite must stay inside one group.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM todo_task_deps WHERE depends_on = ?`, id); err != nil {
+			return Task{}, err
+		}
 	}
 	now := s.now()
 	completed, cancelled := t.CompletedAt, t.CancelledAt
@@ -334,43 +426,88 @@ func (s *Service) UpdateTask(ctx context.Context, id string, p TaskPatch) (Task,
 	case status != StatusCompleted && status != StatusCancelled:
 		completed, cancelled = time.Time{}, time.Time{}
 	}
-	if p.Prereqs != nil {
-		if err := checkPrereqs(ctx, tx, t.GroupID, id, *p.Prereqs); err != nil {
-			return Task{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM todo_task_deps WHERE task_id = ?`, id); err != nil {
-			return Task{}, err
-		}
-		for _, dep := range *p.Prereqs {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO todo_task_deps(task_id, depends_on) VALUES (?, ?)`, id, dep); err != nil {
-				return Task{}, err
-			}
-		}
+	// Re-arm the one-shot reminder when the due time or the offset changed.
+	var sent int
+	if err := tx.QueryRowContext(ctx, `SELECT reminder_sent FROM todo_tasks WHERE id = ?`, id).Scan(&sent); err != nil {
+		return Task{}, err
+	}
+	if p.DueAt != nil || p.RemindBefore != nil {
+		sent = 0
 	}
 	dueText := ""
 	if !due.IsZero() {
 		dueText = stamp(due)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE todo_tasks SET title = ?, description = ?, owner = ?, status = ?, priority = ?, due_at = ?, due_zone = ?, completed_at = ?, cancelled_at = ?, updated_at = ? WHERE id = ?`,
-		title, description, owner, status, priority, dueText, zone, stamp2(completed), stamp2(cancelled), stamp(now), id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE todo_tasks SET title = ?, description = ?, owner = ?, status = ?, priority = ?, due_at = ?, due_zone = ?, recurrence = ?, remind_before = ?, group_id = ?, sort_order = ?, archived = ?, completed_at = ?, cancelled_at = ?, updated_at = ?, reminder_sent = ? WHERE id = ?`,
+		title, description, owner, status, priority, dueText, zone, recurrence, remind, groupID, sortOrder, archived, stamp2(completed), stamp2(cancelled), stamp(now), sent, id); err != nil {
 		return Task{}, err
 	}
-	// A task is indexed only while its group is active and it is not archived.
-	g, err := getGroupTx(ctx, tx, t.GroupID)
-	if err != nil {
-		return Task{}, err
-	}
-	if !g.Archived && !t.Archived {
+	// A task is indexed only while its (possibly new) group is active and it is
+	// not archived.
+	if !g.Archived && !archived {
 		if err := s.indexSaveTask(ctx, tx, id, title, description); err != nil {
 			return Task{}, err
 		}
 	} else if err := s.indexDeleteTask(ctx, tx, id); err != nil {
 		return Task{}, err
 	}
+	// Completing a recurring task spawns the next occurrence in the same
+	// transaction, unless the task cap is reached (the completion itself then
+	// still stands).
+	if status == StatusCompleted && t.Status != StatusCompleted && recurrence != RecurrenceNone {
+		if err := s.spawnNextOccurrence(ctx, tx, t, g, groupID, title, description, owner, priority, due, zone, recurrence, remind, newPrereqs, now); err != nil {
+			return Task{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Task{}, err
 	}
 	return s.GetTask(ctx, id)
+}
+
+// spawnNextOccurrence inserts the next instance of a completed recurring task
+// inside the caller's transaction: same group and fields, due time advanced by
+// the rule (in the task's zone, skipping occurrences already in the past), open
+// status, fresh reminder, copied prerequisites, appended at the end of the
+// group's order. At the total-task cap it does nothing.
+func (s *Service) spawnNextOccurrence(ctx context.Context, tx *sql.Tx, old Task, g Group, groupID, title, description, owner, priority string, due time.Time, zone, recurrence string, remind int, prereqs []string, now time.Time) error {
+	var total int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM todo_tasks`).Scan(&total); err != nil {
+		return err
+	}
+	if total >= s.maxTotalTasks {
+		return nil
+	}
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	var order int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM todo_tasks WHERE group_id = ?`, groupID).Scan(&order); err != nil {
+		return err
+	}
+	nextDue := advanceDue(due, zone, recurrence, now)
+	dueText := ""
+	if !nextDue.IsZero() {
+		dueText = stamp(nextDue)
+	}
+	ts := stamp(now)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO todo_tasks(id, group_id, title, description, owner, status, priority, due_at, due_zone, recurrence, remind_before, sort_order, archived, completed_at, cancelled_at, created_at, updated_at, reminder_sent)
+		VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?, 0)`,
+		id, groupID, title, description, owner, priority, dueText, zone, recurrence, remind, order, ts, ts); err != nil {
+		return err
+	}
+	for _, dep := range prereqs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO todo_task_deps(task_id, depends_on) VALUES (?, ?)`, id, dep); err != nil {
+			return err
+		}
+	}
+	if !g.Archived {
+		if err := s.indexSaveTask(ctx, tx, id, title, description); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stamp2 formats a possibly-zero time as the empty string when zero.
@@ -395,6 +532,15 @@ func (s *Service) ListTasks(ctx context.Context, groupID string, q ListQuery) (T
 	if q.Status != "" {
 		where += ` AND status = ?`
 		args = append(args, q.Status)
+	}
+	if q.Owner != "" {
+		// Exact label, ASCII case-insensitive (NOCASE folds ASCII only, like LIKE).
+		where += ` AND owner = ? COLLATE NOCASE`
+		args = append(args, q.Owner)
+	}
+	if q.Priority != "" {
+		where += ` AND priority = ?`
+		args = append(args, q.Priority)
 	}
 	if q.Query != "" {
 		where += ` AND (title LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\')`
@@ -428,7 +574,7 @@ func (s *Service) ListTasks(ctx context.Context, groupID string, q ListQuery) (T
 	// Load prerequisites after the rows are closed: the database has one
 	// connection, so a query while rows are open would wait for itself.
 	for i := range out.Tasks {
-		if out.Tasks[i].Prereqs, err = prereqsOf(ctx, s.db, out.Tasks[i].ID); err != nil {
+		if out.Tasks[i].Prereqs, out.Tasks[i].PrereqsDone, err = prereqsOf(ctx, s.db, out.Tasks[i].ID); err != nil {
 			return TaskList{}, err
 		}
 	}

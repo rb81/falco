@@ -86,10 +86,10 @@ const taskTemplate = `<style>
 <div class="todo-task">
   <h2>{{.title}}{{if .truncated}} <span class="meta">(truncated)</span>{{end}}</h2>
   <p class="meta">{{.group}}</p>
-  <span class="facts"><span class="pill st-{{.tone}}">{{.status}}</span><span class="meta">priority {{.priority}}</span>{{if .owner}}<span class="meta">{{.owner}}</span>{{end}}</span>
+  <span class="facts"><span class="pill st-{{.tone}}">{{.status}}</span><span class="meta">priority {{.priority}}</span>{{if .owner}}<span class="meta">{{.owner}}</span>{{end}}{{if .recurrence}}<span class="meta">repeats {{.recurrence}}</span>{{end}}{{if .remind}}<span class="meta">reminder {{.remind}}</span>{{end}}</span>
   {{if .due}}<p class="meta">Due {{.due}}</p>{{end}}
   {{if .prereqs}}
-  <p class="meta">Depends on</p>
+  <p class="meta">Depends on ({{.prereqsDone}} of {{.prereqsTotal}} done)</p>
   <ul>
     {{range .prereqs}}<li><span>{{.name}}</span><span class="pill st-{{.tone}}">{{.status}}</span></li>{{end}}
   </ul>
@@ -291,15 +291,33 @@ func (s *Service) TaskCard(ctx context.Context, conversationID, taskID string) (
 		prereqMore = fmt.Sprintf("and %d more", len(t.Prereqs)-maxCardPrereqs)
 	}
 	return s.makeCard(ctx, conversationID, TaskCardTemplate, taskTemplate, t.Title, map[string]any{
-		"title":      title,
-		"truncated":  titleTrunc,
-		"group":      groupName,
-		"status":     status,
-		"tone":       tone,
-		"priority":   priorityLabel(t.Priority),
-		"owner":      t.Owner,
-		"due":        s.dueText(t),
-		"prereqs":    prereqs,
-		"prereqMore": prereqMore,
+		"title":        title,
+		"truncated":    titleTrunc,
+		"group":        groupName,
+		"status":       status,
+		"tone":         tone,
+		"priority":     priorityLabel(t.Priority),
+		"owner":        t.Owner,
+		"recurrence":   t.Recurrence,
+		"remind":       remindText(t.RemindBefore),
+		"due":          s.dueText(t),
+		"prereqs":      prereqs,
+		"prereqsDone":  t.PrereqsDone,
+		"prereqsTotal": len(t.Prereqs),
+		"prereqMore":   prereqMore,
 	})
+}
+
+// remindText renders the reminder offset as a short label ("1 h before due").
+func remindText(minutes int) string {
+	if minutes <= 0 {
+		return ""
+	}
+	if minutes%1440 == 0 {
+		return fmt.Sprintf("%d d before due", minutes/1440)
+	}
+	if minutes%60 == 0 {
+		return fmt.Sprintf("%d h before due", minutes/60)
+	}
+	return fmt.Sprintf("%d min before due", minutes)
 }

@@ -172,6 +172,169 @@ func TestTodosRefusals(t *testing.T) {
 	}
 }
 
+// TestTodosNewFields walks move-to-group, archive-via-edit, recurrence,
+// reminders, prereq counts and the owner/priority filters through the API.
+func TestTodosNewFields(t *testing.T) {
+	_, m := todosServer(t)
+	mk := func(name string) string {
+		code, body := todoCall(m, "POST", "/api/todos/groups", `{"name":"`+name+`"}`)
+		if code != 201 {
+			t.Fatalf("group %s: %d %s", name, code, body)
+		}
+		return idOf(t, body)
+	}
+	g1, g2 := mk("One"), mk("Two")
+
+	// Create with recurrence and a reminder offset; the group in the body is refused.
+	if code, _ := todoCall(m, "POST", "/api/todos/groups/"+g1+"/tasks",
+		`{"title":"Standup","recurrence":"daily","remind_before":30,"due_at":"2026-12-24T09:00:00Z","group_id":"`+g2+`"}`); code != 400 {
+		t.Fatalf("group_id in a create body must be refused: %d", code)
+	}
+	code, body := todoCall(m, "POST", "/api/todos/groups/"+g1+"/tasks",
+		`{"title":"Standup","recurrence":"daily","remind_before":30,"due_at":"2026-12-24T09:00:00Z","due_zone":"UTC"}`)
+	if code != 201 || !strings.Contains(body, `"recurrence":"daily"`) || !strings.Contains(body, `"remind_before":30`) {
+		t.Fatalf("create with recurrence/reminder: %d %s", code, body)
+	}
+	tid := idOf(t, body)
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+g1+"/tasks", `{"title":"Prep"}`)
+	tid2 := idOf(t, body)
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+g2+"/tasks", `{"title":"Other"}`)
+	tid3 := idOf(t, body)
+	// Give the first task a prereq so the readout shows 0 of 1 done.
+	if code, _ = todoCall(m, "PUT", "/api/todos/tasks/"+tid, `{"prereqs":["`+tid2+`"]}`); code != 200 {
+		t.Fatalf("set prereq: %d", code)
+	}
+	code, body = todoCall(m, "GET", "/api/todos/tasks/"+tid, "")
+	if code != 200 || !strings.Contains(body, `"prereqs":["`+tid2+`"]`) || !strings.Contains(body, `"prereqs_done":0`) {
+		t.Fatalf("prereq readout: %d %s", code, body)
+	}
+
+	// Move the task to the other group via PUT; prereqs are cleared.
+	code, body = todoCall(m, "PUT", "/api/todos/tasks/"+tid, `{"group_id":"`+g2+`"}`)
+	if code != 200 || !strings.Contains(body, `"group_id":"`+g2+`"`) || strings.Contains(body, `"prereqs"`) {
+		t.Fatalf("move to group: %d %s", code, body)
+	}
+	code, body = todoCall(m, "GET", "/api/todos/groups/"+g1+"/tasks?limit=20", "")
+	if !strings.Contains(body, `"total":1`) {
+		t.Fatalf("source group after move: %s", body)
+	}
+	// Moving into an unknown or the same... unknown group is a 404; a bogus id a 400.
+	if code, _ := todoCall(m, "PUT", "/api/todos/tasks/"+tid, `{"group_id":"`+strings.Repeat("e", 32)+`"}`); code != 404 {
+		t.Fatalf("unknown target group: %d", code)
+	}
+	if code, _ := todoCall(m, "PUT", "/api/todos/tasks/"+tid, `{"group_id":"zz"}`); code != 400 {
+		t.Fatalf("bad target group id: %d", code)
+	}
+
+	// Archive and restore through the edit, so editing un-archives.
+	if code, _ := todoCall(m, "PUT", "/api/todos/tasks/"+tid, `{"archived":true}`); code != 200 {
+		t.Fatalf("archive via edit: %d", code)
+	}
+	code, body = todoCall(m, "GET", "/api/todos/groups/"+g2+"/tasks?limit=20", "")
+	if strings.Contains(body, `"title":"Standup"`) {
+		t.Fatalf("archived via edit must hide: %s", body)
+	}
+	code, body = todoCall(m, "PUT", "/api/todos/tasks/"+tid, `{"archived":false}`)
+	if code != 200 || !strings.Contains(body, `"archived":false`) {
+		t.Fatalf("restore via edit: %d %s", code, body)
+	}
+	// The group loop: archive and restore through PUT.
+	if code, _ := todoCall(m, "PUT", "/api/todos/groups/"+g2, `{"archived":true}`); code != 200 {
+		t.Fatalf("group archive via edit: %d", code)
+	}
+	if code, _ := todoCall(m, "PUT", "/api/todos/groups/"+g2, `{"archived":false}`); code != 200 {
+		t.Fatalf("group restore via edit: %d", code)
+	}
+
+	// Owner and priority filters on task lists; rejected on group lists.
+	code, body = todoCall(m, "GET", "/api/todos/groups/"+g1+"/tasks?limit=20&priority=high", "")
+	if code != 200 || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("priority filter: %d %s", code, body)
+	}
+	if code, _ := todoCall(m, "GET", "/api/todos/groups/"+g1+"/tasks?limit=20&priority=urgent", ""); code != 400 {
+		t.Fatalf("bad priority: %d", code)
+	}
+	if code, _ := todoCall(m, "GET", "/api/todos/groups?owner=x", ""); code != 400 {
+		t.Fatalf("owner on a group list: %d", code)
+	}
+	if code, body := todoCall(m, "POST", "/api/todos/groups/"+g1+"/tasks", `{"title":"Owned","owner":"Ann"}`); code != 201 {
+		t.Fatalf("owned task: %d %s", code, body)
+	}
+	code, body = todoCall(m, "GET", "/api/todos/groups/"+g1+"/tasks?limit=20&owner=ANN", "")
+	if code != 200 || !strings.Contains(body, `"total":1`) {
+		t.Fatalf("owner filter is ASCII case-insensitive: %d %s", code, body)
+	}
+
+	// Completing the recurring task spawns the next occurrence.
+	if code, _ := todoCall(m, "PUT", "/api/todos/tasks/"+tid, `{"status":"completed"}`); code != 200 {
+		t.Fatalf("complete recurring: %d", code)
+	}
+	code, body = todoCall(m, "GET", "/api/todos/groups/"+g2+"/tasks?limit=20&status=open", "")
+	if code != 200 || !strings.Contains(body, `"total":2`) || !strings.Contains(body, `"recurrence":"daily"`) {
+		t.Fatalf("next occurrence spawned: %d %s", code, body)
+	}
+	_ = tid3
+}
+
+// TestTodosBulk covers the bulk endpoint: per-id results, action validation
+// and the id cap.
+func TestTodosBulk(t *testing.T) {
+	_, m := todosServer(t)
+	code, body := todoCall(m, "POST", "/api/todos/groups", `{"name":"G"}`)
+	gid := idOf(t, body)
+	code, body = todoCall(m, "POST", "/api/todos/groups", `{"name":"H"}`)
+	gid2 := idOf(t, body)
+	ids := make([]string, 0, 3)
+	for _, title := range []string{"a", "b", "c"} {
+		code, body = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"`+title+`"}`)
+		if code != 201 {
+			t.Fatalf("setup task: %d %s", code, body)
+		}
+		ids = append(ids, idOf(t, body))
+	}
+	// Archive two, one id unknown: the reply counts done and failed.
+	code, body = todoCall(m, "POST", "/api/todos/tasks/bulk",
+		`{"action":"archive","ids":["`+ids[0]+`","`+ids[1]+`","`+strings.Repeat("f", 32)+`"]}`)
+	if code != 200 || !strings.Contains(body, `"done":2`) || !strings.Contains(body, `"failed":[{"id":"`+strings.Repeat("f", 32)+`"`) {
+		t.Fatalf("bulk archive: %d %s", code, body)
+	}
+	// Restore them, move one to the other group, set one completed.
+	if code, body := todoCall(m, "POST", "/api/todos/tasks/bulk", `{"action":"restore","ids":["`+ids[0]+`","`+ids[1]+`"]}`); code != 200 || !strings.Contains(body, `"done":2`) {
+		t.Fatalf("bulk restore: %d %s", code, body)
+	}
+	if code, body := todoCall(m, "POST", "/api/todos/tasks/bulk", `{"action":"move_group","ids":["`+ids[0]+`"],"group_id":"`+gid2+`"}`); code != 200 || !strings.Contains(body, `"done":1`) {
+		t.Fatalf("bulk move_group: %d %s", code, body)
+	}
+	if code, body := todoCall(m, "POST", "/api/todos/tasks/bulk", `{"action":"status","ids":["`+ids[1]+`"],"status":"completed"}`); code != 200 || !strings.Contains(body, `"done":1`) {
+		t.Fatalf("bulk status: %d %s", code, body)
+	}
+	// Refusals.
+	for _, c := range []struct {
+		body string
+		want int
+	}{
+		{`{"action":"delete","ids":["` + ids[2] + `"]}`, 400},
+		{`{"action":"archive"}`, 400},
+		{`{"action":"archive","ids":[]}`, 400},
+		{`{"action":"move_group","ids":["` + ids[2] + `"]}`, 400},
+		{`{"action":"status","ids":["` + ids[2] + `"],"status":"nope"}`, 400},
+		{`{"action":"archive","ids":["` + strings.Repeat("a", 32) + `"],"bogus":1}`, 400},
+	} {
+		if code, _ := todoCall(m, "POST", "/api/todos/tasks/bulk", c.body); code != c.want {
+			t.Fatalf("bulk %s: got %d, want %d", c.body, code, c.want)
+		}
+	}
+	// More than 50 ids is refused.
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = strings.Repeat("a", 32)
+	}
+	b, _ := json.Marshal(map[string]any{"action": "archive", "ids": many})
+	if code, _ := todoCall(m, "POST", "/api/todos/tasks/bulk", string(b)); code != 400 {
+		t.Fatalf("bulk id cap: %d", code)
+	}
+}
+
 // TestTodosErrorMapping checks corrective errors reach the client and map to
 // the documented status codes (not 500s).
 func TestTodosErrorMapping(t *testing.T) {

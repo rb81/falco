@@ -112,14 +112,16 @@ before its final answer.
 | `list_messages`, `get_message` | `limit`, `id` (per receive-capable channel account; accepted mail only, never quarantined; see [channels](channels.md#receiving)) |
 | `list_groups` | `limit` (1 to 50), optional `query`, `archived` (`active`, `archived`, `all`), `offset`; paged To-do groups, see [to-dos](todos.md) |
 | `add_group` | `name`, optional `description`; creates a group and shows its task-list card |
-| `edit_group` | `group_id`, optional `name`, `description`, `updated_at` (stale guard) |
+| `edit_group` | `group_id`, optional `name`, `description`, `archived` (false restores), `updated_at` (stale guard) |
 | `delete_group` | `group_id`; archives the group, tasks hidden, everything restorable |
-| `list_tasks` | `limit` (1 to 50), `group_id` for a paged list with optional `query`, `status`, `archived`, `offset`, or `task_id` for one task with its card |
-| `add_task` | `group_id`, `title`, optional `description`, `owner`, `priority`, `due_at` (RFC3339 with offset), `due_zone`, `prereqs` (same-group task ids, at most 20); shows the task card |
-| `edit_task` | `task_id`, optional `title`, `description`, `owner`, `status`, `priority`, `due_at` (empty clears), `due_zone`, `prereqs` (replaced atomically), `updated_at` (stale guard); shows the task card |
-| `delete_task` | `task_id`; archives the task, restorable |
+| `list_tasks` | `limit` (1 to 50), `group_id` for a paged list with optional `query`, `status`, `owner`, `priority`, `archived`, `offset`, or `task_id` for one task with its card |
+| `add_task` | `group_id`, `title`, optional `description`, `owner`, `priority`, `due_at` (RFC3339 with offset), `due_zone`, `recurrence` (`daily`, `weekly`, `monthly`), `remind_before` (minutes), `prereqs` (same-group task ids, at most 20); shows the task card |
+| `edit_task` | `task_id`, optional `title`, `description`, `owner`, `status`, `priority`, `due_at` (empty clears), `due_zone`, `recurrence`, `remind_before`, `group_id` (moves the task to another group), `archived` (false restores), `prereqs` (replaced atomically), `updated_at` (stale guard); shows the task card |
+| `move_task` | `task_id`, `direction` (`up`/`down`); swaps the task with its neighbour in its group |
+| `move_group` | `group_id`, `direction` (`up`/`down`); swaps the group with its neighbour in the active list |
+| `delete_task` | `task_id`; archives the task, restorable (also via `edit_task` with `archived: false`) |
 
-The eight To-dos tools are personal plans, not workers or timers, and a task status is not proof that external work happened. They are available only when the To-dos service is wired in; workers never see them. `delete_*` means archive — nothing is permanently deleted.
+The ten To-dos tools are personal plans, not workers or timers, and a task status is not proof that external work happened. They are available only when the To-dos service is wired in; workers never see them. `delete_*` means archive — nothing is permanently deleted.
 
 `schedule_send` is available only when the timer service, channel account
 discovery, adapter send schema and owner time-zone reader are wired into the

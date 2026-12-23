@@ -1,4 +1,4 @@
-// Tests for the chat agent's eight To-dos tools: the full flow with stable
+// Tests for the chat agent's ten To-dos tools: the full flow with stable
 // ids and card markers, strict argument validation, mutating flags, the tools
 // list hiding, and the todos search area.
 package orchestrator
@@ -139,6 +139,121 @@ func TestTodosToolFlow(t *testing.T) {
 		t.Fatalf("archived group hidden: %v", list)
 	}
 	_ = ctx
+}
+
+// TestTodosToolNewFeatures covers the restore-via-edit loop, moving a task
+// between groups, reorder tools, recurrence and reminders, owner/priority
+// filters and the prereq done readout.
+func TestTodosToolNewFeatures(t *testing.T) {
+	l, conv := todosLoop(t)
+
+	g, _, err := run(t, l, conv, "add_group", `{"name":"One"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gid := g["group"].(map[string]any)["id"].(string)
+	g2, _, _ := run(t, l, conv, "add_group", `{"name":"Two"}`)
+	gid2 := g2["group"].(map[string]any)["id"].(string)
+
+	// A recurring task with a task-native reminder.
+	tk, mut, err := run(t, l, conv, "add_task", `{"group_id":"`+gid+`","title":"Standup","recurrence":"daily","remind_before":30,"due_at":"2026-12-24T09:00:00Z"}`)
+	if err != nil || !mut {
+		t.Fatalf("add_task recurring: %v %v", tk, err)
+	}
+	task := tk["task"].(map[string]any)
+	tid := task["id"].(string)
+	if task["recurrence"] != "daily" || task["remind_before"].(float64) != 30 {
+		t.Fatalf("recurrence view: %v", task)
+	}
+	p, _, _ := run(t, l, conv, "add_task", `{"group_id":"`+gid+`","title":"Prep"}`)
+	pid := p["task"].(map[string]any)["id"].(string)
+	if _, _, err := run(t, l, conv, "edit_task", `{"task_id":"`+tid+`","prereqs":["`+pid+`"]}`); err != nil {
+		t.Fatal(err)
+	}
+	one, _, _ := run(t, l, conv, "list_tasks", `{"task_id":"`+tid+`","limit":1}`)
+	if one["task"].(map[string]any)["prereqs_done"].(float64) != 0 {
+		t.Fatalf("prereqs_done readout: %v", one["task"])
+	}
+	// Owner and priority filters on the list.
+	lt, _, err := run(t, l, conv, "list_tasks", `{"group_id":"`+gid+`","limit":10,"owner":"ann"}`)
+	if err != nil || lt["total"].(float64) != 0 {
+		t.Fatalf("owner filter: %v %v", lt, err)
+	}
+	lt, _, err = run(t, l, conv, "list_tasks", `{"group_id":"`+gid+`","limit":10,"priority":"normal"}`)
+	if err != nil || lt["total"].(float64) != 2 {
+		t.Fatalf("priority filter: %v %v", lt, err)
+	}
+
+	// Reorder: move_task swaps with the neighbour.
+	if _, _, err := run(t, l, conv, "move_task", `{"task_id":"`+pid+`","direction":"up"}`); err != nil {
+		t.Fatal(err)
+	}
+	lt, _, _ = run(t, l, conv, "list_tasks", `{"group_id":"`+gid+`","limit":10}`)
+	if lt["tasks"].([]any)[0].(map[string]any)["id"] != pid {
+		t.Fatalf("move_task up: %v", lt["tasks"])
+	}
+	if _, _, err := run(t, l, conv, "move_task", `{"task_id":"`+pid+`","direction":"up"}`); err == nil {
+		t.Fatal("boundary move must fail")
+	}
+	if _, _, err := run(t, l, conv, "move_task", `{"task_id":"`+pid+`","direction":"sideways"}`); err == nil {
+		t.Fatal("bad direction must fail")
+	}
+	if _, _, err := run(t, l, conv, "move_group", `{"group_id":"`+gid2+`","direction":"up"}`); err != nil {
+		t.Fatal(err)
+	}
+	list, _, _ := run(t, l, conv, "list_groups", `{"limit":10}`)
+	if list["groups"].([]any)[0].(map[string]any)["id"] != gid2 {
+		t.Fatalf("move_group up: %v", list["groups"])
+	}
+
+	// Move the task to the other group via edit_task; prereqs are cleared.
+	tk, mut, err = run(t, l, conv, "edit_task", `{"task_id":"`+tid+`","group_id":"`+gid2+`"}`)
+	if err != nil || !mut {
+		t.Fatalf("edit_task move: %v %v", tk, err)
+	}
+	if tk["task"].(map[string]any)["group_id"] != gid2 {
+		t.Fatalf("moved: %v", tk["task"])
+	}
+	lt, _, _ = run(t, l, conv, "list_tasks", `{"group_id":"`+gid+`","limit":10}`)
+	if lt["total"].(float64) != 1 {
+		t.Fatalf("source group after move: %v", lt)
+	}
+
+	// Archive via delete_task, then restore via edit_task archived false.
+	if _, _, err := run(t, l, conv, "delete_task", `{"task_id":"`+tid+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	lt, _, _ = run(t, l, conv, "list_tasks", `{"group_id":"`+gid2+`","limit":10}`)
+	if lt["total"].(float64) != 0 {
+		t.Fatalf("archived hidden: %v", lt)
+	}
+	tk, _, err = run(t, l, conv, "edit_task", `{"task_id":"`+tid+`","archived":false}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk["task"].(map[string]any)["archived"] != false {
+		t.Fatalf("restored via edit: %v", tk["task"])
+	}
+	// The group loop too.
+	if _, _, err := run(t, l, conv, "delete_group", `{"group_id":"`+gid2+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run(t, l, conv, "edit_group", `{"group_id":"`+gid2+`","archived":false}`); err != nil {
+		t.Fatal(err)
+	}
+	list, _, _ = run(t, l, conv, "list_groups", `{"limit":10,"archived":"all"}`)
+	if list["total"].(float64) != 2 {
+		t.Fatalf("group restored via edit: %v", list)
+	}
+
+	// Completing the recurring task spawns the next occurrence.
+	if _, _, err := run(t, l, conv, "edit_task", `{"task_id":"`+tid+`","status":"completed"}`); err != nil {
+		t.Fatal(err)
+	}
+	lt, _, _ = run(t, l, conv, "list_tasks", `{"group_id":"`+gid2+`","limit":10,"status":"open"}`)
+	if lt["total"].(float64) != 1 || lt["tasks"].([]any)[0].(map[string]any)["recurrence"] != "daily" {
+		t.Fatalf("next occurrence: %v", lt)
+	}
 }
 
 // TestTodosToolValidation checks strict schemas: unknown, null and trailing

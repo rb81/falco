@@ -37,23 +37,26 @@ type todoGroupView struct {
 
 // todoTaskView is how the agent sees one task.
 type todoTaskView struct {
-	ID          string   `json:"id"`
-	GroupID     string   `json:"group_id"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Owner       string   `json:"owner,omitempty"`
-	Status      string   `json:"status"`
-	Priority    string   `json:"priority"`
-	DueAt       string   `json:"due_at,omitempty"`
-	DueZone     string   `json:"due_zone,omitempty"`
-	Overdue     bool     `json:"overdue"`
-	Archived    bool     `json:"archived"`
-	SortOrder   int      `json:"sort_order"`
-	Prereqs     []string `json:"prereqs,omitempty"`
-	CompletedAt string   `json:"completed_at,omitempty"`
-	CancelledAt string   `json:"cancelled_at,omitempty"`
-	CreatedAt   string   `json:"created_at"`
-	UpdatedAt   string   `json:"updated_at"`
+	ID           string   `json:"id"`
+	GroupID      string   `json:"group_id"`
+	Title        string   `json:"title"`
+	Description  string   `json:"description,omitempty"`
+	Owner        string   `json:"owner,omitempty"`
+	Status       string   `json:"status"`
+	Priority     string   `json:"priority"`
+	DueAt        string   `json:"due_at,omitempty"`
+	DueZone      string   `json:"due_zone,omitempty"`
+	Recurrence   string   `json:"recurrence,omitempty"`
+	RemindBefore int      `json:"remind_before,omitempty"`
+	Overdue      bool     `json:"overdue"`
+	Archived     bool     `json:"archived"`
+	SortOrder    int      `json:"sort_order"`
+	Prereqs      []string `json:"prereqs,omitempty"`
+	PrereqsDone  int      `json:"prereqs_done"`
+	CompletedAt  string   `json:"completed_at,omitempty"`
+	CancelledAt  string   `json:"cancelled_at,omitempty"`
+	CreatedAt    string   `json:"created_at"`
+	UpdatedAt    string   `json:"updated_at"`
 }
 
 func fmtTime(t time.Time) string {
@@ -70,8 +73,9 @@ func groupView(g todos.Group) todoGroupView {
 
 func (l *Loop) taskView(t todos.Task) todoTaskView {
 	v := todoTaskView{ID: t.ID, GroupID: t.GroupID, Title: t.Title, Description: t.Description, Owner: t.Owner,
-		Status: t.Status, Priority: t.Priority, DueAt: fmtTime(t.DueAt), DueZone: t.DueZone, Overdue: t.Overdue(time.Now()),
-		Archived: t.Archived, SortOrder: t.SortOrder, Prereqs: t.Prereqs,
+		Status: t.Status, Priority: t.Priority, DueAt: fmtTime(t.DueAt), DueZone: t.DueZone,
+		Recurrence: t.Recurrence, RemindBefore: t.RemindBefore, Overdue: t.Overdue(time.Now()),
+		Archived: t.Archived, SortOrder: t.SortOrder, Prereqs: t.Prereqs, PrereqsDone: t.PrereqsDone,
 		CompletedAt: fmtTime(t.CompletedAt), CancelledAt: fmtTime(t.CancelledAt),
 		CreatedAt: fmtTime(t.CreatedAt), UpdatedAt: fmtTime(t.UpdatedAt)}
 	return v
@@ -80,11 +84,11 @@ func (l *Loop) taskView(t todos.Task) todoTaskView {
 // listQueryOf builds a todos.ListQuery from the shared list arguments. The
 // tool schemas make limit required, so a zero or out-of-range limit is an
 // error here, not a default.
-func listQueryOf(query, archived, status string, limit, offset int) (todos.ListQuery, error) {
+func listQueryOf(query, archived, status, owner, priority string, limit, offset int) (todos.ListQuery, error) {
 	if limit < 1 || limit > todos.MaxLimit || offset < 0 || offset > todos.MaxOffset {
 		return todos.ListQuery{}, fmt.Errorf("%w: limit must be 1..%d and offset 0..%d", todos.ErrInvalid, todos.MaxLimit, todos.MaxOffset)
 	}
-	q := todos.ListQuery{Query: query, Limit: limit, Offset: offset, Status: status}
+	q := todos.ListQuery{Query: query, Limit: limit, Offset: offset, Status: status, Owner: owner, Priority: priority}
 	switch archived {
 	case "":
 		q.Archived = todos.ActiveOnly
@@ -139,7 +143,7 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		if err := decodeArgs(name, raw, &a); err != nil {
 			return nil, false, err
 		}
-		q, err := listQueryOf(a.Query, a.Archived, "", a.Limit, a.Offset)
+		q, err := listQueryOf(a.Query, a.Archived, "", "", "", a.Limit, a.Offset)
 		if err != nil {
 			return nil, false, err
 		}
@@ -186,8 +190,8 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 			GroupID     string `json:"group_id"`
 			Name        string `json:"name"`
 			Description string `json:"description"`
-			HasName     bool   `json:"-"`
-			HasDesc     bool   `json:"-"`
+			Archived    bool   `json:"archived"`
+			HasArchived bool   `json:"-"`
 			UpdatedAt   string `json:"updated_at"`
 		}
 		if err := decodeArgs(name, raw, &a); err != nil {
@@ -210,6 +214,12 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 				return nil, false, err
 			}
 			patch.Description = &a.Description
+		}
+		if f, ok := fields["archived"]; ok {
+			if err := json.Unmarshal(f, &a.Archived); err != nil {
+				return nil, false, err
+			}
+			patch.Archived = &a.Archived
 		}
 		if a.UpdatedAt != "" {
 			t, err := time.Parse(time.RFC3339Nano, a.UpdatedAt)
@@ -245,6 +255,8 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 			TaskID   string `json:"task_id"`
 			Query    string `json:"query"`
 			Status   string `json:"status"`
+			Owner    string `json:"owner"`
+			Priority string `json:"priority"`
 			Archived string `json:"archived"`
 			Limit    int    `json:"limit"`
 			Offset   int    `json:"offset"`
@@ -270,7 +282,7 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 			}
 			return out, false, nil
 		}
-		q, err := listQueryOf(a.Query, a.Archived, a.Status, a.Limit, a.Offset)
+		q, err := listQueryOf(a.Query, a.Archived, a.Status, a.Owner, a.Priority, a.Limit, a.Offset)
 		if err != nil {
 			return nil, false, err
 		}
@@ -291,14 +303,16 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		return out, false, nil
 	case "add_task":
 		var a struct {
-			GroupID     string   `json:"group_id"`
-			Title       string   `json:"title"`
-			Description string   `json:"description"`
-			Owner       string   `json:"owner"`
-			Priority    string   `json:"priority"`
-			DueAt       string   `json:"due_at"`
-			DueZone     string   `json:"due_zone"`
-			Prereqs     []string `json:"prereqs"`
+			GroupID      string   `json:"group_id"`
+			Title        string   `json:"title"`
+			Description  string   `json:"description"`
+			Owner        string   `json:"owner"`
+			Priority     string   `json:"priority"`
+			DueAt        string   `json:"due_at"`
+			DueZone      string   `json:"due_zone"`
+			Recurrence   string   `json:"recurrence"`
+			RemindBefore int      `json:"remind_before"`
+			Prereqs      []string `json:"prereqs"`
 		}
 		if err := decodeArgs(name, raw, &a); err != nil {
 			return nil, false, err
@@ -308,7 +322,8 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 			return nil, false, err
 		}
 		t, err := l.todos.CreateTask(ctx, todos.TaskInput{GroupID: a.GroupID, Title: a.Title, Description: a.Description,
-			Owner: a.Owner, Priority: a.Priority, DueAt: due, DueZone: a.DueZone, Prereqs: a.Prereqs})
+			Owner: a.Owner, Priority: a.Priority, DueAt: due, DueZone: a.DueZone, Recurrence: a.Recurrence,
+			RemindBefore: a.RemindBefore, Prereqs: a.Prereqs})
 		if err != nil {
 			return nil, false, err
 		}
@@ -326,16 +341,20 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		return out, true, nil
 	case "edit_task":
 		var a struct {
-			TaskID      string   `json:"task_id"`
-			Title       string   `json:"title"`
-			Description string   `json:"description"`
-			Owner       string   `json:"owner"`
-			Status      string   `json:"status"`
-			Priority    string   `json:"priority"`
-			DueAt       string   `json:"due_at"`
-			DueZone     string   `json:"due_zone"`
-			Prereqs     []string `json:"prereqs"`
-			UpdatedAt   string   `json:"updated_at"`
+			TaskID       string   `json:"task_id"`
+			Title        string   `json:"title"`
+			Description  string   `json:"description"`
+			Owner        string   `json:"owner"`
+			Status       string   `json:"status"`
+			Priority     string   `json:"priority"`
+			DueAt        string   `json:"due_at"`
+			DueZone      string   `json:"due_zone"`
+			Recurrence   string   `json:"recurrence"`
+			RemindBefore int      `json:"remind_before"`
+			GroupID      string   `json:"group_id"`
+			Archived     bool     `json:"archived"`
+			Prereqs      []string `json:"prereqs"`
+			UpdatedAt    string   `json:"updated_at"`
 		}
 		if err := decodeArgs(name, raw, &a); err != nil {
 			return nil, false, err
@@ -401,6 +420,30 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		if _, ok := fields["due_zone"]; ok {
 			patch.DueZone = &a.DueZone
 		}
+		if f, ok := fields["recurrence"]; ok {
+			if err := json.Unmarshal(f, &a.Recurrence); err != nil {
+				return nil, false, err
+			}
+			patch.Recurrence = &a.Recurrence
+		}
+		if f, ok := fields["remind_before"]; ok {
+			if err := json.Unmarshal(f, &a.RemindBefore); err != nil {
+				return nil, false, err
+			}
+			patch.RemindBefore = &a.RemindBefore
+		}
+		if f, ok := fields["group_id"]; ok {
+			if err := json.Unmarshal(f, &a.GroupID); err != nil {
+				return nil, false, err
+			}
+			patch.GroupID = &a.GroupID
+		}
+		if f, ok := fields["archived"]; ok {
+			if err := json.Unmarshal(f, &a.Archived); err != nil {
+				return nil, false, err
+			}
+			patch.Archived = &a.Archived
+		}
 		if f, ok := fields["prereqs"]; ok {
 			if err := json.Unmarshal(f, &a.Prereqs); err != nil {
 				return nil, false, err
@@ -443,7 +486,43 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		return struct {
 			ID   string `json:"id"`
 			Note string `json:"note"`
-		}{ID: a.TaskID, Note: "archived: it can be restored; nothing was permanently deleted"}, true, nil
+		}{ID: a.TaskID, Note: "archived: it can be restored (edit_task with archived false); nothing was permanently deleted"}, true, nil
+	case "move_task":
+		var a struct {
+			TaskID    string `json:"task_id"`
+			Direction string `json:"direction"`
+		}
+		if err := decodeArgs(name, raw, &a); err != nil {
+			return nil, false, err
+		}
+		if a.Direction != "up" && a.Direction != "down" {
+			return nil, false, fmt.Errorf("%w: direction must be up or down", todos.ErrInvalid)
+		}
+		if err := l.todos.MoveTask(ctx, a.TaskID, a.Direction == "up"); err != nil {
+			return nil, false, err
+		}
+		return struct {
+			ID   string `json:"id"`
+			Note string `json:"note"`
+		}{ID: a.TaskID, Note: "moved " + a.Direction + " within its group"}, true, nil
+	case "move_group":
+		var a struct {
+			GroupID   string `json:"group_id"`
+			Direction string `json:"direction"`
+		}
+		if err := decodeArgs(name, raw, &a); err != nil {
+			return nil, false, err
+		}
+		if a.Direction != "up" && a.Direction != "down" {
+			return nil, false, fmt.Errorf("%w: direction must be up or down", todos.ErrInvalid)
+		}
+		if err := l.todos.MoveGroup(ctx, a.GroupID, a.Direction == "up"); err != nil {
+			return nil, false, err
+		}
+		return struct {
+			ID   string `json:"id"`
+			Note string `json:"note"`
+		}{ID: a.GroupID, Note: "moved " + a.Direction + " in the active group list"}, true, nil
 	}
 	return nil, false, errors.New("unauthorized internal operation")
 }
