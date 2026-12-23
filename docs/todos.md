@@ -61,11 +61,14 @@ reversible; nothing is ever permanently deleted.
   status, fresh reminder, appended at the end of the order. At the total-task
   cap the completion still stands and nothing is spawned.
 - **Task-native reminders**: `remind_before` arms a one-shot nudge at due time
-  minus the offset. A background sweep (every 30 s) delivers it through the
-  configured `Remind` hook exactly once per task — conversation-independent,
-  so the nudge follows the owner instead of one chat. A failed delivery stays
-  armed and is retried; changing the due time or the offset re-arms it.
-  Completed, cancelled and archived tasks never fire.
+  minus the offset. A reminder needs a due time: setting an offset without one
+  (or clearing the due time while an offset is set) is refused with a
+  corrective message, because there would be nothing to be reminded about. A
+  background sweep (every 30 s) delivers the nudge through the configured
+  `Remind` hook exactly once per task — conversation-independent, so the nudge
+  follows the owner instead of one chat. A failed delivery stays armed and is
+  retried; changing the due time or the offset re-arms it. Completed, cancelled
+  and archived tasks never fire.
 - Lists are paged (`limit` 1–50, `offset` 0–10,000, returning `total`, `more`
   and `next_offset`; the web UI pages by 20) and text-searched with a literal
   substring, case-insensitive for ASCII (SQLite LIKE folds ASCII case only),

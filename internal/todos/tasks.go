@@ -184,8 +184,10 @@ func graphReach(graph map[string][]string, start, target string) bool {
 }
 
 // validateTaskFields checks the editable fields of a task: text limits, the
-// priority, the due zone, the recurrence rule and the reminder offset.
-func validateTaskFields(title, description, owner, priority, zone, recurrence string, remind int) error {
+// priority, the due zone, the recurrence rule and the reminder offset. A
+// reminder needs a due time — without one there is nothing to be reminded
+// about, so the write is refused instead of arming a nudge that never fires.
+func validateTaskFields(title, description, owner, priority, zone, recurrence string, remind int, due time.Time) error {
 	if !validRunes(title, MaxTaskTitleRunes) || utf8.RuneCountInString(title) < 1 {
 		return fmt.Errorf("%w: title is required and limited to %d code points", ErrInvalid, MaxTaskTitleRunes)
 	}
@@ -207,6 +209,9 @@ func validateTaskFields(title, description, owner, priority, zone, recurrence st
 	if !validRemind(remind) {
 		return fmt.Errorf("%w: remind_before must be 0 to %d minutes", ErrInvalid, MaxRemindBeforeMinutes)
 	}
+	if remind > 0 && due.IsZero() {
+		return fmt.Errorf("%w: a reminder needs a due time (set the due time or clear remind_before)", ErrInvalid)
+	}
 	return nil
 }
 
@@ -224,7 +229,7 @@ func (s *Service) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 	if in.DueZone != "" && in.DueAt.IsZero() {
 		return Task{}, fmt.Errorf("%w: a due zone needs a due time", ErrInvalid)
 	}
-	if err := validateTaskFields(in.Title, in.Description, in.Owner, priority, in.DueZone, in.Recurrence, in.RemindBefore); err != nil {
+	if err := validateTaskFields(in.Title, in.Description, in.Owner, priority, in.DueZone, in.Recurrence, in.RemindBefore, in.DueAt); err != nil {
 		return Task{}, err
 	}
 	defer s.lockWrite()()
@@ -378,7 +383,7 @@ func (s *Service) UpdateTask(ctx context.Context, id string, p TaskPatch) (Task,
 	if zone != "" && due.IsZero() {
 		return Task{}, fmt.Errorf("%w: a due zone needs a due time", ErrInvalid)
 	}
-	if err := validateTaskFields(title, description, owner, priority, zone, recurrence, remind); err != nil {
+	if err := validateTaskFields(title, description, owner, priority, zone, recurrence, remind, due); err != nil {
 		return Task{}, err
 	}
 	if p.Status != nil && !validStatus(status) {

@@ -614,12 +614,20 @@ function taskDialog(t, group, groups, ownerZone) {
       selected.clear(); // old prereqs cannot cross groups
       loadPrereqs(v);
     }, "Group");
+    const recur = select(RECUR_OPTIONS, t ? (t.recurrence || "") : "", null, "Repeat");
+    const remind = select(REMIND_OPTIONS, t ? (t.remind_before || 0) : 0, null, "Remind me");
+    const arch = editing ? switchEl("Archived", t.archived, null, ["Active", "Archived"]) : null;
     const dueLocal = input("datetime-local", t && t.due_at ? toLocalInput(t.due_at, t.due_zone) : "", {});
     const zone = input("text", t && t.due_zone ? t.due_zone : ownerZone, { maxlength: 128, list: "todo-zones" });
     const zones = h("datalist", { id: "todo-zones" }, h("option", { value: ownerZone }), h("option", { value: "UTC" }));
     const preview = h("p", { class: "hint", role: "status" });
     const updatePreview = () => {
-      if (!dueLocal.value) { preview.textContent = ""; return; }
+      if (!dueLocal.value) {
+        preview.textContent = "";
+        // A reminder needs a due time, so clearing it turns the reminder off.
+        if (remind.value) remind.value = 0;
+        return;
+      }
       const z = zone.value.trim() || "UTC";
       const inst = resolveLocalPreview(dueLocal.value, z);
       preview.textContent = inst ? "Stored as " + inst.toISOString().replace(".000Z", "Z") + " (" + z + ")"
@@ -628,10 +636,6 @@ function taskDialog(t, group, groups, ownerZone) {
     dueLocal.addEventListener("input", updatePreview);
     zone.addEventListener("input", updatePreview);
     updatePreview();
-
-    const recur = select(RECUR_OPTIONS, t ? (t.recurrence || "") : "", null, "Repeat");
-    const remind = select(REMIND_OPTIONS, t ? (t.remind_before || 0) : 0, null, "Remind me");
-    const arch = editing ? switchEl("Archived", t.archived, null, ["Active", "Archived"]) : null;
 
     // Load the prerequisite picker for the group selected right now.
     loadPrereqs(currentGroup);

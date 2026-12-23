@@ -308,6 +308,11 @@ func TestTodosBulk(t *testing.T) {
 	if code, body := todoCall(m, "POST", "/api/todos/tasks/bulk", `{"action":"status","ids":["`+ids[1]+`"],"status":"completed"}`); code != 200 || !strings.Contains(body, `"done":1`) {
 		t.Fatalf("bulk status: %d %s", code, body)
 	}
+	// A reminder without a due time is refused with a corrective message.
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"x","remind_before":30}`)
+	if code != 400 || !strings.Contains(body, "a reminder needs a due time") {
+		t.Fatalf("reminder without due: %d %s", code, body)
+	}
 	// Refusals.
 	for _, c := range []struct {
 		body string

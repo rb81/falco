@@ -309,6 +309,7 @@ func TestRecurringCompletion(t *testing.T) {
 	if list.Total != s.maxTotalTasks {
 		t.Fatalf("cap: completion stands, no spawn: total=%d cap=%d", list.Total, s.maxTotalTasks)
 	}
+	s.maxTotalTasks = MaxTotalTasks // re-open for the validation checks below
 	// Bad rules and offsets are refused.
 	if _, err := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "x", Recurrence: "hourly"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad recurrence: %v", err)
@@ -318,6 +319,23 @@ func TestRecurringCompletion(t *testing.T) {
 	}
 	if _, err := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "x", RemindBefore: MaxRemindBeforeMinutes + 1}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("huge remind: %v", err)
+	}
+	// A reminder needs a due time: refused on create and when the due is cleared.
+	if _, err := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "x", RemindBefore: 30}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("reminder without due on create: %v", err)
+	}
+	nd, _ := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "With due", DueAt: time.Date(2027, 1, 5, 9, 0, 0, 0, time.UTC), RemindBefore: 30})
+	zero := time.Time{}
+	if _, err := s.UpdateTask(ctx, nd.ID, TaskPatch{DueAt: &zero}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("clearing the due with a reminder set must be refused: %v", err)
+	}
+	r0 := 0
+	if _, err := s.UpdateTask(ctx, nd.ID, TaskPatch{DueAt: &zero, RemindBefore: &r0}); err != nil {
+		t.Fatalf("clearing due together with the reminder: %v", err)
+	}
+	got, _ := s.GetTask(ctx, nd.ID)
+	if !got.DueAt.IsZero() || got.RemindBefore != 0 {
+		t.Fatalf("due and reminder cleared: %+v", got)
 	}
 }
 
