@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"falco/internal/redact"
 	"falco/internal/secrets"
@@ -658,5 +660,210 @@ func TestBlockedUpgradeIsReported(t *testing.T) {
 	}
 	if inst, _ := store.GetInstance(ctx, "bl"); inst.PluginVersion != "1.0.0" {
 		t.Fatalf("moved despite being blocked: %s", inst.PluginVersion)
+	}
+}
+
+// TestRuntimeConfigRebuildsRedactorSnapshot checks that RuntimeConfig still
+// rebuilds the live redactor from the stored secrets (now outside the store
+// lock) when the snapshot has gone stale, so a call never runs with a
+// redactor that misses a stored secret.
+func TestRuntimeConfigRebuildsRedactorSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "exa", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "Local",
+		Enabled: true, Deletable: true, ApprovePermissions: true,
+		Settings: map[string]any{"base_url": "https://api.example.com/v1", "api_key": "secret-alpha"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the live snapshot with one that covers nothing, as if it had
+	// gone stale.
+	empty, err := redact.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.redactor.current.Store(empty)
+
+	call, _, err := store.RuntimeConfig(ctx, "exa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := call.Redactor.Redact("leak secret-alpha here")
+	if err != nil || out != "leak [REDACTED] here" {
+		t.Fatalf("rebuilt redactor did not scrub the stored secret: %q (%v)", out, err)
+	}
+}
+
+// redactorTestStore installs the inference test plugin and creates one
+// approved instance with a stored secret, for the redactor snapshot tests.
+func redactorTestStore(t *testing.T) *Store {
+	t.Helper()
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "i1", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "one",
+		Enabled: true, Deletable: true, ApprovePermissions: true,
+		Settings: map[string]any{"base_url": "https://api.example.com/v1", "api_key": "alpha-secret"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// TestRuntimeConfigContendedRebuilds regresses the retry-herd availability
+// bug: four overlapping RuntimeConfig calls whose snapshot builds all lose
+// their compare-and-swap to a concurrently installed newer snapshot must still
+// succeed, each with exactly one build attempt — no spurious failure and no
+// retry herd, because phase two reads the live snapshot under the lock anyway.
+func TestRuntimeConfigContendedRebuilds(t *testing.T) {
+	ctx := context.Background()
+	store := redactorTestStore(t)
+
+	orig := buildRedactorFn
+	defer func() { buildRedactorFn = orig }()
+	var mu sync.Mutex
+	arrived, calls := 0, 0
+	barrier := make(chan struct{})
+	buildRedactorFn = func(ctx context.Context, sec *secrets.Store) (*redact.Redactor, error) {
+		r, err := orig(ctx, sec)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		calls++
+		arrived++
+		if arrived == 4 {
+			close(barrier)
+		}
+		mu.Unlock()
+		<-barrier // all four builds overlap before any install lands
+		// Simulate a concurrent rebuild installing a newer snapshot, so every
+		// compare-and-swap of this generation loses.
+		newer, err := orig(ctx, sec)
+		if err != nil {
+			return nil, err
+		}
+		store.redactor.current.Store(newer)
+		return r, nil
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	redactors := make([]*redact.Redactor, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			call, _, err := store.RuntimeConfig(ctx, "i1")
+			errs[i] = err
+			if err == nil {
+				redactors[i] = call.Redactor
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("call %d failed under contention: %v", i, err)
+		}
+	}
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	if got != 4 {
+		t.Fatalf("expected exactly one build attempt per call (no retry herd), got %d builds for 4 calls", got)
+	}
+	for i, r := range redactors {
+		out, err := r.Redact("leak alpha-secret here")
+		if err != nil || out != "leak [REDACTED] here" {
+			t.Fatalf("call %d redactor does not cover the stored secret: %q (%v)", i, out, err)
+		}
+	}
+}
+
+// TestFreshenRedactorCancellationKeepsSnapshot checks that a canceled or
+// deadline-exceeded build returns the context error but keeps the previous
+// snapshot: a canceled read says nothing about whether the secrets are
+// redactable, so it must not clear the global snapshot.
+func TestFreshenRedactorCancellationKeepsSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store := redactorTestStore(t)
+	before := store.Redactor().Snapshot()
+	if before == nil {
+		t.Fatal("no live snapshot after create")
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := store.freshenRedactor(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled build = %v, want context.Canceled", err)
+	}
+	if store.Redactor().Snapshot() != before {
+		t.Fatal("canceled build cleared or replaced the live snapshot")
+	}
+
+	deadline, dcancel := context.WithDeadline(ctx, time.Now().Add(-time.Minute))
+	defer dcancel()
+	if err := store.freshenRedactor(deadline); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline build = %v, want context.DeadlineExceeded", err)
+	}
+	if store.Redactor().Snapshot() != before {
+		t.Fatal("deadline build cleared or replaced the live snapshot")
+	}
+
+	out, err := store.Redactor().Snapshot().Redact("leak alpha-secret here")
+	if err != nil || out != "leak [REDACTED] here" {
+		t.Fatalf("preserved snapshot no longer redacts: %q (%v)", out, err)
+	}
+}
+
+// TestRebuildRedactorCancellationKeepsSnapshot checks the same rule on the
+// RefreshRedactor path, which returns the built snapshot to its caller.
+func TestRebuildRedactorCancellationKeepsSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store := redactorTestStore(t)
+	before := store.Redactor().Snapshot()
+	if before == nil {
+		t.Fatal("no live snapshot after create")
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.rebuildRedactor(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled rebuild = %v, want context.Canceled", err)
+	}
+	if store.Redactor().Snapshot() != before {
+		t.Fatal("canceled rebuild cleared or replaced the live snapshot")
+	}
+}
+
+// TestFreshenRedactorRealErrorClearsSnapshot preserves the fail-closed rule on
+// the RuntimeConfig path: an error that indicates the secret set itself is
+// unreadable still clears the live snapshot when it is unchanged.
+func TestFreshenRedactorRealErrorClearsSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store := redactorTestStore(t)
+	if store.Redactor().Snapshot() == nil {
+		t.Fatal("no live snapshot after create")
+	}
+
+	orig := buildRedactorFn
+	defer func() { buildRedactorFn = orig }()
+	buildRedactorFn = func(ctx context.Context, sec *secrets.Store) (*redact.Redactor, error) {
+		return nil, errors.New("secret decrypt failed")
+	}
+	if err := store.freshenRedactor(ctx); err == nil {
+		t.Fatal("real build error must fail the call")
+	}
+	if store.Redactor().Snapshot() != nil {
+		t.Fatal("live snapshot was kept after a real build error")
 	}
 }

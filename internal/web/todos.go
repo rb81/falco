@@ -679,9 +679,16 @@ func (s *Server) bulkTodoTasks(w http.ResponseWriter, r *http.Request) {
 	done := 0
 	for _, id := range body.IDs {
 		if err := s.bulkOne(r.Context(), body, id); err != nil {
-			msg := err.Error()
-			if errors.Is(err, todos.ErrNotFound) {
+			// Only messages written for people are shown; anything else is
+			// replaced with a fixed text, like the single-task replies.
+			var msg string
+			switch {
+			case errors.Is(err, todos.ErrNotFound):
 				msg = "no such task"
+			case errors.Is(err, todos.ErrInvalid), errors.Is(err, todos.ErrConflict), errors.Is(err, todos.ErrTooMany):
+				msg = err.Error()
+			default:
+				msg = "the to-do list could not complete that"
 			}
 			failed = append(failed, failure{ID: id, Error: msg})
 			continue

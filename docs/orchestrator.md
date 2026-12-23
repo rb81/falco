@@ -19,8 +19,11 @@ durable inbox; tests use model and worker doubles. Background scheduling is in
 Also on this package (`manage.go`): `SetTitle` renames a conversation,
 `Delete` removes it with its turns, handoffs and inbox rows, and `Rewind(id,
 turn)` drops a user turn and everything after it and returns the original text
-(used for retry and edit). All three take the run slot first, so they return
-`ErrBusy` while a run is active; the caller stops the run first. A run cancelled
+(used for retry and edit). `Delete` and `Rewind` take the run slot first, so
+they return `ErrBusy` while a run is active; the caller stops the run first.
+`SetTitle` does not take the slot: a rename is a single-row update that cannot
+disturb a live run, and the automatic titler only fills an empty title, so a
+rename made during a run always wins. A run cancelled
 with `ErrStopped` ends with the outcome `stopped`. If an agent name is set it
 is added to the start of the general instructions.
 
@@ -313,6 +316,7 @@ after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
 
 - `spawn` with `attachments` (attachment IDs from the user's message) gives the worker those files. Each ID must belong to the conversation; pictures need a profile whose inputs include `image`, and PDFs need a worker that is not one-shot. See [attachments](attachments.md).
 - `spawn` with `library_files` (Library file IDs) gives the worker those files by reference; it reads them with `read_result` and a `library:<id>` result id. The files must be ready and the profile not one-shot. See [library](library.md).
+- The ownership and readiness checks above run on every spawn, even when no worker-model catalog is configured; only the profile-capability checks (image input, one-shot) need the catalog.
 - `worker_profiles` lists the available worker models (name, what each makes
   and takes in, default, one-shot, notes), ending with the built-in `general`
   worker that uses the main agent's model. The agent picks one by name and cannot change its

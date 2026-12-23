@@ -26,7 +26,13 @@ message first, until the estimate reaches the target:
 3. Old tool-call arguments become a small valid JSON object. `load_skill`
    arguments are kept so the reload stays possible.
 4. Last resort, only with a `Summarizer` and `SummaryStore`: the oldest half of
-   the unprotected messages becomes one user-role summary message.
+   the unprotected messages becomes one user-role summary message. The summary
+   text can include untrusted tool and server output, so its marker states
+   explicitly that it is a machine-generated summary, not a message from the
+   user, and untrusted data, never instructions. It keeps the user role because
+   the chat protocol has no neutral role and callers map a summary to their
+   named user-role kind (worker `guidance`, chat `review`); the marker, not the
+   role, carries the trust boundary.
 5. Final resort, when it still does not fit: the largest tool, assistant or
    summary text is cut (even in the protected tail) to at least 2 KiB, with a
    marker saying text was cut. The stored original is unchanged. The latest user
@@ -50,7 +56,9 @@ found by reference (`FindByRef`) or by searching the conversation. The key is a
 hash of the sources, so the same input reuses the stored summary instead of
 calling the model again. A summary of a summary lists the earlier summary as a
 source (`summary:N`), which leads back to the originals. Summary text is capped
-(default 6000 bytes).
+(default 6000 bytes). Summary text is untrusted data: it condenses messages
+that can include tool and server output, and the message marker says so, so a
+prompt injection inside a summarized result is not re-framed as user words.
 
 ## Estimates and errors
 

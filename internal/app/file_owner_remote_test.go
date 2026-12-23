@@ -75,6 +75,12 @@ type ownerRemoteTestBackend struct {
 	beforeDownload func()
 	versionless    bool
 	unknownSizes   map[string]bool
+	// liedSizes overrides the advertised listing size for a locator, modeling a
+	// remote that lists a smaller size than the bytes it actually streams.
+	liedSizes map[string]int64
+	// downloads counts DownloadBinary calls so tests can prove how many
+	// transfers one browse attempt actually performed.
+	downloads int
 }
 
 // Execute models version-checked move and delete results as well as listings.
@@ -102,6 +108,9 @@ func (b *ownerRemoteTestBackend) Execute(_ context.Context, request files.Backen
 				}
 				if b.unknownSizes[locator] {
 					delete(item, "size")
+				}
+				if lied, ok := b.liedSizes[locator]; ok {
+					item["size"] = lied
 				}
 				items = append(items, item)
 			}
@@ -165,6 +174,7 @@ func (b *ownerRemoteTestBackend) Execute(_ context.Context, request files.Backen
 
 // DownloadBinary returns a copy of one binary object without exposing remote credentials.
 func (b *ownerRemoteTestBackend) DownloadBinary(_ context.Context, locator, expectedVersion string) ([]byte, error) {
+	b.downloads++
 	if b.beforeDownload != nil {
 		b.beforeDownload()
 	}
@@ -649,5 +659,121 @@ func TestOwnerRemoteMutationsHoldAuthorizationUntilCompletion(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestValidOwnerFileNameRefusesInvisibleFormatCharacters checks owner-typed names refuse bidi
+// overrides, zero-width marks and C1 controls, consistently with the files adapter's name rule.
+func TestValidOwnerFileNameRefusesInvisibleFormatCharacters(t *testing.T) {
+	for _, name := range []string{"report\u202Etxt.pdf", "a\u200Bb.txt", "a\u0085b.txt", "a\u2066b.txt", "a\uFEFFb.txt"} {
+		if validOwnerFileName(name) {
+			t.Fatalf("validOwnerFileName(%q) = true, want false", name)
+		}
+	}
+	for _, name := range []string{"plain.txt", "unicode-\u00E9.txt", "emoji-\U0001F600.txt", "a b.txt"} {
+		if !validOwnerFileName(name) {
+			t.Fatalf("validOwnerFileName(%q) = false, want true", name)
+		}
+	}
+}
+
+// TestOwnerBrowseLyingSizeAbortsAfterOneDownload verifies a remote that advertises a smaller size
+// than it streams cannot chain downloads across page items: the first size mismatch fails the whole
+// browse after exactly one transfer, while honest sizes chain within the shared page budget.
+func TestOwnerBrowseLyingSizeAbortsAfterOneDownload(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "lying.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := plugins.NewStore(db, nil, nil)
+	p, err := store.InstallBuiltIn(ctx, ownerRemoteTestPlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "lying", PluginID: p.ID, PluginVersion: p.Version,
+		Name: "Remote", Enabled: true, Deletable: true, ApprovePermissions: true, Access: "full",
+		Settings: map[string]any{"endpoint": "https://files.example", "root": "/docs"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &ownerRemoteTestBackend{
+		files: map[string][]byte{
+			"a-lie.bin":  make([]byte, 1<<20),
+			"b-good.bin": []byte("good"),
+		},
+		folders: map[string]bool{}, versionless: true,
+		liedSizes: map[string]int64{"a-lie.bin": 1},
+	}
+	registry := files.NewBackendRegistry()
+	if err := registry.RegisterOperations("owner-test",
+		[]string{files.OpListFiles, files.OpReadFile, files.OpWriteFile, files.OpMoveFile, files.OpDeleteFile},
+		ownerRemoteTestPolicy{nonAtomic: true}, func(context.Context, files.BackendConfig) (files.Backend, error) {
+			return backend, nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	targets := files.NewTargetApprovals(db, store, registry)
+	refs := files.NewReferenceStore(db)
+	client := files.NewRuntime(nil, store, toolpolicy.NewStore(db), refs, registry, 0)
+	client.SetTargetApprovals(targets)
+	owner := newFileOwnerManager(db, store, refs, targets, client, registry)
+	proposal, err := targets.InspectTarget(ctx, inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := false
+	if _, err := targets.ApproveTarget(ctx, inst.ID, files.TargetApprovalDecision{
+		ProposalID: proposal.ProposalID, AllowPrivateNetwork: &private, AcceptNonAtomicMutations: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Sync(ctx, inst.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The lying listing advertises 1 byte for a file that streams 1 MiB. The first
+	// download mismatches the advertised size and fails the whole browse.
+	if _, err := owner.Browse(ctx, inst.ID, "", "", 10); !errors.Is(err, web.ErrOwnerConflict) {
+		t.Fatalf("browse with a lying advertised size = %v, want conflict", err)
+	}
+	if backend.downloads != 1 {
+		t.Fatalf("downloads after lying browse = %d, want exactly 1: the first mismatch aborts the page instead of chaining across items", backend.downloads)
+	}
+
+	// The bound is per request and repeatable: a second lying browse again performs at most
+	// one backend-capped download before aborting, never a chain across the page's items.
+	if _, err := owner.Browse(ctx, inst.ID, "", "", 10); !errors.Is(err, web.ErrOwnerConflict) {
+		t.Fatalf("repeated lying browse = %v, want conflict", err)
+	}
+	if backend.downloads != 2 {
+		t.Fatalf("downloads after repeated lying browse = %d, want 2 (one bounded download per request)", backend.downloads)
+	}
+
+	// With honest sizes the same files chain within the shared 16 MiB page budget,
+	// each download decrementing it, and both files receive bound content versions.
+	backend.liedSizes = nil
+	page, err := owner.Browse(ctx, inst.ID, "", "", 10)
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("honest browse = %#v, %v", page, err)
+	}
+	if backend.downloads != 4 {
+		t.Fatalf("downloads after honest browse = %d, want 4 (2 lying attempts + 2 honest files)", backend.downloads)
+	}
+	for _, item := range page.Items {
+		if !item.MutationAvailable {
+			t.Fatalf("honest file %q did not receive a bound content version", item.Name)
+		}
+	}
+
+	// Owner-typed names with invisible format characters are refused before any remote work.
+	if _, err := owner.Upload(ctx, inst.ID, "", "bad\u202Ename.bin", []byte("x")); !errors.Is(err, web.ErrOwnerInvalid) {
+		t.Fatalf("upload with a bidi name = %v, want invalid", err)
+	}
+	if err := owner.Move(ctx, inst.ID, page.Items[0].ID, "", "bad\u200Bname.bin"); !errors.Is(err, web.ErrOwnerInvalid) {
+		t.Fatalf("move with a zero-width name = %v, want invalid", err)
 	}
 }

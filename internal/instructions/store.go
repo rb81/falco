@@ -53,32 +53,46 @@ func (s *Store) Get(ctx context.Context) (Settings, error) {
 	return settings, nil
 }
 
-// SetPersonality saves only personality text so independent edits do not clobber instructions.
-func (s *Store) SetPersonality(ctx context.Context, text string) error {
+// execer is what the writes need from both *sql.DB and *sql.Tx, so one helper
+// can serve the single-field setters and the all-at-once save.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// setPersonality validates and writes the personality text through q.
+func setPersonality(ctx context.Context, q execer, text string) error {
 	if !validText(text, MaxPersonalityBytes) {
 		return fmt.Errorf("%w: personality", ErrInvalid)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_instructions
+	if _, err := q.ExecContext(ctx, `INSERT INTO agent_instructions
 		(id, personality, general_instructions) VALUES (1, ?, '')
-		ON CONFLICT(id) DO UPDATE SET personality = excluded.personality`, text)
-	if err != nil {
+		ON CONFLICT(id) DO UPDATE SET personality = excluded.personality`, text); err != nil {
 		return fmt.Errorf("write personality: %w", err)
+	}
+	return nil
+}
+
+// SetPersonality saves only personality text so independent edits do not clobber instructions.
+func (s *Store) SetPersonality(ctx context.Context, text string) error {
+	return setPersonality(ctx, s.db, text)
+}
+
+// setGeneralInstructions validates and writes the general instructions through q.
+func setGeneralInstructions(ctx context.Context, q execer, text string) error {
+	if !validText(text, MaxGeneralInstructionsBytes) {
+		return fmt.Errorf("%w: general instructions", ErrInvalid)
+	}
+	if _, err := q.ExecContext(ctx, `INSERT INTO agent_instructions
+		(id, personality, general_instructions) VALUES (1, '', ?)
+		ON CONFLICT(id) DO UPDATE SET general_instructions = excluded.general_instructions`, text); err != nil {
+		return fmt.Errorf("write general instructions: %w", err)
 	}
 	return nil
 }
 
 // SetGeneralInstructions saves only general instructions, preserving concurrent personality edits.
 func (s *Store) SetGeneralInstructions(ctx context.Context, text string) error {
-	if !validText(text, MaxGeneralInstructionsBytes) {
-		return fmt.Errorf("%w: general instructions", ErrInvalid)
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_instructions
-		(id, personality, general_instructions) VALUES (1, '', ?)
-		ON CONFLICT(id) DO UPDATE SET general_instructions = excluded.general_instructions`, text)
-	if err != nil {
-		return fmt.Errorf("write general instructions: %w", err)
-	}
-	return nil
+	return setGeneralInstructions(ctx, s.db, text)
 }
 
 // MaxNameBytes and MaxDescriptionBytes bound the agent profile text.
@@ -106,17 +120,21 @@ func (s *Store) GetProfile(ctx context.Context) (Profile, error) {
 	return p, nil
 }
 
-// SetProfile saves the agent name and description together.
-func (s *Store) SetProfile(ctx context.Context, p Profile) error {
+// setProfile validates and writes the agent profile through q.
+func setProfile(ctx context.Context, q execer, p Profile) error {
 	if !validText(p.Name, MaxNameBytes) || !validText(p.Description, MaxDescriptionBytes) {
 		return fmt.Errorf("%w: profile", ErrInvalid)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_profile (id, name, description) VALUES (1, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description`, p.Name, p.Description)
-	if err != nil {
+	if _, err := q.ExecContext(ctx, `INSERT INTO agent_profile (id, name, description) VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description`, p.Name, p.Description); err != nil {
 		return fmt.Errorf("write profile: %w", err)
 	}
 	return nil
+}
+
+// SetProfile saves the agent name and description together.
+func (s *Store) SetProfile(ctx context.Context, p Profile) error {
+	return setProfile(ctx, s.db, p)
 }
 
 // GetContext returns the saved timezone and location, or empty values when unset.
@@ -132,16 +150,64 @@ func (s *Store) GetContext(ctx context.Context) (nowctx.Settings, error) {
 	return c, nil
 }
 
-// SetContext validates and saves the timezone and location together.
-func (s *Store) SetContext(ctx context.Context, c nowctx.Settings) error {
+// setContext validates and writes the timezone and location through q.
+func setContext(ctx context.Context, q execer, c nowctx.Settings) error {
 	loc, ok := nowctx.CleanLocation(c.Location)
 	if !ok || loc != c.Location || !nowctx.ValidTimezone(c.Timezone) {
 		return fmt.Errorf("%w: timezone or location", ErrInvalid)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO user_context (id, timezone, location) VALUES (1, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, location = excluded.location`, c.Timezone, c.Location)
-	if err != nil {
+	if _, err := q.ExecContext(ctx, `INSERT INTO user_context (id, timezone, location) VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, location = excluded.location`, c.Timezone, c.Location); err != nil {
 		return fmt.Errorf("write user context: %w", err)
+	}
+	return nil
+}
+
+// SetContext validates and saves the timezone and location together.
+func (s *Store) SetContext(ctx context.Context, c nowctx.Settings) error {
+	return setContext(ctx, s.db, c)
+}
+
+// SaveAll validates and saves the instruction texts, the agent profile and the
+// user context in one transaction, so the settings page's single save changes
+// everything or nothing: a rejected value or a write that fails before the
+// commit rolls back and leaves every value unchanged, while only a failure of
+// the commit itself leaves the outcome uncertain. The settings page edits all
+// of them together, so they must change together.
+func (s *Store) SaveAll(ctx context.Context, st Settings, p Profile, c nowctx.Settings) error {
+	// Validate everything before the first write, so a bad value is refused
+	// before anything changes.
+	if !validText(st.Personality, MaxPersonalityBytes) {
+		return fmt.Errorf("%w: personality", ErrInvalid)
+	}
+	if !validText(st.GeneralInstructions, MaxGeneralInstructionsBytes) {
+		return fmt.Errorf("%w: general instructions", ErrInvalid)
+	}
+	if !validText(p.Name, MaxNameBytes) || !validText(p.Description, MaxDescriptionBytes) {
+		return fmt.Errorf("%w: profile", ErrInvalid)
+	}
+	if loc, ok := nowctx.CleanLocation(c.Location); !ok || loc != c.Location || !nowctx.ValidTimezone(c.Timezone) {
+		return fmt.Errorf("%w: timezone or location", ErrInvalid)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("save instructions: %w", err)
+	}
+	defer tx.Rollback()
+	if err := setPersonality(ctx, tx, st.Personality); err != nil {
+		return err
+	}
+	if err := setGeneralInstructions(ctx, tx, st.GeneralInstructions); err != nil {
+		return err
+	}
+	if err := setProfile(ctx, tx, p); err != nil {
+		return err
+	}
+	if err := setContext(ctx, tx, c); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("save instructions: %w", err)
 	}
 	return nil
 }

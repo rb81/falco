@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
@@ -143,6 +144,17 @@ func validHref(s string) bool {
 	}
 	for _, seg := range strings.Split(s, "/") {
 		if seg == ".." || seg == "." {
+			return false
+		}
+		if !strings.Contains(seg, "%") {
+			continue
+		}
+		// The plugin builds a server request path from the id and the server
+		// decodes percent-escapes before routing it, so a segment is refused
+		// when its escapes are malformed or its decoded form is a dot
+		// segment or hides a path separator.
+		dec, err := url.PathUnescape(seg)
+		if err != nil || dec == "." || dec == ".." || strings.ContainsAny(dec, "/\\") {
 			return false
 		}
 	}

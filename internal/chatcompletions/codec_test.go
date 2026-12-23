@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"falco/internal/attachments"
 	"falco/internal/instructions"
@@ -759,6 +760,38 @@ func TestParseCompletionIsForgiving(t *testing.T) {
 				t.Fatalf("got %q, %q, %v", output, summary, ok)
 			}
 		})
+	}
+}
+
+// TestParseCompletionCapsBraceCandidates checks the bound on the lenient
+// search: an object within the first candidates is still found, and one that
+// starts only after maxCompletionCandidates braces is treated as plain text.
+func TestParseCompletionCapsBraceCandidates(t *testing.T) {
+	object := `{"output":"real","summary":"s"}`
+	within := strings.Repeat("{x}", maxCompletionCandidates-1) + object
+	output, summary, ok := parseCompletion(within)
+	if !ok || output != "real" || summary != "s" {
+		t.Fatalf("object inside the candidate cap not found: %q %q %v", output, summary, ok)
+	}
+	beyond := strings.Repeat("{x}", maxCompletionCandidates) + object
+	output, _, ok = parseCompletion(beyond)
+	if !ok || output != beyond {
+		t.Fatalf("object beyond the candidate cap should stay plain text: %q %v", output, ok)
+	}
+}
+
+// TestParseCompletionHostileBraceScanIsBounded feeds the lenient parser a
+// repeated unterminated prefix that makes every decode attempt scan its whole
+// suffix. Without the candidate cap this takes minutes; with it, milliseconds.
+func TestParseCompletionHostileBraceScanIsBounded(t *testing.T) {
+	text := strings.Repeat(`{"a":`, 100000)
+	start := time.Now()
+	output, _, ok := parseCompletion(text)
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf("hostile brace scan took %v; the candidate cap is not bounding the work", elapsed)
+	}
+	if !ok || output != text {
+		t.Fatalf("hostile text should fall back to plain text: ok=%v len=%d", ok, len(output))
 	}
 }
 

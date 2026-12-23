@@ -115,9 +115,13 @@ func (c *Client) addContact(ctx context.Context, inst plugins.Instance, p plugin
 	if in.PersonID != 0 && len(in.Details) == 0 {
 		return nil, invalid("give at least one detail to add")
 	}
-	// Check every address before anything is written.
+	// Check every address before anything is written: the type must be one this
+	// channel uses, the address must be valid, and it must be new to the book
+	// and to this call. A conflict found only while writing would leave earlier
+	// details of the same call stored after the tool reported an error.
 	type item struct{ typ, id, label string }
 	items := make([]item, 0, len(in.Details))
+	seen := map[string]bool{}
 	for _, d := range in.Details {
 		typ := d.Type
 		if typ == "" {
@@ -130,6 +134,15 @@ func (c *Client) addContact(ctx context.Context, inst plugins.Instance, p plugin
 		if err != nil {
 			return nil, invalid("address %q: %v", boundedDetail(d.Identifier), err)
 		}
+		if seen[typ+"\x00"+id] {
+			return nil, invalid("address %q is listed twice", boundedDetail(d.Identifier))
+		}
+		seen[typ+"\x00"+id] = true
+		if _, err := c.store.Contacts.FindDetail(ctx, typ, id); err == nil {
+			return nil, contactError(contacts.ErrConflict)
+		} else if !errors.Is(err, contacts.ErrNotFound) {
+			return nil, err
+		}
 		items = append(items, item{typ, id, d.Label})
 	}
 	pid, created := in.PersonID, false
@@ -140,11 +153,18 @@ func (c *Client) addContact(ctx context.Context, inst plugins.Instance, p plugin
 		}
 		pid, created = person.ID, true
 	}
+	// Write the details one by one, and remove the ones this call already wrote
+	// if a later write fails (a limit or a lost database race), so a failed
+	// call never keeps part of its work. A process crash between writes can
+	// still leave part stored; the checks above make that the only way.
 	added := []int64{}
 	for _, it := range items {
 		d, err := c.store.Contacts.AddDetail(ctx, pid, contacts.DetailInput{Type: it.typ, Identifier: it.id, Label: it.label,
 			Source: contacts.SourceAgent, PluginID: inst.PluginID, InstanceID: inst.ID})
 		if err != nil {
+			for _, id := range added {
+				_ = c.store.Contacts.DeleteDetail(ctx, id)
+			}
 			if created {
 				_ = c.store.Contacts.DeletePerson(ctx, pid)
 			}

@@ -459,6 +459,16 @@ type replacementIn struct {
 	ReviewToken string          `json:"review_token"`
 }
 
+const (
+	// replacementPreviewMaxBytes bounds the body of a replacement preview.
+	replacementPreviewMaxBytes = 30 << 10
+	// replacementMaxBytes leaves room above the argument limit for the
+	// prepared file metadata and the review token a confirmed replacement
+	// carries. The session gate applies the same limit (see uploadBodyLimit),
+	// so the two readers never fight over a tighter inner cap.
+	replacementMaxBytes = timers.MaxArgsBytes + 4096
+)
+
 // replacementSignature binds an expiring preview to its session and exact content.
 func (s *Server) replacementSignature(r *http.Request, id int64, in replacementIn, runAt string, expires int64) ([]byte, error) {
 	cookie, err := r.Cookie(s.cookie)
@@ -569,10 +579,10 @@ func (s *Server) replacementInput(w http.ResponseWriter, r *http.Request) (timer
 		s.fail(w, http.StatusNotFound, "not found")
 		return timers.Timer{}, replacementIn{}, timers.CreateInput{}, false
 	}
-	limit := int64(30 << 10)
+	limit := int64(replacementPreviewMaxBytes)
 	if strings.HasSuffix(r.URL.Path, "/replace") {
 		// Prepared file metadata and the review token can enlarge a valid preview.
-		limit = timers.MaxArgsBytes + 4096
+		limit = replacementMaxBytes
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	raw, err := io.ReadAll(r.Body)

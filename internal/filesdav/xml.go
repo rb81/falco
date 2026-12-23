@@ -297,10 +297,12 @@ func resolveHref(href, requestURL string, root *url.URL, rootPath string) (strin
 	path, ok := safeResponsePath(resolved)
 	if !ok {
 		// The entry is inside the server and the root by its decoded path but its name has a
-		// character this client refuses (a control character or a literal percent escape). It is
-		// skipped; anything that could climb out of the root stays an error.
+		// character this client refuses (a control or invisible format character, or a literal
+		// percent escape). It is skipped; anything that could climb out of the root stays an
+		// error. Dot segments are compared as whole segments, so an ordinary name that merely
+		// contains two dots is still skipped while real traversal fails the listing.
 		decoded := resolved.Path
-		if pathWithinRoot(decoded, rootPath) && !strings.Contains(decoded, "..") &&
+		if pathWithinRoot(decoded, rootPath) && !hasDotSegment(decoded) &&
 			!strings.Contains(strings.ToLower(resolved.EscapedPath()), "%2f") &&
 			!strings.Contains(strings.ToLower(resolved.EscapedPath()), "%5c") {
 			return "", errUnusableName
@@ -354,6 +356,19 @@ func safeResponsePath(u *url.URL) (string, bool) {
 		}
 	}
 	return path, true
+}
+
+// hasDotSegment reports whether a decoded path contains a whole "." or ".."
+// segment, the only segment form that can climb out of the configured root once
+// the URL is decoded. A name that merely contains two dots inside one segment
+// is not a dot segment and stays skippable.
+func hasDotSegment(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // pathWithinRoot checks a path-segment boundary rather than a textual prefix.

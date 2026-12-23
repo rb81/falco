@@ -60,6 +60,11 @@ func (r *Runner) readResult(ctx context.Context, workerID string, args []byte) (
 	if err != nil {
 		return "", errors.New("could not read that result")
 	}
+	if len(chunks) == 0 {
+		// The result metadata and its stored chunks disagree; report the read
+		// as failed instead of indexing an empty page.
+		return "", errors.New("could not read that result")
+	}
 	return formatChunks(info, chunks), nil
 }
 

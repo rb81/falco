@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"falco/internal/files"
@@ -906,6 +907,9 @@ func (b *filesBackend) list(ctx context.Context, session *Session, request files
 	if err != nil || len(entries) > maxBackendListEntries {
 		return nil, files.ErrBackendOperation
 	}
+	// Skip entries the files adapter would reject anyway, so one oddly named
+	// remote file cannot fail the whole page.
+	entries = usableEntries(folder, entries)
 	snapshot, err := directorySnapshot(folder, entries)
 	if err != nil {
 		return nil, files.ErrBackendOperation
@@ -985,6 +989,11 @@ func (b *filesBackend) search(ctx context.Context, session *Session, request fil
 			scanned++
 			if scanned > maxBackendListEntries {
 				return files.ErrBackendOperation
+			}
+			// Skip entries the files adapter would reject anyway, so one oddly
+			// named remote file cannot fail the whole search.
+			if !usableEntry(directory, entry) {
+				continue
 			}
 			if err := hashBackendEntry(snapshotHash, entry); err != nil {
 				return err
@@ -1224,11 +1233,37 @@ func validFilesName(name string) bool {
 		return false
 	}
 	for _, character := range name {
-		if character < 0x20 || character == 0x7f {
+		// Mirror the adapter rule: control characters and invisible Unicode
+		// format characters (for example bidi overrides) are refused in names.
+		if unicode.IsControl(character) || unicode.Is(unicode.Cf, character) {
 			return false
 		}
 	}
 	return true
+}
+
+// usableEntry reports whether one listed entry can appear in a files reply.
+// Entries the files adapter would reject anyway (an oddly named remote file, a
+// negative size or an over-long locator) are skipped so a single strange entry
+// cannot fail a whole list or search page; anything that could escape the
+// configured root still fails closed in the listing layer.
+func usableEntry(directory string, entry Entry) bool {
+	if !validFilesName(entry.Name) || entry.Size < 0 {
+		return false
+	}
+	locator := childLocator(directory, entry.Name)
+	return validateRelativePath(locator, false) == nil && len(locator) <= files.MaxPluginLocatorBytes
+}
+
+// usableEntries keeps only the listed entries that can appear in a files reply.
+func usableEntries(directory string, entries []Entry) []Entry {
+	kept := make([]Entry, 0, len(entries))
+	for _, entry := range entries {
+		if usableEntry(directory, entry) {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // childLocator joins one validated child name to a relative folder locator.

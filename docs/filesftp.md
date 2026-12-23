@@ -185,7 +185,11 @@ snapshot. A subsequent page fails if the observed directory metadata changed.
 Search is limited to 10,000 entries, 64 directories, depth 32, and 1 MiB of
 matched locator metadata; an over-budget or partially unreadable traversal
 fails without returning partial results. Each individual SFTP directory
-response retains the 1 MiB and 128 packet limits above.
+response retains the 1 MiB and 128 packet limits above. List and search skip a
+remote entry whose name the files adapter cannot accept (for example a colon,
+a trailing dot or space, or a bidi override) instead of failing the whole
+page; such entries stay invisible, and anything that could escape the
+configured root still fails closed in the listing layer.
 
 Read pages are limited by the files adapter to 16 KiB. The wrapper computes a
 SHA-256 content version before and after each page, reading at most 50 MiB per

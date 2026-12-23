@@ -29,8 +29,14 @@ exact destination under that same origin and root. Response `href` values are
 checked against the configured origin and root before becoming locators.
 
 A listing leaves out any entry whose name this client cannot use (for example a
-control character), so one odd entry does not hide the folder. Entries outside
-the root, or that could climb out of it, still fail the listing. When a file
+control character, a bidi override or a zero-width format mark), so one odd
+entry does not hide the folder; search skips the same entries. The skip applies
+only to entries that stay inside the configured root by their decoded path,
+with no whole `.` or `..` path segment and no encoded separator: a name that
+merely contains two dots inside one segment is still skipped, even under a
+root or folder whose own name contains two dots, while real dot-segment
+traversal, encoded separators and entries outside the root fail the whole
+listing. Mutation or credential inputs with such names are refused. When a file
 operation fails because of the server (login refused, folder missing, unusable
 answer), the fixed reason is kept in the error shown to the agent.
 

@@ -1,8 +1,12 @@
 // This file holds the task-native reminder poller and the recurrence step.
 // A reminder is armed by a task's remind_before offset (minutes before its due
-// time): when due minus the offset passes, the service calls the configured
-// Remind hook exactly once per task. Unlike a conversation timer, a task
-// reminder is not bound to any chat, so the nudge follows the owner anywhere.
+// time): when due minus the offset passes, the sweep claims the task with a
+// conditional update and then calls the configured Remind hook. Delivery is
+// at-most-once across a crash (a crash after the claim but before the hook
+// runs loses that one nudge) and at-least-once across a hook error (a hook
+// that delivered but returned an error has its claim reset and delivers
+// again on a later sweep). Unlike a conversation timer, a task reminder is
+// not bound to any chat, so the nudge follows the owner anywhere.
 // The recurrence step computes the due time of the next occurrence when a
 // recurring task is completed; missed occurrences are skipped, never run late.
 package todos
@@ -28,9 +32,17 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // fireReminders delivers every armed reminder whose time has come and marks it
-// sent. Each task is claimed with a conditional update first, so a crash or a
-// duplicate sweep cannot deliver the same nudge twice; a failed hook leaves
-// the task armed for the next sweep.
+// sent. Each task is claimed with a conditional update BEFORE the hook runs:
+// the claim only succeeds while the row still matches what the sweep scanned
+// and is still armed, so a concurrent edit that re-arms or reschedules the
+// task is never overwritten by a stale mark, and a duplicate sweep cannot
+// claim the same task twice. A failed hook disarms its own claim, so the
+// task stays armed for the next sweep. Delivery is therefore at-most-once
+// across a crash (a crash after the claim but before the hook runs loses that
+// one nudge) and at-least-once across a hook error (a hook that delivered but
+// returned an error is retried). The claim and the disarm leave updated_at
+// alone: a delivered reminder is not a user edit and must not cause a
+// spurious version conflict for a caller holding the old version.
 func (s *Service) fireReminders(ctx context.Context) error {
 	if s.remind == nil {
 		return nil
@@ -63,15 +75,35 @@ func (s *Service) fireReminders(ctx context.Context) error {
 		if t.DueAt.IsZero() || now.Before(t.DueAt.Add(-time.Duration(t.RemindBefore)*time.Minute)) {
 			continue // not due yet
 		}
+		// Claim first. The update matches only while the row is unchanged
+		// since the scan (same due time and offset) and still armed, so an
+		// edit that landed in between makes the claim affect 0 rows and the
+		// next sweep re-reads the task instead of firing a stale nudge.
+		res, err := s.db.ExecContext(ctx, `UPDATE todo_tasks SET reminder_sent = 1
+			WHERE id = ? AND reminder_sent = 0 AND due_at = ? AND remind_before = ?
+			AND archived = 0 AND status IN ('open', 'in_progress')`,
+			t.ID, stamp(t.DueAt), t.RemindBefore)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue // edited or already claimed since the scan
+		}
 		if err := s.remind(ctx, t); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			// Delivery failed: undo this sweep's own claim so the next sweep
+			// retries. The reset matches only a row still marked sent, so a
+			// concurrent re-arm (which already left it armed) is never
+			// clobbered.
+			if _, rerr := s.db.ExecContext(ctx, `UPDATE todo_tasks SET reminder_sent = 0 WHERE id = ? AND reminder_sent = 1`, t.ID); rerr != nil && firstErr == nil {
+				firstErr = rerr
+			}
 			continue // stay armed, retried on the next sweep
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE todo_tasks SET reminder_sent = 1, updated_at = ? WHERE id = ? AND reminder_sent = 0`,
-			stamp(now), t.ID); err != nil && firstErr == nil {
-			firstErr = err
 		}
 	}
 	return firstErr

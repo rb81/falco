@@ -34,7 +34,12 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   `Sec-Fetch-Site` that is not cross-site. The `Host` header must match the
   configured origin.
 - JSON bodies must be `application/json`, have no unknown fields, and stay
-  under the size limit (413 otherwise).
+  under the size limit (413 otherwise). Endpoints that legitimately carry
+  large payloads use fixed per-path limits that override the configured
+  global `MaxBodyBytes`: the plugin upload, conversation attachments, library
+  files, owner file transfers, and the timer replacement preview and confirm
+  (30 KiB for the preview, the 64 KiB argument limit plus 4 KiB for the
+  confirmed replacement; see [timers](timers.md)).
 - Responses carry a strict CSP (`default-src 'none'`, scripts, styles, images
   and connections from this origin only; no inline script or style), `nosniff`, `no-referrer`, frame denial and `no-store` for API data.
 - Text from the API (model output, tool output, worker logs) is passed through
@@ -274,6 +279,7 @@ interface alone does not establish or enforce an endpoint grant.
   tool calls and estimated cost (`cost_usd` is null when no model had a known
   price), plus `total_cost_usd`. Workers are the newest 100 that used anything;
   `workers_total` says how many there are and the total covers only those shown.
+  Each worker's goal is redacted like other worker text.
 - Refs: `GET refs/{type}/{id}` returns a card for a message, file or contact (uniform 404; see `refs.md`).
 - Artifacts: `GET artifacts/{id}` (bytes with the stored type, nosniff and a strict
   CSP; 404 if unknown), `GET conversations/{id}/artifacts` (metadata of media made

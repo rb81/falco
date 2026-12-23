@@ -136,6 +136,16 @@ func (c *Client) refresh(ctx context.Context, inst plugins.Instance) error {
 	if st.RefreshedAt != "" {
 		c.recordDiffs(ctx, inst.ID, old, fresh, complete, now)
 	}
+	if complete {
+		// Events missing from a complete listing are gone: drop their
+		// creation marks so a server that reuses a deleted event's id does
+		// not inherit its ownership.
+		for id := range old {
+			if _, ok := fresh[id]; !ok {
+				c.forgetCreated(ctx, inst.ID, id)
+			}
+		}
+	}
 	return c.storeCache(ctx, inst.ID, fresh, complete, now)
 }
 

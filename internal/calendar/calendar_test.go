@@ -701,6 +701,7 @@ func TestInvalidArguments(t *testing.T) {
 			`{"calendar_id":"/cal/work/","start":"2026-01-01","end":"2028-01-01"}`,
 			`{"calendar_id":"cal/work","start":"2026-12-01","end":"2026-12-05"}`,
 			`{"calendar_id":"/cal/../x/","start":"2026-12-01","end":"2026-12-05"}`,
+			`{"calendar_id":"/cal/%2e%2e/x/","start":"2026-12-01","end":"2026-12-05"}`,
 			`{"calendar_id":"/cal/work/","start":"2026-12-01","end":"2026-12-05","limit":9999}`,
 			`{"calendar_id":"/cal/work/","start":"tomorrow","end":"2026-12-05"}`,
 		},
@@ -723,9 +724,11 @@ func TestInvalidArguments(t *testing.T) {
 			`{"id":"/cal/work/a.ics","changes":{"timezone":"Europe/London"}}`,
 			`{"id":"/cal/work/a.ics","changes":{"title":"x"},"etag":"a b"}`,
 			`{"id":"http://evil.example/a.ics","changes":{"title":"x"}}`,
+			`{"id":"/cal/%2e%2e/other","changes":{"title":"x"}}`,
+			`{"id":"/cal/a%2f..%2fb","changes":{"title":"x"}}`,
 		},
-		OpGetEvent:    {`{}`, `{"id":"/a?b=c"}`},
-		OpDeleteEvent: {`{"id":""}`, `{"id":"/cal/work/a b.ics"}`},
+		OpGetEvent:    {`{}`, `{"id":"/a?b=c"}`, `{"id":"/cal/%2E%2E/other"}`},
+		OpDeleteEvent: {`{"id":""}`, `{"id":"/cal/work/a b.ics"}`, `{"id":"/cal/%zz"}`},
 	}
 	for name, list := range cases {
 		for _, a := range list {

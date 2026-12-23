@@ -65,10 +65,17 @@ reversible; nothing is ever permanently deleted.
   (or clearing the due time while an offset is set) is refused with a
   corrective message, because there would be nothing to be reminded about. A
   background sweep (every 30 s) delivers the nudge through the configured
-  `Remind` hook exactly once per task — conversation-independent, so the nudge
-  follows the owner instead of one chat. A failed delivery stays armed and is
-  retried; changing the due time or the offset re-arms it. Completed, cancelled
-  and archived tasks never fire.
+  `Remind` hook — conversation-independent, so the nudge follows the owner
+  instead of one chat. The sweep claims each task with a conditional update
+  before calling the hook, so a task edited or re-armed in between is skipped
+  rather than overwritten by a stale mark, and the sent-mark leaves
+  `updated_at` alone: a delivered reminder is not an edit and causes no
+  version conflict. Delivery is at-most-once across a crash and at-least-once
+  across a hook error: a crash after the claim but before the hook runs loses
+  that one nudge, while a hook that delivered but returned an error has its
+  claim reset and the nudge delivered again on a later sweep. Changing the due
+  time or the offset re-arms it. Completed, cancelled and archived tasks never
+  fire.
 - Lists are paged (`limit` 1–50, `offset` 0–10,000, returning `total`, `more`
   and `next_offset`; the web UI pages by 20) and text-searched with a literal
   substring, case-insensitive for ASCII (SQLite LIKE folds ASCII case only),
@@ -133,7 +140,10 @@ snapshot); `internal/cards` itself stays meaning-agnostic:
 Every status is shown as a word with a tone class, never colour alone. Text is
 truncated at a UTF-8 boundary and marked "(truncated)". Cards hold no controls
 or scripts and are snapshots, not live views. A card failure is reported as an
-error and never claimed as a marker; list and edit work without it.
+error and never claimed as a marker; list and edit work without it. The tool
+result carries a fixed generic `card_note` (for example "the task card could
+not be made"); the detailed error is written to the server log only, so
+backend detail never reaches the model.
 
 ## Web UI and API
 
@@ -172,7 +182,9 @@ bodies accept `archived`. Task list queries accept `status`, `owner`,
 rejected on group lists). The bulk endpoint takes `{action, ids (1–50),
 group_id?, status?}` with action `archive`, `restore`, `move_group` or
 `status`, applies each id on its own, and answers `{done, failed:[{id,
-error}]}`.
+error}]}`. A failed id carries the corrective message for known problems
+(invalid input, conflict, limit reached) or a fixed generic text otherwise;
+raw internal error text is never returned.
 
 ## Boundary
 

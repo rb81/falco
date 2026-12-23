@@ -10,10 +10,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"falco/internal/todos"
 )
+
+// cardFailure handles a card build that failed: the detailed error goes to the
+// server log only, and the model sees a fixed note, so backend detail (storage
+// errors and the like) never enters the tool result.
+func cardFailure(kind string, err error) string {
+	log.Printf("todos: %s card failed: %v", kind, err)
+	return "the " + kind + " card could not be made"
+}
 
 // todosFeedback marks a To-dos tool error the model can fix: a validation,
 // unknown-id, conflict or cap failure. All To-dos writes are single
@@ -180,7 +189,7 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		}{Group: groupView(g)}
 		marker, cerr := l.todos.GroupCard(ctx, conversationID, g.ID)
 		if cerr != nil {
-			out.CardNote = "the group card could not be made: " + cerr.Error()
+			out.CardNote = cardFailure("group", cerr)
 		} else {
 			out.Card = marker
 		}
@@ -276,7 +285,7 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 			}{Task: l.taskView(t)}
 			marker, cerr := l.todos.TaskCard(ctx, conversationID, t.ID)
 			if cerr != nil {
-				out.CardNote = "the task card could not be made: " + cerr.Error()
+				out.CardNote = cardFailure("task", cerr)
 			} else {
 				out.Card = marker
 			}
@@ -334,7 +343,7 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		}{Task: l.taskView(t)}
 		marker, cerr := l.todos.TaskCard(ctx, conversationID, t.ID)
 		if cerr != nil {
-			out.CardNote = "the task card could not be made: " + cerr.Error()
+			out.CardNote = cardFailure("task", cerr)
 		} else {
 			out.Card = marker
 		}
@@ -468,7 +477,7 @@ func (l *Loop) todosTool(ctx context.Context, conversationID, name string, raw [
 		}{Task: l.taskView(t)}
 		marker, cerr := l.todos.TaskCard(ctx, conversationID, t.ID)
 		if cerr != nil {
-			out.CardNote = "the task card could not be made: " + cerr.Error()
+			out.CardNote = cardFailure("task", cerr)
 		} else {
 			out.Card = marker
 		}

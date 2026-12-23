@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"falco/internal/cards"
-	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/toolpolicy"
 )
@@ -165,13 +164,23 @@ func (c *Client) dispatch(ctx context.Context, inst plugins.Instance, name strin
 	return nil, ErrToolDenied
 }
 
-// checkLevel confirms the instance's current access level still allows a tool.
-func (c *Client) checkLevel(inst plugins.Instance, tool string) error {
-	op, ok := find(tool)
-	if !ok || !pluginmeta.AccessAllows(Adapter, inst.Access, op.class) {
-		return ErrToolDenied
+// checkCurrentApproved confirms a tool name is allowed at the instance's
+// current access level and approved in the stored policy, using the tool
+// definition the adapter would define now. A released held action runs it
+// before dispatch, so a revoked approval, a lowered level or a tool definition
+// that changed since the action was held stops the action just like it stops
+// a direct call.
+func (c *Client) checkCurrentApproved(ctx context.Context, inst plugins.Instance, name string) error {
+	tools, err := Tools(inst.ID, inst.Name, inst.Access)
+	if err != nil {
+		return err
 	}
-	return nil
+	for _, t := range tools {
+		if t.Name == name {
+			return c.checkApproved(ctx, inst, t)
+		}
+	}
+	return ErrToolDenied
 }
 
 // call invokes a plugin operation and strictly decodes its reply into out.
@@ -357,6 +366,9 @@ func (c *Client) createEvent(ctx context.Context, inst plugins.Instance, args []
 		if err != nil {
 			return nil, err
 		}
+		// Record the creation, so the ownership check can verify this event
+		// later even when the server stores no ORGANIZER for it.
+		c.markCreated(ctx, inst.ID, created.ID)
 		// The write is checked against its own output: a stored instant that
 		// differs from the requested one is a loud error, not silent data.
 		if err := checkStoredTimes(ev.Start, ev.End, allDayOf(ev.Start), created); err != nil {
@@ -530,6 +542,7 @@ func (c *Client) deleteEvent(ctx context.Context, inst plugins.Instance, args []
 			return nil, fmt.Errorf("%w: delete was not confirmed", ErrServer)
 		}
 		c.dropCached(ctx, inst.ID, in.ID)
+		c.forgetCreated(ctx, inst.ID, in.ID)
 		res := map[string]any{"deleted": true, "id": in.ID}
 		if rt.active() {
 			var err error

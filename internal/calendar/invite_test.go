@@ -383,3 +383,25 @@ func TestApproveHeldRefusesBlocked(t *testing.T) {
 		t.Fatalf("want blocked, got %v", err)
 	}
 }
+
+// TestHeldActionRechecksToolApproval checks that a held action re-verifies the
+// stored tool approval when it is released, like Execute does on every direct
+// call: a revoked approval stops the action instead of running it.
+func TestHeldActionRechecksToolApproval(t *testing.T) {
+	f := newFixture(t, pluginmeta.AccessFull)
+	useMail(t, f)
+	mustExec(t, f, OpCreateEvent, newMeeting) // held: ann is not approved yet
+	ctx := context.Background()
+	if _, err := f.policy.RevokeServer(ctx, "cal"); err != nil {
+		t.Fatal(err)
+	}
+	approve(t, f, "ann@example.com")
+	f.client.Release(ctx, "ann@example.com")
+	if f.objectWith("Kickoff") != "" || f.mail.count() != 0 {
+		t.Fatal("held action ran after its tool approval was revoked")
+	}
+	acts, _ := f.client.Actions(ctx, "cal", 10)
+	if len(acts) != 1 || acts[0].State != StateBlocked {
+		t.Fatalf("actions: %+v", acts)
+	}
+}

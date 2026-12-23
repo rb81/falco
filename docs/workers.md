@@ -63,7 +63,9 @@ which is replaced when it finishes again.
 `Resume` requeues a `limit_reached` worker, or one that failed as
 `interrupted`, with the same progress note. The orchestrator's `resume` tool
 (and `POST /api/workers/{id}/resume`) raises the limits first, never above the
-configured maximums.
+configured maximums. The store applies the same ceilings as at creation
+(1,000 calls, 86,400 seconds) to the limits `Resume` writes, whatever a direct
+caller passes.
 Older workers and workers created directly without a conversation have no
 destination and do not produce handoffs.
 

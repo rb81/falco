@@ -19,7 +19,9 @@ token counts.
   Tool calls are counted from existing records: the agent's `call` turns in
   `conversation_turns` and each worker's `tool_call` entries in
   `worker_call_logs`. The Usage tab in the settings shows this, with costs
-  estimated by the web layer. Deleting a conversation removes its usage rows,
+  estimated by the web layer; the overview carries each worker's stored goal
+  verbatim and the web layer redacts it before answering, like other worker
+  text. Deleting a conversation removes its usage rows,
   so the agent's totals cover what is still kept; its tool-call count covers
   the same conversations.
 

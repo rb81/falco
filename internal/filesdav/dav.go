@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"falco/internal/httpegress"
@@ -907,10 +908,13 @@ func (b *boundedDownload) safeReadError(err error) error {
 	return mapTransportError(b.ctx, err)
 }
 
-// hasControl reports whether a path or username contains an ASCII control.
+// hasControl reports whether a path segment or username contains a control
+// character or an invisible Unicode format character (for example a bidi
+// override or a zero-width mark) that the files adapter refuses in names.
+// Listed entries with such names are skipped; mutations and credentials fail closed.
 func hasControl(value string) bool {
 	for _, character := range value {
-		if character < 0x20 || character == 0x7f {
+		if unicode.IsControl(character) || unicode.Is(unicode.Cf, character) {
 			return true
 		}
 	}

@@ -24,9 +24,13 @@ These are adapter-owned operations. A plugin cannot add an operation or change
 its risk class. Listing is ordered and paged; search recursively checks names
 only and does not read or index file contents. Reads and writes are limited to
 UTF-8 text. Requests use opaque instance-bound file/folder IDs and cursors, not
-paths. A write accepts one filename segment, never a path. Cross-instance
-moves are not supported. Replace, move and delete require a content-version
-token from a prior read; deletion is separate because it is difficult to undo.
+paths. A write accepts one filename segment, never a path. Names, including
+ones returned by a remote server, refuse path syntax, control characters and
+invisible Unicode format characters (bidi overrides, zero-width marks), so a
+listed name cannot render deceptively; a reply containing such a name is
+rejected. Cross-instance moves are not supported. Replace, move and delete
+require a content-version token from a prior read; deletion is separate
+because it is difficult to undo.
 
 The ceilings are 24 KiB per JSON request, 100 entries per page (50 by default),
 16 KiB per read page and 16 KiB per text write. The read offset is bounded to
@@ -234,8 +238,10 @@ accounts; create-only upload is available for WebDAV and for SFTP accounts with
 both required mutation and exclusive-create confirmations. The owner API caps
 transfers at 50 MiB, while each remote wrapper applies its stricter 16 MiB
 limit. Owner transfers use opaque instance-bound references and do not pass
-through the worker's UTF-8 text contract. Every operation rechecks current
-account approval, access and endpoint grant. A revoked or changed account
+through the worker's UTF-8 text contract. Owner-typed upload and move names
+refuse the same control characters and invisible Unicode format characters
+(bidi overrides, zero-width marks) as adapter-validated names. Every operation
+rechecks current account approval, access and endpoint grant. A revoked or changed account
 cannot use an earlier browser authorization to continue.
 Remote downloads hold the current grant lease through transfer and re-resolve
 their ID after acquiring it. Downloads compare a bound version with the bytes

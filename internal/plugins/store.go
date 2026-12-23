@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,10 +121,15 @@ type Store struct {
 	records *records.Store
 	// protected holds the ids of plugins that cannot be uninstalled.
 	protected map[string]bool
-	// oauthMu guards the broker's pending consents and access-token cache.
+	// oauthMu guards the broker's pending consents and access-token cache; it
+	// is only held to read or write those maps, never across a network call.
 	oauthMu      sync.Mutex
 	oauthPending map[string]oauthPending
 	oauthTokens  map[string]oauthCachedToken
+	// oauthRefreshMu guards oauthRefreshLocks, the per-instance token refresh
+	// locks, so one slow provider endpoint stalls only its own instance.
+	oauthRefreshMu    sync.Mutex
+	oauthRefreshLocks map[string]*oauthRefreshLock
 }
 
 type authorizationLock struct {
@@ -288,16 +295,94 @@ func (s *Store) Redactor() *LiveRedactor {
 	return s.redactor
 }
 
-// RefreshRedactor rebuilds the live redactor snapshot from all stored secrets.
-// On failure the live snapshot is cleared so consumers fail closed instead of using a stale one.
+// RefreshRedactor rebuilds the live redactor snapshot from all stored secrets
+// and returns the snapshot it built. On failure the live snapshot is cleared
+// so consumers fail closed instead of using a stale one, unless a newer
+// snapshot was installed meanwhile or the build was canceled.
 func (s *Store) RefreshRedactor(ctx context.Context) (*redact.Redactor, error) {
-	r, err := buildRedactor(ctx, s.secrets)
-	if err != nil {
-		s.redactor.current.Store(nil)
-		return nil, err
+	return s.rebuildRedactor(ctx)
+}
+
+// buildRedactorFn builds a redactor over all stored secrets. It is a variable
+// so tests can simulate transient build failures and concurrent snapshot
+// installs; production code always uses buildRedactor. Tests that replace it
+// must not use t.Parallel and must restore it before the test ends.
+var buildRedactorFn = buildRedactor
+
+// rebuildRedactor rebuilds the live redactor snapshot from all stored secrets
+// without holding the store lock and returns the snapshot it built, retrying a
+// bounded number of times when a compare-and-swap loses to a newer install.
+// RefreshRedactor uses it because its caller wants the built snapshot
+// returned; RuntimeConfig uses freshenRedactor instead, which needs no retry.
+// A build error clears the snapshot only when it indicates the secret set
+// itself is unreadable and the snapshot is still the one the build started
+// from; a canceled or deadline-exceeded build keeps the previous snapshot and
+// returns the context error, because a canceled read says nothing about
+// whether the secrets are redactable.
+func (s *Store) rebuildRedactor(ctx context.Context) (*redact.Redactor, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		prev := s.redactor.current.Load()
+		r, err := buildRedactorFn(ctx, s.secrets)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			if s.redactor.current.CompareAndSwap(prev, nil) {
+				// Fail closed: the snapshot is still the one this build
+				// started from, so clear it rather than keep a stale one.
+				return nil, err
+			}
+			// A newer snapshot was installed meanwhile; retry against the
+			// newest state instead of failing on a transient error.
+			continue
+		}
+		if s.redactor.current.CompareAndSwap(prev, r) {
+			return r, nil
+		}
+		// A newer snapshot was installed while we built; retry against the
+		// newest state rather than overwriting it with an older rebuild.
 	}
-	s.redactor.current.Store(r)
-	return r, nil
+	return nil, errors.New("plugins: redactor snapshot kept changing during rebuild")
+}
+
+// freshenRedactor rebuilds the live redactor snapshot from all stored secrets
+// without holding the store lock, as a side effect only: the caller reads the
+// live snapshot under the store lock afterwards. It makes a single build
+// attempt, so a contention burst can start no retry herd. A compare-and-swap
+// loss means a newer snapshot was installed meanwhile, which is success here.
+// A build error fails the call only when its clear won (the secret set itself
+// is unreadable and the snapshot was still the one the build started from) or
+// when no snapshot is left; a canceled or deadline-exceeded build keeps the
+// previous snapshot and reports the context error.
+func (s *Store) freshenRedactor(ctx context.Context) error {
+	prev := s.redactor.current.Load()
+	r, err := buildRedactorFn(ctx, s.secrets)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		if s.redactor.current.CompareAndSwap(prev, nil) {
+			// Fail closed: the snapshot is still the one this build started
+			// from, so clear it rather than keep a stale one.
+			return err
+		}
+		// A newer snapshot was installed meanwhile; the call proceeds while
+		// one is left, and fails closed if none is.
+		if s.redactor.Snapshot() == nil {
+			return err
+		}
+		return nil
+	}
+	if s.redactor.current.CompareAndSwap(prev, r) {
+		return nil
+	}
+	// A newer snapshot was installed while we built; that is success here.
+	// The caller reads the live snapshot under the lock and fails closed if
+	// it is nil.
+	if s.redactor.Snapshot() == nil {
+		return errors.New("plugins: secret redaction snapshot is unavailable")
+	}
+	return nil
 }
 
 // buildRedactor builds a redactor over every stored secret value, or an empty one without a store.
@@ -1193,12 +1278,40 @@ func (s *Store) ListInstances(ctx context.Context) ([]Instance, error) {
 	return instances, nil
 }
 
-// RuntimeConfig builds a validated, permission-checked pluginrt.Call template for an enabled, approved instance.
-func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.Call, map[string]any, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// errRuntimeConfigRetry means the instance changed while its runtime config
+// was being built, so the refreshed access token may belong to an earlier
+// configuration; the caller rebuilds once with fresh state.
+var errRuntimeConfigRetry = errors.New("plugins: instance changed while building runtime config")
 
-	inst, err := s.getInstanceLocked(ctx, instanceID)
+// RuntimeConfig builds a validated, permission-checked pluginrt.Call template for an enabled, approved instance.
+// It never holds the store mutex across network I/O or the redactor rebuild:
+// the OAuth token refresh runs first without the lock, and the lock is only
+// taken for the final consistent read, so one slow account cannot stall other
+// plugin operations. If the instance changes while the refresh runs, the
+// build retries once with fresh state.
+func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.Call, map[string]any, error) {
+	call, settings, err := s.runtimeConfigOnce(ctx, instanceID)
+	if errors.Is(err, errRuntimeConfigRetry) {
+		call, settings, err = s.runtimeConfigOnce(ctx, instanceID)
+	}
+	if errors.Is(err, errRuntimeConfigRetry) {
+		return pluginrt.Call{}, nil, fmt.Errorf("%w: the instance kept changing during the build", ErrConflict)
+	}
+	return call, settings, err
+}
+
+// runtimeConfigOnce builds the call in two phases. Phase one reads the
+// instance and refreshes its OAuth token and the redactor snapshot without
+// the store lock. Phase two takes the store lock briefly, re-reads the
+// instance and the plugin and assembles the call only from state read under
+// the lock. Just two things carry over from phase one: the OAuth access
+// token, used solely while the refresh token it was derived from is still the
+// stored one, and the redactor snapshot, which phase two reads live. Secret
+// values are re-read fresh under the lock rather than compared. It returns
+// errRuntimeConfigRetry when the instance or plugin changed between the phases.
+func (s *Store) runtimeConfigOnce(ctx context.Context, instanceID string) (pluginrt.Call, map[string]any, error) {
+	// Phase 1: no store lock is held across this slow work.
+	inst, err := s.GetInstance(ctx, instanceID)
 	if err != nil {
 		return pluginrt.Call{}, nil, err
 	}
@@ -1206,6 +1319,66 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 		return pluginrt.Call{}, nil, ErrUnapproved
 	}
 	plugin, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return pluginrt.Call{}, nil, err
+	}
+
+	// OAuth broker: refresh the access token outside the store lock, so a
+	// slow or hanging provider endpoint stalls only this call.
+	var access string
+	var tokenHash [sha256.Size]byte
+	if plugin.Meta.OAuth != nil {
+		dests, err := s.approvedDestinations(inst, plugin)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		access, tokenHash, err = s.ensureOAuthToken(ctx, inst, plugin, dests)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+	}
+
+	// Freshen the redactor snapshot without the store lock. A single build
+	// attempt per call: a compare-and-swap loss is success here because phase
+	// two reads the live snapshot under the lock anyway, so a contention burst
+	// can neither fail a call whose snapshot is current nor start a retry herd.
+	if err := s.freshenRedactor(ctx); err != nil {
+		return pluginrt.Call{}, nil, err
+	}
+
+	// Phase 2: take the store lock briefly and re-read everything, so the
+	// call is assembled from one consistent state; no network I/O happens
+	// under this lock.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return pluginrt.Call{}, nil, err
+	}
+	if !current.Enabled || current.ApprovedDigest != current.PluginDigest {
+		return pluginrt.Call{}, nil, ErrUnapproved
+	}
+	// The plugin identity, version, approval flags, settings and secret names
+	// the phase-one refresh depended on must be unchanged, otherwise the
+	// build retries with fresh state. Secret values are deliberately not
+	// compared: phase two re-reads them fresh under the lock, and the only
+	// value carried over is the OAuth access token, gated by the
+	// refresh-token hash below.
+	if current.PluginID != inst.PluginID ||
+		current.PluginVersion != inst.PluginVersion ||
+		current.PluginDigest != plugin.Digest ||
+		current.ApprovedHTTPInsecure != inst.ApprovedHTTPInsecure ||
+		current.ApprovedPrivateNet != inst.ApprovedPrivateNet ||
+		!reflect.DeepEqual(current.Settings, inst.Settings) ||
+		!slices.Equal(current.ConfiguredSecrets, inst.ConfiguredSecrets) {
+		return pluginrt.Call{}, nil, errRuntimeConfigRetry
+	}
+	inst = current
+	// Re-read the plugin under the lock so the call's code and metadata come
+	// from the same consistent read as the instance. Plugin rows are
+	// immutable, so this is the row phase one read unless the instance was
+	// deleted and recreated meanwhile, which the comparison above catches.
+	plugin, err = s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
 	if err != nil {
 		return pluginrt.Call{}, nil, err
 	}
@@ -1224,6 +1397,13 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 			}
 			secretMap[ref.Name] = string(raw)
 		}
+	}
+
+	// The phase-one access token is used only while the refresh token it was
+	// derived from is still the stored one, so a reconnected account never
+	// receives the previous account's token.
+	if plugin.Meta.OAuth != nil && sha256.Sum256([]byte(secretMap[plugin.Meta.OAuth.RefreshTokenSetting])) != tokenHash {
+		return pluginrt.Call{}, nil, errRuntimeConfigRetry
 	}
 
 	// Build complete settings map for plugin validation without exposing non-raw secrets to JS.
@@ -1270,14 +1450,13 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 	}
 
 	// OAuth broker: replace the stored refresh token under its setting's name
-	// with a current access token, so the plugin's ordinary secret binding
-	// injects a Bearer header. The refresh token itself never leaves the
-	// secrets store, and plugin code never sees either token.
+	// with the access token refreshed in phase one, so the plugin's ordinary
+	// secret binding injects a Bearer header. The substitution happens after
+	// the redactor snapshot was built, so the short-lived access token is not
+	// part of that snapshot; it is host-injected into the binding header only
+	// and never appears in the JavaScript settings. The refresh token itself
+	// never leaves the secrets store.
 	if plugin.Meta.OAuth != nil {
-		access, err := s.ensureOAuthToken(ctx, inst, plugin, dests)
-		if err != nil {
-			return pluginrt.Call{}, nil, err
-		}
 		secretMap[plugin.Meta.OAuth.RefreshTokenSetting] = access
 	}
 
@@ -1290,9 +1469,12 @@ func (s *Store) RuntimeConfig(ctx context.Context, instanceID string) (pluginrt.
 		sockets = append(sockets, as)
 	}
 
-	snap, err := s.RefreshRedactor(ctx)
-	if err != nil {
-		return pluginrt.Call{}, nil, err
+	// The live snapshot is current while the store lock is held: every secret
+	// change installs its new snapshot in the same locked section, and phase
+	// one already rebuilt it outside the lock. Read the newest installed one.
+	snap := s.redactor.Snapshot()
+	if snap == nil {
+		return pluginrt.Call{}, nil, errors.New("plugins: secret redaction snapshot is unavailable")
 	}
 
 	var recordStore pluginrt.RecordStore

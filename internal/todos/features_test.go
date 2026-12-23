@@ -435,6 +435,101 @@ func TestReminders(t *testing.T) {
 	}
 }
 
+// TestReminderClaimRaces covers the claim-before-deliver order of the reminder
+// sweep: the task is already marked sent when the hook runs, a re-arm that
+// lands during the hook survives instead of being overwritten by a stale
+// mark, a failed hook disarms its own claim so the next sweep retries, and
+// the sent-mark leaves updated_at alone so an edit holding the version from
+// before the reminder does not get a spurious conflict.
+func TestReminderClaimRaces(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	var s *Service
+	var fired []string
+	sentDuringHook := map[string]int{}
+	rearmID := "" // task the hook re-arms once, mid-delivery
+	failID := ""  // task whose first delivery fails
+	failOnce := map[string]bool{}
+	s = New(db, Options{
+		Now: func() time.Time { return now },
+		Remind: func(_ context.Context, tk Task) error {
+			fired = append(fired, tk.ID)
+			var sent int
+			if err := db.QueryRowContext(ctx, `SELECT reminder_sent FROM todo_tasks WHERE id = ?`, tk.ID).Scan(&sent); err != nil {
+				return err
+			}
+			sentDuringHook[tk.ID] = sent
+			if tk.ID == rearmID {
+				// A concurrent edit that re-arms the reminder while the hook
+				// is running: the new due time is already due.
+				rearmID = ""
+				newDue := now
+				if _, err := s.UpdateTask(ctx, tk.ID, TaskPatch{DueAt: &newDue}); err != nil {
+					return err
+				}
+			}
+			if tk.ID == failID && !failOnce[tk.ID] {
+				failOnce[tk.ID] = true
+				return errors.New("delivery failed")
+			}
+			return nil
+		},
+	})
+	g, _ := s.CreateGroup(ctx, "G", "")
+	due := now.Add(-time.Hour) // every reminder below is long due
+	ta, _ := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "A", DueAt: due, RemindBefore: 30})
+	tb, _ := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "B", DueAt: due, RemindBefore: 30})
+	tc, _ := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "C", DueAt: due, RemindBefore: 30})
+	beforeB, _ := s.GetTask(ctx, tb.ID)
+	rearmID = ta.ID
+	failID = tc.ID
+
+	if err := s.fireReminders(ctx); err == nil {
+		t.Fatal("the failed delivery must be reported")
+	}
+	// Every hook ran with its task already claimed.
+	for _, id := range []string{ta.ID, tb.ID, tc.ID} {
+		if sentDuringHook[id] != 1 {
+			t.Fatalf("task %s was not claimed before the hook (sent=%d)", id, sentDuringHook[id])
+		}
+	}
+	// The failed delivery disarmed its own claim: still armed.
+	var sent int
+	if err := db.QueryRowContext(ctx, `SELECT reminder_sent FROM todo_tasks WHERE id = ?`, tc.ID).Scan(&sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent != 0 {
+		t.Fatal("failed delivery must stay armed")
+	}
+	// The re-arm that landed during the hook survived: the next sweep fires
+	// the new nudge for A and retries C, but not the already-sent B.
+	if err := s.fireReminders(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	for _, id := range fired {
+		count[id]++
+	}
+	if count[ta.ID] != 2 || count[tb.ID] != 1 || count[tc.ID] != 2 {
+		t.Fatalf("re-arm or retry lost: %v", count)
+	}
+	// The sent-mark did not bump updated_at, so an edit holding the version
+	// from before the reminders still applies instead of conflicting.
+	afterB, _ := s.GetTask(ctx, tb.ID)
+	if !afterB.UpdatedAt.Equal(beforeB.UpdatedAt) {
+		t.Fatalf("sent-mark bumped updated_at: %v -> %v", beforeB.UpdatedAt, afterB.UpdatedAt)
+	}
+	title := "B renamed"
+	if _, err := s.UpdateTask(ctx, tb.ID, TaskPatch{Title: &title, ExpectedUpdatedAt: beforeB.UpdatedAt}); err != nil {
+		t.Fatalf("edit with the pre-reminder version must not conflict: %v", err)
+	}
+}
+
 // TestOwnerPriorityFiltersAndPrereqCount covers the extra list filters and the
 // "x of y done" prerequisite readout.
 func TestOwnerPriorityFiltersAndPrereqCount(t *testing.T) {

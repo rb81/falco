@@ -94,7 +94,8 @@ func (l *Loop) libraryWriteTool(ctx context.Context, name string, raw []byte) (a
 // outcome is uncertain, so it is reported as mutating.
 func libraryWriteFailure(err error) (any, bool, error) {
 	for _, known := range []error{library.ErrInvalid, library.ErrNotText, library.ErrSameContent,
-		library.ErrNotFound, library.ErrTooLarge, library.ErrQuota, library.ErrFull, library.ErrTooManyRequests} {
+		library.ErrNotFound, library.ErrTooLarge, library.ErrQuota, library.ErrFull, library.ErrTooManyRequests,
+		library.ErrRequestTooLarge} {
 		if errors.Is(err, known) {
 			return nil, false, libraryFeedback{err}
 		}

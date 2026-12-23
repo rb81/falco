@@ -88,7 +88,9 @@ func (s *Server) usageOverview(w http.ResponseWriter, r *http.Request) {
 		total = *out.Agent.CostUSD
 	}
 	for _, wk := range ov.Workers {
-		row := workerUsageRow{ID: wk.ID, Goal: wk.Goal, Status: wk.Status, partyUsage: priceParty(wk.Party, own, list)}
+		// The goal is agent-written text, so it is redacted like every other
+		// worker text the API returns.
+		row := workerUsageRow{ID: wk.ID, Goal: s.redact(wk.Goal), Status: wk.Status, partyUsage: priceParty(wk.Party, own, list)}
 		if row.CostUSD != nil {
 			total += *row.CostUSD
 			priced = true

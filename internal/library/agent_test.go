@@ -91,6 +91,57 @@ func TestAgentRefusals(t *testing.T) {
 	}
 }
 
+// TestEditRequestSizeCap checks that a waiting edit request holds at most
+// MaxRequestBytes of proposed text, so MaxPendingDeletes waiting requests
+// cannot bloat the database outside the library quota. A larger proposal is
+// refused whole (never truncated) and leaves any waiting request untouched.
+func TestEditRequestSizeCap(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	user := addReady(t, s, "mine.txt", "user text", "")
+	big := strings.Repeat("a", MaxRequestBytes+1)
+	if _, err := s.EditForAgent(ctx, user.ID, "", big); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("over-cap edit request: %v", err)
+	}
+	if n, _ := s.CountPendingDeletes(ctx); n != 0 {
+		t.Fatalf("refused request left a row: %d", n)
+	}
+	// Exactly at the cap is accepted.
+	ok := strings.Repeat("b", MaxRequestBytes)
+	res, err := s.EditForAgent(ctx, user.ID, "", ok)
+	if err != nil || res.Request == nil {
+		t.Fatalf("at-cap edit request: %+v %v", res, err)
+	}
+	// An over-cap newer proposal is refused and does not replace the waiting one.
+	if _, err := s.EditForAgent(ctx, user.ID, "", big); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("over-cap replacement: %v", err)
+	}
+	if n, _ := s.CountPendingDeletes(ctx); n != 1 {
+		t.Fatalf("pending = %d", n)
+	}
+	// Approving applies the complete stored text.
+	if err := s.ApproveDelete(ctx, res.Request.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, data, _ := s.Original(ctx, user.ID); string(data) != ok {
+		t.Fatalf("approved edit applied %d bytes, want %d", len(data), len(ok))
+	}
+	// Line edits whose resulting text is over the cap are refused too, and
+	// the file stays unchanged. The original is readable before conversion
+	// finishes, so the file does not need to be ready.
+	many := strings.Repeat("x\n", MaxRequestBytes/2+100)
+	big2, _, err := s.Add(ctx, "big.txt", []byte(many), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EditLinesForAgent(ctx, big2.ID, []LineEdit{{Line: 1, Text: "y"}}); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("over-cap line edit request: %v", err)
+	}
+	if _, data, _ := s.Original(ctx, big2.ID); string(data) != many {
+		t.Fatalf("refused line edit changed the file: %d bytes", len(data))
+	}
+}
+
 // TestAgentDuplicateKeepsAuthor checks ownership follows the user: the agent
 // adding a user's bytes does not claim them, and a user adding the agent's
 // bytes takes the file.

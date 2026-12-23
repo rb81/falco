@@ -17,7 +17,7 @@ Pure Go, in memory. It never runs, opens or fetches anything: no macros, no link
 
 The type is decided by the bytes, never by the name. Legacy `.doc`, `.xls`, `.ppt`, password-protected files and scans without a text layer (there is no OCR) are refused with a reason. Headers, footers, comments, notes and images are not read.
 
-Safety caps (fixed, not set by the file): 50 MiB input, 2 MiB of text out, 500 pages, sheets or slides, 10,000 ZIP entries, 64 MiB per expanded part and 256 MiB per file (sizes a ZIP claims are not trusted), 2 GiB total claimed, XML depth 128, 40 million XML tokens, 1,000,000 shared-string entries per spreadsheet, 30 seconds. XML entities are never expanded. A panic in a parser becomes an error. Cell repeat counts in OpenDocument sheets are not expanded.
+Safety caps (fixed, not set by the file): 50 MiB input, 2 MiB of text out, 500 pages, sheets or slides, 10,000 ZIP entries, 64 MiB per expanded part and 256 MiB per file (sizes a ZIP claims are not trusted), 2 GiB total claimed, XML depth 128, 40 million XML tokens, 1,000,000 shared-string entries per spreadsheet, 30 seconds. XML entities are never expanded. A panic in a parser becomes an error. Cell repeat counts in OpenDocument sheets are not expanded. At most 4 files are parsed at once: a parser stuck inside the third-party PDF reader cannot be interrupted mid-call and keeps its slot past the 30-second limit, so a few hostile files can delay later conversions until they finish or Falco restarts, but such parsers cannot accumulate without bound.
 
 Errors: `ErrUnsupported`, `ErrLegacy`, `ErrEncrypted`, `ErrNoText`, `ErrBad`, `ErrTooComplex`. Their text is safe to show.
 
@@ -80,7 +80,7 @@ The chat agent can also change the Library, with three more internal tools (offe
 - `edit_library` (`file_id`, `content`, optional `name`) replaces the whole text of a file, then indexes it again; the old text stays searchable until the new text is ready. For a file the agent added this happens at once. For any other file it files an **edit request** and the file stays unchanged; a newer edit request for the same file replaces the waiting one.
 - `delete_library` (`file_id`) deletes a file the agent added at once. For any other file it files a **deletion request** and the file stays.
 
-Requests appear in the approval dialog (and as a count on the Library link). A deletion offers **Delete the file** or **Keep the file**; an edit shows the start of the proposed text and offers **Apply the edit** (the file keeps its author) or **Keep the file as it is**. A request whose file is already gone is closed on its own. At most 50 waiting requests.
+Requests appear in the approval dialog (and as a count on the Library link). A deletion offers **Delete the file** or **Keep the file**; an edit shows the start of the proposed text and offers **Apply the edit** (the file keeps its author) or **Keep the file as it is**. A request whose file is already gone is closed on its own. At most 50 waiting requests, and an edit request holds at most 1 MiB of proposed text — a larger proposal is refused whole, never truncated — so waiting requests stay a small, fixed budget next to the 2 GiB quota.
 
 Who added a file is stored in `library_files.author` (`user` or `agent`; schema v72); requests (`kind` delete or edit, with the proposed name and text for an edit; schema v73) are in `library_delete_requests`.
 

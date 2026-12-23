@@ -5,13 +5,16 @@
 // in-memory cache, and RuntimeConfig substitutes the current access token
 // under the refresh-token setting's name so the plugin's ordinary secret
 // binding injects a Bearer header. Plugin code never sees a credential, and
-// no provider is named anywhere in this file.
+// no provider is named anywhere in this file. Refreshes run outside the store
+// mutex under a per-instance lock, and each cached access token is tied to
+// the refresh token it was derived from.
 package plugins
 
 import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -21,10 +24,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"falco/internal/httpegress"
 	"falco/internal/pluginrt"
+	"falco/internal/secrets"
 )
 
 // ErrOAuth means the OAuth connection is missing, expired or revoked. The
@@ -38,6 +43,14 @@ const oauthPendingTTL = 10 * time.Minute
 // oauthExpirySkew refreshes an access token this long before it expires.
 const oauthExpirySkew = 60 * time.Second
 
+// oauthTokenTimeout bounds one broker call to the provider token endpoint. It
+// is deliberately short so a hanging endpoint cannot stall the caller for
+// long; the refresh runs outside the store lock, so it never stalls other
+// store operations either. It is a variable so tests can shorten it; tests
+// that change it must not use t.Parallel and must restore it before the test
+// ends.
+var oauthTokenTimeout = 10 * time.Second
+
 // oauthPending is one consent in flight: the PKCE verifier and redirect URI
 // the exchange must reuse, and when the state stops being accepted.
 type oauthPending struct {
@@ -47,10 +60,47 @@ type oauthPending struct {
 	expires     time.Time
 }
 
-// oauthCachedToken is a cached access token with its expiry.
+// oauthCachedToken is a cached access token with its expiry and the hash of
+// the refresh token it was derived from, so a rotated or reconnected account
+// never receives an earlier account's token.
 type oauthCachedToken struct {
-	access string
-	expiry time.Time
+	access      string
+	expiry      time.Time
+	refreshHash [sha256.Size]byte
+}
+
+// oauthRefreshLock serializes the token refreshes of one instance and retires
+// itself once no caller holds or waits for it.
+type oauthRefreshLock struct {
+	mu    sync.Mutex
+	users int
+}
+
+// lockOAuthRefresh takes the per-instance refresh lock and returns a release
+// function. A slow provider endpoint therefore stalls only this instance's
+// refreshes, never another instance's or the whole store.
+func (s *Store) lockOAuthRefresh(instanceID string) func() {
+	s.oauthRefreshMu.Lock()
+	if s.oauthRefreshLocks == nil {
+		s.oauthRefreshLocks = make(map[string]*oauthRefreshLock)
+	}
+	l := s.oauthRefreshLocks[instanceID]
+	if l == nil {
+		l = &oauthRefreshLock{}
+		s.oauthRefreshLocks[instanceID] = l
+	}
+	l.users++
+	s.oauthRefreshMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		s.oauthRefreshMu.Lock()
+		l.users--
+		if l.users == 0 {
+			delete(s.oauthRefreshLocks, instanceID)
+		}
+		s.oauthRefreshMu.Unlock()
+	}
 }
 
 // OAuthStatus reports whether an instance's plugin uses the broker and
@@ -76,22 +126,30 @@ func (s *Store) OAuthStatusOf(inst Instance, plugin Plugin) OAuthStatus {
 }
 
 // resolveOAuthTemplate replaces {setting} placeholders with the instance's
-// setting values. Validation already ensured every placeholder names a
-// declared non-secret setting.
+// setting values. It makes a single pass over the original template: each
+// placeholder is substituted once and substituted values are inserted
+// verbatim, never rescanned, so a value that itself contains braces (a self
+// or mutual reference) cannot spin forever. Validation already ensured every
+// placeholder names a declared non-secret setting.
 func resolveOAuthTemplate(tmpl string, settings map[string]any) string {
-	out := tmpl
+	var b strings.Builder
+	b.Grow(len(tmpl))
+	rest := tmpl
 	for {
-		i := strings.Index(out, "{")
+		i := strings.Index(rest, "{")
 		if i < 0 {
-			return out
+			b.WriteString(rest)
+			return b.String()
 		}
-		j := strings.Index(out[i:], "}")
+		j := strings.Index(rest[i:], "}")
 		if j < 0 {
-			return out
+			b.WriteString(rest)
+			return b.String()
 		}
-		name := out[i+1 : i+j]
-		val, _ := settings[name].(string)
-		out = out[:i] + val + out[i+j+1:]
+		b.WriteString(rest[:i])
+		val, _ := settings[rest[i+1:i+j]].(string)
+		b.WriteString(val)
+		rest = rest[i+j+1:]
 	}
 }
 
@@ -259,34 +317,121 @@ func (s *Store) ExchangeOAuthCode(ctx context.Context, instanceID, redirectURL s
 	if refresh == "" {
 		return fmt.Errorf("%w: the provider returned no refresh token", ErrOAuth)
 	}
-	// Store the refresh token through the normal settings path so validation,
-	// encryption and redaction all apply. The update carries the instance's
-	// current plain settings too, because validation checks the complete set.
-	update := map[string]any{plugin.Meta.OAuth.RefreshTokenSetting: refresh}
-	for k, v := range inst.Settings {
-		update[k] = v
-	}
-	if _, err := s.UpdateSettings(ctx, instanceID, update, nil, nil, nil); err != nil {
+	// Store the refresh token through a secret-only update, so validation,
+	// encryption and redaction all apply without rewriting the instance's
+	// other settings: an edit made while the exchange was in flight is never
+	// reverted by this write.
+	if err := s.storeOAuthRefreshToken(ctx, instanceID, plugin, refresh); err != nil {
 		return fmt.Errorf("store oauth refresh token: %w", err)
 	}
-	s.cacheOAuthToken(instanceID, resp)
+	s.cacheOAuthToken(instanceID, resp, sha256.Sum256([]byte(refresh)))
 	return nil
 }
 
-// ensureOAuthToken returns a valid access token for an instance, refreshing
-// when the cached one is missing or near expiry. Called from RuntimeConfig
-// with the store lock held, so it must not take s.mu.
-func (s *Store) ensureOAuthToken(ctx context.Context, inst Instance, plugin Plugin, dests []pluginrt.ApprovedDestination) (string, error) {
-	o := plugin.Meta.OAuth
-	s.oauthMu.Lock()
-	defer s.oauthMu.Unlock()
-	if tok, ok := s.oauthTokens[inst.ID]; ok && time.Now().Before(tok.expiry) {
-		return tok.access, nil
+// storeOAuthRefreshToken saves a refresh token from a completed code exchange
+// under the instance's refresh-token setting. Unlike UpdateSettings it changes
+// no other setting or secret, so a settings edit made while the exchange was
+// in flight is never reverted; the complete settings set is still validated
+// and the redactor limits still apply before the change commits. The instance
+// must still be on the plugin the exchange ran for.
+func (s *Store) storeOAuthRefreshToken(ctx context.Context, instanceID string, plugin Plugin, refresh string) error {
+	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
+	if err != nil {
+		return err
 	}
+	defer release()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inst, err := s.getInstanceLocked(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	if inst.PluginID != plugin.ID || inst.PluginVersion != plugin.Version {
+		return fmt.Errorf("%w: the instance changed during the exchange; start the connection again", ErrConflict)
+	}
+	current, err := s.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+	if err != nil {
+		return err
+	}
+	if current.Meta.OAuth == nil {
+		return fmt.Errorf("%w: plugin does not use oauth", ErrInvalid)
+	}
+	name := current.Meta.OAuth.RefreshTokenSetting
+	// Validate the complete set: the current plain settings and the current
+	// secrets with the new refresh token substituted.
+	merged := make(map[string]any, len(inst.Settings)+len(inst.ConfiguredSecrets)+1)
+	for k, v := range inst.Settings {
+		merged[k] = v
+	}
+	for _, secretName := range inst.ConfiguredSecrets {
+		if secretName == name {
+			continue
+		}
+		raw, err := s.secrets.Get(ctx, secretScope(instanceID), secretName)
+		if err != nil {
+			return fmt.Errorf("read existing secret: %w", err)
+		}
+		merged[secretName] = string(raw)
+	}
+	merged[name] = refresh
+	if err := current.Meta.ValidateSettings(merged); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if err := s.validateCandidateSecrets(ctx, instanceID, map[string]string{name: refresh}, nil); err != nil {
+		return err
+	}
+	return s.commitWithRedactor(ctx, func(tx *sql.Tx, sec *secrets.Store) error {
+		if sec == nil {
+			return fmt.Errorf("%w: secrets store is required for secret settings", ErrInvalid)
+		}
+		if err := sec.Set(ctx, secretScope(instanceID), name, []byte(refresh)); err != nil {
+			return fmt.Errorf("store oauth refresh token: %w", err)
+		}
+		return nil
+	})
+}
+
+// ensureOAuthToken returns a valid access token for an instance, refreshing
+// when the cached one is missing, near expiry, or derived from a different
+// refresh token than the one currently stored. It runs without the store
+// lock: the network call happens under a per-instance lock only, and the
+// store-wide oauthMu is never held across it, so a slow provider endpoint
+// stalls this instance's calls and never the whole store. It returns the
+// token together with the hash of the refresh token it was derived from, so
+// the caller can verify the account has not changed since.
+func (s *Store) ensureOAuthToken(ctx context.Context, inst Instance, plugin Plugin, dests []pluginrt.ApprovedDestination) (string, [sha256.Size]byte, error) {
+	o := plugin.Meta.OAuth
 	refresh := s.oauthSecret(ctx, inst.ID, o.RefreshTokenSetting)
 	if refresh == "" {
-		return "", fmt.Errorf("%w: the account is not connected", ErrOAuth)
+		return "", [sha256.Size]byte{}, fmt.Errorf("%w: the account is not connected", ErrOAuth)
 	}
+	hash := sha256.Sum256([]byte(refresh))
+	// Fast path: a cached token that is still valid and was derived from the
+	// currently stored refresh token needs no lock and no network call.
+	s.oauthMu.Lock()
+	if tok, ok := s.oauthTokens[inst.ID]; ok && time.Now().Before(tok.expiry) && tok.refreshHash == hash {
+		s.oauthMu.Unlock()
+		return tok.access, hash, nil
+	}
+	s.oauthMu.Unlock()
+
+	// Slow path: one refresh per instance at a time.
+	release := s.lockOAuthRefresh(inst.ID)
+	defer release()
+	// Re-read the refresh token and re-check the cache: the account may have
+	// been reconnected, or another call may have refreshed, while we waited.
+	refresh = s.oauthSecret(ctx, inst.ID, o.RefreshTokenSetting)
+	if refresh == "" {
+		return "", [sha256.Size]byte{}, fmt.Errorf("%w: the account is not connected", ErrOAuth)
+	}
+	hash = sha256.Sum256([]byte(refresh))
+	s.oauthMu.Lock()
+	if tok, ok := s.oauthTokens[inst.ID]; ok && time.Now().Before(tok.expiry) && tok.refreshHash == hash {
+		s.oauthMu.Unlock()
+		return tok.access, hash, nil
+	}
+	s.oauthMu.Unlock()
+
 	params := url.Values{}
 	params.Set("grant_type", "refresh_token")
 	params.Set("refresh_token", refresh)
@@ -296,16 +441,22 @@ func (s *Store) ensureOAuthToken(ctx context.Context, inst Instance, plugin Plug
 	}
 	resp, err := s.oauthTokenRequest(ctx, inst, plugin, params, dests)
 	if err != nil {
+		s.oauthMu.Lock()
 		delete(s.oauthTokens, inst.ID)
-		return "", err
+		s.oauthMu.Unlock()
+		return "", [sha256.Size]byte{}, err
 	}
 	access, _ := resp["access_token"].(string)
 	if access == "" {
+		s.oauthMu.Lock()
 		delete(s.oauthTokens, inst.ID)
-		return "", fmt.Errorf("%w: the provider returned no access token", ErrOAuth)
+		s.oauthMu.Unlock()
+		return "", [sha256.Size]byte{}, fmt.Errorf("%w: the provider returned no access token", ErrOAuth)
 	}
-	s.cacheOAuthTokenLocked(inst.ID, resp)
-	return access, nil
+	s.oauthMu.Lock()
+	s.cacheOAuthTokenLocked(inst.ID, resp, hash)
+	s.oauthMu.Unlock()
+	return access, hash, nil
 }
 
 // oauthSecret reads one secret setting of an instance, empty when unset.
@@ -320,15 +471,16 @@ func (s *Store) oauthSecret(ctx context.Context, instanceID, name string) string
 	return string(raw)
 }
 
-// cacheOAuthToken stores a fresh access token from a token response.
-func (s *Store) cacheOAuthToken(instanceID string, resp map[string]any) {
+// cacheOAuthToken stores a fresh access token from a token response, tied to
+// the hash of the refresh token it was derived from.
+func (s *Store) cacheOAuthToken(instanceID string, resp map[string]any, refreshHash [sha256.Size]byte) {
 	s.oauthMu.Lock()
 	defer s.oauthMu.Unlock()
-	s.cacheOAuthTokenLocked(instanceID, resp)
+	s.cacheOAuthTokenLocked(instanceID, resp, refreshHash)
 }
 
 // cacheOAuthTokenLocked stores a token response; the caller holds oauthMu.
-func (s *Store) cacheOAuthTokenLocked(instanceID string, resp map[string]any) {
+func (s *Store) cacheOAuthTokenLocked(instanceID string, resp map[string]any, refreshHash [sha256.Size]byte) {
 	access, _ := resp["access_token"].(string)
 	if access == "" {
 		return
@@ -339,7 +491,9 @@ func (s *Store) cacheOAuthTokenLocked(instanceID string, resp map[string]any) {
 	}
 	expiry := time.Now().Add(ttl - oauthExpirySkew)
 	if !expiry.After(time.Now()) {
-		expiry = time.Now().Add(time.Minute)
+		// The token lives shorter than the refresh skew; cache it only until
+		// it actually expires, never longer.
+		expiry = time.Now().Add(ttl)
 	}
 	// Bound the cache: one entry per instance, drop the oldest when full.
 	if len(s.oauthTokens) >= 256 {
@@ -352,7 +506,7 @@ func (s *Store) cacheOAuthTokenLocked(instanceID string, resp map[string]any) {
 		}
 		delete(s.oauthTokens, oldest)
 	}
-	s.oauthTokens[instanceID] = oauthCachedToken{access: access, expiry: expiry}
+	s.oauthTokens[instanceID] = oauthCachedToken{access: access, expiry: expiry, refreshHash: refreshHash}
 }
 
 // oauthTokenRequest POSTs a form to the provider token endpoint through an
@@ -392,7 +546,7 @@ func (s *Store) oauthTokenRequest(ctx context.Context, inst Instance, plugin Plu
 		return nil, fmt.Errorf("%w: the token endpoint is not an approved destination", ErrOAuth)
 	}
 	client, err := httpegress.NewWithOptions(destinations, httpegress.Options{
-		AllowPrivate: allowPrivate, AllowInsecureHTTP: allowInsecure, RequestTimeout: 30 * time.Second,
+		AllowPrivate: allowPrivate, AllowInsecureHTTP: allowInsecure, RequestTimeout: oauthTokenTimeout,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrOAuth, err)

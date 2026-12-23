@@ -41,6 +41,13 @@ const (
 // MaxPendingDeletes bounds the requests (deletions and edits) waiting for the user.
 const MaxPendingDeletes = 50
 
+// MaxRequestBytes caps the proposed text one waiting edit request may hold.
+// Without it, each of the MaxPendingDeletes waiting requests could store up to
+// MaxFileBytes in library_delete_requests.content, outside the library quota;
+// with it they hold at most 50 MiB together. A larger proposal is refused
+// whole, never truncated, so an approved edit always applies complete text.
+const MaxRequestBytes = 1 << 20
+
 // Agent-side errors. Their text is safe to show the agent.
 var (
 	// ErrNotText means agent-written content is not plain text.
@@ -49,6 +56,9 @@ var (
 	ErrSameContent = errors.New("library: another file already has exactly this content")
 	// ErrTooManyRequests means too many deletions are waiting for the user.
 	ErrTooManyRequests = errors.New("library: too many changes are waiting for the user's approval")
+	// ErrRequestTooLarge means the proposed text is too big to hold in a
+	// waiting edit request.
+	ErrRequestTooLarge = errors.New("library: the proposed text is over the 1 MiB edit-request limit")
 )
 
 // ChangeRequest is a deletion or an edit the agent asked for.
@@ -172,8 +182,13 @@ func (s *Store) EditForAgent(ctx context.Context, id, name, text string) (AgentE
 
 // fileEditRequest files (or replaces) the pending edit request for a file the
 // agent did not add, holding the proposed name and text for the owner. One
-// request per file; a newer one replaces the older.
+// request per file; a newer one replaces the older. The proposed text is
+// capped at MaxRequestBytes so waiting requests stay inside a small, fixed
+// budget next to the library quota; a larger proposal is refused whole.
 func (s *Store) fileEditRequest(ctx context.Context, f File, name string, data []byte) (AgentEditResult, error) {
+	if len(data) > MaxRequestBytes {
+		return AgentEditResult{}, ErrRequestTooLarge
+	}
 	if err := s.sweepRequests(ctx); err != nil {
 		return AgentEditResult{}, err
 	}

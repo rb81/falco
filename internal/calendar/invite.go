@@ -162,13 +162,23 @@ func (c *Client) findRoute(ctx context.Context, inst plugins.Instance, st Settin
 // before deciding, so a server that names the account only at its root, or a
 // settings change, does not orphan events the integration itself created.
 func (c *Client) ownsEvent(ctx context.Context, inst plugins.Instance, st Settings, ev Event) bool {
-	if ev.Organizer == "" {
-		return true
-	}
 	if st.ServerSends == SendsUnknown || st.Organizer == "" {
 		if _, _, err := c.probe(ctx, inst); err == nil {
 			st, _ = c.Settings(ctx, inst.ID)
 		}
+	}
+	if ev.Organizer == "" {
+		// The reply names no organizer, so the comparisons below cannot
+		// verify ownership. A server that sends the invitations itself is
+		// trusted as the authority (it enforces organizer-only attendee
+		// changes); otherwise the event counts as the user's own only when
+		// the integration verifiably created it. On the mail route Falco
+		// would otherwise mail the attendee list of a meeting it cannot
+		// verify the user organizes.
+		if st.ServerSends == SendsYes {
+			return true
+		}
+		return c.wasCreated(ctx, inst.ID, ev.ID)
 	}
 	if st.ServerSends == SendsYes && st.Organizer == "" {
 		// The server sends invitations itself and rejects attendee changes on
@@ -185,6 +195,38 @@ func (c *Client) ownsEvent(ctx context.Context, inst plugins.Instance, st Settin
 		}
 	}
 	return false
+}
+
+// markCreated records that the integration created an event, so the ownership
+// check can verify it later even when the server stores no ORGANIZER for it.
+func (c *Client) markCreated(ctx context.Context, instanceID, eventID string) {
+	if c.opts.DB == nil || eventID == "" {
+		return
+	}
+	_, _ = c.opts.DB.ExecContext(ctx, `INSERT INTO calendar_created_events(instance_id, event_id, created_at) VALUES (?, ?, ?)
+		ON CONFLICT(instance_id, event_id) DO NOTHING`, instanceID, eventID, nowText(time.Now()))
+}
+
+// wasCreated reports whether the integration created the event (recorded when
+// it was created). It is the proof of ownership for an event whose server
+// reply names no ORGANIZER.
+func (c *Client) wasCreated(ctx context.Context, instanceID, eventID string) bool {
+	if c.opts.DB == nil {
+		return false
+	}
+	var one int
+	err := c.opts.DB.QueryRowContext(ctx, `SELECT 1 FROM calendar_created_events WHERE instance_id = ? AND event_id = ?`,
+		instanceID, eventID).Scan(&one)
+	return err == nil
+}
+
+// forgetCreated drops the creation mark of an event, so a server that reuses
+// a deleted event's id does not inherit its ownership.
+func (c *Client) forgetCreated(ctx context.Context, instanceID, eventID string) {
+	if c.opts.DB == nil {
+		return
+	}
+	_, _ = c.opts.DB.ExecContext(ctx, `DELETE FROM calendar_created_events WHERE instance_id = ? AND event_id = ?`, instanceID, eventID)
 }
 
 // gate checks attendees against the contact book. It returns the addresses
@@ -397,7 +439,10 @@ func (c *Client) runHeld(ctx context.Context, a Action) {
 		err = ErrDisabled
 	}
 	if err == nil {
-		err = c.checkLevel(inst, a.Tool)
+		// Re-check the stored tool approval like Execute does on a direct
+		// call: the user approving the held action approves that one action,
+		// but a revoked approval or lowered level still stops it.
+		err = c.checkCurrentApproved(ctx, inst, a.Tool)
 	}
 	var res any
 	if err == nil {

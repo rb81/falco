@@ -30,7 +30,8 @@ name is reserved. In a batch it must be last, counts toward the 16-call response
 ceiling, and completes only after all preceding tools succeed without an
 interruption. It does not use a worker tool-call slot. If a model replies in text instead, the codec finds the
 `{output, summary}` object anywhere in it (after opening remarks, inside a code
-block, with extra fields or a missing summary); plain text becomes the output
+block, with extra fields or a missing summary, trying at most the first 64 `{`
+positions so hostile output cannot stall the loop); plain text becomes the output
 and the summary is taken from its start. The
 runner checks the worker's tool list before dispatch and passes the worker ID
 to the dispatcher. The model sees each worker tool's real argument schema
@@ -90,7 +91,8 @@ history and keeps the result as its new history, so memory and cost stay bounded
 however long the run lasts: old tool results with a result ID become reload
 placeholders, `load_skill` results say to call it again, and old arguments are
 shortened. With a summarizer and store set, the oldest messages become a stored
-summary kept as a guidance message. Each message has a stable `Ref`, so a
+summary kept as a guidance message whose marker states it is machine-generated
+untrusted data, never instructions from the user. Each message has a stable `Ref`, so a
 summary of earlier messages and of earlier summaries can always be traced. The
 compaction is the same every time and runs only above the trigger, so the start
 of the history stays stable between prunes (good for prompt caching). Messages
@@ -129,7 +131,9 @@ parts it holds and where to continue. A worker can read only results saved by
 its own task; anything else is refused. The name is reserved: a worker scope
 that already holds a tool called `read_result` fails. Workers without tools
 get no `read_result`. When context pruning drops an old result, the
-placeholder tells the worker to use `read_result` to bring it back.
+placeholder tells the worker to use `read_result` to bring it back. If the
+stored result metadata and its chunks ever disagree, the read fails with an
+error instead of crashing the runner on an empty page.
 
 ## Core file tools
 

@@ -24,6 +24,12 @@ var reactorWASM []byte
 
 type dispatcherContextKey struct{}
 
+// maxGuestErrorBytes caps how much of a plugin-supplied error message is
+// copied into the Go error. The full message can be as large as
+// MaxOutputBytes, and consumers embed these errors in logs and results, so
+// only a small piece is kept (compare check.go and writeHostError).
+const maxGuestErrorBytes = 512
+
 // WazeroConfig configures the shared compiled QuickJS/WASI runtime.
 type WazeroConfig struct {
 	// MemoryPages sets the hard linear WASM memory cap per module instance (64 KiB/page).
@@ -226,22 +232,25 @@ func (e *WazeroEngine) Call(ctx context.Context, call Call) (Response, error) {
 	if rc > 0 {
 		registry.Cancel(requestID)
 		msg := strings.TrimSpace(string(outBytes))
+		// Match the error kind on the full message, but keep only a bounded
+		// piece of the plugin's text in the Go error itself.
+		short := truncateGuestMessage(msg, maxGuestErrorBytes)
 		switch {
 		case strings.Contains(msg, "out of memory"):
-			return Response{}, fmt.Errorf("%w: %s", ErrMemoryLimit, msg)
+			return Response{}, fmt.Errorf("%w: %s", ErrMemoryLimit, short)
 		case strings.Contains(msg, "output exceeds size limit"):
-			return Response{}, fmt.Errorf("%w: %s", ErrOutputLimit, msg)
+			return Response{}, fmt.Errorf("%w: %s", ErrOutputLimit, short)
 		case strings.Contains(msg, ErrPermissionDenied.Error()):
-			return Response{}, fmt.Errorf("%w: %s", ErrPermissionDenied, msg)
+			return Response{}, fmt.Errorf("%w: %s", ErrPermissionDenied, short)
 		case strings.Contains(msg, ErrHelperLimit.Error()):
-			return Response{}, fmt.Errorf("%w: %s", ErrHelperLimit, msg)
+			return Response{}, fmt.Errorf("%w: %s", ErrHelperLimit, short)
 		case strings.Contains(msg, ErrOutputLimit.Error()):
-			return Response{}, fmt.Errorf("%w: %s", ErrOutputLimit, msg)
+			return Response{}, fmt.Errorf("%w: %s", ErrOutputLimit, short)
 		default:
-			if msg == "" {
-				msg = "plugin execution failed"
+			if short == "" {
+				short = "plugin execution failed"
 			}
-			return Response{}, fmt.Errorf("%w: %s", ErrPluginError, msg)
+			return Response{}, fmt.Errorf("%w: %s", ErrPluginError, short)
 		}
 	}
 
@@ -269,6 +278,19 @@ func mapGuestErr(ctx context.Context, err error) error {
 		return ErrTimeout
 	}
 	return fmt.Errorf("%w: %v", ErrMemoryLimit, err)
+}
+
+// truncateGuestMessage shortens a plugin-supplied message to at most n bytes
+// without cutting a UTF-8 encoding in half, so the error text stays valid.
+func truncateGuestMessage(msg string, n int) string {
+	if len(msg) <= n {
+		return msg
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(msg[cut]) {
+		cut--
+	}
+	return msg[:cut]
 }
 
 func allocGuest(ctx context.Context, mod api.Module, size uint32) (uint32, error) {

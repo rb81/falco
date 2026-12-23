@@ -5,6 +5,7 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,14 @@ import (
 // todosServer builds a Server with a To-dos service on a fresh database.
 func todosServer(t *testing.T) (*Server, *http.ServeMux) {
 	t.Helper()
+	s, m, _ := todosServerDB(t)
+	return s, m
+}
+
+// todosServerDB is todosServer and also returns the database, for tests that
+// need to break storage on purpose.
+func todosServerDB(t *testing.T) (*Server, *http.ServeMux, *sql.DB) {
+	t.Helper()
 	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "f.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +37,7 @@ func todosServer(t *testing.T) (*Server, *http.ServeMux) {
 	s := &Server{d: Deps{Todos: todos.New(db, todos.Options{Content: content.New(db)})}}
 	m := http.NewServeMux()
 	s.todosRoutes(m)
-	return s, m
+	return s, m, db
 }
 
 // todoCall sends a JSON request and returns the code and body.
@@ -337,6 +346,63 @@ func TestTodosBulk(t *testing.T) {
 	b, _ := json.Marshal(map[string]any{"action": "archive", "ids": many})
 	if code, _ := todoCall(m, "POST", "/api/todos/tasks/bulk", string(b)); code != 400 {
 		t.Fatalf("bulk id cap: %d", code)
+	}
+}
+
+// TestTodosBulkErrorText checks the per-id failure messages of the bulk
+// endpoint: known problems keep their corrective text, an unknown id says so,
+// and an internal storage failure never leaks its raw error text.
+func TestTodosBulkErrorText(t *testing.T) {
+	_, m, db := todosServerDB(t)
+	code, body := todoCall(m, "POST", "/api/todos/groups", `{"name":"G"}`)
+	gid := idOf(t, body)
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"a"}`)
+	if code != 201 {
+		t.Fatalf("setup task: %d %s", code, body)
+	}
+	tid := idOf(t, body)
+	unknown := strings.Repeat("f", 32)
+
+	// One good id, one unknown id, one malformed id: each failure says what
+	// happened without internal details.
+	code, body = todoCall(m, "POST", "/api/todos/tasks/bulk",
+		`{"action":"archive","ids":["`+tid+`","`+unknown+`","xyz"]}`)
+	if code != 200 || !strings.Contains(body, `"done":1`) {
+		t.Fatalf("bulk archive: %d %s", code, body)
+	}
+	var reply struct {
+		Failed []struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(body), &reply); err != nil || len(reply.Failed) != 2 {
+		t.Fatalf("failed list: %s", body)
+	}
+	if reply.Failed[0].ID != unknown || reply.Failed[0].Error != "no such task" {
+		t.Fatalf("unknown id message: %+v", reply.Failed[0])
+	}
+	if reply.Failed[1].ID != "xyz" || !strings.Contains(reply.Failed[1].Error, "invalid") {
+		t.Fatalf("invalid id keeps its corrective message: %+v", reply.Failed[1])
+	}
+
+	// With storage broken, the failure text is fixed and carries no raw
+	// storage error.
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, body = todoCall(m, "POST", "/api/todos/tasks/bulk", `{"action":"archive","ids":["`+tid+`"]}`)
+	if code != 200 || !strings.Contains(body, `"done":0`) {
+		t.Fatalf("bulk with broken storage: %d %s", code, body)
+	}
+	if err := json.Unmarshal([]byte(body), &reply); err != nil || len(reply.Failed) != 1 {
+		t.Fatalf("failed list: %s", body)
+	}
+	if reply.Failed[0].Error != "the to-do list could not complete that" {
+		t.Fatalf("internal error leaked: %q", reply.Failed[0].Error)
+	}
+	if strings.Contains(reply.Failed[0].Error, "sql") || strings.Contains(reply.Failed[0].Error, "database") {
+		t.Fatalf("raw storage error leaked: %q", reply.Failed[0].Error)
 	}
 }
 

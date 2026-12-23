@@ -56,8 +56,8 @@ func TestV77TodosRecurringColumns(t *testing.T) {
 		if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 			t.Fatal(err)
 		}
-		if version != 77 {
-			t.Fatalf("user_version = %d, want 77", version)
+		if version != CurrentSchemaVersion {
+			t.Fatalf("user_version = %d, want %d", version, CurrentSchemaVersion)
 		}
 		if err := db.Close(); err != nil {
 			t.Fatal(err)

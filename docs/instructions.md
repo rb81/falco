@@ -26,7 +26,12 @@ personality or general instructions.
 Create a store with `instructions.New(db)` using a database opened through
 `storage.Open`. `Get` returns both values; `SetPersonality` and
 `SetGeneralInstructions` update one value each, so concurrent edits to
-different fields do not overwrite each other. The database and its lifetime
+different fields do not overwrite each other. `SaveAll` validates and saves
+both texts, the profile and the timezone with location in one transaction, so
+the settings page's single save changes everything or nothing. A value that
+fails validation, or a write that fails before the commit, rolls back and
+leaves every value unchanged; only a failure of the commit itself leaves the
+outcome uncertain, as with any database commit. The database and its lifetime
 remain caller-owned.
 
 `GetProfile` and `SetProfile` store the agent's name (80 bytes at most) and

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"falco/internal/inference"
+	"falco/internal/redact"
 	"falco/internal/usage"
 
 	_ "modernc.org/sqlite"
@@ -71,7 +73,12 @@ func TestUsageOverviewEndpoint(t *testing.T) {
 	}
 	_ = st.Record(context.Background(), "c", "", "m", 10, 5)
 	_ = st.Record(context.Background(), "c", "w1", "m", 7, 3)
+	red, err := redact.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.d.Usage = st
+	s.d.Redactor = func() *redact.Redactor { return red }
 	rec = httptest.NewRecorder()
 	s.usageOverview(rec, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
 	var got struct {
@@ -83,6 +90,62 @@ func TestUsageOverviewEndpoint(t *testing.T) {
 	}
 	if got.Agent.Input != 10 || got.Agent.ToolCalls != 1 || len(got.Workers) != 1 || got.Workers[0].Goal != "look up" || got.Workers[0].Output != 3 {
 		t.Fatalf("reply: %s", rec.Body)
+	}
+}
+
+// TestUsageOverviewRedactsWorkerGoal checks that a worker goal quoting a known
+// secret never reaches the reply in clear text, and that a missing redactor
+// withholds the goal instead of showing it raw.
+func TestUsageOverviewRedactsWorkerGoal(t *testing.T) {
+	newServer := func(t *testing.T, red *redact.Redactor) *Server {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = db.Close() })
+		for _, q := range []string{
+			`CREATE TABLE conversation_turns (id INTEGER PRIMARY KEY, kind TEXT)`,
+			`CREATE TABLE workers (queue_order INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, goal TEXT, status TEXT)`,
+			`CREATE TABLE worker_call_logs (id INTEGER PRIMARY KEY, worker_id TEXT, kind TEXT)`,
+			`INSERT INTO workers(id, goal, status) VALUES ('w1', 'mail the hunter2 password', 'completed')`,
+		} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st, err := usage.New(context.Background(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = st.Record(context.Background(), "c", "w1", "m", 7, 3)
+		s := &Server{d: Deps{Usage: st}}
+		s.d.Redactor = func() *redact.Redactor { return red }
+		return s
+	}
+	goalOf := func(t *testing.T, s *Server) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.usageOverview(rec, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
+		var got struct {
+			Workers []workerUsageRow `json:"workers"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Workers) != 1 {
+			t.Fatalf("reply: %d %s", rec.Code, rec.Body)
+		}
+		return got.Workers[0].Goal
+	}
+
+	red, err := redact.New([]string{"hunter2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if goal := goalOf(t, newServer(t, red)); strings.Contains(goal, "hunter2") || !strings.Contains(goal, redact.Marker) {
+		t.Fatalf("secret goal not redacted: %q", goal)
+	}
+	if goal := goalOf(t, newServer(t, nil)); goal != withheld {
+		t.Fatalf("goal without a redactor must be withheld, got %q", goal)
 	}
 }
 

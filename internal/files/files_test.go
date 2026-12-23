@@ -270,6 +270,9 @@ func TestValidateArgumentsRejectsPathsAndMalformedRequests(t *testing.T) {
 		"trailing value":          `{"file_id":"` + id + `"} {}`,
 		"traversal name":          `{"name":"../outside","text":"x"}`,
 		"separator name":          `{"name":"dir\\file","text":"x"}`,
+		"bidi override name":      `{"name":"report\u202Etxt.pdf","text":"x"}`,
+		"zero-width name":         `{"name":"a\u200Bb.txt","text":"x"}`,
+		"c1 control name":         `{"name":"a\u0085b.txt","text":"x"}`,
 		"invalid page size":       `{"limit":101}`,
 		"invalid offset":          `{"file_id":"` + id + `","offset":-1}`,
 		"no continuation version": `{"file_id":"` + id + `","offset":1}`,
@@ -300,6 +303,27 @@ func TestValidateArgumentsRejectsPathsAndMalformedRequests(t *testing.T) {
 	}
 	if err := ValidateArguments(OpWriteFile, []byte(fmt.Sprintf(`{"name":"x","text":%q}`, strings.Repeat("x", MaxWriteBytes+1)))); err == nil {
 		t.Fatal("oversized text was accepted")
+	}
+}
+
+// TestHasControlRejectsDeceptiveInvisibleCharacters verifies display-bound strings refuse bidi overrides, zero-width format marks and C1 controls.
+func TestHasControlRejectsDeceptiveInvisibleCharacters(t *testing.T) {
+	for _, value := range []string{
+		"report\u202Etxt.pdf", // right-to-left override
+		"report\u202Dtxt.pdf", // left-to-right override
+		"a\u200Bb.txt",        // zero-width space
+		"a\u2066b.txt",        // left-to-right isolate
+		"a\u0085b.txt",        // C1 next-line control
+		"a\uFEFFb.txt",        // zero-width no-break space
+	} {
+		if !hasControl(value) {
+			t.Fatalf("hasControl(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{"plain.txt", "unicode-\u00E9.txt", "emoji-\U0001F600.txt", "a b.txt"} {
+		if hasControl(value) {
+			t.Fatalf("hasControl(%q) = true, want false", value)
+		}
 	}
 }
 
@@ -380,6 +404,9 @@ func TestValidateOutputRejectsMalformedReplies(t *testing.T) {
 		"truncated without cursor": `{"protocol_version":1,"items":[],"truncated":true}`,
 		"unpaired unicode":         `{"protocol_version":1,"items":[{"locator":"x","name":"\ud800","kind":"file"}],"truncated":false}`,
 		"traversal name":           `{"protocol_version":1,"items":[{"locator":"x","name":"../outside","kind":"file"}],"truncated":false}`,
+		"bidi override name":       `{"protocol_version":1,"items":[{"locator":"x","name":"report\u202Etxt.pdf","kind":"file"}],"truncated":false}`,
+		"zero-width name":          `{"protocol_version":1,"items":[{"locator":"x","name":"a\u200Bb.txt","kind":"file"}],"truncated":false}`,
+		"c1 control name":          `{"protocol_version":1,"items":[{"locator":"x","name":"a\u0085b.txt","kind":"file"}],"truncated":false}`,
 		"too many items": fmt.Sprintf(`{"protocol_version":1,"items":[%s],"truncated":false}`,
 			strings.TrimSuffix(strings.Repeat(`{"locator":"id","name":"a","kind":"file"},`, MaxListLimit+1), ",")),
 	} {

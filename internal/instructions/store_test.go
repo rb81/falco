@@ -193,3 +193,137 @@ func TestUserContextRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestSaveAllIsAtomic checks that SaveAll saves the four values together and
+// that a rejected save changes nothing, not even the fields that were valid.
+func TestSaveAllIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "all.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := New(db)
+
+	seedSettings := Settings{Personality: "Calm.", GeneralInstructions: "Be brief."}
+	seedProfile := Profile{Name: "Ada", Description: "Helper"}
+	seedContext := nowctx.Settings{Timezone: "Europe/London", Location: "Leeds, UK"}
+	if err := store.SaveAll(ctx, seedSettings, seedProfile, seedContext); err != nil {
+		t.Fatal(err)
+	}
+	// A valid save replaces all four values.
+	wantSettings := Settings{Personality: "Curious.", GeneralInstructions: "Show work."}
+	wantProfile := Profile{Name: "Grace", Description: "Reviewer"}
+	wantContext := nowctx.Settings{Timezone: "Europe/Berlin", Location: "Berlin, DE"}
+	if err := store.SaveAll(ctx, wantSettings, wantProfile, wantContext); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := store.Get(ctx); st != wantSettings {
+		t.Fatalf("settings: %#v", st)
+	}
+	if p, _ := store.GetProfile(ctx); p != wantProfile {
+		t.Fatalf("profile: %#v", p)
+	}
+	if c, _ := store.GetContext(ctx); c != wantContext {
+		t.Fatalf("context: %#v", c)
+	}
+
+	// Each bad value is refused and leaves every field at its saved value.
+	bad := []struct {
+		name     string
+		settings Settings
+		profile  Profile
+		context  nowctx.Settings
+	}{
+		{"personality", Settings{Personality: "a\x00b", GeneralInstructions: "Show work."}, wantProfile, wantContext},
+		{"general", Settings{Personality: "Curious.", GeneralInstructions: strings.Repeat("x", MaxGeneralInstructionsBytes+1)}, wantProfile, wantContext},
+		{"profile", wantSettings, Profile{Name: strings.Repeat("x", MaxNameBytes+1)}, wantContext},
+		{"context", wantSettings, wantProfile, nowctx.Settings{Timezone: "Mars/Base"}},
+	}
+	for _, b := range bad {
+		if err := store.SaveAll(ctx, b.settings, b.profile, b.context); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: accepted: %v", b.name, err)
+		}
+		if st, _ := store.Get(ctx); st != wantSettings {
+			t.Errorf("%s: settings changed to %#v", b.name, st)
+		}
+		if p, _ := store.GetProfile(ctx); p != wantProfile {
+			t.Errorf("%s: profile changed to %#v", b.name, p)
+		}
+		if c, _ := store.GetContext(ctx); c != wantContext {
+			t.Errorf("%s: context changed to %#v", b.name, c)
+		}
+	}
+}
+
+// TestSaveAllRollsBackMidTransaction forces a write failure on the LAST table
+// inside SaveAll (a SQLite trigger that aborts user_context writes) and checks
+// that the earlier writes of the same call are rolled back, not persisted.
+// An implementation that only validated first but wrote without a transaction
+// would leave the new personality, general text and profile behind.
+func TestSaveAllRollsBackMidTransaction(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "tx.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := New(db)
+
+	seedSettings := Settings{Personality: "Calm.", GeneralInstructions: "Be brief."}
+	seedProfile := Profile{Name: "Ada", Description: "Helper"}
+	seedContext := nowctx.Settings{Timezone: "Europe/London", Location: "Leeds, UK"}
+	if err := store.SaveAll(ctx, seedSettings, seedProfile, seedContext); err != nil {
+		t.Fatal(err)
+	}
+
+	// Any write to user_context fails, no matter whether the upsert takes the
+	// insert or the update path.
+	for _, q := range []string{
+		`CREATE TRIGGER fail_context_ins BEFORE INSERT ON user_context BEGIN SELECT RAISE(ABORT, 'forced context failure'); END`,
+		`CREATE TRIGGER fail_context_upd BEFORE UPDATE ON user_context BEGIN SELECT RAISE(ABORT, 'forced context failure'); END`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	newSettings := Settings{Personality: "Curious.", GeneralInstructions: "Show work."}
+	newProfile := Profile{Name: "Grace", Description: "Reviewer"}
+	newContext := nowctx.Settings{Timezone: "Europe/Berlin", Location: "Berlin, DE"}
+	err = store.SaveAll(ctx, newSettings, newProfile, newContext)
+	if err == nil {
+		t.Fatal("SaveAll succeeded despite the aborting trigger")
+	}
+	if errors.Is(err, ErrInvalid) {
+		t.Fatalf("write failure reported as invalid input: %v", err)
+	}
+	// Nothing from the failed call may survive: the three earlier writes must
+	// have been rolled back with the transaction.
+	if st, _ := store.Get(ctx); st != seedSettings {
+		t.Fatalf("settings survived a failed save: %#v", st)
+	}
+	if p, _ := store.GetProfile(ctx); p != seedProfile {
+		t.Fatalf("profile survived a failed save: %#v", p)
+	}
+	if c, _ := store.GetContext(ctx); c != seedContext {
+		t.Fatalf("context survived a failed save: %#v", c)
+	}
+
+	// Without the trigger the same call succeeds, so the trigger was the only
+	// obstacle.
+	for _, q := range []string{
+		`DROP TRIGGER fail_context_ins`,
+		`DROP TRIGGER fail_context_upd`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SaveAll(ctx, newSettings, newProfile, newContext); err != nil {
+		t.Fatalf("save after dropping the trigger: %v", err)
+	}
+	if st, _ := store.Get(ctx); st != newSettings {
+		t.Fatalf("settings after unblocked save: %#v", st)
+	}
+}

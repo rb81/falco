@@ -244,3 +244,43 @@ func TestCancelled(t *testing.T) {
 		t.Fatal("cancelled conversion succeeded")
 	}
 }
+
+// TestParseSlotsBound checks that a converter whose parser slots are all held
+// (by parsers stuck past their time limit) refuses more work at the time
+// limit instead of starting another goroutine.
+func TestParseSlotsBound(t *testing.T) {
+	for i := 0; i < maxConcurrentParses; i++ {
+		parseSlots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < maxConcurrentParses; i++ {
+			<-parseSlots
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := Convert(ctx, makeDocx()); !errors.Is(err, ErrTooComplex) {
+		t.Fatalf("conversion with all parser slots busy: %v", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("busy converter did not give up in time")
+	}
+}
+
+// TestParseSlotReleased checks that a finished conversion frees its parser
+// slot, so normal work is never blocked by earlier conversions.
+func TestParseSlotReleased(t *testing.T) {
+	for i := 0; i < maxConcurrentParses+1; i++ {
+		if _, err := convertBytes(t, makeDocx()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(parseSlots) != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(parseSlots) != 0 {
+		t.Fatal("parser slot kept after a finished conversion")
+	}
+}

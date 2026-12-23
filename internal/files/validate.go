@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -307,7 +308,8 @@ func optionalID(value string) error {
 	return nil
 }
 
-// validateName accepts one plain filename segment and rejects path syntax.
+// validateName accepts one plain filename segment and rejects path syntax and
+// control or invisible format characters that could render deceptively.
 func validateName(name string) error {
 	if name == "" || len(name) > MaxNameBytes || !utf8.ValidString(name) ||
 		name == "." || name == ".." || strings.ContainsAny(name, `/\:`) ||
@@ -338,10 +340,12 @@ func validVersion(value string) bool {
 	return versionPattern.MatchString(value)
 }
 
-// hasControl reports whether a string contains a control character.
+// hasControl reports whether a string contains a control character or an
+// invisible Unicode format character (for example a bidi override or a
+// zero-width mark) that could render a displayed name deceptively.
 func hasControl(value string) bool {
 	for _, r := range value {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return true
 		}
 	}

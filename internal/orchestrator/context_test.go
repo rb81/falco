@@ -707,8 +707,9 @@ func TestSharedPruneSkillArgumentsAndSummary(t *testing.T) {
 	if messages[2].Content != big {
 		t.Fatal("input was modified")
 	}
-	// A tiny window forces the stored summary.
-	loop.config.ContextWindowTokens = 120
+	// A tiny window forces the stored summary. The window must also fit the
+	// summary message itself, whose untrusted-data marker takes about 60 tokens.
+	loop.config.ContextWindowTokens = 200
 	loop.summarizer, loop.summaries = summaryStub{}, store
 	got, err = loop.sharedPrune(ctx, "c", messages, 0)
 	if err != nil || got[0].Kind != "review" || !strings.Contains(got[0].Content, "turn:4") ||

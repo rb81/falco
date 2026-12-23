@@ -129,6 +129,13 @@ timer, adapter and plugin together; they do not send to an external account.
 Operations receive `{settings, ...}` and throw errors with a prefix the adapter
 maps: `chan_auth:`, `chan_rejected:`, `chan_unsupported:`, `chan_malformed:`,
 `chan_rate_limited:`, `chan_server:`, `chan_uncertain:`, `chan_invalid:`.
+Everything a tool returns to a worker is framed as untrusted external content,
+and so is an error whose text quotes the provider: the worker sees the error
+inside the same frame, never as bare provider words. The full bounded detail
+stays in the message log and call log for the user. Errors from `Perform`, the
+core path a timer fires, are returned unframed on purpose: the timers layer
+classifies them by error type into fixed, public-safe guidance and never shows
+or stores the raw error text (see Message states).
 `send` receives `{recipients, subject, body, idempotency_key, settings}` (plus
 `reply_ref` for a [reply](#replies)) and returns `{provider_ref}`. An action receives `{args, settings}`. An action marked
 `schedulable` may be run by a [timer](timers.md).

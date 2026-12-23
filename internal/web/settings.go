@@ -127,6 +127,16 @@ func (s *Server) putInstructions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "text is too long")
 		return
 	}
+	// The JSON body is valid UTF-8, so a NUL byte is the one text rule left to
+	// check here; the store checks every rule again before writing.
+	if strings.ContainsRune(in.Personality, 0) {
+		s.fail(w, http.StatusBadRequest, "personality is not valid text")
+		return
+	}
+	if strings.ContainsRune(in.General, 0) {
+		s.fail(w, http.StatusBadRequest, "general instructions are not valid text")
+		return
+	}
 	name, okName := cleanText(in.Name, instructions.MaxNameBytes)
 	desc, okDesc := cleanText(in.Description, instructions.MaxDescriptionBytes)
 	if (in.Name != "" && !okName) || (in.Description != "" && !okDesc) {
@@ -138,20 +148,18 @@ func (s *Server) putInstructions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "the timezone must be a valid IANA name and the location short plain text (200 bytes)")
 		return
 	}
-	if err := s.d.Instructions.SetContext(r.Context(), nowctx.Settings{Timezone: in.Timezone, Location: loc}); err != nil {
-		s.fail(w, http.StatusBadRequest, "the timezone or location is not valid")
-		return
-	}
-	if err := s.d.Instructions.SetProfile(r.Context(), instructions.Profile{Name: name, Description: desc}); err != nil {
-		s.fail(w, http.StatusBadRequest, "the name or description is not valid text")
-		return
-	}
-	if err := s.d.Instructions.SetPersonality(r.Context(), in.Personality); err != nil {
-		s.fail(w, http.StatusBadRequest, "personality is not valid text")
-		return
-	}
-	if err := s.d.Instructions.SetGeneralInstructions(r.Context(), in.General); err != nil {
-		s.fail(w, http.StatusBadRequest, "general instructions are not valid text")
+	// All four values are saved in one transaction, so a rejected request
+	// changes nothing.
+	err := s.d.Instructions.SaveAll(r.Context(),
+		instructions.Settings{Personality: in.Personality, GeneralInstructions: in.General},
+		instructions.Profile{Name: name, Description: desc},
+		nowctx.Settings{Timezone: in.Timezone, Location: loc})
+	if err != nil {
+		if errors.Is(err, instructions.ErrInvalid) {
+			s.fail(w, http.StatusBadRequest, "one of the texts is not valid")
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "could not save instructions")
 		return
 	}
 	s.getInstructions(w, r)

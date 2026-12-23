@@ -15,7 +15,8 @@
 //   - Sending needs the instance's "send" access level, checked on every call.
 //   - A send whose outcome is unknown is marked uncertain and never retried
 //     automatically, so nobody is messaged twice by accident.
-//   - Everything a channel returns is untrusted and framed as such.
+//   - Everything a channel returns is untrusted and framed as such, including
+//     error text that quotes a provider.
 package channel
 
 import (
@@ -221,7 +222,7 @@ func mapError(ctx context.Context, err error) error {
 		}
 	}
 	if outcome != nil {
-		return fmt.Errorf("%w: %s", outcome, boundedDetail(detail))
+		return externalError{fmt.Errorf("%w: %s", outcome, boundedDetail(detail))}
 	}
 	if errors.Is(err, pluginrt.ErrOutputLimit) {
 		return fmt.Errorf("%w: reply too large", ErrMalformed)
@@ -229,8 +230,18 @@ func mapError(ctx context.Context, err error) error {
 	if errors.Is(err, pluginrt.ErrPermissionDenied) {
 		return fmt.Errorf("%w: connection blocked by egress policy", ErrServer)
 	}
-	return fmt.Errorf("%w: plugin failed: %s", ErrServer, boundedDetail(msg))
+	return externalError{fmt.Errorf("%w: plugin failed: %s", ErrServer, boundedDetail(msg))}
 }
+
+// externalError marks an error whose message quotes bounded text from outside
+// Falco: provider words after a chan_* prefix, or a raw plugin failure.
+// Execute frames these errors like it frames results, so outside words always
+// reach the worker marked as untrusted data. The full detail stays in the
+// message log and call log for the user.
+type externalError struct{ err error }
+
+func (e externalError) Error() string { return e.err.Error() }
+func (e externalError) Unwrap() error { return e.err }
 
 // boundedDetail makes a short one-line detail string.
 func boundedDetail(s string) string {

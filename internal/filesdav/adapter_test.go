@@ -788,3 +788,133 @@ func TestFilesBackendCheckUsesLightProbe(t *testing.T) {
 		t.Fatalf("want auth failure, got %v", err)
 	}
 }
+
+// TestFilesBackendSkipsNamesTheFilesAdapterRefuses verifies listed entries whose names carry bidi
+// overrides, zero-width marks or C1 controls are skipped instead of failing the whole list or search
+// page, while mutation paths with such names stay fail-closed.
+func TestFilesBackendSkipsNamesTheFilesAdapterRefuses(t *testing.T) {
+	const response = `<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/good.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/bidi%E2%80%AEoverride.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/zero%E2%80%8Bwidth.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/c1%C2%85control.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/report..final%E2%80%AE.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/also-good.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PROPFIND" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = io.WriteString(w, response)
+	})
+	newWrapper := func() *FilesBackend {
+		backend, _ := testBackend(t, handler)
+		wrapper, err := NewFilesBackend("instance-a", backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wrapper
+	}
+	type page struct {
+		ProtocolVersion int `json:"protocol_version"`
+		Items           []struct {
+			Locator string `json:"locator"`
+			Name    string `json:"name"`
+			Kind    string `json:"kind"`
+			Size    int64  `json:"size"`
+		} `json:"items"`
+		Truncated bool `json:"truncated"`
+	}
+
+	// List succeeds and omits the entries the files adapter would reject.
+	result, err := newWrapper().Execute(context.Background(), files.BackendRequest{
+		InstanceID: "instance-a", Operation: files.OpListFiles,
+		Arguments: json.RawMessage(`{"limit":10}`),
+	})
+	if err != nil {
+		t.Fatalf("list with unusable names: %v", err)
+	}
+	var listed page
+	decodeStrictOutput(t, result, &listed)
+	if listed.Truncated || len(listed.Items) != 2 ||
+		listed.Items[0].Name != "also-good.txt" || listed.Items[1].Name != "good.txt" {
+		t.Fatalf("list output = %#v, want only the two usable names", listed)
+	}
+
+	// Search succeeds over the same listing and also skips the unusable names.
+	result, err = newWrapper().Execute(context.Background(), files.BackendRequest{
+		InstanceID: "instance-a", Operation: files.OpSearchFiles,
+		Arguments: json.RawMessage(`{"query":"txt","limit":10}`),
+	})
+	if err != nil {
+		t.Fatalf("search with unusable names: %v", err)
+	}
+	var found page
+	decodeStrictOutput(t, result, &found)
+	if found.Truncated || len(found.Items) != 2 ||
+		found.Items[0].Name != "also-good.txt" || found.Items[1].Name != "good.txt" {
+		t.Fatalf("search output = %#v, want only the two usable matches", found)
+	}
+
+	// Mutation paths with such names still fail closed before any request is sent.
+	if _, err := newWrapper().Execute(context.Background(), files.BackendRequest{
+		InstanceID: "instance-a", Operation: files.OpWriteFile,
+		Arguments: json.RawMessage(`{"name":"bad\u202Ename.txt","text":"x"}`),
+	}); !errors.Is(err, files.ErrInvalidArguments) {
+		t.Fatalf("write with a bidi name error = %v, want invalid arguments", err)
+	}
+	if err := newWrapper().MoveBinary(context.Background(), "good.txt", "bad\u200Bname.txt", ""); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("MoveBinary with a zero-width name error = %v, want invalid request", err)
+	}
+}
+
+// TestFilesBackendDotSubstringNamesSkipWhileTraversalFails verifies names that merely contain two
+// dots are skipped like other unusable names, including under a folder whose own name contains two
+// dots, while real dot-segment traversal still fails the whole listing.
+func TestFilesBackendDotSubstringNamesSkipWhileTraversalFails(t *testing.T) {
+	const folderResponse = `<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/dav/my..folder/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/my..folder/good.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/my..folder/odd%E2%80%AE.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`
+	const traversalResponse = `<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/%2e%2e/secret.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>4</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`
+	backend, _ := testBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PROPFIND" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		if r.URL.Path == "/dav/my..folder/" {
+			_, _ = io.WriteString(w, folderResponse)
+			return
+		}
+		_, _ = io.WriteString(w, traversalResponse)
+	}))
+
+	// A folder whose own name contains two dots lists fine and skips its odd child.
+	listing, err := backend.List(context.Background(), "my..folder", 10)
+	if err != nil {
+		t.Fatalf("list under dot-substring folder: %v", err)
+	}
+	if listing.Truncated || len(listing.Entries) != 1 || listing.Entries[0].Name != "good.txt" {
+		t.Fatalf("listing under dot-substring folder = %#v, want only good.txt", listing)
+	}
+
+	// Real dot-segment traversal still fails the whole listing instead of being skipped.
+	wrapper, err := NewFilesBackend("instance-a", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrapper.Execute(context.Background(), files.BackendRequest{
+		InstanceID: "instance-a", Operation: files.OpListFiles,
+		Arguments: json.RawMessage(`{"limit":10}`),
+	}); err == nil {
+		t.Fatal("listing containing dot-segment traversal was accepted")
+	}
+}

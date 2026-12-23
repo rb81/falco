@@ -24,6 +24,11 @@ calls.
   `MaxOutputBytes` (default 2 MiB), and `ctx.emit` events by count and byte
   ceilings. Uncatchable limit/timeout errors abort JS execution even if plugin
   code wraps calls in `try/catch`.
+- **Bounded error text:** when a call fails, only the first 512 bytes of the
+  plugin-supplied message (cut on a UTF-8 boundary) are copied into the Go
+  error, so a hostile plugin cannot bloat logs or results with a
+  multi-megabyte error string. The error kind is still matched against the
+  full message.
 
 ## Helpers and credentials
 

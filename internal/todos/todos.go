@@ -246,10 +246,14 @@ type Options struct {
 	// Zone returns the owner's saved display zone (UTC when none is saved), used
 	// for due times that carry no zone of their own.
 	Zone func(context.Context) string
-	// Remind, when set, is called once per task when its reminder time arrives
-	// (due time minus RemindBefore). It is conversation-independent, so a
-	// task-native reminder follows the owner anywhere. A task whose reminder
-	// could not be delivered stays armed and is retried on the next sweep.
+	// Remind, when set, is called when a task's reminder time arrives (due
+	// time minus RemindBefore), after the sweep has claimed the task with a
+	// conditional update. Delivery is at-most-once across a crash (a crash
+	// after the claim but before the call loses that nudge) and at-least-once
+	// across a hook error (a hook that delivered but returned an error has its
+	// claim reset and is retried on the next sweep). It is
+	// conversation-independent, so a task-native reminder follows the owner
+	// anywhere.
 	Remind func(ctx context.Context, t Task) error
 	// Now is the clock; tests use it. Defaults to time.Now.
 	Now func() time.Time

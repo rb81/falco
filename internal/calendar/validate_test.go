@@ -1,12 +1,41 @@
 // These tests cover the write-time contract directly: local times are
 // resolved against the timezone parameter into an explicit offset, bare local
 // times are refused, and the stored-instant check compares moments, not text.
+// They also cover the id check: server paths are refused when a segment is a
+// dot segment, also in its percent-encoded form.
 package calendar
 
 import (
 	"strings"
 	"testing"
 )
+
+// TestValidHref checks the id rules directly: plain server paths and paths
+// with harmless percent-escapes pass, dot segments pass in no form.
+func TestValidHref(t *testing.T) {
+	valid := []string{
+		"/cal/work/",
+		"/cal/work/event.ics",
+		"/zoho/cal-1/events/evt-9%40zoho.com",
+		"/cal/work/100%25.ics",
+	}
+	for _, s := range valid {
+		if !validHref(s) {
+			t.Errorf("validHref(%q) = false, want true", s)
+		}
+	}
+	invalid := []string{
+		"", "cal/work", "http://evil.example/a.ics", "/cal/work/a b.ics",
+		"/cal/../x", "/cal/./x", "/cal/work/..",
+		"/cal/%2e%2e/other", "/cal/%2E%2E/other", "/cal/%2e/other", "/cal/.%2e/other",
+		"/cal/a%2f..%2fb", "/cal/a%5c..%5cb", "/cal/%zz",
+	}
+	for _, s := range invalid {
+		if validHref(s) {
+			t.Errorf("validHref(%q) = true, want false", s)
+		}
+	}
+}
 
 func TestNormalizeWriteTimes(t *testing.T) {
 	// Local times plus a zone keep their wall clock and gain its offset.

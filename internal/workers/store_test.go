@@ -384,6 +384,37 @@ func TestResumeOnlyLimitedOrInterrupted(t *testing.T) {
 	}
 }
 
+// TestResumeEnforcesLimitCeilings checks that Resume refuses limits above the
+// ceilings Create enforces, and accepts limits exactly at them.
+func TestResumeEnforcesLimitCeilings(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "workers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	w, err := store.Create(ctx, definition("Search"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Finish(ctx, w.ID, LimitReached, ToolLimit, "ran out", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Resume(ctx, w.ID, MaxToolCalls+1, 300); err == nil {
+		t.Fatal("resume above the tool-call ceiling accepted")
+	}
+	if _, err := store.Resume(ctx, w.ID, 40, MaxRunSeconds+1); err == nil {
+		t.Fatal("resume above the seconds ceiling accepted")
+	}
+	got, err := store.Resume(ctx, w.ID, MaxToolCalls, MaxRunSeconds)
+	if err != nil || got.Definition.MaxToolCalls != MaxToolCalls || got.Definition.MaxSeconds != MaxRunSeconds {
+		t.Fatalf("resume at the ceilings: %#v, %v", got, err)
+	}
+}
+
 // TestResumeNoteIncludesLatestSummary checks that a resumed worker is given its
 // own latest context summary, which covers work the recent-call lists cannot.
 func TestResumeNoteIncludesLatestSummary(t *testing.T) {

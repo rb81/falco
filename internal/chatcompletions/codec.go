@@ -29,15 +29,18 @@ const (
 	maxConversationMessages     = 4096
 	// maxUserMessageBytes is the longest stored user message: the text the
 	// user typed plus the note that names attached files.
-	maxUserMessageBytes          = 16384
-	maxConversationArgument      = 32 << 10
-	maxConversationAnswer        = 64 << 10
-	maxConversationToolOutput    = 448 << 10
-	maxWorkerHistoryBytes        = 512 << 10
-	maxWorkerMessages            = 4096
-	maxWorkerArguments           = 32 << 10
-	maxWorkerOutput              = 16 << 20
-	maxWorkerSummary             = 32 << 10
+	maxUserMessageBytes       = 16384
+	maxConversationArgument   = 32 << 10
+	maxConversationAnswer     = 64 << 10
+	maxConversationToolOutput = 448 << 10
+	maxWorkerHistoryBytes     = 512 << 10
+	maxWorkerMessages         = 4096
+	maxWorkerArguments        = 32 << 10
+	maxWorkerOutput           = 16 << 20
+	maxWorkerSummary          = 32 << 10
+	// maxCompletionCandidates caps how many "{" positions the lenient final-answer
+	// parser tries, so hostile provider output cannot make the scan quadratic.
+	maxCompletionCandidates      = 64
 	maxWorkerGoal                = 4 << 10
 	maxWorkerInstructions        = 32 << 10
 	maxWorkerModel               = 256
@@ -1057,9 +1060,12 @@ func parseCompletion(content string) (output, summary string, ok bool) {
 
 // completionObject looks for a JSON object with an "output" or "summary"
 // field anywhere in the text, so opening remarks, code-block ticks and trailing
-// notes around the object are ignored. It tries each "{" in turn.
+// notes around the object are ignored. It tries each "{" in turn, but at most
+// maxCompletionCandidates of them: a hostile reply must not be able to make
+// the search quadratic and stall the single-threaded runner loop. An object
+// that starts only after that many braces is treated as plain text.
 func completionObject(text string, target any) bool {
-	for start := strings.Index(text, "{"); start >= 0 && start < len(text); {
+	for start, tried := strings.Index(text, "{"), 0; start >= 0 && start < len(text) && tried < maxCompletionCandidates; tried++ {
 		decoder := json.NewDecoder(strings.NewReader(text[start:]))
 		var raw map[string]json.RawMessage
 		if decoder.Decode(&raw) == nil {

@@ -14,8 +14,9 @@
 const TODOS_PAGE = 20;
 
 // REMIND_OPTIONS are the "nudge me before due" choices, in minutes. The
-// reminder fires once per task and lands in the notification bell, so it is
-// not tied to any one conversation.
+// reminder is claimed before delivery and lands in the notification bell, not
+// in a conversation. A crash between claim and delivery can lose the nudge;
+// a hook that fails after delivering can deliver it again.
 const REMIND_OPTIONS = [
   { value: 0, label: "No reminder" },
   { value: 15, label: "15 min before" },

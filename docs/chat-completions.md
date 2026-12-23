@@ -68,6 +68,10 @@ inference adapter drops them for plugins or models that do not support them.
 Worker final output uses a JSON object with exactly `output` and `summary`
 string fields. A worker tool call may include partial assistant text;
 orchestrator calls may include narration, saved once before the first call.
+The lenient parser that looks for this object in plain reply text tries at most
+the first 64 `{` positions, so a hostile reply cannot make the search
+quadratic and stall the single-threaded runner loop; an object that starts
+only after that many braces is treated as plain text.
 
 Requests are capped at 4 MiB. The codec preserves existing context, message,
 argument and output ceilings and rejects malformed or unsupported response

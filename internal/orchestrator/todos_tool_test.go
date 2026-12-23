@@ -357,3 +357,57 @@ func TestTodosFeedbackIsRecoverable(t *testing.T) {
 		t.Fatalf("bad-limit error must be recoverable feedback: %v", derr)
 	}
 }
+
+// TestTodosCardNoteIsGeneric checks a card failure reaches the model as a
+// fixed note: the detailed backend error is logged server-side only and never
+// enters the tool result.
+func TestTodosCardNoteIsGeneric(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "todos.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	conv, err := inbox.CreateConversation(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A cards service on a closed database: every card build fails with a
+	// storage error while the To-dos writes themselves succeed.
+	broken, err := storage.Open(ctx, filepath.Join(t.TempDir(), "broken.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broken.Close(); err != nil {
+		t.Fatal(err)
+	}
+	svc := todos.New(db, todos.Options{Content: content.New(db), Cards: cards.NewService(broken, nil, nil, nil)})
+	l := &Loop{db: db, gateway: &Gateway{}, todos: svc}
+
+	g, mut, err := run(t, l, conv, "add_group", `{"name":"Trip"}`)
+	if err != nil || !mut {
+		t.Fatalf("add_group: %v %v", g, err)
+	}
+	note, _ := g["card_note"].(string)
+	if note != "the group card could not be made" {
+		t.Fatalf("card_note must be the fixed message, got %q", note)
+	}
+	if _, ok := g["card"]; ok {
+		t.Fatalf("no card marker may be claimed on failure: %v", g["card"])
+	}
+	if strings.Contains(note, "sql") || strings.Contains(note, "database") {
+		t.Fatalf("card_note leaks backend detail: %q", note)
+	}
+
+	gid := g["group"].(map[string]any)["id"].(string)
+	tk, mut, err := run(t, l, conv, "add_task", `{"group_id":"`+gid+`","title":"Book flight"}`)
+	if err != nil || !mut {
+		t.Fatalf("add_task: %v %v", tk, err)
+	}
+	if note, _ := tk["card_note"].(string); note != "the task card could not be made" {
+		t.Fatalf("task card_note must be the fixed message, got %q", note)
+	}
+	if _, ok := tk["card"]; ok {
+		t.Fatalf("no card marker may be claimed on failure: %v", tk["card"])
+	}
+}

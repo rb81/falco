@@ -4,7 +4,9 @@
 // What is enforced here: the binary and the model must match their pinned
 // SHA-256 hashes (when a hash is given), the server listens on loopback only
 // behind a random key that is passed in a private file and not on the command
-// line, it runs offline with no web page and a minimal environment, it is
+// line, on Linux the parent checks in /proc that the port answering is the
+// child's own socket so another local user's process cannot impersonate the
+// engine, it runs offline with no web page and a minimal environment, it is
 // started only when there is work and unloaded when idle, and a failing start
 // is retried with a growing delay. What is not enforced: a memory ceiling or a
 // network ban for the child; those depend on the container Falco runs in.
@@ -419,7 +421,11 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 }
 
 // waitReady polls the engine's health address until it answers, the child
-// exits, or the wait runs out (loading the model takes some seconds).
+// exits, or the wait runs out (loading the model takes some seconds). An
+// answer counts only when the listening socket belongs to the child (where the
+// system can show that), so a process that grabbed the port before the engine
+// bound it cannot impersonate the engine and receive the run key and the
+// texts sent to it.
 func (s *Server) waitReady(ctx context.Context, p *proc) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/health"
@@ -441,6 +447,10 @@ func (s *Server) waitReady(ctx context.Context, p *proc) error {
 		}
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
+			held, checked := portHeldBy(p.cmd.Process.Pid, p.port)
+			if checked && !held {
+				return errors.New("the engine port is answered by another process, not the engine child")
+			}
 			return nil
 		}
 	}
@@ -468,8 +478,9 @@ func checkHash(path, want string) error {
 }
 
 // freePort asks the system for an unused loopback port. Another program could
-// take it before the engine does; the random key means it could not then be
-// mistaken for the engine, and the start would simply fail and be retried.
+// take it before the engine does; waitReady then refuses the start because
+// the listening socket does not belong to the child, and the failed start is
+// retried with a growing delay.
 func freePort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -45,9 +45,20 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
 - Before any new or rotated secret is saved, `Store` validates that all stored
   secrets remain within `redact.Redactor` limits; oversized or excess secrets
   fail closed with `ErrRedactionLimit` without modifying the database.
-- `RefreshRedactor` decrypts all stored secrets and atomically replaces the
-  `LiveRedactor` snapshot. If it fails, the snapshot is cleared so consumers
-  fail closed rather than use a stale one.
+- `RefreshRedactor` rebuilds the live redactor snapshot from all stored
+  secrets and returns the snapshot it built, retrying a bounded number of
+  times when a compare-and-swap loses to a newer install. Installs are
+  compare-and-swap guarded, so a snapshot a concurrent change installed
+  meanwhile is never overwritten by an older rebuild. A build error clears the
+  snapshot only when it indicates the secret set itself is unreadable and the
+  snapshot is still the one the build started from; a canceled or
+  deadline-exceeded build returns the context error and keeps the previous
+  snapshot, because a canceled read says nothing about whether the secrets are
+  redactable. `RuntimeConfig` freshens the snapshot on each call outside the
+  store mutex with a single build attempt: a compare-and-swap loss is success
+  there, because phase two reads the live snapshot under the lock anyway, so a
+  contention burst can neither fail a call whose snapshot is current nor start
+  a retry herd.
 
 ## OAuth broker
 
@@ -58,9 +69,28 @@ with a one-time state nonce and optional PKCE, exchanges authorization codes at
 the provider token endpoint through an egress client built from the instance's
 approved destinations, stores the refresh token encrypted under the declared
 secret setting, and keeps a bounded in-memory access-token cache that refreshes
-before expiry. `RuntimeConfig` substitutes the current access token under the
-refresh-token setting's name, so the plugin's ordinary secret binding injects a
-Bearer header; plugin code never sees a credential. Failures surface as
+before expiry. The refresh runs outside the store mutex under a per-instance
+lock, and the broker's token request has its own short timeout (10 seconds),
+so a slow or hanging provider endpoint stalls only that instance's calls,
+never the whole plugin store. A cached access token is tied to the hash of the
+refresh token it was derived from, so rotating or reconnecting an account
+never serves the previous account's token, and a token whose lifetime is
+shorter than the refresh skew is cached only until its real expiry, never
+longer. Endpoint templates are substituted in a single pass over the original
+template, so a setting value that itself contains braces is inserted verbatim
+and cannot loop. The code exchange stores the refresh token through a
+secret-only update that changes no other setting, so an edit made while the
+exchange was in flight is never reverted. `RuntimeConfig` substitutes the
+current access token under the refresh-token setting's name, so the plugin's
+ordinary secret binding injects a Bearer header; the substitution happens
+after the redactor snapshot is built, so the short-lived access token is not
+part of that snapshot — it is host-injected into the binding header only and
+never appears in the JavaScript settings. If the instance's plugin identity,
+version, settings, secret names or approval change while a refresh runs,
+`RuntimeConfig` notices when it re-reads the instance and plugin under the
+store lock and rebuilds the config once with fresh state, failing with
+`ErrConflict` if the instance keeps changing. Secret values themselves are
+re-read fresh under the lock rather than compared. Failures surface as
 `ErrOAuth`, which adapters map to their authentication error.
 - Creating, updating and deleting an instance changes settings and secrets in
   one transaction. A redactor for the new secret set is built before commit,
@@ -168,6 +198,11 @@ ones only if the user already installed them; everything else is offered in
   (`ApprovedHTTPInsecure`) and private/local addresses (`ApprovedPrivateNet`),
   omits non-`raw_secrets` values from JavaScript settings, and builds a
   [plugin runtime](plugin-runtime.md) call configuration with destination and
-  secret-binding grants.
+  secret-binding grants. It never holds the store mutex across network I/O or
+  the redactor rebuild: the OAuth refresh runs first without the lock, and the
+  lock is only taken for the final consistent read, which re-reads the instance
+  and the plugin and compares plugin identity, version, approval flags,
+  settings and secret names against the first read, retrying once with fresh
+  state when they changed.
 - Non-deletable instances (such as a seeded default instance) reject deletion
   with `ErrConflict`.

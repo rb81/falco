@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // TestHostileInfiniteLoop verifies timeouts abort runaway JS and keep the engine usable.
@@ -191,6 +192,66 @@ func TestHostileOutputAndHelperLimits(t *testing.T) {
 	})
 	if !errors.Is(err, ErrHelperLimit) {
 		t.Fatalf("helper limit bypass: got %v, want ErrHelperLimit", err)
+	}
+}
+
+// TestHostileOversizedErrorMessage verifies a plugin cannot push a huge
+// guest-supplied message into the Go error: the text is cut to a small fixed
+// cap on a UTF-8 boundary, short messages arrive whole and the error kind is
+// still recognized from the full message.
+func TestHostileOversizedErrorMessage(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// A ~100 KB guest message must not reach the Go error whole.
+	_, err := eng.Call(context.Background(), Call{
+		PluginID:   "hostile",
+		InstanceID: "big-err",
+		Code:       `export default { async run() { throw new Error("x".repeat(100000)); } };`,
+		Operation:  "run",
+	})
+	if !errors.Is(err, ErrPluginError) {
+		t.Fatalf("big error message: got %v, want ErrPluginError", err)
+	}
+	if len(err.Error()) > len(ErrPluginError.Error())+2+maxGuestErrorBytes {
+		t.Fatalf("error not truncated: %d bytes", len(err.Error()))
+	}
+
+	// The cut must not split a multi-byte UTF-8 encoding (a 3-byte rune
+	// straddles byte 512 here).
+	_, err = eng.Call(context.Background(), Call{
+		PluginID:   "hostile",
+		InstanceID: "utf8-err",
+		Code:       `export default { async run() { throw new Error("€".repeat(1000)); } };`,
+		Operation:  "run",
+	})
+	if !errors.Is(err, ErrPluginError) {
+		t.Fatalf("utf8 error message: got %v, want ErrPluginError", err)
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("truncated error is not valid UTF-8: %q", err.Error())
+	}
+
+	// Short messages still arrive whole.
+	_, err = eng.Call(context.Background(), Call{
+		PluginID:   "hostile",
+		InstanceID: "short-err",
+		Code:       `export default { async run() { throw new Error("boom"); } };`,
+		Operation:  "run",
+	})
+	if !errors.Is(err, ErrPluginError) || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("short message changed: %v", err)
+	}
+
+	// The error kind is still recognized from the full message even when the
+	// keyword sits past the truncation cap.
+	_, err = eng.Call(context.Background(), Call{
+		PluginID:   "hostile",
+		InstanceID: "kind-err",
+		Code:       `export default { async run() { throw new Error("x".repeat(1000) + " out of memory"); } };`,
+		Operation:  "run",
+	})
+	if !errors.Is(err, ErrMemoryLimit) {
+		t.Fatalf("error kind past cap: got %v, want ErrMemoryLimit", err)
 	}
 }
 

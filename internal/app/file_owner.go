@@ -742,14 +742,16 @@ func ownerChildPath(directory, name string) string {
 	return path.Join(directory, name)
 }
 
-// validOwnerFileName accepts one UTF-8 name segment, never a path.
+// validOwnerFileName accepts one UTF-8 name segment, never a path, and refuses
+// control characters and invisible Unicode format characters (for example bidi
+// overrides or zero-width marks), consistently with the files adapter's name rule.
 func validOwnerFileName(name string) bool {
 	if name == "" || len(name) > 255 || !utf8.ValidString(name) || name == "." || name == ".." ||
 		strings.ContainsAny(name, "/\\:") || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
 		return false
 	}
 	for _, r := range name {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return false
 		}
 	}

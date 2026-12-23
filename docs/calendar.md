@@ -36,7 +36,9 @@ exactly the tools the level allows and approves them in
 [tool policy](tool-policy.md). On every call `Execute` re-checks that the
 instance is enabled, that its current level still contains the tool (same
 version and definition) and that the stored approval exists. Lowering the level
-therefore blocks calls at once, even before `Sync` runs. The level is stored in
+therefore blocks calls at once, even before `Sync` runs. A held action
+re-checks the same things when it is released, so a revoked approval or a
+lowered level stops it too. The level is stored in
 the `instance_access` table (schema v14).
 
 Other adapters decide for themselves. MCP keeps per-tool approval.
@@ -123,23 +125,33 @@ does it, under these rules (all in `internal/calendar`, no vendor named):
 - **Ownership.** Only the organizer's events are gated or sent. The organizer
   check compares the event's `ORGANIZER` with the address the server uses for
   the user and with the chosen mail account's sender; when no address is known
-  yet it re-checks with the server before refusing. When the server sends the
-  invitations itself and names no address, the server is trusted as the
-  authority (it rejects attendee changes on events the account does not
-  organize itself). A refusal is its own error
-  (`only the organizer can change the attendees`), not an arguments error.
+  yet it re-checks with the server before refusing. A reply that names no
+  `ORGANIZER` leaves ownership unverifiable from the event alone: the event
+  counts as the user's own only when the server sends the invitations itself
+  (it rejects attendee changes on events the account does not organize), or
+  when the adapter recorded creating that event — every successful
+  `create_event` records the id the server actually used, and the record is
+  dropped when the event is deleted or a refresh notices it gone, so a reused
+  id inherits nothing. Otherwise the event is treated as someone else's:
+  attendee changes are refused and no invitation or cancellation is mailed
+  for it. Events created before this record existed count as someone else's
+  until they are recreated. A refusal is its own error (`only the organizer
+  can change the attendees`), not an arguments error.
 - **Refresh.** Each enabled calendar is re-read every 5 minutes by default
   (60 s to 24 h, user setting) over the next 60 days. Changes made elsewhere are
   written to `calendar_changes` (removed or changed events, attendee replies,
   results of held actions) for `list_changes`. Refresh only reads, so a held
   change is never overwritten. The first read records nothing.
 
-Settings, actions, the refresh cache and change notes are in schema v74.
+Settings, actions, the refresh cache and change notes are in schema v74; the
+record of events the integration created is in schema v78.
 
 Times are `YYYY-MM-DD` (all-day, end exclusive), local `YYYY-MM-DDTHH:MM:SS`
 (optionally with an IANA `timezone`), or UTC/offset forms. Ids are server paths
-and are checked strictly. Limits: title 500, location 500, description 8 KiB.
-A stale `etag` gives a conflict error instead of overwriting.
+and are checked strictly: a segment that is `.` or `..` is refused in any form,
+including percent-encoded (`%2e%2e`), and so is a segment whose escapes are
+malformed or decode to a path separator. Limits: title 500, location 500,
+description 8 KiB. A stale `etag` gives a conflict error instead of overwriting.
 
 ## Untrusted data
 
@@ -265,8 +277,10 @@ those chunks for every plugin without any calendar change.
 CalDAV server: sync per level, a full create/update/delete lifecycle, access
 enforcement, conflicts, invalid arguments, hostile replies and credential
 secrecy, plus invitations (server and mail routes, held then sent once, blocked,
-switch off, supersede, expiry, refresh notes) and the server quirks listed
-above (UID-derived object names, a principal named only at the server root,
+switch off, supersede, expiry, refresh notes, organizer-less events on both
+routes, creation marks and their cleanup on delete and refresh, a held action
+whose tool approval was revoked) and the server quirks listed above
+(UID-derived object names, a principal named only at the server root,
 dropped attendees, array arguments sent as strings). The Zoho Calendar plugin
 runs through the same adapter against fake Zoho REST and Accounts servers,
 including the OAuth broker's consent, exchange and Bearer injection. `internal/app` has an API test for the account endpoints.

@@ -8,7 +8,9 @@
 //   - Office and OpenDocument files are ZIP archives of XML. Entry count,
 //     expanded size (against zip bombs), XML nesting depth and the number of
 //     XML tokens are capped, and XML entities are never expanded;
-//   - a time limit and panic recovery stop a file that breaks the parser;
+//   - a time limit, panic recovery and a bound on how many files are parsed at
+//     once stop a file that breaks the parser from hanging the caller or
+//     piling up work;
 //   - legacy binary Office files (.doc, .xls, .ppt), encrypted files and
 //     scans without a text layer (no OCR) are refused with a clear reason.
 //
@@ -51,7 +53,16 @@ const (
 	maxSharedBytes = 16 << 20
 	// maxUnits caps pages, sheets or slides read from one file.
 	maxUnits = 500
+	// maxConcurrentParses bounds how many files are parsed at the same time. A
+	// parser inside a third-party reader cannot be interrupted mid-call, so a
+	// hostile file can keep its goroutine busy past the time limit; the bound
+	// keeps a burst of such files from accumulating without limit. The residual
+	// risk (a few stuck parsers delay later conversions) is in docs/library.md.
+	maxConcurrentParses = 4
 )
+
+// parseSlots holds one token per file being parsed; see maxConcurrentParses.
+var parseSlots = make(chan struct{}, maxConcurrentParses)
 
 // Format names a supported file type.
 type Format string
@@ -119,7 +130,10 @@ type outcome struct {
 
 // Convert returns the text of a file. It gives up after Timeout, and a panic
 // inside a parser becomes ErrBad, so one hostile file cannot hang or crash
-// the caller.
+// the caller. At most maxConcurrentParses files are parsed at once: a parser
+// stuck inside a third-party call cannot be stopped and keeps its slot until
+// it returns, so a converter busy with such files refuses more work at the
+// time limit instead of piling up goroutines.
 func Convert(ctx context.Context, data []byte) (Result, error) {
 	if len(data) == 0 {
 		return Result{}, ErrBad
@@ -129,8 +143,20 @@ func Convert(ctx context.Context, data []byte) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return Result{}, ErrTooComplex
+	}
+	// Wait for a free parser slot, giving up at the time limit.
+	select {
+	case parseSlots <- struct{}{}:
+	case <-ctx.Done():
+		return Result{}, ErrTooComplex
+	}
 	done := make(chan outcome, 1)
 	go func() {
+		// The slot is held until parsing ends, not until Convert returns: a
+		// parser that outlives the time limit still counts as busy.
+		defer func() { <-parseSlots }()
 		defer func() {
 			if recover() != nil {
 				done <- outcome{err: ErrBad}

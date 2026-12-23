@@ -65,7 +65,11 @@ pending sends can be edited. A one-shot pending send can be replaced only
 after review: a transaction cancels the old version and creates a new timer
 with a new id and freshly prepared snapshots. A competing claim, cancellation
 or replacement wins instead; a failed replacement leaves the old timer intact.
-Failed and uncertain sends are not retried.
+The review preview accepts a request body up to 30 KiB; the confirmed
+replacement accepts up to the 64 KiB argument limit plus 4 KiB for prepared
+file metadata and the review token. The session gate and the handler enforce
+the same limits, and the prepared arguments themselves must still fit the
+argument limit. Failed and uncertain sends are not retried.
 For failed scheduled sends, the channel adapter maps known account, approval,
 recipient, attachment and rejection errors to safe guidance without displaying
 provider or plugin error text. Disabled accounts are distinct from revoked

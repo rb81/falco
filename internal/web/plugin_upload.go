@@ -35,8 +35,11 @@ func (s *Server) uploadRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/plugins/upload/{token}", s.rejectUpload)
 }
 
-// uploadBodyLimit is the body limit for the upload endpoint; every other
-// endpoint uses the configured, much smaller limit.
+// uploadBodyLimit is the body limit for endpoints that need more room than
+// the configured default: the plugin upload, conversation attachments, the
+// library and the timer replacement review. Every other endpoint uses the
+// configured, much smaller limit. The timer replacement limits match the ones
+// replacementInput re-applies in the handler.
 func uploadBodyLimit(path string) int64 {
 	if path == "/api/plugins/upload" {
 		return pluginpkg.MaxZipBytes
@@ -46,6 +49,14 @@ func uploadBodyLimit(path string) int64 {
 	}
 	if path == "/api/library" {
 		return library.MaxFileBytes + 1
+	}
+	if strings.HasPrefix(path, "/api/timers/") {
+		if strings.HasSuffix(path, "/replacement-preview") {
+			return replacementPreviewMaxBytes
+		}
+		if strings.HasSuffix(path, "/replace") {
+			return replacementMaxBytes
+		}
 	}
 	return 0
 }

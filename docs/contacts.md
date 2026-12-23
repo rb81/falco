@@ -34,7 +34,10 @@ Offered by channel instances (see [channels](channels.md)); an agent sees only
 approved details of the identifier types its plugin declares.
 
 - `list_contacts` (`query`, `group`): people and details, with `is_me`.
-- `add_contact`: a new person or detail. It stays `pending`.
+- `add_contact`: a new person or detail. It stays `pending`. The call is
+  all-or-nothing: every address is checked against the book and against the
+  rest of the call before anything is written, and a call that fails stores
+  nothing.
 - `edit_contact`, `delete_contact`: never applied directly. They are queued
   as a change for the user to approve or reject.
 

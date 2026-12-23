@@ -178,3 +178,33 @@ func TestWorkerReadsHandedLibraryFile(t *testing.T) {
 		t.Fatalf("replies: %q", replies)
 	}
 }
+
+// TestReadResultEmptyPageIsAnError checks that a result whose metadata and
+// stored chunks disagree (a store inconsistency) fails the read with an error
+// instead of panicking the runner on an empty page.
+func TestReadResultEmptyPageIsAnError(t *testing.T) {
+	ctx := context.Background()
+	ws, rs := stores(t, results.Limits{ChunkBytes: 100, MaxBytes: 4096})
+	w, err := ws.Create(ctx, workers.Definition{Goal: "g", Model: "m", Tools: []string{"search"}, MaxToolCalls: 2, MaxSeconds: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := rs.Save(ctx, results.Input{TaskID: w.ID, Tool: "search", Text: "chunk one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Break the store on purpose: keep the result row but remove its chunks.
+	db := runnerDatabase(t, ws)
+	if _, err := db.ExecContext(ctx, `DELETE FROM content_chunks`); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(ctx, ws, rs, modelFunc(func(context.Context, Request) (Turn, error) {
+		return Turn{Complete: &Completion{Output: "done", Summary: "done"}}, nil
+	}), toolFunc(func(context.Context, string, string, []byte) (string, error) { return "", nil }), 1, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.readResult(ctx, w.ID, []byte(`{"result_id":"`+saved.ID+`"}`)); err == nil {
+		t.Fatal("an empty chunk page must be an error, not a panic")
+	}
+}

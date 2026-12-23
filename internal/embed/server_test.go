@@ -12,9 +12,12 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +29,11 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--embeddings" {
 		fakeEngine()
 		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--sleeper" {
+		for {
+			time.Sleep(time.Hour) // holds no socket; the parent kills us
+		}
 	}
 	os.Exit(m.Run())
 }
@@ -187,6 +195,77 @@ func TestServerIdleUnload(t *testing.T) {
 	}
 	if _, err := s.Embed(context.Background(), []string{"a"}); err != nil {
 		t.Fatalf("restart after unload: %v", err)
+	}
+}
+
+// TestPortHeldBy checks the socket-ownership read on Linux: a listener held by
+// the caller is recognized, a port nobody listens on and a dead process are
+// verified as holding nothing.
+func TestPortHeldBy(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("socket ownership is read from /proc on Linux only")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	if held, checked := portHeldBy(os.Getpid(), port); !checked || !held {
+		t.Fatalf("own listener not recognized: held %v checked %v", held, checked)
+	}
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := other.Addr().(*net.TCPAddr).Port
+	_ = other.Close()
+	if held, checked := portHeldBy(os.Getpid(), free); !checked || held {
+		t.Fatalf("port with no listener reported held: held %v checked %v", held, checked)
+	}
+	pid := 999999
+	for pid < 1<<22 {
+		if _, err := os.Stat("/proc/" + strconv.Itoa(pid)); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		pid++
+	}
+	if held, checked := portHeldBy(pid, port); !checked || held {
+		t.Fatalf("process that does not exist reported as holder: held %v checked %v", held, checked)
+	}
+}
+
+// TestWaitReadyRejectsImpostor checks that a health answer from a process that
+// is not the child fails the start, so a local process that grabbed the port
+// cannot pose as the engine and receive the run key and the texts. It runs on
+// Linux only, where socket ownership is visible.
+func TestWaitReadyRejectsImpostor(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("socket ownership is read from /proc on Linux only")
+	}
+	// The impostor: any local server that answers every request with 200.
+	impostor, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer impostor.Close()
+	go func() {
+		_ = http.Serve(impostor, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+	}()
+	// The child: a process of ours that holds no socket at all.
+	cmd := exec.Command(os.Args[0], "--sleeper")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	p := &proc{cmd: cmd, port: impostor.Addr().(*net.TCPAddr).Port, done: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(p.done) }()
+	s := NewServer(ServerConfig{})
+	err = s.waitReady(context.Background(), p)
+	if err == nil || !strings.Contains(err.Error(), "another process") {
+		t.Fatalf("impostor accepted as the engine: %v", err)
 	}
 }
 

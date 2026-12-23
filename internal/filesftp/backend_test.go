@@ -465,3 +465,122 @@ func decodeBackendTestJSON(t *testing.T, raw []byte, target any) {
 		t.Fatalf("decode backend output: %v (%s)", err, raw)
 	}
 }
+
+// TestFilesBackendSkipsUnusableRemoteNames verifies one oddly named remote entry cannot fail a whole list or search page.
+func TestFilesBackendSkipsUnusableRemoteNames(t *testing.T) {
+	ctx := context.Background()
+	listener, fingerprint, _, _ := startTestServer(t)
+	approval := testApproval(t, listener, "/", fingerprint)
+	setup, err := Connect(ctx, approval, Credential{Username: "test-user", Password: []byte("test-password")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Close()
+	if err := setup.Mkdir(ctx, "odd-root"); err != nil {
+		t.Fatal(err)
+	}
+	// Names the files adapter refuses: a colon, a trailing dot, a trailing
+	// space, a bidi override and a zero-width mark, interleaved with good files.
+	for _, name := range []string{"a.txt", "b:", "c.", "d ", "e\u202E.txt", "f\u200B.txt", "m.txt", "z.txt"} {
+		if err := setup.WriteFile(ctx, "odd-root/"+name, []byte("x")); err != nil {
+			t.Fatalf("write %q: %v", name, err)
+		}
+	}
+	endpoint, err := NewApprovedEndpoint(approval, func(context.Context) (Credential, error) {
+		return Credential{Username: "test-user", Password: []byte("test-password")}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, err := NewBackendFactory(map[string]ApprovedEndpoint{backendTestInstance: endpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := factory(ctx, files.BackendConfig{InstanceID: backendTestInstance})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderRef := files.ResolvedReference{
+		Reference: files.Reference{ID: "AAAAAAAAAAAAAAAAAAAAAA", Kind: files.ReferenceFolder},
+		Locator:   "odd-root",
+	}
+
+	// Paged lists must return exactly the three usable names, in order.
+	var names []string
+	afterID, afterLocator := "", ""
+	for page := 0; ; page++ {
+		args := `{"folder_id":"AAAAAAAAAAAAAAAAAAAAAA","limit":2}`
+		references := map[string]files.ResolvedReference{"folder_id": folderRef}
+		if afterID != "" {
+			args = `{"folder_id":"AAAAAAAAAAAAAAAAAAAAAA","limit":2,"after":"` + afterID + `"}`
+			references["after"] = files.ResolvedReference{
+				Reference: files.Reference{ID: afterID, Kind: files.ReferenceCursor},
+				Locator:   afterLocator,
+			}
+		}
+		raw, err := backend.Execute(ctx, files.BackendRequest{
+			InstanceID: backendTestInstance, Operation: files.OpListFiles,
+			Arguments: json.RawMessage(args), References: references,
+		})
+		if err != nil {
+			t.Fatalf("list page %d: %v", page, err)
+		}
+		var output struct {
+			Items []struct {
+				Name string `json:"name"`
+			} `json:"items"`
+			NextCursor *string `json:"next_cursor"`
+			Truncated  bool    `json:"truncated"`
+		}
+		decodeBackendTestJSON(t, raw, &output)
+		for _, item := range output.Items {
+			names = append(names, item.Name)
+		}
+		if !output.Truncated {
+			break
+		}
+		if output.NextCursor == nil {
+			t.Fatal("truncated page is missing its continuation cursor")
+		}
+		afterID = "CCCCCCCCCCCCCCCCCCCCCC"
+		afterLocator = *output.NextCursor
+		if page > 4 {
+			t.Fatal("list pagination did not terminate")
+		}
+	}
+	if len(names) != 3 || names[0] != "a.txt" || names[1] != "m.txt" || names[2] != "z.txt" {
+		t.Fatalf("listed names = %v, want [a.txt m.txt z.txt]", names)
+	}
+
+	// Search must also succeed and skip the unusable names.
+	var searchOutput struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	raw, err := backend.Execute(ctx, files.BackendRequest{
+		InstanceID: backendTestInstance, Operation: files.OpSearchFiles,
+		Arguments:  json.RawMessage(`{"query":"txt","folder_id":"AAAAAAAAAAAAAAAAAAAAAA"}`),
+		References: map[string]files.ResolvedReference{"folder_id": folderRef},
+	})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	decodeBackendTestJSON(t, raw, &searchOutput)
+	if len(searchOutput.Items) != 3 {
+		t.Fatalf("search returned %d items, want the 3 usable matches: %s", len(searchOutput.Items), raw)
+	}
+	// A query that only matches unusable names returns an empty page, not an error.
+	raw, err = backend.Execute(ctx, files.BackendRequest{
+		InstanceID: backendTestInstance, Operation: files.OpSearchFiles,
+		Arguments:  json.RawMessage(`{"query":"b:","folder_id":"AAAAAAAAAAAAAAAAAAAAAA"}`),
+		References: map[string]files.ResolvedReference{"folder_id": folderRef},
+	})
+	if err != nil {
+		t.Fatalf("search for an unusable name: %v", err)
+	}
+	decodeBackendTestJSON(t, raw, &searchOutput)
+	if len(searchOutput.Items) != 0 {
+		t.Fatalf("search for an unusable name returned items: %s", raw)
+	}
+}
