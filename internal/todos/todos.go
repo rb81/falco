@@ -214,10 +214,12 @@ type Options struct {
 
 // Service is the To-do store.
 type Service struct {
-	db    *sql.DB
-	index indexer
-	cards *cards.Service
-	now   func() time.Time
+	db      *sql.DB
+	index   indexer
+	content *content.Store
+	search  Searcher
+	cards   *cards.Service
+	now     func() time.Time
 	// Caps are fields so tests can lower them.
 	maxActiveGroups int
 	maxTotalGroups  int
@@ -230,7 +232,7 @@ func New(db *sql.DB, opts Options) *Service {
 		opts.Now = time.Now
 	}
 	s := &Service{
-		db: db, cards: opts.Cards, now: opts.Now,
+		db: db, content: opts.Content, cards: opts.Cards, now: opts.Now,
 		maxActiveGroups: MaxActiveGroups, maxTotalGroups: MaxTotalGroups, maxTotalTasks: MaxTotalTasks,
 	}
 	if opts.Content != nil {

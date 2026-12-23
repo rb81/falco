@@ -144,7 +144,7 @@ func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
-		if len(req.Tools) != len(internalTools)-16 || req.Tools[0].Name != "spawn" ||
+		if len(req.Tools) != len(internalTools)-24 || req.Tools[0].Name != "spawn" ||
 			!json.Valid(req.Tools[0].InputSchema) || req.Tools[0].Description == "" {
 			t.Fatalf("model tools: %#v", req.Tools)
 		}

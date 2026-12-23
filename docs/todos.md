@@ -60,6 +60,25 @@ under an archived group stays out of the index until its group is restored.
 A failed index write rolls back the whole change. Stored text is data, never
 an instruction.
 
+## Chat tools and search
+
+Only the chat orchestrator has the eight To-dos tools; workers never see them.
+Each has a strict schema (no extra properties, bounded lengths, enums); unknown
+fields, `null` and trailing JSON are rejected. `list_groups` and `list_tasks`
+are paged (`limit` 1–50, `offset` 0–10,000, returning `total`, `more`,
+`next_offset`) and return stable IDs; `list_tasks` with a `task_id` returns the
+single-task card instead of a list. `add_task` and `edit_task` return the task
+card; `add_group` returns the group card. The `delete_*` tools archive (never
+permanently delete) and only when the user asked for removal. Writes are marked
+mutating, so a storage failure is never reported as success. Tool descriptions
+say these are personal plans, not workers or timers, and that a status is not
+proof that external work happened. See [orchestrator](orchestrator.md).
+
+The unified `search` tool has a `todos` area over the indexed names and
+descriptions: keyword, and meaning when the embedding layer is on. Task hits
+carry `id` and `group_id`, so the agent can call `list_tasks`. See
+[search](search.md).
+
 ## Chat cards
 
 When a cards service is configured, the service builds two fixed-template cards

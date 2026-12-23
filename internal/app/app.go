@@ -55,6 +55,7 @@ import (
 	"falco/internal/skills"
 	"falco/internal/storage"
 	"falco/internal/timers"
+	"falco/internal/todos"
 	"falco/internal/toolpolicy"
 	"falco/internal/usage"
 	"falco/internal/voice"
@@ -109,6 +110,8 @@ type App struct {
 	Hub                *web.Hub
 
 	timers *timers.Service
+	// todos is the personal To-do store the chat agent plans with.
+	todos *todos.Service
 	// recordSearch lets the agent search plugin record text.
 	recordSearch *recordsearch.Service
 	// Library holds the user's documents and indexes them in the background.
@@ -280,6 +283,8 @@ func New(ctx context.Context, o Options) (*App, error) {
 	})
 	a.cards = cardSvc
 	a.memory = memory.New(db, a.Embed)
+	a.todos = todos.New(db, todos.Options{Content: content.New(db), Cards: cardSvc})
+	a.todos.SetSearcher(a.Embed)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
 	chanRecords := channel.NewStore(db)
 	invMail := &calendarMailer{}

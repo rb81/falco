@@ -32,11 +32,12 @@ const (
 	areaAttachments = "attachments"
 	areaResearch    = "research"
 	areaPluginData  = "plugin_data"
+	areaTodos       = "todos"
 	areaHelp        = "help"
 )
 
 // searchAreas is the fixed order of areas. It is also the tie order of the merge.
-var searchAreas = []string{areaLibrary, areaAttachments, areaResearch, areaEmail, areaPluginData, areaHelp, areaThisChat, areaAllChats}
+var searchAreas = []string{areaLibrary, areaAttachments, areaResearch, areaEmail, areaPluginData, areaTodos, areaHelp, areaThisChat, areaAllChats}
 
 const (
 	// maxSearchWindow bounds offset+limit, so one call never reads deep into any area.
@@ -62,6 +63,8 @@ type SearchAreaHit struct {
 	Plugin           string `json:"plugin,omitempty"`
 	Collection       string `json:"collection,omitempty"`
 	Field            string `json:"field,omitempty"`
+	// GroupID is set on todos task hits, so the agent can call list_tasks.
+	GroupID string `json:"group_id,omitempty"`
 	// Scope, Workspaces and OtherWorkspaces are set on library hits: who can
 	// use the file ("global" or "workspace"), this chat's workspace when the
 	// file is tagged with it, and how many other workspaces share the file.
@@ -239,6 +242,26 @@ func (l *Loop) searchTool(ctx context.Context, conversationID string, raw []byte
 			return SearchOutput{}, err
 		}
 		add(areaPluginData, areaHits{hits, more, mode, note})
+	}
+	if pick(areaTodos) && l.todos != nil {
+		var mode, note string
+		hits, more, err := collect(depth, func(offset, n int) ([]SearchAreaHit, bool, int, error) {
+			page, err := l.todos.Search(ctx, a.Query, offset, n, a.Mode)
+			if err != nil {
+				return nil, false, 0, err
+			}
+			mode, note = page.Mode, page.Note
+			out := make([]SearchAreaHit, len(page.Hits))
+			for i, h := range page.Hits {
+				out[i] = SearchAreaHit{Area: areaTodos, ID: h.ID, Title: h.Title, Excerpt: h.Excerpt,
+					ExcerptTruncated: h.ExcerptTruncated, GroupID: h.GroupID}
+			}
+			return out, page.More, page.NextOffset, nil
+		})
+		if err != nil {
+			return SearchOutput{}, err
+		}
+		add(areaTodos, areaHits{hits, more, mode, note})
 	}
 	if pick(areaHelp) && l.skills != nil {
 		r, err := l.searchHelpArea(ctx, a.Query, depth, a.Mode)

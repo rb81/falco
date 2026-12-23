@@ -89,8 +89,10 @@ content search question. The
 statement agreed to and the time are stored with the settings
 (`provider_consent`, `provider_consent_at`). Consent is checked again before
 every request and every search; without it the worker fails with no request.
-Existing provider consent that did not list chats or memories must be renewed after a fresh
-provider test; local indexing does not need consent.
+Existing provider consent that did not list chats, memories or to-dos must be renewed after a
+fresh provider test; local indexing does not need consent. Consent now covers to-do group and
+task names and descriptions, so consent given before that is no longer valid and no To-do text
+is sent to a provider until it is renewed.
 Held, rejected or blocked mail and plugin settings are excluded. Searchable
 content is not automatically redacted; avoid putting secrets in it.
 

@@ -14,6 +14,7 @@ import (
 	"falco/internal/memory"
 	"falco/internal/recordsearch"
 	"falco/internal/timers"
+	"falco/internal/todos"
 
 	"falco/internal/appconfig"
 	"falco/internal/redact"
@@ -136,6 +137,13 @@ func WithAttachments(store *attachments.Store) LoopOption {
 // for the chat agent. Workers never see memories.
 func WithMemory(service *memory.Service) LoopOption {
 	return func(l *Loop) { l.memory = service }
+}
+
+// WithTodos enables the eight To-dos tools (list_groups, add_group, edit_group,
+// delete_group, list_tasks, add_task, edit_task, delete_task) and the todos
+// search area for the chat agent. Workers never see To-dos.
+func WithTodos(service *todos.Service) LoopOption {
+	return func(l *Loop) { l.todos = service }
 }
 
 // WithCards enables the presentation_card tool, which lets the chat agent

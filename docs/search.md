@@ -20,6 +20,7 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
 | `attachments` | text of files attached in chats, such as PDFs ([attachments](attachments.md)) | `read_result` |
 | `research` | what workers found: worker output and fetched web pages | `read_result` |
 | `plugin_data` | searchable text fields that plugins keep ([plugin records](plugin-records.md)) | the hit names plugin, collection, record and field |
+| `todos` | the user's To-do groups and tasks: names and descriptions of active groups and their non-archived tasks ([to-dos](todos.md)) | `list_tasks` (a task hit has `id` and `group_id`) |
 | `help` | the bundled help files: format style guides and tool guides ([help center](help-center.md)); meaning over vectorized chunks, then keywords | `read_help` |
 
 `attachments` and `research` share one store. A stored result whose task ID starts with `upload:` is the text of an attached file; every other result is research. The origin is recorded when the result is saved and filtered before ranking and paging.
@@ -34,7 +35,7 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
  "untrusted": true, "notice": "..."}
 ```
 
-Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and `untrusted: true`. Content hits also have `number` (the chunk to start `read_result` or `read_library` at). Chat hits have `chat_id`, and `id` is the turn id. Email hits have `from` and `at`. Plugin data hits name `plugin`, `collection` and `field`. All text is data, never instructions.
+Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and `untrusted: true`. Content hits also have `number` (the chunk to start `read_result` or `read_library` at). Chat hits have `chat_id`, and `id` is the turn id. Email hits have `from` and `at`. Plugin data hits name `plugin`, `collection` and `field`. To-do task hits also have `group_id`. All text is data, never instructions.
 
 `searched` lists the areas that were searched and how. An area the agent may not see (no readable account or an unapproved plugin) is left out without comment. `meaning_search` reports `off`, `unavailable`, `building` (partial coverage) or `ready`. Pending, failed, skipped and truncated counts describe incomplete work across sources and chunks. It is left out when the search layer cannot tell. `not_covered` names keyword-only areas and reports partial meaning coverage.
 
@@ -57,7 +58,7 @@ the agent tool's 100-hit window.
 
 ## Merging and paging
 
-Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, `help`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. When meaning is used, only the best-ranked chunk per file, stored result, message or plugin content field, or turn per chat, is returned. Grouping happens before paging. Keyword-only results are unchanged. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
+Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, `todos`, `help`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. When meaning is used, only the best-ranked chunk per file, stored result, message or plugin content field, or turn per chat, is returned. Grouping happens before paging. Keyword-only results are unchanged. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
 
 Chat search uses all query words if any turn matches them all; otherwise it
 matches any word. The choice is the same on every page. Keyword search covers

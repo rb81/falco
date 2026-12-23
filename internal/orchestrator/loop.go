@@ -24,6 +24,7 @@ import (
 	"falco/internal/skills"
 	"falco/internal/storage"
 	"falco/internal/timers"
+	"falco/internal/todos"
 	"falco/internal/toolcallid"
 	"falco/internal/workers"
 	"falco/internal/workspaces"
@@ -169,6 +170,7 @@ type Loop struct {
 	scheduleOwnerZone func(context.Context) (string, error)
 	cards             *cards.Service
 	memory            *memory.Service
+	todos             *todos.Service
 	recordSearch      RecordSearcher
 	library           LibraryReader
 	mailSearch        MailSearcher

@@ -195,6 +195,7 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		orchestrator.WithAttachments(a.attachments),
 		orchestrator.WithCards(a.cards),
 		orchestrator.WithMemory(a.memory),
+		orchestrator.WithTodos(a.todos),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
 		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),
 		orchestrator.WithVoiceTextFunc(a.voiceInstruction),
