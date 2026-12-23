@@ -393,7 +393,25 @@ func (s *Store) Read(ctx context.Context, id int64, start, count int) ([]Chunk, 
 // Delete removes an item with its chunks, search entries and vectors. Deleting
 // an item that does not exist is not an error.
 func (s *Store) Delete(ctx context.Context, kind, ref string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM content_items WHERE kind = ? AND ref = ?`, kind, ref); err != nil {
+	return deleteItem(ctx, s.db, kind, ref)
+}
+
+// DeleteTx does the work of Delete inside a transaction the caller owns, so a
+// source can delete its own rows and its index entries together or not at all.
+// Deleting an item that does not exist is not an error.
+func DeleteTx(ctx context.Context, tx *sql.Tx, kind, ref string) error {
+	return deleteItem(ctx, tx, kind, ref)
+}
+
+// execer is the exec surface shared by *sql.DB and *sql.Tx.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// deleteItem removes one item; the delete cascades to its chunks, their search
+// rows and their vectors.
+func deleteItem(ctx context.Context, e execer, kind, ref string) error {
+	if _, err := e.ExecContext(ctx, `DELETE FROM content_items WHERE kind = ? AND ref = ?`, kind, ref); err != nil {
 		return fmt.Errorf("delete item: %w", err)
 	}
 	return nil

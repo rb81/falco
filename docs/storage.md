@@ -155,3 +155,9 @@ changes invalidate pending tokens. Effective tool approval, version or
 definition changes invalidate both file health and tokens; unchanged syncs
 and routine reloads do not. Existing file checks without these generation and
 policy bindings are cleared during migration.
+
+Schema v76 adds the To-do tables `todo_groups`, `todo_tasks` and
+`todo_task_deps` (see [To-dos](todos.md)): tasks belong to their group and are
+removed with it, statuses and priorities are schema-checked, overdue is derived
+at read time and never stored, and `archived` is a reversible flag — deleting
+a to-do means archiving it.

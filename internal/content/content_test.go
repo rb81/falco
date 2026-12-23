@@ -115,6 +115,48 @@ func TestSaveReadReplaceDelete(t *testing.T) {
 	}
 }
 
+// TestDeleteTx checks the transaction-aware delete: a rolled-back transaction
+// keeps the item, a committed one removes it with its chunks.
+func TestDeleteTx(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	db := s.db
+	if _, err := s.Save(ctx, Item{Kind: "result", Ref: "tx1", Title: "T"}, "text to index and delete"); err != nil {
+		t.Fatal(err)
+	}
+	// Rollback leaves the item, its chunks and its search entries intact.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteTx(ctx, tx, "result", "tx1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Find(ctx, "result", "tx1"); err != nil {
+		t.Fatalf("rolled-back DeleteTx changed the item: %v", err)
+	}
+	// Commit removes everything together.
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteTx(ctx, tx, "result", "tx1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Find(ctx, "result", "tx1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("committed DeleteTx did not remove the item: %v", err)
+	}
+	if hits, _ := s.Search(ctx, "index", Scope{}, nil, 0, 10); len(hits) != 0 {
+		t.Fatal("committed DeleteTx must leave the search index")
+	}
+}
+
 // TestSaveRejectsBadInput checks the argument rules and the size cut.
 func TestSaveRejectsBadInput(t *testing.T) {
 	ctx := context.Background()

@@ -1,0 +1,68 @@
+<!-- Describes the To-do store (internal/todos). -->
+# To-dos
+
+`internal/todos` is Falco's personal to-do store: named **groups** of **tasks**.
+The owner and the chat agent plan work in the browser and in chat. To-dos are
+core data: no adapter, plugin or vendor is involved, and they are separate
+from workers, timers and contacts. Deleting means archiving, which is always
+reversible; nothing is ever permanently deleted.
+
+## Data model
+
+- A **group** has a name (1–120 code points), an optional description (up to
+  2,000 bytes), an explicit order and an archived flag.
+- A **task** belongs to one group and has a title (1–200 code points), an
+  optional description (up to 8,000 bytes), a free-text owner label (up to
+  100 code points, blank means unassigned; a label confers no rights), a status
+  (`open`, `in_progress`, `completed`, `cancelled`), a priority (`low`,
+  `normal`, `high`, default `normal`), an optional due time (an explicit
+  instant plus an optional IANA display zone), up to 20 same-group
+  prerequisites, an explicit order and an archived flag.
+- IDs are 32-character lowercase hex from `crypto/rand` and are never reused.
+  Timestamps are UTC RFC3339Nano. Lists sort by `sort_order`, then
+  `created_at`, then ID. Reordering swaps `sort_order` with the neighbour in the
+  same list.
+
+## Rules
+
+- Caps: 100 active groups, 10,000 groups in total, 10,000 tasks in total. A
+  write that hits a cap fails cleanly with no partial change. Restoring a
+  group over the active-group cap fails with a conflict.
+- **Overdue is derived, never stored**: a task is overdue only when it is
+  `open` or `in_progress`, not archived, and its due instant is before now.
+  Completed and cancelled take precedence.
+- Completing sets `completed_at` and clears `cancelled_at`; cancelling does
+  the reverse; reopening clears both. Every accepted write updates
+  `updated_at`. A caller may pass the expected `updated_at`; a stale version
+  fails with a conflict and changes nothing.
+- Prerequisites are informational, never block completion. Self-links,
+  duplicates, unknown IDs, cross-group links, more than 20 and any cycle are
+  rejected; the whole affected graph is checked in the same transaction as
+  the write, so a rejected write leaves no partial change.
+- Archive hides: archiving a group hides its tasks. Restore is always available.
+- Lists are paged (`limit` 1–50, `offset` 0–10,000, returning `total`, `more`
+  and `next_offset`; the web UI pages by 20) and text-searched with a
+  case-insensitive literal substring (LIKE wildcards escaped) applied before
+  paging. Invalid filters are errors, not ignored. The due zone is validated
+  as an IANA name ("Local" refused); wall-clock resolution and gap/ambiguity
+  handling live with the callers that accept local times.
+
+## Search index
+
+When a content store is configured, group names/descriptions are indexed under
+kind `todo` with ref `group/<id>`, and task titles/descriptions with ref
+`task/<id>`, in the **same transaction** as the data change (the content store
+provides `SaveTx`/`DeleteTx` for this). Only active groups and their
+non-archived tasks are indexed; owner labels and due details are not indexed.
+Group archive removes the group and all its task entries; group restore
+re-indexes only tasks that are not individually archived; a task restored
+under an archived group stays out of the index until its group is restored.
+A failed index write rolls back the whole change. Stored text is data, never
+an instruction.
+
+## Boundary
+
+To-dos do not reuse the worker, timer, contact or workspace stores, badges or
+approval flows, and the existing Tasks page and `/api/workers` keep their
+behaviour and names. See [storage](storage.md) for the schema (version 76)
+and [content](content.md) for the index.

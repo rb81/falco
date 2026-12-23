@@ -1,0 +1,399 @@
+// Package todos is Falco's personal to-do store: named groups of tasks with an
+// owner label, status, priority, an optional due time, same-group prerequisites
+// and an explicit order. To-dos are core data: no adapter, plugin or vendor
+// is involved, they are separate from workers and timers, and deleting means
+// archiving, which is always reversible. When a content store is configured,
+// names and descriptions are indexed under the "todo" kind in the same
+// transaction as the data change. See docs/todos.md.
+package todos
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	_ "time/tzdata"
+
+	"falco/internal/content"
+)
+
+// Limits. Caps fail a write cleanly with no partial change.
+const (
+	MaxActiveGroups   = 100
+	MaxTotalGroups    = 10000
+	MaxTotalTasks     = 10000
+	MaxPrereqs        = 20
+	MaxGroupNameRunes = 120
+	MaxGroupDescBytes = 2000
+	MaxTaskTitleRunes = 200
+	MaxTaskDescBytes  = 8000
+	MaxOwnerRunes     = 100
+	MaxZoneRunes      = 128
+	MaxQueryRunes     = 256
+	// MaxLimit and MaxOffset bound agent list calls; WebPageSize is the web UI's page.
+	MaxLimit    = 50
+	MaxOffset   = 10000
+	WebPageSize = 20
+	// Kind is the content-store kind To-do text is indexed under.
+	Kind = "todo"
+)
+
+// Statuses. Overdue is derived, never stored.
+const (
+	StatusOpen       = "open"
+	StatusInProgress = "in_progress"
+	StatusCompleted  = "completed"
+	StatusCancelled  = "cancelled"
+)
+
+// Priorities.
+const (
+	PriorityLow    = "low"
+	PriorityNormal = "normal"
+	PriorityHigh   = "high"
+)
+
+// Errors a caller can test with errors.Is.
+var (
+	ErrInvalid  = errors.New("todos: invalid input")
+	ErrNotFound = errors.New("todos: not found")
+	ErrTooMany  = errors.New("todos: limit reached")
+	ErrConflict = errors.New("todos: conflict")
+)
+
+// ArchivedFilter selects which rows a list returns.
+type ArchivedFilter string
+
+const (
+	ActiveOnly   ArchivedFilter = "active"
+	ArchivedOnly ArchivedFilter = "archived"
+	All          ArchivedFilter = "all"
+)
+
+// Group is one named task group.
+type Group struct {
+	ID          string
+	Name        string
+	Description string
+	SortOrder   int
+	Archived    bool
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// Task is one to-do. DueAt is zero when the task has no due time; CompletedAt
+// and CancelledAt are zero unless the matching status was set.
+type Task struct {
+	ID          string
+	GroupID     string
+	Title       string
+	Description string
+	Owner       string
+	Status      string
+	Priority    string
+	DueAt       time.Time
+	DueZone     string
+	SortOrder   int
+	Archived    bool
+	CompletedAt time.Time
+	CancelledAt time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Prereqs     []string
+}
+
+// Overdue reports whether the task is overdue at now. Only open or in-progress,
+// non-archived tasks whose due instant is before now are overdue; completed
+// and cancelled take precedence.
+func (t Task) Overdue(now time.Time) bool {
+	if t.Archived || (t.Status != StatusOpen && t.Status != StatusInProgress) || t.DueAt.IsZero() {
+		return false
+	}
+	return t.DueAt.Before(now)
+}
+
+// ListQuery is one paged, filtered, text-searched list call. Invalid filters
+// are errors, not ignored.
+type ListQuery struct {
+	Query    string         // case-insensitive substring over name/title and description
+	Archived ArchivedFilter // empty means active only
+	Status   string         // task lists only; empty means every status
+	Limit    int            // empty means MaxLimit
+	Offset   int
+}
+
+// GroupList is one page of groups.
+type GroupList struct {
+	Groups     []Group
+	Total      int
+	More       bool
+	NextOffset int
+}
+
+// TaskList is one page of tasks.
+type TaskList struct {
+	Tasks      []Task
+	Total      int
+	More       bool
+	NextOffset int
+}
+
+// GroupPatch is a partial update of a group. ExpectedUpdatedAt, when non-zero,
+// must match the stored updated_at; a stale version fails with ErrConflict.
+type GroupPatch struct {
+	Name              *string
+	Description       *string
+	ExpectedUpdatedAt time.Time
+}
+
+// TaskInput describes a new task.
+type TaskInput struct {
+	GroupID     string
+	Title       string
+	Description string
+	Owner       string
+	Priority    string // empty means normal
+	DueAt       time.Time
+	DueZone     string
+	Prereqs     []string
+}
+
+// TaskPatch is a partial update of a task. Prereqs, when non-nil, replaces the
+// whole prerequisite set atomically. A DueAt pointer to the zero time clears
+// the due time.
+type TaskPatch struct {
+	Title             *string
+	Description       *string
+	Owner             *string
+	Status            *string
+	Priority          *string
+	DueAt             *time.Time
+	DueZone           *string
+	Prereqs           *[]string
+	ExpectedUpdatedAt time.Time
+}
+
+// indexer receives index changes in the same transaction as the data change.
+type indexer interface {
+	save(ctx context.Context, tx *sql.Tx, ref, title, text string) error
+	delete(ctx context.Context, tx *sql.Tx, ref string) error
+}
+
+// contentIndex adapts the content store: kind "todo", refs "group/<id>" and
+// "task/<id>".
+type contentIndex struct{ store *content.Store }
+
+func (c contentIndex) save(ctx context.Context, tx *sql.Tx, ref, title, text string) error {
+	_, err := content.SaveTx(ctx, tx, content.Item{Kind: Kind, Ref: ref, Title: title}, text, content.Options{})
+	return err
+}
+
+func (c contentIndex) delete(ctx context.Context, tx *sql.Tx, ref string) error {
+	return content.DeleteTx(ctx, tx, Kind, ref)
+}
+
+// Options configure a Service.
+type Options struct {
+	// Content, when set, indexes names and descriptions in the same transaction
+	// as each data change. Only active groups and their non-archived tasks are
+	// indexed; owner labels and due details are not indexed.
+	Content *content.Store
+	// Now is the clock; tests use it. Defaults to time.Now.
+	Now func() time.Time
+}
+
+// Service is the To-do store.
+type Service struct {
+	db    *sql.DB
+	index indexer
+	now   func() time.Time
+	// Caps are fields so tests can lower them.
+	maxActiveGroups int
+	maxTotalGroups  int
+	maxTotalTasks   int
+}
+
+// New returns a Service on an open, migrated database.
+func New(db *sql.DB, opts Options) *Service {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	s := &Service{
+		db: db, now: opts.Now,
+		maxActiveGroups: MaxActiveGroups, maxTotalGroups: MaxTotalGroups, maxTotalTasks: MaxTotalTasks,
+	}
+	if opts.Content != nil {
+		s.index = contentIndex{store: opts.Content}
+	}
+	return s
+}
+
+// querier is the query surface shared by *sql.DB and *sql.Tx.
+type querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// newID returns a random 32-character lowercase hex id; ids are never reused.
+func newID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("todos id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// checkID requires the 32-hex id shape.
+func checkID(id string) error {
+	if len(id) != 32 {
+		return fmt.Errorf("%w: id", ErrInvalid)
+	}
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return fmt.Errorf("%w: id", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// stamp formats an instant the way the store keeps timestamps: UTC, RFC3339Nano.
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+// parseStamp reads a stored timestamp; empty means the zero time.
+func parseStamp(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("todos: parse stored time %q: %w", s, err)
+	}
+	return t, nil
+}
+
+// validRunes reports whether s is valid UTF-8 of at most max code points.
+func validRunes(s string, max int) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= max
+}
+
+// validBytes reports whether s is valid UTF-8 of at most max bytes.
+func validBytes(s string, max int) bool {
+	return utf8.ValidString(s) && len(s) <= max
+}
+
+func validStatus(s string) bool {
+	switch s {
+	case StatusOpen, StatusInProgress, StatusCompleted, StatusCancelled:
+		return true
+	}
+	return false
+}
+
+func validPriority(p string) bool {
+	switch p {
+	case "", PriorityLow, PriorityNormal, PriorityHigh:
+		return true
+	}
+	return false
+}
+
+// validZone accepts an empty zone or a real IANA zone name ("Local" is refused).
+func validZone(z string) bool {
+	if z == "" {
+		return true
+	}
+	if !validRunes(z, MaxZoneRunes) || z == "Local" {
+		return false
+	}
+	_, err := time.LoadLocation(z)
+	return err == nil
+}
+
+// likePattern escapes LIKE wildcards so a search query matches literally and
+// case-insensitively (SQLite LIKE is ASCII-case-insensitive).
+func likePattern(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(q) + "%"
+}
+
+// normalize validates a list query and fills its defaults.
+func (q *ListQuery) normalize() error {
+	if q.Archived == "" {
+		q.Archived = ActiveOnly
+	}
+	switch q.Archived {
+	case ActiveOnly, ArchivedOnly, All:
+	default:
+		return fmt.Errorf("%w: archived filter", ErrInvalid)
+	}
+	if q.Status != "" && !validStatus(q.Status) {
+		return fmt.Errorf("%w: status filter", ErrInvalid)
+	}
+	if q.Limit == 0 {
+		q.Limit = MaxLimit
+	}
+	if q.Limit < 1 || q.Limit > MaxLimit {
+		return fmt.Errorf("%w: limit must be 1..%d", ErrInvalid, MaxLimit)
+	}
+	if q.Offset < 0 || q.Offset > MaxOffset {
+		return fmt.Errorf("%w: offset must be 0..%d", ErrInvalid, MaxOffset)
+	}
+	if !validRunes(q.Query, MaxQueryRunes) {
+		return fmt.Errorf("%w: query", ErrInvalid)
+	}
+	return nil
+}
+
+// archivedWhere maps the filter to a SQL predicate on the archived column.
+func archivedWhere(col string, f ArchivedFilter) string {
+	switch f {
+	case ArchivedOnly:
+		return col + " = 1"
+	case All:
+		return "1=1"
+	default:
+		return col + " = 0"
+	}
+}
+
+// groupRef and taskRef are the content-store refs of one row.
+func groupRef(id string) string { return "group/" + id }
+func taskRef(id string) string  { return "task/" + id }
+
+// indexSaveGroup writes the group's index entry; a nil indexer is a no-op.
+func (s *Service) indexSaveGroup(ctx context.Context, tx *sql.Tx, id, name, description string) error {
+	if s.index == nil {
+		return nil
+	}
+	return s.index.save(ctx, tx, groupRef(id), name, name+"\n\n"+description)
+}
+
+// indexDeleteGroup removes the group's index entry.
+func (s *Service) indexDeleteGroup(ctx context.Context, tx *sql.Tx, id string) error {
+	if s.index == nil {
+		return nil
+	}
+	return s.index.delete(ctx, tx, groupRef(id))
+}
+
+// indexSaveTask writes the task's index entry.
+func (s *Service) indexSaveTask(ctx context.Context, tx *sql.Tx, id, title, description string) error {
+	if s.index == nil {
+		return nil
+	}
+	return s.index.save(ctx, tx, taskRef(id), title, title+"\n\n"+description)
+}
+
+// indexDeleteTask removes the task's index entry.
+func (s *Service) indexDeleteTask(ctx context.Context, tx *sql.Tx, id string) error {
+	if s.index == nil {
+		return nil
+	}
+	return s.index.delete(ctx, tx, taskRef(id))
+}

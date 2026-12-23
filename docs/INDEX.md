@@ -61,6 +61,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/skills` | Package skills stores bundled core instructions separately from user preferences. | [skills](skills.md) |
 | `internal/storage` | Package storage opens Falco's SQLite database and applies its schema migrations. | [storage](storage.md), [artifacts](artifacts.md), [cards](cards.md) |
 | `internal/timers` | Package timers is Falco's scheduling service. | [timers](timers.md) |
+| `internal/todos` | Package todos is Falco's personal to-do store: named groups of tasks with an owner label, status, priority, a… | [todos](todos.md) |
 | `internal/toolcallid` | Package toolcallid validates provider IDs and creates stable local IDs for legacy calls. |  |
 | `internal/tooldispatch` | Package tooldispatch authorizes worker tool calls against trusted bindings. |  |
 | `internal/toolpolicy` | Package toolpolicy stores explicit approvals for exact external tool definitions. |  |
@@ -132,6 +133,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Skills store](skills.md) | Documents the skills store and its integration boundaries. |
 | [SQLite storage](storage.md) | Describes shared SQLite storage and migrations. |
 | [Timers](timers.md) | `internal/timers` stores things to do later and runs them. |
+| [To-dos](todos.md) | Describes the To-do store (internal/todos). |
 | [Tool-call IDs](tool-call-ids.md) | `internal/toolcallid` checks the IDs a provider gives to tool calls and makes local ones for old records that… |
 | [Worker tool dispatcher](tool-dispatch.md) | `internal/tooldispatch` is an internal foundation implementing `runner.Tools`. |
 | [External tool authorization](tool-policy.md) | `internal/toolpolicy` is a deterministic, in-memory core for authorizing external tools. |

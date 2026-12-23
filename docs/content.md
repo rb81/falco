@@ -25,6 +25,8 @@ time; until a source moves, it keeps its own tables.
 - **Read.** `Info` gives metadata. `Read` returns up to 100 chunks from a chunk
   number; paging from chunk 1 reads a whole item.
 - **Delete.** Removes the item, its chunks and its search entries together.
+  `DeleteTx` does the same inside a transaction the caller owns, so a source
+  can delete its own rows and its index entries together or not at all.
 - **Embedding queue.** Each chunk has an `embed_state` (`pending`, `done`,
   `skipped`, `failed`) and a reason. The embedding layer ([embeddings.md](embeddings.md)) works from it;
   keyword search never waits for it.
