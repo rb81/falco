@@ -4,7 +4,9 @@ package content
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -179,6 +181,176 @@ func TestReservedKind(t *testing.T) {
 	}
 	if _, err := s.Find(ctx, "help", it.Ref); err != nil {
 		t.Fatalf("bundled item missing: %v", err)
+	}
+}
+
+// chunkIDs reads an item's chunk ids in number order straight from the
+// database, so a test can see whether a save rewrote the chunk rows.
+func chunkIDs(t *testing.T, db *sql.DB, itemID int64) []int64 {
+	t.Helper()
+	rows, err := db.Query(`SELECT id FROM content_chunks WHERE item_id = ? ORDER BY number`, itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// embedState reads one chunk's embed_state straight from the database.
+func embedState(t *testing.T, db *sql.DB, chunkID int64) string {
+	t.Helper()
+	var state string
+	if err := db.QueryRow(`SELECT embed_state FROM content_chunks WHERE id = ?`, chunkID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// countWhere runs a scalar count query against the database.
+func countWhere(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestSaveBundledIdenticalSkipsWrite checks that saving a bundled item whose
+// text and metadata are identical to the stored one writes nothing: the item
+// keeps its id, its chunk rows keep their ids and embed states, and its
+// vectors stay, so re-seeding at startup does not re-queue the embedding
+// work.
+func TestSaveBundledIdenticalSkipsWrite(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	it := Item{Kind: "help", Ref: "help/style-pdf", Title: "PDF style"}
+	text := strings.Repeat("PDF rules about tables and margins.\n\n", 40) // several chunks
+	first, err := s.SaveBundled(ctx, it, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := chunkIDs(t, s.db, first.ID)
+	if len(before) < 2 {
+		t.Fatalf("test text should make several chunks, got %d", len(before))
+	}
+	// The embedding layer finished the first chunk and stored its vector.
+	if _, err := s.db.ExecContext(ctx, `UPDATE content_chunks SET embed_state = 'done' WHERE id = ?`, before[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO content_vectors(chunk_id, piece, model, dims, vec) VALUES (?, 0, 'test-model', 1, x'00000000')`, before[0]); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.SaveBundled(ctx, it, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("identical bundled save replaced the item: id %d -> %d", first.ID, second.ID)
+	}
+	if after := chunkIDs(t, s.db, second.ID); !slices.Equal(before, after) {
+		t.Fatalf("identical bundled save rewrote the chunks: %v -> %v", before, after)
+	}
+	if got := embedState(t, s.db, before[0]); got != "done" {
+		t.Fatalf("embed_state of an untouched chunk changed: %q", got)
+	}
+	if n := countWhere(t, s.db, `SELECT count(*) FROM content_chunks WHERE item_id = ? AND embed_state = 'pending'`, second.ID); n != len(before)-1 {
+		t.Fatalf("pending chunk count changed on identical save: %d, want %d", n, len(before)-1)
+	}
+	if n := countWhere(t, s.db, `SELECT count(*) FROM content_vectors WHERE chunk_id = ?`, before[0]); n != 1 {
+		t.Fatalf("vector of an untouched chunk did not survive: %d rows", n)
+	}
+	if second.ChunkCount != first.ChunkCount || second.Bytes != first.Bytes || second.Item != first.Item {
+		t.Fatalf("returned info changed on identical save: %+v -> %+v", first, second)
+	}
+}
+
+// TestSaveBundledChangedReplaces checks that any difference from the stored
+// bundled item (text, title or chunk count) still replaces the item: the old
+// chunk rows are gone with it and the new chunks queue as pending.
+func TestSaveBundledChangedReplaces(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		item  func(base Item) Item
+		text  func(base string) string
+		check func(t *testing.T, s *Store, base, again Info, baseText string)
+	}{
+		{
+			name: "changed text",
+			item: func(base Item) Item { return base },
+			text: func(base string) string { return base + "\n\nExtra paragraph about page size." },
+		},
+		{
+			name: "changed title only",
+			item: func(base Item) Item { base.Title = "Other title"; return base },
+			text: func(base string) string { return base },
+		},
+		{
+			name: "changed chunk count",
+			item: func(base Item) Item { return base },
+			text: func(base string) string { return strings.Repeat("short line\n", 3) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStore(t)
+			base := Item{Kind: "help", Ref: "help/style-docx", Title: "DOCX style"}
+			baseText := strings.Repeat("DOCX rules about headings and lists.\n\n", 30)
+			first, err := s.SaveBundled(ctx, base, baseText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := s.SaveBundled(ctx, tc.item(base), tc.text(baseText))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again.ID == first.ID {
+				t.Fatalf("changed bundled save did not replace the item: id %d", again.ID)
+			}
+			if n := countWhere(t, s.db, `SELECT count(*) FROM content_chunks WHERE item_id = ?`, first.ID); n != 0 {
+				t.Fatalf("old chunk rows survived the replace: %d", n)
+			}
+			if n := countWhere(t, s.db, `SELECT count(*) FROM content_chunks WHERE item_id = ? AND embed_state = 'pending'`, again.ID); n != again.ChunkCount {
+				t.Fatalf("new chunks are not all pending: %d of %d", n, again.ChunkCount)
+			}
+			if _, err := s.Info(ctx, first.ID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("old item still readable: %v", err)
+			}
+		})
+	}
+}
+
+// TestSaveBundledRejectsBadInput checks the argument rules are unchanged on
+// the bundled path: invalid items or text are refused and nothing is stored.
+func TestSaveBundledRejectsBadInput(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	for _, it := range []Item{
+		{Kind: "", Ref: "help/x"},
+		{Kind: "Help", Ref: "help/x"},
+		{Kind: "help", Ref: ""},
+		{Kind: "help", Ref: "help/x", Title: strings.Repeat("t", 513)},
+	} {
+		if _, err := s.SaveBundled(ctx, it, "text"); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%+v accepted: %v", it, err)
+		}
+	}
+	if _, err := s.SaveBundled(ctx, Item{Kind: "help", Ref: "help/x"}, "bad \xff text"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid UTF-8 accepted: %v", err)
+	}
+	if _, err := s.Find(ctx, "help", "help/x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("refused save left an item behind: %v", err)
 	}
 }
 

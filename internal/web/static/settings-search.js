@@ -22,6 +22,18 @@ function searchEta(seconds) {
   return "about " + Math.round(seconds / 3600) + " hours left";
 }
 
+// searchSourceLabels maps a content kind to the friendly name the Index card
+// shows for that embedding source; an unknown kind falls back to its raw name.
+const searchSourceLabels = {
+  help: "Built-in help files",
+  library: "Library files",
+  mail: "Received mail",
+  chat: "Chat messages",
+  result: "Worker results",
+  memory: "Memory",
+  record: "Plugin records",
+};
+
 // searchTab draws the page. It refreshes itself while work is going on and
 // stops when the tab is left.
 async function searchTab(box) {
@@ -146,6 +158,16 @@ async function searchTab(box) {
         ["Chat turns waiting", String(d.chat_pending)], ["Chat turns skipped", String(d.chat_skipped)], ["Chat turns failed", String(d.chat_failed)],
         ["Other sources waiting", String(d.source_pending)], ["Other sources failed", String(d.source_failed)], ["Sources truncated", String(d.source_truncated)],
         ["Received mail indexed", d.mail_indexed + " of " + d.mail_total]])];
+    // sourceRows lists every embedding source with its own counts, so sources
+    // like the bundled help center are visible instead of folded into the
+    // aggregate rows above.
+    const sourceRows = (d.pieces_by_kind || []).map((k) => {
+      let v = k.done + " of " + k.total + " embedded";
+      if (k.pending) v += " · " + k.pending + " waiting";
+      if (k.failed) v += " · " + k.failed + " failed";
+      return [searchSourceLabels[k.kind] || k.kind, v];
+    });
+    if (sourceRows.length) body.push(h("div", {}, h("p", { class: "hint" }, "Pieces by source"), settingsFacts(sourceRows)));
     const clear = button("Clear embeddings", async (e) => {
       if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
         await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared. Rebuilding.");
@@ -291,7 +313,7 @@ async function searchTab(box) {
       modelSig = "";
       modelSlot.replaceChildren();
     }
-    const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.failures]);
+    const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.failures, d.pieces_by_kind]);
     if (is !== indexSig) { indexSig = is; indexSlot.replaceChildren(indexCard()); }
     const want = [sw, pv, remote() ? null : modelSlot, indexSlot, speedEl].filter(Boolean);
     if (want.length !== sections.children.length || want.some((el, i) => sections.children[i] !== el)) {

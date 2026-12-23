@@ -8,6 +8,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"sort"
 
 	"falco/internal/embed"
 	"falco/internal/mailindex"
@@ -26,33 +27,48 @@ type embedModelJSON struct {
 	Note     string `json:"note"`
 }
 
+// embedKindJSON is the piece count of one embedding source, named by its
+// content kind (help, library, mail, chat, ...).
+type embedKindJSON struct {
+	Kind    string `json:"kind"`
+	Total   int    `json:"total"`
+	Done    int    `json:"done"`
+	Pending int    `json:"pending"`
+	Skipped int    `json:"skipped"`
+	Failed  int    `json:"failed"`
+}
+
 // embedStateJSON is everything the page shows.
 type embedStateJSON struct {
-	Enabled         bool             `json:"enabled"`
-	Paused          bool             `json:"paused"`
-	Model           string           `json:"model"`
-	Dims            int              `json:"dims"`
-	Threads         int              `json:"threads"`
-	ReindexThreads  int              `json:"reindex_threads"`
-	Reindexing      bool             `json:"reindexing"`
-	Models          []embedModelJSON `json:"models"`
-	Total           int              `json:"total"`
-	Done            int              `json:"done"`
-	Pending         int              `json:"pending"`
-	Skipped         int              `json:"skipped"`
-	Failed          int              `json:"failed"`
-	Failures        map[string]int   `json:"failures"`
-	Engine          string           `json:"engine"`
-	EngineReady     bool             `json:"engine_ready"`
-	EngineBytes     int64            `json:"engine_bytes"`
-	EngineHost      string           `json:"engine_host"`
-	EngineManaged   bool             `json:"engine_managed"`
-	EngineSupported bool             `json:"engine_supported"`
-	Detail          string           `json:"detail"`
-	Rate            float64          `json:"rate"`
-	ETASeconds      int              `json:"eta_seconds"`
-	LastError       string           `json:"last_error"`
-	Download        *embedDownload   `json:"download"`
+	Enabled        bool             `json:"enabled"`
+	Paused         bool             `json:"paused"`
+	Model          string           `json:"model"`
+	Dims           int              `json:"dims"`
+	Threads        int              `json:"threads"`
+	ReindexThreads int              `json:"reindex_threads"`
+	Reindexing     bool             `json:"reindexing"`
+	Models         []embedModelJSON `json:"models"`
+	Total          int              `json:"total"`
+	Done           int              `json:"done"`
+	Pending        int              `json:"pending"`
+	Skipped        int              `json:"skipped"`
+	Failed         int              `json:"failed"`
+	// PiecesByKind breaks the piece counts down by source (content kind), so
+	// every embedding source is visible, including the bundled help center.
+	// Sorted by kind name to keep the reply deterministic.
+	PiecesByKind    []embedKindJSON `json:"pieces_by_kind"`
+	Failures        map[string]int  `json:"failures"`
+	Engine          string          `json:"engine"`
+	EngineReady     bool            `json:"engine_ready"`
+	EngineBytes     int64           `json:"engine_bytes"`
+	EngineHost      string          `json:"engine_host"`
+	EngineManaged   bool            `json:"engine_managed"`
+	EngineSupported bool            `json:"engine_supported"`
+	Detail          string          `json:"detail"`
+	Rate            float64         `json:"rate"`
+	ETASeconds      int             `json:"eta_seconds"`
+	LastError       string          `json:"last_error"`
+	Download        *embedDownload  `json:"download"`
 	// MailIndexed and MailTotal count accepted received mail that is searchable
 	// and that exists; the gap is what the background backfill still has to do.
 	MailIndexed     int `json:"mail_indexed"`
@@ -120,6 +136,22 @@ func (s *Server) embedRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/embeddings/retry", s.embedAction(func(r *http.Request) error { return s.d.Embed.RetryFailed(r.Context()) }))
 }
 
+// piecesByKind turns the per-kind counts into a list sorted by kind name, so
+// the page always shows the sources in the same order.
+func piecesByKind(byKind map[string]embed.KindCounts) []embedKindJSON {
+	kinds := make([]string, 0, len(byKind))
+	for k := range byKind {
+		kinds = append(kinds, k)
+	}
+	sort.Strings(kinds)
+	out := make([]embedKindJSON, 0, len(kinds))
+	for _, k := range kinds {
+		c := byKind[k]
+		out = append(out, embedKindJSON{Kind: k, Total: c.Total, Done: c.Done, Pending: c.Pending, Skipped: c.Skipped, Failed: c.Failed})
+	}
+	return out
+}
+
 // getEmbeddings reports the whole state of the search index.
 func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if s.d.Embed == nil {
@@ -139,7 +171,8 @@ func (s *Server) getEmbeddings(w http.ResponseWriter, r *http.Request) {
 		Enabled: st.Settings.Enabled, Paused: st.Settings.Paused, Model: st.Settings.Model, Dims: st.Settings.Dims, Threads: st.Settings.Threads,
 		ReindexThreads: st.Settings.ReindexThreads, Reindexing: st.Settings.Reindexing,
 		Total: st.Counts.Total, Done: st.Counts.Done, Pending: st.Counts.Pending, Skipped: st.Counts.Skipped, Failed: st.Counts.Failed,
-		Failures: failures, Engine: st.Engine, EngineReady: st.EngineReady, EngineSupported: st.EngineSupported, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
+		PiecesByKind: piecesByKind(st.ByKind),
+		Failures:     failures, Engine: st.Engine, EngineReady: st.EngineReady, EngineSupported: st.EngineSupported, Detail: st.Detail, Rate: st.Rate, ETASeconds: st.ETASeconds, LastError: st.LastError,
 		Models: []embedModelJSON{}, Provider: st.Settings.Provider, ProviderInstance: st.Settings.ProviderInstance, ProviderModel: st.Settings.ProviderModel,
 		ProviderDims: st.Settings.ProviderDims, ProviderConsentAt: st.Settings.ProviderConsentAt,
 		ProviderConsentValid: st.Settings.ProviderConsentAt != 0 && st.Settings.ProviderConsent == embed.ConsentText,

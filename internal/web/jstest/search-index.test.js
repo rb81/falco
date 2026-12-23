@@ -1,4 +1,5 @@
-// This test checks search-index consent and incomplete coverage messages.
+// This test checks search-index consent, incomplete coverage messages and the
+// per-source piece breakdown (including the built-in help files).
 "use strict";
 const fs = require("fs"), path = require("path"), vm = require("vm");
 let JSDOM;
@@ -14,8 +15,10 @@ for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", 
 const state = { enabled: true, paused: false, provider: "inference", provider_instance: "p1", provider_model: "m1",
   provider_consent_at: 1, provider_consent_valid: false, consent_text: "Accept chat text", consent_kinds: ["Chat messages"],
   models: [{ id: "local", name: "Local", dims: [1], present: true }], model: "local", dims: 1, threads: 2, reindex_threads: 2,
-  engine: "ready", total: 0, done: 0, pending: 0, skipped: 0, failed: 0, chat_pending: 2, chat_failed: 1, chat_skipped: 0,
-  source_pending: 0, source_failed: 0, source_truncated: 0, mail_indexed: 0, mail_total: 0 };
+  engine: "ready", total: 5, done: 3, pending: 2, skipped: 0, failed: 0, chat_pending: 2, chat_failed: 1, chat_skipped: 0,
+  source_pending: 0, source_failed: 0, source_truncated: 0, mail_indexed: 0, mail_total: 0,
+  pieces_by_kind: [{ kind: "help", total: 3, done: 1, pending: 2, skipped: 0, failed: 0 },
+    { kind: "library", total: 2, done: 2, pending: 0, skipped: 0, failed: 0 }] };
 w.api = async (_m, p) => ({ ok: true, data: p === "/api/embeddings" || p === "/api/embeddings/retry" ? state : [] });
 (async () => {
   const box = w.document.querySelector("main");
@@ -24,6 +27,11 @@ w.api = async (_m, p) => ({ ok: true, data: p === "/api/embeddings" || p === "/a
   if (!text.includes("Consent must be renewed") || !text.includes("Chat messages") ||
       !text.includes("Chat turns failed") || !text.includes("Retry failed")) {
     throw new Error("consent or incomplete coverage is not shown");
+  }
+  if (!text.includes("Pieces by source") || !text.includes("Built-in help files") ||
+      !text.includes("1 of 3 embedded") || !text.includes("2 waiting") ||
+      !text.includes("Library files") || !text.includes("2 of 2 embedded")) {
+    throw new Error("the per-source piece breakdown is not shown");
   }
   const speedInput = [...box.querySelectorAll("input[type=number]")][0];
   speedInput.value = "4";
@@ -35,6 +43,6 @@ w.api = async (_m, p) => ({ ok: true, data: p === "/api/embeddings" || p === "/a
     throw new Error("speedCard input was replaced or wiped during refresh");
   }
   if (typeof stop === "function") stop();
-  console.log("ok: consent, coverage, and preserved inputs");
+  console.log("ok: consent, coverage, per-source pieces, and preserved inputs");
   process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

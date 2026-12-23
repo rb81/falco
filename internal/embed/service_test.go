@@ -168,6 +168,60 @@ func TestQueueEmbedsPendingChunks(t *testing.T) {
 // ptr returns a pointer to v.
 func ptr[T any](v T) *T { return &v }
 
+// TestStatusByKindCounts checks that Status also breaks the chunk counts down
+// by content kind, so every embedding source (including the bundled help
+// center) is visible, while Counts stays the aggregate over all chunks.
+func TestStatusByKindCounts(t *testing.T) {
+	ctx := context.Background()
+	s, store, _ := fixture(t)
+	// Two help items, one library item and one mail item, each with one chunk.
+	if _, err := store.SaveBundled(ctx, content.Item{Kind: "help", Ref: "h1", Title: "Help one"}, "help text one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveBundled(ctx, content.Item{Kind: "help", Ref: "h2", Title: "Help two"}, "help text two"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(ctx, content.Item{Kind: "library", Ref: "l1", Title: "Lib"}, "library text"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(ctx, content.Item{Kind: "mail", Ref: "m1", Title: "Mail"}, "mail text"); err != nil {
+		t.Fatal(err)
+	}
+	// Mix the states: one help chunk done, the other skipped, library pending, mail failed.
+	if _, err := s.db.Exec(`UPDATE content_chunks SET embed_state = 'done'
+		WHERE item_id = (SELECT id FROM content_items WHERE kind = 'help' AND ref = 'h1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE content_chunks SET embed_state = 'skipped', embed_reason = 'no text to embed'
+		WHERE item_id = (SELECT id FROM content_items WHERE kind = 'help' AND ref = 'h2')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE content_chunks SET embed_state = 'failed', embed_reason = 'too long'
+		WHERE item_id = (SELECT id FROM content_items WHERE kind = 'mail')`); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Counts.Total != 4 || st.Counts.Done != 1 || st.Counts.Pending != 1 || st.Counts.Skipped != 1 || st.Counts.Failed != 1 {
+		t.Fatalf("aggregate counts changed: %+v", st.Counts)
+	}
+	want := map[string]KindCounts{
+		"help":    {Total: 2, Done: 1, Pending: 0, Skipped: 1, Failed: 0},
+		"library": {Total: 1, Done: 0, Pending: 1, Skipped: 0, Failed: 0},
+		"mail":    {Total: 1, Done: 0, Pending: 0, Skipped: 0, Failed: 1},
+	}
+	if len(st.ByKind) != len(want) {
+		t.Fatalf("by-kind %v, want kinds %v", st.ByKind, want)
+	}
+	for kind, w := range want {
+		if got := st.ByKind[kind]; got != w {
+			t.Fatalf("kind %q: got %+v, want %+v", kind, got, w)
+		}
+	}
+}
+
 // TestRejectedChunkFailsAlone checks that one bad chunk is marked failed and
 // the others in its batch still succeed.
 func TestRejectedChunkFailsAlone(t *testing.T) {

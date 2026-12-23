@@ -58,6 +58,12 @@ The ID of `internal/help/files/<name>.md` is `help/<name>`:
   [skills](skills.md)). The reserved `help` kind is refused on the public
   content-save paths, so only the bundle can write it (see
   [content](content.md)).
+- Seeding is idempotent: `SaveBundled` skips the write for a file whose stored
+  item is identical, so on startup an unchanged help file keeps its chunks,
+  their embed states and their vectors and is not re-embedded; only a changed
+  file is replaced and its chunks re-queued for the embedding queue. The bundle
+  stays authoritative — a ref changed in the store is replaced by the bundled
+  text on the next seed.
 - `read_help` (chat agent and workers alike) accepts only IDs under the
   `help/` prefix, so plugin skills in the same store can never be exposed
   through it, and an unknown id is plain feedback naming it.

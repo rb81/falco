@@ -53,8 +53,10 @@ func IDs() []string {
 // IDs), and into the content store under the reserved Kind (the search path,
 // whose chunks the embedding queue vectorizes). Only trusted application
 // assets may reach this function: never pass user, model, third-party plugin
-// or network text here. Repeated seeding is safe; the bundle is
-// authoritative, including same-version updates.
+// or network text here. Seeding is idempotent and the bundle is
+// authoritative, including same-version updates: an unchanged file keeps its
+// stored chunks, embed states and vectors and is not re-queued for
+// embedding, while a changed file is replaced and re-queued.
 func Seed(ctx context.Context, s *skills.Store, c *content.Store) error {
 	ids := IDs()
 	bundle := make([]skills.CoreSkill, 0, len(ids))
@@ -67,9 +69,10 @@ func Seed(ctx context.Context, s *skills.Store, c *content.Store) error {
 		textStr := string(text)
 		bundle = append(bundle, skills.CoreSkill{ID: id, Version: Version, Text: textStr})
 		if c != nil {
-			// SaveBundled is the trusted path for the reserved kind; saving
-			// the same ref again replaces the old item and requeues its
-			// chunks for embedding.
+			// SaveBundled is the trusted path for the reserved kind. It skips
+			// the write when the stored item is identical, so an unchanged
+			// file keeps its chunks and vectors and is not re-embedded; a
+			// changed file is replaced and its chunks re-queued.
 			if _, err := c.SaveBundled(ctx, content.Item{Kind: Kind, Ref: id, Title: title(id, textStr)}, textStr); err != nil {
 				return fmt.Errorf("seed help file %s into content: %w", id, err)
 			}

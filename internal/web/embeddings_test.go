@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/content"
 	"falco/internal/embed"
 	"falco/internal/storage"
 )
@@ -83,6 +84,50 @@ func TestEmbeddingsEndpoints(t *testing.T) {
 func TestEmbeddingsUnavailable(t *testing.T) {
 	if code, _ := call(t, &Server{}, "GET", "/api/embeddings", ""); code != 404 {
 		t.Fatalf("got %d", code)
+	}
+}
+
+// TestEmbeddingsPiecesByKind checks the state lists the piece counts of every
+// embedding source by kind, sorted by kind, so the bundled help center shows up
+// next to library and mail instead of only inside the aggregate counts.
+func TestEmbeddingsPiecesByKind(t *testing.T) {
+	s := embedServer(t)
+	ctx := context.Background()
+	store := content.New(s.d.DB)
+	if _, err := store.SaveBundled(ctx, content.Item{Kind: "help", Ref: "h1", Title: "Help"}, "bundled help text"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(ctx, content.Item{Kind: "library", Ref: "l1", Title: "Lib"}, "library text"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save(ctx, content.Item{Kind: "mail", Ref: "m1", Title: "Mail"}, "mail text"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.d.DB.Exec(`UPDATE content_chunks SET embed_state = 'done'
+		WHERE item_id = (SELECT id FROM content_items WHERE kind = 'help')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.d.DB.Exec(`UPDATE content_chunks SET embed_state = 'failed', embed_reason = 'too long'
+		WHERE item_id = (SELECT id FROM content_items WHERE kind = 'mail')`); err != nil {
+		t.Fatal(err)
+	}
+	code, st := call(t, s, "GET", "/api/embeddings", "")
+	if code != 200 {
+		t.Fatalf("code %d", code)
+	}
+	want := []embedKindJSON{
+		{Kind: "help", Total: 1, Done: 1},
+		{Kind: "library", Total: 1, Pending: 1},
+		{Kind: "mail", Total: 1, Failed: 1},
+	}
+	if len(st.PiecesByKind) != len(want) {
+		t.Fatalf("pieces_by_kind %+v, want %+v", st.PiecesByKind, want)
+	}
+	for i, w := range want {
+		got := st.PiecesByKind[i]
+		if got.Kind != w.Kind || got.Total != w.Total || got.Done != w.Done || got.Pending != w.Pending || got.Skipped != w.Skipped || got.Failed != w.Failed {
+			t.Fatalf("pieces_by_kind[%d] = %+v, want %+v", i, got, w)
+		}
 	}
 }
 

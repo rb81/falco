@@ -356,6 +356,10 @@ func (s *Service) recordDone(n int) {
 type Status struct {
 	Settings Settings
 	Counts   Counts
+	// ByKind breaks the chunk counts down by content kind (help, library,
+	// mail, chat, result, memory, record), so every embedding source is
+	// visible on the settings page; Counts stays the aggregate over all.
+	ByKind map[string]KindCounts
 	// Engine is "off", "starting", "ready" or "error"; Detail explains an error.
 	Engine, Detail string
 	ModelReady     bool
@@ -386,7 +390,11 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{Settings: st, Counts: counts, Download: s.Downloading()}
+	byKind, err := s.CountsByKind(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	out := Status{Settings: st, Counts: counts, ByKind: byKind, Download: s.Downloading()}
 	if err := s.db.QueryRowContext(ctx, `SELECT
  (SELECT count(*) FROM chat_index_queue WHERE state='pending') +
  (SELECT count(*) FROM conversation_turns t, chat_index_progress p WHERE p.id=1 AND t.id>p.cursor AND t.id<=p.boundary

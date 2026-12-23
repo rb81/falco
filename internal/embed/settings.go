@@ -88,6 +88,12 @@ type Counts struct {
 	Total, Done, Pending, Skipped, Failed int
 }
 
+// KindCounts says where the chunks of one content kind stand, for example the
+// bundled help center ("help") or Library files ("library").
+type KindCounts struct {
+	Total, Done, Pending, Skipped, Failed int
+}
+
 // GetSettings reads the settings.
 func (s *Service) GetSettings(ctx context.Context) (Settings, error) {
 	return readSettings(ctx, s.db)
@@ -290,6 +296,31 @@ func (s *Service) Counts(ctx context.Context) (Counts, error) {
 		return Counts{}, fmt.Errorf("count chunks: %w", err)
 	}
 	return c, nil
+}
+
+// CountsByKind reports how many chunks of each content kind are in each state,
+// in one query. The settings page shows it so every embedding source is
+// visible, including the bundled help center, whose chunks are only part of
+// the aggregate Counts.
+func (s *Service) CountsByKind(ctx context.Context) (map[string]KindCounts, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.kind, count(*),
+		coalesce(sum(c.embed_state = 'done'), 0), coalesce(sum(c.embed_state = 'pending'), 0),
+		coalesce(sum(c.embed_state = 'skipped'), 0), coalesce(sum(c.embed_state = 'failed'), 0)
+		FROM content_chunks c JOIN content_items i ON i.id = c.item_id GROUP BY i.kind`)
+	if err != nil {
+		return nil, fmt.Errorf("count chunks by kind: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]KindCounts{}
+	for rows.Next() {
+		var kind string
+		var c KindCounts
+		if err := rows.Scan(&kind, &c.Total, &c.Done, &c.Pending, &c.Skipped, &c.Failed); err != nil {
+			return nil, fmt.Errorf("scan chunk counts by kind: %w", err)
+		}
+		out[kind] = c
+	}
+	return out, rows.Err()
 }
 
 // FailureReasons lists why chunks failed, most common first, so the settings

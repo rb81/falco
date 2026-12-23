@@ -268,6 +268,15 @@ option (provider and model lists, Test, consent box and confirm dialog;
 `GET /api/embeddings/providers`, `GET /api/embeddings/providers/{id}/models`). The page is part of the core and is not reachable by
 plugins.
 
+The Index card first shows the aggregate piece counts (stored, embedded,
+waiting, skipped, failed), the chat extraction rows and the mail backfill row.
+Under "Pieces by source" it then lists every embedding source with its own
+counts — built-in help files, Library files, received mail, chat messages,
+worker results, memory and plugin records — each as embedded of total, plus
+waiting and failed when nonzero, so a source such as the bundled help center is
+visible on its own instead of only inside the aggregate counts. The API sends
+those as `pieces_by_kind`, one entry per content kind, sorted by kind.
+
 ## Upgrading
 
 Schema v44 moves existing installs to the new engine at 2 threads, drops the old remote-provider and hardware settings, clears all
