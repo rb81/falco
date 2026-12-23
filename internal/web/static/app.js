@@ -16,6 +16,7 @@ const NAV = [
   { id: "files", label: "Files", icon: "fileAccounts" },
   { id: "memory", label: "Memory", icon: "layers" },
   { id: "timers", label: "Timers", icon: "timers" },
+  { id: "todos", label: "To-dos", icon: "checks" },
   { id: "settings", label: "Settings", icon: "sliders" },
 ];
 
@@ -137,7 +138,7 @@ async function route() {
   if ($("app").hidden) return;
   if (location.hash.replace(/^#\/?/, "").split("/")[0] === "chat" && location.hash.split("/")[2]) Workspaces.takeNext();
   const parts = (location.hash.replace(/^#\/?/, "") || "chat").split("/");
-  const id = ["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers"].includes(parts[0]) ? parts[0] : "chat";
+  const id = ["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos"].includes(parts[0]) ? parts[0] : "chat";
   Activity.refresh();
   if (leaveView) { leaveView(); leaveView = null; }
   for (const a of $("rail-links").querySelectorAll("a")) {
@@ -160,6 +161,7 @@ async function route() {
       else if (id === "library") { setTop("Library", [], null); cleanup = await libraryView(main); }
       else if (id === "files") { setTop("Files", [], null); cleanup = await filesView(main); }
       else if (id === "memory") { setTop("Memory", [], null); cleanup = await memoryView(main); }
+      else if (id === "todos") { setTop("To-dos", [], null); cleanup = await todosView(main, parts[1] || ""); }
       else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id); }
       else { setTop("Settings", [], null); cleanup = await settingsView(main, parts[1], parts[2]); }
     }

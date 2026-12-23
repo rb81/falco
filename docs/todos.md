@@ -97,6 +97,32 @@ truncated at a UTF-8 boundary and marked "(truncated)". Cards hold no controls
 or scripts and are snapshots, not live views. A card failure is reported as an
 error and never claimed as a marker; list and edit work without it.
 
+## Web UI and API
+
+An accessible To-dos page at `#/todos` (own sidebar item; the Tasks page and
+`/api/workers` keep their worker meaning) lists groups with search, an
+active/archived/all filter, server paging by 20, Move up/down buttons (never
+drag-only), archive with a confirmation that says what gets hidden, restore,
+and a create/edit form. `#/todos/<group id>` shows the group's tasks with
+query/status/archived filters, paging, the same reorder and archive actions,
+a task form (title, description, owner, priority, status, due as a local wall
+time plus an IANA zone prefilled with the owner's saved zone and a live
+preview of the resolved instant, and a same-group prerequisite picker capped at
+20), and a 60-second overdue-label refresh that stops on route cleanup. Empty
+states distinguish no groups, an empty group, no matches and no archived items;
+errors stay inline with Retry. Follows `docs/design-language.md` and WCAG 2.2 AA.
+
+The API is under `/api/todos` behind the session, CSRF and origin checks with
+strict JSON and bounded query parameters: `GET|POST /api/todos/groups`,
+`GET|PUT /api/todos/groups/{id}`, `POST …/{id}/archive|restore|move`,
+`GET|POST /api/todos/groups/{id}/tasks`, `GET|PUT /api/todos/tasks/{id}`,
+`POST /api/todos/tasks/{id}/archive|restore|move`. Status codes: 400 invalid
+input, 404 unknown ID, 409 stale `updated_at` or restore over the active-group
+cap, 413 body too large, 500 otherwise. Due times accept `due_at` (RFC3339 with
+offset) or `due_local` + `due_zone` + optional `fold`, resolved server-side:
+gaps are rejected, ambiguous times need `first`/`second`. Web edits carry
+`updated_at`; a stale version returns 409 and the form keeps the entered values.
+
 ## Boundary
 
 To-dos do not reuse the worker, timer, contact or workspace stores, badges or
