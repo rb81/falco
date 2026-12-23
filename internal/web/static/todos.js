@@ -68,7 +68,7 @@ function statusPill(t) {
 async function todosView(root, groupID) {
   let ownerZone = "";
   try {
-    const r = await api("GET", "/api/settings/instructions");
+    const r = await api("GET", "/api/instructions");
     if (r.ok && r.data.timezone) ownerZone = r.data.timezone;
   } catch (e) { /* UTC fallback below */ }
   if (!ownerZone) ownerZone = "UTC";
@@ -163,8 +163,9 @@ async function groupsView(root, ownerZone) {
   }
 
   function toggleForm(g) {
+    const wasOpen = formBox.childNodes.length > 0;
     formBox.replaceChildren();
-    if (formBox.childNodes.length) return;
+    if (wasOpen) return;
     formBox.append(groupForm(g || null, () => { formBox.replaceChildren(); load(); }));
   }
 
@@ -263,7 +264,7 @@ async function groupDetailView(root, gid, ownerZone) {
           { label: "Task", cls: "main", cell: (t) => h("span", {}, t.title) },
           { label: "Status", cell: (t) => statusPill(t) },
           { label: "Priority", cls: "muted", cell: (t) => t.priority },
-          { label: "Due", cls: "muted", cell: (t) => fmtDue(t.due_at, t.due_zone) },
+          { label: "Due", cls: "muted", cell: (t) => fmtDue(t.due_at, t.due_zone || ownerZone) },
           { label: "Owner", cls: "muted", cell: (t) => t.owner || "" },
           { label: "Depends on", cls: "muted", cell: (t) => (t.prereqs || []).length ? t.prereqs.length + " task" + (t.prereqs.length > 1 ? "s" : "") : "" },
           { label: "Actions", cls: "actions", cell: (t) => taskActions(t) },

@@ -283,7 +283,14 @@ func New(ctx context.Context, o Options) (*App, error) {
 	})
 	a.cards = cardSvc
 	a.memory = memory.New(db, a.Embed)
-	a.todos = todos.New(db, todos.Options{Content: content.New(db), Cards: cardSvc})
+	a.todos = todos.New(db, todos.Options{Content: content.New(db), Cards: cardSvc,
+		Zone: func(ctx context.Context) string {
+			st, err := instructions.New(db).GetContext(ctx)
+			if err != nil || st.Timezone == "" {
+				return "UTC"
+			}
+			return st.Timezone
+		}})
 	a.todos.SetSearcher(a.Embed)
 	mcp := mcpclient.New(engine, pluginStore, policy, mcpclient.Options{HTTPClient: o.HTTPClient, Cards: cardSvc})
 	chanRecords := channel.NewStore(db)

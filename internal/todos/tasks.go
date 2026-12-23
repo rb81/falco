@@ -119,14 +119,15 @@ func checkPrereqs(ctx context.Context, tx *sql.Tx, groupID, taskID string, prere
 		}
 	}
 	// A cycle appears exactly when taskID is reachable from a new prerequisite
-	// over depends_on edges.
+	// over depends_on edges. The group's whole graph is loaded once and searched
+	// in memory, instead of one query per node while holding the write lock.
 	if taskID != "" {
+		graph, err := groupDeps(ctx, tx, groupID)
+		if err != nil {
+			return err
+		}
 		for _, p := range prereqs {
-			reach, err := reachable(ctx, tx, p, taskID)
-			if err != nil {
-				return err
-			}
-			if reach {
+			if graphReach(graph, p, taskID) {
 				return fmt.Errorf("%w: prerequisite cycle", ErrInvalid)
 			}
 		}
@@ -134,39 +135,44 @@ func checkPrereqs(ctx context.Context, tx *sql.Tx, groupID, taskID string, prere
 	return nil
 }
 
-// reachable reports whether target is reachable from start by following
-// depends_on edges (task -> its prerequisites).
-func reachable(ctx context.Context, tx *sql.Tx, start, target string) (bool, error) {
+// groupDeps loads one group's whole prerequisite graph: task id -> its
+// prerequisite ids.
+func groupDeps(ctx context.Context, tx *sql.Tx, groupID string) (map[string][]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT d.task_id, d.depends_on FROM todo_task_deps d
+		JOIN todo_tasks t ON t.id = d.task_id WHERE t.group_id = ?`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	graph := map[string][]string{}
+	for rows.Next() {
+		var taskID, dep string
+		if err := rows.Scan(&taskID, &dep); err != nil {
+			return nil, err
+		}
+		graph[taskID] = append(graph[taskID], dep)
+	}
+	return graph, rows.Err()
+}
+
+// graphReach reports whether target is reachable from start over the graph.
+func graphReach(graph map[string][]string, start, target string) bool {
 	seen := map[string]bool{start: true}
 	queue := []string{start}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		rows, err := tx.QueryContext(ctx, `SELECT depends_on FROM todo_task_deps WHERE task_id = ?`, cur)
-		if err != nil {
-			return false, err
-		}
-		for rows.Next() {
-			var dep string
-			if err := rows.Scan(&dep); err != nil {
-				rows.Close()
-				return false, err
-			}
+		for _, dep := range graph[cur] {
 			if dep == target {
-				rows.Close()
-				return true, nil
+				return true
 			}
 			if !seen[dep] {
 				seen[dep] = true
 				queue = append(queue, dep)
 			}
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return false, err
-		}
 	}
-	return false, nil
+	return false
 }
 
 // validateTaskFields checks the editable text fields of a task.
@@ -205,6 +211,7 @@ func (s *Service) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 	if err := validateTaskFields(in.Title, in.Description, in.Owner, priority, in.DueZone); err != nil {
 		return Task{}, err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err
@@ -266,6 +273,7 @@ func (s *Service) UpdateTask(ctx context.Context, id string, p TaskPatch) (Task,
 	if err := checkID(id); err != nil {
 		return Task{}, err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err
@@ -294,6 +302,11 @@ func (s *Service) UpdateTask(ctx context.Context, id string, p TaskPatch) (Task,
 		status = *p.Status
 	}
 	if p.Priority != nil {
+		if *p.Priority == "" {
+			// An empty priority is only meaningful on create (the default);
+			// on edit it must name one of the three values.
+			return Task{}, fmt.Errorf("%w: priority must be low, normal or high", ErrInvalid)
+		}
 		priority = *p.Priority
 	}
 	if p.DueAt != nil {
@@ -431,6 +444,7 @@ func (s *Service) MoveTask(ctx context.Context, id string, up bool) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -477,6 +491,7 @@ func (s *Service) ArchiveTask(ctx context.Context, id string) (Task, error) {
 	if err := checkID(id); err != nil {
 		return Task{}, err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err
@@ -508,6 +523,7 @@ func (s *Service) RestoreTask(ctx context.Context, id string) (Task, error) {
 	if err := checkID(id); err != nil {
 		return Task{}, err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err

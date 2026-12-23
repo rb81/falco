@@ -36,7 +36,7 @@ const tasks = [
 const calls = [];
 w.api = async (method, url, body) => {
   calls.push([method, url, body]);
-  if (url.startsWith("/api/settings/instructions")) return { ok: true, data: { timezone: "Europe/Berlin" } };
+  if (url.startsWith("/api/instructions")) return { ok: true, data: { timezone: "Europe/Berlin" } };
   if (method === "GET" && url === "/api/todos/groups?limit=20&offset=0&q=&archived=active") return { ok: true, data: { groups, total: 2, more: false } };
   if (method === "GET" && url.startsWith("/api/todos/groups/g1/tasks")) return { ok: true, data: { group_id: "g1", tasks, total: 2, more: false } };
   if (method === "GET" && url.startsWith("/api/todos/groups/g1")) return { ok: true, data: groups[0] };
@@ -95,7 +95,7 @@ w.api = async (method, url, body) => {
 
   // Empty state.
   w.api = async (method, url) => {
-    if (url.startsWith("/api/settings/instructions")) return { ok: true, data: { timezone: "UTC" } };
+    if (url.startsWith("/api/instructions")) return { ok: true, data: { timezone: "UTC" } };
     if (method === "GET" && url.startsWith("/api/todos/groups")) return { ok: true, data: { groups: [], total: 0, more: false } };
     return { ok: true, data: {} };
   };

@@ -224,3 +224,21 @@ func TestSearchTodosArea(t *testing.T) {
 		t.Fatal("unknown area must fail")
 	}
 }
+
+// TestTodosFeedbackIsRecoverable checks To-dos domain errors are plain,
+// fixable feedback that does not end the run.
+func TestTodosFeedbackIsRecoverable(t *testing.T) {
+	err := todosFeedback{todos.ErrInvalid}
+	if msg, ok := recoverableOperationError(err); !ok || !strings.Contains(msg, "invalid") {
+		t.Fatalf("todosFeedback must be recoverable: %q %v", msg, ok)
+	}
+	// And the dispatch wrapper marks such failures non-mutating.
+	l, conv := todosLoop(t)
+	_, mut, derr := l.dispatchForConversation(context.Background(), conv, "list_groups", []byte(`{"limit":0}`))
+	if derr == nil || mut {
+		t.Fatalf("bad limit: err=%v mutating=%v", derr, mut)
+	}
+	if _, ok := recoverableOperationError(derr); !ok {
+		t.Fatalf("bad-limit error must be recoverable feedback: %v", derr)
+	}
+}

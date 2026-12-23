@@ -41,11 +41,14 @@ reversible; nothing is ever permanently deleted.
   the write, so a rejected write leaves no partial change.
 - Archive hides: archiving a group hides its tasks. Restore is always available.
 - Lists are paged (`limit` 1–50, `offset` 0–10,000, returning `total`, `more`
-  and `next_offset`; the web UI pages by 20) and text-searched with a
-  case-insensitive literal substring (LIKE wildcards escaped) applied before
-  paging. Invalid filters are errors, not ignored. The due zone is validated
-  as an IANA name ("Local" refused); wall-clock resolution and gap/ambiguity
-  handling live with the callers that accept local times.
+  and `next_offset`; the web UI pages by 20) and text-searched with a literal
+  substring, case-insensitive for ASCII (SQLite LIKE folds ASCII case only),
+  wildcards escaped, applied before paging. Invalid filters are errors, not
+  ignored. The due zone is validated as an IANA name ("Local" refused);
+  wall-clock resolution and gap/ambiguity handling live with the callers that
+  accept local times. A due time without its own zone is displayed in the
+  owner's saved zone (UTC when none is saved); a saved task keeps its captured
+  zone.
 
 ## Search index
 

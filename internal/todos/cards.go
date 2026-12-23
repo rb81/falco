@@ -144,20 +144,23 @@ func stateLabel(t Task, now time.Time) (string, string) {
 	}
 }
 
-// dueText formats the due instant in its display zone, or "" when there is none.
-func dueText(t Task) string {
+// dueText formats the due instant in its display zone, or "" when there is
+// none. A task without its own zone uses the owner's saved zone (UTC when none
+// is saved).
+func (s *Service) dueText(t Task) string {
 	if t.DueAt.IsZero() {
 		return ""
 	}
-	loc := time.UTC
-	if t.DueZone != "" {
-		if l, err := time.LoadLocation(t.DueZone); err == nil {
-			loc = l
-		}
-	}
 	zone := t.DueZone
+	if zone == "" && s.zone != nil {
+		zone = s.zone(context.Background())
+	}
 	if zone == "" {
 		zone = "UTC"
+	}
+	loc := time.UTC
+	if l, err := time.LoadLocation(zone); err == nil {
+		loc = l
 	}
 	return t.DueAt.In(loc).Format("2006-01-02 15:04") + " " + zone
 }
@@ -236,7 +239,7 @@ func (s *Service) GroupCard(ctx context.Context, conversationID, groupID string)
 			Title:  title,
 			Status: status,
 			Tone:   tone,
-			Due:    dueText(t),
+			Due:    s.dueText(t),
 			Prereq: prereqText(len(t.Prereqs)),
 		})
 	}
@@ -295,7 +298,7 @@ func (s *Service) TaskCard(ctx context.Context, conversationID, taskID string) (
 		"tone":       tone,
 		"priority":   priorityLabel(t.Priority),
 		"owner":      t.Owner,
-		"due":        dueText(t),
+		"due":        s.dueText(t),
 		"prereqs":    prereqs,
 		"prereqMore": prereqMore,
 	})

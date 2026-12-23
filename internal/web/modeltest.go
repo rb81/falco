@@ -21,11 +21,11 @@ type modelIn struct {
 	Stream       *bool    `json:"stream"`
 	Capabilities []string `json:"capabilities"`
 	// Inputs are the input types the worker takes: image and audio (text is always on).
-	Inputs    []string        `json:"inputs"`
-	SortOrder int             `json:"sort_order"`
-	Mode      string          `json:"mode"`
-	Notes     string          `json:"notes"`
-	Structured string         `json:"structured"`
+	Inputs     []string `json:"inputs"`
+	SortOrder  int      `json:"sort_order"`
+	Mode       string   `json:"mode"`
+	Notes      string   `json:"notes"`
+	Structured string   `json:"structured"`
 	// Options carries provider-specific per-request settings for the preset,
 	// for example the voice an audio preset speaks with. It is checked against
 	// the plugin's declared option schema before saving.

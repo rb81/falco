@@ -7,6 +7,7 @@ package todos
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -79,6 +80,9 @@ func (s *Service) Search(ctx context.Context, query string, offset, limit int, m
 	page := Page{Hits: []Hit{}, Untrusted: true, Notice: Notice, Mode: embed.ModeKeyword}
 	if offset < 0 || limit < 1 || limit > MaxSearchHits {
 		return Page{}, ErrInvalid
+	}
+	if s.search == nil && s.content == nil {
+		return Page{}, fmt.Errorf("%w: search needs a content store or a searcher", ErrInvalid)
 	}
 	scope, kinds := content.Scope{Everywhere: true}, []string{Kind}
 	var hits []embed.Hit

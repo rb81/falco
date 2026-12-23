@@ -205,7 +205,7 @@ func (b groupInput) patch() (todos.GroupPatch, error) {
 	if b.UpdatedAt != "" {
 		t, err := time.Parse(time.RFC3339Nano, b.UpdatedAt)
 		if err != nil {
-			return p, err
+			return p, fmt.Errorf("%w: updated_at must be RFC3339", todos.ErrInvalid)
 		}
 		p.ExpectedUpdatedAt = t
 	}
@@ -428,6 +428,9 @@ func (b taskInput) toTaskInput(gid string) (todos.TaskInput, error) {
 		return in, err
 	}
 	if due.IsZero() {
+		if b.DueZone != nil && *b.DueZone != "" {
+			return in, fmt.Errorf("%w: a due zone needs a due time", todos.ErrInvalid)
+		}
 		zone = ""
 	}
 	in.DueAt, in.DueZone = due, zone
@@ -474,7 +477,7 @@ func (b taskInput) toPatch() (todos.TaskPatch, error) {
 	if b.UpdatedAt != "" {
 		t, err := time.Parse(time.RFC3339Nano, b.UpdatedAt)
 		if err != nil {
-			return p, err
+			return p, fmt.Errorf("%w: updated_at must be RFC3339", todos.ErrInvalid)
 		}
 		p.ExpectedUpdatedAt = t
 	}
@@ -493,7 +496,7 @@ func (s *Server) addTodoTask(w http.ResponseWriter, r *http.Request) {
 	}
 	in, err := body.toTaskInput(gid)
 	if err != nil {
-		s.todosFail(w, todos.ErrInvalid)
+		s.todosFail(w, err)
 		return
 	}
 	t, err := s.d.Todos.CreateTask(r.Context(), in)
@@ -530,7 +533,7 @@ func (s *Server) editTodoTask(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := body.toPatch()
 	if err != nil {
-		s.todosFail(w, todos.ErrInvalid)
+		s.todosFail(w, err)
 		return
 	}
 	t, err := s.d.Todos.UpdateTask(r.Context(), id, p)

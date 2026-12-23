@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -208,6 +209,9 @@ type Options struct {
 	// Cards, when set, lets the service build the two To-dos chat cards
 	// through the generic cards path.
 	Cards *cards.Service
+	// Zone returns the owner's saved display zone (UTC when none is saved), used
+	// for due times that carry no zone of their own.
+	Zone func(context.Context) string
 	// Now is the clock; tests use it. Defaults to time.Now.
 	Now func() time.Time
 }
@@ -219,7 +223,11 @@ type Service struct {
 	content *content.Store
 	search  Searcher
 	cards   *cards.Service
+	zone    func(context.Context) string
 	now     func() time.Time
+	// wmu serializes write transactions in-process, so the store is safe even on
+	// a database handle with more than one connection (library does the same).
+	wmu sync.Mutex
 	// Caps are fields so tests can lower them.
 	maxActiveGroups int
 	maxTotalGroups  int
@@ -232,13 +240,20 @@ func New(db *sql.DB, opts Options) *Service {
 		opts.Now = time.Now
 	}
 	s := &Service{
-		db: db, content: opts.Content, cards: opts.Cards, now: opts.Now,
+		db: db, content: opts.Content, cards: opts.Cards, zone: opts.Zone, now: opts.Now,
 		maxActiveGroups: MaxActiveGroups, maxTotalGroups: MaxTotalGroups, maxTotalTasks: MaxTotalTasks,
 	}
 	if opts.Content != nil {
 		s.index = contentIndex{store: opts.Content}
 	}
 	return s
+}
+
+// lockWrite takes the in-process write lock; every mutating method holds it
+// for its whole transaction.
+func (s *Service) lockWrite() func() {
+	s.wmu.Lock()
+	return func() { s.wmu.Unlock() }
 }
 
 // querier is the query surface shared by *sql.DB and *sql.Tx.
@@ -269,8 +284,10 @@ func checkID(id string) error {
 	return nil
 }
 
-// stamp formats an instant the way the store keeps timestamps: UTC, RFC3339Nano.
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+// stamp formats an instant the way the store keeps timestamps: UTC with a
+// fixed-width nanosecond field, so text order is chronological order (SQLite
+// compares these TEXT columns as text).
+func stamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
 
 // parseStamp reads a stored timestamp; empty means the zero time.
 func parseStamp(s string) (time.Time, error) {

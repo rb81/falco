@@ -527,3 +527,35 @@ func TestConcurrentWritesSerialise(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+// TestSearchWithoutContentStore must return an error, not panic.
+func TestSearchWithoutContentStore(t *testing.T) {
+	db := openBareDB(t)
+	s := New(db, Options{})
+	if _, err := s.Search(context.Background(), "x", 0, 10, ""); err == nil {
+		t.Fatal("search without content store or searcher must fail cleanly")
+	}
+}
+
+// TestUpdateTaskRejectsEmptyPriority: an empty priority is only the create default.
+func TestUpdateTaskRejectsEmptyPriority(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newService(t, "")
+	g, _ := s.CreateGroup(ctx, "G", "")
+	tk, _ := s.CreateTask(ctx, TaskInput{GroupID: g.ID, Title: "T"})
+	p := ""
+	if _, err := s.UpdateTask(ctx, tk.ID, TaskPatch{Priority: &p}); err == nil {
+		t.Fatal("empty priority on edit must be rejected")
+	}
+}
+
+// openBareDB opens a migrated database without any service options.
+func openBareDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "bare.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}

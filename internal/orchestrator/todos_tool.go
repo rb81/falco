@@ -15,6 +15,15 @@ import (
 	"falco/internal/todos"
 )
 
+// todosFeedback marks a To-dos tool error the model can fix: a validation,
+// unknown-id, conflict or cap failure. All To-dos writes are single
+// transactions, so such a failure changed nothing and is reported back instead
+// of ending the run.
+type todosFeedback struct{ err error }
+
+func (e todosFeedback) Error() string { return e.err.Error() }
+func (e todosFeedback) Unwrap() error { return e.err }
+
 // todoGroupView is how the agent sees one group.
 type todoGroupView struct {
 	ID          string `json:"id"`

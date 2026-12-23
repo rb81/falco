@@ -171,3 +171,31 @@ func TestTodosRefusals(t *testing.T) {
 		t.Fatalf("no service: %d", code)
 	}
 }
+
+// TestTodosErrorMapping checks corrective errors reach the client and map to
+// the documented status codes (not 500s).
+func TestTodosErrorMapping(t *testing.T) {
+	_, m := todosServer(t)
+	code, body := todoCall(m, "POST", "/api/todos/groups", `{"name":"G"}`)
+	if code != 201 {
+		t.Fatalf("setup: %d %s", code, body)
+	}
+	gid := idOf(t, body)
+	// A malformed updated_at is invalid input, not a server fault.
+	if code, _ = todoCall(m, "PUT", "/api/todos/groups/"+gid, `{"name":"X","updated_at":"bogus"}`); code != 400 {
+		t.Fatalf("malformed updated_at: %d, want 400", code)
+	}
+	// The corrective due-time messages reach the client.
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"x","due_local":"2026-10-25T02:30","due_zone":"Europe/Berlin"}`)
+	if code != 400 || !strings.Contains(body, "happens twice") {
+		t.Fatalf("ambiguous due must explain itself: %d %s", code, body)
+	}
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"x","due_local":"2026-03-29T02:30","due_zone":"Europe/Berlin"}`)
+	if code != 400 || !strings.Contains(body, "does not exist") {
+		t.Fatalf("gap due must explain itself: %d %s", code, body)
+	}
+	// A zone without a due time is refused on create, as on edit.
+	if code, _ = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"x","due_zone":"Europe/Berlin"}`); code != 400 {
+		t.Fatalf("zone without due on create: %d, want 400", code)
+	}
+}

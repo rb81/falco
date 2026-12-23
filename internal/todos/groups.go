@@ -58,6 +58,7 @@ func (s *Service) CreateGroup(ctx context.Context, name, description string) (Gr
 	if !validBytes(description, MaxGroupDescBytes) {
 		return Group{}, fmt.Errorf("%w: group description is limited to %d bytes", ErrInvalid, MaxGroupDescBytes)
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Group{}, err
@@ -107,6 +108,7 @@ func (s *Service) UpdateGroup(ctx context.Context, id string, p GroupPatch) (Gro
 	if p.Description != nil && !validBytes(*p.Description, MaxGroupDescBytes) {
 		return Group{}, fmt.Errorf("%w: group description is limited to %d bytes", ErrInvalid, MaxGroupDescBytes)
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Group{}, err
@@ -188,6 +190,7 @@ func (s *Service) MoveGroup(ctx context.Context, id string, up bool) error {
 	if err := checkID(id); err != nil {
 		return err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -234,6 +237,7 @@ func (s *Service) ArchiveGroup(ctx context.Context, id string) (Group, error) {
 	if err := checkID(id); err != nil {
 		return Group{}, err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Group{}, err
@@ -287,6 +291,7 @@ func (s *Service) RestoreGroup(ctx context.Context, id string) (Group, error) {
 	if err := checkID(id); err != nil {
 		return Group{}, err
 	}
+	defer s.lockWrite()()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Group{}, err

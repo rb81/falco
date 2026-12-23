@@ -639,7 +639,8 @@ func recoverableOperationError(err error) (string, bool) {
 		return "", false
 	case errors.Is(err, inbox.ErrNotFound):
 		msg = "no such chat or turn; use the chat_id and id of a search hit"
-	case errors.As(err, new(cardFeedback)), errors.As(err, new(memoryFeedback)), errors.As(err, new(libraryFeedback)):
+	case errors.As(err, new(cardFeedback)), errors.As(err, new(memoryFeedback)), errors.As(err, new(libraryFeedback)),
+		errors.As(err, new(todosFeedback)):
 		msg = err.Error()
 	case errors.Is(err, timers.ErrLocalTimeAmbiguous), errors.Is(err, timers.ErrLocalTimeGap),
 		errors.Is(err, timers.ErrLocalTimeRange), errors.Is(err, timers.ErrInvalid):
