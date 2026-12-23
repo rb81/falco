@@ -290,7 +290,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .notice-slot:not(:empty) { margin-bottom: var(--s3); }
 .notice.update-notice { display: block; }
 .update-rows { list-style: none; margin: var(--s3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
-.update-rows li { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-2); }
+.update-rows li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); padding: var(--s2) var(--s3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-2); }
 .update-rows .update-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .update-list { margin: var(--s2) 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s1); }
 .version-change { display: inline-flex; align-items: center; gap: var(--s2); }
@@ -419,9 +419,13 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .chips { display: flex; flex-wrap: wrap; gap: var(--s2); justify-content: center; margin-top: var(--s4); }
 .chip { border: 1px solid var(--control); background: var(--surface); border-radius: var(--r-pill); padding: var(--s2) var(--s4); cursor: pointer; }
 .chip:hover { background: var(--hover); }
-.dialog { border: 1px solid var(--line); border-radius: var(--r-3); padding: 0; width: min(480px, calc(100vw - 24px)); max-height: calc(100vh - 24px); background: var(--surface); color: var(--text); box-shadow: var(--shadow-2); }
+.dialog { border: 1px solid var(--line); border-radius: var(--r-3); padding: 0; width: min(480px, calc(100vw - 24px)); max-height: calc(100vh - 24px); background: var(--surface); color: var(--text); box-shadow: var(--shadow-2); display: flex; flex-direction: column; }
 .dialog.wide { width: min(640px, calc(100vw - 24px)); }
 .dialog::backdrop { background: var(--scrim); }
+/* The head stays put and the content below it scrolls, so a long form never
+   pushes the dialog's buttons out of reach. */
+.dialog-head { flex: none; }
+.dialog > :not(.dialog-head) { overflow-y: auto; min-height: 0; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); padding: var(--s5) var(--s5) 0; }
 .dialog-body { padding: var(--s4) var(--s5) var(--s5); display: flex; flex-direction: column; gap: var(--s4); }
 .auth { min-height: 100%; display: grid; place-items: center; padding: var(--s5); background: var(--bg); }
@@ -536,8 +540,13 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .note-main strong { font-weight: 600; }
 .note-body { color: var(--muted); font-size: var(--t-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .note-time { color: var(--muted); font-size: var(--t-xs); }
-.note-acts { display: inline-flex; opacity: .6; }
-.note-item:hover .note-acts, .note-item:focus-within .note-acts { opacity: 1; }
+.note-acts { display: inline-flex; }
+/* Dimmed until hover or focus on pointer devices; on touch there is no hover,
+   so the actions stay fully visible (and keep their 3:1 contrast). */
+@media (hover: hover) {
+  .note-acts { opacity: .6; }
+  .note-item:hover .note-acts, .note-item:focus-within .note-acts { opacity: 1; }
+}
 .note-empty { padding: var(--s3) var(--s2); }
 .note-prefs { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s2); }
 .note-pop { position: fixed; top: 56px; right: var(--s3); z-index: 55; width: min(340px, calc(100vw - 24px)); }

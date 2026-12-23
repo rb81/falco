@@ -71,8 +71,9 @@ const must = (c, msg) => { if (!c) throw new Error(msg); };
     when_to_recall: "Old timing", changed_at: "2026-12-19T12:00:00Z" }] } });
   await wait();
   must(versionsPanel.textContent.includes("Current version") && versionsPanel.textContent.includes("Older version 1") &&
-    versionsPanel.textContent.includes(oldText) && versionsPanel.textContent.includes("2026-12-19T12:00:00Z"),
-  "current and older pending versions are missing: " + versionsPanel.textContent.slice(0, 500));
+    versionsPanel.textContent.includes(oldText) && versionsPanel.textContent.includes("Changed") &&
+    !versionsPanel.textContent.includes("2026-12-19T12:00:00Z"),
+  "current and older pending versions are missing, or the raw timestamp is still shown: " + versionsPanel.textContent.slice(0, 500));
   must(!versionsPanel.querySelector("img") && versionRequests.includes("/api/memory/7/versions"),
     "version text was parsed as markup or the endpoint was not used");
   versionsButton.click();

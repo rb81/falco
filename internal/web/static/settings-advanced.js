@@ -20,25 +20,36 @@ const LIMIT_GROUPS = [
 ];
 
 // advancedTab edits the numeric runtime limits, grouped by purpose. The cards
-// share one form; each card's Save button saves all of it.
+// share one form with one save bar at the bottom, so it is clear that "Save
+// changes" saves every card (the server saves all limits in one transaction
+// and accepts no partial update).
 async function advancedTab(box) {
   const d = await loadOr(box, "/api/settings/runtime");
   if (!d) return;
   const inputs = {};
-  const saves = [];
-  const saveBtn = () => { const b = h("button", { type: "submit", class: "btn primary" }, "Save changes"); saves.push(b); return b; };
   const out = slotEl();
   const groups = LIMIT_GROUPS.map((g) => card({ title: g.title, hint: g.desc,
     body: h("div", { class: "form-grid" }, g.items.map(([key, label, hint]) => {
       inputs[key] = input("number", d[key], { min: "0", step: "1", inputmode: "numeric" });
       return field(label, inputs[key], hint);
-    })), foot: saveBtn() }));
-  const form = h("form", { class: "stack" }, h("p", { class: "notice info" }, "These limits protect you from runaway cost and time. Raise one only if you keep hitting it."), out, ...groups);
+    })) }));
+  const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
+  const form = h("form", { class: "stack-lg" }, h("p", { class: "notice info" }, "These limits protect you from runaway cost and time. Raise one only if you keep hitting it."), out, ...groups,
+    h("div", { class: "row end" }, save));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = {};
-    for (const k of Object.keys(inputs)) body[k] = parseInt(inputs[k].value, 10);
-    const r = await busy(e.submitter || saves[0], "Saving…", () => api("PUT", "/api/settings/runtime", body));
+    for (const k of Object.keys(inputs)) {
+      const v = Number(inputs[k].value);
+      if (!Number.isInteger(v) || v < 0) { failIn(out, "Every limit must be a whole number of zero or more. Check the highlighted fields."); inputs[k].focus(); return; }
+      body[k] = v;
+    }
+    if (body.prune_target_percent >= body.prune_trigger_percent) {
+      failIn(out, "“Shorten down to” must be lower than “Start shortening at”.");
+      inputs.prune_target_percent.focus();
+      return;
+    }
+    const r = await busy(save, "Saving…", () => api("PUT", "/api/settings/runtime", body));
     if (!r.ok) { failIn(out, errMsg(r)); return; }
     setSlot(out);
     toast("Saved and applied.");
@@ -53,13 +64,17 @@ async function advancedTab(box) {
 // job and offers Retry, which resumes following it, and never reports success.
 async function leftoverCard() {
   const out = slotEl();
-  const btn = h("button", { type: "button", class: "btn" }, "Remove data from deleted chats");
+  const btn = h("button", { type: "button", class: "btn ghost danger" }, "Remove data from deleted chats");
   const show = (n) => {
     btn.disabled = n === 0;
     setSlot(out, h("p", { class: "hint" }, n === 0 ? "No data is left over from deleted chats."
       : n + (n === 1 ? " leftover item" : " leftover items") + " found: finished background tasks that belong to no chat, and data of chats that no longer exist. Plugin records stay, unlinked from the deleted chat."));
   };
-  const count = async () => { const r = await api("GET", "/api/deletions/leftover"); if (r.ok) show(r.data.chats); };
+  const count = async () => {
+    const r = await api("GET", "/api/deletions/leftover");
+    if (r.ok) show(r.data.chats);
+    else setSlot(out, errorNote("Could not check for leftover data. " + errMsg(r)));
+  };
 
   const pollFailed = (job, message) => {
     btn.disabled = true;
@@ -77,6 +92,7 @@ async function leftoverCard() {
     btn.disabled = true;
     let wait = !immediate;
     while (job && job.pending > 0) {
+      setSlot(out, h("div", { class: "status-line" }, statusLight("busy", "Removing leftover data… " + job.pending + " left")));
       if (wait) await new Promise((ok) => setTimeout(ok, 700));
       wait = true;
       const s = await api("GET", "/api/deletions/" + job.id);
@@ -84,8 +100,13 @@ async function leftoverCard() {
       job = s.data;
     }
     btn.disabled = false;
-    toast(job && job.failed ? job.failed + " could not be removed." : "Removed.", job && job.failed ? "bad" : undefined);
     await count();
+    if (job && job.failed) {
+      setSlot(out, errorNote(job.failed + (job.failed === 1 ? " item could not be removed." : " items could not be removed.")));
+      toast(job.failed + " could not be removed.", "bad");
+    } else {
+      toast("Removed.");
+    }
   };
 
   btn.addEventListener("click", async () => {
@@ -95,5 +116,6 @@ async function leftoverCard() {
     await follow(r.data, false);
   });
   await count();
-  return card({ title: "Data from deleted chats", hint: "Older versions kept a chat's background tasks, summaries, thoughts and markers when the chat was deleted.", body: out, foot: btn });
+  return card({ title: "Data from deleted chats", hint: "Older versions kept a chat's background tasks, summaries, thoughts and markers when the chat was deleted.",
+    body: out, foot: [btn, h("span", { class: "spacer" })] });
 }

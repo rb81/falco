@@ -2,7 +2,9 @@
 "use strict";
 
 // agentTab edits the agent's name, description, personality and general instructions.
-// The three cards share one form; each card's Save button saves all of it.
+// The cards share one form with one save bar at the bottom, so it is clear that
+// "Save changes" saves every card on the page (the server saves all texts in
+// one transaction and accepts no partial update).
 async function agentTab(box) {
   const d = await loadOr(box, "/api/instructions");
   if (!d) return;
@@ -12,24 +14,25 @@ async function agentTab(box) {
   const gen = textarea(d.general_instructions, 8, { maxlength: 12288, placeholder: "Standing rules it should always follow" });
   const browserZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { return ""; } })();
   const zones = (typeof Intl.supportedValuesOf === "function") ? Intl.supportedValuesOf("timeZone") : [];
-  const tz = input("text", d.timezone || browserZone, { maxlength: 64, placeholder: "Europe/London", list: "tz-list" });
-  const tzList = h("datalist", { id: "tz-list" }, zones.map((z) => h("option", { value: z })));
+  // Timezone is a combo like Location: pick a zone from the list or type one.
+  const tz = combo(d.timezone || browserZone, { maxlength: 64, placeholder: "Europe/London", "aria-label": "Timezone" });
+  tz.setOptions(zones.map((z) => ({ value: z, label: z })));
   // Location is picked from a bundled list of places; any other short text may still be typed.
   const loc = combo(d.location, { maxlength: 200, placeholder: "Choose or type a city", "aria-label": "Location" });
   loadOr(h("div"), "/api/places").then((p) => { if (p) loc.setOptions(p.places.map((x) => ({ value: x, label: x }))); });
-  const saves = [];
-  const saveBtn = () => { const b = h("button", { type: "submit", class: "btn primary" }, "Save changes"); saves.push(b); return b; };
   const out = slotEl();
-  const form = h("form", { class: "stack" }, out,
-    card({ title: "Time and place", hint: "Sent to the agent and its workers with every request, so “today” and “near me” mean the right thing.",
-      body: [field("Timezone", tz, "A name such as Europe/London. Starts as your browser’s zone."), tzList, field("Location", loc.el, "Optional. Pick a place from the list or type your own. A city and country help with searches and local questions.")], foot: saveBtn() }),
+  const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
+  const form = h("form", { class: "stack-lg" }, out,
     card({ title: "Identity", hint: "How the agent is named and described.",
-      body: [field("Name", name, "Shown in the chat. The agent also uses it to introduce itself."), field("Description", desc, "What this agent is for. It is shown to you and passed to the agent as background.")], foot: saveBtn() }),
+      body: [field("Name", name, "Shown in the chat. The agent also uses it to introduce itself."), field("Description", desc, "What this agent is for. It is shown to you and passed to the agent as background.")] }),
     card({ title: "Behaviour", hint: "Instructions the agent reads at the start of every chat.",
-      body: [field("Personality", pers, "How it should sound, for example brief and direct, or warm and detailed."), field("Standing rules", gen, "Things it should always or never do, for example “Ask before deleting anything”.")], foot: saveBtn() }));
+      body: [field("Personality", pers, "How it should sound, for example brief and direct, or warm and detailed."), field("Standing rules", gen, "Things it should always or never do, for example “Ask before deleting anything”.")] }),
+    card({ title: "Time and place", hint: "Sent to the agent and its workers with every request, so “today” and “near me” mean the right thing.",
+      body: [field("Timezone", tz.el, "A name such as Europe/London. Starts as your browser’s zone."), field("Location", loc.el, "Optional. Pick a place from the list or type your own. A city and country help with searches and local questions.")] }),
+    h("div", { class: "row end" }, save));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const r = await busy(e.submitter || saves[0], "Saving…", () => api("PUT", "/api/instructions", {
+    const r = await busy(save, "Saving…", () => api("PUT", "/api/instructions", {
       personality: pers.value, general_instructions: gen.value, agent_name: name.value.trim(), agent_description: desc.value.trim(),
       timezone: tz.value.trim(), location: loc.value.trim() }));
     if (!r.ok) { failIn(out, errMsg(r)); return; }
@@ -43,21 +46,31 @@ async function agentTab(box) {
 // thoughtsCard is the switch for showing the agent's thoughts in the chat and
 // the button that deletes the stored ones. It saves as soon as the switch moves.
 async function thoughtsCard() {
-  const d = await loadOr(h("div"), "/api/settings/thoughts");
+  const out = slotEl();
+  const r0 = await api("GET", "/api/settings/thoughts");
+  const d = r0.ok ? r0.data : null;
+  if (!d) setSlot(out, errorNote("Could not load the thinking setting. Reload the page to try again."));
+  const body = [];
   const on = !!(d && d.show);
   const sw = switchEl("Show the agent's thinking", on, async (next) => {
     const r = await api("PUT", "/api/settings/thoughts", { show: next });
-    if (!r.ok) { toast(errMsg(r), "bad"); return false; }
+    if (!r.ok) { failIn(out, errMsg(r)); return false; }
+    setSlot(out);
     toast(next ? "Thinking is shown in chats." : "Thinking is hidden.");
     return true;
-  });
+  }, ["Off", "On"]);
+  if (d) {
+    body.push(settingRow("Show the agent's thinking", "Adds a collapsed “Thinking” note above replies and steps.", sw.el),
+      h("p", { class: "notice info", role: "status" }, "The agent's thinking is kept for 30 days on this device even when hidden; this switch only decides whether it is shown. It is only what the provider returns, which may be a summary, and it may contain private details."));
+  }
   const clear = async () => {
     if (!(await confirmDialog("Delete stored thinking?", "Every stored thought is removed from this device. Chats are not changed.", "Delete", true))) return;
     const r = await api("DELETE", "/api/settings/thoughts");
-    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    if (!r.ok) { failIn(out, errMsg(r)); return; }
+    setSlot(out);
     toast("Stored thinking deleted.");
   };
   return card({ title: "Agent thinking", hint: "Some models return their thinking with a reply.",
-    body: [settingRow("Show the agent's thinking", "Adds a collapsed “Thinking” note above replies and steps. The agent's thinking is always kept for 30 days on this device, even when hidden; this switch only decides whether it is shown. It is only what the provider returns, which may be a summary, and it may contain private details.", sw)],
-    foot: [button("Delete stored thinking", clear, "ghost danger")] });
+    body: [out, ...body],
+    foot: [button("Delete stored thinking", clear, "ghost danger"), h("span", { class: "spacer" })] });
 }

@@ -18,10 +18,12 @@ Read these first; the sections below give the detail.
 6. **A table** (`dataTable`) is for records whose every fact fits in one short cell. Otherwise use a card per record.
 7. **Feedback:** `toast` for a success, an inline `.notice` for a failure or a problem that stays; errors never rely on a toast alone. Status uses a pill or `statusLight` with a word or icon, never colour alone.
 8. **Empty state:** icon, one-line title, one muted sentence, the main action if the user can create something.
-9. **Popups** (`select`, `combo`, `menuButton`) use the shared popover, never an inline layout.
+9. **Popups** (`select`, `combo`, `menuButton`) use the shared popover, never an inline layout. Dialogs scroll their content; a form that needs most of a screen is a page.
 10. **Accessibility (WCAG 2.2 AA):** text 4.5:1, controls and focus 3:1, full keyboard use with a visible focus ring, targets at least 24 px, reflow at 320 px.
 11. **A new settings tab needs a new icon** in `ICONS` (`ui.js`).
-12. **Change the language, change this document.**
+12. **Human words, not machine values:** enums, IDs, raw timestamps and hashes stay out of user-facing copy; facts go in `settingsFacts`, never dot-joined lines.
+13. **Refreshing pages update in place** — open tabs, focus and scroll survive; a failed poll shows a notice with Retry.
+14. **Change the language, change this document.**
 
 ## Identity
 
@@ -93,7 +95,18 @@ above when there is more room there, never wider than the screen. It follows
 the trigger on scroll and resize and closes if the trigger leaves the screen.
 Keyboard: arrows move, Enter chooses, Escape and Tab close, and focus returns to
 the trigger. A click elsewhere closes it. Use `menuButton` for secondary actions
-that do not fit at narrow widths.
+that do not fit at narrow widths. Any floating panel (the notification panel
+included) uses this shared popover, never a hand-placed absolute box.
+
+## Dialogs
+
+A dialog (`openDialog`) keeps its head fixed and scrolls its content: the body
+never pushes the foot buttons out of reach, however long the form. A long
+option list inside a dialog (prerequisites, destinations) caps its own height
+and scrolls (`.dest-list` pattern), instead of stretching the dialog. A form
+that needs most of a screen is a page with a back link, not a modal. Destructive
+dialog actions focus Cancel, never the destructive button (`confirmDialog` with
+`danger` set does this).
 
 ## Top bar
 
@@ -133,6 +146,18 @@ While chats are deleted the panel shows "Deleting n of N…", a `<progress>`
 inline `.notice.bad` lists the chats that failed and offers **Retry** (sends only
 those ids again) and **Dismiss**.
 
+## Pages that refresh themselves
+
+A page that polls (task detail, search index, voice downloads, notification
+counts) updates in place: it never rebuilds the whole page under the user. An
+open tab stays open, scroll position and keyboard focus survive, and typed
+input is not wiped. Redraw only what changed (compare a signature of the data,
+as `settings-search.js` does for its cards). A failed poll is shown, not
+swallowed: an inline `.notice.bad` with Retry, and the last good data stays
+visible. Fetch only what the page needs — one section's failed request must not
+blank unrelated sections, and every section shows a loading line while it
+loads.
+
 ## Settings navigation
 
 The settings sidebar has three labelled groups: **Agent**, **Connections** (one
@@ -155,6 +180,11 @@ are always in this order:
 
 A card holds one subject. Do not put a toggle, a result and a button in one
 loose row; give each its own row in the body and put the buttons in the foot.
+One control has one name: a switch inside a `settingRow` shows only its On/Off
+state words beside the track (pass `texts` to `switchEl`), never a second copy
+of the row's label, and the same setting is the same control on every tab (an
+on/off setting is a `settingRow` switch everywhere, never a "Turn off" button on
+one tab and a switch on another).
 
 ## Chat widgets
 
@@ -219,11 +249,20 @@ server) is a **card** with the same anatomy as above, stacked 16 apart.
 when every fact fits in one short cell. If a record needs a progress bar, a
 reason, several facts or more than two actions, if a cell would wrap or be cut,
 or if the user needs the hidden part to decide, use a card per record (a
-status area, actions). Labelled facts (size, version, licence) go in a
-two-column facts table (`settingsFacts`), never in a line separated by dots.
-A card with long text or a table uses `stacked`, so the text runs the full
-width and the actions sit in a row below. Never squeeze data
-into a table and hide the rest behind a details button.
+status area, actions) — `recordCard`/`recordList` in `ui-records.js` build
+exactly this. Labelled facts (size, version, licence) go in a two-column facts
+table (`settingsFacts`), never in a line separated by dots or in a sentence.
+Never squeeze data into a table and hide the rest behind a details button.
+The table-to-blocks breakpoint is viewport-based, so a wide table inside a
+dialog still overflows on a desktop screen: dialogs hold cards or stacked
+records, not wide tables.
+
+**Human words, not machine values.** Status enums, record IDs, ISO timestamps,
+hashes and internal keys never render raw in user-facing copy: map them through
+a label table (the `TASK_WORDS` pattern), format times with `relTime` or a
+locale formatter, and keep raw values for the Technical sub-tab only. A
+truncated text (an ellipsis) is only allowed when the full text is reachable —
+a detail dialog, a fold or a link.
 
 ## Feedback
 
@@ -239,7 +278,18 @@ into a table and hide the rest behind a details button.
 Toasts have four kinds (`ok`, `info`, `warn`, `bad`), an icon, words and a
 dismiss button. `ok` and `info` fade after 5 s (hover or focus keeps them);
 `warn` and `bad` are announced at once and stay until dismissed. Errors never
-rely on a toast alone.
+rely on a toast alone: `failIn(slot, msg)` in `settings-common.js` shows the
+inline notice and the toast together — use it (or the equivalent inline notice)
+for every failed action, and say what failed in words a person understands.
+
+## Copy
+
+One line per job. A page lede is one sentence; a card or field hint is one
+sentence (longer explanations become a `.notice` in the body). Directions name
+the real place a control lives ("Add a provider under Providers", not "under
+Models"), and a hint never describes a control that is not there. The same
+action uses the same words everywhere ("Save changes", one archive message),
+and a button says what happens while it works ("Saving…", not "…").
 
 ## Empty states
 

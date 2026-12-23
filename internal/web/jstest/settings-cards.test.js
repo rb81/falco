@@ -62,7 +62,7 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   let done = w.reviewUpload({ name: "z.zip" });
   await tick();
   const dlg = w.document.querySelector("dialog");
-  check(dlg && /Zoe/.test(text(dlg)) && /MIT/.test(text(dlg)) && /replaces the installed version 0\.9\.0/.test(text(dlg)) && /abcdef012345/.test(text(dlg)) && !/abcdef0123456/.test(text(dlg)), "review shows facts");
+  check(dlg && /Zoe/.test(text(dlg)) && /MIT/.test(text(dlg)) && /replaces the installed version 0\.9\.0/.test(text(dlg)) && /abcdef0123456789/.test(text(dlg)), "review shows facts, with the full fingerprint");
   check(!dlg.querySelector("a") && /Not a valid https link/.test(text(dlg)), "non-https repo is not linked");
   check(dlg.querySelector("table") && dlg.querySelectorAll("tr.risk-high").length === 1 && /Blocked/.test(text(dlg)) && /Warnings/.test(text(dlg)), "permissions table and findings");
   check(calls[0][2] === "application/zip", "upload is sent as a zip");

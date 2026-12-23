@@ -5,10 +5,18 @@
 // PLUGIN_PAGE is where a plugin's own page lives: #/settings/plugins/<id>.
 const PLUGIN_PAGE = "#/settings/plugins/";
 
+// ADAPTER_WORDS gives each adapter id a human word for the plugin's type.
+const ADAPTER_WORDS = { inference: "Model provider", calendar: "Calendar", channel: "Messaging", voice: "Voice", files: "File storage", mcp: "Tool server" };
+
+// adapterWord turns an adapter id into a human word, capitalising unknown ones.
+function adapterWord(id) {
+  return ADAPTER_WORDS[id] || String(id || "Unknown").charAt(0).toUpperCase() + String(id || "").slice(1);
+}
+
 // pluginSub is the small line under a plugin's name: its type, its version and,
 // for a plugin the user added, where it came from.
 function pluginSub(p) {
-  return [p.adapter, "version " + p.version].concat(p.official || p.protected ? [] : ["third party"]).join(" · ");
+  return [adapterWord(p.adapter), "version " + p.version].concat(p.official || p.protected ? [] : ["third party"]).join(" · ");
 }
 
 // pluginInstalledPill says whether a plugin is installed, in words.
@@ -43,7 +51,7 @@ async function pluginInstall(p) {
 async function pluginRemove(p) {
   let ok;
   if (p.official) {
-    const what = p.instances ? " Its " + p.instances + " account(s), their secrets, tool approvals and skill are deleted." : " Its skill is deleted.";
+    const what = p.instances ? " Its " + p.instances + (p.instances === 1 ? " account, its secrets, tool approvals and skill are" : " accounts, their secrets, tool approvals and skill are") + " deleted." : " Its skill is deleted.";
     ok = await confirmDialog("Uninstall " + p.name + "?", "The plugin is removed from Falco." + what + " Past conversations keep their history.", "Uninstall", true);
   } else {
     ok = await confirmDialog("Delete " + p.name + "?", "This removes the plugin and its settings and accounts from Falco. Logs and audit history are kept.", "Delete", true);
@@ -83,9 +91,9 @@ async function pluginsTab(box) {
       if (f && await reviewUpload(f)) { draw(); settingsRefreshTabs(); }
     });
     fill(box, h("section", { class: "section" },
-      sectionHead("Available plugins", "Required plugins are always installed and on. The others are added, switched off or removed here.",
-        h("div", {}, button("Add a plugin", () => file.click(), "secondary"), file)),
-      d.plugins.length ? table : emptyCard("tool", "No plugins available", "Plugins that Falco ships with will appear here.")));
+      sectionHead("Available plugins", "Required plugins are always installed and on. The others are added or removed here; open a plugin to switch it off.",
+        h("div", {}, button("Add a plugin", () => file.click()), file)),
+      d.plugins.length ? table : emptyCard("tool", "No plugins available", "Plugins that Falco ships with appear here, or add a third-party plugin from a zip file.", button("Add a plugin", () => file.click(), "primary"))));
   };
   await draw();
   return () => { gone = true; };
@@ -104,7 +112,7 @@ function pluginHelp(p) {
 // settings stay on the adapter's page. The adapter page comes from
 // /api/adapters by the plugin's adapter, never by plugin.
 async function pluginPage(box, id) {
-  const back = h("a", { class: "btn small ghost", href: "#/settings/plugins" }, "Back to all plugins");
+  const back = h("a", { class: "back", href: "#/settings/plugins" }, icon("back"), h("span", {}, "All plugins"));
   const [list, pages] = await Promise.all([loadOr(box, "/api/plugins"), api("GET", "/api/adapters")]);
   if (!list) return;
   const p = list.plugins.find((x) => x.id === id && x.installed);
@@ -116,7 +124,7 @@ async function pluginPage(box, id) {
   const page = (pages.ok ? pages.data.adapters || [] : []).find((a) => a.adapter === p.adapter);
   const pageLink = page ? h("a", { class: "btn", href: "#/settings/" + page.id }, "Open " + page.title) : null;
   const repo = p.repo ? safeRepo(p.repo) : null;
-  const facts = [["Type", p.adapter], ["Version", p.version], ["Source", p.official ? "Ships with Falco" : "Added by you"]];
+  const facts = [["Type", adapterWord(p.adapter)], ["Version", p.version], ["Source", p.official ? "Ships with Falco" : "Added by you"]];
   if (p.author) facts.push(["Maker", byline(p)]);
   if (p.licence) facts.push(["Licence", p.licence]);
   if (repo) facts.push(["Code", h("a", { href: repo, target: "_blank", rel: "noopener noreferrer" }, repo)]);
@@ -142,8 +150,7 @@ async function pluginPage(box, id) {
 
   const accounts = p.accounts.length
     ? dataTable([
-      { label: "Account", cls: "main", cell: (a) => a.name },
-      { label: "Update", cell: (a) => a.outdated ? pill("Needs an update", "warn") : null },
+      { label: "Account", cls: "main", cell: (a) => [a.name, a.outdated ? h("span", { class: "sub" }, "Needs an update") : null] },
     ], p.accounts, { caption: "Accounts of " + p.name, pageSize: SETTINGS_PAGE })
     : h("p", { class: "hint" }, page ? "No accounts yet. Add one on the " + page.title + " page." : "No accounts yet.");
   const removeText = p.official ? "Uninstalling removes the plugin and its accounts, secrets, tool approvals and skill from Falco. You can install it again later."
@@ -159,11 +166,11 @@ async function pluginPage(box, id) {
     card({ title: "Accounts", hint: pluginUpdatePill(p) ? "Some accounts need an update. Open the accounts page to apply it." : "Each account is set up and switched on its own page.",
       body: [accounts, pageLink ? h("div", {}, pageLink) : null] }),
     card({ title: "How to use it", body: [
-      page ? h("p", {}, page.lede) : null,
       pluginHelp(p) ? h("div", {}, h("p", { class: "hint" }, "What its settings mean:"), pluginHelp(p)) : null,
       !page && !pluginHelp(p) ? h("p", { class: "hint" }, "This plugin gives no extra instructions.") : null] }),
     p.protected ? null : card({ title: p.official ? "Uninstall" : "Delete", hint: removeText,
-      foot: button(p.official ? "Uninstall" : "Delete", async () => { if (await pluginRemove(p)) location.hash = "#/settings/plugins"; }, "ghost danger", { "aria-label": (p.official ? "Uninstall " : "Delete ") + p.name }) })));
+      foot: [button(p.official ? "Uninstall" : "Delete", async () => { if (await pluginRemove(p)) location.hash = "#/settings/plugins"; }, "ghost danger", { "aria-label": (p.official ? "Uninstall " : "Delete ") + p.name }),
+        h("span", { class: "spacer" })] })));
 }
 
 // byline shows "by Author" on a plugin card; the name links to the author's
@@ -183,10 +190,11 @@ function safeRepo(url) {
 // tinted and every risk is also written in words.
 function reviewTable(rows) {
   const kinds = { high: "bad", medium: "warn" };
+  const words = { high: "High risk", medium: "Medium risk", low: "Low risk" };
   const t = dataTable([
     { label: "Kind", cls: "main", cell: (r) => r.kind },
     { label: "Detail", cell: (r) => r.detail },
-    { label: "Risk", cell: (r) => pill(r.risk, kinds[r.risk] || "") },
+    { label: "Risk", cell: (r) => pill(words[r.risk] || "Unknown risk", kinds[r.risk] || "") },
   ], rows, { caption: "What the plugin asks to use" });
   t.querySelectorAll("tbody tr").forEach((tr, i) => { if (rows[i].risk === "high") tr.classList.add("risk-high"); });
   return t;
@@ -215,7 +223,7 @@ async function reviewUpload(file) {
   const maker = rv.author_url ? safeRepo(rv.author_url) : null;
   const rows = [["Maker", maker ? h("a", { href: maker, target: "_blank", rel: "noopener noreferrer" }, rv.author || maker) : rv.author || "Unknown"], ["Published", rv.published || "Unknown"], ["Licence", rv.licence || "Not stated"],
     ["Source", repo ? h("a", { href: repo, target: "_blank", rel: "noopener noreferrer" }, repo) : rv.repo ? "Not a valid https link" : "Not stated"],
-    ["Fingerprint", h("code", {}, String(rv.digest || "").replace(/^sha256:/, "").slice(0, 12))]];
+    ["Fingerprint", h("code", {}, String(rv.digest || "unknown").replace(/^sha256:/, ""))]];
   const result = await openDialog("Add " + (rv.name || "a plugin") + (rv.version ? " " + rv.version : ""), (done) => {
     const slot = slotEl();
     const install = button("Install", async () => {
@@ -231,7 +239,9 @@ async function reviewUpload(file) {
       settingsFacts(rows),
       (rv.permissions || []).length ? reviewTable(rv.permissions) : h("p", { class: "hint" }, "This plugin asks for no special access."),
       reviewFindings(rv.findings || []),
-      blocked ? null : h("p", { class: "notice warn" }, "Plugin code runs inside Falco. Only install it if you trust its maker. You are responsible for that choice."),
+      blocked ? h("p", { class: "notice bad", role: "alert" }, rv.blocked
+        ? "The review blocked this plugin, so it cannot be installed."
+        : "The review could not be completed, so this plugin cannot be installed. Choose the file again.") : h("p", { class: "notice warn" }, "Plugin code runs inside Falco. Only install it if you trust its maker. You are responsible for that choice."),
       slot,
       dialogFoot(button(blocked ? "Close" : "Cancel", () => done(null), "ghost"), blocked ? null : install));
   }, true);

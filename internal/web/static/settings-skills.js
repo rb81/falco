@@ -7,7 +7,8 @@ async function skillsTab(box) {
   const d = await loadOr(box, "/api/skills");
   if (!d) return;
   // tpl holds the saved card templates the assistant wrote (see docs/cards.md).
-  const tpl = (await api("GET", "/api/card-templates")).data || {};
+  const tplReply = await api("GET", "/api/card-templates");
+  const tpl = tplReply.ok ? tplReply.data : {};
   let templates = tpl.templates || [];
 
   // draw renders the table, or an empty state when there are no skills.
@@ -16,18 +17,18 @@ async function skillsTab(box) {
       { label: "Name", cls: "main", cell: (s) => s.name || s.id },
       { label: "Version", cls: "muted", cell: (s) => s.version },
       { label: "Preferences", cell: (s) => (s.preferences && s.preferences.trim() ? pill("Customised", "info") : pill("Default")) },
-      { label: "Actions", cls: "actions", cell: (s) => button("Open", () => edit(s), "small ghost", { "aria-label": "Open " + (s.name || s.id) }) },
     ], d.skills, { caption: "Skills", onOpen: edit, pageSize: SETTINGS_PAGE });
-    fill(box, card({ title: "Skills", hint: "Open a skill to read what it does and add your own preferences.", flush: true,
-      body: d.skills.length ? table : emptyIn("tasks", "No skills installed", "Skills that Falco or its plugins ship with will appear here.") }),
-    templates.length ? cardTemplates() : null);
+    fill(box, h("div", { class: "stack-lg" },
+      card({ title: "Installed skills", hint: "Open a skill to read what it does and add your own preferences.", flush: true,
+        body: d.skills.length ? table : emptyIn("book", "No skills installed", "Skills that Falco or its plugins ship with will appear here.") }),
+      tplReply.ok ? (templates.length ? cardTemplates() : null) : errorNote("Could not load the card templates. Reload the page to try again.")));
   };
 
   // cardTemplates lists the card templates the assistant saved and lets you delete them.
   function cardTemplates() {
     const table = dataTable([
       { label: "Name", cls: "main", cell: (t) => t.name },
-      { label: "Description", cls: "muted", cell: (t) => t.description },
+      { label: "Description", cls: "text", cell: (t) => t.description },
       { label: "Actions", cls: "actions", cell: (t) => button("Delete", () => remove(t), "small ghost danger", { "aria-label": "Delete card template " + t.name }) },
     ], templates, { caption: "Card templates", pageSize: SETTINGS_PAGE });
     return card({ title: "Card templates", hint: "Layouts the assistant saved for showing data as cards. Deleting one does not change cards already shown.", flush: true, body: table });
