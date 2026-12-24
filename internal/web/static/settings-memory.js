@@ -2,12 +2,35 @@
 // navigation) lists what the agent chose or was told to remember as a table:
 // the owner can search, add, edit, promote, demote, archive, restore and
 // permanently delete memories, and approve those saved after the agent read
-// outside content. The suggestion settings are a separate card on the
-// Settings > Memory tab. Only the agent sees memories; workers never do. See
-// docs/memory.md and docs/design-language.md.
+// outside content. A row opens the memory's own details page (#/memory/<id>)
+// with its full text, facts and older versions, and memories waiting for
+// approval sit as cards above the list. The suggestion settings are a separate
+// card on the Settings > Memory tab. Only the agent sees memories; workers
+// never do. See docs/memory.md and docs/design-language.md.
 "use strict";
 
 const MEMORY_PAGE = 25; // rows per page; the server pages at the same size
+
+// memoryCache remembers the memories already shown, by id, so a details page
+// opened from the list needs no request. Every list load and every saved
+// change refreshes the entries it touches; a cold deep link pages the list
+// until the memory turns up (the API has no single-memory read). Two tradeoffs
+// are deliberate: a cached memory can be stale when the agent changed it
+// elsewhere (a reload or a save refreshes what they touch, and a cold deep
+// link reads fresh from the server), and the cache is capped so a long session
+// cannot grow it without bound.
+const MEMORY_CACHE_MAX = 500; // entries; twenty list pages
+const memoryCache = new Map();
+
+// memoryCached stores one memory in the cache, youngest first, evicting the
+// oldest entries past the cap. Keys are strings, so a route id and a stored
+// id compare equal.
+function memoryCached(m) {
+  const key = String(m.id);
+  memoryCache.delete(key); // a refreshed entry becomes the youngest again
+  memoryCache.set(key, m);
+  while (memoryCache.size > MEMORY_CACHE_MAX) memoryCache.delete(memoryCache.keys().next().value);
+}
 
 // memoryExpiry says in words when a memory ends.
 function memoryExpiry(m) {
@@ -62,26 +85,115 @@ function memoryWord(map, v) {
   return map[v] || String(v || "Unknown").charAt(0).toUpperCase() + String(v || "").slice(1);
 }
 
-// memoryDetail opens a read-only dialog with everything about one memory.
-// onEdit and onDelete are called after the dialog closes.
-function memoryDetail(m, onEdit, onDelete) {
-  const facts = [["What to remember", m.description], ["When to recall it", m.when_to_recall || "Not set"]];
-  if (m.event) facts.push(["What happened", m.event]);
-  facts.push(["Keep for", memoryExpiry(m)], ["Weight", memoryWeightText(m.weight)],
-    ["Saved by", memoryWord(MEMORY_ORIGIN, m.origin) + (m.source ? " · " + m.source : "")], ["Status", memoryWord(MEMORY_STATUS, m.status)]);
-  const versions = memoryVersionsView(m);
-  return openDialog(m.title, (close) => h("div", { class: "dialog-body" },
-    m.external ? h("p", { class: "notice warn", role: "status" }, "Saved after the agent read outside content.") : null,
-    memoryEnded(m) ? h("p", { class: "notice warn", role: "status" }, "This memory has ended. Edit its expiry before restoring it.") : null,
-    settingsFacts(facts),
-    versions.button,
-    versions.panel,
-    dialogFoot([button("Delete", () => { close(null); onDelete(); }, "ghost danger"), h("span", { class: "spacer" })],
-      button("Close", () => close(null), "ghost"), button("Edit", () => { close(null); onEdit(); }, "primary"))), true);
+// memoryFetch returns one memory by id as { m }, { m: null } when it is not in
+// the bank, or { error } when a request failed. The cache answers first; a
+// cold lookup pages the whole list (newest first) until the memory turns up.
+async function memoryFetch(id) {
+  const key = String(id);
+  const cached = memoryCache.get(key);
+  if (cached) { memoryCached(cached); return { m: cached }; } // a hit stays young
+  let offset = 0;
+  for (;;) {
+    const r = await api("GET", "/api/memory?" + new URLSearchParams({ status: "", offset: String(offset) }).toString());
+    if (!r.ok) return { error: errMsg(r) };
+    const list = r.data.memories || [];
+    list.forEach(memoryCached);
+    const found = list.find((m) => String(m.id) === key);
+    if (found) return { m: found };
+    if (!r.data.more || !list.length) return { m: null };
+    offset += list.length;
+  }
 }
 
-// memoryVersionsView lazily shows the current wording and the API's older
-// wordings in the open detail dialog, using plain text for every stored field.
+// memoryChat resolves a memory's source note to a chat in the sidebar list.
+// The agent stamps its saves "chat <prefix>", the first characters of the
+// conversation id, so the note is matched as an id prefix; that prefix is the
+// only chat identifier the memory payload carries. Returns null when the
+// memory did not come from a chat or the chat is not in the list. The typeof
+// guard keeps the page working where the chat list script is not loaded.
+function memoryChat(m) {
+  if (typeof Convs === "undefined" || !Array.isArray(Convs.list)) return null;
+  const note = /^chat\s+(\S+)/i.exec(m.source || "");
+  if (!note) return null;
+  return Convs.list.find((c) => c.id && c.id.startsWith(note[1])) || null;
+}
+
+// memoryOriginText says who saved a memory, with the source note when it is
+// human words; a "chat <id>" note is shown as the Chat fact instead.
+function memoryOriginText(m) {
+  const who = memoryWord(MEMORY_ORIGIN, m.origin);
+  return m.source && !/^chat\s/i.test(m.source) ? who + " · " + m.source : who;
+}
+
+// memoryDetailPage shows one memory on its own page (#/memory/<id>): a back
+// link, the memory's title as the heading, its full text, its facts, its older
+// versions and its actions. Edit opens the small form dialog; Delete sits far
+// left in the card foot as a ghost danger button and is confirmed.
+async function memoryDetailPage(root, id) {
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  const back = h("a", { class: "back", href: "#/memory" }, icon("back"), h("span", {}, "All memories"));
+  const got = await memoryFetch(id);
+  if (got.error) {
+    page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, got.error));
+    return;
+  }
+  if (!got.m) {
+    page.replaceChildren(back, h("p", { class: "notice warn", role: "status" }, "This memory is not in the bank any more. It may have been deleted."));
+    return;
+  }
+  let m = got.m;
+
+  // draw rebuilds the page from m, so a saved edit shows at once. The heading
+  // takes focus after a redraw, so a keyboard reader stays oriented.
+  function draw(focus) {
+    const facts = [["When to recall it", m.when_to_recall || "Not set"]];
+    if (m.event) facts.push(["What happened", m.event]);
+    facts.push(["Keep for", memoryExpiry(m)], ["Weight", memoryWeightText(m.weight)],
+      ["Saved", relTime(m.created_at)], ["Saved by", memoryOriginText(m)]);
+    const chat = memoryChat(m);
+    if (chat) facts.push(["Chat", h("a", { href: "#/chat/" + chat.id }, chat.title || "New chat")]);
+    const versions = memoryVersionsView(m);
+    const head = pageHead(m.title, "Only the agent sees this memory; workers never do.", null);
+    const title = head.querySelector("h1");
+    title.tabIndex = -1;
+    const el = card({
+      title: "What to remember",
+      status: pill(memoryWord(MEMORY_STATUS, m.status), m.status === "active" ? "ok" : m.status === "pending" ? "warn" : ""),
+      body: [
+        m.external ? h("p", { class: "notice warn", role: "status" }, "Saved after the agent read outside content.") : null,
+        memoryEnded(m) ? h("p", { class: "notice warn", role: "status" }, "This memory has ended. Edit its expiry before restoring it.") : null,
+        h("p", { class: "brief" }, m.description),
+        settingsFacts(facts),
+        versions.button,
+        versions.panel,
+      ],
+      foot: [
+        button("Delete", async () => { if (await memoryDelete(m)) location.hash = "#/memory"; }, "ghost danger"),
+        h("span", { class: "spacer" }),
+        button("Edit", edit, "primary"),
+      ],
+    });
+    page.replaceChildren(back, head, el);
+    if (focus) title.focus();
+  }
+
+  // edit opens the form dialog and redraws the page with the saved wording.
+  function edit() {
+    memoryForm(m, async (b) => {
+      const r = await api("PUT", "/api/memory/" + m.id, b);
+      if (r.ok) { toast("Saved."); m = r.data; memoryCached(m); draw(true); }
+      return r;
+    });
+  }
+
+  draw(true);
+}
+
+// memoryVersionsView lazily shows the API's older wordings of a memory on its
+// details page. Each older wording is its own fold, closed by default, so a
+// reader opens only the one they want and can close it again; the button hides
+// the whole set again. Every stored field is shown as plain text.
 function memoryVersionsView(m) {
   const id = nextId("memory-versions");
   let loaded = false, loading = false;
@@ -105,20 +217,15 @@ function memoryVersionsView(m) {
       return;
     }
     loaded = true;
-    const current = h("section", { class: "stack" },
-      h("h3", {}, "Current version"),
-      settingsFacts([["Title", m.title], ["What to remember", m.description],
-        ["When to recall it", m.when_to_recall || "Not set"], ["What happened", m.event || "Not recorded"]]));
     if (!r.data.versions.length) {
-      panel.replaceChildren(current, emptyState("layers", "No older versions", "Edits to this memory will appear here."));
+      panel.replaceChildren(emptyState("layers", "No older versions", "Edits to this memory will appear here."));
       return;
     }
-    const older = r.data.versions.map((v, i) => h("section", { class: "stack" },
-      h("h3", {}, "Older version " + (i + 1)),
-      h("p", { class: "hint" }, "Changed " + (v.changed_at ? relTime(v.changed_at) : "at an unknown time")),
+    const folds = r.data.versions.map((v, i) => h("details", { class: "fold" },
+      h("summary", {}, "Older version " + (i + 1) + (v.changed_at ? ", " + relTime(v.changed_at) : "")),
       settingsFacts([["Title", v.title], ["What to remember", v.description],
         ["When to recall it", v.when_to_recall || "Not set"], ["What happened", v.event || "Not recorded"]])));
-    panel.replaceChildren(current, ...older);
+    panel.replaceChildren(...folds);
   };
   const toggle = button("Show older versions", async () => {
     const opening = toggle.getAttribute("aria-expanded") !== "true";
@@ -137,6 +244,30 @@ async function memoryDelete(m) {
   const r = await api("DELETE", "/api/memory/" + m.id);
   toast(r.ok ? "Deleted." : errMsg(r), r.ok ? undefined : "bad");
   return r.ok;
+}
+
+// memoryApprovalCard is the approval request for one memory the agent saved
+// after reading outside content; every waiting memory is such a save. It
+// follows the contactChangeCard pattern: the decision buttons sit in the card
+// foot, Delete far left and confirmed, Approve last as the primary. onChange
+// runs with true after a successful decision.
+function memoryApprovalCard(m, onChange) {
+  const decide = (call, okText) => async () => onChange(await runDecision(el, call, okText));
+  const el = card({
+    title: m.title,
+    status: pill("Needs your approval", "warn"),
+    body: [
+      h("p", {}, m.description),
+      h("p", { class: "hint" }, "Saved " + relTime(m.created_at) + " after the agent read outside content. The agent does not use it until you approve."),
+    ],
+    foot: [
+      button("Delete", async () => { if (await memoryDelete(m)) onChange(true); }, "ghost danger"),
+      h("span", { class: "spacer" }),
+      button("Approve", decide(() => api("POST", "/api/memory/" + m.id + "/approve"), "Approved."), "primary"),
+    ],
+  });
+  el.setAttribute("aria-label", "Approval request: " + m.title);
+  return el;
 }
 
 // memorySettingsTab is the Settings > Memory tab: the suggestion switch and
@@ -167,9 +298,11 @@ async function memorySettingsTab(box) {
       h("div", { class: "row" }, h("a", { class: "btn", href: "#/memory" }, "Open the Memory page"))] }));
 }
 
-// memoryView is the Memory page: a title, a search and filter row and one
-// page of memories as a table.
-async function memoryView(root) {
+// memoryView is the Memory page: with no id, a title, a search and filter row
+// and one page of memories as a table, with the waiting memories as approval
+// cards above the list; with an id, that memory's details page.
+async function memoryView(root, id) {
+  if (id) return memoryDetailPage(root, id);
   const box = h("div", {});
   let status = "active", offset = 0, lastQuery = "";
   const pages = pagerBar((n) => { offset = Math.max(0, n) * MEMORY_PAGE; load(); });
@@ -192,7 +325,7 @@ async function memoryView(root) {
     if (done) toast(done);
     load();
   }
-  const edit = (m) => memoryForm(m, async (b) => { const r = await api("PUT", "/api/memory/" + m.id, b); if (r.ok) { toast("Saved."); load(); } return r; });
+  const edit = (m) => memoryForm(m, async (b) => { const r = await api("PUT", "/api/memory/" + m.id, b); if (r.ok) { toast("Saved."); memoryCached(r.data); load(); } return r; });
   const remove = async (m) => { if (await memoryDelete(m)) load(); };
 
   // actionsOf gives a row its buttons: a decision for pending memories, and a
@@ -215,40 +348,61 @@ async function memoryView(root) {
       menuButton("more", "Actions for " + m.title, items)];
   }
 
-  // untilOf says when a memory ends, with a pill once it has.
-  const untilOf = (m) => memoryEnded(m) ? pill("Ended", "warn") : memoryExpiry(m);
+  // untilOf says when a memory ends: the last day itself (the column head
+  // already says "Until"), "Forever", or an Ended pill once the day has passed.
+  const untilOf = (m) => memoryEnded(m) ? pill("Ended", "warn") : (m.expires_at ? memoryLastDay(m) : "Forever");
 
   // load fetches one page and redraws the table. A page past the end steps back.
   async function load() {
     const words = q.value.trim();
     if (words + "|" + status !== lastQuery) { offset = 0; lastQuery = words + "|" + status; }
-    const r = await api("GET", "/api/memory?" + new URLSearchParams({ status, q: words, offset: String(offset) }).toString());
+    // The waiting memories are fetched alongside, so they can sit as approval
+    // cards above the list; on the waiting list itself the rows carry the
+    // decision, so no second fetch is made there.
+    const waiting = status === "pending" ? Promise.resolve(null)
+      : api("GET", "/api/memory?" + new URLSearchParams({ status: "pending", offset: "0" }).toString());
+    const [r, pr] = await Promise.all([api("GET", "/api/memory?" + new URLSearchParams({ status, q: words, offset: String(offset) }).toString()), waiting]);
     if (!r.ok) { box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
     const list = r.data.memories || [];
+    list.forEach(memoryCached);
     if (!list.length && offset > 0) { offset = Math.max(0, offset - MEMORY_PAGE); return load(); }
+    // Nothing above the list renders a null child as text, so the conditional
+    // pieces are collected and filtered before replaceChildren is called.
+    const above = [];
+    if (pr) {
+      if (!pr.ok) {
+        above.push(h("p", { class: "notice bad", role: "alert" }, errMsg(pr)), button("Retry", load, "small ghost"));
+      } else {
+        const pending = pr.data.memories || [];
+        pending.forEach(memoryCached);
+        if (pending.length) {
+          above.push(sectionHead("Waiting for your approval", "Memories the agent saved after reading outside content.",
+            h("span", { class: "count" }, String(pending.length), h("span", { class: "sr-only" }, " waiting"))),
+            h("div", { class: "stack" }, ...pending.map((m) => memoryApprovalCard(m, (ok) => { if (ok) load(); }))));
+        }
+      }
+    }
     if (!list.length) {
       const narrowed = words || status !== "active";
-      box.replaceChildren(narrowed
+      above.push(narrowed
         ? emptyState("layers", "No memories here", "Try other words, or show another list.")
         : emptyState("layers", "No memories yet", "Memories appear when you or the agent save one."));
+      box.replaceChildren(...above);
       return;
     }
     const table = dataTable([
-      { label: "Memory", cls: "main", cell: (m) => [m.title, m.external ? pill("Outside content", "warn") : null] },
+      { label: "Memory", cls: "main", cell: (m) => m.title },
       { label: "Recall when", cls: "text", cell: (m) => m.when_to_recall || "" },
+      { label: "Outside content", cell: (m) => m.external ? stateIcon("alert", "Saved after the agent read outside content", "warn") : h("span", { class: "sr-only" }, "No") },
       { label: "Until", cls: "muted", cell: untilOf },
-      { label: "Weight", cell: (m) => m.weight ? pill(memoryWeightText(m.weight), m.weight > 0 ? "ok" : "warn") : "" },
       { label: "Actions", cls: "actions", cell: actionsOf },
-    ], list, { onOpen: (m) => memoryDetail(m, () => edit(m), () => remove(m)), caption: "Memories" });
-    const pending = (r.data.counts || {}).pending || 0;
+    ], list, { onOpen: (m) => { location.hash = "#/memory/" + m.id; }, caption: "Memories" });
     const total = (r.data.counts || {})[status];
     const hasNext = !!r.data.more;
     pages.set(offset / MEMORY_PAGE, (offset + 1) + "–" + (offset + list.length) + (!words && total ? " of " + total : ""), hasNext);
     table.append(pages.el);
-    // Native replaceChildren renders a null child as the text "null", so the
-    // conditional notice is filtered out of the child list instead.
-    const kids = [pending && status !== "pending" ? h("p", { class: "notice warn", role: "status" }, pending + (pending === 1 ? " memory is" : " memories are") + " waiting for your approval. Choose “Waiting for approval” to review.") : null, table].filter(Boolean);
-    box.replaceChildren(...kids);
+    above.push(table);
+    box.replaceChildren(...above);
   }
   let pause = null;
   q.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(load, 250); });
