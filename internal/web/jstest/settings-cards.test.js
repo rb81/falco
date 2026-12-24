@@ -85,18 +85,58 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   await done;
   w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? { plugins } : models });
 
+  // Providers: one collection table whose rows open the provider's own page.
   const mbox = w.document.createElement("div");
   w.document.body.append(mbox);
   await w.providersTab(mbox);
-  const cards = [...mbox.querySelectorAll(".card")];
-  const main = cards.find((c) => /Main/.test(text(c)));
-  check(main && /Endpoint\s*https:\/\/api\.example\.com\/v1/.test(text(main)) && /API key\s*Saved/.test(text(main)) && /Update available/.test(text(main)) &&
-    ["Update", "Change key", "Remove"].every((t) => btns(main).includes(t)) && !btns(main).includes("Turn off") &&
-    main.querySelector("[role=switch]") && /Connected providers/.test(text(mbox)),
-  "provider card has facts, update pill, foot actions and an Enabled switch");
-  const local = cards.find((c) => /Local/.test(text(c)));
-  check(local && /Endpoint\s*Not set/.test(text(local)) && /API key\s*Not set/.test(text(local)) && !btns(local).includes("Remove") && local.querySelector("[role=switch]"), "provider without key or endpoint");
-  check(!cards.some((c) => /fast|general/.test(text(c))), "worker presets are not on the Providers page");
+  check(mbox.querySelector("table") && /Connected providers/.test(text(mbox)), "providers are a collection table under their section head");
+  const prows = [...mbox.querySelectorAll("tbody tr")];
+  check(prows.length === 2, "one row per provider");
+  check(/Main/.test(text(prows[0])) && /https:\/\/api\.example\.com\/v1/.test(text(prows[0])) && /Saved/.test(text(prows[0])) &&
+    /Enabled/.test(text(prows[0])) && /Update available/.test(text(prows[0])),
+  "the row shows name, endpoint, key state and status pills: " + text(prows[0]));
+  check(/Local/.test(text(prows[1])) && /Not set/.test(text(prows[1])) && /Off/.test(text(prows[1])), "the disabled provider without key or endpoint: " + text(prows[1]));
+  check(!text(mbox).includes("fast") && !text(mbox).includes("general"), "worker presets are not on the Providers page");
+  prows[0].click();
+  check(w.location.hash === "#/settings/providers/p1", "clicking a row opens the provider's page: " + w.location.hash);
+  w.location.hash = "";
+
+  // The provider's own page edits name, address and key inline and saves them.
+  const puts = [];
+  w.api = async (m, p, b) => {
+    if (m === "PUT" && p.startsWith("/api/providers/")) { puts.push({ p, b }); return { ok: true, status: 200, data: {} }; }
+    return { ok: true, status: 200, data: p === "/api/plugins" ? { plugins } : models };
+  };
+  await w.providerPage(mbox, "p1");
+  check(w.document.title === "Main · Providers · Settings · Falco", "the page sets the window title: " + w.document.title);
+  const backLink = mbox.querySelector("a.back");
+  check(backLink && backLink.getAttribute("href") === "#/settings/providers", "the page has a back link to the list");
+  const nameInput = [...mbox.querySelectorAll("input")].find((i) => i.value === "Main");
+  check(!!nameInput, "the name edits inline, starting from the saved name");
+  const addrInput = mbox.querySelector('input[type="url"]');
+  check(addrInput && addrInput.value === "https://api.example.com/v1", "the address edits inline: " + (addrInput && addrInput.value));
+  check(mbox.querySelector("[role=switch]") && /Enabled/.test(text(mbox)), "the page carries the Enabled switch");
+  check(/Saved\. Leave empty to keep it\./.test(text(mbox)), "the key field words the saved state: " + text(mbox));
+  check([...mbox.querySelectorAll(".card-foot button")].map((b) => b.textContent).join(",") === "Remove,Update,Save changes",
+    "the foot keeps Remove far left, then Update and Save changes: " + text(mbox.querySelector(".card-foot")));
+  // Saving a changed name sends it; the trust box stays hidden while the
+  // address is unchanged.
+  nameInput.value = "Renamed";
+  mbox.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 25));
+  check(puts.length === 1 && puts[0].p === "/api/providers/p1" && puts[0].b.name === "Renamed" && !("base_url" in puts[0].b),
+    "saving sends the changed name only: " + JSON.stringify(puts));
+  // A changed address needs the trust confirmation before it is sent.
+  const addr2 = mbox.querySelector('input[type="url"]');
+  addr2.value = "https://other.example.com/v1";
+  addr2.dispatchEvent(new w.Event("input", { bubbles: true }));
+  const trustBox1 = [...mbox.querySelectorAll(".check")].find((c) => /I trust other\.example\.com/.test(text(c)));
+  check(!!trustBox1 && !trustBox1.hidden, "changing the address shows the trust confirmation");
+  mbox.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await new Promise((r) => setTimeout(r, 25));
+  check(puts.length === 1, "an untrusted address change is not sent: " + JSON.stringify(puts));
+  check(/Please confirm you trust this address/.test(text(mbox)), "the missing trust confirmation is explained");
+  w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? { plugins } : models });
   const notes = w.document.createElement("div");
   notes.append(...w.noticeEls([{ id: "a", level: "warn", title: "T", text: "<b>x</b>", link: { label: "Go", href: "#/settings/models" } }, { id: "b", level: "info", title: "U", text: "u", link: { label: "Out", href: "https://example.org" } }]));
   check(notes.querySelectorAll(".notice").length === 2 && !notes.querySelector("b") && notes.querySelectorAll("a").length === 1, "notices are plain text and link only inside the app");

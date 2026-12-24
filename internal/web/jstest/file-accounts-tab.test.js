@@ -77,21 +77,29 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   const created = sent.find((s) => s.startsWith("POST /api/file-accounts "));
   must(created && created.includes('"confirm_identity":"SHA256:AAAA"') && created.includes('"access":"read"') && !created.includes("approve"), "create body: " + created);
   must(w.location.hash === "#/settings/file-accounts", "saving did not return to the list: " + w.location.hash);
-  // Routing would redraw the list here; the account is listed with its actions.
+  // Routing would redraw the list here; the account is listed in the table.
   await w.fileAccountsTab(box, page);
-  must(box.textContent.includes("Connected") && box.textContent.includes("One"), "account not listed");
-  const labels = [...box.querySelectorAll("button")].map((b) => b.textContent);
-  must(labels.includes("Edit") && labels.includes("Remove") && !labels.some((l) => /endpoint|Approve|Revoke|Review/i.test(l)), "unexpected actions: " + labels);
-  // The Edit button opens the account's own edit page.
-  const edit = [...box.querySelectorAll("button")].find((b) => b.textContent === "Edit");
-  click(edit);
+  must(box.querySelector("table") && box.textContent.includes("Connected") && box.textContent.includes("One"), "account not listed in the table: " + box.textContent);
+  must([...box.querySelectorAll("thead th")].map((th) => th.textContent).join("|") === "Name|Type|Access|Status|Actions",
+    "the list columns follow the collection standard: " + box.textContent);
+  // Clicking a row opens the account's own page.
+  const row = [...box.querySelectorAll("tbody tr")].find((tr) => tr.textContent.includes("One"));
+  click(row);
   await wait();
-  must(w.location.hash === "#/settings/file-accounts/one", "Edit did not open the edit page: " + w.location.hash);
+  must(w.location.hash === "#/settings/file-accounts/one", "row click did not open the account page: " + w.location.hash);
 
   // The edit page round-trip: change the name, save, and return to the list.
   await w.fileAccountPage(box, "one", page);
   must(box.textContent.includes("Edit One") && box.textContent.includes("SFTP files"), "edit form missing: " + box.textContent);
   must(!box.querySelector("dialog"), "the edit form still opens as a dialog");
+  // The edit page carries the account's live state: status pill, Enabled
+  // switch and Remove far left in the foot beside Test connection and Save.
+  must(/Connected/.test(box.textContent), "the edit page lacks the status pill: " + box.textContent);
+  const enSwitch = [...box.querySelectorAll("[role=switch]")].find((e) => e.getAttribute("aria-label") === "Enabled");
+  must(enSwitch, "Enabled switch missing on the edit page");
+  const footBtns = [...box.querySelector(".card-foot").querySelectorAll("button")].map((b) => b.textContent);
+  must(footBtns[0] === "Remove" && footBtns.includes("Test connection") && footBtns[footBtns.length - 1] === "Save changes",
+    "edit foot order: " + footBtns.join(", "));
   const nameInput = box.querySelector("input");
   must(nameInput && nameInput.value === "One", "edit form does not start from the saved name");
   nameInput.value = "Renamed";
@@ -108,11 +116,16 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   must(box.textContent.includes("Edit New account"), "an account id of \"new\" did not win over the add form: " + box.textContent);
 
   // A failed reload keeps the list on screen and offers Retry, never blanks it.
+  // Remove from the row menu: the delete succeeds but the reload fails.
   await w.fileAccountsTab(box, page);
   failGet = 1;
-  const enSwitch = [...box.querySelectorAll("[role=switch]")].find((e) => e.getAttribute("aria-label") === "Enabled");
-  must(enSwitch, "Enabled switch missing in the list");
-  click(enSwitch);
+  const menuBtn = [...box.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Actions for New account");
+  must(menuBtn, "row menu missing in the list");
+  click(menuBtn);
+  await wait();
+  const removeItem = [...box.querySelectorAll("[role=menuitem]")].find((b) => /Remove/.test(b.textContent));
+  must(removeItem, "Remove missing from the row menu");
+  click(removeItem);
   await wait();
   must(box.textContent.includes("New account"), "a failed reload blanked the list: " + box.textContent);
   must(box.textContent.includes("Could not refresh the list") && box.textContent.includes("reload broke"),

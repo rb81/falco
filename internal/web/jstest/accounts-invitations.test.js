@@ -92,7 +92,7 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   await wait();
   must(sent.some((s) => s.startsWith("PUT /api/calendars/work ") && s.includes('"enabled":false')), "Enabled switch not saved: " + sent.join("; "));
 
-  // The access level select saves the chosen level.
+  // The access level edits inline and saves with the form's Save changes.
   const accessBtn = box.querySelector("[aria-label='Access level for Work']");
   must(accessBtn, "access level select missing on the account page");
   click(accessBtn);
@@ -100,6 +100,8 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   const opt = [...box.querySelectorAll("[role=option]")].find((o) => o.textContent === "Read only");
   must(opt, "access level option missing: " + box.textContent);
   opt.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+  await wait();
+  box.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
   await wait();
   must(sent.some((s) => s.startsWith("PUT /api/calendars/work ") && s.includes('"access":"read"')), "access level not saved: " + sent.join("; "));
 

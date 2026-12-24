@@ -115,9 +115,12 @@ confinement and operation limits. An uncertain outcome must return
 require app/backend wiring; the web interface does not implement storage or
 guarantee those properties.
 
-Settings > File accounts (the `storage` adapter page) is a card list with an
-add/edit dialog: choose a type, fill that plugin's settings, **Test
-connection**, then Save. `Deps.FileConnector` (`web.FileConnector`) has
+Settings > File accounts (the `storage` adapter page) is a collection table
+whose rows open the account's own page (`#/settings/file-accounts/new` to add,
+`#/settings/file-accounts/<id>` to edit): choose a type, fill that plugin's
+settings, **Test connection**, then Save. The edit page also carries the
+account's status, its Enabled switch and Remove. `Deps.FileConnector`
+(`web.FileConnector`) has
 `Test`, `Connect` and `ForgetIdentity`. `POST
 /api/file-accounts/test-connection` tests unsaved settings; when an SFTP
 server has no saved fingerprint it replies 409 `identity_required` with the
@@ -197,7 +200,8 @@ interface alone does not establish or enforce an endpoint grant.
   attributed to a conversation and are not included.
 - Adapter pages: `GET adapters` lists the settings pages that exist now, one for each adapter with an installed plugin, with the adapter's own notices (see [adapters](adapters.md)). Removing the last plugin of a kind removes its page.
 - Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab lists read-only; the first preset is the default), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
-  `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
+  `PUT|DELETE providers/{id}` (the update also renames the display name; the
+  id never changes), `POST providers/{id}/list-models`,
   `POST models/test`, `PUT roles/{orchestrator|worker|guardian}`,
   `PUT|DELETE worker-models/{name}`. Saving a role or worker model first runs a
   text test and a tool-call test; a failing choice is **not** saved (422). A
@@ -362,7 +366,7 @@ while it is open (the saved sidebar state is untouched), a 240 px navigation
 rail with a back link holds the vertical tabs (Agent, Models, Workers, Tools,
 Calendars, Channels, Plugins, Skills, Advanced) and the content stage beside it
 is up to 920 px wide; below 860 px the rail becomes a horizontal tab strip and
-the back link moves into the top bar. Channels shows one section per channel plugin, each with its own add button. Review, Contacts, Library and Timers are core pages with their own sidebar entries beside Tasks and Settings (the Library page is described in [library](library.md)); they work across all plugins. Adding an account whose plugin has a pair (such as SMTP and IMAP for email) continues straight into a second step with the shared login filled in; a receive-only account is checked as soon as it is added. When an enabled account can receive messages and no guardian model is set, the Channels tab offers **Use the chat model** or **Choose another** in place. Each account card has **Edit settings**, which changes any saved setting (server, port, security, secrets) through `PUT channels/{id}` or `PUT calendars/{id}`; an omitted secret keeps its stored value and an emptied optional field is removed. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
+the back link moves into the top bar. Channels shows one section per channel plugin, each with its own add button that opens the add page (`#/settings/channels/new`, optionally `?plugin=<id>`). Review, Contacts, Library and Timers are core pages with their own sidebar entries beside Tasks and Settings (the Library page is described in [library](library.md)); they work across all plugins. Adding an account whose plugin has a pair (such as SMTP and IMAP for email) continues straight into a second step on the same page, with the shared login filled in and a Skip for now way out; a receive-only account is checked as soon as it is added. When an enabled account can receive messages and no guardian model is set, the Channels tab offers **Use the chat model** or **Choose another** in place. The account's own page edits its name, access level and saved settings (server, port, security, secrets) inline through `PUT channels/{id}` or `PUT calendars/{id}` — an omitted secret keeps its stored value and an emptied optional field is removed — with the sign-in, invitation and tools & data controls in their own cards beside it. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
 
 Everyday content comes first and technical data sits one click away.
 `subTabs` in `ui-components.js` builds the tab strip a task detail page uses.
@@ -447,7 +451,7 @@ with the variable set, a skipped test fails.
 
 ## Billing refusals during the capability test
 
-If the provider refuses the test for spending or credit reasons (for example a key limit too low for a model that charges per search), the model is not judged. The reply sets `can_save_anyway` when the tool check passed, and the worker preset dialog offers "Save without this check" (`force: true`). Other failures can never be forced.
+If the provider refuses the test for spending or credit reasons (for example a key limit too low for a model that charges per search), the model is not judged. The reply sets `can_save_anyway` when the tool check passed, and the worker preset page offers "Save without this check" (`force: true`). Other failures can never be forced.
 
 ## Skipping the model test
 

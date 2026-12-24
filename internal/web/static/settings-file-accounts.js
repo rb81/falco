@@ -2,9 +2,9 @@
 // (any installed plugin that uses the file adapter), filling in the settings
 // that plugin declares, testing the connection and saving — on the account's
 // own page (#/settings/file-accounts/new to add, #/settings/file-accounts/<id>
-// to edit), not in a modal. After that the account can be switched on or off,
-// checked, reconfigured or removed from its card in the list. No plugin or
-// vendor is named in this file.
+// to edit), not in a modal. The list is one collection table whose rows open
+// the account's page, where the account can be switched on or off, checked,
+// reconfigured or removed. No plugin or vendor is named in this file.
 "use strict";
 
 // fileAccountsSession loads the file accounts and the helpers both the list
@@ -42,7 +42,7 @@ async function fileAccountsSession(box, page) {
   S.levelText = (name) => (S.data.access_levels.find((l) => l.name === name) || {}).description || "";
   S.put = (c, body) => api("PUT", url + "/" + encodeURIComponent(c.id), body);
 
-  // statusPill is the account's state in the card head.
+  // statusPill is the account's state in the card head or table row.
   S.statusPill = (c) => {
     if (!c.enabled) return pill("Off");
     const state = (c.health || {}).state;
@@ -51,19 +51,21 @@ async function fileAccountsSession(box, page) {
     return pill("Not checked", "warn");
   };
 
-  // settingField builds one input for a declared plugin setting. Secrets start
+  // settingField builds one input for a declared plugin setting. A choice
+  // setting's options are labelled in human words (enumWords), never raw, and
+  // the plugin's help sits in a help tooltip beside the label. Secrets start
   // empty; for a secret, current is not a value but the state of the stored
   // secret: true when one is saved, false when the account has none yet, and
   // null while a new account is being added.
   S.settingField = function (st, current) {
     const optional = st.required || /\(optional\)/i.test(st.label) ? "" : " (optional)";
     if ((st.type === "select" || st.type === "enum") && st.options && st.options.length) {
-      const sel = select(st.options.map((o) => ({ value: o, label: o })), current || st.default || st.options[0], null, st.label);
-      return { el: field(st.label, sel.el, st.help), read: () => sel.value, name: st.name, type: st.type };
+      const sel = select(st.options.map((o) => ({ value: o, label: enumWords(o) })), current || st.default || st.options[0], null, st.label);
+      return { el: field(st.label, sel.el, st.help ? { help: st.help } : null), read: () => sel.value, name: st.name, type: st.type };
     }
     if (st.type === "integer" || st.type === "number") {
       const num = input("text", current != null ? String(current) : st.default != null ? String(st.default) : "", { autocomplete: "off", inputmode: "numeric" });
-      return { el: field(st.label + optional, num, st.help), read: () => (num.value.trim() === "" ? "" : Number(num.value.trim())), name: st.name, type: st.type };
+      return { el: field(st.label + optional, num, st.help ? { help: st.help } : null), read: () => (num.value.trim() === "" ? "" : Number(num.value.trim())), name: st.name, type: st.type };
     }
     const secret = st.type === "secret";
     const initial = secret ? "" : current == null ? (st.default == null ? "" : String(st.default)) : String(current);
@@ -73,9 +75,9 @@ async function fileAccountsSession(box, page) {
     // The hint words the real state of a secret, so a user never believes a
     // key is stored when it is not.
     const hint = secret
-      ? current === true ? "Saved. Leave empty to keep it." : current === false ? "No secret is stored yet." : st.help
-      : st.help;
-    return { el: field(st.label + optional, inp, hint), read: () => inp.value.trim(), name: st.name, type: st.type };
+      ? current === true ? "Saved. Leave empty to keep it." : current === false ? "No secret is stored yet." : null
+      : null;
+    return { el: field(st.label + optional, inp, { hint, help: st.help }), read: () => inp.value.trim(), name: st.name, type: st.type };
   };
 
   // uniqueID keeps a new account id free of clashes with existing accounts.
@@ -87,10 +89,10 @@ async function fileAccountsSession(box, page) {
   };
 
   // removeAccount deletes an account after asking.
-  S.removeAccount = async (c, note) => {
+  S.removeAccount = async (c, note, done) => {
     if (!await confirmDialog("Remove " + c.name + "?", "The account, its secrets and its tools are deleted from Falco. " + (page.remove_note || ""), "Remove", true)) return;
     const r = await api("DELETE", url + "/" + encodeURIComponent(c.id));
-    if (!r.ok) failIn(note, errMsg(r)); else S.refresh();
+    if (!r.ok) failIn(note, errMsg(r)); else (done || S.refresh)();
   };
 
   // check runs the account's connection check and reloads the page, so the
@@ -107,60 +109,44 @@ async function fileAccountsSession(box, page) {
   return S;
 }
 
-// fileAccountsTab draws the page body into box. page is the adapter's page description.
+// fileAccountsTab draws the list as one collection table; clicking a row opens
+// the account's own page. The add action sits in the page head.
 async function fileAccountsTab(box, page) {
   const S = await fileAccountsSession(box, page);
   if (!S) return;
   const tabId = (page && page.id) || "file-accounts";
-
-  // openForm navigates to the account's form page: the add form (account is
-  // null) or the edit form of one account.
+  // openForm navigates to the account's page: the add form (account is null)
+  // or the edit form of one account.
   const openForm = (c) => { location.hash = "#/settings/" + tabId + "/" + (c ? encodeURIComponent(c.id) : "new"); };
-
-  // accountCard is one account: status in the head, switch and access level in the body,
-  // Remove far left, Check now and Edit last in the foot.
-  function accountCard(c) {
-    const note = slotEl();
-    const p = S.pluginOf(c.plugin_id);
-    // The card's facts: the plugin's name (a human word when it is unknown) and
-    // the first filled-in non-secret setting, under its own declared label.
-    const shown = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "");
-    const first = shown.map((st) => ({ label: st.label, value: st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name]) })).filter((x) => x.value)[0];
-    const en = switchEl("Enabled", c.enabled, async (v) => {
-      const r = await S.put(c, { enabled: v });
-      if (!r.ok) { failIn(note, errMsg(r)); return false; }
-      S.refresh();
-    }, ["Off", "On"]);
-    const hint = h("span", {}, S.levelText(c.access));
-    const sel = select(S.levelOptions(), c.access, async (v) => {
-      const r = await S.put(c, { access: v });
-      if (!r.ok) { sel.value = c.access; failIn(note, errMsg(r)); return; }
-      S.refresh();
-    }, "Access level for " + c.name);
-    const hl = c.health || {};
-    return card({
-      title: c.name, status: S.statusPill(c),
-      body: [note,
-        settingsFacts([["Type", p ? p.name : "Unknown plugin"]].concat(first ? [[first.label, first.value]] : [])),
-        c.enabled && hl.state === "error" ? statusLight("bad", hl.detail || "The last check failed. Edit the account and test the connection.") : null,
-        settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
-        field("Access level", sel.el, hint)],
-      foot: [button("Remove", () => S.removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
-        c.enabled && !page.check_unavailable ? button("Check now", () => S.check(c, note), null, { "aria-label": "Check the connection of " + c.name }) : null,
-        button("Edit", () => openForm(c), "primary", { "aria-label": "Edit " + c.name })],
-    });
-  }
-
+  setSettingsHeadAction(button("Add file account", () => openForm(null), "primary"));
+  // out carries the error of a failed row action, above the table.
+  const out = slotEl();
   const noPlugin = () => emptyCard("tool", "No file plugin installed", "Install a file plugin in the Plugins tab first.", h("a", { class: "btn", href: "#/settings/plugins" }, "Open Plugins"));
 
-  // render redraws the list of account cards.
+  // rowMenu is the one menu of a row: the link to the account's page and the
+  // removal, last and confirmed.
+  function rowMenu(c) {
+    return menuButton("more", "Actions for " + c.name, [
+      { label: "Open details", icon: "edit", onclick: () => openForm(c) },
+      { label: "Remove file account", icon: "trash", danger: true, onclick: () => S.removeAccount(c, out) },
+    ]);
+  }
+
+  // render redraws the list.
   const render = () => {
-    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, S.pageNote, noPlugin())); return; }
+    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noPlugin())); return; }
     const accounts = S.data["file-accounts"];
-    fill(box, h("div", { class: "stack-lg" }, S.pageNote, noticeEls(S.notes), h("section", { class: "section" },
-      sectionHead(page.heading, page.hint, button("Add a file account", () => openForm(null))),
-      accounts.length ? h("div", { class: "stack" }, accounts.map(accountCard))
-        : emptyCard("fileAccounts", "No file accounts yet", page.empty, button("Add a file account", () => openForm(null))))));
+    const table = dataTable([
+      { label: "Name", cls: "main", cell: (c) => c.name },
+      { label: "Type", cell: (c) => (S.pluginOf(c.plugin_id) || {}).name || "Unknown plugin" },
+      { label: "Access", cell: (c) => (S.data.access_levels.find((l) => l.name === c.access) || {}).label || c.access },
+      { label: "Status", cell: (c) => [S.statusPill(c), updatePill(c)] },
+      { label: "Actions", cls: "actions", cell: (c) => rowMenu(c) },
+    ], accounts, { caption: page.heading || "File accounts", onOpen: openForm, pageSize: SETTINGS_PAGE });
+    fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noticeEls(S.notes), h("section", { class: "section" },
+      sectionHead(page.heading, page.hint),
+      accounts.length ? table
+        : emptyCard("fileAccounts", "No file accounts yet", page.empty, button("Add a file account", () => openForm(null), "primary")))));
   };
   S.onChange = render;
   render();
@@ -169,7 +155,8 @@ async function fileAccountsTab(box, page) {
 
 // fileAccountPage is the add/edit form of a file account as its own page,
 // #/settings/file-accounts/new (add) or #/settings/file-accounts/<id> (edit),
-// instead of a modal. Saving or leaving returns to the list.
+// instead of a modal. The edit page also carries the account's status, its
+// Enabled switch and Remove. Saving or leaving returns to the list.
 async function fileAccountPage(box, sub, page) {
   const S = await fileAccountsSession(box, page);
   if (!S) return;
@@ -189,7 +176,9 @@ async function fileAccountPage(box, sub, page) {
 // accountFormPage draws the add (account is null) or edit form as a page: the
 // same fields the old dialog held, with the back link as Cancel. It tests the
 // connection on request, asks the owner to confirm a new server fingerprint,
-// and saves; saving returns to the list.
+// and saves; saving returns to the list. The edit form also carries the
+// account's status pill and health line, its Enabled switch (which saves as
+// soon as it moves) and Remove far left in the foot.
 function accountFormPage(box, S, back, account) {
   const page = S.page;
   const editing = !!account;
@@ -198,12 +187,13 @@ function accountFormPage(box, S, back, account) {
   const out = slotEl();
   const result = slotEl();
   const ident = slotEl();
+  const note = slotEl();
   const confirm = checkbox("This fingerprint matches my server.", false);
   let needed = "";
   const nm = input("text", editing ? account.name : "", { maxlength: 60 });
   const plug = select(S.data.plugins.map((p) => ({ value: p.id, label: p.name })), editing ? account.plugin_id : S.data.plugins[0].id, () => build(), "Type");
-  const level = select(S.levelOptions(), editing ? account.access : S.data.default_access, () => { levelHint.textContent = S.levelText(level.value); }, "Access level");
   const levelHint = h("span", {}, S.levelText(editing ? account.access : S.data.default_access));
+  const level = select(S.levelOptions(), editing ? account.access : S.data.default_access, (v) => { levelHint.textContent = S.levelText(v); }, "Access level");
   const fieldBox = h("div", { class: "stack" });
   let fields = [];
   let first = [];
@@ -260,18 +250,42 @@ function accountFormPage(box, S, back, account) {
     if (r.status === 409 && r.data && r.data.identity_required) { askIdentity(r.data); return; }
     setSlot(out, errorNote(errMsg(r)));
   });
-  const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save" : "Add account");
+  const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Add account");
+  // The edit form carries the account's live state: the status pill in the
+  // head, the health line and the Enabled switch in the body, Remove far left.
+  let statusEl = null, en = null, healthEl = null;
+  if (editing) {
+    statusEl = h("span", {}, S.statusPill(account));
+    const hl = account.health || {};
+    healthEl = !account.enabled ? null
+      : hl.state === "error" ? statusLight("bad", hl.detail || "The last check failed. Test the connection below.")
+      : h("p", { class: "hint" }, hl.checked_at ? "Last checked " + relTime(hl.checked_at) : "Never checked. Run a test below.");
+    en = switchEl("Enabled", account.enabled, async (v) => {
+      const r = await S.put(account, { enabled: v });
+      if (!r.ok) { failIn(note, errMsg(r)); return false; }
+      account.enabled = v;
+      statusEl.replaceChildren(S.statusPill(account));
+      setSlot(note);
+      toast(v ? "Account enabled." : "Account off. The agent cannot use it.");
+      return true;
+    }, ["Off", "On"]);
+  }
   const form = h("form", {},
     card({ title: editing ? "Edit " + account.name : "Add a file account",
+      status: statusEl,
       hint: editing ? "Change what you need and save. Test the connection first if the server details changed." : "Choose the type, fill in the settings it declares and test the connection before saving.",
       body: [
+        note,
+        editing ? settingRow("Enabled", null, en.el, "Turn off to stop the agent using this account.") : null,
+        healthEl,
         field("Name", nm),
         editing ? settingsFacts([["Type", (S.pluginOf(account.plugin_id) || {}).name || "Unknown plugin"]]) : field("Type", plug.el, "Provided by an installed file plugin."),
         fieldBox,
-        field("Access level", level.el, levelHint),
+        field("Access level", level.el, { hint: levelHint, help: "What the agent may do with this account. Choosing the level is the approval." }),
         h("p", { class: "hint" }, "Secrets are stored on this computer and never shown."),
         ident, result, out],
-      foot: [test, save] }));
+      foot: [editing ? [button("Remove", () => S.removeAccount(account, note, backToList), "ghost danger"), h("span", { class: "spacer" })] : null,
+        test, save] }));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     setSlot(out);

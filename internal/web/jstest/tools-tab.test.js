@@ -92,12 +92,16 @@ const count = (hay, needle) => hay.split(needle).length - 1;
   await w.toolServerPage(box, "core", page);
   const text = box.textContent;
   must(text.includes("Core tools") && text.includes("Enabled"), "server page lacks its card: " + text);
-  must(text.includes("https://tools.example.com/mcp"), "the Address fact does not show the full address: " + text);
-  must(text.includes("API key") && text.includes("Not set"), "API key fact missing: " + text);
+  // The address edits inline: the input holds the full address.
+  const addrInput = box.querySelector('input[type="url"]');
+  must(addrInput && addrInput.value === "https://tools.example.com/mcp", "the address does not edit inline: " + (addrInput && addrInput.value));
+  must(text.includes("API key") && text.includes("No key is saved yet"), "API key field missing: " + text);
   const back = box.querySelector("a.back");
   must(back && back.getAttribute("href") === "#/settings/tools", "back link missing or wrong: " + (back && back.getAttribute("href")));
   must(text.includes("search") && text.includes("pay") && text.includes("May cost money") && text.includes("Recommended"),
     "tools or their badges missing: " + text);
+  // The tools card carries its count badge in the head.
+  must(/1 of 2/.test(box.textContent), "the tools card lacks its count badge: " + box.textContent);
   // The badges sit in their own row inside the label, not stuck to the name.
   const labelRow = [...box.querySelectorAll(".setting-label .row")].find((r) => r.textContent.includes("pay"));
   must(labelRow && labelRow.querySelector(".badge"), "badges are not in their own row span: " + text);

@@ -160,6 +160,21 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		s.pluginErr(w, err)
 		return
 	}
+	// The display name edits inline on the provider's own page; the id, which
+	// roles and worker models are keyed by, never changes.
+	if in.Name != "" {
+		name, ok := cleanText(in.Name, 100)
+		if !ok {
+			s.fail(w, http.StatusBadRequest, "the name is not valid")
+			return
+		}
+		if name != cur.Name {
+			if err := s.d.Plugins.SetName(r.Context(), id, name); err != nil {
+				s.pluginErr(w, err)
+				return
+			}
+		}
+	}
 	if in.Enabled != nil {
 		if err := s.d.Plugins.SetEnabled(r.Context(), id, *in.Enabled); err != nil {
 			s.pluginErr(w, err)

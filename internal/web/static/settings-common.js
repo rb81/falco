@@ -5,6 +5,15 @@
 // SETTINGS_PAGE is how many rows a settings table shows before it adds pages.
 const SETTINGS_PAGE = 10;
 
+// settingsHeadSlot is the row in the open tab's page head where the tab's own
+// main action goes (its "Add …" button). settingsView (settings.js) fills it
+// while a tab is open; a tab calls setSettingsHeadAction during its build to
+// place its action. It lives here so every tab file can use it.
+let settingsHeadSlot = null;
+function setSettingsHeadAction(...nodes) {
+  if (settingsHeadSlot) settingsHeadSlot.replaceChildren(...nodes.flat().filter(Boolean));
+}
+
 // errorNote builds an inline error notice that screen readers announce at once.
 function errorNote(msg) { return h("p", { class: "notice bad", role: "alert" }, msg); }
 
@@ -116,27 +125,22 @@ function updatePill(inst) {
   return pill(inst.update.blocked ? "Update blocked" : "Update available", "warn");
 }
 
-// dataPanel is the "Data" part of an instance card. It stays hidden unless the
-// plugin declares records. It shows how much space the instance uses against
-// its quota, which fields the agent can search and which stay private, and
-// offers "Clear data" after a confirmation. Only names and sizes are shown,
-// never the stored values.
-function dataPanel(instanceId, name) {
+// dataPanel fetches the data facts of an instance and resolves to the body
+// rows and foot buttons for the card that shows them, or to null when the
+// plugin declares no records (or the fetch failed — the facts are optional
+// information, so a failure stays quiet). The Clear data action sits in the
+// returned foot, far left as a ghost danger button, and is confirmed.
+async function dataPanel(instanceId, name) {
+  const url = "/api/instances/" + encodeURIComponent(instanceId) + "/records";
   const slot = slotEl();
   const note = slotEl();
-  const url = "/api/instances/" + encodeURIComponent(instanceId) + "/records";
+  // draw fetches the facts and fills the slot; it resolves to the data or to
+  // null when the plugin declares no records.
   const draw = async () => {
     const r = await api("GET", url);
-    if (!r.ok || !r.data.declared) { setSlot(slot); return; }
+    if (!r.ok || !r.data.declared) { setSlot(slot); return null; }
     const d = r.data;
     const full = d.quota_bytes > 0 && d.used_bytes >= d.quota_bytes;
-    const clear = button("Clear data", async () => {
-      if (!await confirmDialog("Clear the data of " + name + "?", "Every record it stored is deleted, and the agent can no longer search it. The plugin and its settings stay. This cannot be undone.", "Clear data", true)) return;
-      const c = await api("DELETE", url);
-      if (!c.ok) { failIn(note, errMsg(c)); return; }
-      toast("Data cleared.");
-      draw();
-    }, "small ghost danger", { "aria-label": "Clear the data of " + name });
     setSlot(slot, h("p", { class: "hint" }, h("strong", {}, "Data")),
       settingsFacts([
         ["Records", String(d.records)],
@@ -145,8 +149,16 @@ function dataPanel(instanceId, name) {
         ["Private to the plugin", d.private.length ? d.private.join(", ") : "Nothing"]]),
       h("progress", { max: String(d.quota_bytes), value: String(Math.min(d.used_bytes, d.quota_bytes)), "aria-label": "Space used by " + name }),
       full ? h("p", { class: "notice warn", role: "status" }, "The space is full. The plugin cannot store more until you clear data.") : null,
-      note, h("div", { class: "row" }, clear));
+      note);
+    return d;
   };
-  draw();
-  return slot;
+  if (!await draw()) return null;
+  const clear = button("Clear data", async () => {
+    if (!await confirmDialog("Clear the data of " + name + "?", "Every record it stored is deleted, and the agent can no longer search it. The plugin and its settings stay. This cannot be undone.", "Clear data", true)) return;
+    const c = await api("DELETE", url);
+    if (!c.ok) { failIn(note, errMsg(c)); return; }
+    toast("Data cleared.");
+    await draw();
+  }, "ghost danger", { "aria-label": "Clear the data of " + name });
+  return { body: [slot], foot: [clear, h("span", { class: "spacer" })] };
 }

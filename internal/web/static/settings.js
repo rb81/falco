@@ -38,7 +38,7 @@ const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab
 // of the list opens #/settings/<tab>/<id> and the builder draws that record.
 // The builder gets the box, the address part, the adapter's page description
 // and, for the accounts layout, the list configuration.
-const PAGE_DETAILS = { tools: toolServerPage, accounts: accountPage, storage: fileAccountPage };
+const PAGE_DETAILS = { providers: providerPage, tools: toolServerPage, accounts: accountPage, storage: fileAccountPage };
 
 // adapterTab turns a page the server describes into a tab. Its notices show at
 // the top (the accounts layout also keeps them current as accounts change).
@@ -72,14 +72,6 @@ function settingsTabs(pages) {
 // settingsRefreshTabs redraws the sidebar after plugins were installed or
 // removed. The settings screen sets it while it is open.
 let settingsRefreshTabs = async () => {};
-
-// settingsHeadSlot is the row in the open tab's page head where the tab's own
-// main action goes (its "Add …" button). settingsView fills it while a tab is
-// open; a tab calls setSettingsHeadAction during its build to place its action.
-let settingsHeadSlot = null;
-function setSettingsHeadAction(...nodes) {
-  if (settingsHeadSlot) settingsHeadSlot.replaceChildren(...nodes.flat().filter(Boolean));
-}
 
 // settingsView builds the tabbed settings screen into root. tabId picks the open
 // tab. sub is an optional third address part (#/settings/<tab>/<sub>) for a tab
