@@ -60,27 +60,10 @@ type WorkerModel struct {
 	// Inputs lists what the model can take in: text, image and audio. Empty
 	// means text only. Capabilities above are what it can make.
 	Inputs []string
-	// Inherit marks the built-in general worker: it has no model of its own
-	// and uses the main agent's model.
-	Inherit bool
 }
-
-// GeneralWorker is the name of the built-in worker that uses the main
-// agent's model. It is always available, so there is always a worker to
-// delegate to.
-const GeneralWorker = "general"
-
-// generalNotes tells the agent what the built-in worker is for.
-const generalNotes = "General-purpose worker that uses the same model as you. Text in, text out, with tools."
 
 // Input types a worker model can take. Text is always accepted.
 var inputTypes = []string{"text", "image", "audio"}
-
-// generalWorkerModel returns the built-in worker preset.
-func generalWorkerModel() WorkerModel {
-	return WorkerModel{Name: GeneralWorker, Capabilities: []string{"text"}, Inputs: []string{"text"},
-		Mode: ModeAgent, Notes: generalNotes, Inherit: true}
-}
 
 // normalizeInputs checks an input list (each type at most once) and returns
 // it with text first, since text is always accepted. An empty list means
@@ -359,22 +342,13 @@ func (s *Store) ListWorkerModels(ctx context.Context) ([]WorkerModel, error) {
 	return list, rows.Err()
 }
 
-// AvailableWorkerModels returns the configured presets followed by the
-// built-in general worker, unless a preset of the same name replaces it.
+// AvailableWorkerModels returns the configured presets.
 func (s *Store) AvailableWorkerModels(ctx context.Context) ([]WorkerModel, error) {
-	list, err := s.ListWorkerModels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !slices.ContainsFunc(list, func(wm WorkerModel) bool { return wm.Name == GeneralWorker }) {
-		list = append(list, generalWorkerModel())
-	}
-	return list, nil
+	return s.ListWorkerModels(ctx)
 }
 
 // ResolveWorkerModel looks up a named worker model, or returns the first
-// configured preset when name is empty (ErrNotFound when there is none). The
-// built-in general worker resolves by name.
+// configured preset when name is empty (ErrNotFound when there is none).
 func (s *Store) ResolveWorkerModel(ctx context.Context, name string) (WorkerModel, error) {
 	list, err := s.ListWorkerModels(ctx)
 	if err != nil {
@@ -388,9 +362,6 @@ func (s *Store) ResolveWorkerModel(ctx context.Context, name string) (WorkerMode
 	}
 	if idx := slices.IndexFunc(list, func(wm WorkerModel) bool { return wm.Name == name }); idx >= 0 {
 		return list[idx], nil
-	}
-	if name == GeneralWorker {
-		return generalWorkerModel(), nil
 	}
 	return WorkerModel{}, ErrNotFound
 }

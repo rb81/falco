@@ -125,7 +125,9 @@ type WorkerModelInfo struct {
 	// input types it accepts (text always, image and audio when listed).
 	Capabilities []string
 	Inputs       []string
-	Default      bool
+	// Default is always false: when the agent names no preset, the worker
+	// role from the Models settings is used, not a preset.
+	Default bool
 	// OneShot workers make a single request with no tools. Notes is the
 	// owner's advice to the agent on how to use the worker.
 	OneShot bool
@@ -256,13 +258,13 @@ func (g *Gateway) spawn(ctx context.Context, definition workers.Definition, conv
 		if err != nil {
 			return workers.Worker{}, err
 		}
-		if resolved.Mode == appconfig.ModeOneShot && len(definition.Tools) > 0 {
-			return workers.Worker{}, fmt.Errorf("%w: worker model %q is one-shot and cannot use tools; leave tools empty and put everything it needs in the instructions", errRejected, resolved.Name)
+		if resolved.Name != "" {
+			if resolved.Mode == appconfig.ModeOneShot && len(definition.Tools) > 0 {
+				return workers.Worker{}, fmt.Errorf("%w: worker model %q is one-shot and cannot use tools; leave tools empty and put everything it needs in the instructions", errRejected, resolved.Name)
+			}
+			definition.Model = resolved.Name
+			model = &resolved
 		}
-		definition.Model = resolved.Name
-		model = &resolved
-	} else if definition.Model == "" {
-		return workers.Worker{}, fmt.Errorf("%w: worker model is required", errRejected)
 	}
 	if err := g.checkFiles(ctx, definition, model, conversationID); err != nil {
 		return workers.Worker{}, err
@@ -371,18 +373,13 @@ func firstPositive(value, fallback int) int {
 	return fallback
 }
 
-// resolveModel maps a requested name (empty means the first entry) to a
-// configured worker model that can produce output and returns its canonical name.
+// resolveModel maps a requested preset name to a configured worker model and
+// returns its canonical name. An empty name returns an empty model: the
+// resolver falls back to the worker role at run time, so no preset lookup or
+// capability validation happens here.
 func (g *Gateway) resolveModel(ctx context.Context, name string) (appconfig.WorkerModel, error) {
 	if name == "" {
-		list, err := g.models.AvailableWorkerModels(ctx)
-		if err != nil {
-			return appconfig.WorkerModel{}, fmt.Errorf("list worker models: %w", err)
-		}
-		if len(list) == 0 {
-			return appconfig.WorkerModel{}, fmt.Errorf("%w: no worker models are configured", errRejected)
-		}
-		name = list[0].Name
+		return appconfig.WorkerModel{}, nil
 	}
 	model, err := g.models.ResolveWorkerModel(ctx, name)
 	if errors.Is(err, appconfig.ErrNotFound) {
@@ -422,7 +419,7 @@ func (g *Gateway) WorkerModels(ctx context.Context) ([]WorkerModelInfo, error) {
 			break
 		}
 		notes, _ := excerpt(model.Notes, 1000)
-		info := WorkerModelInfo{Name: excerptName(model.Name), Default: i == 0, OneShot: model.Mode == appconfig.ModeOneShot, Notes: notes}
+		info := WorkerModelInfo{Name: excerptName(model.Name), OneShot: model.Mode == appconfig.ModeOneShot, Notes: notes}
 		for j, capability := range model.Capabilities {
 			if j >= 16 {
 				break

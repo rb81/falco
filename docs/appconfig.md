@@ -23,11 +23,10 @@ cached model catalog suggestions, and configurable runtime limits in SQLite.
   `audio_voice` for an audio preset); settings validate it against the
   provider plugin's declared option schema before saving, and the resolver
   passes it to every request the preset makes.
-- The built-in `general` worker (`GeneralWorker`) has no model of its own: it uses
-  the main agent's model and is text in, text out, with tools. `AvailableWorkerModels`
-  lists the presets followed by it (a preset named `general` replaces it);
-  `ResolveWorkerModel("general")` finds it. It is never the default while a real
-  preset exists, and `ListWorkerModels` (used by settings) does not include it.
+- When the agent names no preset, the resolver falls back to the `worker` role
+  (the "Background task model" in Settings > Models). `AvailableWorkerModels`
+  lists only the configured presets; `ResolveWorkerModel("")` returns
+  `ErrNotFound` so the resolver applies the role.
 - `SaveCatalog` and `GetCatalog` store cached model suggestion payloads (such
   as the reference model list) up to 4 MiB.
 

@@ -199,11 +199,9 @@ func TestMediaPresetRules(t *testing.T) {
 	}
 }
 
-// TestWorkerInputsAndGeneralWorker checks input types round-trip (text first,
-// bad lists refused), and that the built-in general worker is always
-// available, resolves by name, is replaceable and never becomes the default
-// while a real preset exists.
-func TestWorkerInputsAndGeneralWorker(t *testing.T) {
+// TestWorkerInputs checks input types round-trip (text first, bad lists
+// refused), and that the default lookup returns the first real preset.
+func TestWorkerInputs(t *testing.T) {
 	ctx := context.Background()
 	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "inputs.db"))
 	if err != nil {
@@ -218,17 +216,14 @@ func TestWorkerInputsAndGeneralWorker(t *testing.T) {
 	}
 	store := NewStore(db)
 
-	// With no presets the general worker is the only choice, but the plain
-	// default lookup still reports "none" so the legacy worker role applies.
+	// With no presets the available list is empty and the plain default
+	// lookup reports "none" so the worker role applies.
 	all, err := store.AvailableWorkerModels(ctx)
-	if err != nil || len(all) != 1 || all[0].Name != GeneralWorker || !all[0].Inherit {
+	if err != nil || len(all) != 0 {
 		t.Fatalf("available with no presets: %+v (%v)", all, err)
 	}
 	if _, err := store.ResolveWorkerModel(ctx, ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("empty name with no presets: %v", err)
-	}
-	if got, err := store.ResolveWorkerModel(ctx, GeneralWorker); err != nil || !got.Inherit {
-		t.Fatalf("general by name: %+v (%v)", got, err)
 	}
 
 	vision := WorkerModel{Name: "vision", InstanceID: "prov-1", Model: "m", Capabilities: []string{"text"}, Inputs: []string{"audio", "image"}}
@@ -257,17 +252,6 @@ func TestWorkerInputsAndGeneralWorker(t *testing.T) {
 
 	if first, _ := store.ResolveWorkerModel(ctx, ""); first.Name != "plain" {
 		t.Fatalf("default = %q, want the first real preset", first.Name)
-	}
-	if all, _ := store.AvailableWorkerModels(ctx); all[len(all)-1].Name != GeneralWorker {
-		t.Fatalf("general should be listed last: %+v", all)
-	}
-	own := vision
-	own.Name = GeneralWorker
-	if err := store.PutWorkerModel(ctx, own); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := store.ResolveWorkerModel(ctx, GeneralWorker); got.Inherit {
-		t.Fatal("a configured preset should replace the built-in general worker")
 	}
 }
 

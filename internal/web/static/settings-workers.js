@@ -1,8 +1,9 @@
 // Falco web UI: the Workers tab of the settings screen. It lists the worker
-// presets the agent can pick from (the built-in general worker plus the user's
-// own) as two alphabetical tables, and each preset opens its own page
-// (#/settings/workers/<name>) where it is viewed, added, edited or removed.
-// Providers and the model picker come from settings-models.js.
+// presets the agent can pick from as one alphabetical table, and each preset
+// opens its own page (#/settings/workers/<name>) where it is viewed, added,
+// edited or removed. When the agent names no preset, the background task model
+// from the Models tab is used. Providers and the model picker come from
+// settings-models.js.
 "use strict";
 
 // WORKER_PAGE is where a preset's own page lives: #/settings/workers/<name>,
@@ -34,10 +35,9 @@ async function removePreset(w, done, slot) {
   done();
 }
 
-// workersTab shows the built-in presets and the user's own in two labelled
-// tables, each alphabetical; clicking a row opens the preset's page.
-// /api/models is fetched once per render, inside render itself, so opening the
-// tab does not ask for it twice.
+// workersTab shows the user's presets in one alphabetical table; clicking a
+// row opens the preset's page. /api/models is fetched once per render, inside
+// render itself, so opening the tab does not ask for it twice.
 async function workersTab(box) {
   let models = null;
   // out carries the error of a failed row action, above the tables.
@@ -47,7 +47,7 @@ async function workersTab(box) {
     if (!m) return;
     models = m;
     setSlot(out); // a redraw clears the notice of the action that failed before it
-    fill(box, h("div", { class: "stack-lg" }, out, builtInSection(), ownSection()));
+    fill(box, h("div", { class: "stack-lg" }, out, ownSection()));
   };
 
   // isDefault says whether the agent gets this preset when it names no worker:
@@ -67,33 +67,32 @@ async function workersTab(box) {
     location.hash = WORKER_PAGE + "new";
   }
 
-  // statusPills is the status column of one row: what the preset is, whether it
-  // is the default, and a warning when its model can make more than the preset
-  // asks for (the preset's page explains it and offers the fix).
+  // statusPills is the status column of one row: whether it is the default,
+  // and a warning when its model can make more than the preset asks for (the
+  // preset's page explains it and offers the fix).
   function statusPills(w) {
-    const missed = w.built_in ? [] : missedMedia(w);
+    const missed = missedMedia(w);
     return [
-      w.built_in ? pill("Built-in", "ok") : null,
       isDefault(w) ? pill("Default", "info") : null,
       missed.length ? pill("Can make " + missed.join(" and "), "warn") : null,
     ];
   }
 
-  // rowMenu is the one menu of a row: the link to the preset's page and, for
-  // the user's own presets, the removal, last and confirmed.
+  // rowMenu is the one menu of a row: the link to the preset's page and the
+  // removal, last and confirmed.
   function rowMenu(w) {
-    const items = [{ label: w.built_in ? "View details" : "Edit preset", icon: "edit", onclick: () => openPreset(w) }];
-    if (!w.built_in) items.push({ label: "Remove preset", icon: "trash", danger: true, onclick: () => removePreset(w, render, out) });
+    const items = [{ label: "Edit preset", icon: "edit", onclick: () => openPreset(w) }];
+    items.push({ label: "Remove preset", icon: "trash", danger: true, onclick: () => removePreset(w, render, out) });
     return menuButton("more", "Actions for " + w.name, items);
   }
 
-  // presetTable draws one group of presets as a neat table; clicking a row
-  // opens the preset's page. The columns follow the collection standard:
-  // name, the key facts (model, mode), status, actions.
+  // presetTable draws the presets as a neat table; clicking a row opens the
+  // preset's page. The columns follow the collection standard: name, the key
+  // facts (model, mode), status, actions.
   function presetTable(list, caption) {
     return dataTable([
       { label: "Name", cls: "main", cell: (w) => w.name },
-      { label: "Model", cell: (w) => (w.built_in ? "The chat model" : w.model) },
+      { label: "Model", cell: (w) => w.model },
       { label: "Mode", cell: (w) => (w.mode === "one-shot" ? "One-shot" : "Uses tools") },
       { label: "Status", cell: (w) => statusPills(w) },
       { label: "Actions", cls: "actions", cell: (w) => rowMenu(w) },
@@ -105,32 +104,22 @@ async function workersTab(box) {
     head.querySelector("h2").append(h("span", { class: "count" }, String(n), h("span", { class: "sr-only" }, n === 1 ? " preset" : " presets")));
   }
 
-  // builtInSection lists the presets that ship with Falco, or nothing when a
-  // preset of the same name replaced them all.
-  function builtInSection() {
-    const list = (models.worker_models || []).filter((w) => w.built_in).sort(byName);
-    if (!list.length) return null;
-    const head = sectionHead("Built-in presets", "Presets that ship with Falco. They follow the chat model and cannot be edited.");
-    countBadge(head, list.length);
-    return h("section", { class: "section" }, head, presetTable(list, "Built-in worker presets"));
-  }
-
   // ownSection lists the presets the user added, with the add action in the
   // section head and repeated in the empty state.
   function ownSection() {
-    const list = (models.worker_models || []).filter((w) => !w.built_in).sort(byName);
-    const head = sectionHead("Your presets", "Presets you added. The agent picks one by name when it hands over a task; the model and limits are yours to set.", button("Add preset", addPreset, "primary"));
+    const list = (models.worker_models || []).sort(byName);
+    const head = sectionHead("Worker presets", "Presets you added. The agent picks one by name when it hands over a task; when it names none, the background task model from the Models tab is used.", button("Add preset", addPreset, "primary"));
     if (list.length) countBadge(head, list.length);
     return h("section", { class: "section" }, head,
-      list.length ? presetTable(list, "Your worker presets") : emptyCard("sliders", "No presets of your own yet", "Add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", button("Add preset", addPreset, "primary")));
+      list.length ? presetTable(list, "Worker presets") : emptyCard("sliders", "No presets yet", "Add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems. Tasks without a preset use the background task model.", button("Add preset", addPreset, "primary")));
   }
 
   await render();
 }
 
-// workerPage is one preset's own page, #/settings/workers/<name>: the built-in
-// preset's facts, or the form that edits one of the user's presets.
-// #/settings/workers/new adds a preset. Saving or removing returns to the list.
+// workerPage is one preset's own page, #/settings/workers/<name>: the form
+// that edits it. #/settings/workers/new adds a preset. Saving or removing
+// returns to the list.
 async function workerPage(box, sub) {
   const back = h("a", { class: "back", href: "#/settings/workers" }, icon("back"), h("span", {}, "All worker presets"));
   const models = await loadOr(box, "/api/models");
@@ -143,27 +132,7 @@ async function workerPage(box, sub) {
     return;
   }
   document.title = (cur ? cur.name : "New preset") + " · Workers · Settings · Falco";
-  if (cur && cur.built_in) builtInPage(box, back, models, cur);
-  else editPage(box, back, models, cur);
-}
-
-// builtInPage shows a built-in preset's facts. It has no model of its own, so
-// there is nothing to edit; a preset of the same name replaces it. The way to
-// create one sits in the card foot.
-function builtInPage(box, back, models, w) {
-  const words = { image: "images", audio: "audio", text: "text" };
-  const list = (kinds) => (kinds && kinds.length ? kinds : ["text"]).map((k) => words[k] || k).join(", ");
-  const first = (models.worker_models || [])[0];
-  fill(box, h("div", { class: "stack-lg" }, back,
-    card({ title: w.name, status: [pill("Built-in", "ok"), first && first.name === w.name ? pill("Default", "info") : null],
-      body: [w.notes ? h("p", {}, w.notes) : null, settingsFacts([
-        ["Model", "The chat model"],
-        ["Works as", w.mode === "one-shot" ? "One reply, no tools" : "Uses tools"],
-        ["Takes in", list(w.inputs) + " (images if the chat model reads them)"],
-        ["Makes", list(w.capabilities)],
-      ]),
-      h("p", { class: "notice info", role: "status" }, "This preset is built in: it follows the chat model and cannot be edited or removed. Add a preset named " + w.name + " to replace it.")],
-      foot: [h("a", { class: "btn", href: WORKER_PAGE + "new" }, "Create custom preset")] })));
+  editPage(box, back, models, cur);
 }
 
 // editPage adds a preset (cur is null) or edits one, on the preset's own page

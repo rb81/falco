@@ -129,22 +129,21 @@ func TestAttachmentFlow(t *testing.T) {
 	}
 }
 
-// TestBuiltInWorkerListed checks the models reply always includes the
-// built-in general worker, marked so the Workers tab can show it read-only.
-func TestBuiltInWorkerListed(t *testing.T) {
+// TestWorkerModelsEmptyWithoutPresets checks the models reply lists no worker
+// presets when none are configured: the worker role is the fallback.
+func TestWorkerModelsEmptyWithoutPresets(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
 	s.c.login(true)
 	var m struct {
 		Workers []struct {
-			Name    string `json:"name"`
-			BuiltIn bool   `json:"built_in"`
+			Name string `json:"name"`
 		} `json:"worker_models"`
 	}
 	if err := json.Unmarshal([]byte(s.c.must(http.StatusOK, "GET", "/api/models", nil)), &m); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Workers) != 1 || m.Workers[0].Name != "general" || !m.Workers[0].BuiltIn {
+	if len(m.Workers) != 0 {
 		t.Fatalf("worker list: %+v", m.Workers)
 	}
 }

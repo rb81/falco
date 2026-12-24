@@ -66,6 +66,7 @@ var ErrConflict = errors.New("worker state or result conflict")
 var ErrQueueEmpty = errors.New("worker queue is empty")
 
 // Definition holds the instructions and limits selected when creating a worker.
+// An empty Model means the resolver uses the worker role at run time.
 type Definition struct {
 	Goal         string
 	Instructions string
@@ -136,10 +137,11 @@ func validText(text string, max int, required bool) bool {
 }
 
 // validateDefinition rejects worker settings that cannot be safely persisted.
+// An empty model name is allowed: the resolver falls back to the worker role.
 func validateDefinition(def Definition) error {
 	if !validText(def.Goal, maxGoalBytes, true) ||
 		!validText(def.Instructions, maxInstructionsBytes, false) ||
-		!validText(def.Model, maxModelBytes, true) ||
+		!validText(def.Model, maxModelBytes, false) ||
 		def.MaxToolCalls < 1 || def.MaxToolCalls > MaxToolCalls ||
 		def.MaxSeconds < 1 || def.MaxSeconds > MaxRunSeconds || len(def.Tools) > maxTools {
 		return errors.New("invalid worker definition")

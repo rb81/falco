@@ -70,9 +70,11 @@ func TestSpawnModelSelectionAndLimits(t *testing.T) {
 		WithLimitsSource(func(context.Context) (Limits, error) {
 			return Limits{MaxToolCalls: maxCalls, MaxSeconds: 900, DefaultToolCalls: 20, DefaultSeconds: 600}, nil
 		}))
+	// An empty model name is accepted: the resolver falls back to the worker
+	// role at run time, so no preset is resolved here.
 	def := workers.Definition{Goal: "g"}
 	w, err := gateway.Spawn(ctx, def)
-	if err != nil || w.Definition.Model != "fast" || w.Definition.MaxToolCalls != 20 || w.Definition.MaxSeconds != 600 {
+	if err != nil || w.Definition.Model != "" || w.Definition.MaxToolCalls != 20 || w.Definition.MaxSeconds != 600 {
 		t.Fatalf("defaults: %+v %v", w.Definition, err)
 	}
 	def.Model, def.MaxToolCalls = "deep", 25
@@ -100,16 +102,17 @@ func TestSpawnModelSelectionAndLimits(t *testing.T) {
 		t.Fatalf("notified %d times", notified.Load())
 	}
 	infos, err := gateway.WorkerModels(ctx)
-	if err != nil || len(infos) != 3 || !infos[0].Default || infos[1].Capabilities[0] != "image" {
+	if err != nil || len(infos) != 3 || infos[0].Default || infos[1].Capabilities[0] != "image" {
 		t.Fatalf("models: %+v %v", infos, err)
 	}
 }
 
-// TestSpawnWithoutCatalogRequiresModel keeps the explicit-model behaviour.
-func TestSpawnWithoutCatalogRequiresModel(t *testing.T) {
+// TestSpawnWithoutCatalogAllowsEmptyModel checks that an empty model name is
+// accepted even without a catalog: the resolver falls back to the worker role.
+func TestSpawnWithoutCatalogAllowsEmptyModel(t *testing.T) {
 	gateway, _, _ := optionFixture(t, Limits{MaxToolCalls: 20, MaxSeconds: 600})
-	if _, err := gateway.Spawn(context.Background(), workers.Definition{Goal: "g"}); !errors.Is(err, errRejected) {
-		t.Fatalf("missing model: %v", err)
+	if _, err := gateway.Spawn(context.Background(), workers.Definition{Goal: "g"}); err != nil {
+		t.Fatalf("empty model refused: %v", err)
 	}
 	if _, err := gateway.Spawn(context.Background(), workers.Definition{Goal: "g", Model: "x"}); err != nil {
 		t.Fatal(err)
@@ -357,10 +360,10 @@ func TestSpawnOneShotModel(t *testing.T) {
 	ctx := context.Background()
 	catalog := fakeCatalog{{Name: "search", Model: "m", Capabilities: []string{"text"}, Mode: appconfig.ModeOneShot, Notes: "Searches the web itself."}}
 	gateway, _, _ := optionFixture(t, Limits{MaxToolCalls: 20, MaxSeconds: 600}, WithWorkerModels(catalog))
-	if _, err := gateway.Spawn(ctx, workers.Definition{Goal: "g", Tools: []string{"fetch"}}); !errors.Is(err, errRejected) {
+	if _, err := gateway.Spawn(ctx, workers.Definition{Goal: "g", Model: "search", Tools: []string{"fetch"}}); !errors.Is(err, errRejected) {
 		t.Fatalf("tools accepted for a one-shot model: %v", err)
 	}
-	if _, err := gateway.Spawn(ctx, workers.Definition{Goal: "g"}); err != nil {
+	if _, err := gateway.Spawn(ctx, workers.Definition{Goal: "g", Model: "search"}); err != nil {
 		t.Fatalf("tool-free task refused: %v", err)
 	}
 	infos, err := gateway.WorkerModels(ctx)

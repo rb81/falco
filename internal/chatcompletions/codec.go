@@ -883,6 +883,11 @@ func DecodeWorkerResponse(data []byte, allowedTools []string) (runner.Turn, erro
 			return runner.Turn{}, responseError(ErrMalformedResponse, "completion must contain a non-empty, bounded answer")
 		}
 		return runner.Turn{Complete: &runner.Completion{Output: output, Summary: summary}}, nil
+	case "length":
+		// The model hit its output token limit mid-generation. The response is
+		// unusable as a turn, but this is a limit, not a failure: the runner
+		// maps it to output_limit so the task page shows the right reason.
+		return runner.Turn{}, fmt.Errorf("%w: model hit its output token limit (finish_reason length)", runner.ErrLimited)
 	case "tool_calls":
 		allowedNames := stringSet(append(append([]string{}, allowedTools...), finishTool))
 		calls, err := decodeToolCalls(choice.Message.ToolCalls, allowedNames, maxWorkerArguments)

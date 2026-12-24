@@ -272,9 +272,6 @@ func (a *App) workerWindow(ctx context.Context) int {
 	}
 	if list, err := a.Config.ListWorkerModels(ctx); err == nil {
 		for _, wm := range list {
-			if wm.Inherit {
-				continue
-			}
 			windows = append(windows, a.window(ctx, wm.InstanceID, wm.Model, wm.Options))
 		}
 	}

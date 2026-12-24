@@ -155,6 +155,14 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			return outcome{status: workers.Failed, reason: workers.Interrupted, output: progress.String(), cause: ctx.Err()}
 		}
 		if err != nil {
+			if errors.Is(err, ErrLimited) {
+				// The model hit its output token limit (finish_reason length).
+				// This is a limit, not a failure: record it as output_limit.
+				if logErr := r.recordCallLog(ctx, worker.ID, workers.LogModelError, "", err.Error()); errors.Is(logErr, ErrRedaction) {
+					return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
+				}
+				return outcome{status: workers.LimitReached, reason: workers.OutputLimit, output: progress.String(), cause: ErrLimited}
+			}
 			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogModelError, "", err.Error()); errors.Is(logErr, ErrRedaction) {
 				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
 			}

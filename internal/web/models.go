@@ -142,10 +142,6 @@ type roleView struct {
 	// ModelOutputs are the output types the model list says the model makes
 	// (text, image, audio). Only worker presets carry it.
 	ModelOutputs []string `json:"model_outputs,omitempty"`
-	// BuiltIn marks the general worker, which has no model of its own and
-	// follows the chat model. It cannot be edited, only replaced by a preset
-	// of the same name.
-	BuiltIn bool `json:"built_in,omitempty"`
 }
 
 // getModels returns providers, roles and worker models in one reply.
@@ -184,10 +180,6 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
 		reference, _ = s.catalogList(ctx)
 	}
 	for _, wm := range wms {
-		if wm.Inherit {
-			models = append(models, roleView{Name: wm.Name, Capabilities: wm.Capabilities, Inputs: wm.Inputs, Mode: wm.Mode, Notes: wm.Notes, BuiltIn: true})
-			continue
-		}
 		outputs := describe(inference.ProviderModels(ctx, s.d.Config, wm.InstanceID), reference, wm.Model).Outputs
 		models = append(models, roleView{ModelOutputs: outputs, Name: wm.Name, InstanceID: wm.InstanceID, Model: wm.Model,
 			Stream: wm.Stream, Capabilities: wm.Capabilities, Inputs: wm.Inputs, SortOrder: wm.SortOrder, Mode: wm.Mode, Notes: wm.Notes, Structured: wm.Structured, Options: wm.Options})

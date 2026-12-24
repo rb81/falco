@@ -89,8 +89,8 @@ fails without acknowledging them and needs application intervention.
 
 `Store.CallLogs` pages a worker's call log. The orchestrator reads it through
 its `logs` tool (see [orchestrator](orchestrator.md)), which bounds and
-redacts the entries. The stored model name is the worker model name chosen at
-spawn.
+redacts the entries. The stored model name is the worker preset name chosen at
+spawn, or empty when the worker role applies.
 
 Goals, instructions, guidance, summaries and outputs are stored as plain text.
 There is no access-control layer or automatic secret redaction yet. Do not
