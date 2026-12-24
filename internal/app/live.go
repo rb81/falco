@@ -21,6 +21,7 @@ import (
 	"falco/internal/instructions"
 	"falco/internal/orchestrator"
 	"falco/internal/voice"
+	"falco/internal/workers"
 )
 
 // convKey carries the conversation ID in a context so streamed text reaches
@@ -288,6 +289,25 @@ func (a *App) workerWindow(ctx context.Context) int {
 	return slices.Min(windows)
 }
 
+// workerDefinitionWindow resolves the context window for one worker's own
+// model. An empty definition model means the worker role; a named model is
+// looked up in the worker model presets. Returns 0 when the model cannot be
+// resolved, so the runner falls back to the global pruning window.
+func (a *App) workerDefinitionWindow(ctx context.Context, def workers.Definition) int {
+	if def.Model == "" {
+		role, err := a.Config.GetRole(ctx, appconfig.RoleWorker)
+		if err != nil {
+			return 0
+		}
+		return a.window(ctx, role.InstanceID, role.Model, role.Options)
+	}
+	wm, err := a.Config.ResolveWorkerModel(ctx, def.Model)
+	if err != nil {
+		return 0
+	}
+	return a.window(ctx, wm.InstanceID, wm.Model, wm.Options)
+}
+
 // chunkTokens limits the chunk size to an eighth of the smallest model window,
 // so reading a few chunks never overflows a small window. Stored results keep
 // the chunks they were made with.
@@ -315,6 +335,12 @@ func (a *App) applyLimits(ctx context.Context) error {
 	if err := a.runner.SetPruning(ctxprune.Config{Policy: policy, Summarizer: a.summarizer, Store: a.summaries, KeepRecent: 8}); err != nil {
 		return err
 	}
+	// Each worker is pruned against its own model's context window, not a
+	// global minimum. The resolver returns 0 when the model cannot be
+	// resolved, and the runner falls back to the global policy window.
+	a.runner.SetWindowResolver(func(ctx context.Context, def workers.Definition) int {
+		return a.workerDefinitionWindow(ctx, def)
+	})
 	ls := loopSettings{
 		maxToolCalls: settings.MaxOrchestratorToolCalls, loopThreshold: settings.LoopThreshold,
 		trigger: settings.PruneTriggerPercent, target: settings.PruneTargetPercent,

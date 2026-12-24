@@ -43,8 +43,9 @@ bypass them.
 
 Tool arguments must be JSON objects. The runner normalizes them before dispatch
 and detects repeated identical calls. It enforces each worker's tool-call and
-time limits, plus a 4,096-message history ceiling and a byte ceiling: 512 KiB,
-or with pruning on, three bytes per token of the model window (at most 8 MiB).
+time limits, plus a 4,096-message history ceiling and a byte ceiling: 512 KiB
+without pruning, or 8 MiB with pruning on (a safety net above any model's
+pruning trigger; each worker is compacted against its own model's window).
 The byte limit covers the worker goal, task instructions, guidance, tool history
 and both serialized copies of each call ID. It is a safety ceiling: with pruning
 on, the history is compacted well before it (see below), so it does not end a
@@ -88,7 +89,10 @@ for setup, reload and revocation semantics.
 `SetPruning(ctxprune.Config)` turns on the shared, model-aware pruning
 described in [ctxprune](ctxprune.md). Workers are configured with `KeepRecent: 8`
 (versus the chat default of 4) so recent tool results stay visible longer
-during multi-step research. Before each model call the runner prunes its
+during multi-step research. Each worker is pruned against its own model's
+context window, resolved once per execution by the `WindowResolver` set
+through `SetWindowResolver`; the global policy window is only a fallback when
+the resolver returns zero. Before each model call the runner prunes its
 history and keeps the result as its new history, so memory and cost stay bounded
 however long the run lasts: old tool results with a result ID become reload
 placeholders, `load_skill` results say to call it again, and old arguments are

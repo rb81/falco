@@ -129,6 +129,11 @@ type Turn struct {
 	Reasoning string
 }
 
+// WindowResolver returns the context window in tokens for a worker's model.
+// It is called once per execute loop, not per turn. A zero return means
+// "use the global pruning config window".
+type WindowResolver func(ctx context.Context, definition workers.Definition) int
+
 // Runner limits concurrent runs in this process and tracks cancellable calls.
 type Runner struct {
 	workers       *workers.Store
@@ -145,6 +150,7 @@ type Runner struct {
 	redactor      *redact.Redactor
 	source        func() *redact.Redactor
 	prune         *ctxprune.Config
+	windowResolver WindowResolver
 	library       LibraryReader
 	fileTools     FileTools
 }

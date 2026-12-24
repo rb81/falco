@@ -31,6 +31,10 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	canRead := len(worker.Definition.Tools) > 0 || len(fileIDs) > 0
 	toolFailures := 0
 	wrapUpReads := 0
+	// Resolve this worker's own model context window once, so pruning uses
+	// the window of the model actually running the worker, not a global
+	// minimum across all models.
+	windowTokens := r.resolveWindow(ctx, worker.Definition)
 	for {
 		guidanceIDs, stopped, err := r.loadGuidance(ctx, worker.ID, &messages, &historyBytes)
 		if err != nil {
@@ -104,7 +108,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		} else if callsLeft <= 10 {
 			keepRecent = 8
 		}
-		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, fixedBytes, keepRecent)
+		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, fixedBytes, keepRecent, windowTokens)
 		if err == nil {
 			// Keep the compacted history, so the next call starts from it and
 			// a long run never reaches the history ceiling.

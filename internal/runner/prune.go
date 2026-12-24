@@ -14,6 +14,7 @@ import (
 	"fmt"
 
 	"falco/internal/ctxprune"
+	"falco/internal/workers"
 )
 
 // SetPruning enables model-aware context pruning for every worker this runner executes.
@@ -29,6 +30,35 @@ func (r *Runner) SetPruning(cfg ctxprune.Config) error {
 	return nil
 }
 
+// SetWindowResolver installs a per-worker context window resolver. When set,
+// the runner asks it for the window of each worker's own model instead of
+// using the global pruning config window for every worker. A nil resolver
+// restores the global behavior. A zero return from the resolver falls back
+// to the global window.
+func (r *Runner) SetWindowResolver(resolver WindowResolver) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.windowResolver = resolver
+}
+
+// resolveWindow returns the context window for one worker, preferring the
+// per-worker resolver over the global pruning config.
+func (r *Runner) resolveWindow(ctx context.Context, definition workers.Definition) int {
+	r.mu.Lock()
+	resolver := r.windowResolver
+	cfg := r.prune
+	r.mu.Unlock()
+	if resolver != nil {
+		if w := resolver(ctx, definition); w > 0 {
+			return w
+		}
+	}
+	if cfg != nil {
+		return cfg.Policy.WindowTokens
+	}
+	return 0
+}
+
 // pruningConfig returns a copy of the pruning setup, or nil when it is off.
 func (r *Runner) pruningConfig() *ctxprune.Config {
 	r.mu.Lock()
@@ -41,14 +71,16 @@ func (r *Runner) pruningConfig() *ctxprune.Config {
 }
 
 // historyCeiling is the most history, in bytes, a worker may hold. Without
-// pruning it is a fixed 512 KiB. With pruning it follows the model window, so a
-// worker on a large-window model is not cut short before pruning has acted.
+// pruning it is a fixed 512 KiB. With pruning it is the large-window ceiling:
+// each worker is pruned against its own model's window (see pruneMessages),
+// so the ceiling only needs to be a safety net above any model's pruning
+// trigger, not a per-model value itself.
 func (r *Runner) historyCeiling() int {
 	cfg := r.pruningConfig()
 	if cfg == nil {
 		return maxHistoryBytes
 	}
-	return min(max(maxHistoryBytes, cfg.Policy.WindowTokens*3), maxWindowHistoryBytes)
+	return maxWindowHistoryBytes
 }
 
 // messageSize is the size a history message counts against the ceiling.
@@ -75,14 +107,18 @@ func stampRefs(workerID string, messages []Message, seq *int) {
 // instructions that are sent in addition to messages. keepRecent raises the
 // configured KeepRecent when larger, so the caller can protect more recent
 // messages when the tool-call budget is nearly spent. It never lowers an
-// explicit setting.
-func (r *Runner) pruneMessages(ctx context.Context, workerID string, messages []Message, fixedBytes int, keepRecent int) ([]Message, error) {
+// explicit setting. windowTokens overrides the global policy window when
+// positive, so each worker is pruned against its own model's context window.
+func (r *Runner) pruneMessages(ctx context.Context, workerID string, messages []Message, fixedBytes int, keepRecent int, windowTokens int) ([]Message, error) {
 	cfg := r.pruningConfig()
 	if cfg == nil {
 		return append([]Message(nil), messages...), nil
 	}
 	if keepRecent > cfg.KeepRecent {
 		cfg.KeepRecent = keepRecent
+	}
+	if windowTokens > 0 {
+		cfg.Policy.WindowTokens = windowTokens
 	}
 	cfg.Policy.WindowTokens -= ctxprune.TokensForBytes(fixedBytes)
 	if cfg.Policy.WindowTokens < 1 {
