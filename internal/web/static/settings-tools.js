@@ -1,9 +1,167 @@
 // Falco web UI: the Tools tab of the settings screen (tool servers and
 // per-tool approval). The tab lists the servers as one neat table; clicking a
 // row opens the server's own page (#/settings/tools/<id>), which holds its
-// connection settings in one card and its tools with their approval switches
-// in a second. #/settings/tools/new adds a server on its own page.
+// connection settings in one card, the custom headers of a pasted
+// configuration in a second and its tools with their approval switches in a
+// third. #/settings/tools/new adds a server on its own page, with an Advanced
+// paste that reads a configuration JSON and turns its ${input:…} placeholders
+// into secret fields.
 "use strict";
+
+// ---- custom configuration (Advanced) ---------------------------------------
+
+// CONFIG_PLACEHOLDER finds a ${input:id} placeholder in a header value.
+const CONFIG_PLACEHOLDER = /\$\{input:([^}]+)\}/g;
+
+// secretNameFor turns a placeholder id into the name its secret is stored
+// under: lowercase and identifier-safe, prefixed so it never collides with a
+// declared setting.
+function secretNameFor(id) {
+  const clean = String(id).toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
+  return "input_" + (clean || "value");
+}
+
+// parseServerConfig parses a pasted server configuration (the servers or
+// mcpServers shape with an inputs list) into {name, url, headers}, or {error}
+// with a readable sentence. A header value with exactly one ${input:id}
+// placeholder becomes a secret entry whose prefix and suffix keep the text
+// around the placeholder, so "Bearer ${input:x}" keeps "Bearer ". The inputs
+// list names each secret field in human words.
+function parseServerConfig(text) {
+  let cfg;
+  try { cfg = JSON.parse(text); } catch (e) { return { error: "That is not valid JSON." }; }
+  const servers = cfg && (cfg.servers || cfg.mcpServers);
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
+    return { error: "The configuration needs a “servers” object naming its servers." };
+  }
+  const keys = Object.keys(servers);
+  if (!keys.length) return { error: "The configuration lists no server." };
+  const key = keys[0];
+  const srv = servers[key] || {};
+  if (srv.type && srv.type !== "http" && srv.type !== "sse") {
+    return { error: "Only http tool servers are supported, not “" + srv.type + "”." };
+  }
+  const url = typeof srv.url === "string" ? srv.url.trim() : "";
+  if (!url) return { error: "The server “" + key + "” needs an “url” address." };
+  const meta = {};
+  for (const inp of (Array.isArray(cfg.inputs) ? cfg.inputs : [])) {
+    if (inp && typeof inp.id === "string") {
+      meta[inp.id] = typeof inp.description === "string" && inp.description.trim() ? inp.description.trim() : inp.id;
+    }
+  }
+  const headers = [];
+  const seen = new Set();
+  const raw = srv.headers && typeof srv.headers === "object" && !Array.isArray(srv.headers) ? srv.headers : {};
+  for (const [name, value] of Object.entries(raw)) {
+    if (typeof value !== "string") return { error: "The header “" + name + "” needs a text value." };
+    if (seen.has(name.toLowerCase())) return { error: "The header “" + name + "” appears twice." };
+    seen.add(name.toLowerCase());
+    const marks = [...value.matchAll(CONFIG_PLACEHOLDER)];
+    if (!marks.length) { headers.push({ header: name, value }); continue; }
+    if (marks.length > 1) return { error: "The header “" + name + "” has more than one placeholder; use one input per header." };
+    const m = marks[0];
+    headers.push({
+      header: name,
+      secret: secretNameFor(m[1]),
+      prefix: value.slice(0, m.index),
+      suffix: value.slice(m.index + m[0].length),
+      label: meta[m[1]] || m[1],
+    });
+  }
+  return { name: key, url, headers };
+}
+
+// mcpConfigEditor builds the custom-header editor of a tool server form: the
+// list of headers (plain values editable, secrets as password fields showing
+// their saved state) and an Advanced fold whose paste box replaces the list
+// from a configuration JSON. initial is the stored headers JSON ("" when
+// none) and configured lists the secret names already stored. onChange, when
+// given, runs after every change to the list, with the parsed configuration
+// after a paste and null otherwise. read() answers what a save sends:
+// {headers, secrets, clearSecrets}.
+function mcpConfigEditor(initial, configured, onChange) {
+  let entries = [];
+  try {
+    const parsed = JSON.parse(initial || "[]");
+    if (Array.isArray(parsed)) entries = parsed.filter((e) => e && typeof e.header === "string");
+  } catch (e) { entries = []; }
+  const cleared = new Set();
+  const listBox = h("div", { class: "stack" });
+  const paste = textarea("", 6, { spellcheck: "false", placeholder: "{\"servers\": { \"github\": { \"type\": \"http\", \"url\": \"https://…\", \"headers\": { \"Authorization\": \"Bearer ${input:github_mcp_pat}\" } } }, \"inputs\": [ { \"type\": \"promptString\", \"id\": \"github_mcp_pat\", \"description\": \"GitHub Personal Access Token\", \"password\": true } ] }" });
+  const pasteNote = slotEl();
+  const fold = h("details", { class: "fold" }, h("summary", {}, "Advanced: paste a configuration"),
+    h("div", { class: "stack" },
+      h("p", { class: "hint" }, "Paste a server configuration JSON. A placeholder like ${input:github_mcp_pat} in a header becomes a secret field in the list; its value is stored encrypted on this computer and never shown again."),
+      field("Configuration JSON", paste),
+      pasteNote));
+
+  // draw rebuilds the list from entries; each entry keeps its input on itself
+  // so a save reads exactly what is on screen.
+  const draw = () => {
+    listBox.replaceChildren(...entries.map((e, i) => {
+      const remove = iconButton("trash", "Remove the " + e.header + " header", () => {
+        if (e.secret) cleared.add(e.secret);
+        entries.splice(i, 1);
+        draw();
+        if (onChange) onChange(null);
+      }, "danger");
+      if (e.secret) {
+        const inp = input("password", "", { autocomplete: "new-password", placeholder: configured.includes(e.secret) ? "Saved. Leave empty to keep it." : "No secret saved yet." });
+        e.input = inp;
+        return h("div", { class: "field-row" },
+          field(e.label || e.secret, inp, "Stored encrypted and sent as the " + e.header + " header" + (e.prefix || e.suffix ? ", keeping the text around the placeholder" : "") + "."),
+          remove);
+      }
+      const inp = input("text", e.value || "", { autocomplete: "off" });
+      e.input = inp;
+      return h("div", { class: "field-row" }, field(e.header, inp, "Sent as a plain header value."), remove);
+    }));
+    if (!entries.length) {
+      listBox.append(h("p", { class: "hint" }, "No custom headers. Paste a configuration under Advanced to add some."));
+    }
+  };
+
+  // applyPaste parses the paste box and replaces the list when it reads.
+  let pasteTimer = 0;
+  const applyPaste = () => {
+    const text = paste.value.trim();
+    if (!text) { setSlot(pasteNote); return; }
+    const parsed = parseServerConfig(text);
+    if (parsed.error) { setSlot(pasteNote, errorNote(parsed.error)); return; }
+    for (const e of entries) {
+      if (e.secret && !parsed.headers.some((n) => n.secret === e.secret)) cleared.add(e.secret);
+    }
+    entries = parsed.headers;
+    setSlot(pasteNote, h("p", { class: "notice ok", role: "status" },
+      "Configuration read: " + entries.length + (entries.length === 1 ? " header" : " headers") + " for " + (hostOf(parsed.url) || parsed.url) + ". Fill the secret fields below, then save."));
+    draw();
+    if (onChange) onChange(parsed);
+  };
+  paste.addEventListener("input", () => { clearTimeout(pasteTimer); pasteTimer = setTimeout(applyPaste, 400); });
+
+  draw();
+  return {
+    el: h("div", { class: "stack" }, listBox, fold),
+    read() {
+      const secrets = {};
+      const headers = entries.map((e) => {
+        if (e.secret) {
+          if (e.input && e.input.value) secrets[e.secret] = e.input.value;
+          return { header: e.header, secret: e.secret, prefix: e.prefix || "", suffix: e.suffix || "", label: e.label || "" };
+        }
+        return { header: e.header, value: e.input ? e.input.value : (e.value || "") };
+      });
+      return { headers, secrets, clearSecrets: [...cleared] };
+    },
+    clearAll() {
+      for (const e of entries) if (e.secret) cleared.add(e.secret);
+      entries = [];
+      draw();
+      if (onChange) onChange(null);
+    },
+    isEmpty: () => entries.length === 0,
+  };
+}
 
 // toolsTab lists tool servers as a neat table (name, address, tools allowed,
 // status, one menu); clicking a row opens the server's own page. The add
@@ -130,12 +288,21 @@ async function toolServerNewPage(box, page) {
   const upd = () => trust.set("I trust " + (hostOf(url.value) || "this address") + " with what the agent sends it.");
   upd(); url.addEventListener("input", upd);
   const out = slotEl();
+  // The Advanced editor reads a pasted configuration: its address and name
+  // fill the fields above (the fields stay the source of truth on save), and
+  // its headers and inputs join the request when the form is sent.
+  const adv = mcpConfigEditor("", [], (parsed) => {
+    if (!parsed) return;
+    if (parsed.url) { url.value = parsed.url; upd(); }
+    if (!nm.value.trim() && parsed.name) nm.value = parsed.name;
+  });
   const save = h("button", { type: "submit", class: "btn primary" }, "Add server");
   const form = h("form", { class: "stack-lg" },
     card({ title: "New tool server",
       body: [field("Name", nm),
         field("Address", url, { help: "The web address of the tool server. After adding it, you choose which of its tools the agent may use." }),
         field("API key", key, { help: "Stored on this computer and never shown again. Leave empty when the server needs no key." }),
+        adv.el,
         trust.el, out],
       foot: [save] }));
   form.addEventListener("submit", async (e) => {
@@ -144,9 +311,13 @@ async function toolServerNewPage(box, page) {
     const taken = new Set(m.servers.map((s) => s.id));
     let id = slugify(nm.value) || "server";
     for (let n = 2; taken.has(id); n++) id = (slugify(nm.value) || "server") + "-" + n;
-    const r = await busy(save, "Adding…", () => api("POST", "/api/mcp/servers", {
+    const cfg = adv.read();
+    const body = {
       id, name: nm.value.trim(), server_url: url.value.trim(), api_key: key.value, approve: true,
-      allow_insecure_http: url.value.trim().startsWith("http://"), allow_private_network: privateHost(hostOf(url.value)) }));
+      allow_insecure_http: url.value.trim().startsWith("http://"), allow_private_network: privateHost(hostOf(url.value)),
+    };
+    if (cfg.headers.length) { body.headers = cfg.headers; body.secrets = cfg.secrets; }
+    const r = await busy(save, "Adding…", () => api("POST", "/api/mcp/servers", body));
     if (!r.ok) { failIn(out, errMsg(r)); return; }
     toast("Server added.");
     location.hash = "#/settings/" + tabId;
@@ -155,9 +326,11 @@ async function toolServerNewPage(box, page) {
 }
 
 // toolServerPage is one tool server's own page, #/settings/tools/<id>: its
-// connection settings in one card (status, switch, inline address and key,
-// actions) and its tools with their approval switches in a second. Removing
-// the server returns to the list. #/settings/tools/new opens the add form.
+// connection settings in one card, the custom headers of a pasted
+// configuration in a second (each secret with its own field, the Advanced
+// paste that replaces them, and Remove custom headers far left) and its tools
+// with their approval switches in a third. Removing the server returns to the
+// list. #/settings/tools/new opens the add form.
 async function toolServerPage(box, sub, page) {
   const tabId = (page && page.id) || "tools";
   const tabTitle = (page && page.title) || "Tools";
@@ -197,7 +370,7 @@ async function toolServerPage(box, sub, page) {
     return s.enabled && hl.state === "error" ? statusLight("bad", hl.detail || "Cannot connect") : null;
   };
 
-  // render redraws the page: the server's two cards, or a notice when it is gone.
+  // render redraws the page: the server's cards, or a notice when it is gone.
   const render = () => {
     const s = data.servers.find((x) => x.id === sub);
     if (!s) {
@@ -208,8 +381,49 @@ async function toolServerPage(box, sub, page) {
     document.title = s.name + " · " + tabTitle + " · Settings · Falco";
     setSlot(note, carriedError ? errorNote(carriedError) : null);
     carriedError = "";
-    fill(box, h("div", { class: "stack-lg" }, back, serverCard(s), toolsCard(s)));
+    fill(box, h("div", { class: "stack-lg" }, back, serverCard(s), customCard(s), toolsCard(s)));
   };
+
+  // customCard is the custom-configuration card of a server: the headers a
+  // pasted configuration added, each secret with its own field, the Advanced
+  // paste that replaces them, and one save that stores headers and secrets
+  // together. Remove custom headers sits far left and is confirmed; it shows
+  // only while the list has entries.
+  function customCard(s) {
+    const configured = s.configured_secrets || [];
+    const settings = s.settings || {};
+    const ed = mcpConfigEditor(typeof settings.mcp_headers === "string" ? settings.mcp_headers : "", configured, () => {
+      removeBtn.hidden = ed.isEmpty();
+    });
+    const out2 = slotEl();
+    const save2 = h("button", { type: "submit", class: "btn primary" }, "Save changes");
+    const removeBtn = button("Remove custom headers", async () => {
+      if (!await confirmDialog("Remove the custom headers?", "The extra headers and their stored secrets are removed. The server and its tools stay.", "Remove", true)) return;
+      ed.clearAll();
+      const cfg = ed.read();
+      const r = await api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id), { headers: cfg.headers, clear_secrets: cfg.clearSecrets });
+      if (!r.ok) { failIn(out2, errMsg(r)); return; }
+      setSlot(out2);
+      toast("Custom headers removed.");
+      refresh();
+    }, "ghost danger");
+    removeBtn.hidden = ed.isEmpty();
+    const form = h("form", {}, card({ title: "Custom headers",
+      hint: "Extra headers from a pasted configuration, sent with every request to this server. Secret values are stored encrypted and never shown.",
+      body: [ed.el, out2],
+      foot: [removeBtn, h("span", { class: "spacer" }), save2] }));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const cfg = ed.read();
+      const r = await busy(save2, "Saving…", () => api("PUT", "/api/mcp/servers/" + encodeURIComponent(s.id),
+        { headers: cfg.headers, secrets: cfg.secrets, clear_secrets: cfg.clearSecrets }));
+      if (!r.ok) { failIn(out2, errMsg(r)); return; }
+      setSlot(out2);
+      toast("Custom headers saved.");
+      refresh();
+    });
+    return form;
+  }
 
   // check runs discovery for the server and then reloads so its status and
   // tools are current. A failure keeps the current card on screen and is

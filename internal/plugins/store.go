@@ -667,12 +667,15 @@ func (s *Store) UpdateSettings(ctx context.Context, instanceID string, settings 
 
 	// Build complete validation map combining supplied values with existing stored secrets
 	// (except cleared ones) so ValidateSettings enforces required secret presence accurately.
+	// Only declared secrets take part: an instance-scoped secret behind a header
+	// binding (see headers.go) is not a setting and must not fail the schema check.
+	declared := declaredSettingNames(plugin.Meta)
 	merged := make(map[string]any, len(settings)+len(inst.ConfiguredSecrets))
 	for k, v := range settings {
 		merged[k] = v
 	}
 	for _, name := range inst.ConfiguredSecrets {
-		if clearMap[name] {
+		if clearMap[name] || !declared[name] {
 			continue
 		}
 		if _, supplied := merged[name]; !supplied && s.secrets != nil {
@@ -693,7 +696,6 @@ func (s *Store) UpdateSettings(ctx context.Context, instanceID string, settings 
 	}
 	// Stored values the schema does not declare are kept. Only host code saves them (for example the
 	// SFTP host-key pin an owner approval writes), and ValidateSettings already refuses such names as input.
-	declared := declaredSettingNames(plugin.Meta)
 	for key, value := range inst.Settings {
 		if !declared[key] {
 			nonSecret[key] = value
@@ -1419,7 +1421,12 @@ func (s *Store) runtimeConfigOnce(ctx context.Context, instanceID string) (plugi
 		}
 	}
 	for k, v := range secretMap {
-		fullValidation[k] = v
+		// Only declared secrets take part in settings validation; an
+		// instance-scoped secret behind a header binding (see headers.go) is
+		// not a setting and must not fail the schema check.
+		if declared[k] {
+			fullValidation[k] = v
+		}
 	}
 	for _, name := range plugin.Meta.Permissions.RawSecrets {
 		if v, ok := secretMap[name]; ok {
@@ -1447,6 +1454,29 @@ func (s *Store) runtimeConfigOnce(ctx context.Context, instanceID string) (plugi
 		bindings = append(bindings, pluginrt.SecretBinding{
 			Setting: b.Setting, Scheme: ad.Scheme, Hostname: ad.Hostname, Port: ad.Port, Header: b.Header,
 		})
+	}
+	// Header bindings resolve extra secret-carrying headers from the instance's
+	// own configuration at call time: each entry that names a secret becomes a
+	// binding to the declared destination, so the runtime injects the secret
+	// only into that header and only towards that destination.
+	for _, hb := range plugin.Meta.Permissions.HeaderBindings {
+		ad, err := resolveDestination(hb.Destination, inst.Settings, inst.ApprovedHTTPInsecure, inst.ApprovedPrivateNet)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		raw, _ := inst.Settings[hb.FromSetting].(string)
+		entries, err := ParseHeaderEntries(raw)
+		if err != nil {
+			return pluginrt.Call{}, nil, err
+		}
+		for _, e := range entries {
+			if e.Secret == "" {
+				continue
+			}
+			bindings = append(bindings, pluginrt.SecretBinding{
+				Setting: e.Secret, Scheme: ad.Scheme, Hostname: ad.Hostname, Port: ad.Port, Header: e.Header,
+			})
+		}
 	}
 
 	// OAuth broker: replace the stored refresh token under its setting's name

@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"falco/internal/mcpclient"
@@ -143,6 +145,67 @@ type mcpIn struct {
 	AllowInsecure *bool  `json:"allow_insecure_http"`
 	AllowPrivate  *bool  `json:"allow_private_network"`
 	Enabled       *bool  `json:"enabled"`
+	// Headers is the custom header list of a user-pasted configuration. Nil
+	// means "no change" on update; an empty list clears the configuration.
+	Headers []mcpHeaderIn `json:"headers"`
+	// Secrets carries the values of the configuration's inputs, named as the
+	// header entries name them; empty values are ignored. ClearSecrets names
+	// the inputs to remove.
+	Secrets      map[string]string `json:"secrets"`
+	ClearSecrets []string          `json:"clear_secrets"`
+}
+
+// mcpHeaderIn is one custom header of a pasted configuration: a plain value,
+// or a secret reference with the text around its placeholder as prefix and
+// suffix. Label is the input's human name, shown on the settings page.
+type mcpHeaderIn struct {
+	Header string `json:"header"`
+	Value  string `json:"value"`
+	Secret string `json:"secret"`
+	Prefix string `json:"prefix"`
+	Suffix string `json:"suffix"`
+	Label  string `json:"label"`
+}
+
+// mcpHeaderEntries validates the custom headers of a request and returns the
+// JSON list to store, or "" when the list is empty. A nil list means "no
+// change" and returns "" too; the caller distinguishes the two by the request
+// field being nil. Validation lives in plugins.ParseHeaderEntries, so the
+// stored list is exactly what the runtime will accept at call time.
+func mcpHeaderEntries(in []mcpHeaderIn) (string, error) {
+	if len(in) == 0 {
+		return "", nil
+	}
+	entries := make([]plugins.HeaderEntry, 0, len(in))
+	for _, h := range in {
+		entries = append(entries, plugins.HeaderEntry{
+			Header: h.Header, Value: h.Value, Secret: h.Secret, Prefix: h.Prefix, Suffix: h.Suffix, Label: h.Label,
+		})
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		return "", fmt.Errorf("could not read the custom headers")
+	}
+	if _, err := plugins.ParseHeaderEntries(string(raw)); err != nil {
+		return "", errors.New(strings.TrimPrefix(err.Error(), plugins.ErrInvalid.Error()+": "))
+	}
+	return string(raw), nil
+}
+
+// validSecretNames checks the secret names a request carries, so a bad name
+// fails before anything is stored.
+func validSecretNames(updates map[string]string, cleared []string) error {
+	for name := range updates {
+		if !plugins.ValidSecretName(name) {
+			return fmt.Errorf("invalid secret name %q", name)
+		}
+	}
+	for _, name := range cleared {
+		if !plugins.ValidSecretName(name) {
+			return fmt.Errorf("invalid secret name %q", name)
+		}
+	}
+	return nil
 }
 
 // createMCP adds a user-defined MCP server. It has no tools until discovery
@@ -162,9 +225,21 @@ func (s *Server) createMCP(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, msg)
 		return
 	}
+	headersJSON, err := mcpHeaderEntries(in.Headers)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validSecretNames(in.Secrets, nil); err != nil {
+		s.fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	settings := map[string]any{"server_url": in.ServerURL}
 	if in.APIKey != "" {
 		settings["api_key"] = in.APIKey
+	}
+	if in.Headers != nil {
+		settings["mcp_headers"] = headersJSON
 	}
 	p, err := s.pluginFor(r.Context(), mcpclient.Adapter, in.PluginID)
 	if err != nil {
@@ -178,6 +253,22 @@ func (s *Server) createMCP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.pluginErr(w, err)
 		return
+	}
+	// Store the values of the pasted configuration's inputs. When that fails
+	// the server is removed again, so a retry starts clean instead of leaving
+	// a half-configured server behind.
+	if len(in.Secrets) > 0 {
+		if err := s.d.Plugins.SetInstanceSecrets(r.Context(), inst.ID, in.Secrets, nil); err != nil {
+			_ = s.d.Plugins.DeleteInstance(r.Context(), inst.ID)
+			s.pluginErr(w, err)
+			return
+		}
+		// Reload so the reply carries the secrets just stored.
+		inst, err = s.d.Plugins.GetInstance(r.Context(), inst.ID)
+		if err != nil {
+			s.pluginErr(w, err)
+			return
+		}
 	}
 	v, _ := s.loadServer(r, inst)
 	s.json(w, http.StatusCreated, v)
@@ -226,6 +317,18 @@ func (s *Server) updateMCP(w http.ResponseWriter, r *http.Request) {
 		settings["server_url"] = in.ServerURL
 	}
 	newURL, _ := settings["server_url"].(string)
+	if in.Headers != nil {
+		headersJSON, err := mcpHeaderEntries(in.Headers)
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		settings["mcp_headers"] = headersJSON
+	}
+	if err := validSecretNames(in.Secrets, in.ClearSecrets); err != nil {
+		s.fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if !builtin {
 		if msg, ok := checkApprovals(newURL, insecure, private); !ok {
 			s.fail(w, http.StatusBadRequest, msg)
@@ -242,6 +345,15 @@ func (s *Server) updateMCP(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.d.Plugins.UpdateSettings(r.Context(), cur.ID, settings, clear, &insecure, &private); err != nil {
 		s.pluginErr(w, err)
 		return
+	}
+	// Store or clear the values of the configuration's inputs after the
+	// settings saved, so a failed secret write never leaves new headers
+	// pointing at values that are not there.
+	if len(in.Secrets) > 0 || len(in.ClearSecrets) > 0 {
+		if err := s.d.Plugins.SetInstanceSecrets(r.Context(), cur.ID, in.Secrets, in.ClearSecrets); err != nil {
+			s.pluginErr(w, err)
+			return
+		}
 	}
 	if newURL != oldURL {
 		if _, err := s.d.Policy.RevokeServer(r.Context(), cur.ID); err != nil {

@@ -200,6 +200,46 @@ permissions:
 	}
 }
 
+// TestHeaderBindings checks that a header binding names a declared string
+// setting and a declared destination, and that anything else is refused.
+func TestHeaderBindings(t *testing.T) {
+	base := `id: mcp
+name: MCP
+version: 1.0.0
+adapter: mcp
+purpose: Connect to a server.
+permissions:
+  helpers: [http]
+  destinations:
+    - from_setting: server_url
+  header_bindings:
+    - from_setting: mcp_headers
+      destination:
+        from_setting: server_url
+settings:
+  - name: server_url
+    label: Server URL
+    type: url
+    required: true
+  - name: mcp_headers
+    label: Custom headers
+    type: string
+`
+	if _, err := Parse(strings.NewReader(plugin(base))); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(base, "from_setting: mcp_headers", "from_setting: server_url", 1), // not a string setting
+		strings.Replace(base, "from_setting: mcp_headers", "from_setting: missing", 1),    // undeclared setting
+		strings.Replace(base, "        from_setting: server_url\nsettings:", "        url: https://other.example\nsettings:", 1), // undeclared destination
+		strings.Replace(base, "type: string", "type: secret", 1),                           // wrong setting type
+	} {
+		if _, err := Parse(strings.NewReader(plugin(invalid))); err == nil {
+			t.Fatal("expected invalid header binding to fail")
+		}
+	}
+}
+
 // errorReader simulates an input stream failure.
 type errorReader struct{}
 

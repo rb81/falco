@@ -22,6 +22,12 @@ var (
 	headerPattern  = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 )
 
+// ValidHeaderName reports whether name is a legal HTTP header name within the
+// bounds the runtime enforces, for headers an instance declares at call time.
+func ValidHeaderName(name string) bool {
+	return len(name) > 0 && len(name) <= 256 && headerPattern.MatchString(name)
+}
+
 // Adapters lists the adapters built into the core. A plugin names exactly one
 // of them; adding an adapter is a core change.
 var Adapters = []string{"inference", "mcp", "calendar", "channel", "voice", "files"}
@@ -164,6 +170,13 @@ func (m *Metadata) validate(root *yaml.Node) error {
 		}
 		bindings[key] = true
 		bound[binding.Setting] = true
+	}
+	for _, hb := range m.Permissions.HeaderBindings {
+		d := hb.Destination
+		if settings[hb.FromSetting] != "string" || (d.URL == nil) == (d.FromSetting == nil) ||
+			!destinations[destinationKey(d)] {
+			return fmt.Errorf("header binding must name a declared string setting and a declared destination")
+		}
 	}
 	for name, typ := range settings {
 		hostOwnedSecret := m.Adapter == "files" && m.Backend != ""

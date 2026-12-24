@@ -127,6 +127,9 @@ type Permissions struct {
 	Destinations   []Destination   `yaml:"destinations"`
 	RawSecrets     []string        `yaml:"raw_secrets"`
 	SecretBindings []SecretBinding `yaml:"secret_bindings"`
+	// HeaderBindings let one instance carry extra secret-carrying headers the
+	// plugin could not name in advance (a user-pasted server configuration).
+	HeaderBindings []HeaderBinding `yaml:"header_bindings"`
 	// Sockets and SocketSecrets grant the tcp helper; see channel.go.
 	Sockets       []Socket `yaml:"sockets"`
 	SocketSecrets []string `yaml:"socket_secrets"`
@@ -143,6 +146,19 @@ type SecretBinding struct {
 	Setting     string      `yaml:"setting"`
 	Destination Destination `yaml:"destination"`
 	Header      string      `yaml:"header"`
+}
+
+// HeaderBinding resolves extra secret-carrying headers from an instance
+// setting at call time, for configurations the plugin could not name in
+// advance. FromSetting names a declared string setting holding a JSON list of
+// header entries (see plugins.HeaderEntry); each entry that names a secret
+// becomes a SecretBinding to the destination, so the runtime injects the
+// secret only into that header and only towards that destination. Entries
+// with a plain value need no binding: plain headers to an approved
+// destination are already allowed.
+type HeaderBinding struct {
+	FromSetting string      `yaml:"from_setting"`
+	Destination Destination `yaml:"destination"`
 }
 
 // Setting describes a typed value and its optional validation rules.

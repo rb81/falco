@@ -146,8 +146,34 @@ func (c *Client) invoke(ctx context.Context, instanceID, op string, req map[stri
 			hasKey = true
 		}
 	}
-	// Only the server URL goes to the plugin; secrets never do.
-	req["settings"] = map[string]any{"server_url": settings["server_url"]}
+	// Only the server URL and the custom header shapes go to the plugin;
+	// secrets never do — the runtime injects their values into the bound
+	// headers. The header list is instance data from a user-pasted
+	// configuration, validated by ParseHeaderEntries before it reaches the
+	// plugin, and named by the plugin's own header binding declaration.
+	pluginSettings := map[string]any{"server_url": settings["server_url"]}
+	for _, hb := range p.Meta.Permissions.HeaderBindings {
+		raw, _ := settings[hb.FromSetting].(string)
+		entries, err := plugins.ParseHeaderEntries(raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		list := make([]map[string]any, 0, len(entries))
+		for _, e := range entries {
+			m := map[string]any{"header": e.Header}
+			if e.Secret != "" {
+				m["secret"], m["prefix"], m["suffix"] = e.Secret, e.Prefix, e.Suffix
+			} else {
+				m["value"] = e.Value
+			}
+			list = append(list, m)
+		}
+		pluginSettings["headers"] = list
+	}
+	req["settings"] = pluginSettings
 	req["has_api_key"] = hasKey
 	call.Operation = op
 	call.Request = req

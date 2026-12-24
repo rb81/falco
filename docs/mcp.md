@@ -52,6 +52,32 @@ results fail with `ErrUnsupportedProtocol`.
   server URL only. The plugin and its logs never see it.
 - Each call has a deadline (default 60 s) and follows context cancellation.
 
+## Custom configurations
+
+A user can paste a server configuration JSON (the `servers`/`mcpServers` shape
+with an `inputs` list, as editor tools use) on the tool server's page, under
+Advanced. The browser reads the first server's `url` and `headers`; a header
+value with exactly one `${input:id}` placeholder becomes a secret entry whose
+prefix and suffix keep the text around the placeholder (`Bearer ${input:x}`
+keeps `Bearer `), and the `inputs` list names the secret field in human words.
+One placeholder per header; more is refused with a readable sentence.
+
+- The headers are stored on the instance as the declared `mcp_headers` string
+  setting (a JSON list of `plugins.HeaderEntry`), validated by
+  `plugins.ParseHeaderEntries` on the way in and again at call time.
+- Each placeholder's value is stored through
+  `plugins.Store.SetInstanceSecrets` in the instance's secret scope under
+  `input_<id>` (lowercase, identifier-safe), so it is encrypted like every
+  other secret and never returned by the API.
+- The plugin declares a `header_bindings` entry (see
+  [plugin metadata](plugin-metadata.md)); at call time the core turns each
+  secret entry into a secret binding to the server URL, and the runtime
+  injects the value only into that header towards that destination. The
+  plugin receives the header shapes — names, prefixes, secret names — never
+  the values.
+- A configuration whose secret is missing fails the call closed; the page
+  shows which inputs have no saved value yet.
+
 ## API
 
 - `New(engine, plugins, policy, Options) *Client`

@@ -580,3 +580,56 @@ func TestLiveExa(t *testing.T) {
 	}
 	t.Logf("protocol=%s error=%v truncated=%v text=%.200q", res.ProtocolVersion, r.IsError, r.Truncated, r.Text)
 }
+
+// TestCustomHeaders checks that a pasted configuration's headers reach the
+// server: a plain value as it is, and a secret reference injected by the core
+// into the bound header with its prefix — the value never passing through the
+// plugin. A configuration whose secret is missing fails closed.
+func TestCustomHeaders(t *testing.T) {
+	srv := &fakeServer{modern: true, tools: echoTools(), pages: [][]map[string]any{{tool("echo", "Echo it")}}}
+	f := newFixture(t, srv, Options{})
+	ctx := context.Background()
+	headers := `[{"header":"x-team","value":"blue"},{"header":"authorization","secret":"input_pat","prefix":"Bearer ","label":"Token"}]`
+	inst, err := f.store.GetInstance(ctx, "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]any{"server_url": inst.Settings["server_url"], "mcp_headers": headers}
+	if _, err := f.store.UpdateSettings(ctx, "srv", settings, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetInstanceSecrets(ctx, "srv", map[string]string{"input_pat": "sekret"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Discover(ctx, "srv"); err != nil {
+		t.Fatal(err)
+	}
+	var got http.Header
+	for _, h := range srv.seen {
+		if h.Get("Mcp-Method") == "tools/list" {
+			got = h
+		}
+	}
+	if got == nil {
+		t.Fatal("no tools/list request recorded")
+	}
+	if got.Get("X-Team") != "blue" {
+		t.Errorf("plain custom header missing: %v", got)
+	}
+	if got.Get("Authorization") != "Bearer sekret" {
+		t.Errorf("secret header not injected with its prefix: %q", got.Get("Authorization"))
+	}
+	// The plugin never sees the value: not in its settings, not in its logs.
+	for _, line := range f.logs.lines {
+		if strings.Contains(line, "sekret") {
+			t.Errorf("secret value reached the plugin log: %q", line)
+		}
+	}
+	// Without the stored secret the same configuration fails closed.
+	if err := f.store.SetInstanceSecrets(ctx, "srv", nil, []string{"input_pat"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Discover(ctx, "srv"); err == nil {
+		t.Fatal("expected discovery to fail while the secret is missing")
+	}
+}

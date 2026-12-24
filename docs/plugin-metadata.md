@@ -95,6 +95,20 @@ runtime replaces it only when the binding matches the request's destination
 and header. Destination matching, redirects, DNS and network restrictions are
 enforced by the egress layer before a request leaves the machine.
 
+A `header_bindings` entry covers headers the plugin could not name in advance
+(a user-pasted server configuration, see [MCP adapter](mcp.md#custom-configurations)).
+It names a declared **string** setting (`from_setting`) holding a JSON list of
+`{"header", "value"}` or `{"header", "secret", "prefix", "suffix", "label"}`
+entries, and a declared destination. At call time the core validates the list
+(`plugins.ParseHeaderEntries`: legal header names, no duplicates ignoring
+case, no control characters, bounded count and size) and turns every entry
+that names a secret into a secret binding to that destination — the secret
+itself lives in the instance's secret scope under the entry's name, stored
+through `plugins.Store.SetInstanceSecrets`, and is injected only into that
+header towards that destination. Entries with a plain value need no binding:
+plain headers to an approved destination are already allowed. A list that no
+longer parses fails the call closed.
+
 ## OAuth broker
 
 A plugin may declare an `oauth` block to connect its accounts through the
