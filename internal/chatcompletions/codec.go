@@ -105,8 +105,10 @@ const searchPolicy = " Omit areas to search everything, but choose only the name
 // polling a worker and re-reading the same stored result, which wastes the
 // per-run tool-call limit.
 const delegationPolicy = " Answer simple questions and quick lookups yourself. Delegate research that needs " +
-	"several searches or pages: call worker_profiles, then spawn with a profile name and the exact tool names " +
-	"the worker needs (it can use only those). Give each worker one focused question; start several for " +
+	"several searches or pages: call spawn with the exact tool names the worker needs (it can use only those); " +
+	"omit the profile name so the background task model handles it. Only call worker_profiles when the task " +
+	"needs something special, like generating an image or audio, and pass the matching profile name to spawn. " +
+	"Give each worker one focused question; start several for " +
 	"several questions. After you start a worker, tell the user in a sentence and finish your turn: " +
 	"the worker's completion message, with its output, arrives on its own. Do not poll inspect, logs or events " +
 	"while a worker runs; use inspect only to check progress, guide to add context and stop to cancel. " +
