@@ -105,12 +105,16 @@ async function taskList(root) {
   const inTasks = checkbox("Task details", true);
   const inAnswers = checkbox("Finished answers", true);
   const inclLabel = nextId("incl");
-  const bar = h("div", { class: "toolbar", role: "search" },
-    h("div", { class: "grow" }, field("Search", q)),
-    h("div", { class: "field" },
-      h("span", { class: "label", id: inclLabel }, "Include"),
-      h("div", { class: "check-row", role: "group", "aria-labelledby": inclLabel }, inTasks.el, inAnswers.el)),
-    field("Show", filter.el));
+  // Two rows: the search and the status filter on the first, the include
+  // choices under them, so the checkboxes never squeeze the search box.
+  const bar = h("div", { class: "toolbar cols", role: "search" },
+    h("div", { class: "toolbar-row" },
+      h("div", { class: "grow" }, field("Search", q)),
+      field("Show", filter.el)),
+    h("div", { class: "toolbar-row" },
+      h("div", { class: "field" },
+        h("span", { class: "label", id: inclLabel }, "Include"),
+        h("div", { class: "check-row", role: "group", "aria-labelledby": inclLabel }, inTasks.el, inAnswers.el))));
   root.replaceChildren(h("div", { class: "page" },
     pageHead("Tasks", "When a job is too big for one reply, your agent sends a worker to do it in the background; every worker's job shows up here."),
     bar, box));

@@ -86,7 +86,10 @@ Radii: `--r-1` 4 (tiny chips), `--r-2` 6 (buttons, inputs, menus), `--r-3` 10
    the page's one main action right, a one-line lede below. Nothing else sits
    above the content. The lede wraps at 64ch on purpose — a comfortable
    measure for reading — so keep lede copy to one sentence that usually fits
-   one line; this wrap is deliberate and documented, not a bug.
+   one line; this wrap is deliberate and documented, not a bug. The action
+   stays on the same line, pinned right: a long title or lede wraps inside its
+   own block and never pushes the action below it (the same rule holds for
+   section heads and card heads).
 2. **Content**: a column at most 960 px wide, sections 24 apart.
 3. **Section**: an optional section head (`--t-md` title, hint, action right)
    followed by a card or table. A count of items belongs in the section head
@@ -102,8 +105,14 @@ one bordered, raised well (`.toolbar` carries the border, `--raised`
 background, `--r-3` radius and padding) directly under the page head and above
 the list it controls. The same component is used on every page — Tasks,
 Library, Files, Memory, To-dos, Review, Settings lists — so a search box never
-floats as bare text on one page and sits in a well on another. Breadcrumbs
-(the Files page folder path) get their own encapsulated bar in the same style.
+floats as bare text on one page and sits in a well on another. A toolbar with
+more controls than fit one neat row stacks two rows (`.toolbar.cols` with a
+`.toolbar-row` per row): the search and its main choice on the first row, the
+remaining filters under it, so include choices and filters never squeeze the
+search box or wrap in the middle of a control. Breadcrumbs
+(the Files page folder path) get their own encapsulated bar in the same style,
+with quiet link steps and a chevron spacer between them; the current location
+is plain text marked `aria-current`, never a hover-effect button.
 A page has exactly one toolbar and one search box; what the search covers is
 chosen with checkboxes or selects inside that toolbar ("include…"), never with
 a second search box elsewhere on the page.
@@ -239,9 +248,16 @@ parts are always in this order:
    top hairline. Buttons are **right-aligned, primary last**. A destructive
    action sits alone at the far left as a ghost danger button.
 
-When a single save transaction spans several cards, their shared `Save changes`
-button sits in a contained `.form-foot` bar directly under the last card of that
-form, clearly separated from unrelated cards.
+When a single save transaction spans several subjects, they do **not** become
+separate cards with a save bar floating under them. The form is **one card**:
+each subject is a bordered subgroup inside the card body — a `fieldset.group`
+with its `legend` naming the subject (the pattern the voice model page uses for
+its Sources) — and the shared `Save changes` sits in the card's own foot, so it
+is unmistakable which groups the button saves. Subgroups never become cards of
+their own. A foot whose buttons change with state (a download's actions) is a
+`.foot-slot` inside the card foot (`display: contents`, so its buttons take
+part in the foot's layout); the whole foot hides while it has no buttons, so an
+empty foot never shows as a bare grey band.
 
 A card holds one subject. Do not put a toggle, a result and a button in one
 loose row; give each its own row in the body and put the buttons in the foot.
@@ -450,6 +466,9 @@ user can create something.
   text alternatives.
 - Layout reflows at 320 px; tables become labelled blocks; long pills wrap
   below 480 px; nothing scrolls sideways except code and wide Markdown tables.
+- A chart (the Usage tab's 30-day bars) carries a worded legend and an
+  accessible name with the numbers for every point, so it never relies on
+  colour or hover alone.
 - Stacked dialogs get unique heading IDs, `field()` targets the focusable
   control inside `select()` and `combo()` wrappers, and the mobile sidebar
   drawer traps Tab focus until closed.

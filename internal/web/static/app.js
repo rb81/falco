@@ -140,7 +140,12 @@ let lastAppHash = "#/chat";
 async function route() {
   if ($("app").hidden) return;
   if (location.hash.replace(/^#\/?/, "").split("/")[0] === "chat" && location.hash.split("/")[2]) Workspaces.takeNext();
-  const parts = (location.hash.replace(/^#\/?/, "") || "chat").split("/");
+  // Each address part is URL-decoded: record ids may contain characters that
+  // encodeURIComponent escapes (a skill id such as "help/style-pdf"), and the
+  // detail pages compare the decoded id with the stored one.
+  const parts = (location.hash.replace(/^#\/?/, "") || "chat").split("/").map((p) => {
+    try { return decodeURIComponent(p); } catch (e) { return p; }
+  });
   const id = ["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos"].includes(parts[0]) ? parts[0] : "chat";
   if (id !== "settings") lastAppHash = location.hash || "#/chat";
   // Settings opens full-screen: the chat sidebar hides while it is open,

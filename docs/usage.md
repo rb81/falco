@@ -24,6 +24,10 @@ token counts.
   text. Deleting a conversation removes its usage rows,
   so the agent's totals cover what is still kept; its tool-call count covers
   the same conversations.
+- **Daily:** per-day totals (UTC day, calls, tokens in and out) for the past
+  30 days, oldest first, with days that had no call omitted. The Usage tab
+  draws them as one column per day, tokens in and out stacked, scaled to the
+  busiest day.
 
 The `model_usage` table is created by `New`, and the worker column is added to
 older databases. It sits outside the main schema migration because it is

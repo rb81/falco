@@ -81,9 +81,10 @@ async function voiceModelPage(box, sub) {
   let latest = d;
   let timer = 0;
   const statusSlot = h("div", { class: "stack" });
-  // footSlot is the action bar under the card; its buttons are rebuilt as the
+  // footSlot lives inside the card's own foot (display: contents, so its
+  // buttons take part in the foot's layout); its buttons are rebuilt as the
   // download state changes, while the mirror inputs above stay untouched.
-  const footSlot = h("div", { class: "form-foot" });
+  const footSlot = h("div", { class: "foot-slot" });
   const out = slotEl();
 
   // The mirror inputs and the host chips stay untouched by polling, so an
@@ -134,8 +135,9 @@ async function voiceModelPage(box, sub) {
     refresh();
   }
 
-  // drawFoot rebuilds the actions for the current state. Delete files sits
-  // far left; the one primary action is last.
+  // drawFoot rebuilds the actions for the current state inside the card's own
+  // foot. Delete files sits far left; the one primary action is last. An empty
+  // foot would show as a bare grey band, so the whole foot hides without kids.
   function drawFoot() {
     const st = p.status.state;
     const kids = [];
@@ -146,6 +148,7 @@ async function voiceModelPage(box, sub) {
       kids.push(approveBtn);
     }
     footSlot.replaceChildren(...kids);
+    if (footSlot.parentElement) footSlot.parentElement.hidden = kids.length === 0;
   }
 
   // draw takes a fresh reply and updates the status area and the actions in
@@ -190,8 +193,8 @@ async function voiceModelPage(box, sub) {
           p.sources.map((s, i) => field("Mirror address (optional)", inputs[i],
             "Source “" + s.id + "”" + (s.licence ? ", " + s.licence : "") + (s.version ? ", version " + s.version : "") +
             ". Leave empty to use " + s.base_url + ". Your own mirror must serve the same files."))) : null,
-        out] }),
-    footSlot));
+        out],
+      foot: footSlot })));
   draw(d);
   if (p.status.state === "queued" || p.status.state === "downloading") timer = setTimeout(refresh, 1500);
   return () => clearTimeout(timer);

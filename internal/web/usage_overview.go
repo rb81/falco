@@ -61,14 +61,16 @@ func priceParty(p usage.Party, own, list []inference.Model) partyUsage {
 	return out
 }
 
-// usageOverview answers GET /api/usage with the agent's and workers' use.
+// usageOverview answers GET /api/usage with the agent's and workers' use and
+// the per-day totals of the past 30 days for the usage chart.
 func (s *Server) usageOverview(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Agent        partyUsage       `json:"agent"`
 		Workers      []workerUsageRow `json:"workers"`
 		WorkersTotal int              `json:"workers_total"`
 		TotalCostUSD *float64         `json:"total_cost_usd"`
-	}{Agent: partyUsage{Models: []usageModel{}}, Workers: []workerUsageRow{}}
+		Daily        []usage.DayUse   `json:"daily"`
+	}{Agent: partyUsage{Models: []usageModel{}}, Workers: []workerUsageRow{}, Daily: []usage.DayUse{}}
 	if s.d.Usage == nil {
 		s.json(w, http.StatusOK, out)
 		return
@@ -78,6 +80,12 @@ func (s *Server) usageOverview(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not read usage")
 		return
 	}
+	daily, err := s.d.Usage.Daily(r.Context(), 30)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read daily usage")
+		return
+	}
+	out.Daily = daily
 	list, _ := s.catalogList(r.Context())
 	own := s.allProviderModels(r.Context())
 	out.Agent = priceParty(ov.Agent, own, list)

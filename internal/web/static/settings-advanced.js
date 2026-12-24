@@ -20,12 +20,12 @@ const LIMIT_GROUPS = [
     ["prune_target_percent", "Shorten down to (%)", "How full the chat should be afterwards. Must be lower than the start value."]] },
 ];
 
-// advancedTab edits the numeric runtime limits, grouped by purpose, lists the
-// saved card templates and offers the clean-up of data from deleted chats. The
-// limits share one form with one save bar at the bottom, so it is clear that
-// "Save changes" saves every card (the server saves all limits in one
-// transaction and accepts no partial update). Each section loads on its own,
-// so one failed request never blanks the others.
+// advancedTab edits the numeric runtime limits, grouped by purpose inside one
+// card whose foot holds the single save, lists the saved card templates and
+// offers the clean-up of data from deleted chats. The limits share one form
+// (the server saves all limits in one transaction and accepts no partial
+// update). Each section loads on its own, so one failed request never blanks
+// the others.
 async function advancedTab(box) {
   const [limits, templates] = await Promise.all([api("GET", "/api/settings/runtime"), api("GET", "/api/card-templates")]);
   fill(box, h("div", { class: "stack-lg" },
@@ -34,23 +34,25 @@ async function advancedTab(box) {
     await leftoverCard()));
 }
 
-// limitsForm builds the one form that saves every runtime limit. Each limit's
-// explanation sits in a help tooltip beside its label, so the groups stay
-// scannable grids; one save bar at the bottom saves every limit (the server
-// saves all limits in one transaction and accepts no partial update).
+// limitsForm builds the one form that saves every runtime limit. The card
+// holds one bordered group per purpose (the .group pattern) and the single
+// Save changes sits in the card's own foot, so it is clear that one save keeps
+// every limit in step (the server saves all limits in one transaction and
+// accepts no partial update). Each limit's explanation sits in a help tooltip
+// beside its label, so the groups stay scannable grids.
 function limitsForm(d) {
   const inputs = {};
   const out = slotEl();
-  const groups = LIMIT_GROUPS.map((g) => card({ title: g.title, hint: g.desc,
-    body: h("div", { class: "form-grid" }, g.items.map(([key, label, help]) => {
-      inputs[key] = input("number", d[key], { min: "0", step: "1", inputmode: "numeric" });
-      return field(label, inputs[key], { help });
-    })) }));
   const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
-  const form = h("form", { class: "stack-lg" }, out, ...groups,
-    h("div", { class: "form-foot" },
-      h("p", { class: "hint" }, "These limits protect against runaway cost and time. Raise one only when you keep hitting it."),
-      h("span", { class: "spacer" }), save));
+  const form = h("form", {}, card({ title: "Safety limits",
+    hint: "These limits protect against runaway cost and time. Raise one only when you keep hitting it.",
+    body: [out, ...LIMIT_GROUPS.map((g) => h("fieldset", { class: "group" }, h("legend", {}, g.title),
+      h("p", { class: "hint" }, g.desc),
+      h("div", { class: "form-grid" }, g.items.map(([key, label, help]) => {
+        inputs[key] = input("number", d[key], { min: "0", step: "1", inputmode: "numeric" });
+        return field(label, inputs[key], { help });
+      }))))],
+    foot: [save] }));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = {};

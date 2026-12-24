@@ -3,8 +3,10 @@
 // messages the guardian quarantined. A row opens a dialog with the whole
 // message and the decision buttons. Contacts is the user's contact book:
 // people, each with their contact details, a "This is me" mark and the edits
-// the agent asked for. Timers lists scheduled reminders and actions; a row
-// opens the timer's own details page (#/timers/<id>) with the full reminder.
+// the agent asked for. Timers lists scheduled reminders and actions as one
+// table under a search toolbar with a status filter; a row opens the timer's
+// own details page (#/timers/<id>) with the full reminder, every fact and the
+// cancel and edit actions.
 // Each page works for every plugin and fetches only the data its shown
 // sections need, and each section loads and fails on its own. Components and
 // spacing follow docs/design-language.md.
@@ -200,6 +202,31 @@ function libraryDeleteCard(r, onChange, onLater) {
 // page say the same thing.
 const statusKind = { pending: "info", running: "info", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
 const statusLabel = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
+// The delivery states of a scheduled send, in the same words the list, the
+// details page and the review cards use.
+const sendLabel = { pending: "Scheduled", running: "Sending", sending: "Sending", sent: "Sent", held: "Held — contact approval needed",
+  failed: "Failed", uncertain: "Outcome uncertain", missed: "Missed", cancelled: "Cancelled", discarded: "Discarded", done: "Done" };
+const sendKind = { pending: "info", sending: "info", sent: "ok", held: "warn", failed: "bad", uncertain: "warn", missed: "warn" };
+
+// timerStateOf returns the status word and pill kind of one timer, scheduled
+// sends included, so the list and the details page never disagree.
+function timerStateOf(t) {
+  if (t.scheduled_send) {
+    const s = t.scheduled_send;
+    return [sendLabel[s.state] || "Outcome unknown", sendKind[s.state] || ""];
+  }
+  return [statusLabel[t.status] || "Unknown status", statusKind[t.status] || ""];
+}
+
+// timerPhase groups a timer for the list's status filter: upcoming, problems
+// (needs attention), finished or cancelled.
+function timerPhase(t) {
+  const st = t.scheduled_send ? t.scheduled_send.state : t.status;
+  if (st === "pending" || st === "running" || st === "sending") return "upcoming";
+  if (st === "failed" || st === "uncertain" || st === "missed" || st === "held") return "problems";
+  if (st === "cancelled" || st === "discarded") return "cancelled";
+  return "finished";
+}
 const detailText = {
   missed: "An occurrence was missed.",
   account: "The sending account needs attention.",
@@ -491,6 +518,10 @@ function coreSections(box, which, actions) {
   // The contact search and group filter survive a redraw.
   let contactQuery = "";
   let contactGroup = "";
+  // The timer search words, status filter and latest list survive a redraw.
+  let timerQuery = "";
+  let timerStatus = "";
+  let timerList = [];
 
   // personName is a person's name for button labels.
   const personName = (p) => p.name || "this person";
@@ -652,128 +683,55 @@ function coreSections(box, which, actions) {
     return chars.length > 120 ? chars.slice(0, 120).join("") + "…" : s;
   }
 
-  // timerSection lists timers as a table, scheduled ones first and soonest
-  // first. A row opens the timer's details page (#/timers/<id>) with the full
-  // reminder text and every fact, so the cut preview never hides information.
-  // Cancelling lives on that page: a destructive action never sits in a row.
+  // timerSection lists every timer — reminders and scheduled sends alike — as
+  // one table under one encapsulated toolbar with a search box and a status
+  // filter, so the page scales to many timers. A row opens the timer's details
+  // page (#/timers/<id>) with the full text, every fact and the cancel and
+  // edit actions; the list itself stays one line per timer. The search words
+  // and the filter survive a redraw, as the contact search does.
   function timerSection(list) {
+    timerList = list;
+    const q = input("search", timerQuery, { maxlength: 100, placeholder: "Search timers", "aria-label": "Search timers" });
+    q.addEventListener("input", () => { timerQuery = q.value; drawTimerList(); });
+    const st = select([
+      { value: "", label: "Any status" }, { value: "upcoming", label: "Upcoming" },
+      { value: "problems", label: "Needs attention" }, { value: "finished", label: "Finished" },
+      { value: "cancelled", label: "Cancelled" },
+    ], timerStatus, (v) => { timerStatus = v; drawTimerList(); }, "Show");
+    const listBox = h("div", {});
+    const drawTimerList = () => { listBox.replaceChildren(timerTable()); };
+    drawTimerList();
+    return h("div", { class: "stack" },
+      h("div", { class: "toolbar", role: "search" },
+        h("div", { class: "grow" }, field("Search", q)),
+        field("Show", st.el)),
+      listBox);
+  }
+
+  // timerTable draws the filtered, sorted timers as one table, or the empty
+  // state when nothing matches.
+  function timerTable() {
+    const list = timerList;
     if (!list.length) return emptyBox("timers", "No timers", "When the agent sets a reminder or schedules an action, it appears here.");
-    const sorted = list.filter((t) => !t.scheduled_send).sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || Date.parse(a.run_at) - Date.parse(b.run_at));
+    const words = timerQuery.trim().toLowerCase();
+    const shown = list.filter((t) => {
+      if (timerStatus && timerPhase(t) !== timerStatus) return false;
+      if (!words) return true;
+      const hay = [t.title, t.reminder, t.scheduled_send ? t.scheduled_send.subject : ""].join(" ").toLowerCase();
+      return hay.includes(words);
+    });
+    if (!shown.length) return emptyBox("timers", "No timers match", "Try other words, or show every status.");
+    const rank = (t) => (timerPhase(t) === "upcoming" ? 0 : 1);
+    const sorted = shown.slice().sort((a, b) => rank(a) - rank(b) || Date.parse(a.run_at) - Date.parse(b.run_at));
     const columns = [
-      { label: "Name", cls: "main", cell: (t) => [t.title, t.reminder ? h("span", { class: "sub" }, reminderPreview(t.reminder)) : null] },
+      { label: "Name", cls: "main", cell: (t) => [t.title, h("span", { class: "sub" },
+        t.scheduled_send ? (t.scheduled_send.subject || "Scheduled message") : reminderPreview(t.reminder || ""))] },
       { label: "Schedule", cls: "muted", cell: (t) => repeatText(t.every_seconds) },
       { label: "Next run", cell: (t) => whenText(t.run_at) },
-      { label: "Status", cell: (t) => pill(statusLabel[t.status] || "Unknown status", statusKind[t.status] || "") },
+      { label: "Status", cell: (t) => { const s = timerStateOf(t); return pill(s[0], s[1]); } },
     ];
     if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => detailText[t.detail] || "Check the timer outcome before taking further action." });
-    const sends = list.filter((t) => t.scheduled_send);
-    return h("div", { class: "stack" },
-      sends.map((t) => scheduledCard(t)),
-      sorted.length ? dataTable(columns, sorted, { caption: "Timers", onOpen: (t) => { location.hash = "#/timers/" + t.id; } }) : null);
-  }
-
-  // scheduledCard makes the scheduler state and the delivery state visible together.
-  function scheduledCard(t) {
-    const s = t.scheduled_send;
-    const labels = { pending: "Scheduled", running: "Sending", sending: "Sending", sent: "Sent", held: "Held — contact approval needed",
-      failed: "Failed", uncertain: "Outcome uncertain", missed: "Missed", cancelled: "Cancelled", discarded: "Discarded", done: "Done" };
-    const kinds = { pending: "info", sending: "info", sent: "ok", held: "warn", failed: "bad", uncertain: "warn", missed: "warn" };
-    const cancel = async () => {
-      const confirmed = await openDialog("Cancel scheduled message?", (close) => h("div", { class: "dialog-body" },
-        scheduleDetails(t, s), h("p", {}, "This will cancel the scheduled message if it has not started."),
-        dialogFoot(button("Keep schedule", () => close(false), "ghost"), button("Cancel schedule", () => close(true), "danger"))), true);
-      if (confirmed) act(api("DELETE", "/api/timers/" + t.id), "Timer cancelled.");
-    };
-    return card({ title: t.title, status: pill(labels[s.state] || s.state, kinds[s.state] || ""),
-      body: [scheduleDetails(t, s), s.reason ? h("p", { class: "notice " + (s.state === "failed" ? "bad" : "warn") }, s.reason) : null,
-        s.state === "held" ? h("p", {}, h("a", { href: "#/review" }, "Review held message"), " or ", h("a", { href: "#/contacts" }, "manage contacts")) : null,
-        s.state === "failed" && (t.detail === "account" || t.detail === "approval") ? h("p", {}, h("a", { href: "#/settings/channels" }, "Review channel settings")) : null,
-        s.state === "failed" && t.detail === "recipient" ? h("p", {}, h("a", { href: "#/contacts" }, "Review contacts")) : null,
-        s.latest ? h("p", {}, "Previous occurrence: " + whenText(s.latest.run_at) + " — " + (labels[s.latest.status] || "Outcome unknown") + ".") : null],
-      foot: s.can_cancel ? [button("Cancel schedule", cancel, "ghost danger"), s.can_edit ? h("span", { class: "spacer" }) : null,
-        s.can_edit ? button("Edit or reschedule", () => editSchedule(t), "primary") : null] : null,
-    });
-  }
-
-  // editSchedule prepares a complete replacement and asks for confirmation of its exact snapshot.
-  async function editSchedule(t) {
-    const raw = t.args || {}, original = t.scheduled_send;
-    const accounts = await api("GET", "/api/channels");
-    if (!accounts.ok) { problem = errMsg(accounts); draw(); return; }
-    const options = (accounts.data.channels || []).filter((a) => a.enabled && !a.receive_only && (a.tools || []).includes("send"))
-      .map((a) => ({ value: a.id, label: a.name + " (" + a.id + ")" }));
-    if (!options.length) { problem = "No channel account is available for sending."; draw(); return; }
-    const title = input("text", t.title, { maxlength: 200 });
-    const account = select(options, options.some((a) => a.value === t.instance_id) ? t.instance_id : options[0].value, null, "Channel account");
-    const local = input("datetime-local", t.local_time || "");
-    const zone = input("text", t.time_zone || "UTC", { maxlength: 128 });
-    const fold = select([{ value: "", label: "Not repeated" }, { value: "first", label: "First occurrence" },
-      { value: "second", label: "Second occurrence" }], "", null, "Clock-change occurrence");
-    const subject = input("text", original.subject, { maxlength: 998 });
-    const body = textarea(original.body, 8, {});
-    const recipients = h("div", { class: "stack" }), files = h("div", { class: "stack" });
-    function addRecipient(r) {
-      const name = input("text", r.name || ""), address = input("text", r.identifier || "");
-      const type = input("text", r.identifier_type || "", { maxlength: 32 });
-      const role = select([{ value: "to", label: "To" }, { value: "cc", label: "Cc" }, { value: "bcc", label: "Bcc" }], r.role || "to", null, "Recipient role");
-      const row = h("div", { class: "stack" }, field("Name (optional)", name), field("Address", address),
-        field("Address type", type), field("Role", role.el), button("Remove recipient", () => row.remove(), "ghost danger"));
-      row.readRecipient = () => ({ name: name.value, identifier: address.value, identifier_type: type.value, role: role.value });
-      recipients.append(row);
-    }
-    function addFile(f) {
-      const source = input("text", f.source || "", { maxlength: 32 }), id = input("text", f.id || "", { maxlength: 256 });
-      const row = h("div", { class: "stack" }, field("File source (library, attachment or artifact)", source),
-        field("File ID", id), button("Remove attachment", () => row.remove(), "ghost danger"));
-      row.readFile = () => ({ source: source.value, id: id.value });
-      files.append(row);
-    }
-    original.recipients.forEach(addRecipient);
-    (original.attachments || []).forEach(addFile);
-    const done = await openDialog("Edit scheduled message", (close) => {
-      const container = h("div", { class: "dialog-body" }), error = h("div", { "aria-live": "polite" });
-      const form = h("form", { class: "stack" }, field("Title", title), field("Channel account", account.el),
-        field("Local date and time", local), field("IANA time zone", zone), field("Clock-change occurrence", fold.el),
-        h("h3", {}, "Recipients"), recipients, button("Add recipient", () => addRecipient({}), "ghost"),
-        field("Subject", subject), field("Message", body), h("h3", {}, "Attachments"), files,
-        button("Add attachment", () => addFile({}), "ghost"), error,
-        dialogFoot(button("Cancel", () => close(false), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Preview replacement")));
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const message = { recipients: [...recipients.children].map((r) => r.readRecipient()),
-          subject: subject.value, body: body.value, attachments: [...files.children].map((f) => f.readFile()) };
-        if (raw.in_reply_to) message.in_reply_to = raw.in_reply_to;
-        const request = { account_id: account.value, title: title.value, local_time: local.value,
-          time_zone: zone.value, fold: fold.value, message };
-        const r = await api("POST", "/api/timers/" + t.id + "/replacement-preview", request);
-        if (!r.ok) { error.replaceChildren(notice(errMsg(r))); return; }
-        request.message = r.data.message;
-        request.title = r.data.title;
-        request.review_token = r.data.review_token;
-        const previewTimer = { instance_id: request.account_id, local_time: request.local_time, time_zone: request.time_zone, run_at: r.data.run_at };
-        const previewError = h("div", { "aria-live": "polite" });
-        const confirm = async () => {
-          const result = await api("POST", "/api/timers/" + t.id + "/replace", { ...request, confirmed: true });
-          if (result.ok) close(true); else previewError.replaceChildren(notice(errMsg(result)));
-        };
-        const heading = h("h3", { tabindex: "-1" }, "Review the complete replacement");
-        // scheduleDetails returns a list that can hold a null and the reply
-        // line is conditional; native replaceChildren would render both as
-        // text, so the children are spread and filtered first.
-        container.replaceChildren(...[
-          heading, h("p", {}, "Title: " + request.title),
-          ...scheduleDetails(previewTimer, r.data.schedule),
-          raw.in_reply_to ? h("p", {}, "Reply to message " + raw.in_reply_to) : null,
-          h("p", {}, "Confirming cancels the old schedule and creates this new version."), previewError,
-          dialogFoot(button("Back to editing", () => { container.replaceChildren(form); title.focus(); }, "ghost"),
-            button("Confirm replacement", confirm, "primary")),
-        ].filter(Boolean));
-        heading.focus();
-      });
-      container.append(form);
-      return container;
-    }, true);
-    if (done) { toast("Schedule replaced."); draw(); }
+    return dataTable(columns, sorted, { caption: "Timers", onOpen: (t) => { location.hash = "#/timers/" + t.id; } });
   }
 
   if (actions && which.includes("contacts")) fill(actions, button("Add a person", addPerson, "primary"));
@@ -783,11 +741,97 @@ function coreSections(box, which, actions) {
   return () => { gone = true; document.removeEventListener("review-changed", draw); wrap.remove(); };
 }
 
+// editSchedule prepares a complete replacement for a scheduled send and asks
+// for confirmation of its exact snapshot. onError(msg) reports a failure (no
+// sendable account, a refused preview); onDone() runs after a saved replacement.
+async function editSchedule(t, onDone, onError) {
+  const raw = t.args || {}, original = t.scheduled_send;
+  const bad = (text) => h("p", { class: "notice bad", role: "alert" }, text);
+  const accounts = await api("GET", "/api/channels");
+  if (!accounts.ok) { onError(errMsg(accounts)); return; }
+  const options = (accounts.data.channels || []).filter((a) => a.enabled && !a.receive_only && (a.tools || []).includes("send"))
+    .map((a) => ({ value: a.id, label: a.name + " (" + a.id + ")" }));
+  if (!options.length) { onError("No channel account is available for sending."); return; }
+  const title = input("text", t.title, { maxlength: 200 });
+  const account = select(options, options.some((a) => a.value === t.instance_id) ? t.instance_id : options[0].value, null, "Channel account");
+  const local = input("datetime-local", t.local_time || "");
+  const zone = input("text", t.time_zone || "UTC", { maxlength: 128 });
+  const fold = select([{ value: "", label: "Not repeated" }, { value: "first", label: "First occurrence" },
+    { value: "second", label: "Second occurrence" }], "", null, "Clock-change occurrence");
+  const subject = input("text", original.subject, { maxlength: 998 });
+  const body = textarea(original.body, 8, {});
+  const recipients = h("div", { class: "stack" }), files = h("div", { class: "stack" });
+  function addRecipient(r) {
+    const name = input("text", r.name || ""), address = input("text", r.identifier || "");
+    const type = input("text", r.identifier_type || "", { maxlength: 32 });
+    const role = select([{ value: "to", label: "To" }, { value: "cc", label: "Cc" }, { value: "bcc", label: "Bcc" }], r.role || "to", null, "Recipient role");
+    const row = h("div", { class: "stack" }, field("Name (optional)", name), field("Address", address),
+      field("Address type", type), field("Role", role.el), button("Remove recipient", () => row.remove(), "ghost danger"));
+    row.readRecipient = () => ({ name: name.value, identifier: address.value, identifier_type: type.value, role: role.value });
+    recipients.append(row);
+  }
+  function addFile(f) {
+    const source = input("text", f.source || "", { maxlength: 32 }), id = input("text", f.id || "", { maxlength: 256 });
+    const row = h("div", { class: "stack" }, field("File source (library, attachment or artifact)", source),
+      field("File ID", id), button("Remove attachment", () => row.remove(), "ghost danger"));
+    row.readFile = () => ({ source: source.value, id: id.value });
+    files.append(row);
+  }
+  original.recipients.forEach(addRecipient);
+  (original.attachments || []).forEach(addFile);
+  const done = await openDialog("Edit scheduled message", (close) => {
+    const container = h("div", { class: "dialog-body" }), error = h("div", { "aria-live": "polite" });
+    const form = h("form", { class: "stack" }, field("Title", title), field("Channel account", account.el),
+      field("Local date and time", local), field("IANA time zone", zone), field("Clock-change occurrence", fold.el),
+      h("h3", {}, "Recipients"), recipients, button("Add recipient", () => addRecipient({}), "ghost"),
+      field("Subject", subject), field("Message", body), h("h3", {}, "Attachments"), files,
+      button("Add attachment", () => addFile({}), "ghost"), error,
+      dialogFoot(button("Cancel", () => close(false), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Preview replacement")));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const message = { recipients: [...recipients.children].map((r) => r.readRecipient()),
+        subject: subject.value, body: body.value, attachments: [...files.children].map((f) => f.readFile()) };
+      if (raw.in_reply_to) message.in_reply_to = raw.in_reply_to;
+      const request = { account_id: account.value, title: title.value, local_time: local.value,
+        time_zone: zone.value, fold: fold.value, message };
+      const r = await api("POST", "/api/timers/" + t.id + "/replacement-preview", request);
+      if (!r.ok) { error.replaceChildren(bad(errMsg(r))); return; }
+      request.message = r.data.message;
+      request.title = r.data.title;
+      request.review_token = r.data.review_token;
+      const previewTimer = { instance_id: request.account_id, local_time: request.local_time, time_zone: request.time_zone, run_at: r.data.run_at };
+      const previewError = h("div", { "aria-live": "polite" });
+      const confirm = async () => {
+        const result = await api("POST", "/api/timers/" + t.id + "/replace", { ...request, confirmed: true });
+        if (result.ok) close(true); else previewError.replaceChildren(bad(errMsg(result)));
+      };
+      const heading = h("h3", { tabindex: "-1" }, "Review the complete replacement");
+      // scheduleDetails returns a list that can hold a null and the reply
+      // line is conditional; native replaceChildren would render both as
+      // text, so the children are spread and filtered first.
+      container.replaceChildren(...[
+        heading, h("p", {}, "Title: " + request.title),
+        ...scheduleDetails(previewTimer, r.data.schedule),
+        raw.in_reply_to ? h("p", {}, "Reply to message " + raw.in_reply_to) : null,
+        h("p", {}, "Confirming cancels the old schedule and creates this new version."), previewError,
+        dialogFoot(button("Back to editing", () => { container.replaceChildren(form); title.focus(); }, "ghost"),
+          button("Confirm replacement", confirm, "primary")),
+      ].filter(Boolean));
+      heading.focus();
+    });
+    container.append(form);
+    return container;
+  }, true);
+  if (done) { toast("Schedule replaced."); onDone(); }
+}
+
 // timerDetailPage shows one timer on its own page (#/timers/<id>): a back
 // link, the timer's title as the heading, its status and schedule facts, the
 // full reminder text (the list cuts it to one line) and, for a scheduled
-// send, the whole message. Cancel sits far left in the card foot as a ghost
-// danger button and is confirmed; a failed cancel stays as an inline notice.
+// send, the whole message with its delivery state. Cancel sits far left in
+// the card foot as a ghost danger button and is confirmed; Edit or
+// reschedule sits right for a send that allows it; a failed action stays as
+// an inline notice.
 async function timerDetailPage(root, id) {
   const page = h("div", { class: "page" });
   root.replaceChildren(page);
@@ -818,24 +862,40 @@ async function timerDetailPage(root, id) {
     location.hash = "#/timers";
   };
   const canCancel = t.scheduled_send ? !!t.scheduled_send.can_cancel : t.status === "pending";
+  const canEdit = !!(t.scheduled_send && t.scheduled_send.can_edit);
+  // showErr keeps a failed action visible next to the button that caused it.
+  const showErr = (msg) => { errBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, msg)); errBox.hidden = false; };
   const when = t.status === "pending" ? "Next run" : t.status === "cancelled" ? "Was scheduled for" : "Last run";
   const facts = [
     ["Schedule", repeatText(t.every_seconds)],
     [when, whenText(t.run_at)],
     ...(t.detail ? [["Note", detailText[t.detail] || "Check the timer outcome before taking further action."]] : []),
   ];
+  const state = timerStateOf(t);
   const head = pageHead(t.title || "Timer",
-    t.status === "pending" ? "Scheduled to run " + whenText(t.run_at) + "." : (statusLabel[t.status] || "Unknown status") + ".", null);
+    t.status === "pending" ? "Scheduled to run " + whenText(t.run_at) + "." : state[0] + ".", null);
+  const send = t.scheduled_send;
   page.replaceChildren(back, head, card({
-    title: t.scheduled_send ? "Scheduled message" : t.reminder ? "Reminder" : "Timer",
-    status: pill(statusLabel[t.status] || "Unknown status", statusKind[t.status] || ""),
+    title: send ? "Scheduled message" : t.reminder ? "Reminder" : "Timer",
+    status: pill(state[0], state[1]),
     body: [
       errBox,
       settingsFacts(facts),
-      t.scheduled_send ? scheduleDetails(t, t.scheduled_send) : null,
+      send ? [
+        scheduleDetails(t, send),
+        send.reason ? h("p", { class: "notice " + (send.state === "failed" ? "bad" : "warn") }, send.reason) : null,
+        send.state === "held" ? h("p", {}, h("a", { href: "#/review" }, "Review held message"), " or ", h("a", { href: "#/contacts" }, "manage contacts")) : null,
+        send.state === "failed" && (t.detail === "account" || t.detail === "approval") ? h("p", {}, h("a", { href: "#/settings/channels" }, "Review channel settings")) : null,
+        send.state === "failed" && t.detail === "recipient" ? h("p", {}, h("a", { href: "#/contacts" }, "Review contacts")) : null,
+        send.latest ? h("p", {}, "Previous occurrence: " + whenText(send.latest.run_at) + " — " + (sendLabel[send.latest.status] || "Outcome unknown") + ".") : null,
+      ] : null,
       t.reminder ? h("pre", { class: "msg-text" }, t.reminder) : null,
     ],
-    foot: canCancel ? [button("Cancel timer", cancel, "ghost danger"), h("span", { class: "spacer" })] : null,
+    foot: (canCancel || canEdit) ? [
+      canCancel ? button("Cancel timer", cancel, "ghost danger") : null,
+      h("span", { class: "spacer" }),
+      canEdit ? button("Edit or reschedule", () => editSchedule(t, () => { location.hash = "#/timers"; }, showErr), "primary") : null,
+    ].filter(Boolean) : null,
   }));
   return () => {};
 }

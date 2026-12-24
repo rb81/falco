@@ -307,23 +307,26 @@ async function searchTab(box) {
     return card({ title: "Index status", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 
-  // piecesSection breaks the embedded pieces down by source as one neat table
-  // under its own section head, so sources like the bundled help files are
-  // visible instead of folded into an aggregate row. Each fact gets its own
-  // column; the Waiting and Failed columns appear only when a row needs them.
-  // It is null when there is nothing to break down.
+  // piecesSection breaks the embedded pieces down by source as one read-only
+  // table flush inside its own card (the simple-table variant), so it follows
+  // the same shape as every other facts table. Each count gets its own column:
+  // pieces in total, embedded, and — only when a row needs them — waiting and
+  // failed, so a "10 of 10" never hides inside one cell. It is null when there
+  // is nothing to break down.
   function piecesSection() {
     const rows = d.pieces_by_kind || [];
     if (!rows.length) return null;
     const cols = [
       { label: "Source", cls: "main", cell: (k) => searchSourceLabels[k.kind] || k.kind },
-      { label: "Embedded", cls: "num", cell: (k) => k.done + " of " + k.total },
+      { label: "Pieces", cls: "num", cell: (k) => String(k.total) },
+      { label: "Embedded", cls: "num", cell: (k) => String(k.done) },
     ];
     if (rows.some((k) => k.pending)) cols.push({ label: "Waiting", cls: "num", cell: (k) => String(k.pending || 0) });
     if (rows.some((k) => k.failed)) cols.push({ label: "Failed", cls: "num", cell: (k) => String(k.failed || 0) });
-    return h("section", { class: "section" },
-      sectionHead("Pieces by source", "How much of each kind of content is embedded for search by meaning."),
-      dataTable(cols, rows, { caption: "Pieces by source", pageSize: SETTINGS_PAGE }));
+    return card({ title: "Pieces by source",
+      hint: "How much of each kind of content is embedded for search by meaning.",
+      flush: true,
+      body: [dataTable(cols, rows, { caption: "Pieces by source", pageSize: SETTINGS_PAGE })] });
   }
 
   // speedCard sets how many processor threads indexing may use.

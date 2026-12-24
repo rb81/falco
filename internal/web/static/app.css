@@ -200,11 +200,25 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
 .toolbar .grow { flex: 1 1 240px; }
 .toolbar .select { min-width: 200px; }
+/* A toolbar that stacks two rows: the search and its main choice on the
+   first row, the remaining filters under it. Include choices and filters
+   never squeeze the search box or wrap in the middle of a control. */
+.toolbar.cols { flex-direction: column; align-items: stretch; }
+.toolbar-row { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; }
+.toolbar-row .grow { flex: 1 1 240px; }
 .card-body > .toolbar { padding: 0; background: none; border: 0; }
 /* The Files page folder path: its own encapsulated bar in the same well style
    as .toolbar. It sits inside the list's stack, so the stack's gap spaces it
-   and it carries no margin of its own. */
+   and it carries no margin of its own. The steps are quiet links with a
+   chevron spacer between them, not buttons; only the current folder is plain
+   text, marked for screen readers with aria-current. */
 .crumbs { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
+.crumbs ol { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); list-style: none; margin: 0; padding: 0; }
+.crumbs li { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; }
+.crumb-link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; border-radius: var(--r-1); overflow-wrap: anywhere; text-align: left; }
+.crumb-link:hover { text-decoration: underline; }
+.crumb-here { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.crumb-sep { display: inline-flex; color: var(--muted); flex: none; }
 .table .select { min-width: 160px; }
 input[type=text], input[type=password], input[type=url], input[type=number], input[type=search], textarea, .select-btn {
   width: 100%; min-height: 36px; padding: 0 var(--s3); border: 1px solid var(--control); border-radius: var(--r-2); background: var(--surface); }
@@ -325,14 +339,17 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .page { width: 100%; max-width: var(--page-w); margin: 0 auto; padding: var(--s5) var(--s5) var(--s6); display: flex; flex-direction: column; gap: var(--s5); }
 .page > :empty { display: none; }
 .page-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s2) var(--s4); }
-.page-head > div { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+/* Only the title block is a column; the action keeps its own layout (a row of
+   buttons stays a row) and stays pinned right on the same line, because the
+   title block's flex basis is small enough to share the line and then grows. */
+.page-head > div:first-child { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; flex: 1 1 320px; }
 .section { display: flex; flex-direction: column; gap: var(--s3); }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); }
-.section-head > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.section-head > div:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 240px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-3); display: flex; flex-direction: column; min-width: 0; }
 .card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s2) var(--s4); padding: var(--s5) var(--s5) 0; }
 .card-head:last-child { padding-bottom: var(--s5); }
-.card-head > div:first-child { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+.card-head > div:first-child { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; flex: 1 1 240px; }
 .card-head h3 { overflow-wrap: anywhere; }
 .card-head .hint { margin: 0; }
 .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
@@ -342,11 +359,22 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .card-foot .spacer { flex: 1; }
 .card-foot > .row { flex: 1; }
 .card-head + .card-foot { margin-top: var(--s4); }
-/* The shared save bar of a form that spans several cards: a raised, bordered
-   bar directly under the last card of the form, so it is unmistakable which
-   cards its button saves. */
-.form-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); padding: var(--s3) var(--s5); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
-.form-foot .spacer { flex: 1; }
+/* A slot inside a card foot whose children take part in the foot's own
+   layout, so a page can rebuild the foot's buttons in place as state changes. */
+.foot-slot { display: contents; }
+/* The usage chart: one column per day over the past 30 days, tokens in and
+   out stacked and scaled to the busiest day, with a worded legend. */
+.usage-chart { display: flex; align-items: flex-end; gap: var(--s1); height: calc(var(--s6) * 4); border-bottom: 1px solid var(--line); padding-top: var(--s2); }
+.usage-day { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; }
+.usage-bar { border-radius: var(--r-1) var(--r-1) 0 0; }
+.usage-bar-in { background: var(--accent); }
+.usage-bar-out { background: var(--ok-solid); }
+.usage-legend { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); }
+.usage-key { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--muted); }
+.usage-swatch { width: var(--s3); height: var(--s3); border-radius: var(--r-1); flex: none; }
+.usage-swatch-in { background: var(--accent); }
+.usage-swatch-out { background: var(--ok-solid); }
+.usage-axis { display: flex; justify-content: space-between; gap: var(--s3); font-size: var(--t-xs); color: var(--muted); }
 .card.flush > .card-body { padding: var(--s4) 0 0; gap: 0; }
 .card.flush > .card-body > .table-wrap { border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-3) var(--r-3); }
 .card.flush > .card-head + .card-body { padding-top: var(--s4); }
@@ -385,6 +413,9 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .table .col-main a { color: var(--text); text-decoration: none; }
 .table .col-main a:hover { text-decoration: underline; }
 .table .col-text { max-width: 0; width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+/* A cell that wraps its text instead of cutting it, for long reference text
+   such as a plugin's permissions that must stay readable in full. */
+.table .col-wrap { white-space: normal; overflow-wrap: anywhere; }
 .table .col-muted { color: var(--muted); }
 .table .col-num { font-variant-numeric: tabular-nums; color: var(--muted); }
 .table th.col-actions, .table td.col-actions { text-align: right; width: 1%; }
@@ -630,9 +661,6 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
   .card-foot { flex-direction: column-reverse; align-items: stretch; }
   .card-foot .btn { width: 100%; }
   .card-foot .spacer { display: none; }
-  .form-foot { flex-direction: column-reverse; align-items: stretch; }
-  .form-foot .btn { width: 100%; }
-  .form-foot .spacer { display: none; }
   .setting { align-items: flex-start; }
 }
 @media (max-width: 479px) {

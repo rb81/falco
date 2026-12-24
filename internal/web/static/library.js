@@ -4,9 +4,8 @@
 // on a small line underneath, its status, its size, where it is used (read-only
 // chips) and one menu holding all its actions. A drop zone adds files, a search
 // card looks through all files by keyword or meaning, and the Files section
-// keeps the count as a neutral badge in its head, shows the quota as facts
-// above the table and pages the list one server page at a time. libTable,
-// libNotices, libTags and libUploaded are shared with the workspace settings,
+// keeps the count as a neutral badge and the quota in its head's hint line and
+// pages the list one server page at a time. libTable, libNotices, libTags and libUploaded are shared with the workspace settings,
 // which lists one workspace's files. Components and spacing follow
 // docs/design-language.md.
 "use strict";
@@ -180,10 +179,12 @@ function libTable(files, opts) {
 }
 
 // libFilesHead draws the Files section head: the title with the number of
-// files as a neutral .count badge beside it. The word "file" is screen-reader
-// only, so the count never floats as bare text next to the heading.
-function libFilesHead(total) {
-  const head = sectionHead("Files");
+// files as a neutral .count badge beside it, and the quota as the head's one
+// quiet hint line, so no facts float bare between the head and the table. The
+// word "file" is screen-reader only, so the count never floats as bare text
+// next to the heading.
+function libFilesHead(total, data) {
+  const head = sectionHead("Files", libSize(data.bytes) + " of " + libSize(data.quota) + " used · files up to " + libSize(data.max_file_bytes));
   head.querySelector("h2").append(h("span", { class: "count" },
     total.toLocaleString(), h("span", { class: "sr-only" }, total === 1 ? " file" : " files")));
   return head;
@@ -301,10 +302,10 @@ async function libraryView(root) {
     drawList();
   }
 
-  // drawList draws the Files heading with the count, the quota facts, at most
-  // one notice about problem files and the table of files, or the empty state.
+  // drawList draws the Files heading with the count and the quota, at most one
+  // notice about problem files and the table of files, or the empty state.
   function drawList() {
-    filesHead.replaceWith(filesHead = libFilesHead(data.files_total));
+    filesHead.replaceWith(filesHead = libFilesHead(data.files_total, data));
     if (!data.files.length) {
       filesBox.replaceChildren(emptyCard("library", "No files yet", "Files you add appear here, with whether they are ready to search.", null));
       return;
@@ -314,10 +315,6 @@ async function libraryView(root) {
     pages.set(page, (from + 1) + "–" + (from + data.files.length) + " of " + matching(), from + data.files.length < matching());
     table.append(pages.el);
     const parts = [
-      settingsFacts([
-        ["Space used", libSize(data.bytes) + " of " + libSize(data.quota)],
-        ["File size limit", libSize(data.max_file_bytes)],
-      ]),
       ...libNotices(data.files),
       table,
     ];

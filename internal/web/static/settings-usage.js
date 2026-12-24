@@ -1,11 +1,45 @@
 // Falco web UI: the Usage tab of the settings screen. It shows model calls,
-// tokens, estimated cost and tool calls for the agent and for each worker.
-// Costs are estimates from public prices matched by model name. A worker row
-// opens that worker's task page.
+// tokens, estimated cost and tool calls for the agent and for each worker, with
+// a chart of the tokens used per day over the past 30 days at the top. Costs
+// are estimates from public prices matched by model name. A worker row opens
+// that worker's task page.
 "use strict";
 
 // usageCost writes a cost cell: an amount, or a dash when no price is known.
 function usageCost(x) { return x == null ? "–" : fmtMoney(x); }
+
+// usageChart draws the past 30 days as one column per day, tokens in and out
+// stacked and scaled to the busiest day. Days without calls keep an empty
+// column, so the axis stays honest. Every column carries its day's numbers as
+// a tooltip and an accessible name, and a worded legend names the two colours,
+// so the chart never relies on colour alone.
+function usageChart(daily) {
+  const byDay = new Map((daily || []).map((x) => [x.day, x]));
+  const days = [];
+  const now = new Date();
+  for (let i = 29; i >= 0; i--) {
+    const date = new Date(now.getTime() - i * 86400000);
+    const key = date.toISOString().slice(0, 10);
+    days.push({ date, x: byDay.get(key) || { day: key, calls: 0, input_tokens: 0, output_tokens: 0 } });
+  }
+  const max = Math.max(1, ...days.map((d) => d.x.input_tokens + d.x.output_tokens));
+  const cols = days.map((d) => {
+    const x = d.x;
+    const words = x.day + ": " + x.calls + (x.calls === 1 ? " call, " : " calls, ")
+      + fmtTokens(x.input_tokens) + " tokens in, " + fmtTokens(x.output_tokens) + " out";
+    return h("div", { class: "usage-day", role: "img", "aria-label": words, title: words },
+      h("div", { class: "usage-bar usage-bar-out", style: "height: " + (100 * x.output_tokens / max) + "%" }),
+      h("div", { class: "usage-bar usage-bar-in", style: "height: " + (100 * x.input_tokens / max) + "%" }));
+  });
+  const short = (date) => date.toLocaleDateString([], { month: "short", day: "numeric" });
+  return h("div", { class: "stack" },
+    h("p", { class: "hint" }, "Tokens per day over the past 30 days."),
+    h("div", { class: "usage-chart", role: "group", "aria-label": "Tokens used per day over the past 30 days" }, cols),
+    h("div", { class: "usage-axis" }, h("span", {}, short(days[0].date)), h("span", {}, "Today")),
+    h("div", { class: "usage-legend" },
+      h("span", { class: "usage-key" }, h("span", { class: "usage-swatch usage-swatch-in", "aria-hidden": "true" }), "Tokens in"),
+      h("span", { class: "usage-key" }, h("span", { class: "usage-swatch usage-swatch-out", "aria-hidden": "true" }), "Tokens out")));
+}
 
 // usageTable lists one row per actor. withTools adds the Tool calls column
 // (the agent's tool calls are not broken down by model, so its table omits it).
@@ -31,7 +65,7 @@ async function usageTab(box) {
   const sum = (k) => (d.agent[k] || 0) + workers.reduce((n, w) => n + (w[k] || 0), 0);
   const cards = [card({ title: "Overview",
     help: "Every model call since this was first recorded. Costs are estimates from public prices matched by model name; a model with no known price is not counted in the cost.",
-    body: [settingsFacts([
+    body: [(d.daily || []).length ? usageChart(d.daily) : null, settingsFacts([
       ["Total calls", String(sum("calls"))],
       ["Tokens", fmtTokens(sum("input_tokens")) + " in / " + fmtTokens(sum("output_tokens")) + " out"],
       ["Agent tool calls", String(d.agent.tool_calls || 0)],

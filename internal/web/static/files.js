@@ -1,8 +1,9 @@
 // Falco web UI: owner file browsing for remote file accounts. The folder path
 // is its own encapsulated bar above the list, in the same well style as the
-// toolbar, and each file row carries one actions menu like the Library's:
-// Download, Move or rename when the account allows it, Delete last and
-// confirmed. Components and spacing follow docs/design-language.md.
+// toolbar, with quiet link steps and chevron spacers between them; each file
+// row carries one actions menu like the Library's: Download, Move or rename
+// when the account allows it, Delete last and confirmed. Components and
+// spacing follow docs/design-language.md.
 "use strict";
 
 // FILES_PAGE is how many entries one browse page holds.
@@ -228,15 +229,24 @@ async function filesView(root) {
       folder = item.id; cursor = ""; history = []; focusList = true;
       browse();
     };
-    const back = button("Root", () => { folder = ""; cursor = ""; history = []; crumbs = []; focusList = true; browse(); }, "small ghost");
-    const trail = [back];
+    // The breadcrumb trail: quiet links with a chevron spacer between the
+    // steps, not hover-effect buttons. The current folder is plain text marked
+    // aria-current; every earlier step and Root are link-styled buttons that
+    // jump back to that folder.
+    const goRoot = () => { folder = ""; cursor = ""; history = []; crumbs = []; focusList = true; browse(); };
+    const steps = [{ label: "Root", go: goRoot }];
     crumbs.forEach((crumb, i) => {
-      const current = i === crumbs.length - 1;
-      trail.push(current ? h("span", { "aria-current": "location" }, crumb.name)
-        : button(crumb.name, () => {
+      steps.push({
+        label: crumb.name,
+        go: i === crumbs.length - 1 ? null : () => {
           folder = crumbs[i + 1].id; crumbs = crumbs.slice(0, i + 1); cursor = ""; history = []; focusList = true; browse();
-        }, "small ghost"));
+        },
+      });
     });
+    const trail = h("ol", {}, steps.map((s, i) => h("li", {},
+      i ? h("span", { class: "crumb-sep", "aria-hidden": "true" }, icon("next")) : null,
+      s.go ? h("button", { type: "button", class: "crumb-link", onclick: s.go }, s.label)
+        : h("span", { class: "crumb-here", "aria-current": "location" }, s.label))));
     const entries = result.data.items || [];
     const rows = entries.length ? dataTable([
       { label: "Name", cls: "main", cell: (item) => item.kind === "folder"

@@ -34,6 +34,39 @@ type Overview struct {
 	WorkersTotal int         `json:"workers_total"`
 }
 
+// DayUse is one day's totals across the agent and every worker. Day is the UTC
+// date (YYYY-MM-DD), matching the day buckets the usage chart shows.
+type DayUse struct {
+	Day    string `json:"day"`
+	Calls  int64  `json:"calls"`
+	Input  int64  `json:"input_tokens"`
+	Output int64  `json:"output_tokens"`
+}
+
+// Daily returns the per-day totals of the last days days, oldest first. Days
+// without a call are omitted; the caller fills the gaps. days <= 0 means 30.
+func (s *Store) Daily(ctx context.Context, days int) ([]DayUse, error) {
+	if days <= 0 {
+		days = 30
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(created_at, 1, 10) AS day, COUNT(*), SUM(input_tokens), SUM(output_tokens)
+		FROM model_usage WHERE substr(created_at, 1, 10) >= date('now', '-' || ? || ' days')
+		GROUP BY day ORDER BY day`, days)
+	if err != nil {
+		return nil, fmt.Errorf("read daily usage: %w", err)
+	}
+	defer rows.Close()
+	out := []DayUse{}
+	for rows.Next() {
+		var d DayUse
+		if err := rows.Scan(&d.Day, &d.Calls, &d.Input, &d.Output); err != nil {
+			return nil, fmt.Errorf("read daily usage: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // Overview totals use for the agent (all conversations) and for each worker.
 func (s *Store) Overview(ctx context.Context) (Overview, error) {
 	out := Overview{Agent: Party{Models: []ModelUse{}}, Workers: []WorkerUse{}}

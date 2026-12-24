@@ -322,7 +322,8 @@ async function groupsView(root, ownerZone) {
     h("div", { class: "page" },
       pageHead("To-dos", "Personal task groups you and the chat agent plan in. Separate from worker Tasks and Timers.", newBtn),
       h("div", { class: "toolbar", role: "group", "aria-label": "Group filters" },
-        h("div", { class: "grow" }, qInput), archSelect.el),
+        h("div", { class: "grow" }, field("Search groups", qInput)),
+        field("Show", archSelect.el)),
       status, errBox, listBox, pager.el));
   await load();
   return () => { /* no timers on this view */ };
@@ -518,24 +519,27 @@ async function groupDetailView(root, gid, ownerZone) {
   }
 
   // renderHead draws the page head — the group's name as the title, a one-line
-  // lede, the one main action — then the archived notice directly under it (a
-  // notice that describes the page sits above the toolbar), then the Tasks
-  // section head with the task count as a .count badge and the group's own
-  // actions. It runs after every load so the name, description, count and
-  // archive state stay current.
+  // lede and the actions: the group's own Archive (or Restore) and Edit group
+  // beside the one main action, New task, which stays last as the primary.
+  // Under it sits the archived notice directly under the head (a notice that
+  // describes the page sits above the toolbar), then the Tasks section head
+  // with the task count as a .count badge. It runs after every load so the
+  // name, description, count and archive state stay current.
   function renderHead() {
     if (!group) { headBox.replaceChildren(); return; }
-    const tasksHead = sectionHead("Tasks", null, h("div", { class: "row" },
-      button("Edit group", async () => { if (await groupDialog(group)) load(); }, "small ghost"),
+    const actions = h("div", { class: "row" },
       group.archived
-        ? button("Restore group", () => archiveRestoreGroup(true), "small")
-        : button("Archive group", () => archiveRestoreGroup(false), "small ghost danger")));
+        ? button("Restore group", () => archiveRestoreGroup(true), "ghost")
+        : button("Archive group", () => archiveRestoreGroup(false), "ghost danger"),
+      button("Edit group", async () => { if (await groupDialog(group)) load(); }, ""),
+      newBtn);
+    const tasksHead = sectionHead("Tasks");
     tasksHead.querySelector("h2").append(h("span", { class: "count" },
       String(total), h("span", { class: "sr-only" }, total === 1 ? " task" : " tasks")));
     // Native replaceChildren renders a null child as the text "null", so the
     // conditional archived notice is filtered out of the child list instead.
     headBox.replaceChildren(...[
-      pageHead(group.name, group.description || "Tasks in this group.", newBtn),
+      pageHead(group.name, group.description || "Tasks in this group.", actions),
       group.archived
         ? h("p", { class: "notice warn" }, "This group is archived: its tasks are hidden from the active list and search. Restore the group to bring everything back; nothing was deleted.")
         : null,
@@ -655,12 +659,14 @@ async function groupDetailView(root, gid, ownerZone) {
     h("div", { class: "page" },
       backLink(),
       headBox,
-      h("div", { class: "toolbar", role: "group", "aria-label": "Task filters" },
-        h("div", { class: "grow" }, field("Search tasks", qInput)),
-        field("Status", statusSelect.el),
-        field("Owner", ownerCombo.el),
-        field("Priority", prioritySelect.el),
-        field("Show", archSelect.el)),
+      h("div", { class: "toolbar cols", role: "group", "aria-label": "Task filters" },
+        h("div", { class: "toolbar-row" },
+          h("div", { class: "grow" }, field("Search tasks", qInput)),
+          field("Show", archSelect.el)),
+        h("div", { class: "toolbar-row" },
+          field("Status", statusSelect.el),
+          field("Owner", ownerCombo.el),
+          field("Priority", prioritySelect.el))),
       selBar,
       status, errBox, listBox, pager.el));
 

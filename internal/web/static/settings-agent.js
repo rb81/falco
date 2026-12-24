@@ -2,10 +2,12 @@
 "use strict";
 
 // agentTab edits the agent's name, description, personality and general instructions.
-// The cards share one form with one save bar at the bottom, so it is clear that
-// "Save changes" saves every card on the page (the server saves all texts in
-// one transaction and accepts no partial update). Explanations sit in help
-// tooltips beside the labels, keeping the form scannable.
+// One card holds the whole profile: Identity, Behaviour and Time and place are
+// bordered groups inside it (the .group pattern), and the single Save changes
+// sits in the card's own foot, so it is unmistakable that one save keeps every
+// group in step (the server saves all texts in one transaction and accepts no
+// partial update). Explanations sit in help tooltips beside the labels,
+// keeping the form scannable.
 async function agentTab(box) {
   const d = await loadOr(box, "/api/instructions");
   if (!d) return;
@@ -23,19 +25,22 @@ async function agentTab(box) {
   loadOr(h("div"), "/api/places").then((p) => { if (p) loc.setOptions(p.places.map((x) => ({ value: x, label: x }))); });
   const out = slotEl();
   const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
-  const form = h("form", { class: "stack-lg" },
-    card({ title: "Identity",
-      body: [field("Name", name, { help: "Shown in the chat. The agent also uses it to introduce itself." }),
-        field("Description", desc, { help: "What this agent is for. It is shown to you and passed to the agent as background." })] }),
-    card({ title: "Behaviour",
-      body: [field("Personality", pers, { help: "How it should sound, for example brief and direct, or warm and detailed." }),
-        field("Standing rules", gen, { help: "Things it should always or never do, for example “Ask before deleting anything”." })] }),
-    card({ title: "Time and place",
-      body: [h("div", { class: "form-grid" },
-        field("Timezone", tz.el, { help: "A name such as Europe/London, sent with every request so “today” means the right thing. Starts as your browser’s zone." }),
-        field("Location", loc.el, { help: "Optional. Pick a place from the list or type your own; a city and country help with searches and local questions." }))] }),
-    out,
-    h("div", { class: "form-foot" }, save));
+  const form = h("form", {},
+    card({ title: "Your agent",
+      hint: "Name, behaviour, time and place save together with one Save changes.",
+      body: [
+        h("fieldset", { class: "group" }, h("legend", {}, "Identity"),
+          field("Name", name, { help: "Shown in the chat. The agent also uses it to introduce itself." }),
+          field("Description", desc, { help: "What this agent is for. It is shown to you and passed to the agent as background." })),
+        h("fieldset", { class: "group" }, h("legend", {}, "Behaviour"),
+          field("Personality", pers, { help: "How it should sound, for example brief and direct, or warm and detailed." }),
+          field("Standing rules", gen, { help: "Things it should always or never do, for example “Ask before deleting anything”." })),
+        h("fieldset", { class: "group" }, h("legend", {}, "Time and place"),
+          h("div", { class: "form-grid" },
+            field("Timezone", tz.el, { help: "A name such as Europe/London, sent with every request so “today” means the right thing. Starts as your browser’s zone." }),
+            field("Location", loc.el, { help: "Optional. Pick a place from the list or type your own; a city and country help with searches and local questions." }))),
+        out],
+      foot: [save] }));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const r = await busy(save, "Saving…", () => api("PUT", "/api/instructions", {

@@ -332,13 +332,15 @@ function safeRepo(url) {
 }
 
 // reviewTable shows what the plugin asks to use as a table. High risk rows are
-// tinted and every risk is also written in words.
+// tinted and every risk is also written in words. The detail wraps instead of
+// running off the screen: a long destination or header list must stay readable
+// in full, so this read-only table cuts nothing.
 function reviewTable(rows) {
   const kinds = { high: "bad", medium: "warn" };
   const words = { high: "High risk", medium: "Medium risk", low: "Low risk" };
   const t = dataTable([
     { label: "Kind", cls: "main", cell: (r) => r.kind },
-    { label: "Detail", cell: (r) => r.detail },
+    { label: "Detail", cls: "wrap", cell: (r) => r.detail },
     { label: "Risk", cell: (r) => pill(words[r.risk] || "Unknown risk", kinds[r.risk] || "") },
   ], rows, { caption: "What the plugin asks to use" });
   t.querySelectorAll("tbody tr").forEach((tr, i) => { if (rows[i].risk === "high") tr.classList.add("risk-high"); });
