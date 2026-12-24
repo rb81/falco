@@ -30,15 +30,22 @@ const SYSTEM_TABS = [
 // is generic: its forms come from the settings each plugin declares.
 const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab, storage: fileAccountsTab };
 
+// PAGE_DETAILS is the details-page builder of each layout that has one: a row
+// of the list opens #/settings/<tab>/<id> and the builder draws that record.
+// The builder gets the box, the address part, the adapter's page description
+// and, for the accounts layout, the list configuration.
+const PAGE_DETAILS = { tools: toolServerPage, accounts: accountPage, storage: fileAccountPage };
+
 // adapterTab turns a page the server describes into a tab. Its notices show at
 // the top (the accounts layout also keeps them current as accounts change).
 function adapterTab(page) {
+  // cfg is the configuration the accounts layout draws its list and its
+  // details pages from; the other layouts do not use it.
+  const cfg = page.layout === "accounts" ? { id: page.id, url: "/api/" + page.id, list: page.id, noun: page.noun, article: /^[aeiou]/.test(page.noun) ? "an" : "a",
+    title: page.heading, hint: page.hint, empty: page.empty, removeNote: page.remove_note, group: page.grouped, testPrompt: page.check_by_message,
+    checkUnavailable: page.check_unavailable, notices: page.notices, icon: page.icon } : null;
   const build = async (box) => {
-    if (page.layout === "accounts") {
-      return accountsTab(box, { id: page.id, url: "/api/" + page.id, list: page.id, noun: page.noun, article: /^[aeiou]/.test(page.noun) ? "an" : "a",
-        title: page.heading, hint: page.hint, empty: page.empty, removeNote: page.remove_note, group: page.grouped, testPrompt: page.check_by_message,
-        checkUnavailable: page.check_unavailable, notices: page.notices, icon: page.icon });
-    }
+    if (cfg) return accountsTab(box, cfg);
     const draw = PAGE_LAYOUTS[page.layout];
     if (!draw) { box.replaceChildren(errorNote("This page cannot be shown by this version of Falco.")); return; }
     const body = h("div", {});
@@ -48,7 +55,8 @@ function adapterTab(page) {
     box.replaceChildren(!ownNotices && page.notices.length ? h("div", { class: "stack-lg" }, noticeEls(page.notices), body) : body);
     return draw(body, page);
   };
-  return { id: page.id, label: page.title, icon: page.icon, lede: page.lede, build, raw: page.raw };
+  const detail = PAGE_DETAILS[page.layout] ? (body, sub) => PAGE_DETAILS[page.layout](body, sub, page, cfg) : null;
+  return { id: page.id, label: page.title, icon: page.icon, lede: page.lede, build, detail, raw: page.raw };
 }
 
 // settingsTabs lists the tabs in order, with the group each belongs to.
@@ -63,7 +71,8 @@ let settingsRefreshTabs = async () => {};
 
 // settingsView builds the tabbed settings screen into root. tabId picks the open
 // tab. sub is an optional third address part (#/settings/<tab>/<sub>) for a tab
-// that has a detail page, such as one plugin; the tab's own title stays on top.
+// that has a detail page, such as one plugin, tool server or account; the tab's
+// own title stays on top.
 async function settingsView(root, tabId, sub) {
   const pagesReply = await api("GET", "/api/adapters");
   let tabs = settingsTabs(pagesReply.ok ? pagesReply.data.adapters || [] : []);

@@ -86,7 +86,7 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   await w.providersTab(mbox);
   const cards = [...mbox.querySelectorAll(".card")];
   const main = cards.find((c) => /Main/.test(text(c)));
-  check(main && /Endpoint\s*api\.example\.com/.test(text(main)) && /API key\s*Saved/.test(text(main)) && /Update available/.test(text(main)) &&
+  check(main && /Endpoint\s*https:\/\/api\.example\.com\/v1/.test(text(main)) && /API key\s*Saved/.test(text(main)) && /Update available/.test(text(main)) &&
     ["Update", "Change key", "Remove"].every((t) => btns(main).includes(t)) && !btns(main).includes("Turn off") &&
     main.querySelector("[role=switch]") && /Connected providers/.test(text(mbox)),
   "provider card has facts, update pill, foot actions and an Enabled switch");

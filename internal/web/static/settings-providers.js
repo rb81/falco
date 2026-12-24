@@ -39,7 +39,9 @@ async function providersTab(box) {
         render();
       }, ["Off", "On"]);
       const keySet = p.configured_secrets && p.configured_secrets.length;
-      const url = p.settings && p.settings.base_url ? hostOf(p.settings.base_url) : "";
+      // The Endpoint fact shows the full address, not just the host: two
+      // providers on one host can still differ by path.
+      const url = (p.settings && p.settings.base_url) || "";
       return card({
         title: p.name,
         status: [pill(p.enabled ? "Enabled" : "Off", p.enabled ? "ok" : ""), updatePill(p)],

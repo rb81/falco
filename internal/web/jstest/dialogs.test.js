@@ -30,7 +30,7 @@ const document = {
 };
 document.activeElement = document.body; // pagerBar hands focus to a pager button
 const ctx = vm.createContext({ document, Node: Element, URLSearchParams });
-for (const name of ["ui.js", "ui-components.js", "ui-dialogs.js", "files.js", "settings-accounts.js"]) {
+for (const name of ["ui.js", "ui-components.js", "ui-dialogs.js", "files.js", "settings-common.js", "settings-accounts.js"]) {
   const file = path.join(__dirname, "..", "static", name);
   vm.runInContext(fs.readFileSync(file, "utf8"), ctx, { filename: name });
 }
@@ -127,13 +127,24 @@ function currentDialog(label) {
   ctx.field = () => ctx.h("div", {});
   ctx.settingsFacts = () => null;
   ctx.dataPanel = () => null;
+  // menuButton stub: the real one needs the popup module and a live DOM, which
+  // this stub document does not have (popup.test.js and the jsdom tests cover
+  // it). It renders the trigger and one button per item, so the tests below
+  // press the same actions a row menu offers. The accounts list keeps its
+  // Remove action in the row menu since the list became a table.
+  ctx.menuButton = (iconName, label, items) => ctx.h("span", { class: "menu-wrap" },
+    ctx.h("button", { type: "button", "aria-haspopup": "menu", "aria-label": label }),
+    items.map((item) => ctx.h("button", { type: "button", role: "menuitem", class: item.danger ? "danger" : "", onclick: item.onclick }, item.label)));
   const box = ctx.h("div", {});
   await ctx.accountsTab(box, { id: "file-accounts", url: "/api/file-accounts", list: "accounts", noun: "file account", article: "a" });
-  pending = labelled(box, "Remove").click();
+  // The list is a table now; Remove lives in the row's menu, last and confirmed.
+  const removeItem = buttons(box).find((button) => button.attributes.role === "menuitem" && text(button) === "Remove file account");
+  assert.ok(removeItem, "missing Remove menu item in the account row");
+  pending = removeItem.click();
   currentDialog("Remove").cancel.click();
   await pending;
   assert.ok(!calls.some((call) => call.startsWith("DELETE ")));
-  pending = labelled(box, "Remove").click();
+  pending = removeItem.click();
   currentDialog("Remove").confirm.click();
   await pending;
   assert.ok(calls.includes("DELETE /api/file-accounts/account"));
@@ -146,13 +157,6 @@ function currentDialog(label) {
   ctx.errorNote = (message) => ctx.h("p", {}, message);
   ctx.failIn = (slot, message) => ctx.setSlot(slot, ctx.errorNote(message));
   ctx.toast = () => {};
-  // menuButton stub: the real one needs the popup module and a live DOM, which
-  // this stub document does not have (popup.test.js and the jsdom tests cover
-  // it). It renders the trigger and one button per item, so the tests below
-  // press the same actions a row menu offers.
-  ctx.menuButton = (iconName, label, items) => ctx.h("span", { class: "menu-wrap" },
-    ctx.h("button", { type: "button", "aria-haspopup": "menu", "aria-label": label }),
-    items.map((item) => ctx.h("button", { type: "button", role: "menuitem", class: item.danger ? "danger" : "", onclick: item.onclick }, item.label)));
   ctx.api = async (method, url, body) => {
     if (url === "/api/file-accounts") return { ok: true, data: { "file-accounts": [{ id: "one", name: "One", enabled: true, access, owner_upload_available: uploadAvailable }] } };
     if (method === "GET" && url.includes("/browse?")) {

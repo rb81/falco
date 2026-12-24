@@ -1,92 +1,89 @@
 // Falco web UI: the account list page. Any adapter whose page layout is
 // "accounts" (calendars and channels today) is drawn here, from the page the
 // server describes in GET /api/adapters and the settings each plugin declares.
-// No adapter or plugin is named in this file.
+// No adapter or plugin is named in this file. The accounts are one neat table
+// (one per plugin section when the adapter groups them); clicking a row opens
+// the account's own page (#/settings/<tab>/<id>), which carries the account's
+// card: its settings, test, OAuth and invitation rows.
 "use strict";
 
-// accountsTab lists accounts of one adapter. Each account has an access level (set by
-// you) that decides what the agent may do with it; choosing the level is the
-// approval, so there is no per-tool review here. The account form is built from
-// the settings the chosen plugin declares, so no provider is hard-coded here.
-async function accountsTab(box, cfg) {
-  let data = await loadOr(box, cfg.url);
-  if (!data) return;
-  let gone = false;
-  let notes = cfg.notices || [];
-  // pageNote sits above the list and carries a failed reload, so a refresh
-  // problem never blanks the accounts that are already on screen.
-  const pageNote = slotEl();
-  // emptyIcon is the icon the page config gives this adapter's empty states.
-  const emptyIcon = cfg.icon || "userplus";
+// ENUM_WORDS gives the values a plugin declares for a choice setting in human
+// words, so a stored value never shows raw next to its label (a fact reading
+// "How strict to be with new mail: undetermined" is machine output, not
+// copy). Plugin metadata cannot declare option labels yet, so the words live
+// here; a value missing from the table is humanised rather than shown raw.
+const ENUM_WORDS = {
+  all: "Hold every new message for review",
+  undetermined: "Hold messages the check is unsure about",
+  malicious: "Hold only messages found to be harmful",
+  benign: "Let the message through",
+  tls: "TLS",
+  starttls: "STARTTLS",
+};
+
+// enumWords turns a stored choice value into human words.
+function enumWords(v) {
+  const word = ENUM_WORDS[v];
+  if (word) return word;
+  const text = String(v == null ? "" : v).replace(/[_-]+/g, " ").trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "Not set";
+}
+
+// accountsSession loads one adapter's accounts and the helpers both the list
+// (accountsTab) and a details page (accountPage) draw with. S.onChange runs
+// after every successful change, so the open page redraws itself; S.pageNote
+// carries a failed reload and sits at the top of either page.
+async function accountsSession(box, cfg) {
+  const S = { cfg, data: null, notes: cfg.notices || [], gone: false, onChange: () => {}, pageNote: slotEl() };
+  const d = await loadOr(box, cfg.url);
+  if (!d) return null;
+  S.data = d;
 
   // refresh reloads the accounts and the adapter's notices, which may change
   // with them. A failed reload keeps the current list on screen and reports
   // the problem in the page note, with Retry, instead of blanking the page.
-  const refresh = async () => {
-    const [d, n] = await Promise.all([api("GET", cfg.url), adapterNotices(cfg.id)]);
-    if (gone) return;
-    if (!d.ok) {
-      setSlot(pageNote, h("div", { class: "notice bad", role: "alert" },
-        h("div", {}, h("strong", {}, "Could not refresh the list"), h("p", {}, errMsg(d))),
+  async function refresh() {
+    const [r, n] = await Promise.all([api("GET", cfg.url), adapterNotices(cfg.id)]);
+    if (S.gone) return;
+    if (!r.ok) {
+      setSlot(S.pageNote, h("div", { class: "notice bad", role: "alert" },
+        h("div", {}, h("strong", {}, "Could not refresh the list"), h("p", {}, errMsg(r))),
         h("div", { class: "row" }, button("Retry", refresh, "small"))));
       return;
     }
-    data = d.data;
-    notes = n;
-    setSlot(pageNote);
-    render();
-  };
-  const levelOptions = () => data.access_levels.map((l) => ({ value: l.name, label: l.label }));
-  const levelText = (name) => (data.access_levels.find((l) => l.name === name) || {}).description || "";
-  const pluginOf = (id) => data.plugins.find((p) => p.id === id);
-  const noPlugin = () => emptyCard("tool", "No " + cfg.noun + " plugin installed", "Install one in the Plugins tab first.", h("a", { class: "btn", href: "#/settings/plugins" }, "Open Plugins"));
+    S.data = r.data;
+    S.notes = n;
+    setSlot(S.pageNote);
+    S.onChange();
+  }
 
-  // healthPill is the status pill in an account's card head.
-  const healthPill = (c) => {
+  const put = (c, body) => api("PUT", cfg.url + "/" + encodeURIComponent(c.id), body);
+  const levelOptions = () => S.data.access_levels.map((l) => ({ value: l.name, label: l.label }));
+  const levelText = (name) => (S.data.access_levels.find((l) => l.name === name) || {}).description || "";
+  const pluginOf = (id) => S.data.plugins.find((p) => p.id === id);
+
+  // healthPill is the status pill in an account's card head or table row.
+  function healthPill(c) {
     if (!c.enabled) return pill("Off");
     const hl = c.health || {};
     if (hl.state === "ok") return pill("Connected", "ok");
     if (hl.state === "error") return pill("Cannot connect", "bad");
     return pill("Not checked", "warn");
-  };
+  }
   // healthLine is the body line with the last check: when it ran, or why it failed.
-  const healthLine = (c) => {
+  function healthLine(c) {
     if (!c.enabled) return null;
     const hl = c.health || {};
     const when = hl.checked_at ? "Last checked " + relTime(hl.checked_at) : "";
     if (hl.state === "ok") return h("p", { class: "hint" }, when || "Connected");
     if (hl.state === "error") return statusLight("bad", (hl.detail || "Cannot connect") + (when ? " · " + when : ""));
     return h("p", { class: "hint" }, cfg.checkUnavailable ? "Never checked. Checking is not available for this kind of account." : "Never checked. Run a check.");
-  };
+  }
   // statusLine is what an account's status slot shows: the last check and any
   // receiving error.
-  const statusLine = (c) => [healthLine(c), c.receive_error ? h("p", { class: "notice warn", role: "status" }, "Receiving failed: " + c.receive_error) : null];
-
-  const render = () => {
-    if (cfg.group) { renderGroups(); return; }
-    if (!data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, pageNote, noPlugin())); return; }
-    const add = () => addAccount();
-    const accounts = data[cfg.list];
-    fill(box, h("div", { class: "stack-lg" }, pageNote, noticeEls(notes), h("section", { class: "section" },
-      sectionHead(cfg.title, cfg.hint, button("Add " + cfg.article + " " + cfg.noun, add)),
-      accounts.length ? h("div", { class: "stack" }, accounts.map(accountCard))
-        : emptyCard(emptyIcon, "No " + cfg.noun + "s yet", cfg.empty, button("Add " + cfg.article + " " + cfg.noun, add)))));
-  };
-  // renderGroups shows one section per installed plugin: its own accounts and
-  // its own "Add" button, so each service is set up on its own.
-  const renderGroups = () => {
-    if (!data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, pageNote, noPlugin())); return; }
-    fill(box, h("div", { class: "stack-lg" }, pageNote, noticeEls(notes.filter((n) => !n.plugin)), data.plugins.map((p) => {
-      const mine = data[cfg.list].filter((c) => c.plugin_id === p.id);
-      const add = () => addAccount({ plugin_id: p.id, name: p.name });
-      return h("section", { class: "section", "aria-label": p.name },
-        sectionHead(p.name, p.purpose, button("Add " + p.name + " " + cfg.noun, add)),
-        noticeEls(notes.filter((n) => n.plugin === p.id)),
-        mine.length ? h("div", { class: "stack" }, mine.map(accountCard))
-          : emptyCard(emptyIcon, "No " + p.name + " " + cfg.noun + " yet", "Add one to let the agent use this service.", button("Add " + p.name + " " + cfg.noun, add)));
-    })));
-  };
-  const put = (c, body) => api("PUT", cfg.url + "/" + encodeURIComponent(c.id), body);
+  function statusLine(c) {
+    return [healthLine(c), c.receive_error ? h("p", { class: "notice warn", role: "status" }, "Receiving failed: " + c.receive_error) : null];
+  }
 
   // test checks the login and updates the account's status. A failure keeps
   // the current card on screen and is reported in the card's note, never as a
@@ -94,7 +91,7 @@ async function accountsTab(box, cfg) {
   async function test(c, slot, note) {
     setSlot(slot, statusLight("busy", "Checking…"));
     const r = await api("POST", cfg.url + "/" + encodeURIComponent(c.id) + "/test");
-    if (gone) return;
+    if (S.gone) return;
     if (!r.ok) { setSlot(slot, statusLine(c)); failIn(note, c.name + ": " + errMsg(r)); return; }
     await refresh();
   }
@@ -111,17 +108,18 @@ async function accountsTab(box, cfg) {
     if (!to) return;
     setSlot(slot, statusLight("busy", "Sending…"));
     const r = await api("POST", cfg.url + "/" + encodeURIComponent(c.id) + "/test", { recipient: to });
-    if (gone) return;
+    if (S.gone) return;
     await refresh();
     toast(r.ok ? "Test sent to " + to + "." : c.name + ": " + errMsg(r), r.ok ? undefined : "bad");
   }
 
-  // settingField builds one input for a declared plugin setting.
+  // settingField builds one input for a declared plugin setting. A choice
+  // setting's options are labelled in human words (enumWords), never raw.
   function settingField(st, current) {
     // A label that already says "(optional)" must not get a second one.
     const optional = st.required || /\(optional\)/i.test(st.label) ? "" : " (optional)";
     if ((st.type === "select" || st.type === "enum") && st.options && st.options.length) {
-      const sel = select(st.options.map((o) => ({ value: o, label: o })), current || st.default || st.options[0], null, st.label);
+      const sel = select(st.options.map((o) => ({ value: o, label: enumWords(o) })), current || st.default || st.options[0], null, st.label);
       return { el: field(st.label, sel.el, st.help), read: () => sel.value, name: st.name };
     }
     if (st.type === "integer" || st.type === "number") {
@@ -148,7 +146,7 @@ async function accountsTab(box, cfg) {
       refresh();
     };
     const on = switchEl("Invite attendees", inv.invite_enabled, (v) => save({ invite_enabled: v }), ["Off", "On"]);
-    const accounts = [{ value: "", label: "None" }].concat((data.mail_accounts || []).map((a) => ({ value: a.id, label: a.name + " (" + a.address + ")" })));
+    const accounts = [{ value: "", label: "None" }].concat((S.data.mail_accounts || []).map((a) => ({ value: a.id, label: a.name + " (" + a.address + ")" })));
     const mail = select(accounts, inv.mail_instance_id || "", (v) => save({ mail_instance_id: v }, () => { mail.value = inv.mail_instance_id || ""; }), "Mail account for invitations");
     const modes = [{ value: "auto", label: "Detect automatically" }, { value: "yes", label: "Yes, the server sends them" }, { value: "no", label: "No, it does not" }];
     const mode = select(modes, inv.server_mode || "auto", (v) => save({ server_mode: v }, () => { mode.value = inv.server_mode || "auto"; }), "Does the calendar server send invitations");
@@ -160,7 +158,7 @@ async function accountsTab(box, cfg) {
     const rows = [
       settingRow("Invite attendees", "Let the agent add people to events. New contacts wait for your approval first.", on.el),
       // Offered only when an email account able to send exists.
-      (data.mail_accounts || []).length || inv.mail_instance_id ? field("Send invitations by email through", mail.el, sends + " Used only when the server does not send them.") : h("p", { class: "hint" }, sends),
+      (S.data.mail_accounts || []).length || inv.mail_instance_id ? field("Send invitations by email through", mail.el, sends + " Used only when the server does not send them.") : h("p", { class: "hint" }, sends),
       field("Calendar server sends invitations", mode.el, found + " Change this if the detection is wrong."),
       field("Refresh", every.el, inv.refresh_error ? "Last refresh failed: " + inv.refresh_error : inv.refreshed_at ? "Last refreshed " + inv.refreshed_at : "Not refreshed yet."),
     ];
@@ -219,51 +217,6 @@ async function accountsTab(box, cfg) {
     if (!r.ok) { failIn(note, errMsg(r)); return; }
     toast(c.name + " is connected.");
     refresh();
-  }
-
-  // accountCard is one account: status in the head; switch, access level,
-  // settings, connection and tools in the body; actions in the foot (Remove
-  // far left, one primary last).
-  function accountCard(c) {
-    const slot = slotEl();
-    setSlot(slot, statusLine(c));
-    const note = slotEl();
-    const en = switchEl("Enabled", c.enabled, async (v) => {
-      const r = await put(c, { enabled: v });
-      if (!r.ok) { failIn(note, errMsg(r)); return false; }
-      refresh();
-    }, ["Off", "On"]);
-    const sel = select(levelOptions(), c.access, async (v) => {
-      const r = await put(c, { access: v });
-      if (!r.ok) { sel.value = c.access; failIn(note, errMsg(r)); return; }
-      refresh();
-    }, "Access level for " + c.name);
-    const p = pluginOf(c.plugin_id);
-    // The account's saved settings as labelled facts, never a dot-joined line.
-    const facts = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "")
-      .map((st) => [st.label, st.type === "url" ? hostOf(c.settings[st.name]) : String(c.settings[st.name])])
-      .filter((row) => row[1]);
-    const oauth = oauthRows(c, note);
-    const byMessage = cfg.testPrompt && !c.receive_only;
-    // While a sign-in is unfinished, finishing it is the card's one primary
-    // action and the check steps back to a secondary button.
-    const checkBtn = c.enabled && !cfg.checkUnavailable
-      ? button(byMessage ? "Send a test" : "Check now", () => (byMessage ? testByMessage(c, slot) : test(c, slot, note)), oauth.finish ? "" : "primary")
-      : null;
-    return card({
-      title: c.name, status: healthPill(c),
-      body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
-        field("What the agent may do", sel.el, levelText(c.access)),
-        facts.length ? settingsFacts(facts) : null,
-        ...oauth.body,
-        ...invitationRows(c, note),
-        toolsFacts(c), dataPanel(c.id, c.name)],
-      foot: [button("Remove", () => removeAccount(c, note), "ghost danger"), h("span", { class: "spacer" }),
-        c.update ? button("Update", () => updateInstance(c, refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,
-        button("Rename", () => renameAccount(c, note)),
-        p && p.settings.length ? button("Edit settings", () => editSettings(c, p, note)) : null,
-        oauth.reconnect, checkBtn, oauth.finish],
-    });
   }
 
   // toolsFacts shows how many tools an account has. The names themselves wait
@@ -328,23 +281,24 @@ async function accountsTab(box, cfg) {
     if (!r.ok) failIn(note, errMsg(r)); else { toast("Renamed."); refresh(); }
   }
 
-  // removeAccount deletes an account after asking.
-  async function removeAccount(c, note) {
-    if (!await confirmDialog("Remove " + c.name + "?", "The account, its secrets and its tools are deleted from Falco. " + cfg.removeNote, "Remove", true)) return;
+  // removeAccount deletes an account after asking. done runs after a
+  // successful removal: the list redraws, or a details page returns to it.
+  async function removeAccount(c, note, done) {
+    if (!await confirmDialog("Remove " + c.name + "?", "The account, its secrets and its tools are deleted from Falco. " + (cfg.removeNote || ""), "Remove", true)) return;
     const r = await api("DELETE", cfg.url + "/" + encodeURIComponent(c.id));
-    if (!r.ok) failIn(note, errMsg(r)); else refresh();
+    if (!r.ok) failIn(note, errMsg(r)); else (done || refresh)();
   }
 
   // uniqueID keeps an account id free of clashes with existing accounts.
   const uniqueID = (base) => {
-    const taken = new Set(data[cfg.list].map((c) => c.id));
+    const taken = new Set(S.data[cfg.list].map((c) => c.id));
     let id = base;
     for (let n = 2; taken.has(id); n++) id = base + "-" + n;
     return id;
   };
   // pairOther returns the other half of a pair (for example the receiving account for a sending one)
   // when the plugin names a pair group and nothing of the other plugin exists yet.
-  const pairOther = (p) => (p && p.pair_group ? data.plugins.find((o) => o.id !== p.id && o.pair_group === p.pair_group && !data[cfg.list].some((c) => c.plugin_id === o.id)) : null);
+  const pairOther = (p) => (p && p.pair_group ? S.data.plugins.find((o) => o.id !== p.id && o.pair_group === p.pair_group && !S.data[cfg.list].some((c) => c.plugin_id === o.id)) : null);
 
   // addAccount opens the add dialog. pre (optional) fills in a plugin, a name
   // and settings; pre.step marks the second step of a pair set-up.
@@ -356,9 +310,9 @@ async function accountsTab(box, cfg) {
     const base = fixed ? "Add " + fixed.name + " account" : "Add " + cfg.article + " " + cfg.noun;
     const done = await openDialog((pre.step ? "Step 2 of 2: " : twoStep ? "Step 1 of 2: " : "") + base, (close) => {
       const nm = input("text", pre.name || "", { maxlength: 60 });
-      const plug = select(data.plugins.map((p) => ({ value: p.id, label: p.name })), pre.plugin_id || data.plugins[0].id, () => buildFields(), "Plugin");
-      const sel = select(levelOptions(), data.default_access, () => upd(), "Access level");
-      const level = field("What the agent may do", sel.el, levelText(data.default_access) || " ");
+      const plug = select(S.data.plugins.map((p) => ({ value: p.id, label: p.name })), pre.plugin_id || S.data.plugins[0].id, () => buildFields(), "Plugin");
+      const sel = select(levelOptions(), S.data.default_access, () => upd(), "Access level");
+      const level = field("What the agent may do", sel.el, levelText(S.data.default_access) || " ");
       const fieldBox = h("div", { class: "stack" });
       const oauthHint = h("p", { class: "hint", hidden: true },
         "This account type signs in with the provider. After adding it, use Connect on the account card.");
@@ -383,7 +337,7 @@ async function accountsTab(box, cfg) {
       const f = h("form", { class: "dialog-body" },
         pre.step ? h("p", { class: "hint" }, "Your login is filled in. Add the server details to finish.") : null,
         field("Name", nm),
-        !fixed && data.plugins.length > 1 ? field("Type", plug.el) : null, fieldBox, oauthHint,
+        !fixed && S.data.plugins.length > 1 ? field("Type", plug.el) : null, fieldBox, oauthHint,
         level, trust.el, out,
         dialogFoot(button(pre.step ? "Skip for now" : "Cancel", () => close(null), "ghost"), save));
       f.addEventListener("submit", async (e) => {
@@ -409,11 +363,11 @@ async function accountsTab(box, cfg) {
   // checkNew checks a new account's login right away when that needs no input
   // (a receive-only account), so a typo shows up now, not at first use.
   async function checkNew(a) {
-    const c = data[cfg.list].find((x) => x.id === a.id);
+    const c = S.data[cfg.list].find((x) => x.id === a.id);
     if (!c || !c.enabled || !c.receive_only) { toast("Added."); return; }
     toast("Added. Checking the connection…");
     const r = await api("POST", cfg.url + "/" + encodeURIComponent(c.id) + "/test");
-    if (gone) return;
+    if (S.gone) return;
     await refresh();
     toast(r.ok ? c.name + " is connected." : c.name + ": " + errMsg(r), r.ok ? undefined : "bad");
   }
@@ -434,6 +388,147 @@ async function accountsTab(box, cfg) {
     await addAccount({ plugin_id: other.id, name: other.name, settings: shared, step: 2 });
   }
 
+  Object.assign(S, { refresh, put, levelOptions, levelText, pluginOf, healthPill, healthLine, statusLine,
+    test, testByMessage, settingField, invitationRows, oauthRows, connectOAuth, finishOAuth, toolsFacts,
+    editSettings, renameAccount, removeAccount, uniqueID, pairOther, addAccount, checkNew, offerPair });
+  return S;
+}
+
+// accountsTab lists the accounts of one adapter as a neat table (one per
+// plugin section when the adapter groups them); clicking a row opens the
+// account's own page. Each account has an access level (set by you) that
+// decides what the agent may do with it; choosing the level is the approval,
+// so there is no per-tool review here. The account form is built from the
+// settings the chosen plugin declares, so no provider is hard-coded here.
+async function accountsTab(box, cfg) {
+  const S = await accountsSession(box, cfg);
+  if (!S) return;
+  // out carries the error of a failed row action, above the tables.
+  const out = slotEl();
+  // emptyIcon is the icon the page config gives this adapter's empty states.
+  const emptyIcon = cfg.icon || "userplus";
+  const noPlugin = () => emptyCard("tool", "No " + cfg.noun + " plugin installed", "Install one in the Plugins tab first.", h("a", { class: "btn", href: "#/settings/plugins" }, "Open Plugins"));
+
+  // openAccount navigates to the account's own page.
+  const openAccount = (c) => { location.hash = "#/settings/" + cfg.id + "/" + encodeURIComponent(c.id); };
+
+  // rowMenu is the one menu of a row: the link to the account's page and the
+  // removal, last and confirmed.
+  function rowMenu(c) {
+    return menuButton("more", "Actions for " + c.name, [
+      { label: "Open details", icon: "edit", onclick: () => openAccount(c) },
+      { label: "Remove " + cfg.noun, icon: "trash", danger: true, onclick: () => S.removeAccount(c, out) },
+    ]);
+  }
+
+  // accountTable draws one group of accounts as a neat table; clicking a row
+  // opens the account's page. withType adds the Type column, for a list that
+  // mixes plugins (a grouped section already names its plugin in its head).
+  function accountTable(list, caption, withType) {
+    const columns = [{ label: "Name", cls: "main", cell: (c) => c.name }];
+    if (withType) columns.push({ label: "Type", cell: (c) => (S.pluginOf(c.plugin_id) || {}).name || "Unknown plugin" });
+    columns.push({ label: "Status", cell: (c) => [S.healthPill(c), updatePill(c)] });
+    columns.push({ label: "Actions", cls: "actions", cell: (c) => rowMenu(c) });
+    return dataTable(columns, list, { caption, onOpen: openAccount, pageSize: SETTINGS_PAGE });
+  }
+
+  // render redraws the list: one table, or one table per plugin section.
+  const render = () => {
+    setSlot(out); // a redraw clears the notice of the action that failed before it
+    if (cfg.group) { renderGroups(); return; }
+    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noPlugin())); return; }
+    const add = () => S.addAccount();
+    const accounts = S.data[cfg.list];
+    fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noticeEls(S.notes), h("section", { class: "section" },
+      sectionHead(cfg.title, cfg.hint, button("Add " + cfg.article + " " + cfg.noun, add)),
+      accounts.length ? accountTable(accounts, cfg.title || cfg.noun + "s", true)
+        : emptyCard(emptyIcon, "No " + cfg.noun + "s yet", cfg.empty, button("Add " + cfg.article + " " + cfg.noun, add)))));
+  };
+  // renderGroups shows one section per installed plugin: its own accounts
+  // table and its own "Add" button, so each service is set up on its own.
+  const renderGroups = () => {
+    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noPlugin())); return; }
+    fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noticeEls(S.notes.filter((n) => !n.plugin)), S.data.plugins.map((p) => {
+      const mine = S.data[cfg.list].filter((c) => c.plugin_id === p.id);
+      const add = () => S.addAccount({ plugin_id: p.id, name: p.name });
+      return h("section", { class: "section", "aria-label": p.name },
+        sectionHead(p.name, p.purpose, button("Add " + p.name + " " + cfg.noun, add)),
+        noticeEls(S.notes.filter((n) => n.plugin === p.id)),
+        mine.length ? accountTable(mine, p.name, false)
+          : emptyCard(emptyIcon, "No " + p.name + " " + cfg.noun + " yet", "Add one to let the agent use this service.", button("Add " + p.name + " " + cfg.noun, add)));
+    })));
+  };
+  S.onChange = render;
   render();
-  return () => { gone = true; };
+  return () => { S.gone = true; };
+}
+
+// accountPage is one account's own page, #/settings/<tab>/<id>: the account's
+// card with its settings, access level, test, OAuth and invitation rows.
+// Removing the account returns to the list.
+async function accountPage(box, sub, page, cfg) {
+  const S = await accountsSession(box, cfg);
+  if (!S) return;
+  const back = h("a", { class: "back", href: "#/settings/" + cfg.id }, icon("back"), h("span", {}, "All " + cfg.noun + "s"));
+  // render redraws the page: the account's card, or a notice when it is gone.
+  const render = () => {
+    const c = S.data[cfg.list].find((x) => x.id === sub);
+    if (!c) {
+      fill(box, h("div", { class: "stack-lg" }, back, S.pageNote,
+        h("p", { class: "notice warn", role: "status" }, "This " + cfg.noun + " does not exist. It may have been removed.")));
+      return;
+    }
+    document.title = c.name + " · " + ((page && page.title) || cfg.noun) + " · Settings · Falco";
+    fill(box, h("div", { class: "stack-lg" }, back, S.pageNote, noticeEls(S.notes), accountCard(S, c)));
+  };
+  S.onChange = render;
+  render();
+  return () => { S.gone = true; };
+}
+
+// accountCard is one account's card on its own page: status in the head;
+// switch, access level, settings, connection and tools in the body; actions in
+// the foot (Remove far left, one primary last).
+function accountCard(S, c) {
+  const cfg = S.cfg;
+  const slot = slotEl();
+  setSlot(slot, S.statusLine(c));
+  const note = slotEl();
+  const en = switchEl("Enabled", c.enabled, async (v) => {
+    const r = await S.put(c, { enabled: v });
+    if (!r.ok) { failIn(note, errMsg(r)); return false; }
+    S.refresh();
+  }, ["Off", "On"]);
+  const sel = select(S.levelOptions(), c.access, async (v) => {
+    const r = await S.put(c, { access: v });
+    if (!r.ok) { sel.value = c.access; failIn(note, errMsg(r)); return; }
+    S.refresh();
+  }, "Access level for " + c.name);
+  const p = S.pluginOf(c.plugin_id);
+  // The account's saved settings as labelled facts, never a dot-joined line. A
+  // choice setting shows its value in human words, never the raw value.
+  const facts = (p ? p.settings : []).filter((st) => st.type !== "secret" && c.settings[st.name] != null && c.settings[st.name] !== "")
+    .map((st) => [st.label, st.type === "url" ? hostOf(c.settings[st.name]) : (st.type === "enum" || st.type === "select") ? enumWords(c.settings[st.name]) : String(c.settings[st.name])])
+    .filter((row) => row[1]);
+  const oauth = S.oauthRows(c, note);
+  const byMessage = cfg.testPrompt && !c.receive_only;
+  // While a sign-in is unfinished, finishing it is the card's one primary
+  // action and the check steps back to a secondary button.
+  const checkBtn = c.enabled && !cfg.checkUnavailable
+    ? button(byMessage ? "Send a test" : "Check now", () => (byMessage ? S.testByMessage(c, slot) : S.test(c, slot, note)), oauth.finish ? "" : "primary")
+    : null;
+  return card({
+    title: c.name, status: S.healthPill(c),
+    body: [note, slot, settingRow("Enabled", "Turn off to stop the agent using this account.", en.el),
+      field("What the agent may do", sel.el, S.levelText(c.access)),
+      facts.length ? settingsFacts(facts) : null,
+      ...oauth.body,
+      ...S.invitationRows(c, note),
+      S.toolsFacts(c), dataPanel(c.id, c.name)],
+    foot: [button("Remove", () => S.removeAccount(c, note, () => { location.hash = "#/settings/" + cfg.id; }), "ghost danger"), h("span", { class: "spacer" }),
+      c.update ? button("Update", () => updateInstance(c, S.refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,
+      button("Rename", () => S.renameAccount(c, note)),
+      p && p.settings.length ? button("Edit settings", () => S.editSettings(c, p, note)) : null,
+      oauth.reconnect, checkBtn, oauth.finish],
+  });
 }
