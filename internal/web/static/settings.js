@@ -21,7 +21,7 @@ const AGENT_TABS = [
   { id: "models", label: "Models", icon: "chip", lede: "Choose the models used for chat, background work and message screening.", build: modelsTab, raw: "/api/models" },
   { id: "workers", label: "Workers", icon: "layers", lede: "Named model presets the agent picks for background tasks.", build: workersTab, detail: workerPage, raw: "/api/models" },
   { id: "memory", label: "Memory", icon: "bookmark", lede: "Control how memories are suggested during chats.", build: memorySettingsTab },
-  { id: "skills", label: "Skills", icon: "book", lede: "Built-in instructions for common jobs, with your own preferences.", build: skillsTab, raw: "/api/skills" },
+  { id: "skills", label: "Skills", icon: "book", lede: "Built-in instructions for common jobs, with your own preferences.", build: skillsTab, detail: skillPage, raw: "/api/skills" },
 ];
 const SYSTEM_TABS = [
   { id: "plugins", label: "Plugins", icon: "plug", lede: "Install, manage or add plugins for providers and external services.", build: pluginsTab, detail: pluginPage, raw: "/api/plugins" },

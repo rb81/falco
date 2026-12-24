@@ -196,7 +196,7 @@ interface alone does not establish or enforce an endpoint grant.
   outside the main schema version). Background task model calls are not
   attributed to a conversation and are not included.
 - Adapter pages: `GET adapters` lists the settings pages that exist now, one for each adapter with an installed plugin, with the adapter's own notices (see [adapters](adapters.md)). Removing the last plugin of a kind removes its page.
-- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab shows read-only as a card; the first card is the default), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
+- Models: `GET models` (providers, inference `plugins` with settings and `presets`, roles, and `worker_models`: the user's presets plus the built-in `general` worker, marked `built_in`, which the Workers tab lists read-only; the first preset is the default), `GET catalog` (the public model list), `GET model-info?model=&provider=` (the provider's own figures win; `from_provider` says so), `POST providers`,
   `PUT|DELETE providers/{id}`, `POST providers/{id}/list-models`,
   `POST models/test`, `PUT roles/{orchestrator|worker|guardian}`,
   `PUT|DELETE worker-models/{name}`. Saving a role or worker model first runs a
@@ -206,7 +206,7 @@ interface alone does not establish or enforce an endpoint grant.
   for the agent. The preset form suggests `one-shot` when the reference list shows the
   model without tool support. `structured` (`auto`, `on`, `off`) overrides the
   automatic structured-output choice. Saving an existing name edits the preset
-  (the settings page has an Edit button). The task view reports `one_shot`, so
+  (on the preset's own page, `#/settings/workers/<name>`). The task view reports `one_shot`, so
   the page hides the tool-call limit and words the retry button for time.
   Plain HTTP and private addresses need explicit approval flags.
 - Settings: `settings/runtime`, `instructions` (personality, general instructions, agent name and

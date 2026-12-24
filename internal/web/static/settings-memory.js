@@ -271,31 +271,45 @@ function memoryApprovalCard(m, onChange) {
 }
 
 // memorySettingsTab is the Settings > Memory tab: the suggestion switch and
-// the number of suggestions per message.
+// the number of suggestions per message, as two aligned setting rows with
+// their explanations in help tooltips. Failed saves show inline, never as a
+// toast alone.
 async function memorySettingsTab(box) {
   const r = await api("GET", "/api/memory?status=active");
   if (!r.ok) { box.replaceChildren(errorNote(errMsg(r))); return; }
   const d = r.data;
+  const out = slotEl();
   const save = (enabled, n) => api("PUT", "/api/memory/settings", { enabled, suggestions: n });
+  // countHint is the live line under the count row: it says why the select is
+  // disabled while suggestions are off.
+  const countHint = h("span", { class: "hint", hidden: d.enabled }, "Turn suggestions on to change this.");
   const sw = switchEl("Memory suggestions", d.enabled, async (on) => {
     const res = await save(on, d.suggestions);
-    if (!res.ok) { toast(errMsg(res), "bad"); return false; }
+    if (!res.ok) { failIn(out, errMsg(res)); return false; }
     d.enabled = on;
     pick.btn.disabled = !on;
+    countHint.hidden = on;
+    setSlot(out);
     toast(on ? "Suggestions are on." : "Suggestions are off. The agent can still search its memories.");
   }, ["Off", "On"]);
   const pick = select([1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: String(n) })), String(d.suggestions), async (v) => {
     const res = await save(d.enabled, Number(v));
-    if (!res.ok) { toast(errMsg(res), "bad"); pick.value = String(d.suggestions); return; }
+    if (!res.ok) { failIn(out, errMsg(res)); pick.value = String(d.suggestions); return; }
     d.suggestions = Number(v);
+    setSlot(out);
     toast("Saved.");
   }, "Suggestions per message");
   pick.btn.disabled = !d.enabled;
-  box.replaceChildren(card({ title: "Suggestions", hint: "With every message, Falco looks for memories that may matter and tells the agent about a few.",
-    body: [settingRow("Suggest memories", "When off, the agent only finds memories by searching.", sw.el),
-      field("Suggestions per message", pick.el, d.enabled ? null : "Turn suggestions on to change this."),
-      h("p", { class: "notice info" }, "Only your agent sees memories. Workers never do; the agent decides what to pass on."),
-      h("div", { class: "row" }, h("a", { class: "btn", href: "#/memory" }, "Open the Memory page"))] }));
+  // Both settings are setting rows with the control on the right, so the
+  // switch and the select line up.
+  const countRow = settingRow("Suggestions per message", null, pick.el, "How many memories the agent may be told about with each message.");
+  countRow.querySelector(".setting-text").append(countHint);
+  box.replaceChildren(card({ title: "Suggestions", help: "With every message, Falco looks for memories that may matter and tells the agent about a few.",
+    body: [out,
+      settingRow("Suggest memories", null, sw.el, "When off, the agent only finds memories by searching."),
+      countRow,
+      h("p", { class: "notice info", role: "status" }, "Only your agent sees memories. Workers never do; the agent decides what to pass on.")],
+    foot: [h("a", { class: "btn", href: "#/memory" }, "Open the Memory page")] }));
 }
 
 // memoryView is the Memory page: with no id, a title, a search and filter row

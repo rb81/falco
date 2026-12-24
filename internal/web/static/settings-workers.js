@@ -88,11 +88,13 @@ async function workersTab(box) {
   }
 
   // presetTable draws one group of presets as a neat table; clicking a row
-  // opens the preset's page.
+  // opens the preset's page. The columns follow the collection standard:
+  // name, the key facts (model, mode), status, actions.
   function presetTable(list, caption) {
     return dataTable([
       { label: "Name", cls: "main", cell: (w) => w.name },
       { label: "Model", cell: (w) => (w.built_in ? "The chat model" : w.model) },
+      { label: "Mode", cell: (w) => (w.mode === "one-shot" ? "One-shot" : "Uses tools") },
       { label: "Status", cell: (w) => statusPills(w) },
       { label: "Actions", cls: "actions", cell: (w) => rowMenu(w) },
     ], list, { caption, onOpen: openPreset, pageSize: SETTINGS_PAGE });
@@ -117,10 +119,10 @@ async function workersTab(box) {
   // section head and repeated in the empty state.
   function ownSection() {
     const list = (models.worker_models || []).filter((w) => !w.built_in).sort(byName);
-    const head = sectionHead("Your presets", "Presets you added. The agent picks one by name when it hands over a task; the model and limits are yours to set.", button("Add preset", addPreset));
+    const head = sectionHead("Your presets", "Presets you added. The agent picks one by name when it hands over a task; the model and limits are yours to set.", button("Add preset", addPreset, "primary"));
     if (list.length) countBadge(head, list.length);
     return h("section", { class: "section" }, head,
-      list.length ? presetTable(list, "Your worker presets") : emptyCard("sliders", "No presets of your own yet", "Add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", button("Add preset", addPreset)));
+      list.length ? presetTable(list, "Your worker presets") : emptyCard("sliders", "No presets of your own yet", "Add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", button("Add preset", addPreset, "primary")));
   }
 
   await render();
@@ -146,7 +148,8 @@ async function workerPage(box, sub) {
 }
 
 // builtInPage shows a built-in preset's facts. It has no model of its own, so
-// there is nothing to edit; a preset of the same name replaces it.
+// there is nothing to edit; a preset of the same name replaces it. The way to
+// create one sits in the card foot.
 function builtInPage(box, back, models, w) {
   const words = { image: "images", audio: "audio", text: "text" };
   const list = (kinds) => (kinds && kinds.length ? kinds : ["text"]).map((k) => words[k] || k).join(", ");
@@ -158,9 +161,9 @@ function builtInPage(box, back, models, w) {
         ["Works as", w.mode === "one-shot" ? "One reply, no tools" : "Uses tools"],
         ["Takes in", list(w.inputs) + " (images if the chat model reads them)"],
         ["Makes", list(w.capabilities)],
-      ])] }),
-    h("p", { class: "notice info", role: "status" }, "This preset is built in: it follows the chat model and cannot be edited or removed. Add a preset named " + w.name + " to replace it."),
-    h("div", {}, h("a", { class: "btn", href: WORKER_PAGE + "new" }, "Add a preset"))));
+      ]),
+      h("p", { class: "notice info", role: "status" }, "This preset is built in: it follows the chat model and cannot be edited or removed. Add a preset named " + w.name + " to replace it.")],
+      foot: [h("a", { class: "btn", href: WORKER_PAGE + "new" }, "Create custom preset")] })));
 }
 
 // editPage adds a preset (cur is null) or edits one, on the preset's own page
@@ -212,6 +215,10 @@ function editPage(box, back, models, cur) {
   // The Images and Audio boxes follow the model list until the user touches them.
   let capsTouched = !!cur;
   for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", () => { capsTouched = true; });
+  // mediaNote is the one media-warning slot of the form: it compares what the
+  // model reports it can make (live, or the saved preset's own report before
+  // the lookup answers) with the ticked boxes, so the list row's short warning
+  // and the form's live warning never render as two competing notices.
   const mediaNote = slotEl();
   let made = [];
   const boxes = { text: outText, image: outImage, audio: outAudio };
@@ -222,13 +229,15 @@ function editPage(box, back, models, cur) {
   // boxes. Providers can refuse a request that leaves one out (for example
   // image only, for a model that makes text and images).
   const showMediaNote = () => {
-    if (!made.some((k) => k !== "text")) { setSlot(mediaNote, null); return; }
     const ticked = Object.keys(boxes).filter((k) => boxes[k].box.checked);
-    const missing = made.filter((k) => !ticked.includes(k));
-    const extra = ticked.filter((k) => !made.includes(k));
-    if (!missing.length && !extra.length) setSlot(mediaNote, h("p", { class: "notice info", role: "status" }, "This model makes " + list(made, words) + ", so the matching boxes are ticked."));
-    else if (!ticked.some((k) => k !== "text")) setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model can make " + list(made.filter((k) => k !== "text"), words) + " but the preset only asks for text. Tick " + list(missing, labels) + " below, or it may fail."));
-    else setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model reports " + list(made, words) + ", but the preset asks for " + list(ticked, words) + ". " + (missing.length ? "Tick " + list(missing, labels) + " below" : "Untick " + list(extra, labels) + " below") + ", or the provider may refuse the request."));
+    const reported = made.length ? made : ((cur && cur.model_outputs) || []);
+    const nonText = reported.filter((k) => k !== "text");
+    if (!nonText.length) { setSlot(mediaNote, null); return; }
+    const missing = nonText.filter((k) => !ticked.includes(k));
+    const extra = ticked.filter((k) => k !== "text" && !reported.includes(k));
+    if (!missing.length && !extra.length) setSlot(mediaNote, h("p", { class: "notice info", role: "status" }, "This model makes " + list(reported, words) + ", so the matching boxes are ticked."));
+    else if (!ticked.some((k) => k !== "text")) setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model can make " + list(nonText, words) + " but the preset only asks for text. Tick " + list(missing, labels) + " under What it makes, or it may fail."));
+    else setSlot(mediaNote, h("p", { class: "notice warn", role: "status" }, "This model reports " + list(reported, words) + ", but the preset asks for " + list(ticked, words) + ". " + (missing.length ? "Tick " + list(missing, labels) + " below" : "Untick " + list(extra, labels) + " below") + ", or the provider may refuse the request."));
   };
   for (const c of [outText, outImage, outAudio]) c.box.addEventListener("change", showMediaNote);
   const pk = modelPicker(models, cur, (info) => {
@@ -244,7 +253,7 @@ function editPage(box, back, models, cur) {
   // The voice an audio preset speaks with (the provider option audio_voice,
   // saved in the preset's options). Shown only while Audio is ticked.
   const voice = input("text", (cur && cur.options && cur.options.audio_voice) || "", { maxlength: 64, placeholder: "alloy" });
-  const voiceRow = field("Voice", voice, "Voice name sent with audio requests, for example alloy. Leave empty for the provider's default. Only used when the preset makes audio.");
+  const voiceRow = field("Voice", voice, { help: "Voice name sent with audio requests, for example alloy. Leave empty for the provider's default. Only used when the preset makes audio." });
   const syncVoice = () => { voiceRow.hidden = !outAudio.box.checked; };
   outAudio.box.addEventListener("change", syncVoice);
   const notes = textarea(cur ? (cur.notes || "") : "", 3, { maxlength: 1000, placeholder: "Optional. Tell the agent when to use this worker. A one-shot worker is described as having no tools and one reply unless you say more." });
@@ -255,24 +264,19 @@ function editPage(box, back, models, cur) {
   const anyway = button("Save without this check", () => submit(true));
   anyway.hidden = true;
   const staleNote = outdated.length ? h("p", { class: "notice warn", role: "status" }, "A provider is out of date (" + outdated.map((p) => p.name).join(", ") + "), which can stop images and audio working. Update it under Providers first.") : null;
-  // missedNote is the warning the list row carries in short, with the words to
-  // fix it here.
-  const missed = cur ? missedMedia(cur) : [];
-  const asked = ((cur && cur.capabilities && cur.capabilities.length) ? cur.capabilities : ["text"]).map((k) => words[k] || k).join(", ");
-  const missedNote = missed.length ? h("p", { class: "notice warn", role: "status" }, "This model can make " + missed.join(" and ") + " but the preset asks for " + asked + ". Tick the matching boxes under What it makes to allow them.") : null;
   const f = h("form", { class: "stack-lg" },
     card({ title: cur ? cur.name : "New worker preset",
       hint: cur ? "Edit this preset. Changes apply to the next task that uses it." : "A named worker the agent can pick for a task; the agent chooses only the name, and the model and limits are yours to set.",
-      body: [staleNote, missedNote,
-        field("Name", nm, cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen."),
+      body: [staleNote,
+        field("Name", nm, { help: cur ? "The name cannot change. Remove the preset to rename it." : "Letters, digits, dot, underscore and hyphen." }),
         pk.el,
-        field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), "Choose Images or Audio for a model that generates them; files are saved with the task result and shown in the chat and on the task page."),
+        field("What it makes", h("div", { class: "check-row" }, outText.el, outImage.el, outAudio.el), { help: "Choose Images or Audio for a model that generates them; files are saved with the task result and shown in the chat and on the task page." }),
         mediaLock, mediaNote, voiceRow,
-        field("How it works", mode.el, "One-shot suits search models that cannot call tools: the agent gives it everything in the instructions and gets one reply back."),
-        field("What it takes in", h("div", { class: "check-row" }, inImage.el, inAudio.el), "Text is always accepted. Tick Images or Audio if this model can read them. The agent only hands a worker the images or audio it can take."),
-        field("Structured replies", structured.el, "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it."),
-        field("Advice for the agent", notes, "Shown to the agent when it chooses a worker."),
-        settingRow("Test the model before saving", "The check sends two short requests. Turn it off for slow models, such as deep research, that cannot answer quickly.", test.el),
+        field("How it works", mode.el, { help: "One-shot suits search models that cannot call tools: the agent gives it everything in the instructions and gets one reply back." }),
+        field("What it takes in", h("div", { class: "check-row" }, inImage.el, inAudio.el), { help: "Text is always accepted. Tick Images or Audio if this model can read them. The agent only hands a worker the images or audio it can take." }),
+        field("Structured replies", structured.el, { help: "Asks the provider to return answers in a fixed format, which makes them more reliable. Leave on Automatic unless a model fails because of it." }),
+        field("Advice for the agent", notes, { help: "Shown to the agent when it chooses a worker." }),
+        settingRow("Test the model before saving", null, test.el, "The check sends two short requests. Turn it off for slow models, such as deep research, that cannot answer quickly."),
         out],
       foot: [cur ? button("Remove", () => removePreset(cur, backToList, out), "ghost danger", { "aria-label": "Remove " + cur.name }) : null, h("span", { class: "spacer" }), anyway, save] }));
   // submit tests and saves; force skips a test the provider refused for billing reasons.
@@ -302,4 +306,5 @@ function editPage(box, back, models, cur) {
   fill(box, h("div", { class: "stack-lg" }, back, f));
   syncMedia();
   syncVoice();
+  showMediaNote();
 }

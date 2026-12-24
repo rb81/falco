@@ -370,6 +370,13 @@ w.api = async (m, p, b) => {
   const tab = w.document.createElement("main");
   await w.memorySettingsTab(tab);
   must(tab.textContent.includes("Suggest memories") && tab.textContent.includes("Workers never do") && !tab.querySelector("table"), "settings tab: " + tab.textContent);
+  must(tab.querySelectorAll(".setting").length === 2 && tab.querySelectorAll(".setting .help-tip-btn").length === 2,
+    "both settings are aligned setting rows with help tooltips: " + tab.textContent);
+  must(tab.querySelector(".card-foot a[href=\"#/memory\"]"), "the Memory page link sits in the card foot");
+  // A failed settings save shows an inline notice, not a toast alone (B12).
+  tab.querySelector("[role=switch]").click();
+  await wait();
+  must(tab.querySelector('[role="alert"]'), "a failed settings save shows no inline notice: " + tab.textContent);
   console.log("ok: memory page, details page and settings");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

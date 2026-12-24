@@ -114,8 +114,8 @@ w.confirmDialog = async (title) => { confirmTitle = title; return true; };
   check(/The chat model/.test(text(b2)) && /Built-in/.test(text(b2)) && !/Default/.test(text(b2)), "built-in facts without the Default pill");
   check(/cannot be edited or removed/.test(text(b2)), "the page says the preset is read-only");
   check(!b2.querySelector("form") && !b2.querySelector("button[aria-haspopup=menu]"), "no edit form and no menu on the built-in page");
-  const add2 = [...b2.querySelectorAll("a")].find((a) => a.textContent === "Add a preset");
-  check(add2 && add2.getAttribute("href") === "#/settings/workers/new", "the page offers adding a preset of the same name");
+  const add2 = [...b2.querySelectorAll("a")].find((a) => a.textContent === "Create custom preset");
+  check(add2 && add2.getAttribute("href") === "#/settings/workers/new" && add2.closest(".card-foot"), "the page offers creating a preset of the same name in the card foot");
 
   // ---- workerPage: a missing preset says so, with a way back.
   const b3 = box();
