@@ -333,8 +333,9 @@ runner, gateway, orchestrator loop, scheduler and waker, then the web server.
 Skills: workers get the owning plugin's skill (`mcp`, `caldav`) attached to each approved tool.
 Preferences edited in the UI reach the next model call. Context pruning reads
 the percentages from runtime settings and the window from the model options or
-cached catalog (default 8,192 tokens; workers use the smallest window of their
-models). Saving a role, worker model, provider, setting, skill or tool calls
+cached catalog (default 8,192 tokens; workers use the smallest window among
+their agent-mode models, excluding one-shot presets like image and audio
+generators). Saving a role, worker model, provider, setting, skill or tool calls
 `Reload` before the reply, so these apply live: orchestrator limits and pruning
 (the loop is swapped; a running turn finishes on the old one), worker pruning,
 worker limits and concurrency. On start, workers left running are marked interrupted and pending conversations
