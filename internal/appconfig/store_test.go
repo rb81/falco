@@ -66,9 +66,10 @@ func TestAppConfigLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	def, err := store.ResolveWorkerModel(ctx, "")
-	if err != nil || def.Name != "fast" {
-		t.Fatalf("expected first worker model 'fast', got %+v (%v)", def, err)
+	// An empty name returns ErrNotFound: the resolver falls back to the
+	// worker role, not the first preset.
+	if _, err := store.ResolveWorkerModel(ctx, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for empty name, got %v", err)
 	}
 	deep, err := store.ResolveWorkerModel(ctx, "deep")
 	if err != nil || deep.Model != "m-deep" {
@@ -250,8 +251,9 @@ func TestWorkerInputs(t *testing.T) {
 		}
 	}
 
-	if first, _ := store.ResolveWorkerModel(ctx, ""); first.Name != "plain" {
-		t.Fatalf("default = %q, want the first real preset", first.Name)
+	// An empty name returns ErrNotFound: the resolver uses the worker role.
+	if _, err := store.ResolveWorkerModel(ctx, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty name: expected ErrNotFound, got %v", err)
 	}
 }
 

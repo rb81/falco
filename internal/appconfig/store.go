@@ -347,18 +347,16 @@ func (s *Store) AvailableWorkerModels(ctx context.Context) ([]WorkerModel, error
 	return s.ListWorkerModels(ctx)
 }
 
-// ResolveWorkerModel looks up a named worker model, or returns the first
-// configured preset when name is empty (ErrNotFound when there is none).
+// ResolveWorkerModel looks up a named worker model. An empty name returns
+// ErrNotFound so the resolver falls back to the worker role; presets are
+// only used when explicitly named.
 func (s *Store) ResolveWorkerModel(ctx context.Context, name string) (WorkerModel, error) {
+	if name == "" {
+		return WorkerModel{}, ErrNotFound
+	}
 	list, err := s.ListWorkerModels(ctx)
 	if err != nil {
 		return WorkerModel{}, err
-	}
-	if name == "" {
-		if len(list) == 0 {
-			return WorkerModel{}, ErrNotFound
-		}
-		return list[0], nil
 	}
 	if idx := slices.IndexFunc(list, func(wm WorkerModel) bool { return wm.Name == name }); idx >= 0 {
 		return list[idx], nil
