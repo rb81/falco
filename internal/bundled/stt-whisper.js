@@ -1,7 +1,7 @@
 /*
 ---
 id: stt-whisper
-name: Speech recognition (small English model)
+name: Whisper (English, small)
 version: 1.0.5
 author: Rakan Brahedni
 author_url: https://github.com/rb81

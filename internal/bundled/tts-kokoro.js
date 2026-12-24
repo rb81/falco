@@ -1,7 +1,7 @@
 /*
 ---
 id: tts-kokoro
-name: Text to speech (small open model)
+name: Kokoro (open voice)
 version: 1.0.3
 author: Rakan Brahedni
 author_url: https://github.com/rb81

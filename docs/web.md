@@ -314,12 +314,14 @@ interface alone does not establish or enforce an endpoint grant.
   Account payloads carry `oauth: {available, connected}` and plugin payloads
   carry `oauth: true`, which the account card's Connect controls use. See
   [plugin metadata](plugin-metadata.md#oauth-broker).
-- Voice: `GET /api/voice` (plugins, sources, download state, saved choices),
-  `PUT /api/voice` (choices and source overrides), `POST voice/plugins/{id}/download`
+- Voice: `GET /api/voice` (plugins, sources, download state, saved choices
+  including the voice mode switch), `PUT /api/voice` (choices, source overrides
+  and the switch), `POST voice/plugins/{id}/download`
   (body `approved_hosts`; queues the model, 409 when the queue is full),
   `POST voice/plugins/{id}/cancel` (queued or running), `DELETE voice/plugins/{id}/files`. Chat messages accept
   `voice: true`. Public read-only routes `/voice/host|lib|module|model/…` feed the
-  sandboxed voice frame. See [voice](voice.md).
+  sandboxed voice frame. The microphone button shows only while the saved
+  `enabled` choice is on; read-aloud does not depend on it. See [voice](voice.md).
 
 ## Wiring (`internal/app`)
 

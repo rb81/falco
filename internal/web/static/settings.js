@@ -38,7 +38,7 @@ const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab
 // of the list opens #/settings/<tab>/<id> and the builder draws that record.
 // The builder gets the box, the address part, the adapter's page description
 // and, for the accounts layout, the list configuration.
-const PAGE_DETAILS = { providers: providerPage, tools: toolServerPage, accounts: accountPage, storage: fileAccountPage };
+const PAGE_DETAILS = { providers: providerPage, tools: toolServerPage, accounts: accountPage, storage: fileAccountPage, voice: voiceModelPage };
 
 // adapterTab turns a page the server describes into a tab. Its notices show at
 // the top (the accounts layout also keeps them current as accounts change).

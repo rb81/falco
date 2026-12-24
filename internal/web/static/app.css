@@ -709,7 +709,6 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .wave-bar[data-l="3"] { height: var(--s4); }
 .wave-bar[data-l="4"] { height: var(--s5); }
 .talk { min-width: 120px; min-height: 40px; }
-.voice-choices { display: block; }
 .update-slot:empty { display: none; }
 .update-slot ul { margin: var(--s2) 0 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
 progress { width: 100%; accent-color: var(--accent); }

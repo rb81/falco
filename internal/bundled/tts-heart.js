@@ -1,7 +1,7 @@
 /*
 ---
 id: tts-heart
-name: Text to speech (Heart, tiny fast model)
+name: Heart (tiny, fast)
 version: 1.0.4
 author: Rakan Brahedni
 author_url: https://github.com/rb81

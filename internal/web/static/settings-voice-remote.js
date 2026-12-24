@@ -1,6 +1,6 @@
-// Falco web UI: a remote voice (a text-to-speech service that runs online) as
-// a card in the Voice tab. The card states plainly what is sent and what is
-// not, takes the service key (write-only: it is never shown again), the
+// Falco web UI: a remote voice (a text-to-speech service that runs online) on
+// its own page, #/settings/voice/<id>. The page states plainly what is sent and
+// what is not, takes the service key (write-only: it is never shown again), the
 // plugin's own settings, and the user's agreement. Nothing is sent until the
 // key is saved and the agreement box is ticked. The wording of what is sent
 // comes from the plugin; this file names no provider.

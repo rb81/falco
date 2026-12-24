@@ -108,6 +108,23 @@ w.api = async (method, p) => {
   await tick(100);
   check(root.querySelector(".msg-assistant:not(.live)") === firstReplyEl, "assistant message node is preserved across redraws");
   check(root.querySelector(".msg-user") === userWithFilesEl, "user attachment message node is preserved across redraws");
+  // The microphone button shows while voice mode is not off, and hides when
+  // Settings, Voice turns it off; read-aloud stays either way.
+  const mic0 = root.querySelector(".voice-toggle");
+  check(mic0 && !mic0.hidden, "microphone shows while voice mode is not off");
+  w.api = async (method, p) => {
+    if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: { enabled: false }, plugins: [] } };
+    return { ok: true, status: 200, data: p.includes("/artifacts") ? [] : {} };
+  };
+  const root2 = w.document.createElement("div");
+  w.document.body.append(root2);
+  const stop2 = await w.chatView(root2, "c1");
+  await tick(200);
+  const mic = root2.querySelector(".voice-toggle");
+  check(mic && mic.hidden === true, "microphone hides when voice mode is off");
+  check([...root2.querySelectorAll(".msg-assistant .actions button")].some((b) => b.getAttribute("aria-label") === "Read aloud"), "read-aloud stays when voice mode is off");
+  if (typeof stop2 === "function") stop2();
+  root2.remove();
   if (typeof stop === "function") stop();
   console.log("chat.test.js: " + n + " checks passed");
   process.exit(0);

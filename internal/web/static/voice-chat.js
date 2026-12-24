@@ -34,6 +34,13 @@ function voiceUI(env) {
   const bar = h("div", { class: "voice-bar", role: "group", "aria-label": "Voice controls", hidden: true },
     h("div", { class: "voice-state" }, light, status, wave.el), quiet, talk);
   const toggle = iconButton("mic", "Talk instead of typing", () => (on ? leave() : enter()), "voice-toggle");
+  // The microphone shows only while voice mode is on in Settings, Voice. The
+  // per-message read-aloud buttons are not affected: they stay while a speaking
+  // voice is configured. The check is async, so the button shows until the
+  // answer arrives; enter() checks again before starting.
+  api("GET", "/api/voice").then((r) => {
+    if (r.ok && r.data.prefs && r.data.prefs.enabled === false) toggle.hidden = true;
+  });
 
   const LABELS = {
     loading: ["busy", "Loading the voice models…"], idle: ["ok", "Ready. Press Talk."], listening: ["bad", "Listening… stop talking, release or press again to send."],
@@ -67,6 +74,7 @@ function voiceUI(env) {
     sessionStorage.removeItem("falco.voice");
     const r = await api("GET", "/api/voice");
     if (!r.ok || !r.data.available) { env.problem("Voice is not available in this build."); return; }
+    if (r.data.prefs && r.data.prefs.enabled === false) { env.problem("Voice mode is off. Turn it on in Settings, Voice."); return; }
     const byId = (id) => r.data.plugins.find((p) => p.id === id);
     const stt = byId(r.data.prefs.stt_plugin);
     const tts = byId(r.data.prefs.tts_plugin);

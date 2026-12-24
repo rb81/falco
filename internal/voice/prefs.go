@@ -33,6 +33,10 @@ type Prefs struct {
 	STTPlugin string            `json:"stt_plugin"`
 	Speed     float64           `json:"speed"`
 	Overrides map[string]string `json:"overrides"`
+	// Enabled turns voice mode on or off: the microphone button in a chat shows
+	// only while it is on. It is separate from the model choices, so read-aloud
+	// keeps working while voice mode is off, as long as a speaking voice is set.
+	Enabled bool `json:"enabled"`
 	// ReplyDepth is "deep" (the model thinks as it normally does) or "fast"
 	// (it is asked to think less, so spoken answers start sooner). Empty means
 	// deep.
@@ -52,15 +56,20 @@ type PrefsStore struct{ db *sql.DB }
 func NewPrefsStore(db *sql.DB) *PrefsStore { return &PrefsStore{db: db} }
 
 // Get returns the saved preferences, or the defaults when none were saved.
+// Voice mode is off by default: it is turned on in Settings, Voice.
 func (s *PrefsStore) Get(ctx context.Context) (Prefs, error) {
-	p := Prefs{Speed: 1, Overrides: map[string]string{}}
+	p := Prefs{Speed: 1, Overrides: map[string]string{}, ReplyDepth: DepthDeep}
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT tts_plugin, tts_voice, stt_plugin, speed, overrides_json FROM voice_prefs WHERE id = 1`).
 		Scan(&p.TTSPlugin, &p.TTSVoice, &p.STTPlugin, &p.Speed, &raw)
-	p.ReplyDepth = DepthDeep
 	if depthErr := s.db.QueryRowContext(ctx, `SELECT reply_depth FROM voice_options WHERE id = 1`).Scan(&p.ReplyDepth); depthErr != nil && !errors.Is(depthErr, sql.ErrNoRows) {
 		return Prefs{}, fmt.Errorf("read voice preferences: %w", depthErr)
 	}
+	var enabled int
+	if modeErr := s.db.QueryRowContext(ctx, `SELECT enabled FROM voice_mode WHERE id = 1`).Scan(&enabled); modeErr != nil && !errors.Is(modeErr, sql.ErrNoRows) {
+		return Prefs{}, fmt.Errorf("read voice preferences: %w", modeErr)
+	}
+	p.Enabled = enabled != 0
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}
@@ -71,6 +80,17 @@ func (s *PrefsStore) Get(ctx context.Context) (Prefs, error) {
 		p.Overrides = map[string]string{}
 	}
 	return p, nil
+}
+
+// Saved reports whether any voice choices were ever saved. The recommended
+// recognition model is offered only before the first save, so a saved choice
+// of no recognition is never replaced by a default later.
+func (s *PrefsStore) Saved(ctx context.Context) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM voice_prefs WHERE id = 1`).Scan(&n); err != nil {
+		return false, fmt.Errorf("read voice preferences: %w", err)
+	}
+	return n > 0, nil
 }
 
 // Validate checks every field's shape. It does not check that a plugin
@@ -136,6 +156,14 @@ func (s *PrefsStore) Save(ctx context.Context, p Prefs) error {
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO voice_options(id, reply_depth) VALUES (1, ?)
 		ON CONFLICT(id) DO UPDATE SET reply_depth = excluded.reply_depth`, depth); err != nil {
+		return fmt.Errorf("save voice preferences: %w", err)
+	}
+	enabled := 0
+	if p.Enabled {
+		enabled = 1
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO voice_mode(id, enabled) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled`, enabled); err != nil {
 		return fmt.Errorf("save voice preferences: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO voice_prefs(id, tts_plugin, tts_voice, stt_plugin, speed, overrides_json)

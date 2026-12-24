@@ -10,22 +10,28 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
 
 ## Using it
 
-1. Open Settings, **Voice**. The voice plugins are registered at every start.
-   Each model is a card with its licence, size, version, needs and a status:
-   not downloaded, queued (with its position), downloading (progress bar,
-   percent, bytes, speed, file), ready, or failed (with the reason and Retry).
-2. Pick a speech recognition plugin, a text-to-speech plugin, a voice and a
-   speed. **Try this voice** speaks a sample once the model is downloaded.
-   **Download recommended** queues the chosen models that are missing, after one
-   approval that lists every host. **Sources & details** on a card shows the
-   hosts to approve and lets you replace a source with your own mirror.
-3. In a chat, press the microphone button. The text box is replaced by voice
-   controls. Hold **Talk** (or press Space once to start and again to stop),
+1. Open Settings, **Voice**. The **Voice settings** card holds the **Voice
+   mode** switch (off hides the microphone button in chats; read-aloud keeps
+   working), the listening and speaking model choices with a status line under
+   each, the voice, the speed and the reply depth. **Try voice** speaks a
+   sample, **Speed test** times the chosen models, and **Save changes** saves
+   the choices (the switch saves as soon as it moves).
+2. The **Models & services** table lists every registered voice plugin with its
+   type, download state, size and source. A row opens the model's own page
+   (`#/settings/voice/<id>`), which shows its facts and, for a local model, the
+   sources its files come from: the hosts to approve, optional mirror addresses,
+   and the download, cancel and delete actions. Each model is downloaded once,
+   after the hosts are approved on that page, checked against pinned hashes and
+   kept on disk; downloads wait in a queue and run one at a time. An online
+   voice's page instead states what is sent, takes the key and the agreement.
+3. In a chat, press the microphone button (shown while voice mode is on). The
+   text box is replaced by voice controls. Hold **Talk** (or press Space once to start and again to stop),
    speak, release. The state shows *loading, listening, transcribing, thinking,
    speaking*. Listening ends when you release (or press again), after about 1.5 s of quiet once you have spoken, after 10 s with no speech, or after one minute. While you hold the button, quiet never ends it. **Stop speaking** cancels audio; the keyboard icon beside the buttons returns to text. The controls replace the text box inside the same composer box. Animated bars
    beside the state follow the loudness of the speech.
 4. **Read aloud:** every closing reply has a speaker button, in or out of voice
-   mode. It sends the message text to `POST /api/voice/prepare` (redacted and
+   mode and independent of the voice mode switch. It sends the message text to
+   `POST /api/voice/prepare` (redacted and
    split like a live reply), then speaks it with the chosen voice. Press it again
    to stop.
 
@@ -64,7 +70,7 @@ and write the full answer. It cannot widen permissions; fixed policy wins.
 - **Bad block**: longer than 1 KiB, empty, repeated or unclosed means ordinary
   text; only the first block counts.
 
-## Reply depth
+## Reply depth and the voice mode switch
 
 Settings, Voice has a **Reply depth** choice. *Deeper* leaves the model alone.
 *Faster* asks it to think less (reasoning effort `low`) on voice-mode turns
@@ -73,8 +79,14 @@ inference plugin declares `reasoning`, and a provider that rejects it is
 retried once without it and not asked again until restart. It is stored in
 `voice_options` (schema 27).
 
-The speech recognition plugin that declares `recommended: true` is the default
-until you choose another.
+The **Voice mode** switch is stored separately in `voice_mode` (schema 79): one
+row, on or off. It is off on a fresh install and turns on for an upgrading user
+who already saved a listening model. The microphone button in a chat shows only
+while it is on; read-aloud and the settings themselves do not depend on it.
+
+The speech recognition plugin that declares `recommended: true` is offered as
+the default only **before the first save**: once any choice is saved, a saved
+"no recognition" is never replaced by the default.
 
 ## Plugins and the adapter
 
@@ -98,7 +110,7 @@ metadata, download manager and adapter operations.
 | Kokoro 82M | text to speech | about 95 MB | Natural; slow on one WebAssembly thread. |
 | Heart | text to speech | about 5 MB (two voices) | Tiny distilled model; streams audio within milliseconds. A word missing from its dictionary is spelled out. |
 
-Choose the engines in Settings, Voice, then press **Run speed test**. It loads
+Choose the engines in Settings, Voice, then press **Speed test**. It loads
 the chosen models fresh and reports load time, time to first audio, speed
 against real time, a speech round-trip word error rate and how smooth the page
 stayed. The result is plain text you can copy; it holds timings and the browser
@@ -150,16 +162,19 @@ before a file is made visible, and the cache under `<data>/voice/`. A download
 starts only when the approved hosts equal exactly the hosts that will be
 contacted (an override replaces a source's redirect hosts). The cache is on disk
 rather than IndexedDB because an opaque-origin frame has no persistent storage.
-Deleting files is in Settings, Voice. State: `none`, `partial`, `queued` (with `position`), `downloading` (with `file`
+Deleting files is on the model's own page in Settings, Voice. State: `none`, `partial`, `queued` (with `position`), `downloading` (with `file`
 and `speed`), `ready`, `error`.
 
-Storage: one row in `voice_prefs` (migration 25).
+Storage: one row in `voice_prefs` (migration 25), the reply depth in
+`voice_options` (migration 27) and the voice mode switch in `voice_mode`
+(migration 79).
 
 ## Online voices
 
 Besides the voices that run on this device, a plugin can speak through an
-online service (the bundled one is ElevenLabs). Open Settings, Voice, add the
-key, tick the agreement and save. Only the short spoken text (the audio
+online service (the bundled one is ElevenLabs). Open the voice's row in
+Settings, Voice → Models & services, add the key on its page, tick the
+agreement and save. Only the short spoken text (the audio
 block of a reply, a sample or a read-aloud passage, after redaction) is sent,
 together with the voice and speed. Your chat, files, history and other keys
 are not sent. The audio streams back and plays as it arrives. The key is stored

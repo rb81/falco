@@ -1,7 +1,7 @@
 /*
 ---
 id: tts-elevenlabs
-name: Text to speech (ElevenLabs, remote)
+name: ElevenLabs (online)
 version: 1.1.5
 author: Rakan Brahedni
 author_url: https://github.com/rb81

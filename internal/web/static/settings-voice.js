@@ -1,17 +1,19 @@
-// Falco web UI: the Voice tab of the settings screen. The tab reads top to
-// bottom in four ordered sections, each with its own section head: Voice mode
-// (how it is turned on and off, and the reply depth), Speech recognition, Text
-// to speech and Online voices. The user picks the speech-to-text plugin, the
-// text-to-speech plugin and voice and the speaking speed, tries the voice, and
-// downloads the models. Models are fetched once, after the user approves the
-// hosts, checked against pinned hashes and then run fully on this device.
-// Downloads wait in a queue and run one at a time. The model cards, the
-// read-only details view and the approval dialog are in settings-voice-model.js;
-// the online voice cards are in settings-voice-remote.js.
+// Falco web UI: the Voice tab of the settings screen. One Voice settings card
+// holds the voice mode switch, the listening and speaking model choices, the
+// voice, the speed and the reply depth, with Try voice, Speed test and Save
+// changes in its foot. Under it, the Models & services table lists every voice
+// plugin with its download state; a row opens the model's own page
+// (#/settings/voice/<id>, built in settings-voice-model.js), where its files
+// are downloaded, mirrored or deleted and an online voice takes its key and
+// agreement (settings-voice-remote.js). Models are fetched once, after the user
+// approves the hosts, checked against pinned hashes and then run fully on this
+// device. Downloads wait in a queue and run one at a time.
 "use strict";
 
 const VOICE_SAMPLE = "Hello, this is how I sound. I will read my short replies aloud.";
 const VOICE_BUSY = ["queued", "downloading"];
+// VOICE_PAGE is where a voice model's own page lives: #/settings/voice/<id>.
+const VOICE_PAGE = "#/settings/voice/";
 
 // benchSummary condenses a speed test report into a few short facts for one
 // quiet line: how fast speech and recognition ran against real time, and the
@@ -26,10 +28,24 @@ function benchSummary(rep) {
   return bits;
 }
 
-// voiceTab builds the Voice tab: one form holding the choice sections (Voice
-// mode, Speech recognition, Text to speech), then the Online voices section.
-// The model cards sit under the choice of their kind and update in place while
-// polling.
+// voiceStatusPill is the one-word state of a model for the table and the
+// status lines: the word carries the meaning, not the colour.
+function voiceStatusPill(p) {
+  const s = p.status;
+  if (p.remote) return s.state === "ready" ? pill("Ready", "ok") : pill("Needs setup", "warn");
+  switch (s.state) {
+    case "ready": return pill("Ready", "ok");
+    case "queued": return pill("Queued" + (s.position ? ", position " + s.position : ""), "info");
+    case "downloading": return pill("Downloading" + (s.total ? " " + Math.floor(100 * s.done / s.total) + "%" : ""), "info");
+    case "partial": return pill("Partly downloaded", "warn");
+    case "error": return pill("Failed", "bad");
+    default: return pill("Not downloaded", "");
+  }
+}
+
+// voiceTab builds the Voice tab: the Voice settings card, then the Models &
+// services table. The table updates in place while a download runs; the card's
+// controls are never rebuilt by polling, so unsaved choices survive it.
 async function voiceTab(box) {
   const first = await loadOr(box, "/api/voice");
   if (!first) return;
@@ -39,100 +55,62 @@ async function voiceTab(box) {
   let pollBad = false;
   let sync = () => {};
   const previous = new Map(first.plugins.map((p) => [p.id, p.status.state]));
-  // sttSlot and ttsSlot hold the downloaded-model cards under their kind's
-  // choice card; modelsBox holds the Online voices section, or the empty state
-  // when no voice plugin is registered at all.
-  const sttSlot = h("div", {});
-  const ttsSlot = h("div", {});
-  const modelsBox = h("div", {});
   const pollNote = slotEl();
-  const ctx = {
-    refresh: () => refresh(),
-    approve: (p, focus) => voiceDialog(latest, [p], focus, refresh),
-    cancel: async (p) => {
-      const queued = p.status.state === "queued";
-      const r = await api("POST", "/api/voice/plugins/" + encodeURIComponent(p.id) + "/cancel");
-      if (!r.ok) toast(errMsg(r), "bad"); else toast(queued ? "Removed from the queue." : "Download cancelled. The part already downloaded is kept.");
-      refresh();
-    },
-    remove: async (p) => {
-      if (!await confirmDialog("Delete " + p.name + " files?", "The downloaded files are removed from this computer. You can download them again later.", "Delete", true)) return;
-      const r = await api("DELETE", "/api/voice/plugins/" + encodeURIComponent(p.id) + "/files");
-      if (!r.ok) toast(errMsg(r), "bad"); else toast("Files deleted.");
-      refresh();
-    },
-  };
+  const tableSlot = h("div", {});
+  const sttStatus = h("div", { class: "status-line" });
+  const ttsStatus = h("div", { class: "status-line" });
 
-  // Keep per-plugin cards keyed so polling a local download updates only that
-  // card and never wipes a remote voice form or resets pagination.
-  const cardCache = new Map();
-  let listSig = "";
-  const buildCard = (p) => (p.remote ? voiceRemoteCard(p, ctx) : voiceCard(p, ctx));
-  const cardSig = (p) => JSON.stringify([p.version, p.status, p.module_ok, p.voices, p.remote ? { consent: p.remote.consent, fields: p.remote.fields.map((f) => [f.name, f.configured, f.secret ? "" : f.value]) } : null]);
+  // openModel navigates to the model's own page.
+  const openModel = (p) => { location.hash = VOICE_PAGE + encodeURIComponent(p.id); };
 
-  // cardEl builds one model card and remembers it, so polling can update the
-  // card in place instead of rebuilding the list.
-  function cardEl(p) {
-    const sig = cardSig(p);
-    const el = buildCard(p);
-    cardCache.set(p.id, { el, sig });
-    return el;
+  // statusLine draws the state of the chosen model under its select: a pill,
+  // one quiet fact and a link to the model's own page.
+  function statusLine(slot, id, kind) {
+    const p = latest.plugins.find((x) => x.id === id);
+    if (!p) {
+      slot.replaceChildren(pill("None", ""),
+        h("span", { class: "hint" }, kind === "stt" ? "No listening model: the microphone cannot start." : "No speaking model: replies are not read aloud."));
+      return;
+    }
+    const bits = [voiceStatusPill(p)];
+    if (p.status.state === "error") bits.push(h("span", { class: "hint" }, p.status.error || "The download failed."));
+    else if (p.status.state === "ready") bits.push(h("span", { class: "hint" }, p.remote ? "Ready to use." : "Downloaded and checked."));
+    else bits.push(h("span", { class: "hint" }, p.remote ? "Add the key and agree on its page." : "Open its page to download it."));
+    bits.push(h("a", { href: VOICE_PAGE + encodeURIComponent(p.id) }, "Open model page"));
+    slot.replaceChildren(...bits);
   }
 
-  // fillKindSlot fills one kind's slot under its choice card: the downloaded
-  // models of that kind as cards, an empty state when the kind has no models at
-  // all, or a pointer to the Online voices section when its only models run
-  // online.
-  function fillKindSlot(slot, d, kind, title) {
-    const all = d.plugins.filter((p) => p.kind === kind);
-    const local = all.filter((p) => !p.remote);
-    if (!all.length) {
-      slot.replaceChildren(emptyCard("wave", "No " + title.toLowerCase() + " models", "None is registered in this build. It will appear here as soon as one is."));
-    } else if (!local.length) {
-      slot.replaceChildren(h("p", { class: "hint" }, "None is downloaded on this computer; see Online voices below."));
-    } else {
-      slot.replaceChildren(recordList(local, cardEl, SETTINGS_PAGE));
+  // drawTable rebuilds the models table when anything visible changed. Rows
+  // hold no inputs, so a rebuild wipes nothing; keyboard focus on a row is
+  // handed to the same row of the new table.
+  let tableSig = "";
+  function drawTable(d) {
+    const sig = JSON.stringify(d.plugins.map((p) => [p.id, p.kind, !!p.remote, p.status.state, p.status.done, p.status.total, p.status.position, p.status.error]));
+    if (sig === tableSig) return;
+    const focused = tableSlot.contains(document.activeElement) ? [...tableSlot.querySelectorAll("tbody tr")].indexOf(document.activeElement.closest("tr")) : -1;
+    tableSig = sig;
+    if (!d.plugins.length) {
+      tableSlot.replaceChildren(emptyCard("wave", "No voice models yet", "Install a voice plugin under Settings → Plugins to speak and listen.", h("a", { class: "btn", href: "#/settings/plugins" }, "Open Plugins")));
+      return;
+    }
+    tableSlot.replaceChildren(dataTable([
+      { label: "Name", cls: "main", cell: (p) => p.name },
+      { label: "Type", cell: (p) => (p.kind === "stt" ? "Listening" : "Speaking") },
+      { label: "Status", cell: (p) => voiceStatusPill(p) },
+      { label: "Size", cls: "num", cell: (p) => (p.remote ? "—" : fmtBytes(p.status.total)) },
+      { label: "Source", cell: (p) => (p.remote ? "Online" : "This device") },
+    ], d.plugins, { caption: "Voice models and services", onOpen: openModel, pageSize: SETTINGS_PAGE }));
+    if (focused >= 0) {
+      const rows = tableSlot.querySelectorAll("tbody tr");
+      if (rows[focused]) rows[focused].focus();
     }
   }
 
-  // fillOnline fills the Online voices section: one card per online voice, or
-  // an empty state when no voice plugin runs online.
-  function fillOnline(d) {
-    const remote = d.plugins.filter((p) => p.remote);
-    modelsBox.replaceChildren(h("section", { class: "section" },
-      sectionHead("Online voices", "Voices that run on a service on the internet. Spoken text is sent there, as each card states."),
-      remote.length ? recordList(remote, cardEl, SETTINGS_PAGE) :
-        emptyCard("wave", "No online voices", "A voice plugin that runs online appears here once one is installed under Settings → Plugins.")));
-  }
-
-  // draw fills the model slots on first load or when the list structure
-  // changes; otherwise it replaces only the cards whose own state changed.
+  // draw takes a fresh reply: it remembers it, redraws the table and re-syncs
+  // the card's status lines and buttons.
   function draw(d) {
     latest = d;
-    const struct = JSON.stringify(d.plugins.map((p) => [p.id, p.kind, !!p.remote]));
-    if (struct !== listSig) {
-      listSig = struct;
-      cardCache.clear();
-      if (d.plugins.length) {
-        fillKindSlot(sttSlot, d, "stt", "Speech recognition");
-        fillKindSlot(ttsSlot, d, "tts", "Text to speech");
-        fillOnline(d);
-      } else {
-        // No voice plugin at all: one empty state with the way forward.
-        sttSlot.replaceChildren();
-        ttsSlot.replaceChildren();
-        modelsBox.replaceChildren(emptyCard("wave", "No voice models yet", "Install a voice plugin under Settings → Plugins to speak and listen. Then check again.", button("Check again", refresh)));
-      }
-    } else {
-      for (const p of d.plugins) {
-        const sig = cardSig(p);
-        const prev = cardCache.get(p.id);
-        if (!prev || prev.sig === sig) continue;
-        const next = buildCard(p);
-        if (prev.el.isConnected) prev.el.replaceWith(next);
-        cardCache.set(p.id, { el: next, sig });
-      }
-    }
+    drawTable(d);
     sync();
   }
 
@@ -143,7 +121,7 @@ async function voiceTab(box) {
   async function refresh() {
     clearTimeout(timer);
     const r = await api("GET", "/api/voice");
-    if (!modelsBox.isConnected) return;
+    if (!tableSlot.isConnected) return;
     if (r.ok) {
       if (pollBad) { pollBad = false; setSlot(pollNote); }
       for (const p of r.data.plugins) {
@@ -162,16 +140,19 @@ async function voiceTab(box) {
     if (latest.plugins.some((p) => VOICE_BUSY.includes(p.status.state))) timer = setTimeout(refresh, 1500);
   }
 
-  // choicesCard builds the choice controls and the three choice sections, tries
-  // the voice and queues the chosen models. The model cards are filled by draw.
-  function choicesCard(d) {
+  // settingsCard builds the one Voice settings card. The voice mode switch
+  // saves as soon as it moves; every other choice saves with Save changes,
+  // which shows only while something differs from the saved preferences.
+  function settingsCard(d) {
     const kinds = (k) => d.plugins.filter((p) => p.kind === k);
     const opts = (k) => [{ value: "", label: "None" }].concat(kinds(k).map((p) => ({ value: p.id, label: p.name })));
-    const voicesOf = (id) => { const p = d.plugins.find((x) => x.id === id); return p ? p.voices.map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") })) : []; };
-    const stt = select(opts("stt"), d.prefs.stt_plugin, () => sync(), "Speech recognition");
-    const depth = select([{ value: "deep", label: "Deeper answers (the model thinks as usual)" }, { value: "fast", label: "Faster answers (less thinking)" }], d.prefs.reply_depth || "deep", null, "Reply depth");
-    const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, null, "Voice");
-    const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Text to speech");
+    const voicesOf = (id) => { const p = latest.plugins.find((x) => x.id === id); return p ? p.voices.map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") })) : []; };
+    const stt = select(opts("stt"), d.prefs.stt_plugin, () => sync(), "Listening model");
+    const depth = select([{ value: "deep", label: "Deeper answers (the model thinks as usual)" }, { value: "fast", label: "Faster answers (less thinking)" }], d.prefs.reply_depth || "deep", () => sync(), "Reply depth");
+    const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, () => sync(), "Voice");
+    const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Speaking model");
+    const speed = input("number", d.prefs.speed, { min: "0.5", max: "2", step: "0.1", inputmode: "decimal" });
+    speed.addEventListener("input", () => sync());
     const search = input("search", "", { placeholder: "Type a name, accent or style" });
     const searchField = field("Search voices", search, "Filters your account's voices by name, accent or style, not the models, which are chosen above. Only the key and your search word are sent.");
     const voiceNote = slotEl();
@@ -205,46 +186,56 @@ async function voiceTab(box) {
     let searchTimer = 0;
     search.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(findVoices, 400); });
     search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(searchTimer); findVoices(); } });
-    const speed = input("number", d.prefs.speed, { min: "0.5", max: "2", step: "0.1", inputmode: "decimal" });
+
     // out carries a failed try-voice next to its button, saveOut a failed save
-    // next to the save button.
+    // next to the save button, modeNote a failed switch save under the switch.
     const out = slotEl();
     const saveOut = slotEl();
+    const modeNote = slotEl();
     const say = h("p", { class: "hint", "aria-live": "polite" });
     const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
-    const tryBtn = button("Try this voice", () => tryVoice());
-    const benchBtn = button("Run speed test", () => runBench());
+    const tryBtn = button("Try voice", () => tryVoice());
+    const benchBtn = button("Speed test", () => runBench());
     const benchOut = h("div", { class: "stack" });
-    const recBtn = button("Download recommended", () => voiceDialog(latest, recommended(), true, refresh));
     const speedNow = () => { const v = parseFloat(speed.value); return v >= 0.5 && v <= 2 ? v : 1; };
     let previewing = false;
 
-    // recommended is the chosen models that still need downloading; with
-    // nothing chosen it falls back to the first model of each kind.
-    function recommended() {
-      const chosen = [stt.value, tts.value].filter(Boolean);
-      const pool = chosen.length ? latest.plugins.filter((p) => chosen.includes(p.id)) : ["stt", "tts"].map((k) => latest.plugins.find((p) => p.kind === k && !p.remote)).filter(Boolean);
-      return pool.filter((p) => !p.remote && p.status.state !== "ready" && !VOICE_BUSY.includes(p.status.state));
-    }
+    // The switch saves on its own, like every on/off setting: it sends the
+    // saved preferences with only the switch changed, so unsaved form choices
+    // are not saved behind the user's back.
+    const modeSwitch = switchEl("Voice mode", !!d.prefs.enabled, async (v) => {
+      const r = await api("PUT", "/api/voice", Object.assign({}, latest.prefs, { enabled: v }));
+      if (!r.ok) { failIn(modeNote, errMsg(r)); return false; }
+      setSlot(modeNote);
+      toast(v ? "Voice mode on. The microphone button shows in chats." : "Voice mode off. The microphone button is hidden; read-aloud still works.");
+      refresh();
+      return true;
+    }, ["Off", "On"]);
 
-    // sync enables the two helpers only when they can do something.
+    // formSig and savedSig compare the form with the saved preferences, so
+    // Save changes shows only while there is something to save.
+    const formSig = () => JSON.stringify([modeSwitch.value, stt.value, tts.value, tts.value ? voice.value : "", speed.value, depth.value]);
+    const savedSig = () => JSON.stringify([!!latest.prefs.enabled, latest.prefs.stt_plugin || "", latest.prefs.tts_plugin || "",
+      latest.prefs.tts_plugin ? latest.prefs.tts_voice || "" : "", String(latest.prefs.speed), latest.prefs.reply_depth || "deep"]);
+
+    // sync re-syncs the status lines and the buttons with the current choices.
     sync = () => {
       const t = latest.plugins.find((p) => p.id === tts.value);
       const ready = !!t && t.status.state === "ready";
       tryBtn.disabled = !ready && !previewing;
       const readyId = (id) => { const x = latest.plugins.find((p) => p.id === id); return !!x && x.status.state === "ready" && x.module_ok; };
       benchBtn.disabled = !(readyId(tts.value) || readyId(stt.value));
-      if (!previewing) say.textContent = ready || !tts.value ? "" : t && t.remote ? "Add the key and agree below to try this online voice." : "Download the text to speech model below to try its voice.";
-      const rec = recommended();
-      recBtn.disabled = rec.length === 0;
-      recBtn.textContent = rec.length ? "Download recommended (" + fmtBytes(rec.reduce((n, p) => n + p.status.total, 0)) + ")" : "Download recommended";
+      if (!previewing) say.textContent = ready || !tts.value ? "" : t && t.remote ? "Add the key and agree on its page to try this online voice." : "Download the model on its page to try its voice.";
+      statusLine(sttStatus, stt.value, "stt");
+      statusLine(ttsStatus, tts.value, "tts");
+      save.hidden = formSig() === savedSig();
     };
 
     // The preview speaks one sample with the shared speaker, using the choices on screen (saved or not).
     const unfollow = Speaker.subscribe((s, k) => {
       if (!tryBtn.isConnected) { unfollow(); return; }
       previewing = k === "preview" && s !== "idle";
-      tryBtn.textContent = previewing ? "Stop" : "Try this voice";
+      tryBtn.textContent = previewing ? "Stop" : "Try voice";
       if (!previewing && say.textContent === "Speaking…") say.textContent = "";
       sync();
     });
@@ -283,52 +274,49 @@ async function voiceTab(box) {
         await Speaker.say([VOICE_SAMPLE], "preview", (e) => { failIn(out, "Could not play the sample: " + e.message); });
       } catch (e) {
         previewing = false;
-        tryBtn.textContent = "Try this voice";
+        tryBtn.textContent = "Try voice";
         say.textContent = "";
         sync();
         failIn(out, "Could not play the sample: " + e.message);
       }
     }
 
-    // The form holds the three choice sections in reading order: Voice mode,
-    // Speech recognition and Text to speech. The model cards of each kind sit
-    // in the slots under their choice card and are filled by draw. The one save
-    // button, in the first card's foot, saves every choice on the tab.
-    const form = h("form", { class: "voice-choices" }, h("div", { class: "stack-lg" },
-      h("section", { class: "section" },
-        sectionHead("Voice mode", "Turned on and off in a chat, with the microphone button beside the message box. The choices on this tab apply while it is on."),
-        card({ title: "Reply depth", hint: "In voice mode, how much the model thinks before it answers.",
-          body: [saveOut, field("Reply depth", depth.el, "\"Faster\" asks the model to think less before it answers. Replies start sooner but may be less thorough. Models that cannot adjust their thinking ignore it.")],
-          foot: [recBtn, save] })),
-      h("section", { class: "section" },
-        sectionHead("Speech recognition", "Turns what you say into text. Used by the microphone button in a chat."),
-        card({ title: "Speech recognition", hint: "Pick the model that listens, or None to turn listening off. Download it below, then use the microphone button in a chat.",
-          body: [field("Speech recognition", stt.el)] }),
-        sttSlot),
-      h("section", { class: "section" },
-        sectionHead("Text to speech", "Speaks the agent's short replies aloud."),
-        card({ title: "Text to speech", hint: "Pick what speaks the replies, or None to turn speaking off. Downloaded models run on this device; online voices send text to the service their card names.",
-          body: [out, h("div", { class: "form-grid" },
-            field("Text to speech", tts.el),
-            field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
-          // The Voice field, its search and its status lines sit under the grid.
-          field("Voice", voice.el), searchField, voiceNote, say, benchOut],
-          foot: [tryBtn, benchBtn] }),
-        ttsSlot)));
-    findVoices();
+    const form = h("form", { "aria-label": "Voice settings" }, card({ title: "Voice settings",
+      help: "Voice mode talks and listens in a chat; read-aloud speaks single replies. Everything here stays on this computer unless a model's page names an online service.",
+      body: [
+        modeNote,
+        settingRow("Voice mode", "Off hides the microphone button in chats.", modeSwitch.el,
+          "Voice mode replaces the text box with speech controls in a chat. Read-aloud on each reply keeps working while it is off, as long as a speaking voice is set."),
+        field("Listening model", stt.el, { help: "Turns what you say into text, used by the microphone button in a chat. A downloaded model runs on this device; audio never leaves it." }),
+        sttStatus,
+        h("div", { class: "form-grid" },
+          field("Speaking model", tts.el, { help: "Speaks the agent's short replies aloud. Downloaded models run on this device; an online voice sends the spoken text to the service named on the model's page." }),
+          field("Voice", voice.el),
+          field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
+        ttsStatus,
+        searchField, voiceNote,
+        field("Reply depth", depth.el, { help: "In voice mode, how much the model thinks before it answers. “Faster” asks it to think less, so replies start sooner but may be less thorough. Models that cannot adjust their thinking ignore it." }),
+        out, say, benchOut, saveOut],
+      foot: [tryBtn, benchBtn, save] }));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const prefs = { tts_plugin: tts.value, tts_voice: tts.value ? voice.value : "", stt_plugin: stt.value, speed: parseFloat(speed.value), reply_depth: depth.value, overrides: latest.prefs.overrides };
+      if (formSig() === savedSig()) { toast("Nothing changed."); return; }
+      const prefs = { enabled: modeSwitch.value, tts_plugin: tts.value, tts_voice: tts.value ? voice.value : "", stt_plugin: stt.value, speed: parseFloat(speed.value), reply_depth: depth.value, overrides: latest.prefs.overrides };
       const r = await busy(save, "Saving…", () => api("PUT", "/api/voice", prefs));
       if (!r.ok) { failIn(saveOut, errMsg(r)); return; }
       setSlot(saveOut);
       toast("Saved.");
       refresh();
     });
+    sync();
+    findVoices();
     return form;
   }
 
-  box.replaceChildren(h("div", { class: "stack-lg" }, pollNote, choicesCard(first), modelsBox));
+  box.replaceChildren(h("div", { class: "stack-lg" }, pollNote, settingsCard(first),
+    h("section", { class: "section" },
+      sectionHead("Models & services", "Every voice model registered in this build. Open one to download it, choose a mirror or delete its files."),
+      tableSlot)));
   draw(first);
   if (first.plugins.some((p) => VOICE_BUSY.includes(p.status.state))) timer = setTimeout(refresh, 1500);
   return () => clearTimeout(timer);

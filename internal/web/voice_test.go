@@ -172,7 +172,7 @@ func TestVoiceDownloadAndModelRoute(t *testing.T) {
 // TestVoicePrefsAPI saves and reads the choices and rejects a bad plugin.
 func TestVoicePrefsAPI(t *testing.T) {
 	mux, _ := voiceServer(t, []byte("module"))
-	if w := do(mux, "PUT", "/api/voice", `{"tts_plugin":"p","tts_voice":"a","speed":1.5,"overrides":{}}`); w.Code != 200 {
+	if w := do(mux, "PUT", "/api/voice", `{"tts_plugin":"p","tts_voice":"a","speed":1.5,"overrides":{},"enabled":true}`); w.Code != 200 {
 		t.Fatalf("save: %d %s", w.Code, w.Body)
 	}
 	var got struct {
@@ -187,8 +187,18 @@ func TestVoicePrefsAPI(t *testing.T) {
 	if err := json.Unmarshal(do(mux, "GET", "/api/voice", "").Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Available || got.Prefs.Speed != 1.5 || len(got.Plugins) != 1 || !got.Plugins[0].ModuleOK {
+	if !got.Available || got.Prefs.Speed != 1.5 || !got.Prefs.Enabled || len(got.Plugins) != 1 || !got.Plugins[0].ModuleOK {
 		t.Fatalf("state: %+v", got)
+	}
+	// Voice mode off saves and reads back off.
+	if w := do(mux, "PUT", "/api/voice", `{"tts_plugin":"p","tts_voice":"a","speed":1.5,"overrides":{},"enabled":false}`); w.Code != 200 {
+		t.Fatalf("save off: %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(do(mux, "GET", "/api/voice", "").Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Prefs.Enabled {
+		t.Fatal("voice mode stayed on after saving it off")
 	}
 	if w := do(mux, "PUT", "/api/voice", `{"tts_plugin":"zzz","tts_voice":"a","speed":1}`); w.Code != 400 {
 		t.Fatalf("bad plugin: %d", w.Code)

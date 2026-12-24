@@ -88,11 +88,16 @@ func (s *Service) Overview(ctx context.Context, prefs Prefs) ([]PluginInfo, erro
 }
 
 // WithDefaults fills the speech recognition choice when none is saved: the
-// installed plugin that declares itself recommended is used. A choice the user
-// saved is never replaced. Only the recognition plugin is defaulted, because
-// voice mode cannot start without one.
+// installed plugin that declares itself recommended is used. The default is
+// offered only before the first save — a saved choice, including "no
+// recognition", is never replaced. Only the recognition plugin is defaulted,
+// because voice mode cannot start without one.
 func (s *Service) WithDefaults(ctx context.Context, prefs Prefs) Prefs {
 	if prefs.STTPlugin != "" {
+		return prefs
+	}
+	saved, err := s.Prefs.Saved(ctx)
+	if err != nil || saved {
 		return prefs
 	}
 	list, err := s.Client.Plugins(ctx)

@@ -1,7 +1,7 @@
 /*
 ---
 id: stt-moonshine
-name: Speech recognition (Moonshine, fast English model)
+name: Moonshine (English, fast)
 version: 1.0.4
 author: Rakan Brahedni
 author_url: https://github.com/rb81
