@@ -260,8 +260,12 @@ func (a *App) orchestratorWindow(ctx context.Context) int {
 	return a.window(ctx, role.InstanceID, role.Model, role.Options)
 }
 
-// workerWindow is the smallest window among all models a worker may use, so
-// one setting is safe whichever model a worker is given.
+// workerWindow is the smallest window among all models a multi-turn worker
+// may use, so one setting is safe whichever agent-mode model a worker is
+// given. One-shot presets (image, audio) are excluded: they make a single
+// request with no tools, never accumulate conversation context, and often
+// have very small windows (a TTS model may have only 4K tokens) that would
+// wrongly constrain every multi-turn worker.
 func (a *App) workerWindow(ctx context.Context) int {
 	var windows []int
 	if role, err := a.Config.GetRole(ctx, appconfig.RoleWorker); err == nil {
@@ -272,6 +276,9 @@ func (a *App) workerWindow(ctx context.Context) int {
 	}
 	if list, err := a.Config.ListWorkerModels(ctx); err == nil {
 		for _, wm := range list {
+			if wm.Mode == appconfig.ModeOneShot {
+				continue
+			}
 			windows = append(windows, a.window(ctx, wm.InstanceID, wm.Model, wm.Options))
 		}
 	}
