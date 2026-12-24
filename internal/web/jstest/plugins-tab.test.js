@@ -1,7 +1,8 @@
-// Node test for Settings > Plugins: the plugin table (columns, pills, which
-// buttons show) and a plugin's own page (facts, accounts link to the adapter
-// page, the Enabled switch with its confirmation). It needs the jsdom package;
-// without it the test prints "skipped" and passes.
+// Node test for Settings > Plugins: the plugin table (columns, pills, toolbar
+// filters, which buttons show) and a plugin's own page (facts, accounts link
+// to the adapter page, the Enabled switch with its confirmation, the Install
+// button for an available plugin). It needs the jsdom package; without it the
+// test prints "skipped" and passes.
 "use strict";
 const fs = require("fs"), path = require("path"), vm = require("vm");
 let JSDOM;
@@ -38,15 +39,42 @@ w.api = async (m, p, b) => {
   return { ok: true, data: {} };
 };
 w.confirmDialog = async (title) => { confirms.push(title); return true; };
+// pick chooses an option of one of the toolbar's selects by its label.
+async function pick(box, label, option) {
+  const btn = [...box.querySelectorAll("button[aria-label]")].find((b) => b.getAttribute("aria-label") === label);
+  must(btn, "select missing: " + label);
+  btn.click();
+  await wait();
+  const opt = [...box.querySelectorAll("[role=option]")].find((o) => o.textContent === option);
+  must(opt, "option missing: " + option);
+  opt.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+  await wait();
+}
 (async () => {
   const box = w.document.getElementById("box");
   await w.pluginsTab(box);
   const rows = [...box.querySelectorAll("tbody tr")];
   must(box.querySelector("table").getAttribute("aria-label") === "Plugins", "table has no accessible name");
-  must([...box.querySelectorAll("th")].map((t) => t.textContent.trim()).join("|") === "Plugin|Installed|Status|Actions", "columns: " + box.querySelector("thead").textContent);
+  must([...box.querySelectorAll("th")].map((t) => t.textContent.trim()).join("|") === "Plugin|Type|State|Status|Actions", "columns: " + box.querySelector("thead").textContent);
   must(rows.length === 4, "rows: " + rows.length);
   const [core, opt, avail, ext] = rows.map((r) => r.textContent);
-  must(core.includes("Required") && core.includes("Enabled") && core.includes("Kind-a · version 1.0.0"), "core row: " + core);
+  must(core.includes("Required") && core.includes("Enabled") && core.includes("Kind-a") && core.includes("version 1.0.0"), "core row: " + core);
+  // The toolbar filters the loaded list: a search box, a state filter and a
+  // type filter.
+  const search = box.querySelector("input[type=search]");
+  must(search && box.querySelector(".toolbar"), "toolbar with a search box missing");
+  search.value = "optional";
+  search.dispatchEvent(new w.Event("input", { bubbles: true }));
+  must(box.querySelectorAll("tbody tr").length === 1, "search filters the rows");
+  search.value = "";
+  search.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await pick(box, "State", "Not installed");
+  must(box.querySelectorAll("tbody tr").length === 1 && /Available one/.test(box.querySelector("tbody tr").textContent), "state filter shows only not-installed");
+  await pick(box, "State", "All states");
+  await pick(box, "Type", "Kind-a");
+  must(box.querySelectorAll("tbody tr").length === 1 && /Core one/.test(box.querySelector("tbody tr").textContent), "type filter shows only that adapter");
+  await pick(box, "Type", "All types");
+  must(box.querySelectorAll("tbody tr").length === 4, "clearing the filters restores every row");
   // Every row opens the plugin's own page by click or Enter, like the other
   // settings tables, and its Actions cell holds one menu and nothing else:
   // Open details first for an installed plugin, then Install, or Uninstall /
@@ -61,7 +89,7 @@ w.confirmDialog = async (title) => { confirms.push(title); return true; };
     return [...r.querySelectorAll("[role=menuitem]")].map((x) => x.textContent);
   };
   must(menuItems(rows[0]).join() === "Open details", "required plugin's menu holds Open details only, no removal");
-  must(opt.includes("Installed") && opt.includes("Disabled") && opt.includes("2 accounts need updates"), "optional row: " + opt);
+  must(opt.includes("Installed") && opt.includes("Disabled") && opt.includes("2 accounts need updates") && opt.includes("Kind-b"), "optional row: " + opt);
   must(menuBtn(rows[1]).getAttribute("aria-label") === "Actions for Optional one", "optional row menu is labelled");
   must(menuItems(rows[1]).join() === "Open details,Uninstall", "official installed needs Open details and Uninstall");
   must(avail.includes("Not installed") && !avail.includes("Enabled") && !avail.includes("Disabled"), "available row: " + avail);
@@ -85,15 +113,27 @@ w.confirmDialog = async (title) => { confirms.push(title); return true; };
   await wait();
   must(confirms[0] === "Uninstall Optional one?" && sent.includes("DELETE /api/plugins/opt"), "uninstall not confirmed and sent: " + sent);
 
-  // A plugin's own page.
+  // A plugin's own page: one overview card with the facts and the switch, a
+  // permissions table, a flush accounts table whose rows open the account on
+  // the adapter's page, and the settings reference when the plugin documents
+  // its settings.
   sent.length = 0; confirms = [];
   await w.pluginPage(box, "opt");
   const t = box.textContent;
   must(t.includes("Optional one") && t.includes("Does a thing.") && t.includes("MIT") && t.includes("Someone"), "facts missing: " + t);
   must(t.includes("Connects to example.com.") && t.includes("The address to use."), "permissions or help missing");
+  must(t.includes("Settings reference"), "documented settings get a reference card");
   must([...box.querySelectorAll("a")].some((a) => a.getAttribute("href") === "#/settings/bees" && a.textContent === "Open Bees"), "no link to the adapter page");
   must([...box.querySelectorAll("a")].some((a) => a.getAttribute("href") === "#/settings/plugins"), "no back link");
   must(t.includes("First") && t.includes("Needs an update"), "accounts missing");
+  // The status pills sit together in the card head.
+  const head = box.querySelector(".card-head");
+  must(head && /Installed/.test(head.textContent) && /Disabled/.test(head.textContent), "status pills missing from the card head");
+  // An account row opens the account on the adapter's page.
+  const accRow = [...box.querySelectorAll("tbody tr")].find((r) => /First/.test(r.textContent));
+  must(accRow && accRow.classList.contains("clickable"), "account rows are not clickable");
+  accRow.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  must(w.location.hash === "#/settings/bees/a1", "account row opens the account page: " + w.location.hash);
   const by = [...box.querySelectorAll("a")].find((a) => a.textContent === "Someone");
   must(by && by.getAttribute("href") === "https://example.com/someone" && by.getAttribute("rel") === "noopener noreferrer", "maker is not linked safely");
   const sw = box.querySelector("button[role=switch]");
@@ -106,10 +146,23 @@ w.confirmDialog = async (title) => { confirms.push(title); return true; };
   await wait();
   must(confirms[1] === "Turn off Optional one?" && sent.includes('PUT /api/plugins/opt/enabled {"enabled":false}'), "disable not confirmed and sent");
 
-  // A required plugin has no switch and no remove button; an unknown one says so.
+  // A required plugin has no switch and no remove button, and no settings
+  // reference when it documents none; an unknown plugin says so.
   await w.pluginPage(box, "core");
   must(!box.querySelector("button[role=switch]") && !box.querySelector("button.danger") && box.textContent.includes("required"), "required page offers a switch or removal");
+  must(!box.textContent.includes("Settings reference"), "undocumented settings get an empty reference card");
+  await w.pluginPage(box, "zzz");
+  must(box.textContent.includes("does not exist"), "unknown plugin is not named");
+
+  // An available plugin gets a full page with an Install button, not a dead end.
+  sent.length = 0;
   await w.pluginPage(box, "avail");
-  must(box.textContent.includes("Available one is not installed") && box.querySelector("a").getAttribute("href") === "#/settings/plugins", "not-installed page names the plugin");
+  const at = box.textContent;
+  must(at.includes("Available one") && at.includes("Does a thing.") && /Version\s*1\.0\.0/.test(at), "available page lacks facts: " + at);
+  const install = [...box.querySelectorAll("button")].find((b) => b.textContent === "Install");
+  must(install, "available page has no Install button");
+  install.click();
+  await wait();
+  must(sent.includes("POST /api/plugins/avail/install"), "install not sent: " + sent);
   console.log("ok");
 })().catch((e) => { console.error(e); process.exit(1); });

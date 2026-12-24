@@ -21,6 +21,7 @@ const ctx = dom.getInternalVMContext();
 for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-updates.js", "settings-models.js", "settings-providers.js", "settings-workers.js", "settings-plugins.js", "pages.js"]) {
   new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 }
+new vm.Script("let settingsRefreshTabs = async () => {};").runInContext(ctx); // settings.js owns it
 let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
 const text = (el) => el.textContent.replace(/\s+/g, " ");
@@ -55,34 +56,49 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   check(labels(pluginRows[2]).join() === "Actions for Gamma" && /third party/.test(text(pluginRows[2])), "third-party row has one menu with Open details and Delete");
   check([...pluginRows].every((r) => r.classList.contains("clickable")), "plugin rows open their page on click");
 
-  // Upload review: blocked packages offer only Close; others install or discard.
-  w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
-  w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  // Upload review: an in-page screen at #/settings/plugins/upload. Blocked
+  // packages offer no Install; others install or discard, and leaving the page
+  // without deciding discards the staged upload.
   const calls = [];
   const review = { name: "Zed", version: "1.0.0", author: "Zoe", repo: "javascript:alert(1)", published: "2026-01-01", licence: "MIT", digest: "sha256:abcdef0123456789", replaces: "0.9.0",
     permissions: [{ kind: "Network", detail: "api.example.com", risk: "high" }, { kind: "Storage", detail: "own data", risk: "low" }],
     findings: [{ severity: "warn", text: "Warn text" }, { severity: "block", text: "Block text" }], blocked: false };
-  w.api = async (m, p, b, t) => { calls.push([m, p, t]); return p === "/api/plugins/upload" ? { ok: true, status: 200, data: { token: "tok", review } } : { ok: true, status: m === "DELETE" ? 204 : 200, data: {} }; };
+  w.api = async (m, p, b, t) => { calls.push([m, p, t]); return { ok: true, status: m === "DELETE" ? 204 : 200, data: {} }; };
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  let done = w.reviewUpload({ name: "z.zip" });
+  const stage = () => new vm.Script("stagedUpload = { file: 'z.zip', token: 'tok', review: " + JSON.stringify(review) + " };").runInContext(ctx);
+  const ubox = w.document.createElement("div");
+  w.document.body.append(ubox);
+  new vm.Script("stagedUpload = null;").runInContext(ctx);
+  await w.pluginPage(ubox, "upload");
+  check(/No plugin file is waiting/.test(text(ubox)), "the upload page without a staged file explains how to start");
+  stage();
+  let cleanup = await w.pluginPage(ubox, "upload");
+  check(/Zoe/.test(text(ubox)) && /MIT/.test(text(ubox)) && /replaces the installed version 0\.9\.0/.test(text(ubox)) && /abcdef0123456789/.test(text(ubox)), "review shows facts, with the full fingerprint");
+  check(!ubox.querySelector("a[href^='javascript']") && /Not a valid https link/.test(text(ubox)), "non-https repo is not linked");
+  check(ubox.querySelector("table") && ubox.querySelectorAll("tr.risk-high").length === 1 && /Blocked/.test(text(ubox)) && /Warnings/.test(text(ubox)), "permissions table and findings");
+  [...ubox.querySelectorAll("button")].find((b) => b.textContent === "Install").click();
+  await tick(); await tick();
+  check(calls.some((c) => c[1] === "/api/plugins/upload/tok/confirm") && !calls.some((c) => c[0] === "DELETE"), "install confirms and does not discard");
+  check(w.location.hash === "#/settings/plugins", "install returns to the list: " + w.location.hash);
+  calls.length = 0;
+  stage();
+  cleanup = await w.pluginPage(ubox, "upload");
+  [...ubox.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
+  await tick(); await tick();
+  check(calls.some((c) => c[0] === "DELETE" && c[1] === "/api/plugins/upload/tok"), "cancel discards the staged upload");
+  calls.length = 0;
+  stage();
+  cleanup = await w.pluginPage(ubox, "upload");
+  cleanup();
   await tick();
-  const dlg = w.document.querySelector("dialog");
-  check(dlg && /Zoe/.test(text(dlg)) && /MIT/.test(text(dlg)) && /replaces the installed version 0\.9\.0/.test(text(dlg)) && /abcdef0123456789/.test(text(dlg)), "review shows facts, with the full fingerprint");
-  check(!dlg.querySelector("a") && /Not a valid https link/.test(text(dlg)), "non-https repo is not linked");
-  check(dlg.querySelector("table") && dlg.querySelectorAll("tr.risk-high").length === 1 && /Blocked/.test(text(dlg)) && /Warnings/.test(text(dlg)), "permissions table and findings");
-  check(calls[0][2] === "application/zip", "upload is sent as a zip");
-  [...dlg.querySelectorAll("button")].find((b) => b.textContent === "Install").click();
-  check(await done === true && calls.some((c) => c[1] === "/api/plugins/upload/tok/confirm") && !calls.some((c) => c[0] === "DELETE"), "install confirms and does not discard");
-  done = w.reviewUpload({ name: "z.zip" });
-  await tick();
-  [...w.document.querySelector("dialog").querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
-  check(await done === false && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/plugins/upload/tok"), "cancel discards the staged upload");
+  check(calls.some((c) => c[0] === "DELETE" && c[1] === "/api/plugins/upload/tok"), "leaving the page discards the staged upload");
   review.blocked = true;
-  done = w.reviewUpload({ name: "z.zip" });
-  await tick();
-  check(btns(w.document.querySelector("dialog")).filter((t) => t === "Install").length === 0, "blocked review has no Install");
-  w.document.querySelector("dialog button").click();
-  await done;
+  stage();
+  await w.pluginPage(ubox, "upload");
+  check(btns(ubox).filter((t) => t === "Install").length === 0 && /blocked this plugin/.test(text(ubox)), "blocked review has no Install");
+  review.blocked = false;
+  new vm.Script("stagedUpload = null;").runInContext(ctx);
+  w.location.hash = "";
   w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? { plugins } : models });
 
   // Providers: one collection table whose rows open the provider's own page.

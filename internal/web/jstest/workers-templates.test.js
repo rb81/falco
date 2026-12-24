@@ -233,46 +233,47 @@ w.confirmDialog = async (title) => { confirmTitle = title; return true; };
   const tplHead = [...b9.querySelectorAll(".section-head h2")].find((h) => /Card templates/.test(text(h)));
   check(tplHead && /2 templates/.test(text(tplHead)), "the templates section head carries a count badge: " + (tplHead && text(tplHead)));
   const tplSection = tplHead.closest(".section");
-  let tplCards = [...tplSection.querySelectorAll(".card")];
-  check(tplCards.length === 2, "one card per template");
-  check(tplCards.every((c) => { const d = c.querySelector("details.fold"); return d && d.open === false; }), "every template fold starts closed");
-  check(/Updated 1 h ago/.test(text(tplCards[0])) && !tplCards[1].querySelector(".meta"), "the updated date shows only when the reply carries it");
-  check(/Shows an invoice/.test(text(tplCards[0])) && /total, currency/.test(text(tplCards[0])) && /None listed/.test(text(tplCards[1])),
-    "the fold holds the description and the data fields the reply carries");
+  let tplRows = [...tplSection.querySelectorAll("tbody tr")];
+  check(tplRows.length === 2, "one row per template");
+  const tplHeads = [...tplSection.querySelectorAll("th")].map((th) => th.textContent.trim());
+  check(tplHeads.join("|") === "Name|Updated|Data fields|Actions", "the templates table columns: " + tplHeads.join("|"));
+  check(/1 h ago/.test(text(tplRows[0])) && !/ago/.test(text(tplRows[1])), "the updated date shows only when the reply carries it");
+  check(/Shows an invoice/.test(text(tplRows[0])) && /total, currency/.test(text(tplRows[0])) && /None listed/.test(text(tplRows[1])),
+    "the row shows the description and the data fields the reply carries");
 
   // Delete goes through the row menu, confirmed, and redraws the list.
-  tplCards[0].querySelector("button[aria-haspopup=menu]").click();
+  tplRows[0].querySelector("button[aria-haspopup=menu]").click();
   await wait(10);
-  check(menuItems(tplCards[0]).join() === "Delete template" && tplCards[0].querySelector('[role="menuitem"]').className.includes("danger"), "the template menu holds only Delete, as the danger item");
-  tplCards[0].querySelector('[role="menuitem"]').click();
+  check(menuItems(tplRows[0]).join() === "Delete template" && tplRows[0].querySelector('[role="menuitem"]').className.includes("danger"), "the template menu holds only Delete, as the danger item");
+  tplRows[0].querySelector('[role="menuitem"]').click();
   await wait(30);
   check(confirmTitle === "Delete card template" && delTplLog.join() === "/api/card-templates/Invoice", "delete is confirmed and calls the endpoint: " + delTplLog);
-  tplCards = [...tplSection.querySelectorAll(".card")];
-  check(tplCards.length === 1 && /Weather/.test(text(tplCards[0])) && /1 template/.test(text(tplHead)) && toasts().some((t) => /Template deleted/.test(t)),
+  tplRows = [...tplSection.querySelectorAll("tbody tr")];
+  check(tplRows.length === 1 && /Weather/.test(text(tplRows[0])) && /1 template/.test(text(tplHead)) && toasts().some((t) => /Template deleted/.test(t)),
     "a deleted template leaves the list and the count drops");
 
   // A failed delete shows the error inline in the section and keeps the list.
   delTplReply = { ok: false, status: 500, data: { error: "cannot delete" } };
   const seenToasts = toastEls();
-  tplCards[0].querySelector("button[aria-haspopup=menu]").click();
+  tplRows[0].querySelector("button[aria-haspopup=menu]").click();
   await wait(10);
-  tplCards[0].querySelector('[role="menuitem"]').click();
+  tplRows[0].querySelector('[role="menuitem"]').click();
   await wait(30);
   const freshToasts = newToasts(seenToasts);
   const alert9 = tplSection.querySelector('[role="alert"]');
   check(alert9 && /cannot delete/.test(text(alert9)) && freshToasts.some((t) => /cannot delete/.test(t)), "a failed delete shows an inline notice and a toast");
-  check(tplSection.querySelectorAll(".card").length === 1 && !freshToasts.some((t) => /Template deleted/.test(t)), "a failed delete keeps the list and reports no success");
+  check(tplSection.querySelectorAll("tbody tr").length === 1 && !freshToasts.some((t) => /Template deleted/.test(t)), "a failed delete keeps the list and reports no success");
   delTplReply = { ok: true, status: 200, data: { ok: true } };
 
   // The next successful delete clears the earlier error and shows the empty state.
   const seen9 = toastEls();
-  tplCards = [...tplSection.querySelectorAll(".card")];
-  tplCards[0].querySelector("button[aria-haspopup=menu]").click();
+  tplRows = [...tplSection.querySelectorAll("tbody tr")];
+  tplRows[0].querySelector("button[aria-haspopup=menu]").click();
   await wait(10);
-  tplCards[0].querySelector('[role="menuitem"]').click();
+  tplRows[0].querySelector('[role="menuitem"]').click();
   await wait(30);
   check(!tplSection.querySelector('[role="alert"]') && newToasts(seen9).some((t) => /Template deleted/.test(t)), "the next successful delete clears the earlier error");
-  check(tplSection.querySelectorAll(".card").length === 0 && /No card templates/.test(text(tplSection)) && tplHead.querySelector(".count").hidden, "deleting the last template shows the empty state and hides the count");
+  check(tplSection.querySelectorAll("tbody tr").length === 0 && /No card templates/.test(text(tplSection)) && tplHead.querySelector(".count").hidden, "deleting the last template shows the empty state and hides the count");
 
   // A failed templates fetch leaves the limits form and the clean-up card alone.
   tplReply = { ok: false, status: 500, data: { error: "templates down" } };

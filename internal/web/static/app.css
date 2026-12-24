@@ -340,6 +340,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .card-head + .card-body { padding-top: var(--s4); }
 .card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); padding: var(--s3) var(--s5); border-top: 1px solid var(--line); background: var(--raised); border-radius: 0 0 var(--r-3) var(--r-3); }
 .card-foot .spacer { flex: 1; }
+.card-foot > .row { flex: 1; }
 .card-head + .card-foot { margin-top: var(--s4); }
 /* The shared save bar of a form that spans several cards: a raised, bordered
    bar directly under the last card of the form, so it is unmistakable which

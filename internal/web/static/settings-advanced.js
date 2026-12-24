@@ -34,18 +34,23 @@ async function advancedTab(box) {
     await leftoverCard()));
 }
 
-// limitsForm builds the one form that saves every runtime limit.
+// limitsForm builds the one form that saves every runtime limit. Each limit's
+// explanation sits in a help tooltip beside its label, so the groups stay
+// scannable grids; one save bar at the bottom saves every limit (the server
+// saves all limits in one transaction and accepts no partial update).
 function limitsForm(d) {
   const inputs = {};
   const out = slotEl();
   const groups = LIMIT_GROUPS.map((g) => card({ title: g.title, hint: g.desc,
-    body: h("div", { class: "form-grid" }, g.items.map(([key, label, hint]) => {
+    body: h("div", { class: "form-grid" }, g.items.map(([key, label, help]) => {
       inputs[key] = input("number", d[key], { min: "0", step: "1", inputmode: "numeric" });
-      return field(label, inputs[key], hint);
+      return field(label, inputs[key], { help });
     })) }));
   const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
-  const form = h("form", { class: "stack-lg" }, h("p", { class: "notice info" }, "These limits protect you from runaway cost and time. Raise one only if you keep hitting it."), out, ...groups,
-    h("div", { class: "row end" }, save));
+  const form = h("form", { class: "stack-lg" }, out, ...groups,
+    h("div", { class: "form-foot" },
+      h("p", { class: "hint" }, "These limits protect against runaway cost and time. Raise one only when you keep hitting it."),
+      h("span", { class: "spacer" }), save));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = {};
@@ -67,27 +72,33 @@ function limitsForm(d) {
   return form;
 }
 
-// cardTemplatesSection lists the card templates the assistant saved, each as a
-// card with a fold holding the read-only view and a menu with Delete. The list
-// reply carries only the name, description, height, the data fields the
-// template reads and its updated date — no created date, no usage count and no
-// template HTML — so the section shows the name, the updated date, the
-// description and the data fields, and nothing it cannot know. A failed fetch
-// shows an inline error and leaves the other sections alone.
+// cardTemplatesSection lists the card templates the assistant saved as one
+// collection table: name (with its description under it), when it was last
+// updated, the data fields it reads and a menu whose only action is Delete,
+// last and confirmed. The list reply carries only the name, description,
+// height, the data fields the template reads and its updated date — no created
+// date, no usage count and no template HTML — so the table shows exactly
+// those, and nothing it cannot know. A failed fetch shows an inline error and
+// leaves the other sections alone.
 function cardTemplatesSection(reply) {
   const out = slotEl();
-  const list = h("div", { class: "stack" });
+  const list = h("div", {});
   const head = sectionHead("Card templates", "Layouts the assistant saved for showing data as cards. Deleting one does not change cards already shown.");
   const count = h("span", { class: "count" });
   head.querySelector("h2").append(count);
   let templates = reply.ok ? ((reply.data && reply.data.templates) || []) : [];
 
-  // draw fills the section: the template cards, the empty state, or the error.
+  // draw fills the section: the table, the empty state, or the error.
   const draw = () => {
     count.hidden = templates.length === 0;
     fill(count, String(templates.length), h("span", { class: "sr-only" }, templates.length === 1 ? " template" : " templates"));
     if (!reply.ok) { fill(list, errorNote("Could not load the card templates. " + errMsg(reply))); return; }
-    fill(list, templates.length ? templates.map((t) => templateCard(t, remove)) : emptyIn("layers", "No card templates", "Templates the assistant saves for showing data as cards will appear here."));
+    fill(list, templates.length ? dataTable([
+      { label: "Name", cls: "main", cell: (t) => [t.name, t.description ? h("span", { class: "sub" }, t.description) : null] },
+      { label: "Updated", cell: (t) => (t.updated_at ? relTime(t.updated_at) : "–") },
+      { label: "Data fields", cell: (t) => (t.fields && t.fields.length ? t.fields.join(", ") : "None listed") },
+      { label: "Actions", cls: "actions", cell: (t) => menuButton("more", "Actions for " + t.name, [{ label: "Delete template", icon: "trash", danger: true, onclick: () => remove(t) }]) },
+    ], templates, { caption: "Card templates", pageSize: SETTINGS_PAGE }) : emptyIn("layers", "No card templates", "Templates the assistant saves for showing data as cards will appear here."));
   };
 
   // remove deletes one template after a confirmation and redraws the list.
@@ -103,21 +114,6 @@ function cardTemplatesSection(reply) {
 
   draw();
   return h("section", { class: "section" }, head, out, list);
-}
-
-// templateCard shows one saved template: its name, when it was last updated, a
-// fold with the read-only view the list reply carries (its description and the
-// data fields it reads) and a menu whose only action is Delete, last and
-// confirmed.
-function templateCard(t, onDelete) {
-  return card({ title: t.name,
-    actions: menuButton("more", "Actions for " + t.name, [{ label: "Delete template", icon: "trash", danger: true, onclick: () => onDelete(t) }]),
-    body: [
-      t.updated_at ? metaLine("Updated " + relTime(t.updated_at)) : null,
-      h("details", { class: "fold" }, h("summary", {}, "Template details"),
-        t.description ? h("p", {}, t.description) : null,
-        settingsFacts([["Data fields", t.fields && t.fields.length ? t.fields.join(", ") : "None listed"]])),
-    ] });
 }
 
 // leftoverCard offers to remove data that chats deleted by older versions left
@@ -183,6 +179,7 @@ async function leftoverCard() {
     await follow(r.data, false);
   });
   await count();
-  return card({ title: "Data from deleted chats", hint: "Older versions kept a chat's background tasks, summaries, thoughts and markers when the chat was deleted.",
+  return card({ title: "Data from deleted chats",
+    help: "Older versions kept a chat's background tasks, summaries, thoughts and markers when the chat was deleted. This clean-up removes what is left; plugin records stay, unlinked.",
     body: out, foot: [btn, h("span", { class: "spacer" })] });
 }

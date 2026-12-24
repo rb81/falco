@@ -3,10 +3,12 @@
 // embedding) so a search finds passages by meaning. That happens on this
 // computer with a small model it downloads once; no text is sent to any
 // service unless the user chooses an inference provider already set up in
-// Falco, which needs a passed test and explicit consent. This page shows and
-// controls it: on or off, which model or provider, progress, and the actions
-// to download, clear, rebuild and retry. Byte counts are formatted with
-// fmtBytes (ui-format.js). See docs/embeddings.md.
+// Falco, which needs a passed test and explicit consent. The page has three
+// parts: one Search by meaning card (on or off, where embeddings run, and only
+// the active mode's controls), the index status with its per-source breakdown,
+// and performance. It refreshes itself while work is going on and stops when
+// the tab is left. Byte counts are formatted with fmtBytes (ui-format.js). See
+// docs/embeddings.md.
 "use strict";
 
 // searchEta says in words how long indexing will take at the current speed.
@@ -17,7 +19,7 @@ function searchEta(seconds) {
   return "about " + Math.round(seconds / 3600) + " hours left";
 }
 
-// searchSourceLabels maps a content kind to the friendly name the Index card
+// searchSourceLabels maps a content kind to the friendly name the index status
 // shows for that embedding source; an unknown kind falls back to its raw name.
 const searchSourceLabels = {
   help: "Built-in help files",
@@ -78,11 +80,66 @@ async function searchTab(box) {
   const working = () => d.enabled && !d.paused && (d.pending > 0 || d.chat_pending > 0 || d.source_pending > 0 || d.reindexing) && d.engine !== "error";
   const remote = () => d.provider === "inference";
   const downloading = () => d.download && !d.download.finished;
+  // pendingSetup means the user picked "Inference provider" while the saved
+  // mode is this computer: the setup form shows, but nothing is sent until it
+  // is submitted.
+  let pendingSetup = false;
+  const mode = () => (remote() || pendingSetup ? "inference" : "local");
+  // dlSlot carries the local download status inside the card; draw() updates
+  // it in place, so a poll never rebuilds the card under typed input.
+  let dlSlot = null;
 
-  // switchCard holds the on/off switch, the model choice and the privacy line.
-  function switchCard() {
+  // downloadStatus draws the local engine and model download state with its
+  // action. Both come from fixed public addresses and are checked against
+  // pinned hashes; only file requests are made.
+  function downloadStatus() {
+    const m = model();
+    const needEngine = d.engine_managed && !d.engine_ready;
+    const size = (needEngine ? d.engine_bytes : 0) + (m.present ? 0 : m.bytes);
+    const hosts = [...new Set([needEngine ? d.engine_host : "", m.present ? "" : m.host].filter(Boolean))];
+    if (downloading()) {
+      const dl = d.download, pct = dl.total ? Math.floor(100 * dl.done / dl.total) : 0;
+      return [h("div", { class: "status-line" }, pill("Downloading", "info"), metaLine([pct + "%", fmtBytes(dl.done) + " of " + fmtBytes(dl.total)])),
+        h("progress", { max: dl.total || 1, value: dl.done, "aria-label": "Download progress" }),
+        h("div", { class: "row" }, button("Cancel download", (e) => act(e.currentTarget, "Cancelling…", "DELETE", "/api/embeddings/download"), ""))];
+    }
+    if (!d.engine_supported) {
+      return [h("p", { class: "notice warn", role: "status" }, "This computer has no prebuilt engine for search by meaning, so it cannot run here. Keyword search still works.")];
+    }
+    if (size === 0) {
+      return [h("div", { class: "status-line" }, pill("Ready", "ok"), h("span", { class: "hint" }, "Engine and model are downloaded and checked."))];
+    }
+    return [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Search uses keywords only until the download finishes.")),
+      d.download && d.download.finished && d.download.error ? h("p", { class: "notice bad", role: "alert" }, "The last download failed: " + d.download.error) : null,
+      h("div", { class: "row" }, button("Download (" + fmtBytes(size) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary")),
+      hosts.length ? h("p", { class: "hint" }, "Fetched once from " + hosts.join(" and ") + " and checked against fixed hashes. Nothing is fetched until you press Download.") : null];
+  }
+
+  // meaningCard builds the one Search by meaning card: the on/off switch, where
+  // embeddings run, and only the chosen mode's controls. The whole card is one
+  // form, so the submit button in its foot belongs to the form (the provider
+  // save used to sit outside it and did nothing).
+  function meaningCard() {
+    dlSlot = null;
     const m = model();
     const sw = switchEl("Search by meaning", d.enabled, (on) => act(null, "", "PUT", "/api/embeddings", { enabled: on }, on ? "Search by meaning is on." : "Search by meaning is off. Keyword search still works."), ["Off", "On"]);
+
+    // The mode select shows where embeddings run. Picking the provider while
+    // this computer is active reveals the setup form (nothing is sent until it
+    // is submitted); picking this computer while a provider is active asks
+    // before switching back.
+    const modeSel = select([{ value: "local", label: "This computer" }, { value: "inference", label: "Inference provider" }], mode(), (v) => {
+      if (v === mode()) return;
+      if (v === "inference") { pendingSetup = true; draw(); return; }
+      if (pendingSetup) { pendingSetup = false; draw(); return; }
+      (async () => {
+        const ok = await confirmDialog("Stop sending text?", "Your agreement is withdrawn. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true);
+        if (ok) { pendingSetup = false; await act(null, "", "PUT", "/api/embeddings", { provider: "local" }, "Switched back. Nothing is sent anywhere now."); }
+        else modeSel.value = mode();
+      })();
+    }, "Where embeddings run");
+
+    // The local mode's controls: the model, the vector size and the download.
     const pick = select(d.models.map((x) => ({ value: x.id, label: x.name })), d.model, async (id) => {
       if (id === d.model) return;
       const ok = await confirmDialog("Change the model?", "Changing the model clears every stored embedding and builds them again. Search falls back to keywords until that has finished.", "Clear and re-index", true);
@@ -95,133 +152,17 @@ async function searchTab(box) {
       if (ok) await withSelect(dimsPick, () => act(null, "", "PUT", "/api/embeddings", { dims: Number(v) }, "Re-indexing started."));
       else dimsPick.value = String(d.dims);
     }, "Vector size");
-    const body = [settingRow("Enabled", "When off, search uses keywords only and nothing is embedded.", sw.el)];
-    if (remote()) {
-      body.push(h("p", { class: "hint" }, "An inference provider does the embedding instead of this computer; its card below shows where the text goes."));
-    } else {
-      body.push(h("div", { class: "form-grid" }, field("Model", pick.el, m.name + (m.note ? ". " + m.note : ".")), field("Vector size", dimsPick.el, "The default suits most people.")),
-        h("p", { class: "notice info" }, "Embeddings are made on this computer and your text is not sent to any service. Accepted mail is searchable; held or rejected mail and plugin settings are not. Content is not automatically redacted."));
-    }
-    return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.", body });
-  }
+    const localArea = h("div", { class: "stack" },
+      h("div", { class: "form-grid" },
+        field("Model", pick.el, m.name + (m.note ? ". " + m.note : ".")),
+        field("Vector size", dimsPick.el, { help: "Numbers per piece. The default suits most people; smaller vectors use less space and search faster, with slightly less accurate matches." })),
+      dlSlot = h("div", { class: "stack" }, ...downloadStatus().filter(Boolean)),
+      settingsFacts([["Memory while running", "about " + m.memory_mb + " MB"], ["Model licence", m.licence]]),
+      h("p", { class: "notice info" }, "Embeddings are made on this computer and your text is not sent to any service. Accepted mail is searchable; held or rejected mail and plugin settings are not. Content is not automatically redacted."));
 
-  // modelCard shows whether the engine and the model file are on disk and
-  // downloads what is missing. Both come from fixed public addresses and are
-  // checked against pinned hashes; only file requests are made.
-  function modelCard() {
-    const m = model();
-    const needEngine = d.engine_managed && !d.engine_ready;
-    const size = (needEngine ? d.engine_bytes : 0) + (m.present ? 0 : m.bytes);
-    const hosts = [...new Set([needEngine ? d.engine_host : "", m.present ? "" : m.host].filter(Boolean))];
-    let status, foot;
-    if (downloading()) {
-      const dl = d.download, pct = dl.total ? Math.floor(100 * dl.done / dl.total) : 0;
-      status = [h("div", { class: "status-line" }, pill("Downloading", "info"), h("span", { class: "hint" }, pct + "% · " + fmtBytes(dl.done) + " of " + fmtBytes(dl.total))),
-        h("progress", { max: dl.total || 1, value: dl.done, "aria-label": "Download progress" })];
-      foot = button("Cancel download", (e) => act(e.currentTarget, "Cancelling…", "DELETE", "/api/embeddings/download"), "");
-    } else if (!d.engine_supported) {
-      status = h("p", { class: "notice warn", role: "status" }, "This machine has no prebuilt engine. Start Falco with the -embed-server option pointing at a llama-server binary, or leave search by meaning off.");
-    } else if (size === 0) {
-      status = h("div", { class: "status-line" }, pill("Ready", "ok"), h("span", { class: "hint" }, "Engine and model are downloaded and checked."));
-    } else {
-      status = [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Search uses keywords only until the download finishes.")),
-        d.download && d.download.finished && d.download.error ? h("p", { class: "notice bad", role: "alert" }, "The last download failed: " + d.download.error) : null];
-      foot = button("Download (" + fmtBytes(size) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
-    }
-    const rows = [["Memory while running", "about " + m.memory_mb + " MB"], ["Model licence", m.licence]];
-    return card({ title: "Model on this computer", hint: hosts.length ? "Fetched once from " + hosts.join(" and ") + " and checked against fixed hashes. Nothing is fetched until you press Download." : "Both are on this computer. Nothing more is fetched.",
-      body: [status, settingsFacts(rows)], foot });
-  }
-
-  // indexCard shows progress and the actions on the stored embeddings. The
-  // counts appear once: the status line and the problem notices. The per-source
-  // breakdown is its own section below (piecesSection). The full counter list
-  // stays in the Technical tab's raw data.
-  function indexCard() {
-    const done = d.done, total = Math.max(0, d.total - d.skipped);
-    const bits = [];
-    if (d.enabled && !d.paused && d.rate > 0) bits.push(d.rate.toFixed(1) + " pieces per second");
-    if (working() && d.eta_seconds) bits.push(searchEta(d.eta_seconds));
-    let pillEl;
-    if (!d.enabled) pillEl = pill("Off");
-    else if (d.paused) pillEl = pill("Paused", "warn");
-    else if ((remote() && !d.provider_consent_valid) || (!remote() && (!d.engine_ready || !model().present))) pillEl = pill("Unavailable", "warn");
-    else if (d.engine === "error") pillEl = pill("Problem", "bad");
-    else if (d.reindexing) pillEl = pill("Re-indexing", "info");
-    else if (d.failed || d.chat_failed || d.source_failed || d.source_truncated) pillEl = pill("Incomplete", "warn");
-    else if (d.pending > 0 || d.chat_pending > 0 || d.source_pending > 0) pillEl = pill("Indexing", "info");
-    else pillEl = pill("Up to date", "ok");
-    const body = [
-      h("div", { class: "status-line" }, pillEl, h("span", { class: "hint" }, done + " of " + total + " pieces embedded" + (bits.length ? " · " + bits.join(" · ") : ""))),
-      d.enabled && total ? h("progress", { max: total, value: done, "aria-label": "Indexing progress" }) : null,
-      d.engine === "error" ? h("p", { class: "notice bad", role: "alert" }, "The embedding engine could not run: " + (d.detail || d.last_error || "unknown reason") + ". Search uses keywords until it works.") : null,
-      d.enabled && d.engine !== "error" && d.last_error ? h("p", { class: "notice warn", role: "status" }, d.last_error) : null,
-      d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + (d.failed === 1 ? " piece could not be embedded. It is still found by keyword." : " pieces could not be embedded. They are still found by keyword.")) : null,
-      d.chat_failed ? h("p", { class: "notice warn", role: "status" }, d.chat_failed + (d.chat_failed === 1 ? " chat turn could not be indexed for meaning search." : " chat turns could not be indexed for meaning search.")) : null,
-      d.mail_failed ? h("p", { class: "notice warn", role: "status" }, d.mail_failed + " accepted messages could not be indexed. Falco will retry them.") : null,
-      d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null];
-    const clear = button("Clear embeddings", async (e) => {
-      if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
-        await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared. Rebuilding.");
-      }
-    }, "ghost danger");
-    const pause = d.enabled && (d.pending > 0 || d.reindexing || d.paused)
-      ? button(d.paused ? "Resume" : "Pause", (e) => act(e.currentTarget, d.paused ? "Resuming…" : "Pausing…", "PUT", "/api/embeddings", { paused: !d.paused }, d.paused ? "Indexing resumed." : "Indexing paused. Search keeps using what is already embedded."), "")
-      : null;
-    const retry = d.failed || d.chat_failed || d.mail_failed ? button("Retry failed", (e) => act(e.currentTarget, "Retrying…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null;
-    const foot = [clear, h("span", { class: "spacer" }), pause, retry];
-    return card({ title: "Indexing", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
-  }
-
-  // piecesSection breaks the embedded pieces down by source as one neat table
-  // under its own section head, so sources like the bundled help files are
-  // visible instead of folded into an aggregate row. Each fact gets its own
-  // column; the Waiting and Failed columns appear only when a row needs them.
-  // It is null when there is nothing to break down.
-  function piecesSection() {
-    const rows = d.pieces_by_kind || [];
-    if (!rows.length) return null;
-    const cols = [
-      { label: "Source", cls: "main", cell: (k) => searchSourceLabels[k.kind] || k.kind },
-      { label: "Embedded", cls: "num", cell: (k) => k.done + " of " + k.total },
-    ];
-    if (rows.some((k) => k.pending)) cols.push({ label: "Waiting", cls: "num", cell: (k) => String(k.pending || 0) });
-    if (rows.some((k) => k.failed)) cols.push({ label: "Failed", cls: "num", cell: (k) => String(k.failed || 0) });
-    return h("section", { class: "section" },
-      sectionHead("Pieces by source", "How much of each kind of content is embedded for search by meaning."),
-      dataTable(cols, rows, { caption: "Pieces by source", pageSize: SETTINGS_PAGE }));
-  }
-
-  // speedCard sets how many processor threads indexing may use.
-  function speedCard() {
-    const normal = input("number", d.threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
-    const rebuild = input("number", d.reindex_threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
-    const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
-    const form = h("form", {}, card({ title: "Speed", hint: "How many processor cores indexing may use. It runs at low priority: fewer threads are gentler on the computer, more are faster.",
-      body: h("div", { class: "form-grid" }, field("Threads while working normally", normal, "Used for new content and for search questions."), field("Threads while re-indexing", rebuild, "Used after a model change or a rebuild.")),
-      foot: save }));
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const t = Number(normal.value), r = Number(rebuild.value);
-      if (!Number.isInteger(t) || t < 1 || t > 64 || !Number.isInteger(r) || r < 1 || r > 64) {
-        failIn(errSlot, "Threads must be a whole number between 1 and 64.");
-        return;
-      }
-      act(save, "Saving…", "PUT", "/api/embeddings", { threads: t, reindex_threads: r }, "Saved.");
-    });
-    return form;
-  }
-
-  // providerCard is the optional inference provider. It reuses a provider set up
-  // in the inference settings and lists the models that provider offers. Text
-  // leaves this computer only after the user has run the test, ticked the box
-  // and confirmed.
-  function providerCard() {
-    const stateLine = remote() && !d.provider_consent_valid
-      ? h("p", { class: "notice warn", role: "status" }, "Consent must be renewed before chat text or search questions can be sent. Test the provider and agree below, or switch back to this computer.")
-      : remote()
-      ? h("div", { class: "status-line" }, pill("Inference provider", "warn"), h("span", { class: "hint" }, "Text is sent to " + d.provider_instance + " (" + d.provider_model + "). Agreed " + new Date(d.provider_consent_at * 1000).toLocaleDateString() + "."))
-      : h("div", { class: "status-line" }, pill("This computer", "ok"), h("span", { class: "hint" }, "Nothing is sent anywhere. This is the default."));
+    // The provider mode's controls: the picker, the model, the test and the
+    // agreement. Text leaves this computer only after the test passed and the
+    // box is ticked.
     const out = slotEl();
     const agree = checkbox(d.consent_text, remote() && d.provider_consent_valid);
     const kinds = h("ul", {}, d.consent_kinds.map((k) => h("li", {}, k)));
@@ -251,8 +192,8 @@ async function searchTab(box) {
       const names = r.ok ? r.data : [];
       if (names.length) {
         if (!names.includes(modelName)) modelName = names[0];
-        const pick = select(names.map((n) => ({ value: n, label: n })), modelName, (v) => { modelName = v; stale(); }, "Embedding model");
-        modelSlot.replaceChildren(field("Model", pick.el, "The embedding models this provider offers."));
+        const pick2 = select(names.map((n) => ({ value: n, label: n })), modelName, (v) => { modelName = v; stale(); }, "Embedding model");
+        modelSlot.replaceChildren(field("Model", pick2.el, "The embedding models this provider offers."));
       } else {
         const typed = input("text", modelName, { maxlength: "200" });
         typed.addEventListener("input", () => { modelName = typed.value.trim(); stale(); });
@@ -266,77 +207,173 @@ async function searchTab(box) {
       const r = await api("GET", "/api/embeddings/providers");
       const list = r.ok ? r.data : [];
       if (!list.length) {
-        provSlot.replaceChildren(h("p", { class: "notice info" }, "No inference provider can embed text yet. Add one under Inference, then come back."));
+        provSlot.replaceChildren(h("p", { class: "notice info" }, "No inference provider can embed text yet. Add one on the ", h("a", { href: "#/settings/providers" }, "Providers"), " page, then come back."));
         return;
       }
       if (!list.some((p) => p.id === instance)) instance = list[0].id;
-      const pick = select(list.map((p) => ({ value: p.id, label: p.name })), instance, (v) => { instance = v; modelName = ""; showModels(); }, "Provider");
-      provSlot.replaceChildren(field("Provider", pick.el, "Providers are set up once, under Inference."));
+      const pick2 = select(list.map((p) => ({ value: p.id, label: p.name })), instance, (v) => { instance = v; modelName = ""; showModels(); }, "Provider");
+      provSlot.replaceChildren(field("Provider", pick2.el, h("span", {}, "Providers are set up once on the ", h("a", { href: "#/settings/providers" }, "Providers"), " page.")));
       showModels();
     }
-    showProviders();
+    if (mode() === "inference") showProviders();
 
-    const form = h("form", { class: "stack", "aria-label": "Inference embedding provider" },
+    const remoteArea = h("div", { class: "stack" },
       h("div", { class: "form-grid" }, provSlot, modelSlot),
-      out, h("div", { class: "notice warn" }, h("p", {}, "Text leaves this computer and goes to the provider without automatic redaction. Check that you trust it, even if it runs on your own network:"), kinds), agree.el);
+      out,
+      h("div", { class: "notice warn" }, h("p", {}, "Text leaves this computer and goes to the provider without automatic redaction. Check that you trust it, even if it runs on your own network:"), kinds),
+      agree.el);
+    const stateLine = remote()
+      ? h("div", { class: "status-line" }, pill("Inference provider", "warn"), h("span", { class: "hint" }, "Text is sent to " + d.provider_instance + " (" + d.provider_model + "). Agreed " + new Date(d.provider_consent_at * 1000).toLocaleDateString() + "."))
+      : null;
+    const consentWarn = remote() && !d.provider_consent_valid
+      ? h("p", { class: "notice warn", role: "status" }, "Consent must be renewed before chat text or search questions can be sent. Test the provider and agree below, or switch back to this computer.")
+      : null;
+
+    // The foot's actions follow the mode: switching back when a provider is
+    // active, cancelling a pending setup, then Test and the submit button.
+    const foot = h("div", { class: "row" });
+    if (mode() === "inference") {
+      const kids = [];
+      if (remote()) {
+        kids.push(button("Switch back to this computer", async (e) => {
+          if (await confirmDialog("Stop sending text?", "Your agreement is withdrawn. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true)) {
+            await act(e.currentTarget, "Switching…", "PUT", "/api/embeddings", { provider: "local" }, "Switched back. Nothing is sent anywhere now.");
+          }
+        }, "ghost danger"));
+      } else {
+        kids.push(button("Cancel", () => { pendingSetup = false; draw(); }, "ghost"));
+      }
+      kids.push(h("span", { class: "spacer" }), test, save);
+      foot.replaceChildren(...kids);
+    } else {
+      foot.hidden = true;
+    }
+
+    const form = h("form", { "aria-label": "Search by meaning" }, card({ title: "Search by meaning",
+      hint: "Find passages that mean the same thing, not only ones that share words.",
+      body: [
+        settingRow("Enabled", "When off, search uses keywords only and nothing is embedded.", sw.el),
+        field("Where embeddings run", modeSel.el, { help: "This computer makes embeddings itself and sends nothing anywhere. An inference provider does it for you; text leaves this computer only after a passed test and your agreement." }),
+        mode() === "local" ? localArea : [stateLine, consentWarn, remoteArea]],
+      foot }));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (mode() !== "inference") return;
       const ok = await confirmDialog("Send your text to this provider?", "Text will leave this computer: " + d.consent_kinds.join("; ") + ". Changing provider or model clears existing embeddings. Keyword search keeps working.", "Send text", true);
       if (!ok) return;
+      pendingSetup = false;
       await act(save, "Saving…", "PUT", "/api/embeddings", { provider: "inference", choice: { instance, model: modelName, consent: agree.box.checked } }, "Provider settings saved.");
     });
-    const back = remote() ? button("Switch back to this computer", async (e) => {
-      if (await confirmDialog("Stop sending text?", "Your agreement is withdrawn. Embeddings from the provider are cleared and built again on this computer. Keyword search keeps working meanwhile.", "Switch back", true)) {
-        await act(e.currentTarget, "Switching…", "PUT", "/api/embeddings", { provider: "local" }, "Switched back. Nothing is sent anywhere now.");
-      }
-    }, "ghost danger") : null;
-    return card({ title: "Embedding provider", hint: "Optional. Use an inference provider you already set up instead of the model on this computer.",
-      body: [stateLine, form],
-      foot: [back, h("span", { class: "spacer" }), test, save] });
+    return form;
   }
 
-  // Keep interactive cards alive across two-second status refreshes so open
-  // dropdowns, keyboard focus and typed input are never wiped out.
-  let switchKey = "", switchElRef = null;
-  function switchView() {
-    const k = [d.enabled, d.provider, d.model, d.dims, d.provider_consent_valid].join("|");
-    if (k !== switchKey || !switchElRef) { switchKey = k; switchElRef = switchCard(); }
-    return switchElRef;
+  // indexCard shows progress and the actions on the stored embeddings. The
+  // counts appear once: the status line and the problem notices. The per-source
+  // breakdown is its own section below (piecesSection). The full counter list
+  // stays in the Technical tab's raw data.
+  function indexCard() {
+    const done = d.done, total = Math.max(0, d.total - d.skipped);
+    const bits = [];
+    if (d.enabled && !d.paused && d.rate > 0) bits.push(d.rate.toFixed(1) + " pieces per second");
+    if (working() && d.eta_seconds) bits.push(searchEta(d.eta_seconds));
+    let pillEl;
+    if (!d.enabled) pillEl = pill("Off");
+    else if (d.paused) pillEl = pill("Paused", "warn");
+    else if ((remote() && !d.provider_consent_valid) || (!remote() && (!d.engine_ready || !model().present))) pillEl = pill("Unavailable", "warn");
+    else if (d.engine === "error") pillEl = pill("Problem", "bad");
+    else if (d.reindexing) pillEl = pill("Re-indexing", "info");
+    else if (d.failed || d.chat_failed || d.source_failed || d.source_truncated) pillEl = pill("Incomplete", "warn");
+    else if (d.pending > 0 || d.chat_pending > 0 || d.source_pending > 0) pillEl = pill("Indexing", "info");
+    else pillEl = pill("Up to date", "ok");
+    const body = [
+      h("div", { class: "status-line" }, pillEl, metaLine([done + " of " + total + " pieces embedded"].concat(bits))),
+      d.enabled && total ? h("progress", { max: total, value: done, "aria-label": "Indexing progress" }) : null,
+      d.engine === "error" ? h("p", { class: "notice bad", role: "alert" }, "The embedding engine could not run: " + (d.detail || d.last_error || "unknown reason") + ". Search uses keywords until it works.") : null,
+      d.enabled && d.engine !== "error" && d.last_error ? h("p", { class: "notice warn", role: "status" }, d.last_error) : null,
+      d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + (d.failed === 1 ? " piece could not be embedded. It is still found by keyword." : " pieces could not be embedded. They are still found by keyword.")) : null,
+      d.chat_failed ? h("p", { class: "notice warn", role: "status" }, d.chat_failed + (d.chat_failed === 1 ? " chat turn could not be indexed for meaning search." : " chat turns could not be indexed for meaning search.")) : null,
+      d.mail_failed ? h("p", { class: "notice warn", role: "status" }, d.mail_failed + " accepted messages could not be indexed. Falco will retry them.") : null,
+      d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null];
+    const clear = button("Clear embeddings", async (e) => {
+      if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
+        await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared. Rebuilding.");
+      }
+    }, "ghost danger");
+    const pause = d.enabled && (d.pending > 0 || d.reindexing || d.paused)
+      ? button(d.paused ? "Resume" : "Pause", (e) => act(e.currentTarget, d.paused ? "Resuming…" : "Pausing…", "PUT", "/api/embeddings", { paused: !d.paused }, d.paused ? "Indexing resumed." : "Indexing paused. Search keeps using what is already embedded."), "")
+      : null;
+    const retry = d.failed || d.chat_failed || d.mail_failed ? button("Retry failed", (e) => act(e.currentTarget, "Retrying…", "POST", "/api/embeddings/retry", null, "Retrying."), "") : null;
+    const foot = [clear, h("span", { class: "spacer" }), pause, retry];
+    return card({ title: "Index status", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
-  let providerKey = "", providerEl = null;
-  function providerView() {
-    const k = [d.provider, d.provider_instance, d.provider_model, d.provider_consent_at, d.provider_consent_valid].join("|");
-    if (k !== providerKey || !providerEl) { providerKey = k; providerEl = providerCard(); }
-    return providerEl;
+
+  // piecesSection breaks the embedded pieces down by source as one neat table
+  // under its own section head, so sources like the bundled help files are
+  // visible instead of folded into an aggregate row. Each fact gets its own
+  // column; the Waiting and Failed columns appear only when a row needs them.
+  // It is null when there is nothing to break down.
+  function piecesSection() {
+    const rows = d.pieces_by_kind || [];
+    if (!rows.length) return null;
+    const cols = [
+      { label: "Source", cls: "main", cell: (k) => searchSourceLabels[k.kind] || k.kind },
+      { label: "Embedded", cls: "num", cell: (k) => k.done + " of " + k.total },
+    ];
+    if (rows.some((k) => k.pending)) cols.push({ label: "Waiting", cls: "num", cell: (k) => String(k.pending || 0) });
+    if (rows.some((k) => k.failed)) cols.push({ label: "Failed", cls: "num", cell: (k) => String(k.failed || 0) });
+    return h("section", { class: "section" },
+      sectionHead("Pieces by source", "How much of each kind of content is embedded for search by meaning."),
+      dataTable(cols, rows, { caption: "Pieces by source", pageSize: SETTINGS_PAGE }));
   }
-  const modelSlot = h("div", {});
-  let modelSig = "";
-  const indexSlot = h("div", {});
+
+  // speedCard sets how many processor threads indexing may use.
+  function speedCard() {
+    const normal = input("number", d.threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
+    const rebuild = input("number", d.reindex_threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
+    const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
+    const form = h("form", {}, card({ title: "Performance", hint: "How many processor cores indexing may use. It runs at low priority: fewer threads are gentler on the computer, more are faster.",
+      body: h("div", { class: "form-grid" },
+        field("Threads while working normally", normal, { help: "Used for new content and for search questions." }),
+        field("Threads while re-indexing", rebuild, { help: "Used after a model change or a rebuild." })),
+      foot: save }));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const t = Number(normal.value), r = Number(rebuild.value);
+      if (!Number.isInteger(t) || t < 1 || t > 64 || !Number.isInteger(r) || r < 1 || r > 64) {
+        failIn(errSlot, "Threads must be a whole number between 1 and 64.");
+        return;
+      }
+      act(save, "Saving…", "PUT", "/api/embeddings", { threads: t, reindex_threads: r }, "Saved.");
+    });
+    return form;
+  }
+
+  // The card is rebuilt only when what it shows changes, so open dropdowns,
+  // keyboard focus and typed input survive the two-second status refreshes.
+  let cardKey = "", cardEl = null;
+  function meaningView() {
+    const k = JSON.stringify([d.enabled, d.provider, pendingSetup, d.model, d.dims, d.provider_consent_valid, d.provider_instance, d.provider_model, d.provider_consent_at,
+      d.engine_supported, d.engine_ready, d.engine_managed, model().id, model().present]);
+    if (k !== cardKey || !cardEl) { cardKey = k; cardEl = meaningCard(); }
+    return cardEl;
+  }
+  const indexSlot = h("div", { class: "stack-lg" });
   let indexSig = "";
   const speedEl = speedCard();
   holder.replaceChildren(errSlot, pollNote, h("div", { class: "stack-lg" }));
   const sections = holder.lastChild;
 
-  // draw updates only the cards whose data changed and schedules the next poll.
+  // draw updates only what changed and schedules the next poll. The order reads
+  // top to bottom: Search by meaning, the index status with its per-source
+  // breakdown, and performance.
   function draw() {
     clearTimeout(timer);
-    const sw = switchView();
-    const pv = providerView();
-    modelSlot.hidden = remote();
-    if (!remote()) {
-      const m = model();
-      const ms = JSON.stringify([d.engine_managed, d.engine_ready, d.engine_supported, d.engine_bytes, d.engine_host, m.id, m.present, m.bytes, m.host, d.download]);
-      if (ms !== modelSig) { modelSig = ms; modelSlot.replaceChildren(modelCard()); }
-    } else {
-      modelSig = "";
-      modelSlot.replaceChildren();
-    }
+    const mc = meaningView();
+    // The download status updates in place, so a poll never rebuilds the card.
+    if (dlSlot) dlSlot.replaceChildren(...downloadStatus().filter(Boolean));
     const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.pieces_by_kind]);
     if (is !== indexSig) { indexSig = is; fill(indexSlot, indexCard(), piecesSection()); }
-    // The order reads top to bottom: Search by meaning, the model on this
-    // computer, Indexing with its per-source breakdown, Speed, and the optional
-    // embedding provider last.
-    const want = [sw, remote() ? null : modelSlot, indexSlot, speedEl, pv].filter(Boolean);
+    const want = [mc, indexSlot, speedEl];
     if (want.length !== sections.children.length || want.some((el, i) => sections.children[i] !== el)) {
       sections.replaceChildren(...want);
     }

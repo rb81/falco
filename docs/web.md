@@ -224,7 +224,7 @@ interface alone does not establish or enforce an endpoint grant.
 - Plugins: `GET plugins` (catalog with installed, protected and `enabled` flags, the plain-words `permissions` and the `accounts` of each plugin), `POST plugins/{id}/install`,
   `PUT plugins/{id}/enabled` (`{"enabled": bool}`; switches the whole plugin and reloads the running tools; protected plugins cannot be switched off, 409),
   `DELETE plugins/{id}` (uninstall; protected plugins return 409).
-  Settings > Plugins is a table (Plugin, Installed, Status, Actions). **Edit** opens the plugin's own page at `#/settings/plugins/<id>` (settings.js passes the third address part to the tab's `detail`): facts, what it may use, its accounts with a link to the adapter's page (found by the plugin's `adapter`), how to use it, the Enabled switch (confirmed both ways) and Uninstall or Delete. Per-account settings stay on the adapter's page.
+  Settings > Plugins is a table (Plugin, Type, State, Status, Actions) with a search box and state and type filters, and an **Add plugin** action in the page head. A row opens the plugin's own page at `#/settings/plugins/<id>` (settings.js passes the third address part to the tab's `detail`), for installed and available plugins alike: facts, what it may use, its accounts as a flush table whose rows open the account on the adapter's page (found by the plugin's `adapter`), a settings reference when the plugin documents its settings, the Enabled switch (confirmed both ways) and Uninstall or Delete — or Install for a plugin that is not installed. Per-account settings stay on the adapter's page. A third-party zip is reviewed on its own page at `#/settings/plugins/upload` (facts, permissions, findings, Install or Cancel); leaving the page without deciding discards the staged upload.
 - Calendars: `calendars` (accounts, installed calendar `plugins` with their settings schema, `access_levels`, `default_access`), `POST calendars`
   (`plugin_id`, `settings` map, `access`, `approve`),
   `PUT/DELETE calendars/{id}`, `calendars/{id}/test` (the result is stored with its time). Secret settings are write-only (`settings` on update changes only the values sent);
@@ -283,7 +283,9 @@ interface alone does not establish or enforce an endpoint grant.
   tool calls and estimated cost (`cost_usd` is null when no model had a known
   price), plus `total_cost_usd`. Workers are the newest 100 that used anything;
   `workers_total` says how many there are and the total covers only those shown.
-  Each worker's goal is redacted like other worker text.
+  Each worker's goal is redacted like other worker text. The tab shows a
+  four-fact overview, then the agent's and workers' tables; a worker row opens
+  that worker's task page at `#/tasks/<id>`.
 - Refs: `GET refs/{type}/{id}` returns a card for a message, file or contact (uniform 404; see `refs.md`).
 - Artifacts: `GET artifacts/{id}` (bytes with the stored type, nosniff and a strict
   CSP; 404 if unknown), `GET conversations/{id}/artifacts` (metadata of media made
