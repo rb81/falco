@@ -1,5 +1,6 @@
-// Falco web UI: the Advanced tab of the settings screen (safety limits and
-// long-chat handling).
+// Falco web UI: the Advanced tab of the settings screen: safety limits and
+// long-chat handling, the card templates the assistant saved, and the clean-up
+// of data that deleted chats left behind.
 "use strict";
 
 const LIMIT_GROUPS = [
@@ -19,13 +20,22 @@ const LIMIT_GROUPS = [
     ["prune_target_percent", "Shorten down to (%)", "How full the chat should be afterwards. Must be lower than the start value."]] },
 ];
 
-// advancedTab edits the numeric runtime limits, grouped by purpose. The cards
-// share one form with one save bar at the bottom, so it is clear that "Save
-// changes" saves every card (the server saves all limits in one transaction
-// and accepts no partial update).
+// advancedTab edits the numeric runtime limits, grouped by purpose, lists the
+// saved card templates and offers the clean-up of data from deleted chats. The
+// limits share one form with one save bar at the bottom, so it is clear that
+// "Save changes" saves every card (the server saves all limits in one
+// transaction and accepts no partial update). Each section loads on its own,
+// so one failed request never blanks the others.
 async function advancedTab(box) {
-  const d = await loadOr(box, "/api/settings/runtime");
-  if (!d) return;
+  const [limits, templates] = await Promise.all([api("GET", "/api/settings/runtime"), api("GET", "/api/card-templates")]);
+  fill(box, h("div", { class: "stack-lg" },
+    limits.ok ? limitsForm(limits.data) : errorNote("Could not load the safety limits. " + errMsg(limits)),
+    cardTemplatesSection(templates),
+    await leftoverCard()));
+}
+
+// limitsForm builds the one form that saves every runtime limit.
+function limitsForm(d) {
   const inputs = {};
   const out = slotEl();
   const groups = LIMIT_GROUPS.map((g) => card({ title: g.title, hint: g.desc,
@@ -54,7 +64,60 @@ async function advancedTab(box) {
     setSlot(out);
     toast("Saved and applied.");
   });
-  box.replaceChildren(form, await leftoverCard());
+  return form;
+}
+
+// cardTemplatesSection lists the card templates the assistant saved, each as a
+// card with a fold holding the read-only view and a menu with Delete. The list
+// reply carries only the name, description, height, the data fields the
+// template reads and its updated date — no created date, no usage count and no
+// template HTML — so the section shows the name, the updated date, the
+// description and the data fields, and nothing it cannot know. A failed fetch
+// shows an inline error and leaves the other sections alone.
+function cardTemplatesSection(reply) {
+  const out = slotEl();
+  const list = h("div", { class: "stack" });
+  const head = sectionHead("Card templates", "Layouts the assistant saved for showing data as cards. Deleting one does not change cards already shown.");
+  const count = h("span", { class: "count" });
+  head.querySelector("h2").append(count);
+  let templates = reply.ok ? ((reply.data && reply.data.templates) || []) : [];
+
+  // draw fills the section: the template cards, the empty state, or the error.
+  const draw = () => {
+    count.hidden = templates.length === 0;
+    fill(count, String(templates.length), h("span", { class: "sr-only" }, templates.length === 1 ? " template" : " templates"));
+    if (!reply.ok) { fill(list, errorNote("Could not load the card templates. " + errMsg(reply))); return; }
+    fill(list, templates.length ? templates.map((t) => templateCard(t, remove)) : emptyIn("layers", "No card templates", "Templates the assistant saves for showing data as cards will appear here."));
+  };
+
+  // remove deletes one template after a confirmation and redraws the list.
+  async function remove(t) {
+    if (!await confirmDialog("Delete card template", "Delete the template \"" + t.name + "\"? Cards already shown keep their copy.", "Delete", true)) return;
+    const r = await api("DELETE", "/api/card-templates/" + encodeURIComponent(t.name));
+    if (!r.ok) { failIn(out, errMsg(r)); return; }
+    templates = templates.filter((x) => x.name !== t.name);
+    setSlot(out); // the next successful delete clears the earlier error
+    toast("Template deleted.");
+    draw();
+  }
+
+  draw();
+  return h("section", { class: "section" }, head, out, list);
+}
+
+// templateCard shows one saved template: its name, when it was last updated, a
+// fold with the read-only view the list reply carries (its description and the
+// data fields it reads) and a menu whose only action is Delete, last and
+// confirmed.
+function templateCard(t, onDelete) {
+  return card({ title: t.name,
+    actions: menuButton("more", "Actions for " + t.name, [{ label: "Delete template", icon: "trash", danger: true, onclick: () => onDelete(t) }]),
+    body: [
+      t.updated_at ? metaLine("Updated " + relTime(t.updated_at)) : null,
+      h("details", { class: "fold" }, h("summary", {}, "Template details"),
+        t.description ? h("p", {}, t.description) : null,
+        settingsFacts([["Data fields", t.fields && t.fields.length ? t.fields.join(", ") : "None listed"]])),
+    ] });
 }
 
 // leftoverCard offers to remove data that chats deleted by older versions left

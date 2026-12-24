@@ -1,7 +1,8 @@
 // Node test that renders the Plugins tab and the Providers and Worker
-// presets sections in jsdom and checks that each record is a card with its
-// facts and actions, not a table row. It needs the jsdom package; without it
-// the test prints "skipped" and passes (see voice-tab.test.js for FALCO_JSDOM).
+// presets sections in jsdom and checks their shapes: plugins and providers are
+// cards with facts and actions, worker presets are two tables (built-in and
+// own) whose rows open the preset's page. It needs the jsdom package; without
+// it the test prints "skipped" and passes (see voice-tab.test.js for FALCO_JSDOM).
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -98,10 +99,17 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   const wbox = w.document.createElement("div");
   w.document.body.append(wbox);
   await w.workersTab(wbox);
-  const rows = [...wbox.querySelectorAll(".card")];
-  check(rows.length === 2 && !wbox.querySelector("table"), "worker presets are cards");
-  check(/general/.test(text(rows[0])) && /Built-in/.test(text(rows[0])) && /Default/.test(text(rows[0])) && rows[0].querySelectorAll(".card-foot").length === 0, "the default, built-in worker is first and has no actions");
-  check(/fast/.test(text(rows[1])) && /m-1/.test(text(rows[1])) && rows[1].querySelector("dl.facts") && [...rows[1].querySelectorAll(".card-foot button")].map((b) => b.textContent).join() === "Remove,Edit", "preset card shows its name, model, details and actions");
+  const wtables = [...wbox.querySelectorAll("table")];
+  check(wtables.length === 2 && !wbox.querySelector(".card"), "worker presets are two tables, built-in and own");
+  const builtRows = [...wtables[0].querySelectorAll("tbody tr")];
+  const ownRows = [...wtables[1].querySelectorAll("tbody tr")];
+  check(builtRows.length === 1 && /general/.test(text(builtRows[0])) && /The chat model/.test(text(builtRows[0])) &&
+    /Built-in/.test(text(builtRows[0])) && /Default/.test(text(builtRows[0])), "the built-in row shows its name, model and Built-in and Default pills");
+  check(ownRows.length === 1 && /fast/.test(text(ownRows[0])) && /m-1/.test(text(ownRows[0])) && /Can make images/.test(text(ownRows[0])),
+    "the own row shows its name, model and the missed-media warning");
+  check(wbox.querySelectorAll("button[aria-haspopup=menu]").length === 2 && /Add preset/.test(text(wbox)), "every row has one menu and the own section offers Add preset");
+  ownRows[0].click();
+  check(w.location.hash === "#/settings/workers/fast", "clicking a row opens the preset's page");
   let decided;
   const held = w.heldCard({
     id: 7, subject: "Report", body: "Please review", created_at: new Date().toISOString(),

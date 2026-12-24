@@ -15,7 +15,7 @@
 const AGENT_TABS = [
   { id: "agent", label: "Agent", icon: "bot", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
   { id: "models", label: "Models", icon: "chip", lede: "Choose which model chats with you, which one does background work and which one guards incoming messages. The models come from the providers you have connected.", build: modelsTab, raw: "/api/models" },
-  { id: "workers", label: "Workers", icon: "sliders", lede: "Workers do background tasks for the agent. The agent picks one by name when it hands over a task, so add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", build: workersTab, raw: "/api/models" },
+  { id: "workers", label: "Workers", icon: "sliders", lede: "Workers do background tasks for the agent. The agent picks one by name when it hands over a task, so add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", build: workersTab, detail: workerPage, raw: "/api/models" },
   { id: "memory", label: "Memory", icon: "library", lede: "What your agent may suggest to itself from its memory bank. The memories themselves are on the Memory page.", build: memorySettingsTab },
   { id: "skills", label: "Skills", icon: "book", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
 ];
@@ -23,7 +23,7 @@ const SYSTEM_TABS = [
   { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it, or add a third-party plugin from a zip file after reviewing it. Removing a plugin deletes its accounts, secrets and skill from Falco, and its settings page goes with it when it was the last of its kind. Required plugins cannot be removed.", build: pluginsTab, detail: pluginPage, raw: "/api/plugins" },
   { id: "usage", label: "Usage", icon: "chart", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
   { id: "search", label: "Search index", icon: "layers", lede: "How Falco finds things in everything it stores. Search by meaning runs on this computer with a model you download once; your text is never sent to another service.", build: searchTab, raw: "/api/embeddings" },
-  { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits and long-chat handling. The defaults suit most people.", build: advancedTab },
+  { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits, long-chat handling and the card templates the assistant saved. The defaults suit most people.", build: advancedTab },
 ];
 
 // The drawing routine for each page layout an adapter can ask for. "accounts"
