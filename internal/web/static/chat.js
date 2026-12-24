@@ -77,17 +77,16 @@ async function chatView(root, convId) {
     const title = S.id ? Convs.titleOf(S.id) : "New chat";
     const ws = Workspaces.nameOf(S.id ? (Convs.list.find((c) => c.id === S.id) || {}).workspace_id : Workspaces.next);
     const meter = usageSummary(S.use);
-    const bg = Activity.byChat[S.id] || 0;
     if (S.id && (S.pilotFor !== S.id || S.pilotState !== S.run.state)) { S.pilotFor = S.id; S.pilotState = S.run.state; loadPilot(); }
     const pilotOn = !!(S.pilot && S.pilot.enabled);
-    const sig = title + "|" + ws + "|" + S.run.state + "|" + bg + "|" + (meter ? meter.label : "") + "|" + pilotOn + "|" + (S.pilot ? S.pilot.reason : "");
+    const sig = title + "|" + ws + "|" + S.run.state + "|" + (meter ? meter.label : "") + "|" + pilotOn + "|" + (S.pilot ? S.pilot.reason : "");
     if (sig === topSig) return;
     topSig = sig;
     heading.textContent = title;
     setTop(title, S.id ? chatActions(pilotOn) : [],
       h("div", { class: "top-state-row" },
         ws ? pill(ws) : null,
-        S.run.state === "running" ? statusLight("busy", "Working") : bg ? statusLight("busy", bg === 1 ? "Worker busy" : bg + " workers busy") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
+        S.run.state === "running" ? statusLight("busy", "Working") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
         meter ? usageMeter(meter) : null));
   }
 

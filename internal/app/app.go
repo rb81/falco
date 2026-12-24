@@ -547,12 +547,20 @@ func New(ctx context.Context, o Options) (*App, error) {
 			}
 			return s.MaxConcurrentWorkers, nil
 		},
-		OnRun: func(id string, _ error) {
+		OnRun: func(id string, err error) {
 			// A worker whose run ended no longer creates files: drop its
 			// created-files entry when it is terminal, so that map stays
 			// bounded by live workers.
 			fileTools.forgetIfTerminal(context.Background(), id)
 			waker.WakeWorker(context.Background(), id)
+			// Log the failure cause so worker errors are diagnosable. The
+			// error is already protected by the runner's redactor; errorText
+			// applies the latest snapshot before it reaches the log or hub.
+			if err != nil {
+				text := errorText(err, redactor)
+				log.Printf("worker %s: %s", id, text)
+				hub.SetError("", "Worker "+id[:12]+": "+text)
+			}
 		},
 		OnError: func(err error) { hub.SetError("", errorText(err, redactor)) },
 	})

@@ -139,7 +139,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			err = infer()
 		}
 		if !utf8.ValidString(turn.Partial) {
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned invalid partial output")}
+			return r.failModel(ctx, worker.ID, progress.String(), "model returned invalid partial output", nil)
 		}
 		if progress.Len()+len(turn.Partial) > maxHistoryBytes {
 			if r.redactor != nil {
@@ -166,21 +166,21 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		if len(turn.Calls) > 0 {
 			batch, batchErr := expandCallBatch(turn, def.Tools, usedCallIDs, calls)
 			if batchErr != nil {
-				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: batchErr}
+				return r.failModel(ctx, worker.ID, progress.String(), "model returned an invalid call batch: "+batchErr.Error(), batchErr)
 			}
 			turn = batch[0]
 			pending = append(batch[1:], pending...)
 		}
 		if turn.Reasoning != "" {
 			if !utf8.ValidString(turn.Reasoning) {
-				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned invalid reasoning")}
+				return r.failModel(ctx, worker.ID, progress.String(), "model returned invalid reasoning", nil)
 			}
 			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogReasoning, "", turn.Reasoning); logErr != nil {
 				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: logErr}
 			}
 		}
 		if (turn.Call == nil) == (turn.Complete == nil) {
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid turn")}
+			return r.failModel(ctx, worker.ID, progress.String(), "model returned an invalid turn", nil)
 		}
 		if request.WrapUp {
 			return r.wrapUp(ctx, worker.ID, turn, guidanceIDs, progress.String(), calls >= worker.Definition.MaxToolCalls)
@@ -189,7 +189,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			final := turn.Complete
 			if !utf8.ValidString(final.Output) || !utf8.ValidString(final.Summary) ||
 				strings.TrimSpace(final.Output) == "" || strings.TrimSpace(final.Summary) == "" || len(final.Summary) > maxSummaryBytes {
-				return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid completion")}
+				return r.failModel(ctx, worker.ID, progress.String(), "model returned an invalid completion", nil)
 			}
 			if len(final.Output) > maxOutputBytes {
 				if r.redactor != nil {
@@ -204,13 +204,13 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		call := turn.Call
 		if call.ToolCallID != "" && !toolcallid.Valid(call.ToolCallID) {
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("model returned an invalid tool-call ID")}
+			return r.failModel(ctx, worker.ID, progress.String(), "model returned an invalid tool-call ID", nil)
 		}
 		callID := call.ToolCallID
 		if callID == "" {
 			callID = toolcallid.UniqueWorkerFallback(calls+1, usedCallIDs)
 		} else if _, exists := usedCallIDs[callID]; exists {
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: toolcallid.ErrCollision}
+			return r.failModel(ctx, worker.ID, progress.String(), "model returned a colliding tool-call ID", toolcallid.ErrCollision)
 		}
 		args, err := canonicalArgs(call.Arguments)
 		internalLoad := r.skills != nil && len(*r.assoc()) > 0 && call.Name == LoadSkillTool
@@ -218,7 +218,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		internalFile := isFileTool(call.Name) && canFile
 		internalHelp := isHelpTool(call.Name) && canFile
 		if err != nil || (!internalLoad && !internalRead && !internalFile && !internalHelp && !allowed(worker.Definition.Tools, call.Name)) {
-			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: errors.New("invalid or unauthorized tool call")}
+			return r.failModel(ctx, worker.ID, progress.String(), "invalid or unauthorized tool call: "+call.Name, nil)
 		}
 		key := call.Name + "\x00" + string(args)
 		var repeated bool
@@ -608,4 +608,20 @@ func recordCall(recent []string, key string, threshold int) ([]string, bool) {
 		}
 	}
 	return recent, count >= threshold
+}
+
+// failModel logs a model-side failure in the call log and returns the failed
+// outcome. Every invalid-turn path goes through here so the cause is
+// diagnosable from the worker's call log, not just the generic execution_error.
+// When the log write itself cannot be safely redacted, the cause becomes
+// ErrRedaction so no unredacted text reaches storage. A non-nil cause is
+// wrapped so sentinel errors (like toolcallid.ErrCollision) survive errors.Is.
+func (r *Runner) failModel(ctx context.Context, workerID, output, detail string, cause error) outcome {
+	if logErr := r.recordCallLog(ctx, workerID, workers.LogModelError, "", detail); errors.Is(logErr, ErrRedaction) {
+		return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
+	}
+	if cause == nil {
+		cause = errors.New(detail)
+	}
+	return outcome{status: workers.Failed, reason: workers.ExecutionError, output: output, cause: cause}
 }
