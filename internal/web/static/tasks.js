@@ -1,10 +1,10 @@
 // Falco web UI: the Tasks screen. A task is a piece of background work the
 // agent hands to a worker. The list is a table (chat name, task number,
-// brief, status, start time) under a search bar and status filter, with a
-// card to search what finished workers found.
-// Opening a task shows its brief and result first, with the step-by-step
-// activity and the technical data in separate tabs. Components and spacing
-// follow docs/design-language.md.
+// brief, status, start time) under one search toolbar. The search covers task
+// details and, when ticked, the text of finished answers, and shows both as
+// one merged list. Opening a task shows its brief and result first, with the
+// step-by-step activity and the technical data in separate tabs. Components
+// and spacing follow docs/design-language.md.
 "use strict";
 
 // Plain words for each task status, and the pill colour that goes with it.
@@ -18,6 +18,21 @@ const TASK_REASONS = {
   context_limit: "It collected more than it could keep track of.", output_limit: "Its answer was too long.", execution_error: "Something went wrong while it worked.",
   interrupted: "Falco was restarted while it was working.",
 };
+
+// reasonNotice writes the warn notice for a task that ended early: the plain
+// reason sentence and, for a task that failed or hit a limit, the most
+// specific detail its lifecycle events recorded (the last entry that carries
+// one). A detail that only repeats the reason key is left out, because the
+// sentence already says it in plain words.
+function reasonNotice(w) {
+  const sentence = TASK_REASONS[w.reason];
+  if (w.status !== "failed" && w.status !== "limit_reached") return sentence;
+  let detail = "";
+  for (let i = w.events.length - 1; i >= 0; i--) {
+    if (w.events[i].detail) { detail = w.events[i].detail; break; }
+  }
+  return detail && !Object.hasOwn(TASK_REASONS, detail) ? sentence + " " + detail : sentence;
+}
 
 // taskStatus returns the status pill for a task status and a stop flag.
 function taskStatus(status, stopping) {
@@ -68,67 +83,176 @@ async function tasksView(root, id) {
   return id ? taskDetail(root, id) : taskList(root);
 }
 
-// taskList draws the search bar and the table of tasks, and keeps the table
-// fresh while it is open. The search and the status filter are answered by the
-// server, so they cover every task and not only the ones on screen.
+// taskList draws the one search toolbar and the list under it, and keeps the
+// list fresh while it is open. Everything is answered by the server, so the
+// search covers every task and answer, not only what is on screen. With no
+// words typed the page browses all tasks, paged; a search shows the first
+// matches of each ticked kind — task details, finished answers or both — as
+// one merged list under the toolbar.
 async function taskList(root) {
   const box = h("div", {});
   let status = "";
-  let shown = ""; // what the table currently shows, so an unchanged refresh leaves it alone
-  let page = 0; // the page shown; a new search or filter goes back to the first
-  let lastQuery = "";
+  let shown = ""; // what the list currently shows, so an unchanged refresh leaves it alone
+  let page = 0; // the page shown while browsing; a new search goes back to the first
+  let lastKey = "";
+  let loadSeq = 0; // ignores answers that arrive after a newer load started
   const pages = pagerBar((n) => { page = n; shown = ""; load(); });
-  const q = input("search", "", { maxlength: 100, placeholder: "Search by chat, brief or task number", id: "task-search" });
+  const q = input("search", "", { maxlength: 100, placeholder: "Search tasks and finished answers", id: "task-search" });
   const filter = select([
     { value: "", label: "All tasks" }, { value: "active", label: "Working or waiting" },
     { value: "done", label: "Done" }, { value: "problem", label: "Stopped or failed" },
   ], "", (v) => { status = v; load(); }, "Show");
+  const inTasks = checkbox("Task details", true);
+  const inAnswers = checkbox("Finished answers", true);
+  const inclLabel = nextId("incl");
   const bar = h("div", { class: "toolbar", role: "search" },
-    h("div", { class: "grow" }, field("Search tasks", q)),
+    h("div", { class: "grow" }, field("Search", q)),
+    h("div", { class: "field" },
+      h("span", { class: "label", id: inclLabel }, "Include"),
+      h("div", { class: "check-row", role: "group", "aria-labelledby": inclLabel }, inTasks.el, inAnswers.el)),
     field("Show", filter.el));
   root.replaceChildren(h("div", { class: "page" },
     pageHead("Tasks", "When a job is too big for one reply, your agent sends a worker to do it in the background; every worker's job shows up here."),
-    bar, box,
-    searchCard()));
+    bar, box));
 
-  // load fetches one page of the matching tasks and redraws the table when
-  // something changed. A page past the end (tasks were removed) steps back.
+  // resultInfo and taskOf remember one lookup per ID for as long as the list
+  // is open, so answer hits are named in human words without repeat requests.
+  // A failed lookup is forgotten, so the next refresh tries it again.
+  const infoCache = new Map();
+  const taskCache = new Map();
+  function resultInfo(rid) {
+    if (!infoCache.has(rid)) {
+      const p = api("GET", "/api/results/" + rid).then((r) => {
+        if (!r.ok) infoCache.delete(rid);
+        return r.ok ? r.data : null;
+      });
+      infoCache.set(rid, p);
+    }
+    return infoCache.get(rid);
+  }
+  function taskOf(tid) {
+    if (!taskCache.has(tid)) {
+      const p = api("GET", "/api/workers/" + tid).then((r) => {
+        if (!r.ok) taskCache.delete(tid);
+        return r.ok ? r.data : null;
+      });
+      taskCache.set(tid, p);
+    }
+    return taskCache.get(tid);
+  }
+
+  // openAnswer shows one answer hit in a readable dialog: where it came from
+  // in human words, the matching passage, and the stored answer read a piece
+  // at a time from the match. The search API does not name the task a hit
+  // belongs to, so the list looks it up through the result's metadata; a
+  // dialog is used because the hit is one passage of a possibly long answer,
+  // not a record with its own page.
+  function openAnswer(row) {
+    const named = row.number != null;
+    openDialog(named ? "Answer from task #" + row.number : "Finished answer", (done) => h("div", { class: "dialog-body" },
+      h("p", { class: "hint" }, named
+        ? "Task #" + row.number + (row.chat ? " · " + row.chat : "")
+        : "A finished answer" + (row.created ? " · saved " + startedAt(row.created) : "")),
+      row.taskId ? h("div", { class: "row" }, button("Open the full task", () => { done(null); location.hash = "#/tasks/" + row.taskId; }, "small")) : null,
+      h("p", { class: "hint" }, "The matching passage:"),
+      h("p", {}, row.excerpt),
+      h("p", { class: "hint" }, "Read the stored answer around the match:"),
+      chunkReader(row.resultId, { start: row.chunk, label: "Read around the match" })), true);
+  }
+
+  // load fetches the matching tasks and, when ticked, the finished-answer
+  // hits, and redraws the list when something changed.
   async function load() {
+    const seq = ++loadSeq;
     const words = q.value.trim();
-    if (words + "|" + status !== lastQuery) { page = 0; lastQuery = words + "|" + status; }
-    const r = await api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status) + "&limit=" + TASK_PAGE + "&offset=" + page * TASK_PAGE);
-    if (!r.ok) {
+    const searching = words !== "";
+    const wantTasks = !searching || inTasks.box.checked;
+    const wantAnswers = searching && inAnswers.box.checked;
+    const key = [words, status].join("|");
+    if (key !== lastKey) { page = 0; lastKey = key; }
+    const [tr, ar] = await Promise.all([
+      wantTasks ? api("GET", "/api/workers?q=" + encodeURIComponent(words) + "&status=" + encodeURIComponent(status) + "&limit=" + TASK_PAGE + "&offset=" + (searching ? 0 : page * TASK_PAGE)) : null,
+      wantAnswers ? api("GET", "/api/results/search?q=" + encodeURIComponent(words) + "&limit=10") : null,
+    ]);
+    if (seq !== loadSeq) return;
+    if (tr && !tr.ok) {
       shown = "";
-      box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)),
+      fill(box, h("p", { class: "notice bad", role: "alert" }, errMsg(tr)),
         h("div", { class: "row" }, button("Retry", load, "small")));
       return;
     }
-    const list = r.data.workers, total = r.data.total || 0;
-    if (!list.length && page > 0) { page = Math.max(Math.ceil(total / TASK_PAGE) - 1, 0); shown = ""; return load(); }
-    const sig = JSON.stringify([words, status, page, total, list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at])]);
+    const list = tr ? tr.data.workers : [];
+    const total = tr ? tr.data.total || 0 : 0;
+    if (!searching && !list.length && page > 0) { page = Math.max(Math.ceil(total / TASK_PAGE) - 1, 0); shown = ""; return load(); }
+    const hits = ar && ar.ok ? ar.data.hits : [];
+    const sig = JSON.stringify([key, page, inTasks.box.checked, inAnswers.box.checked, total,
+      list.map((t) => [t.id, t.number, t.status, t.stop_requested, t.chat_title, t.created_at]),
+      ar ? (ar.ok ? [hits.map((x) => [x.result_id, x.chunk, x.excerpt]), !!ar.data.more] : "error") : null]);
     if (sig === shown) return;
+
+    // Name each answer hit in human words: its result's task, then that
+    // task's number and chat. Both lookups are cached per ID above.
+    const answers = await Promise.all(hits.map(async (x) => {
+      const info = await resultInfo(x.result_id);
+      const task = info && info.task_id ? await taskOf(info.task_id) : null;
+      return {
+        kind: "answer", resultId: x.result_id, chunk: x.chunk, excerpt: x.excerpt,
+        taskId: info && info.task_id ? info.task_id : "",
+        number: task ? task.number : null, chat: task ? task.chat_title || "Untitled chat" : "",
+        status: task ? task.status : "", stop: task ? !!task.stop_requested : false,
+        created: task ? task.created_at : info ? info.created_at : "",
+      };
+    }));
+    if (seq !== loadSeq) return;
     shown = sig;
-    if (!list.length) {
-      const narrowed = words || status;
-      box.replaceChildren(narrowed
-        ? emptyState("tasks", "No tasks match", "Try other words, or show all tasks.")
-        : emptyState("tasks", "No tasks yet", "Ask for something big in a chat, like researching a topic, and the task will appear here."));
-      return;
+    const tasks = list.map((t) => ({ kind: "task", id: t.id, number: t.number, chat: chatName(t), brief: t.brief, status: t.status, stop: t.stop_requested, created: t.created_at }));
+    const rows = tasks.concat(answers);
+    const answerFailed = !!(ar && !ar.ok);
+    const parts = [];
+    if (answerFailed) {
+      parts.push(h("p", { class: "notice bad", role: "alert" }, "Searching finished answers failed: " + errMsg(ar)),
+        h("div", { class: "row" }, button("Retry", load, "small")));
     }
-    const table = dataTable([
-      { label: "Task", cls: "main", cell: (t) => ["#" + t.number, h("span", { class: "sub" }, chatName(t))] },
-      { label: "Brief", cls: "text", cell: (t) => t.brief },
-      { label: "Status", cell: (t) => taskStatus(t.status, t.stop_requested) },
-      { label: "Started", cls: "muted", cell: (t) => startedAt(t.created_at) },
-    ], list, { onOpen: (t) => { location.hash = "#/tasks/" + t.id; }, caption: "Tasks" });
-    const from = page * TASK_PAGE;
-    pages.set(page, (from + 1) + "–" + (from + list.length) + " of " + total, from + list.length < total);
-    table.append(pages.el);
-    box.replaceChildren(table);
+    if (rows.length) {
+      // A line above the list says when a search shows only the first matches.
+      const firsts = [];
+      if (searching && wantTasks && total > tasks.length) firsts.push("the first " + tasks.length + " of " + total + " matching tasks");
+      if (searching && wantAnswers && ar.ok && ar.data.more) firsts.push("the first " + answers.length + " matching answers");
+      if (firsts.length) parts.push(h("p", { class: "hint" }, "Showing " + firsts.join(" and ") + ". Add more words to narrow the search."));
+      const both = tasks.length > 0 && answers.length > 0;
+      const cols = [
+        { label: "Task", cls: "main", cell: (r) => (r.number != null
+          ? ["#" + r.number, h("span", { class: "sub" }, r.chat)]
+          : ["Finished answer", h("span", { class: "sub" }, startedAt(r.created))]) },
+        { label: both ? "Brief or match" : wantAnswers ? "Match" : "Brief", cls: "text", cell: (r) => (r.kind === "task" ? r.brief : r.excerpt) },
+      ];
+      if (both) cols.push({ label: "Found in", cell: (r) => pill(r.kind === "task" ? "Task details" : "Finished answer", r.kind === "task" ? "" : "info") });
+      cols.push({ label: "Status", cell: (r) => taskStatus(r.status, r.stop) });
+      cols.push({ label: "Started", cls: "muted", cell: (r) => startedAt(r.created) });
+      const table = dataTable(cols, rows, {
+        onOpen: (r) => { if (r.kind === "task") location.hash = "#/tasks/" + r.id; else openAnswer(r); },
+        caption: searching ? "Search results" : "Tasks",
+      });
+      if (!searching) {
+        const from = page * TASK_PAGE;
+        pages.set(page, (from + 1) + "–" + (from + list.length) + " of " + total, from + list.length < total);
+        table.append(pages.el);
+      }
+      parts.push(table);
+    } else if (!answerFailed) {
+      parts.push(searching
+        ? emptyState("search", "Nothing matches", "Try other words, or tick more of what to include.")
+        : status
+          ? emptyState("tasks", "No tasks match", "Try another filter, or show all tasks.")
+          : emptyState("tasks", "No tasks yet", "Ask for something big in a chat, like researching a topic, and the task will appear here."));
+    }
+    fill(box, parts);
   }
   // Typing searches after a short pause, so each key press does not hit the server.
   let pause = null;
   q.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(load, 250); });
+  inTasks.box.addEventListener("change", load);
+  inAnswers.box.addEventListener("change", load);
   await load();
   const timer = setInterval(() => { if (!document.hidden) load(); }, 5000);
   return () => { clearInterval(timer); clearTimeout(pause); };
@@ -215,18 +339,42 @@ function overviewTab(box, w, id, active, refresh) {
   }
 
   const body = [];
-  if (w.summary) body.push(h("p", {}, w.summary));
-  if (w.reason && TASK_REASONS[w.reason]) body.push(h("p", { class: "notice warn" }, TASK_REASONS[w.reason]));
+  const media = artifactList(w.artifacts);
+  // clean drops lines that only point at stored media when the media itself
+  // renders below, so raw references never contradict the rendered image.
+  const clean = (text) => (media ? stripArtifactLines(text) : String(text));
+  // The summary repeats the result, so it shows only when there is no result.
+  if (w.summary && !w.result) {
+    const summary = clean(w.summary);
+    if (summary.trim()) body.push(h("p", {}, summary));
+  }
+  if (w.reason && TASK_REASONS[w.reason]) body.push(h("p", { class: "notice warn" }, reasonNotice(w)));
   if (w.result) {
     const info = w.result.info;
-    if (w.result.inline !== undefined) body.push(resultText(w.result.inline));
-    else body.push(h("p", { class: "hint" }, "The full answer is long. Read it a piece at a time:"), chunkReader(info.id));
+    if (w.result.inline !== undefined) {
+      const text = clean(w.result.inline);
+      if (text.trim()) body.push(resultText(text));
+    } else {
+      body.push(h("p", { class: "hint" }, "The full answer is long. Read it a piece at a time:"), chunkReader(info.id, { strip: !!media }));
+    }
   }
-  const media = artifactList(w.artifacts);
   if (media) body.push(media);
   if (!active && !body.length) body.push(h("p", { class: "hint" }, "This task finished without leaving an answer."));
   if (body.length) cards.push(card({ title: "What it found", body }));
   box.append(h("div", { class: "stack" }, cards));
+}
+
+// stripArtifactLines removes lines that only point at stored media — a line
+// that is nothing but an "![description](artifact:ID)" marker or an
+// "artifact:ID (…)" reference, or that begins "Generated media" — from a
+// text, so the words never contradict the media rendered below them. Prose
+// that merely mentions an artifact reference keeps its line.
+function stripArtifactLines(text) {
+  return String(text).split("\n").filter((line) => {
+    const t = line.trim();
+    if (/^generated media/i.test(t)) return false;
+    return !/^(?:!\[[^\]\n]*\]\(artifact:[0-9a-f]+\)|artifact:[0-9a-f]+(?:\s*\([^()\n]*\))?)\s*$/i.test(t);
+  }).join("\n");
 }
 
 // resultText shows a result as readable text. Data that looks like JSON is
@@ -349,38 +497,24 @@ function technicalTab(box, w, id) {
   loadLogs(0);
 }
 
-// chunkReader pages through a large result a few parts at a time.
-function chunkReader(rid) {
+// chunkReader pages through a large result a few parts at a time. opts.start
+// is the first part to read (default 1), opts.strip drops media-marker lines
+// from the text (used where the media itself renders below) and opts.label
+// renames the read button.
+function chunkReader(rid, opts) {
+  opts = opts || {};
   const box = h("div", { class: "stack" });
-  let next = 1;
-  const btn = button("Read the answer", async () => {
+  let next = opts.start || 1;
+  const btn = button(opts.label || "Read the answer", async () => {
     const c = await busy(btn, "Reading…", () => api("GET", "/api/results/" + rid + "/chunks?start=" + next + "&count=3"));
     const old = box.querySelector(".notice");
     if (old) old.remove();
     if (!c.ok) { box.append(h("p", { class: "notice bad", role: "alert" }, errMsg(c))); return; }
-    for (const ch of c.data.chunks) box.append(h("h4", {}, "Part " + ch.number + " of " + c.data.info.chunk_count), resultText(ch.text));
+    for (const ch of c.data.chunks) {
+      const text = opts.strip ? stripArtifactLines(ch.text) : ch.text;
+      if (text.trim()) box.append(h("h4", {}, "Part " + ch.number + " of " + c.data.info.chunk_count), resultText(text));
+    }
     if (c.data.next_chunk) { next = c.data.next_chunk; btn.textContent = "Read more"; } else btn.hidden = true;
   }, "small");
   return h("div", { class: "stack" }, box, h("div", { class: "row" }, btn));
-}
-
-// searchCard searches the text of stored task results. The field is in the
-// body and the Search button in the foot (tied to the form by its form attribute).
-function searchCard() {
-  const fid = nextId("search");
-  const q = input("search", "", { maxlength: 200, required: true, placeholder: "Words to look for" });
-  const hits = h("div", { "aria-live": "polite", hidden: true });
-  const form = h("form", { id: fid, role: "search" }, field("Search results", q));
-  const go = h("button", { type: "submit", form: fid, class: "btn primary" }, "Search");
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const r = await busy(go, "Searching…", () => api("GET", "/api/results/search?q=" + encodeURIComponent(q.value)));
-    hits.hidden = false;
-    if (!r.ok) { hits.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
-    hits.hidden = false;
-    hits.replaceChildren(r.data.hits.length
-      ? factList(r.data.hits.map((x) => ["Result " + x.result_id + ", part " + x.chunk, x.excerpt]))
-      : h("p", { class: "hint" }, "No matches."));
-  });
-  return card({ title: "Search finished answers", hint: "Look for words inside what finished tasks found — not the task list above.", body: [form, hits], foot: go });
 }

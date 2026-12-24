@@ -12,13 +12,13 @@ import (
 	"testing"
 )
 
-// TestVoiceScriptsInNode runs jstest/voice.test.js, jstest/voice-tab.test.js and jstest/settings-cards.test.js, jstest/artifacts.test.js jstest/speaker.test.js, jstest/chat.test.js and jstest/bench.test.js jstest/voice-worker.test.js jstest/silence.test.js jstest/popup.test.js jstest/library.test.js jstest/workspace-library.test.js jstest/settings-title.test.js and jstest/chat-select.test.js and the other scripts listed below.
+// TestVoiceScriptsInNode runs jstest/voice.test.js, jstest/voice-tab.test.js and jstest/settings-cards.test.js, jstest/artifacts.test.js jstest/speaker.test.js, jstest/chat.test.js and jstest/bench.test.js jstest/voice-worker.test.js jstest/silence.test.js jstest/popup.test.js jstest/library.test.js jstest/workspace-library.test.js jstest/settings-title.test.js and jstest/chat-select.test.js and the other scripts listed below, including jstest/tasks.test.js.
 func TestVoiceScriptsInNode(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	for _, f := range []string{"jstest/voice.test.js", "jstest/voice-tab.test.js", "jstest/settings-cards.test.js", "jstest/artifacts.test.js", "jstest/speaker.test.js", "jstest/chat.test.js", "jstest/bench.test.js", "jstest/voice-worker.test.js", "jstest/silence.test.js", "jstest/popup.test.js", "jstest/library.test.js", "jstest/workspace-library.test.js", "jstest/settings-title.test.js", "jstest/chat-select.test.js", "jstest/search-index.test.js", "jstest/refs.test.js", "jstest/cards.test.js", "jstest/markdown-list.test.js", "jstest/memory-tab.test.js", "jstest/leftover-cleanup.test.js", "jstest/timers.test.js", "jstest/dialogs.test.js", "jstest/plugins-tab.test.js", "jstest/file-accounts-tab.test.js", "jstest/todos.test.js"} {
+	for _, f := range []string{"jstest/voice.test.js", "jstest/voice-tab.test.js", "jstest/settings-cards.test.js", "jstest/artifacts.test.js", "jstest/speaker.test.js", "jstest/chat.test.js", "jstest/bench.test.js", "jstest/voice-worker.test.js", "jstest/silence.test.js", "jstest/popup.test.js", "jstest/library.test.js", "jstest/workspace-library.test.js", "jstest/settings-title.test.js", "jstest/chat-select.test.js", "jstest/search-index.test.js", "jstest/refs.test.js", "jstest/cards.test.js", "jstest/markdown-list.test.js", "jstest/memory-tab.test.js", "jstest/leftover-cleanup.test.js", "jstest/timers.test.js", "jstest/dialogs.test.js", "jstest/plugins-tab.test.js", "jstest/file-accounts-tab.test.js", "jstest/todos.test.js", "jstest/tasks.test.js"} {
 		out, err := exec.Command(node, f).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", f, err, out)
