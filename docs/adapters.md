@@ -54,7 +54,7 @@ plugin, in sidebar order:
 } ] }
 ```
 
-The browser draws the sidebar in three groups: **Agent** (core choices),
+The browser draws the settings rail in three groups: **Agent** (core choices),
 **Connections** (one tab per entry above) and **System** (plugins, usage,
 advanced). It draws each page by its `layout`:
 

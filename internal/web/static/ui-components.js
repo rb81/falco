@@ -13,35 +13,84 @@ function pageHead(title, lede, action) {
     action || null);
 }
 
-// sectionHead titles a group inside a page: title and hint left, an action right.
-function sectionHead(title, hint, action) {
+// sectionHead titles a group inside a page: title and hint left, an action
+// right. help, when given, puts a helpTip beside the title.
+function sectionHead(title, hint, action, help) {
   return h("div", { class: "section-head" },
-    h("div", {}, h("h2", {}, title), hint ? h("p", { class: "hint" }, hint) : null),
+    h("div", {}, h("div", { class: "title-row" }, h("h2", {}, title), help ? helpTip(help, "About " + title) : null), hint ? h("p", { class: "hint" }, hint) : null),
     action || null);
 }
 
-// card is the only card. spec: title, hint, status (a pill, shown top right),
-// actions (nodes shown top right), body (node or array), foot (node or array of
-// buttons, right-aligned, primary last), flush (true when the body is a table
-// that should run edge to edge), cls (extra class). The container's gap spaces
-// the body, so children never carry margins.
+// helpTip is a small "?" button beside a label that shows an explanation in a
+// floating tooltip. The tooltip is a manual popover placed by the shared
+// popup (ui-listbox.js), so no card or scroll container can clip it. It opens
+// on hover (after a short delay), keyboard focus or click/tap, stays open
+// while the pointer is over the button or the tooltip, and closes on Escape,
+// blur, a click outside or when the pointer leaves both (WCAG 2.2 AA 1.4.13).
+function helpTip(text, label) {
+  const tip = h("div", { class: "help-tip", role: "tooltip", id: nextId("tip"), popover: "manual", hidden: true }, text);
+  const btn = h("button", { type: "button", class: "help-tip-btn", "aria-label": label || "Help", "aria-expanded": "false", "aria-controls": tip.id }, icon("help"));
+  const pop = popup(tip, { fit: true });
+  let open = false, showTimer = 0, hideTimer = 0;
+  const outside = (e) => { if (!tip.contains(e.target) && !btn.contains(e.target)) hide(false); };
+  function show() {
+    clearTimeout(showTimer); clearTimeout(hideTimer);
+    if (open) return;
+    open = true;
+    pop.show(btn);
+    btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", outside, true);
+  }
+  function hide(refocus) {
+    clearTimeout(showTimer); clearTimeout(hideTimer);
+    if (!open) return;
+    open = false;
+    pop.hide();
+    btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", outside, true);
+    if (refocus) btn.focus();
+  }
+  const later = (fn, ms) => { clearTimeout(hideTimer); hideTimer = setTimeout(fn, ms); };
+  btn.addEventListener("mouseenter", () => { clearTimeout(showTimer); showTimer = setTimeout(show, 150); });
+  btn.addEventListener("mouseleave", () => { clearTimeout(showTimer); later(() => hide(false), 120); });
+  tip.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+  tip.addEventListener("mouseleave", () => later(() => hide(false), 120));
+  btn.addEventListener("focus", show);
+  btn.addEventListener("blur", () => hide(false));
+  btn.addEventListener("click", () => (open ? hide(false) : show()));
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && open) { e.preventDefault(); e.stopPropagation(); hide(true); }
+  });
+  return h("span", { class: "help-tip-wrap" }, btn, tip);
+}
+
+// card is the only card. spec: title, hint, help (a helpTip beside the title),
+// status (a pill, shown top right), actions (nodes shown top right), body
+// (node or array), foot (node or array of buttons, right-aligned, primary
+// last), flush (true when the body is a table that should run edge to edge),
+// cls (extra class). The container's gap spaces the body, so children never
+// carry margins.
 function card(spec) {
   const right = [spec.status, spec.actions].flat().filter(Boolean);
   const body = [spec.body].flat(Infinity).filter(Boolean);
   const foot = [spec.foot].flat(Infinity).filter(Boolean);
   return h("section", { class: "card" + (spec.flush ? " flush" : "") + (spec.cls ? " " + spec.cls : "") },
     h("header", { class: "card-head" },
-      h("div", {}, h("h3", {}, spec.title), spec.hint ? h("p", { class: "hint" }, spec.hint) : null),
+      h("div", {}, h("div", { class: "title-row" }, h("h3", {}, spec.title), spec.help ? helpTip(spec.help, "About " + spec.title) : null), spec.hint ? h("p", { class: "hint" }, spec.hint) : null),
       right.length ? h("div", { class: "card-actions" }, right) : null),
     body.length ? h("div", { class: "card-body" }, body) : null,
     foot.length ? h("div", { class: "card-foot" }, foot) : null);
 }
 
 // settingRow is one on/off or choice setting: label and hint on the left, its
-// control (usually a switch) on the right. Use it inside a card body.
-function settingRow(label, hint, control) {
+// control (usually a switch) on the right. Use it inside a card body. help,
+// when given, puts a helpTip beside the label.
+function settingRow(label, hint, control, help) {
+  const name = h("span", { class: "setting-label" }, label);
   return h("div", { class: "setting" },
-    h("div", { class: "setting-text" }, h("span", { class: "setting-label" }, label), hint ? h("span", { class: "hint" }, hint) : null),
+    h("div", { class: "setting-text" },
+      help ? h("span", { class: "title-row" }, name, helpTip(help, typeof label === "string" ? "About " + label : "Help")) : name,
+      hint ? h("span", { class: "hint" }, hint) : null),
     control);
 }
 
@@ -209,17 +258,23 @@ function contextMenu(at, label, items, returnTo) {
 
 // field wraps a control with a visible label and an optional hint. The label
 // and hint are linked to the focusable control (reaching inside a custom
-// select or combo wrapper) for assistive technology.
-function field(label, control, hint) {
+// select or combo wrapper) for assistive technology. The third argument is
+// either a hint string (existing callers) or { hint, help }: help puts a
+// helpTip beside the label, inside a .field-head row.
+function field(label, control, hintOrOpts) {
+  const opts = hintOrOpts && typeof hintOrOpts === "object" && !(hintOrOpts instanceof Node) ? hintOrOpts : { hint: hintOrOpts };
   const id = nextId("f");
   const target = (control.matches && control.matches(".select, .combo"))
     ? (control.querySelector(".select-btn, .combo-input") || control)
     : control;
   if (!target.id) target.id = id;
-  const wrap = h("div", { class: "field" }, h("label", { for: target.id }, label), control);
-  if (hint) {
+  const head = h("div", { class: "field-head" },
+    h("label", { for: target.id }, label),
+    opts.help ? helpTip(opts.help, "About " + label) : null);
+  const wrap = h("div", { class: "field" }, head, control);
+  if (opts.hint) {
     const hid = target.id + "-h";
-    wrap.append(h("p", { class: "hint", id: hid }, hint));
+    wrap.append(h("p", { class: "hint", id: hid }, opts.hint));
     target.setAttribute("aria-describedby", hid);
   }
   return wrap;

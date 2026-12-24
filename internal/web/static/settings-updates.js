@@ -61,10 +61,12 @@ async function updateInstance(inst, after, note) {
   after();
 }
 
-// updatesNotice fills slot with a notice at the top of Settings listing every
-// instance that has an update waiting, each with a Review button. It shows
-// nothing when everything is current. A failed check shows an inline error
-// with Retry instead, so a failure never looks like "no updates waiting".
+// updatesNotice fills slot with a compact notice at the top of Settings: a
+// one-line summary of the instances that have an update waiting, each with a
+// Review button. With more than two updates the rows wait behind a fold, so
+// the banner never pushes the tab's content below the fold. It shows nothing
+// when everything is current. A failed check shows an inline error with Retry
+// instead, so a failure never looks like "no updates waiting".
 async function updatesNotice(slot) {
   const r = await api("GET", "/api/updates");
   if (!slot.isConnected) return;
@@ -87,8 +89,15 @@ async function updatesNotice(slot) {
       updatesNotice(slot);
       route();
     }), "small", { "aria-label": "Review the update for " + u.name })));
-  slot.replaceChildren(h("div", { class: "notice warn update-notice", role: "status" },
+  const summary = h("div", { class: "notice warn update-notice", role: "status" },
     h("strong", {}, list.length === 1 ? "1 update is waiting" : list.length + " updates are waiting"),
-    h("p", {}, "Older versions can miss features, such as image generation. Review what each update changes, then approve it."),
-    h("ul", { class: "update-rows" }, rows)));
+    h("p", {}, "Review what each plugin update changes before applying it."));
+  if (list.length > 2) {
+    summary.append(h("details", { class: "fold" },
+      h("summary", {}, "Review all " + list.length + " updates"),
+      h("ul", { class: "update-rows" }, rows)));
+  } else {
+    summary.append(h("ul", { class: "update-rows" }, rows));
+  }
+  slot.replaceChildren(summary);
 }

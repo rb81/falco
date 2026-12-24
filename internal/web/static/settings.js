@@ -1,29 +1,33 @@
 // Falco web UI: the settings screen. Settings are grouped into vertical tabs in
-// three groups. "Agent" holds the core choices (agent, models, workers, skills).
-// "Connections" holds one tab for each adapter that has an installed plugin; the
-// server lists them in GET /api/adapters and the browser draws each by its
-// layout, so removing the last plugin of a kind removes its tab (the rules are
-// in docs/adapters.md). "System" holds plugins, usage and advanced limits.
-// Pages that hold technical data have a second "Technical" tab with the raw
-// JSON. Every group of settings is a card and follows docs/design-language.md.
-// Each tab is built in its own settings-*.js file, loaded before this one
-// because the layout table refers to the builders when it is created.
+// three groups, drawn in a full-screen two-pane workspace: a navigation rail
+// with a back link on the left and the content stage on the right (the chat
+// sidebar hides while Settings is open; see docs/design-language.md). "Agent"
+// holds the core choices (agent, models, workers, skills). "Connections" holds
+// one tab for each adapter that has an installed plugin; the server lists them
+// in GET /api/adapters and the browser draws each by its layout, so removing
+// the last plugin of a kind removes its tab (the rules are in
+// docs/adapters.md). "System" holds plugins, usage and advanced limits. Pages
+// that hold technical data offer a quiet Technical toggle in the page head
+// with the raw JSON. Every group of settings is a card and follows
+// docs/design-language.md. Each tab is built in its own settings-*.js file,
+// loaded before this one because the layout table refers to the builders when
+// it is created.
 
 "use strict";
 
 // The core tabs. They do not depend on any plugin being installed.
 const AGENT_TABS = [
-  { id: "agent", label: "Agent", icon: "bot", lede: "Who your agent is and how it behaves in every chat.", build: agentTab },
-  { id: "models", label: "Models", icon: "chip", lede: "Choose which model chats with you, which one does background work and which one guards incoming messages. The models come from the providers you have connected.", build: modelsTab, raw: "/api/models" },
-  { id: "workers", label: "Workers", icon: "sliders", lede: "Workers do background tasks for the agent. The agent picks one by name when it hands over a task, so add a preset for each kind of job, such as a fast one for lookups and a careful one for hard problems.", build: workersTab, detail: workerPage, raw: "/api/models" },
-  { id: "memory", label: "Memory", icon: "library", lede: "What your agent may suggest to itself from its memory bank. The memories themselves are on the Memory page.", build: memorySettingsTab },
-  { id: "skills", label: "Skills", icon: "book", lede: "Skills are ready-made instructions for common jobs. You can read each one and add your own preferences.", build: skillsTab, raw: "/api/skills" },
+  { id: "agent", label: "Agent", icon: "bot", lede: "Who your agent is and how it behaves in chats.", build: agentTab },
+  { id: "models", label: "Models", icon: "chip", lede: "Choose the models used for chat, background work and message screening.", build: modelsTab, raw: "/api/models" },
+  { id: "workers", label: "Workers", icon: "layers", lede: "Named model presets the agent picks for background tasks.", build: workersTab, detail: workerPage, raw: "/api/models" },
+  { id: "memory", label: "Memory", icon: "bookmark", lede: "Control how memories are suggested during chats.", build: memorySettingsTab },
+  { id: "skills", label: "Skills", icon: "book", lede: "Built-in instructions for common jobs, with your own preferences.", build: skillsTab, raw: "/api/skills" },
 ];
 const SYSTEM_TABS = [
-  { id: "plugins", label: "Plugins", icon: "plug", lede: "Plugins add support for providers and services. Install one when you need it, or add a third-party plugin from a zip file after reviewing it. Removing a plugin deletes its accounts, secrets and skill from Falco, and its settings page goes with it when it was the last of its kind. Required plugins cannot be removed.", build: pluginsTab, detail: pluginPage, raw: "/api/plugins" },
-  { id: "usage", label: "Usage", icon: "chart", lede: "What your agent and its workers have used: model calls, tokens, estimated cost and tool calls.", build: usageTab, raw: "/api/usage" },
-  { id: "search", label: "Search index", icon: "layers", lede: "How Falco finds things in everything it stores. Search by meaning runs on this computer with a model you download once; your text is never sent to another service.", build: searchTab, raw: "/api/embeddings" },
-  { id: "advanced", label: "Advanced", icon: "gear", lede: "Safety limits, long-chat handling and the card templates the assistant saved. The defaults suit most people.", build: advancedTab },
+  { id: "plugins", label: "Plugins", icon: "plug", lede: "Install, manage or add plugins for providers and external services.", build: pluginsTab, detail: pluginPage, raw: "/api/plugins" },
+  { id: "usage", label: "Usage", icon: "chart", lede: "Model calls, tokens, tool calls and estimated costs.", build: usageTab, raw: "/api/usage" },
+  { id: "search", label: "Search index", icon: "search", lede: "Manage search by meaning across your chats, library, mail and notes.", build: searchTab, raw: "/api/embeddings" },
+  { id: "advanced", label: "Advanced", icon: "gear", lede: "Runtime limits, saved card templates and cleanup tools.", build: advancedTab },
 ];
 
 // The drawing routine for each page layout an adapter can ask for. "accounts"
@@ -69,10 +73,19 @@ function settingsTabs(pages) {
 // removed. The settings screen sets it while it is open.
 let settingsRefreshTabs = async () => {};
 
+// settingsHeadSlot is the row in the open tab's page head where the tab's own
+// main action goes (its "Add …" button). settingsView fills it while a tab is
+// open; a tab calls setSettingsHeadAction during its build to place its action.
+let settingsHeadSlot = null;
+function setSettingsHeadAction(...nodes) {
+  if (settingsHeadSlot) settingsHeadSlot.replaceChildren(...nodes.flat().filter(Boolean));
+}
+
 // settingsView builds the tabbed settings screen into root. tabId picks the open
 // tab. sub is an optional third address part (#/settings/<tab>/<sub>) for a tab
 // that has a detail page, such as one plugin, tool server or account; the tab's
-// own title stays on top.
+// own title stays on top. Settings opens as a full-screen two-pane workspace: a
+// navigation rail with a back link on the left, the content stage on the right.
 async function settingsView(root, tabId, sub) {
   const pagesReply = await api("GET", "/api/adapters");
   let tabs = settingsTabs(pagesReply.ok ? pagesReply.data.adapters || [] : []);
@@ -83,7 +96,7 @@ async function settingsView(root, tabId, sub) {
   const list = h("div", { class: "tabs", role: "tablist", "aria-orientation": "vertical", "aria-label": "Settings sections" });
   const panel = h("div", { class: "tabpanel panel", role: "tabpanel", id: "tabpanel", "aria-labelledby": "tab-" + tab.id, tabindex: "-1" });
   let buttons = [];
-  // drawTabs fills the sidebar: a small heading for each group, then its tabs.
+  // drawTabs fills the rail: a small heading for each group, then its tabs.
   const drawTabs = () => {
     buttons = tabs.map((t) => h("a", {
       role: "tab", id: "tab-" + t.id, class: "tab" + (t.id === tab.id ? " current" : ""), href: "#/settings/" + t.id,
@@ -114,24 +127,32 @@ async function settingsView(root, tabId, sub) {
     e.preventDefault();
     buttons[n].focus();
   });
-  root.replaceChildren(h("div", { class: "settings" }, h("div", { class: "settings-body" }, list, panel)));
+  const back = h("a", { class: "back settings-back", href: (typeof lastAppHash === "string" && lastAppHash) || "#/chat" }, icon("back"), h("span", {}, "Back"));
+  root.replaceChildren(h("div", { class: "settings-shell" },
+    h("nav", { class: "settings-rail", "aria-label": "Settings" }, back, list),
+    h("div", { class: "settings-stage-wrap" }, h("div", { class: "settings-stage" }, panel))));
+  const headSlot = h("div", { class: "row" });
+  settingsHeadSlot = headSlot;
   const body = h("div", { class: "panel-body" }, h("p", { class: "loading" }, "Loading…"));
-  panel.append(pageHead(tab.label, tab.lede),
-    h("p", { class: "applied" }, statusLight("ok", "Changes take effect straight away. You do not need to restart Falco.")), body);
-  const updates = h("div", { class: "update-slot" });
-  panel.insertBefore(updates, body);
-  updatesNotice(updates);
+  // Pages with raw data offer a quiet Technical toggle in the page head instead
+  // of a second tab strip: it swaps the tab's content for the read-only JSON.
+  let technical = false;
   let cleanup = null;
+  const showMain = async () => { body.replaceChildren(h("p", { class: "loading" }, "Loading…")); cleanup = await tab.build(body); };
+  const techBtn = tab.raw && !sub ? button("Technical", async () => {
+    technical = !technical;
+    techBtn.setAttribute("aria-pressed", String(technical));
+    if (technical) { body.replaceChildren(h("p", { class: "loading" }, "Loading…")); await rawDataTab(body, tab); }
+    else await showMain();
+  }, "ghost technical-toggle", { "aria-pressed": "false" }) : null;
+  panel.append(pageHead(tab.label, tab.lede, h("div", { class: "row" }, headSlot, techBtn)));
+  const updates = h("div", { class: "update-slot" });
+  panel.append(updates, body);
+  updatesNotice(updates);
   try {
     if (sub && tab.detail) cleanup = await tab.detail(body, sub);
     else if (!tab.raw) cleanup = await tab.build(body);
-    else {
-      // Pages with technical data get a second tab for it, so the first stays simple.
-      body.replaceChildren(subTabs([
-        { id: "main", label: tab.label, build: async (b) => { cleanup = await tab.build(b); } },
-        { id: "technical", label: "Technical", build: (b) => rawDataTab(b, tab) },
-      ], tab.label + " sections"));
-    }
+    else await showMain();
   } catch (e) { body.replaceChildren(errorNote("Could not load this page. " + (e && e.message || ""))); }
-  return () => { settingsRefreshTabs = async () => {}; if (typeof cleanup === "function") cleanup(); };
+  return () => { settingsRefreshTabs = async () => {}; settingsHeadSlot = null; if (typeof cleanup === "function") cleanup(); };
 }

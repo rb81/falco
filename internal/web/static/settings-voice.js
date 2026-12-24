@@ -237,7 +237,7 @@ async function voiceTab(box) {
       if (!previewing) say.textContent = ready || !tts.value ? "" : t && t.remote ? "Add the key and agree below to try this online voice." : "Download the text to speech model below to try its voice.";
       const rec = recommended();
       recBtn.disabled = rec.length === 0;
-      recBtn.textContent = rec.length ? "Download recommended (" + voiceSize(rec.reduce((n, p) => n + p.status.total, 0)) + ")" : "Download recommended";
+      recBtn.textContent = rec.length ? "Download recommended (" + fmtBytes(rec.reduce((n, p) => n + p.status.total, 0)) + ")" : "Download recommended";
     };
 
     // The preview speaks one sample with the shared speaker, using the choices on screen (saved or not).

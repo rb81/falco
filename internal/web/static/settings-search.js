@@ -5,14 +5,9 @@
 // service unless the user chooses an inference provider already set up in
 // Falco, which needs a passed test and explicit consent. This page shows and
 // controls it: on or off, which model or provider, progress, and the actions
-// to download, clear, rebuild and retry. See docs/embeddings.md.
+// to download, clear, rebuild and retry. Byte counts are formatted with
+// fmtBytes (ui-format.js). See docs/embeddings.md.
 "use strict";
-
-// searchSize formats a byte count for people.
-function searchSize(n) {
-  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + " GB";
-  return Math.max(1, Math.round(n / (1 << 20))) + " MB";
-}
 
 // searchEta says in words how long indexing will take at the current speed.
 function searchEta(seconds) {
@@ -121,7 +116,7 @@ async function searchTab(box) {
     let status, foot;
     if (downloading()) {
       const dl = d.download, pct = dl.total ? Math.floor(100 * dl.done / dl.total) : 0;
-      status = [h("div", { class: "status-line" }, pill("Downloading", "info"), h("span", { class: "hint" }, pct + "% · " + searchSize(dl.done) + " of " + searchSize(dl.total))),
+      status = [h("div", { class: "status-line" }, pill("Downloading", "info"), h("span", { class: "hint" }, pct + "% · " + fmtBytes(dl.done) + " of " + fmtBytes(dl.total))),
         h("progress", { max: dl.total || 1, value: dl.done, "aria-label": "Download progress" })];
       foot = button("Cancel download", (e) => act(e.currentTarget, "Cancelling…", "DELETE", "/api/embeddings/download"), "");
     } else if (!d.engine_supported) {
@@ -131,7 +126,7 @@ async function searchTab(box) {
     } else {
       status = [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Search uses keywords only until the download finishes.")),
         d.download && d.download.finished && d.download.error ? h("p", { class: "notice bad", role: "alert" }, "The last download failed: " + d.download.error) : null];
-      foot = button("Download (" + searchSize(size) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
+      foot = button("Download (" + fmtBytes(size) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
     }
     const rows = [["Memory while running", "about " + m.memory_mb + " MB"], ["Model licence", m.licence]];
     return card({ title: "Model on this computer", hint: hosts.length ? "Fetched once from " + hosts.join(" and ") + " and checked against fixed hashes. Nothing is fetched until you press Download." : "Both are on this computer. Nothing more is fetched.",

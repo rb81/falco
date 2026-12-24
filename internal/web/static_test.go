@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -60,28 +61,46 @@ func TestEveryPageScriptIsServed(t *testing.T) {
 	}
 }
 
-// TestSettingsTabIconsAreDistinct fails if two settings tabs share an icon or
-// a tab names an icon that does not exist.
+// TestSettingsTabIconsAreDistinct fails if two navigation entries share an
+// icon or an entry names an icon that does not exist. It checks the three
+// lists together: the main navigation (NAV in app.js), the core settings tabs
+// (settings.js) and the adapter settings tabs (adapterPages in adapters.go).
 func TestSettingsTabIconsAreDistinct(t *testing.T) {
-	tabs, err := staticFiles.ReadFile("static/settings.js")
-	if err != nil {
-		t.Fatal(err)
+	read := func(name string) string {
+		t.Helper()
+		b, err := staticFiles.ReadFile("static/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	ui, err := staticFiles.ReadFile("static/ui.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ui := read("ui.js")
 	used := map[string]string{}
-	for _, m := range regexp.MustCompile(`id: "([a-z]+)", label: "[^"]+", icon: "([a-z]+)"`).FindAllStringSubmatch(string(tabs), -1) {
-		if prev, dup := used[m[2]]; dup {
-			t.Errorf("settings tabs %s and %s share the icon %q", prev, m[1], m[2])
+	// check records one id -> icon use and verifies the icon exists in ICONS.
+	check := func(id, ic, where string) {
+		t.Helper()
+		if prev, dup := used[ic]; dup {
+			t.Errorf("navigation entries %s and %s share the icon %q", prev, id, ic)
 		}
-		used[m[2]] = m[1]
-		if !strings.Contains(string(ui), "\n  "+m[2]+": \"") {
-			t.Errorf("settings tab %s uses the unknown icon %q", m[1], m[2])
+		used[ic] = id
+		if !strings.Contains(ui, "\n  "+ic+": \"") {
+			t.Errorf("navigation entry %s (%s) uses the unknown icon %q", id, where, ic)
 		}
+	}
+	for _, m := range regexp.MustCompile(`id: "([a-z]+)", label: "[^"]+", icon: "([a-z]+)"`).FindAllStringSubmatch(read("app.js"), -1) {
+		check(m[1], m[2], "main navigation")
+	}
+	for _, m := range regexp.MustCompile(`id: "([a-z]+)", label: "[^"]+", icon: "([a-z]+)"`).FindAllStringSubmatch(read("settings.js"), -1) {
+		check(m[1], m[2], "settings tab")
+	}
+	adapters, err := os.ReadFile("adapters.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`ID: "([a-z-]+)", Title: "[^"]+", Icon: "([a-z]+)"`).FindAllStringSubmatch(string(adapters), -1) {
+		check(m[1], m[2], "adapter tab")
 	}
 	if len(used) == 0 {
-		t.Fatal("no settings tab icons found")
+		t.Fatal("no navigation icons found")
 	}
 }

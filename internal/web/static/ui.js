@@ -88,6 +88,11 @@ const ICONS = {
   speaker: "M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14",
   download: "M12 3v12M7 10l5 5 5-5M5 21h14",
   expand: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
+  help: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9.2 9a2.8 2.8 0 0 1 5.5.7c0 1.8-2.7 2.3-2.7 3.8M12 17h.01",
+  code: "M8 6l-6 6 6 6M16 6l6 6-6 6",
+  archive: "M3 3h18v4H3zM5 7v14h14V7M10 11h4",
+  bookmark: "M6 3h12v18l-6-4-6 4z",
+  server: "M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01",
 };
 
 // fill replaces an element's children, skipping null and false so they never

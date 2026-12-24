@@ -116,13 +116,6 @@ function updatePill(inst) {
   return pill(inst.update.blocked ? "Update blocked" : "Update available", "warn");
 }
 
-// dataSize writes a byte count in plain words for the data panel.
-function dataSize(n) {
-  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1).replace(".0", "") + " MB";
-  if (n >= 1 << 10) return Math.round(n / (1 << 10)) + " KB";
-  return n + " bytes";
-}
-
 // dataPanel is the "Data" part of an instance card. It stays hidden unless the
 // plugin declares records. It shows how much space the instance uses against
 // its quota, which fields the agent can search and which stay private, and
@@ -147,7 +140,7 @@ function dataPanel(instanceId, name) {
     setSlot(slot, h("p", { class: "hint" }, h("strong", {}, "Data")),
       settingsFacts([
         ["Records", String(d.records)],
-        ["Space used", dataSize(d.used_bytes) + " of " + dataSize(d.quota_bytes)],
+        ["Space used", fmtBytes(d.used_bytes) + " of " + fmtBytes(d.quota_bytes)],
         ["Agent can search", d.searchable.length ? d.searchable.join(", ") : "Nothing"],
         ["Private to the plugin", d.private.length ? d.private.join(", ") : "Nothing"]]),
       h("progress", { max: String(d.quota_bytes), value: String(Math.min(d.used_bytes, d.quota_bytes)), "aria-label": "Space used by " + name }),

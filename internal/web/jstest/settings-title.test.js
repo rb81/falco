@@ -30,7 +30,9 @@ w.fetch = async () => ({ ok: false, status: 500, json: async () => ({}), text: a
   // app.js starts the whole shell when loaded, so check route() by its source:
   // every settings page gets the same fixed top bar title.
   const app = fs.readFileSync(path.join(dir, "app.js"), "utf8");
-  check(/else \{ setTop\("Settings", \[\], null\); cleanup = await settingsView\(main, parts\[1\], parts\[2\]\); \}/.test(app), "route() sets the top bar to Settings for every settings tab");
+  check(/setTop\("Settings", \[h\("a", \{ class: "btn ghost settings-back-top"/.test(app), "route() sets the top bar to Settings with the narrow back link");
+  check(/cleanup = await settingsView\(main, parts\[1\], parts\[2\]\)/.test(app), "route() hands the settings path parts to settingsView");
+  check(/classList\.toggle\("settings-mode", id === "settings"\)/.test(app), "route() toggles the full-screen settings mode");
   w.document.getElementById("view-title").textContent = "Settings";
   const ev = (code) => new vm.Script(code).runInContext(ctx);
   const tabs = ev("settingsTabs([])").map((t) => [t.id, t.label]);
@@ -41,6 +43,12 @@ w.fetch = async () => ({ ok: false, status: 500, json: async () => ({}), text: a
     check(w.document.getElementById("view-title").textContent === "Settings", id + ": top bar says Settings");
     check(root.querySelectorAll("h1").length === 1 && root.querySelector("h1").textContent === label, id + ": page head shows " + label);
     check(w.document.title === label + " · Settings · Falco", id + ": window title is " + w.document.title);
+    check(root.querySelector(".settings-shell") && root.querySelector(".settings-rail") && root.querySelector(".settings-stage"), id + ": two-pane workspace shell");
+    check(root.querySelector(".settings-back") && root.querySelector(".settings-back").getAttribute("href"), id + ": rail has a back link");
+    check(!root.querySelector(".applied"), id + ": no blanket applied banner");
+    const tech = root.querySelector(".technical-toggle");
+    const tab = ev("settingsTabs([])").find((t) => t.id === id);
+    check(!!tech === !!tab.raw, id + ": Technical toggle exactly on raw-backed tabs");
   }
   console.log("settings-title.test.js: " + n + " checks passed");
   process.exit(0);

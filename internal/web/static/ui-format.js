@@ -16,6 +16,15 @@ function fmtMoney(x) {
   return "$" + (x < 1 ? x.toFixed(3) : x.toFixed(2));
 }
 
+// fmtBytes writes a byte count in plain words: 500 bytes, 12 KB, 1.5 MB, 3 GB.
+// One decimal is kept only when it adds information (1.5 MB, not 100.0 MB).
+function fmtBytes(n) {
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1).replace(/\.0$/, "") + " GB";
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1).replace(/\.0$/, "") + " MB";
+  if (n >= 1 << 10) return Math.round(n / (1 << 10)) + " KB";
+  return n + " bytes";
+}
+
 // usageSummary turns the /usage reply into what the top bar shows: the short
 // label, how full the context is (null if the size is unknown) and a level
 // (ok, warn or bad) used for colour and a text cue.

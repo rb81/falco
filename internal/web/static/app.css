@@ -187,6 +187,7 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 /* ---- controls: fields ---- */
 .field { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .field label { font-weight: 500; }
+.field-head { display: flex; align-items: center; gap: var(--s2); }
 .field .hint { margin: 0; }
 .field .label { font-weight: 500; }
 /* A labelled field with buttons on the same line: the field grows and the
@@ -196,10 +197,10 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 /* Search and filter row above a list: one encapsulated well (bordered,
    raised, rounded) directly under the page head. A toolbar inside a card
    body stays flat — the card is already the box. */
-.toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; margin-bottom: var(--s4); padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
+.toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
 .toolbar .grow { flex: 1 1 240px; }
 .toolbar .select { min-width: 200px; }
-.card-body > .toolbar { margin-bottom: 0; padding: 0; background: none; border: 0; }
+.card-body > .toolbar { padding: 0; background: none; border: 0; }
 /* The Files page folder path: its own encapsulated bar in the same well style
    as .toolbar. It sits inside the list's stack, so the stack's gap spaces it
    and it carries no margin of its own. */
@@ -249,6 +250,16 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .menu-item { display: flex; align-items: center; gap: var(--s3); min-height: 36px; padding: 0 var(--s3); border: 0; border-radius: var(--r-2); background: none; color: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover); }
 .menu-item.danger { color: var(--bad); }
+
+/* Help tooltip: a small "?" button whose explanation floats in the top layer
+   (see helpTip in ui-components.js), so no card or scroll area clips it. */
+.help-tip-wrap { display: inline-flex; flex: none; }
+.help-tip-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-pill); background: none; color: var(--muted); cursor: pointer; flex: none; }
+.help-tip-btn:hover, .help-tip-btn:focus-visible { background: var(--hover); color: var(--text); }
+.help-tip-btn .icon { width: 14px; height: 14px; }
+.help-tip { position: fixed; z-index: 70; inset: auto; width: max-content; max-width: 280px; margin: 0; padding: var(--s2) var(--s3); color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-2); box-shadow: var(--shadow-2); font-size: var(--t-sm); font-weight: 400; line-height: 1.5; white-space: normal; }
+/* A title with its help tooltip on one row (card heads, section heads). */
+.title-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 
 /* ---- status: lights, badges, pills, counts ---- */
 .light { display: inline-flex; align-items: center; gap: var(--s2); }
@@ -320,6 +331,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .section-head > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-3); display: flex; flex-direction: column; min-width: 0; }
 .card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s2) var(--s4); padding: var(--s5) var(--s5) 0; }
+.card-head:last-child { padding-bottom: var(--s5); }
 .card-head > div:first-child { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
 .card-head h3 { overflow-wrap: anywhere; }
 .card-head .hint { margin: 0; }
@@ -329,6 +341,11 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); padding: var(--s3) var(--s5); border-top: 1px solid var(--line); background: var(--raised); border-radius: 0 0 var(--r-3) var(--r-3); }
 .card-foot .spacer { flex: 1; }
 .card-head + .card-foot { margin-top: var(--s4); }
+/* The shared save bar of a form that spans several cards: a raised, bordered
+   bar directly under the last card of the form, so it is unmistakable which
+   cards its button saves. */
+.form-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2); padding: var(--s3) var(--s5); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
+.form-foot .spacer { flex: 1; }
 .card.flush > .card-body { padding: var(--s4) 0 0; gap: 0; }
 .card.flush > .card-body > .table-wrap { border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-3) var(--r-3); }
 .card.flush > .card-head + .card-body { padding-top: var(--s4); }
@@ -379,10 +396,21 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .dialog .table td { white-space: normal; }
 .table tr.risk-high td { background: var(--bad-soft); }
 
-/* ---- navigation: settings tabs, sub tabs ---- */
-.settings { width: 100%; max-width: var(--page-w); margin: 0 auto; padding: var(--s5) var(--s5) var(--s6); }
-.settings-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--s6); align-items: start; }
-.tabs { display: flex; flex-direction: column; gap: 2px; position: sticky; top: var(--s5); }
+/* ---- navigation: settings workspace, tabs, sub tabs ---- */
+/* Settings opens full-screen: the chat sidebar is hidden while it is open
+   (the saved sidebar state is not touched) and Settings gets its own two
+   panes — a 240 px navigation rail and a content stage up to 920 px wide. */
+.app.settings-mode .side { display: none; }
+.app.settings-mode #side-toggle { display: none; }
+.main.view-settings { overflow: hidden; }
+.settings-shell { display: flex; height: 100%; min-height: 0; }
+.settings-rail { width: 240px; flex: none; background: var(--side); border-right: 1px solid var(--line); overflow-y: auto; padding: var(--s4) var(--s3); display: flex; flex-direction: column; gap: var(--s3); }
+.settings-back { flex: none; }
+.settings-stage-wrap { flex: 1; min-width: 0; overflow-y: auto; }
+.settings-stage { max-width: 920px; margin: 0 auto; padding: var(--s5) var(--s5) var(--s6); display: flex; flex-direction: column; gap: var(--s5); }
+/* The back link that sits in the top bar on narrow screens only. */
+.settings-back-top { display: none; }
+.tabs { display: flex; flex-direction: column; gap: 2px; }
 .tab { display: flex; gap: var(--s3); align-items: center; min-height: 32px; padding: var(--s1) var(--s3); border-radius: var(--r-2); text-decoration: none; color: var(--text); font-weight: 500; }
 .tab-group { padding: var(--s3) var(--s3) var(--s1); font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
 .tab-group:first-child { padding-top: 0; }
@@ -392,8 +420,9 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .tab-sub { display: none; }
 .tabpanel { min-width: 0; outline: none; }
 .panel { display: flex; flex-direction: column; gap: var(--s5); }
-.panel-body { display: flex; flex-direction: column; gap: var(--s4); }
-.applied { color: var(--muted); font-size: var(--t-sm); }
+.panel-body { display: flex; flex-direction: column; gap: var(--s5); }
+/* The quiet Technical toggle in the page head of a raw-backed tab. */
+.technical-toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .subtabs { display: flex; gap: var(--s1); border-bottom: 1px solid var(--line); overflow-x: auto; }
 .subtab { background: none; border: 0; border-bottom: 2px solid transparent; padding: var(--s2) var(--s3); cursor: pointer; color: var(--muted); font-weight: 500; white-space: nowrap; margin-bottom: -1px; }
 .subtab:hover { color: var(--text); }
@@ -571,11 +600,17 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
   .app.collapsed .side { margin-left: calc(var(--side-w) * -1); }
   .app.side-open .side { margin-left: 0; visibility: visible; }
   .app.side-open .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 30; }
-  .settings-body { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
-  .tabs { position: static; flex-direction: row; overflow-x: auto; gap: var(--s1); }
+  /* Below 860 px the settings rail becomes a horizontal scrollable tab strip
+     and the back link moves into the top bar. */
+  .settings-shell { flex-direction: column; }
+  .settings-rail { width: auto; flex-direction: row; align-items: center; gap: var(--s2); border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; padding: var(--s2) var(--s3); }
+  .settings-rail .tabs { flex-direction: row; overflow-x: auto; gap: var(--s1); }
+  .settings-back-top { display: inline-flex; }
+  .settings-rail .settings-back { display: none; }
   .tab { flex: none; }
   .tab-group { display: none; }
-  .page, .settings { padding-left: var(--s4); padding-right: var(--s4); }
+  .page { padding-left: var(--s4); padding-right: var(--s4); }
+  .settings-stage { padding: var(--s4) var(--s4) var(--s6); }
 }
 @media (max-width: 679px) {
   .top-inline { display: none; }
@@ -594,6 +629,9 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
   .card-foot { flex-direction: column-reverse; align-items: stretch; }
   .card-foot .btn { width: 100%; }
   .card-foot .spacer { display: none; }
+  .form-foot { flex-direction: column-reverse; align-items: stretch; }
+  .form-foot .btn { width: 100%; }
+  .form-foot .spacer { display: none; }
   .setting { align-items: flex-start; }
 }
 @media (max-width: 479px) {
@@ -602,6 +640,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 }
 @media (max-width: 400px) {
   .card-head { padding: var(--s4) var(--s4) 0; }
+  .card-head:last-child { padding-bottom: var(--s4); }
   .card-body { padding: var(--s4); }
   .card-foot { padding: var(--s3) var(--s4); }
   .dialog-head { padding: var(--s4) var(--s4) 0; }

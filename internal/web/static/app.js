@@ -13,8 +13,8 @@ const NAV = [
   { id: "review", label: "Review", icon: "review" },
   { id: "contacts", label: "Contacts", icon: "contacts" },
   { id: "library", label: "Library", icon: "library" },
-  { id: "files", label: "Files", icon: "fileAccounts" },
-  { id: "memory", label: "Memory", icon: "layers" },
+  { id: "files", label: "Files", icon: "folder" },
+  { id: "memory", label: "Memory", icon: "archive" },
   { id: "timers", label: "Timers", icon: "timers" },
   { id: "todos", label: "To-dos", icon: "checks" },
   { id: "settings", label: "Settings", icon: "sliders" },
@@ -134,11 +134,18 @@ async function start() {
 }
 
 // route shows the screen for the current #/path and highlights the nav item.
+// lastAppHash remembers the last non-settings address, so the Settings
+// workspace's back link returns to where the user came from.
+let lastAppHash = "#/chat";
 async function route() {
   if ($("app").hidden) return;
   if (location.hash.replace(/^#\/?/, "").split("/")[0] === "chat" && location.hash.split("/")[2]) Workspaces.takeNext();
   const parts = (location.hash.replace(/^#\/?/, "") || "chat").split("/");
   const id = ["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos"].includes(parts[0]) ? parts[0] : "chat";
+  if (id !== "settings") lastAppHash = location.hash || "#/chat";
+  // Settings opens full-screen: the chat sidebar hides while it is open,
+  // without changing the user's saved sidebar state.
+  $("app").classList.toggle("settings-mode", id === "settings");
   Activity.refresh();
   if (leaveView) { leaveView(); leaveView = null; }
   for (const a of $("rail-links").querySelectorAll("a")) {
@@ -163,7 +170,12 @@ async function route() {
       else if (id === "memory") { setTop("Memory", [], null); cleanup = await memoryView(main, parts[1] || ""); }
       else if (id === "todos") { setTop("To-dos", [], null); cleanup = await todosView(main, parts[1] || "", parts[2] || ""); }
       else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id, parts[1] || ""); }
-      else { setTop("Settings", [], null); cleanup = await settingsView(main, parts[1], parts[2]); }
+      else {
+        // The top bar keeps just "Settings"; on narrow screens it also carries
+        // the back link (the rail's own back link hides there, see app.css).
+        setTop("Settings", [h("a", { class: "btn ghost settings-back-top", href: lastAppHash }, icon("back"), h("span", {}, "Back"))], null);
+        cleanup = await settingsView(main, parts[1], parts[2]);
+      }
     }
   } catch (e) {
     console.error(e);

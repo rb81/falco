@@ -3,14 +3,8 @@
 // user approves the hosts the files come from, checked against pinned hashes
 // and then runs fully on this device. Downloads wait in a queue and run one at
 // a time. A source can be replaced by the user's own mirror, in the dialog.
+// Byte counts are formatted with fmtBytes (ui-format.js).
 "use strict";
-
-// voiceSize formats a byte count for people.
-function voiceSize(n) {
-  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + " GB";
-  if (n >= 1 << 20) return Math.round(n / (1 << 20)) + " MB";
-  return Math.max(1, Math.round(n / 1024)) + " KB";
-}
 
 // voiceHostOf returns the host[:port] of a URL as the server compares it, or "".
 function voiceHostOf(url) {
@@ -34,7 +28,7 @@ function voiceNeeds(p) {
 // a progress bar with the numbers, or the reason a download failed.
 function voiceStatus(p) {
   const s = p.status;
-  const size = voiceSize(s.total);
+  const size = fmtBytes(s.total);
   if (s.state === "ready") {
     return [h("div", { class: "status-line" }, pill("Ready", "ok"), h("span", { class: "hint" }, "Downloaded and checked. It runs on this device."))];
   }
@@ -44,19 +38,19 @@ function voiceStatus(p) {
   }
   if (s.state === "downloading" || s.state === "partial") {
     const pct = s.total ? Math.floor(100 * s.done / s.total) : 0;
-    const bits = [pct + "%", voiceSize(s.done) + " of " + size];
-    if (s.state === "downloading" && s.speed) bits.push(voiceSize(s.speed) + "/s");
+    const bits = [pct + "%", fmtBytes(s.done) + " of " + size];
+    if (s.state === "downloading" && s.speed) bits.push(fmtBytes(s.speed) + "/s");
     if (s.state === "downloading" && s.file) bits.push(s.file);
     return [
       h("div", { class: "status-line" }, s.state === "downloading" ? pill("Downloading", "info") : pill("Partly downloaded", "warn"),
         // The numbers are separate facts on one meta line, not a hand-joined string.
-        s.state === "downloading" ? metaLine(bits) : h("span", { class: "hint" }, voiceSize(s.done) + " of " + size + " kept. A new download continues from there.")),
+        s.state === "downloading" ? metaLine(bits) : h("span", { class: "hint" }, fmtBytes(s.done) + " of " + size + " kept. A new download continues from there.")),
       h("progress", { max: s.total || 1, value: s.done, "aria-label": "Download progress of " + p.name })];
   }
   if (s.state === "error") {
     return [h("div", { class: "status-line" }, pill("Failed", "bad")),
       h("p", { class: "notice bad", role: "alert" }, s.error || "The download failed for an unknown reason."),
-      s.done ? h("p", { class: "hint" }, voiceSize(s.done) + " were kept, so Retry continues from there.") : null];
+      s.done ? h("p", { class: "hint" }, fmtBytes(s.done) + " were kept, so Retry continues from there.") : null];
   }
   return [h("div", { class: "status-line" }, pill("Not downloaded"), h("span", { class: "hint" }, "Download " + size + " to use it. Nothing is fetched until you approve."))];
 }
@@ -67,7 +61,7 @@ function voiceCard(p, ctx) {
   const st = p.status.state;
   const licences = [...new Set(p.sources.map((s) => s.licence).filter(Boolean))];
   // A model that is already downloaded has a size, not a download size.
-  const rows = [[st === "ready" ? "Size" : "Download size", voiceSize(p.status.total)], ["Version", p.version]];
+  const rows = [[st === "ready" ? "Size" : "Download size", fmtBytes(p.status.total)], ["Version", p.version]];
   if (p.kind === "tts" && p.voices.length) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
   if (voiceNeeds(p)) rows.push(["Needs", voiceNeeds(p)]);
   if (licences.length) rows.push(["Licence", licences.join(", ")]);
@@ -76,7 +70,7 @@ function voiceCard(p, ctx) {
   let actions;
   if (st === "queued" || st === "downloading") actions = [button(st === "queued" ? "Remove from queue" : "Cancel download", () => ctx.cancel(p), "small", label("Cancel the download of")), details];
   else if (st === "ready") actions = [button("Delete files", () => ctx.remove(p), "small ghost danger", label("Delete the files of")), details];
-  else actions = [button(st === "error" ? "Retry" : "Download (" + voiceSize(p.status.total) + ")", () => ctx.approve(p, true), "small primary", label(st === "error" ? "Retry the download of" : "Download")),
+  else actions = [button(st === "error" ? "Retry" : "Download (" + fmtBytes(p.status.total) + ")", () => ctx.approve(p, true), "small primary", label(st === "error" ? "Retry the download of" : "Download")),
     st === "partial" ? button("Delete files", () => ctx.remove(p), "small ghost danger", label("Delete the files of")) : null, details];
   return recordCard({ title: p.name, label: p.name, text: p.purpose, status: voiceStatus(p), actions, stacked: true, table: settingsFacts(rows) });
 }
@@ -86,7 +80,7 @@ function voiceCard(p, ctx) {
 // download dialog (voiceDialog), never here.
 function voiceDetails(p) {
   const licences = [...new Set(p.sources.map((s) => s.licence).filter(Boolean))];
-  const rows = [["Version", p.version], ["Size", voiceSize(p.status.total)]];
+  const rows = [["Version", p.version], ["Size", fmtBytes(p.status.total)]];
   if (p.kind === "tts" && p.voices.length) rows.push(["Voices", p.voices.map((v) => v.label).join(", ")]);
   if (voiceNeeds(p)) rows.push(["Needs", voiceNeeds(p)]);
   if (licences.length) rows.push(["Licence", licences.join(", ")]);
@@ -125,7 +119,7 @@ function voiceDialog(d, ps, focusAction, onDone) {
     const total = ps.reduce((n, p) => n + p.status.total, 0);
     const busyNow = ps.every((p) => p.status.state === "queued" || p.status.state === "downloading");
     const allReady = ps.every((p) => p.status.state === "ready");
-    const go = h("button", { type: "button", class: "btn primary", autofocus: focusAction ? "" : null }, allReady ? "Check again" : "Approve and download " + voiceSize(total));
+    const go = h("button", { type: "button", class: "btn primary", autofocus: focusAction ? "" : null }, allReady ? "Check again" : "Approve and download " + fmtBytes(total));
     go.addEventListener("click", async () => {
       // With every model already downloaded there is nothing to approve:
       // "Check again" reloads the statuses instead of posting another download.
@@ -147,9 +141,9 @@ function voiceDialog(d, ps, focusAction, onDone) {
       toast(ps.length > 1 ? "Downloads queued." : "Download queued.");
       onDone();
     });
-    const facts = one ? settingsFacts([["Version", one.version], ["Size", voiceSize(one.status.total)],
+    const facts = one ? settingsFacts([["Version", one.version], ["Size", fmtBytes(one.status.total)],
       ["Licence", [...new Set(one.sources.map((s) => s.licence))].join(", ")], ["Needs", voiceNeeds(one) || "Nothing special"]]) :
-      h("ul", { class: "plain" }, ps.map((p) => h("li", {}, p.name + " (" + voiceSize(p.status.total) + ")")));
+      h("ul", { class: "plain" }, ps.map((p) => h("li", {}, p.name + " (" + fmtBytes(p.status.total) + ")")));
     return h("div", { class: "dialog-body" },
       one ? h("p", { class: "hint" }, one.purpose) : null,
       facts,

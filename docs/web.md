@@ -336,17 +336,17 @@ are woken.
 
 Plain scripts in `internal/web/static`, loaded in this order:
 the component kit `ui.js` (element builder, icons, toasts, API client),
-`ui-components.js` (cards, rows, tables, fields, switches, status lights, sub-tabs),
+`ui-components.js` (cards, rows, tables, fields, switches, status lights, help tooltips, sub-tabs),
 `pagerBar` in `ui-components.js` is the shared Previous/Next bar. Lists never grow in place: the Tasks list pages by offset (`GET workers` returns `workers`, `more` and `total`), and the activity and call logs page by cursor (`next_after`), keeping the cursors already seen so Previous works.
 `ui-records.js` (`recordCard` and `recordList`: one card per record, with a pager, for records a table row cannot hold),
-`ui-listbox.js` (drop-downs and the floating popup helper), `ui-format.js` (token and cost text), `ui-dialogs.js`
+`ui-listbox.js` (drop-downs and the floating popup helper), `ui-format.js` (token, cost and byte-size text), `ui-dialogs.js`
 and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (the workspace groups at the top of the sidebar, alphabetical, and their dialogs), `chat-list.js` (sidebar
 list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one
 file per Settings tab, `settings-common.js` (shared helpers), `settings-agent.js`,
 `settings-models.js`, `settings-providers.js`, `settings-workers.js`, `settings-tools.js`, `settings-accounts.js` (the generic account list that
 every "accounts" page uses), `settings-plugins.js`,
 `settings-skills.js` and `settings-advanced.js`, then `settings.js` (the tab
-shell: the sidebar is built from the core tabs and `GET adapters`, see [adapters](adapters.md); last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
+shell: the full-screen two-pane workspace whose rail is built from the core tabs and `GET adapters`, see [adapters](adapters.md); last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
 background-activity badge). Styles
 are in `app.css` (tokens first; toasts, notices and the feedback rules are described in the design language); the rules they follow are in [design-language](design-language.md). Dialogs keep their head fixed and scroll their content, so a long form never pushes the foot buttons out of reach. A message waiting for approval (a send to someone not yet approved) opens an **Approval needed** dialog over whatever page is showing, with **Approve and send**, **Discard** and **Decide later**. The same dialog carries edits and deletes of contacts and deletes of Library files that the agent asked for. The app checks `review` in `GET status` every few seconds and, when a message is held, fetches `GET channel-messages?status=held` (plus the pending contact changes and Library deletions) and offers each request once; it never stacks on another open dialog. Anything not decided stays on the Review page, and the Review link in the sidebar shows a count of waiting messages. Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
@@ -356,12 +356,19 @@ results that are valid JSON are shown indented. Markdown supports tables.
 The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow
 ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
-retry from any message, edit and resend, rename, delete), Tasks, and Settings
-with vertical tabs (Agent, Models, Workers, Tools, Calendars, Channels, Plugins, Skills, Advanced). Channels shows one section per channel plugin, each with its own add button. Review, Contacts, Library and Timers are core pages with their own sidebar entries beside Tasks and Settings (the Library page is described in [library](library.md)); they work across all plugins. Adding an account whose plugin has a pair (such as SMTP and IMAP for email) continues straight into a second step with the shared login filled in; a receive-only account is checked as soon as it is added. When an enabled account can receive messages and no guardian model is set, the Channels tab offers **Use the chat model** or **Choose another** in place. Each account card has **Edit settings**, which changes any saved setting (server, port, security, secrets) through `PUT channels/{id}` or `PUT calendars/{id}`; an omitted secret keeps its stored value and an emptied optional field is removed. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
+retry from any message, edit and resend, rename, delete), Tasks, and Settings.
+Settings opens as a full-screen two-pane workspace: the chat sidebar hides
+while it is open (the saved sidebar state is untouched), a 240 px navigation
+rail with a back link holds the vertical tabs (Agent, Models, Workers, Tools,
+Calendars, Channels, Plugins, Skills, Advanced) and the content stage beside it
+is up to 920 px wide; below 860 px the rail becomes a horizontal tab strip and
+the back link moves into the top bar. Channels shows one section per channel plugin, each with its own add button. Review, Contacts, Library and Timers are core pages with their own sidebar entries beside Tasks and Settings (the Library page is described in [library](library.md)); they work across all plugins. Adding an account whose plugin has a pair (such as SMTP and IMAP for email) continues straight into a second step with the shared login filled in; a receive-only account is checked as soon as it is added. When an enabled account can receive messages and no guardian model is set, the Channels tab offers **Use the chat model** or **Choose another** in place. Each account card has **Edit settings**, which changes any saved setting (server, port, security, secrets) through `PUT channels/{id}` or `PUT calendars/{id}`; an omitted secret keeps its stored value and an emptied optional field is removed. A receive-only account is checked with `POST channels/{id}/test` and no body; a failed test includes the plugin's short reason. `GET skills` returns each skill's plugin `name`.
 
 Everyday content comes first and technical data sits one click away.
-`subTabs` in `ui-components.js` builds the tab strip. Models, Workers, Tools and Skills have a
-second **Technical** tab with the page's raw JSON (never API keys). A task
+`subTabs` in `ui-components.js` builds the tab strip a task detail page uses.
+Settings pages with raw data (Models, Workers, Tools, Skills and the adapter
+pages) instead offer a quiet **Technical** toggle button in the page head that
+swaps the tab's content for its raw JSON (never API keys). A task
 opens at `#/tasks/<id>` with **Overview** (brief, result, add context, stop),
 **Activity** (plain-language steps) and **Technical** (IDs, limits, events, raw
 log). Every collection page follows the same standard (design language:

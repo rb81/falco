@@ -62,23 +62,23 @@ type adapterPage struct {
 
 // adapterPages lists every adapter's page in sidebar order.
 var adapterPages = []adapterPage{
-	{Adapter: "inference", ID: "providers", Title: "Providers", Icon: "chip", Layout: layoutProviders, Raw: "/api/models",
-		Lede: "Providers are the services or programs that run models, including ones on your own computer. Connect one, then choose the models your agent uses under Models."},
+	{Adapter: "inference", ID: "providers", Title: "Providers", Icon: "server", Layout: layoutProviders, Raw: "/api/models",
+		Lede: "Connect model services or local servers used by Models and Workers."},
 	{Adapter: mcpclient.Adapter, ID: "tools", Title: "Tools", Icon: "tool", Layout: layoutTools, Raw: "/api/mcp",
-		Lede: "Tools let the agent act: search the web, read files or call other services. They come from tool servers (MCP). The agent can only use a tool you have allowed."},
+		Lede: "Connect tool servers (MCP) and choose which tools the agent may use."},
 	{Adapter: channel.Adapter, ID: "channels", Title: "Channels", Icon: "mail", Layout: layoutAccounts, Raw: "/api/channels",
 		Noun: "channel", Grouped: true, CheckByMessage: true, RemoveNote: "Your contacts and the message log stay.",
-		Lede: "Connect the accounts the agent uses to send and receive messages. Each service has its own section. Some services need two accounts, one to send and one to receive."},
+		Lede: "Connect the accounts the agent uses to send and receive messages."},
 	{Adapter: calendar.Adapter, ID: "calendars", Title: "Calendars", Icon: "calendar", Layout: layoutAccounts, Raw: "/api/calendars",
 		Noun: "calendar", Heading: "Calendar accounts", Hint: "Each account has its own access level.", RemoveNote: "Your calendar itself is not touched.",
 		Empty: "Add an account to let the agent read, and optionally change, your events.",
-		Lede:  "Connect a calendar account so the agent can look up your schedule. You choose per account whether it may only read, also add and change events, or also delete them."},
+		Lede:  "Connect a calendar account and choose what the agent may do with it."},
 	{Adapter: files.Adapter, ID: "file-accounts", Title: "File accounts", Icon: "fileAccounts", Layout: layoutStorage, Raw: "/api/file-accounts",
 		Noun: "file account", Heading: "File accounts", Hint: "Connect a file service, then choose what the agent may do with it.", RemoveNote: "Your files are not touched.",
 		Empty: "Add an account so the agent can read and manage files stored on another service.",
-		Lede:  "Connect file services such as WebDAV or SFTP. Pick the service, enter its settings, test the connection and save. The access level you choose limits what the agent may do."},
+		Lede:  "Connect external file storage and limit what the agent may do."},
 	{Adapter: voice.Adapter, ID: "voice", Title: "Voice", Icon: "wave", Layout: layoutVoice, Raw: "/api/voice",
-		Lede: "Talk to your agent and hear it answer. Speech recognition and voices are small models that run on this device after a one-time download. Your audio never leaves your browser."},
+		Lede: "Talk to your agent and hear replies using local or online voice models."},
 }
 
 // notice is something an adapter tells the user on its page. The text is
