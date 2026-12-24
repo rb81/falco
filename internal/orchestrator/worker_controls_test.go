@@ -102,7 +102,7 @@ func TestSpawnModelSelectionAndLimits(t *testing.T) {
 		t.Fatalf("notified %d times", notified.Load())
 	}
 	infos, err := gateway.WorkerModels(ctx)
-	if err != nil || len(infos) != 3 || infos[0].Default || infos[1].Capabilities[0] != "image" {
+	if err != nil || len(infos) != 3 || infos[1].Capabilities[0] != "image" {
 		t.Fatalf("models: %+v %v", infos, err)
 	}
 }

@@ -125,11 +125,9 @@ type WorkerModelInfo struct {
 	// input types it accepts (text always, image and audio when listed).
 	Capabilities []string
 	Inputs       []string
-	// Default is always false: when the agent names no preset, the worker
-	// role from the Models settings is used, not a preset.
-	Default bool
 	// OneShot workers make a single request with no tools. Notes is the
-	// owner's advice to the agent on how to use the worker.
+	// owner's advice to the agent on how to use the worker. When the agent
+	// names no preset, the worker role from the Models settings is used.
 	OneShot bool
 	Notes   string
 }

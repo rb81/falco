@@ -50,13 +50,6 @@ async function workersTab(box) {
     fill(box, h("div", { class: "stack-lg" }, out, ownSection()));
   };
 
-  // isDefault says whether the agent gets this preset when it names no worker:
-  // the first preset in the server's list.
-  function isDefault(w) {
-    const first = (models.worker_models || [])[0];
-    return !!first && first.name === w.name;
-  }
-
   // openPreset navigates to the preset's own page.
   function openPreset(w) {
     location.hash = WORKER_PAGE + encodeURIComponent(w.name);
@@ -67,13 +60,13 @@ async function workersTab(box) {
     location.hash = WORKER_PAGE + "new";
   }
 
-  // statusPills is the status column of one row: whether it is the default,
-  // and a warning when its model can make more than the preset asks for (the
-  // preset's page explains it and offers the fix).
+  // statusPills is the status column of one row: a warning when the preset's
+  // model can make more than the preset asks for (the preset's page explains
+  // it and offers the fix). No preset is the default: tasks that name none
+  // use the background task model from the Models tab.
   function statusPills(w) {
     const missed = missedMedia(w);
     return [
-      isDefault(w) ? pill("Default", "info") : null,
       missed.length ? pill("Can make " + missed.join(" and "), "warn") : null,
     ];
   }
