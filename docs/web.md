@@ -364,7 +364,15 @@ Everyday content comes first and technical data sits one click away.
 second **Technical** tab with the page's raw JSON (never API keys). A task
 opens at `#/tasks/<id>` with **Overview** (brief, result, add context, stop),
 **Activity** (plain-language steps) and **Technical** (IDs, limits, events, raw
-log). A task page that refreshes itself keeps the reader's open tab and
+log). Every collection page follows the same standard (design language:
+"Lists and details pages"): one encapsulated toolbar with the page's single
+search, one neat table, and a details page per record — `#/tasks/<id>`,
+`#/timers/<id>`, `#/memory/<id>`, `#/todos/<group>/<task>` (and `.../new`),
+`#/settings/workers/<name>`, `#/settings/tools/<id>`,
+`#/settings/<adapter>/<account>` and `#/settings/file-accounts/<id>`. Row
+actions follow one order: common safe actions in the row, everything else in
+the row's `...` menu, safest first, Delete last and confirmed. A task page
+that refreshes itself keeps the reader's open tab and
 keyboard focus across redraws (`subTabs` takes `initial` and `onPick`), and a
 failed status check shows an inline notice with Retry instead of freezing.
 Tool steps in chat use short friendly phrases (`toolLabel`); the raw
