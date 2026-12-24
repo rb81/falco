@@ -211,10 +211,20 @@ func (s *Server) getWorker(w http.ResponseWriter, r *http.Request) {
 		events = append(events, event{ts(e.CreatedAt), string(e.Status), s.redact(e.Detail)})
 	}
 	number, chatID, chatTitle := s.taskMeta(r.Context(), id)
+	// Resolve the display model name: a preset name resolves to its model,
+	// and an empty name (generic worker) resolves to the worker role's model.
+	displayModel := v.Worker.Definition.Model
+	if displayModel == "" {
+		if role, err := s.d.Config.GetRole(r.Context(), appconfig.RoleWorker); err == nil {
+			displayModel = role.Model
+		}
+	} else if wm, err := s.d.Config.ResolveWorkerModel(r.Context(), displayModel); err == nil {
+		displayModel = wm.Model
+	}
 	out := map[string]any{
 		"number": number, "chat_id": chatID, "chat_title": chatTitle,
 		"instructions": s.redact(v.Worker.Definition.Instructions),
-		"id":           v.Worker.ID, "goal": s.redact(v.Worker.Definition.Goal), "model": v.Worker.Definition.Model,
+		"id":           v.Worker.ID, "goal": s.redact(v.Worker.Definition.Goal), "model": displayModel,
 		"status": string(v.Worker.Status), "reason": string(v.Worker.Reason), "stop_requested": v.Worker.StopRequested,
 		"max_tool_calls": v.Worker.Definition.MaxToolCalls, "max_seconds": v.Worker.Definition.MaxSeconds,
 		"summary": s.redact(v.Worker.Summary), "result_id": v.Worker.ResultID,

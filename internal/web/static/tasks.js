@@ -462,7 +462,7 @@ function activityLine(e) {
 // technicalTab holds the data power users look for: identifiers, limits,
 // lifecycle events, the raw call log and stored results.
 function technicalTab(box, w, id) {
-  const facts = [["Task ID", id], ["Status", w.status + (w.reason ? " (" + w.reason + ")" : "")], ["Model", w.model || "default"]];
+  const facts = [["Task ID", id], ["Status", w.status + (w.reason ? " (" + w.reason + ")" : "")], ["Model", w.model || "unknown"]];
   if (w.one_shot) facts.push(["Kind", "One-shot (a single reply, no tools)"]);
   else facts.push(["Tool-call limit", String(w.max_tool_calls)]);
   facts.push(["Time limit", w.max_seconds + " s"]);

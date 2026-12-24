@@ -106,6 +106,12 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			if errors.Is(err, ErrLimited) {
 				return outcome{status: workers.LimitReached, reason: workers.ContextLimit, output: progress.String(), cause: err}
 			}
+			// A prune failure that is not a limit usually means the
+			// summarizer model call failed. Log it so the cause is
+			// diagnosable from the call log.
+			if logErr := r.recordCallLog(ctx, worker.ID, workers.LogModelError, "", "context pruning failed: "+err.Error()); errors.Is(logErr, ErrRedaction) {
+				return outcome{status: workers.Failed, reason: workers.ExecutionError, cause: ErrRedaction}
+			}
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
 		}
 		request := Request{
