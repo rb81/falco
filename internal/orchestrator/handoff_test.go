@@ -207,6 +207,12 @@ func TestHandoffCapacityAndRollback(t *testing.T) {
 	if _, err := loop.Run(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	// Worker completions no longer interrupt an in-progress run: the first run
+	// frees inbox capacity and flushes the handoff, and a follow-up run (started
+	// by the waker in production) imports it.
+	if _, err := loop.Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	if !sawCompletion {
 		t.Fatal("pending handoff was not imported after capacity became available")
 	}

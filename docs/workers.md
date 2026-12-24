@@ -70,7 +70,10 @@ Older workers and workers created directly without a conversation have no
 destination and do not produce handoffs.
 
 The handoff contains the worker ID, state, reason, summary and available
-result metadata. Summaries over 1,024 bytes are shortened at a UTF-8 boundary
+result metadata. When sibling workers are still queued or running for the
+same conversation, the handoff also records their count
+(`other_workers_running`) and the hint tells the conversation it can reply
+now or wait for the remaining results. Summaries over 1,024 bytes are shortened at a UTF-8 boundary
 and marked; the full summary remains in worker storage, subject to the
 inspection tool's output limit. A result fitting in one
 chunk and the 8,192-byte encoded inbox message is included inline; otherwise
@@ -82,9 +85,11 @@ Chat search and embedding do not add worker tools. Workers retain only their
 existing explicitly granted retrieval and attachment access.
 
 The handoff waits durably if the conversation's 1,000-message inbox is full.
-Moving it into the inbox and recording the move are atomic. The conversation
-loop retries when it imports messages. The [scheduler](scheduler.md) `Waker`
-starts idle conversations; `Store.Origin` finds a worker's conversation. If the context cannot accommodate pending messages, the run
+Moving it into the inbox and recording the move are atomic. Worker completions
+do not interrupt an in-progress conversation run: they are delivered on the
+next run, which the [scheduler](scheduler.md) `Waker` starts after the current
+one ends. User and system messages still interrupt immediately, so the owner
+can always break in. `Store.Origin` finds a worker's conversation. If the context cannot accommodate pending messages, the run
 fails without acknowledging them and needs application intervention.
 
 `Store.CallLogs` pages a worker's call log. The orchestrator reads it through

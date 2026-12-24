@@ -27,6 +27,10 @@ type handoff struct {
 	Truncated        bool    `json:"truncated"`
 	Output           *string `json:"output,omitempty"`
 	Hint             string  `json:"hint,omitempty"`
+	// OtherWorkersRunning counts sibling workers still queued or running for
+	// the same conversation when this one finished. The conversation uses it
+	// to decide whether to reply now or wait for the remaining results.
+	OtherWorkersRunning int `json:"other_workers_running,omitempty"`
 	// Artifacts names generated images and audio by reference. The bytes never
 	// enter the conversation.
 	Artifacts []handoffArtifact `json:"artifacts,omitempty"`
@@ -106,6 +110,21 @@ func recordHandoff(ctx context.Context, tx *sql.Tx, id, now string) error {
 	}
 	if len(media) > 0 {
 		h.Hint = strings.TrimSpace(h.Hint + " " + artifactHint)
+	}
+	// Count sibling workers still queued or running for the same conversation.
+	// The current worker already has its terminal status, so it is not counted.
+	// The note lets the conversation decide whether to reply now or wait.
+	if origin != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workers w
+			JOIN worker_origins o ON o.worker_id = w.id
+			WHERE o.conversation_id = ? AND w.status IN ('queued', 'running') AND w.id != ?`,
+			origin, id).Scan(&h.OtherWorkersRunning); err != nil {
+			return fmt.Errorf("count running sibling workers: %w", err)
+		}
+		if h.OtherWorkersRunning > 0 {
+			note := fmt.Sprintf("%d other worker(s) still running for this conversation. You can reply now with what you have, or wait for the remaining results.", h.OtherWorkersRunning)
+			h.Hint = strings.TrimSpace(h.Hint + " " + note)
+		}
 	}
 	content, err := json.Marshal(h)
 	if err != nil {

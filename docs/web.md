@@ -270,7 +270,8 @@ interface alone does not establish or enforce an endpoint grant.
   after it, then resend it, or resend `content` instead; this is retry and
   edit), `…/stream` (SSE: `messages`, `pending`, `status`, `snapshot`, `turn_end`,
   `error`). The stream is read with `fetch` so the headers can be sent.
-  Sending while the agent is busy queues the message (interruption).
+  Sending while the agent is busy queues the message (interruption). Worker
+  completions wait for the current reply to finish and arrive on the next run.
 - Notifications: `GET notifications` (newest 200 and `unread`), `POST
   notifications/{id}/read`, `POST notifications/read-all`, `DELETE
   notifications/{id}`, `DELETE notifications`, `POST conversations/{id}/seen`.

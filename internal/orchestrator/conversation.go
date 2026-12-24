@@ -240,9 +240,15 @@ func (l *Loop) saveResponseWithCallIDAndBudget(ctx context.Context, id, owner, k
 	}
 	defer tx.Rollback()
 	// Acquire SQLite's write lock before checking the inbox to serialize senders.
+	// Worker completions do not interrupt an in-progress response: they wait for
+	// the next run (the waker re-queues the conversation). User and system
+	// messages still interrupt, so the owner can always break in.
 	res, err := tx.ExecContext(ctx, `UPDATE conversation_runs SET owner = owner
 		WHERE conversation_id = ? AND owner = ? AND state = 'running' AND pending_call IS NULL
-		AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE conversation_id = ? AND delivered = 0)`,
+		AND NOT EXISTS (
+			SELECT 1 FROM inbox_messages m
+			WHERE m.conversation_id = ? AND m.delivered = 0
+			AND NOT EXISTS (SELECT 1 FROM worker_handoffs h WHERE h.inbox_id = m.id))`,
 		id, owner, id)
 	if err != nil {
 		return 0, err
