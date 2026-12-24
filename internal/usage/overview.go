@@ -7,6 +7,7 @@ package usage
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // MaxOverviewWorkers bounds how many workers (newest first) an overview lists.
@@ -43,28 +44,73 @@ type DayUse struct {
 	Output int64  `json:"output_tokens"`
 }
 
-// Daily returns the per-day totals of the last days days, oldest first. Days
-// without a call are omitted; the caller fills the gaps. days <= 0 means 30.
-func (s *Store) Daily(ctx context.Context, days int) ([]DayUse, error) {
+// DailyWindow is the stretch of days the usage chart shows: the days with use
+// inside it, oldest first, plus the window's first and last day so the caller
+// can fill the quiet days and label the axis.
+type DailyWindow struct {
+	Start string   `json:"start"` // first day shown, YYYY-MM-DD; empty when there is no use
+	End   string   `json:"end"`   // last day shown, YYYY-MM-DD; empty when there is no use
+	Days  []DayUse `json:"days"`  // days with use inside the window, oldest first
+}
+
+// Daily returns the per-day totals for the chart window. The window ends at
+// the newest day with use, not at today, so an installation that has not been
+// used for weeks still shows its history instead of an empty chart. It starts
+// at the first day recorded, but never reaches more than days back from the
+// end; days <= 0 means 30. Days without a call are omitted; the caller fills
+// the gaps.
+func (s *Store) Daily(ctx context.Context, days int) (DailyWindow, error) {
 	if days <= 0 {
 		days = 30
 	}
+	// The newest days+1 active days are enough to place the window: more
+	// active days than the cap means the span certainly exceeds it, and fewer
+	// means the query returned the whole history, so the first day recorded is
+	// known.
 	rows, err := s.db.QueryContext(ctx, `SELECT substr(created_at, 1, 10) AS day, COUNT(*), SUM(input_tokens), SUM(output_tokens)
-		FROM model_usage WHERE substr(created_at, 1, 10) >= date('now', '-' || ? || ' days')
-		GROUP BY day ORDER BY day`, days)
+		FROM model_usage GROUP BY day ORDER BY day DESC LIMIT ?`, days+1)
 	if err != nil {
-		return nil, fmt.Errorf("read daily usage: %w", err)
+		return DailyWindow{}, fmt.Errorf("read daily usage: %w", err)
 	}
 	defer rows.Close()
-	out := []DayUse{}
+	newest := []DayUse{}
 	for rows.Next() {
 		var d DayUse
 		if err := rows.Scan(&d.Day, &d.Calls, &d.Input, &d.Output); err != nil {
-			return nil, fmt.Errorf("read daily usage: %w", err)
+			return DailyWindow{}, fmt.Errorf("read daily usage: %w", err)
 		}
-		out = append(out, d)
+		newest = append(newest, d)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return DailyWindow{}, fmt.Errorf("read daily usage: %w", err)
+	}
+	out := DailyWindow{Days: []DayUse{}}
+	if len(newest) == 0 {
+		return out, nil
+	}
+	end := newest[0].Day
+	start := addDays(end, -(days - 1))
+	if len(newest) <= days && newest[len(newest)-1].Day > start {
+		start = newest[len(newest)-1].Day
+	}
+	out.Start = start
+	out.End = end
+	for i := len(newest) - 1; i >= 0; i-- {
+		if d := newest[i]; d.Day >= start {
+			out.Days = append(out.Days, d)
+		}
+	}
+	return out, nil
+}
+
+// addDays shifts a YYYY-MM-DD day by n days, returning it unchanged when it
+// does not parse.
+func addDays(day string, n int) string {
+	t, err := time.Parse("2006-01-02", day)
+	if err != nil {
+		return day
+	}
+	return t.AddDate(0, 0, n).Format("2006-01-02")
 }
 
 // Overview totals use for the agent (all conversations) and for each worker.

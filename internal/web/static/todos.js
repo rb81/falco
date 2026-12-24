@@ -2,7 +2,8 @@
 // #/todos/<group id>, one group's tasks. The task create/edit form is its own
 // page: #/todos/<group id>/new creates a task and #/todos/<group id>/<task id>
 // edits one. Groups and tasks can be created, edited, reordered, archived and
-// restored (editing un-archives, so the loop closes without the agent),
+// restored (editing un-archives, so the loop closes without the agent), and
+// permanently deleted (with a confirmation, since that cannot be undone),
 // move a task to another group, set recurrence and a task-native reminder,
 // filter by text, status, owner, priority and archived state, page, pick
 // prerequisites, and run bulk actions on a selection. Due times are entered as
@@ -289,7 +290,8 @@ async function groupsView(root, ownerZone) {
     }
     acts.push(iconButton("edit", "Edit " + g.name, () => openGroupDialog(g)));
     if (g.archived) acts.push(iconButton("retry", "Restore " + g.name, () => archiveRestore(g.id, false)));
-    else acts.push(iconButton("trash", "Archive " + g.name, () => archiveGroup(g), "danger"));
+    else acts.push(iconButton("archive", "Archive " + g.name, () => archiveGroup(g)));
+    acts.push(iconButton("trash", "Delete " + g.name, () => deleteGroup(g), "danger"));
     return acts;
   }
 
@@ -310,6 +312,18 @@ async function groupsView(root, ownerZone) {
     const r = await api("POST", "/api/todos/groups/" + id + (arch ? "/archive" : "/restore"), {});
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
     archiveToast("Group", arch);
+    load();
+  }
+
+  // deleteGroup permanently removes the group with all its tasks, after a
+  // confirmation that says the deletion cannot be undone.
+  async function deleteGroup(g) {
+    const ok = await confirmDialog("Delete " + g.name + "?",
+      "The group and all its tasks are permanently deleted. This cannot be undone; archiving keeps everything restorable.", "Delete", true);
+    if (!ok) return;
+    const r = await api("DELETE", "/api/todos/groups/" + g.id);
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    toast("Group deleted.", "ok");
     load();
   }
 
@@ -339,7 +353,7 @@ function groupDialog(g) {
     const err = h("p", { class: "notice bad", role: "alert", hidden: true });
     const form = h("form", { class: "dialog-body stack" }, err,
       field("Name", name), field("Description", desc, "Optional, up to 2,000 bytes."),
-      arch ? field("Archived", arch.el, "Archived groups and their tasks are hidden but never deleted; turn this off to restore.") : null,
+      arch ? field("Archived", arch.el, "Archived groups and their tasks are hidden from the active list and search; turn this off to restore.") : null,
       dialogFoot(button("Cancel", () => done(null), "ghost"),
         h("button", { type: "submit", class: "btn primary" }, g ? "Save group" : "Create group")));
     form.addEventListener("submit", async (ev) => {
@@ -519,19 +533,20 @@ async function groupDetailView(root, gid, ownerZone) {
   }
 
   // renderHead draws the page head — the group's name as the title, a one-line
-  // lede and the actions: the group's own Archive (or Restore) and Edit group
-  // beside the one main action, New task, which stays last as the primary.
-  // Under it sits the archived notice directly under the head (a notice that
-  // describes the page sits above the toolbar), then the Tasks section head
-  // with the task count as a .count badge. It runs after every load so the
-  // name, description, count and archive state stay current.
+  // lede and the actions: the group's own Archive (or Restore), Edit group and
+  // Delete group beside the one main action, New task, which stays last as the
+  // primary. Under it sits the archived notice directly under the head (a
+  // notice that describes the page sits above the toolbar), then the Tasks
+  // section head with the task count as a .count badge. It runs after every
+  // load so the name, description, count and archive state stay current.
   function renderHead() {
     if (!group) { headBox.replaceChildren(); return; }
     const actions = h("div", { class: "row" },
       group.archived
         ? button("Restore group", () => archiveRestoreGroup(true), "ghost")
-        : button("Archive group", () => archiveRestoreGroup(false), "ghost danger"),
+        : button("Archive group", () => archiveRestoreGroup(false), "ghost"),
       button("Edit group", async () => { if (await groupDialog(group)) load(); }, ""),
+      button("Delete group", () => deleteGroup(), "ghost danger"),
       newBtn);
     const tasksHead = sectionHead("Tasks");
     tasksHead.querySelector("h2").append(h("span", { class: "count" },
@@ -548,8 +563,8 @@ async function groupDetailView(root, gid, ownerZone) {
   }
 
   // taskActions is the one "more" menu per row — reorder (active tasks only),
-  // edit (on the task's own page), and archive or restore — so the row stays
-  // narrow at any width.
+  // edit (on the task's own page), archive or restore, and permanent delete —
+  // so the row stays narrow at any width.
   function taskActions(t) {
     const items = [];
     if (!t.archived) {
@@ -558,7 +573,8 @@ async function groupDetailView(root, gid, ownerZone) {
     }
     items.push({ label: "Edit", icon: "edit", onclick: () => { location.hash = "#/todos/" + (t.group_id || gid) + "/" + t.id; } });
     if (t.archived) items.push({ label: "Restore", icon: "retry", onclick: () => archiveRestore(t.id, false) });
-    else items.push({ label: "Archive", icon: "trash", danger: true, onclick: () => archiveTask(t) });
+    else items.push({ label: "Archive", icon: "archive", onclick: () => archiveTask(t) });
+    items.push({ label: "Delete", icon: "trash", danger: true, onclick: () => deleteTask(t) });
     return menuButton("more", "Actions for " + t.title, items);
   }
 
@@ -582,6 +598,17 @@ async function groupDetailView(root, gid, ownerZone) {
     load();
   }
 
+  // deleteTask permanently removes one task after a confirmation.
+  async function deleteTask(t) {
+    const ok = await confirmDialog("Delete " + t.title + "?",
+      "The task is permanently deleted. This cannot be undone; archiving keeps it restorable.", "Delete", true);
+    if (!ok) return;
+    const r = await api("DELETE", "/api/todos/tasks/" + t.id);
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    toast("Task deleted.", "ok");
+    load();
+  }
+
   // archiveRestoreGroup archives the group (with a confirmation) or restores
   // it; archiving returns to the group list, restoring reloads this page.
   async function archiveRestoreGroup(restore) {
@@ -595,6 +622,18 @@ async function groupDetailView(root, gid, ownerZone) {
     archiveToast("Group", !restore);
     if (!restore) { location.hash = "#/todos"; return; }
     load();
+  }
+
+  // deleteGroup permanently removes this group with all its tasks, then
+  // returns to the group list.
+  async function deleteGroup() {
+    const ok = await confirmDialog("Delete " + (group ? group.name : "this group") + "?",
+      "The group and all its " + total + " " + (total === 1 ? "task is" : "tasks are") + " permanently deleted. This cannot be undone; archiving keeps everything restorable.", "Delete", true);
+    if (!ok) return;
+    const r = await api("DELETE", "/api/todos/groups/" + gid);
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    toast("Group deleted.", "ok");
+    location.hash = "#/todos";
   }
 
   // bulk runs one action on every selected id through the bulk endpoint and
@@ -819,12 +858,26 @@ async function taskFormPage(root, gid, taskID, ownerZone) {
     preview,
     field("Repeat", recur.el, "Completing a repeating task adds the next occurrence."),
     field("Remind me", remind.el, "A nudge before the due time, in the notification bell — not tied to one chat."),
-    arch ? field("Archived", arch.el, "Archived tasks are hidden but never deleted; turn this off to restore.") : null,
+    arch ? field("Archived", arch.el, "Archived tasks are hidden from the active list and search; turn this off to restore.") : null,
     h("fieldset", { class: "field" }, h("legend", {}, "Prerequisites (same group, at most 20)"), prereqBox),
     err,
     h("div", { class: "row end" },
+      editing ? button("Delete task", () => deleteTask(), "ghost danger") : null,
+      editing ? h("span", { class: "spacer" }) : null,
       button("Cancel", () => { location.hash = "#/todos/" + groupID; }, "ghost"),
       saveBtn));
+
+  // deleteTask permanently removes the edited task after a confirmation, then
+  // returns to the group page.
+  async function deleteTask() {
+    const ok = await confirmDialog("Delete " + t.title + "?",
+      "The task is permanently deleted. This cannot be undone; archiving keeps it restorable.", "Delete", true);
+    if (!ok) return;
+    const r = await api("DELETE", "/api/todos/tasks/" + t.id);
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    toast("Task deleted.", "ok");
+    location.hash = "#/todos/" + groupID;
+  }
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();

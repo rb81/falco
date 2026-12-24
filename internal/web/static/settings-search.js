@@ -293,7 +293,8 @@ async function searchTab(box) {
       d.failed ? h("p", { class: "notice warn", role: "status" }, d.failed + (d.failed === 1 ? " piece could not be embedded. It is still found by keyword." : " pieces could not be embedded. They are still found by keyword.")) : null,
       d.chat_failed ? h("p", { class: "notice warn", role: "status" }, d.chat_failed + (d.chat_failed === 1 ? " chat turn could not be indexed for meaning search." : " chat turns could not be indexed for meaning search.")) : null,
       d.mail_failed ? h("p", { class: "notice warn", role: "status" }, d.mail_failed + " accepted messages could not be indexed. Falco will retry them.") : null,
-      d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null];
+      d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null,
+      piecesGroup()];
     const clear = button("Clear embeddings", async (e) => {
       if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
         await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared. Rebuilding.");
@@ -307,13 +308,14 @@ async function searchTab(box) {
     return card({ title: "Index status", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 
-  // piecesSection breaks the embedded pieces down by source as one read-only
-  // table flush inside its own card (the simple-table variant), so it follows
-  // the same shape as every other facts table. Each count gets its own column:
-  // pieces in total, embedded, and — only when a row needs them — waiting and
-  // failed, so a "10 of 10" never hides inside one cell. It is null when there
-  // is nothing to break down.
-  function piecesSection() {
+  // piecesGroup breaks the embedded pieces down by source as a read-only
+  // table inside a light-bordered subgroup of the Index status card, so the
+  // status, the breakdown and the actions read as one thing: what the index
+  // is doing, what it holds, and what can be done about it. Each count gets
+  // its own column: pieces in total, embedded, and — only when a row needs
+  // them — waiting and failed, so a "10 of 10" never hides inside one cell.
+  // It is null when there is nothing to break down.
+  function piecesGroup() {
     const rows = d.pieces_by_kind || [];
     if (!rows.length) return null;
     const cols = [
@@ -323,10 +325,9 @@ async function searchTab(box) {
     ];
     if (rows.some((k) => k.pending)) cols.push({ label: "Waiting", cls: "num", cell: (k) => String(k.pending || 0) });
     if (rows.some((k) => k.failed)) cols.push({ label: "Failed", cls: "num", cell: (k) => String(k.failed || 0) });
-    return card({ title: "Pieces by source",
-      hint: "How much of each kind of content is embedded for search by meaning.",
-      flush: true,
-      body: [dataTable(cols, rows, { caption: "Pieces by source", pageSize: SETTINGS_PAGE })] });
+    return h("fieldset", { class: "group" }, h("legend", {}, "Pieces by source"),
+      h("p", { class: "hint" }, "How much of each kind of content is embedded for search by meaning."),
+      dataTable(cols, rows, { caption: "Pieces by source", pageSize: SETTINGS_PAGE }));
   }
 
   // speedCard sets how many processor threads indexing may use.
@@ -375,7 +376,7 @@ async function searchTab(box) {
     // The download status updates in place, so a poll never rebuilds the card.
     if (dlSlot) dlSlot.replaceChildren(...downloadStatus().filter(Boolean));
     const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.pieces_by_kind]);
-    if (is !== indexSig) { indexSig = is; fill(indexSlot, indexCard(), piecesSection()); }
+    if (is !== indexSig) { indexSig = is; fill(indexSlot, indexCard()); }
     const want = [mc, indexSlot, speedEl];
     if (want.length !== sections.children.length || want.some((el, i) => sections.children[i] !== el)) {
       sections.replaceChildren(...want);

@@ -4,8 +4,9 @@
 `internal/todos` is Falco's personal to-do store: named **groups** of **tasks**.
 The owner and the chat agent plan work in the browser and in chat. To-dos are
 core data: no adapter, plugin or vendor is involved, and they are separate
-from workers, timers and contacts. Deleting means archiving, which is always
-reversible; nothing is ever permanently deleted.
+from workers, timers and contacts. Archiving is the reversible way to hide a
+group or task; permanent deletion exists too, but only for the owner through
+the web API — the chat agent's tools can archive, never delete.
 
 ## Data model
 
@@ -47,6 +48,12 @@ reversible; nothing is ever permanently deleted.
 - Archive hides: archiving a group hides its tasks. Restore is always
   available, including through an edit — a patch with `archived: false`
   un-archives, so editing closes the loop without a separate restore call.
+- **Permanent deletion** (`DeleteGroup`, `DeleteTask`) removes the rows, their
+  prerequisite links and their search index entries in one transaction, and
+  cannot be undone. Deleting a group cascades to its tasks through the schema;
+  deleting a task drops prerequisite links in both directions. Deleting an
+  active group frees its slot under the active-group cap. The chat agent's
+  tools never call these — its `delete_*` tools archive instead.
 - **Moving a task to another group** sets `group_id` on an edit: the task
   keeps its own archived flag, is appended at the end of the target group's
   order, and its prerequisites are cleared unless the same edit supplies new
@@ -97,8 +104,8 @@ non-archived tasks are indexed; owner labels and due details are not indexed.
 Group archive removes the group and all its task entries; group restore
 re-indexes only tasks that are not individually archived; a task restored
 under an archived group stays out of the index until its group is restored.
-A failed index write rolls back the whole change. Stored text is data, never
-an instruction.
+Permanent deletion removes the same entries for good. A failed index write
+rolls back the whole change. Stored text is data, never an instruction.
 
 ## Chat tools and search
 
@@ -113,7 +120,8 @@ status, owner and priority. `add_task` and `edit_task` return the task card;
 group (`group_id`), sets its recurrence and reminder, and un-archives it
 (`archived: false`); `edit_group` likewise un-archives. `move_task` and
 `move_group` swap a row with its neighbour (up/down). The `delete_*` tools
-archive (never permanently delete) and only when the user asked for removal.
+archive (never permanently delete) and only when the user asked for removal;
+permanent deletion is the owner's web API only.
 Writes are marked mutating, so a storage failure is never reported as success.
 Tool descriptions say these are personal plans, not workers or timers, and that
 a status is not proof that external work happened. See
@@ -151,7 +159,8 @@ An accessible To-dos page at `#/todos` (own sidebar item; the Tasks page and
 `/api/workers` keep their worker meaning) lists groups with search, an
 active/archived/all filter, server paging by 20, up/down icon buttons (never
 drag-only), archive with a confirmation that says what gets hidden, restore,
-and a create/edit dialog. `#/todos/<group id>` shows the group's tasks with
+permanent delete with a confirmation that says it cannot be undone, and a
+create/edit dialog. `#/todos/<group id>` shows the group's tasks with
 query, status, owner, priority and archived filters, paging, a selection
 checkbox per row with a bulk bar (archive, restore, move to group…, mark
 completed), the same reorder and archive actions, a task dialog (title,
@@ -167,9 +176,11 @@ with Retry. Follows `docs/design-language.md` and WCAG 2.2 AA.
 
 The API is under `/api/todos` behind the session, CSRF and origin checks with
 strict JSON and bounded query parameters: `GET|POST /api/todos/groups`,
-`GET|PUT /api/todos/groups/{id}`, `POST …/{id}/archive|restore|move`,
-`GET|POST /api/todos/groups/{id}/tasks`, `GET|PUT /api/todos/tasks/{id}`,
+`GET|PUT|DELETE /api/todos/groups/{id}`, `POST …/{id}/archive|restore|move`,
+`GET|POST /api/todos/groups/{id}/tasks`, `GET|PUT|DELETE /api/todos/tasks/{id}`,
 `POST /api/todos/tasks/{id}/archive|restore|move`, `POST /api/todos/tasks/bulk`.
+The DELETE routes answer 204 and remove the row for good (a group takes its
+tasks with it); archiving stays the reversible option.
 Status codes: 400 invalid input, 404 unknown ID, 409 stale `updated_at` or
 restore over the active-group cap, 413 body too large, 500 otherwise. Due times
 accept `due_at` (RFC3339 with offset) or `due_local` + `due_zone` + optional

@@ -1,8 +1,9 @@
 // This file holds the task operations of the To-do store: create, read, partial
-// update, paged and searched lists, reordering, archive/restore, and the
-// prerequisite graph. Prerequisites are informational, same-group and capped;
-// cycles, cross-group links and unknown ids are rejected in the same
-// transaction as the write, so a rejected write leaves no partial change.
+// update, paged and searched lists, reordering, archive/restore, permanent
+// deletion, and the prerequisite graph. Prerequisites are informational,
+// same-group and capped; cycles, cross-group links and unknown ids are rejected
+// in the same transaction as the write, so a rejected write leaves no partial
+// change.
 package todos
 
 import (
@@ -703,4 +704,29 @@ func (s *Service) RestoreTask(ctx context.Context, id string) (Task, error) {
 		return Task{}, err
 	}
 	return s.GetTask(ctx, id)
+}
+
+// DeleteTask permanently removes one task with its prerequisites and search
+// index entries. Unlike archiving this cannot be undone. Prerequisite rows in
+// both directions go through the schema's cascades.
+func (s *Service) DeleteTask(ctx context.Context, id string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
+	defer s.lockWrite()()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := getTaskTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := s.indexDeleteTask(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM todo_tasks WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

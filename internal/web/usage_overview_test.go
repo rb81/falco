@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"falco/internal/inference"
 	"falco/internal/redact"
@@ -84,12 +85,18 @@ func TestUsageOverviewEndpoint(t *testing.T) {
 	var got struct {
 		Agent   partyUsage       `json:"agent"`
 		Workers []workerUsageRow `json:"workers"`
+		Daily   usage.DailyWindow `json:"daily"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Agent.Input != 10 || got.Agent.ToolCalls != 1 || len(got.Workers) != 1 || got.Workers[0].Goal != "look up" || got.Workers[0].Output != 3 {
 		t.Fatalf("reply: %s", rec.Body)
+	}
+	// Both calls landed today, so the chart window is that one day.
+	today := time.Now().UTC().Format("2006-01-02")
+	if got.Daily.Start != today || got.Daily.End != today || len(got.Daily.Days) != 1 || got.Daily.Days[0].Calls != 2 {
+		t.Fatalf("daily window: %s", rec.Body)
 	}
 }
 

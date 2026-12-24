@@ -202,8 +202,11 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .toolbar .select { min-width: 200px; }
 /* A toolbar that stacks two rows: the search and its main choice on the
    first row, the remaining filters under it. Include choices and filters
-   never squeeze the search box or wrap in the middle of a control. */
-.toolbar.cols { flex-direction: column; align-items: stretch; }
+   never squeeze the search box or wrap in the middle of a control.
+   The column direction must reset flex-wrap: a wrapped column container
+   sizes its rows against an indefinite width, which inflates a row to its
+   stacked (wrapped) height and leaves a large empty gap above its content. */
+.toolbar.cols { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
 .toolbar-row { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; }
 .toolbar-row .grow { flex: 1 1 240px; }
 .card-body > .toolbar { padding: 0; background: none; border: 0; }
@@ -243,6 +246,16 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .setting-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .setting-label { font-weight: 500; }
 .setting-text .hint { margin: 0; }
+/* One tool in a server's tool list: the approval switch in a fixed left
+   column with its state word underneath in a smaller size, the tool's name
+   and description to the right. The fixed column keeps every name aligned
+   and the state word never pushes the row sideways as its length changes. */
+.tool-row { display: flex; align-items: flex-start; gap: var(--s4); }
+.tool-row + .tool-row { border-top: 1px solid var(--line); padding-top: var(--s4); }
+.tool-toggle { flex: none; width: 5rem; display: flex; flex-direction: column; align-items: flex-start; }
+.tool-toggle .switch { flex-direction: column; align-items: flex-start; gap: 2px; }
+.tool-toggle .switch-state { font-size: var(--t-xs); min-width: 0; }
+.tool-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 /* ---- custom select and combo ---- */
 .select, .combo { position: relative; }
@@ -409,13 +422,24 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .table th { text-align: left; font-size: var(--t-xs); color: var(--muted); font-weight: 600; padding: var(--s3) var(--s4); background: var(--raised); border-bottom: 1px solid var(--line); white-space: nowrap; }
 .table td { padding: var(--s3) var(--s4); border-top: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 .table tbody tr:first-child td { border-top: 0; }
-.table .col-main { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+/* The name column absorbs the table's spare width and cuts long names with an
+   ellipsis; the min-width keeps it readable when space is tight, and the table
+   scrolls inside its wrap rather than collapsing a column to nothing. */
+.table .col-main { width: 100%; max-width: 0; min-width: 12ch; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .table .col-main a { color: var(--text); text-decoration: none; }
 .table .col-main a:hover { text-decoration: underline; }
-.table .col-text { max-width: 0; width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+/* A secondary long-text column: content-sized up to a cap, cut with an
+   ellipsis beyond it, so the greedy name column keeps the spare width and
+   stays readable. It must not carry max-width: 0 or a width percentage —
+   beside the greedy name column those let the name take everything and
+   squeeze this column to one character per line. When the window is too
+   narrow for every column at its readable size, the wrap scrolls. */
+.table .col-text { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 /* A cell that wraps its text instead of cutting it, for long reference text
-   such as a plugin's permissions that must stay readable in full. */
-.table .col-wrap { white-space: normal; overflow-wrap: anywhere; }
+   such as a plugin's permissions that must stay readable in full. It takes
+   the table's spare width so neighbouring columns keep their natural size
+   instead of squeezing it to one character per line. */
+.table .col-wrap { white-space: normal; overflow-wrap: anywhere; width: 100%; }
 .table .col-muted { color: var(--muted); }
 .table .col-num { font-variant-numeric: tabular-nums; color: var(--muted); }
 .table th.col-actions, .table td.col-actions { text-align: right; width: 1%; }
@@ -655,7 +679,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
   .table tbody tr:first-child { border-top: 0; }
   .table td { border: 0; padding: 0; white-space: normal; display: flex; justify-content: space-between; align-items: center; gap: var(--s3); width: auto; }
   .table td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: var(--t-xs); font-weight: 600; flex: none; }
-  .table .col-main, .table .col-text { max-width: none; width: auto; overflow: visible; }
+  .table .col-main, .table .col-text { max-width: none; min-width: 0; width: auto; overflow: visible; }
   .table td.col-actions { justify-content: flex-start; padding-top: var(--s1); }
   .table .cell-actions { justify-content: flex-start; flex-wrap: wrap; }
   .card-foot { flex-direction: column-reverse; align-items: stretch; }
@@ -769,12 +793,18 @@ progress { width: 100%; accent-color: var(--accent); }
 .record.stacked .record-main { flex: 1 1 100%; }
 .record-status { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-2); }
 .record-status p { margin: 0; }
-.status-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+.status-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); font-size: var(--t-sm); }
 .record-pager { border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
 .host-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .host-chip { font-family: var(--mono); font-size: var(--t-sm); padding: 2px var(--s2); border-radius: var(--r-1); background: var(--surface); border: 1px solid var(--control); overflow-wrap: anywhere; }
 .group { display: flex; flex-direction: column; gap: var(--s4); margin: 0; padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-2); min-width: 0; }
 .group > legend { padding: 0 var(--s2); font-weight: 600; }
+/* A read-only facts table inside a bordered group sits flush with it: the
+   group is the box, so the table keeps no border of its own and its edge
+   cells line up with the group's padding instead of double-boxing it. */
+.group .table-wrap { border: 0; border-radius: 0; background: none; }
+.group .table th:first-child, .group .table td:first-child { padding-left: 0; }
+.group .table th:last-child, .group .table td:last-child { padding-right: 0; }
 .voice-actions { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 @media (max-width: 680px) {
   .record-actions { justify-content: flex-start; margin-left: 0; }

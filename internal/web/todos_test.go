@@ -433,3 +433,65 @@ func TestTodosErrorMapping(t *testing.T) {
 		t.Fatalf("zone without due on create: %d, want 400", code)
 	}
 }
+
+// TestTodosDelete checks the permanent delete endpoints: a task and a group
+// with its tasks go away with 204, unknown and malformed ids are 404, and the
+// service refuses when it is not wired in.
+func TestTodosDelete(t *testing.T) {
+	_, m := todosServer(t)
+	code, body := todoCall(m, "POST", "/api/todos/groups", `{"name":"Trip"}`)
+	if code != 201 {
+		t.Fatalf("setup group: %d %s", code, body)
+	}
+	gid := idOf(t, body)
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"Book flight"}`)
+	if code != 201 {
+		t.Fatalf("setup task: %d %s", code, body)
+	}
+	tid := idOf(t, body)
+
+	// Deleting the task: 204, then 404 on read and on a second delete.
+	if code, _ = todoCall(m, "DELETE", "/api/todos/tasks/"+tid, ""); code != 204 {
+		t.Fatalf("delete task: %d, want 204", code)
+	}
+	if code, _ = todoCall(m, "GET", "/api/todos/tasks/"+tid, ""); code != 404 {
+		t.Fatalf("deleted task read: %d, want 404", code)
+	}
+	if code, _ = todoCall(m, "DELETE", "/api/todos/tasks/"+tid, ""); code != 404 {
+		t.Fatalf("second task delete: %d, want 404", code)
+	}
+
+	// Deleting the group takes its remaining tasks with it.
+	code, body = todoCall(m, "POST", "/api/todos/groups/"+gid+"/tasks", `{"title":"Visa"}`)
+	if code != 201 {
+		t.Fatalf("setup second task: %d %s", code, body)
+	}
+	tid2 := idOf(t, body)
+	if code, _ = todoCall(m, "DELETE", "/api/todos/groups/"+gid, ""); code != 204 {
+		t.Fatalf("delete group: %d, want 204", code)
+	}
+	if code, _ = todoCall(m, "GET", "/api/todos/groups/"+gid, ""); code != 404 {
+		t.Fatalf("deleted group read: %d, want 404", code)
+	}
+	if code, _ = todoCall(m, "GET", "/api/todos/tasks/"+tid2, ""); code != 404 {
+		t.Fatalf("task of deleted group read: %d, want 404", code)
+	}
+	if code, body = todoCall(m, "GET", "/api/todos/groups?limit=20", ""); code != 200 || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("list after delete: %d %s", code, body)
+	}
+
+	// Malformed and unknown ids are 404, never 500.
+	for _, path := range []string{"/api/todos/groups/short", "/api/todos/groups/ffffffffffffffffffffffffffffffff", "/api/todos/tasks/short", "/api/todos/tasks/ffffffffffffffffffffffffffffffff"} {
+		if code, _ = todoCall(m, "DELETE", path, ""); code != 404 {
+			t.Fatalf("delete %s: %d, want 404", path, code)
+		}
+	}
+
+	// Without a To-dos service the routes refuse cleanly.
+	var bare Server
+	bm := http.NewServeMux()
+	bare.todosRoutes(bm)
+	if code, _ = todoCall(bm, "DELETE", "/api/todos/groups/ffffffffffffffffffffffffffffffff", ""); code != 404 {
+		t.Fatalf("delete without service: %d, want 404", code)
+	}
+}

@@ -26,6 +26,7 @@ func (s *Server) todosRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/todos/groups/{id}", s.editTodoGroup)
 	m.HandleFunc("POST /api/todos/groups/{id}/archive", s.archiveTodoGroup)
 	m.HandleFunc("POST /api/todos/groups/{id}/restore", s.restoreTodoGroup)
+	m.HandleFunc("DELETE /api/todos/groups/{id}", s.deleteTodoGroup)
 	m.HandleFunc("POST /api/todos/groups/{id}/move", s.moveTodoGroup)
 	m.HandleFunc("GET /api/todos/groups/{id}/tasks", s.listTodoTasks)
 	m.HandleFunc("POST /api/todos/groups/{id}/tasks", s.addTodoTask)
@@ -33,6 +34,7 @@ func (s *Server) todosRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/todos/tasks/{id}", s.editTodoTask)
 	m.HandleFunc("POST /api/todos/tasks/{id}/archive", s.archiveTodoTask)
 	m.HandleFunc("POST /api/todos/tasks/{id}/restore", s.restoreTodoTask)
+	m.HandleFunc("DELETE /api/todos/tasks/{id}", s.deleteTodoTask)
 	m.HandleFunc("POST /api/todos/tasks/{id}/move", s.moveTodoTask)
 	m.HandleFunc("POST /api/todos/tasks/bulk", s.bulkTodoTasks)
 }
@@ -324,6 +326,20 @@ func (s *Server) groupArchiveRestore(w http.ResponseWriter, r *http.Request, arc
 		return
 	}
 	s.json(w, http.StatusOK, groupOf(g))
+}
+
+// deleteTodoGroup permanently removes a group with all its tasks. Archiving
+// stays the reversible option; this is the way out for good.
+func (s *Server) deleteTodoGroup(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.todosID(w, r)
+	if !ok || !s.todosReady(w) {
+		return
+	}
+	if err := s.d.Todos.DeleteGroup(r.Context(), id); err != nil {
+		s.todosFail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // moveTodo reorders a group or task: body {"direction":"up"|"down"}.
@@ -625,6 +641,19 @@ func (s *Server) taskArchiveRestore(w http.ResponseWriter, r *http.Request, arch
 		return
 	}
 	s.json(w, http.StatusOK, taskOf(t, time.Now()))
+}
+
+// deleteTodoTask permanently removes one task with its prerequisites.
+func (s *Server) deleteTodoTask(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.todosID(w, r)
+	if !ok || !s.todosReady(w) {
+		return
+	}
+	if err := s.d.Todos.DeleteTask(r.Context(), id); err != nil {
+		s.todosFail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // bulkInput is the body of POST /api/todos/tasks/bulk: one action for a list of

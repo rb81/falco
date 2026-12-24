@@ -15,8 +15,9 @@ import (
 //   - todo_task_deps: same-group prerequisites (task_id depends on depends_on).
 //
 // Statuses and priorities are checked in the schema; overdue is derived at
-// read time and never stored. archived is a reversible flag: deleting means
-// archiving, and no permanent deletion exists.
+// read time and never stored. archived is a reversible flag; permanent
+// deletion (DeleteGroup/DeleteTask in internal/todos) removes rows through
+// these same cascades.
 func migrateV76(ctx context.Context, tx *sql.Tx, version int) error {
 	if version >= 76 {
 		return nil

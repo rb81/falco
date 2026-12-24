@@ -254,7 +254,11 @@ each subject is a bordered subgroup inside the card body — a `fieldset.group`
 with its `legend` naming the subject (the pattern the voice model page uses for
 its Sources) — and the shared `Save changes` sits in the card's own foot, so it
 is unmistakable which groups the button saves. Subgroups never become cards of
-their own. A foot whose buttons change with state (a download's actions) is a
+their own. A read-only facts table inside a `fieldset.group` sits **flush**
+with it: the group is the box, so the table keeps no border of its own and its
+edge cells line up with the group's padding (the Search index page's Pieces by
+source subgroup is the example). The same subgroup pattern also holds read-only
+breakdowns that belong to a status, not only form subjects. A foot whose buttons change with state (a download's actions) is a
 `.foot-slot` inside the card foot (`display: contents`, so its buttons take
 part in the foot's layout); the whole foot hides while it has no buttons, so an
 empty foot never shows as a bare grey band.
@@ -266,6 +270,13 @@ state words beside the track (pass `texts` to `switchEl`), never a second copy
 of the row's label, and the same setting is the same control on every tab (an
 on/off setting is a `settingRow` switch everywhere, never a "Turn off" button on
 one tab and a switch on another).
+
+A list of on/off items whose state words change length (a tool server's tools)
+does not use `settingRow`: each row (`.tool-row`) puts the switch in a **fixed
+left column** (`.tool-toggle`) with its state word **underneath** in the smaller
+size, and the item's name and description to the right (`.tool-text`). The
+fixed column keeps every name aligned and the changing word never pushes the
+row sideways.
 
 ## Chat widgets
 
@@ -373,6 +384,13 @@ cut with an ellipsis and shown in full on the detail page or fold. Do not stack
 facts on two lines inside a cell. Below 680 px each row becomes a labelled
 block. A row that opens its record (`onOpen`) is focusable and opens with Enter
 or Space; links, buttons and fields inside the row keep their own activation.
+
+One exception to the ellipsis: a read-only reference text that must stay
+readable in full where it sits (a plugin's permission details) uses a wrapping
+cell (`cls: "wrap"`, `.col-wrap`). It wraps instead of cutting and takes the
+table's spare width, so the neighbouring columns keep their natural size
+instead of squeezing it to one character per line. It is for read-only simple
+tables only, never for collection rows.
 
 When several short states share a column (for example Approved and Approver),
 use `stateIcon(name, label, kind)` instead of pills, and `iconButton` for row

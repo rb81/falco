@@ -224,10 +224,11 @@ async function taskList(root) {
       if (searching && wantAnswers && ar.ok && ar.data.more) firsts.push("the first " + answers.length + " matching answers");
       if (firsts.length) parts.push(h("p", { class: "hint" }, "Showing " + firsts.join(" and ") + ". Add more words to narrow the search."));
       const both = tasks.length > 0 && answers.length > 0;
+      // The task's number and its chat's name are separate columns: the
+      // number is a narrow numeric column, the name takes the main width.
       const cols = [
-        { label: "Task", cls: "main", cell: (r) => (r.number != null
-          ? ["#" + r.number, h("span", { class: "sub" }, r.chat)]
-          : ["Finished answer", h("span", { class: "sub" }, startedAt(r.created))]) },
+        { label: "Task", cls: "num", cell: (r) => (r.number != null ? "#" + r.number : "—") },
+        { label: "Chat", cls: "main", cell: (r) => r.chat || (r.kind === "answer" ? "Finished answer" : "Untitled chat") },
         { label: both ? "Brief or match" : wantAnswers ? "Match" : "Brief", cls: "text", cell: (r) => (r.kind === "task" ? r.brief : r.excerpt) },
       ];
       if (both) cols.push({ label: "Found in", cell: (r) => pill(r.kind === "task" ? "Task details" : "Finished answer", r.kind === "task" ? "" : "info") });

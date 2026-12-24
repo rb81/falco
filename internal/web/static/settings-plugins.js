@@ -339,7 +339,7 @@ function reviewTable(rows) {
   const kinds = { high: "bad", medium: "warn" };
   const words = { high: "High risk", medium: "Medium risk", low: "Low risk" };
   const t = dataTable([
-    { label: "Kind", cls: "main", cell: (r) => r.kind },
+    { label: "Kind", cell: (r) => r.kind },
     { label: "Detail", cls: "wrap", cell: (r) => r.detail },
     { label: "Risk", cell: (r) => pill(words[r.risk] || "Unknown risk", kinds[r.risk] || "") },
   ], rows, { caption: "What the plugin asks to use" });

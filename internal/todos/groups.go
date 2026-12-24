@@ -1,7 +1,8 @@
 // This file holds the group operations of the To-do store: create, read,
-// partial update, paged and searched lists, reordering, and the reversible
-// archive/restore. Every write runs in one transaction and, when a content
-// store is configured, changes the search index in that same transaction.
+// partial update, paged and searched lists, reordering, the reversible
+// archive/restore, and permanent deletion. Every write runs in one transaction
+// and, when a content store is configured, changes the search index in that
+// same transaction.
 package todos
 
 import (
@@ -418,4 +419,52 @@ func (s *Service) RestoreGroup(ctx context.Context, id string) (Group, error) {
 		return Group{}, err
 	}
 	return s.GetGroup(ctx, id)
+}
+
+// DeleteGroup permanently removes a group with all its tasks. Unlike archiving
+// this cannot be undone: the rows, their prerequisites and their search index
+// entries are gone. The tasks and prerequisites go with the group through the
+// schema's cascades, so only the index entries are removed one by one here.
+func (s *Service) DeleteGroup(ctx context.Context, id string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
+	defer s.lockWrite()()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := getGroupTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := s.indexDeleteGroup(ctx, tx, id); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM todo_tasks WHERE group_id = ?`, id)
+	if err != nil {
+		return err
+	}
+	var taskIDs []string
+	for rows.Next() {
+		var tid string
+		if err := rows.Scan(&tid); err != nil {
+			rows.Close()
+			return err
+		}
+		taskIDs = append(taskIDs, tid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, tid := range taskIDs {
+		if err := s.indexDeleteTask(ctx, tx, tid); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM todo_groups WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

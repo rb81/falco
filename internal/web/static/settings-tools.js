@@ -515,8 +515,10 @@ async function toolServerPage(box, sub, page) {
       body: [s.tools.length > 6 ? field("Search tools", q) : null, listBox] });
   }
 
-  // toolRow shows one tool with its approval switch. The badges sit in their
-  // own row inside the label, so they keep a proper gap from the tool's name.
+  // toolRow shows one tool with its approval switch. The switch sits in a
+  // fixed left column with its state word underneath, so the words never
+  // push the row around as they change length; the tool's name, badges and
+  // description sit to the right.
   function toolRow(s, t) {
     const sw = switchEl("Approve " + t.name, t.approved, async (v) => {
       if (v && t.billable && !await confirmDialog("This tool may cost money", t.name + " is marked as billable. Allow the agent to use it?", "Allow", true)) return false;
@@ -530,7 +532,11 @@ async function toolServerPage(box, sub, page) {
       }
       refresh();
     }, ["Not allowed", "Allowed"]);
-    return settingRow(h("span", { class: "row" }, t.name, t.billable ? badge("May cost money", "warn") : null, t.recommended ? badge("Recommended") : null), t.description || "", sw.el);
+    return h("div", { class: "tool-row" },
+      h("div", { class: "tool-toggle" }, sw.el),
+      h("div", { class: "tool-text" },
+        h("span", { class: "row" }, t.name, t.billable ? badge("May cost money", "warn") : null, t.recommended ? badge("Recommended") : null),
+        t.description ? h("span", { class: "hint" }, t.description) : null));
   }
 
   // removeServer deletes the server after asking, then returns to the list.

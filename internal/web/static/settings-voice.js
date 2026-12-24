@@ -286,7 +286,7 @@ async function voiceTab(box) {
       body: [
         h("fieldset", { class: "group" }, h("legend", {}, "Voice mode"),
           modeNote,
-          settingRow("Voice mode", "Off hides the microphone button in chats.", modeSwitch.el,
+          settingRow("Enabled", "Off hides the microphone button in chats.", modeSwitch.el,
             "Voice mode replaces the text box with speech controls in a chat. Read-aloud on each reply keeps working while it is off, as long as a speaking voice is set.")),
         h("fieldset", { class: "group" }, h("legend", {}, "Listening"),
           field("Listening model", stt.el, { help: "Turns what you say into text, used by the microphone button in a chat. A downloaded model runs on this device; audio never leaves it." }),
