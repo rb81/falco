@@ -38,6 +38,7 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
     if (url === "/api/channels") return { ok: true, data: { channels: [{ id: "mail", name: "Primary", enabled: true, tools: ["send"] }] } };
     if (url.endsWith("/replacement-preview")) return { ok: true, data: { message: data.message, schedule: message, title: data.title, run_at: timer.run_at, review_token: "review" } };
     if (url.endsWith("/replace")) return { ok: false, data: { error: "Schedule already started" } };
+    if (method === "DELETE" && url === "/api/timers/2") return { ok: true, data: {} };
     if (method === "DELETE") return { ok: false, data: { error: "Already started" } };
     throw new Error("unexpected request " + method + " " + url);
   };
@@ -132,6 +133,58 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   w.document.dispatchEvent(new w.Event("review-changed"));
   await wait();
   check(!main.querySelector(".col-main .sub"), "a timer without reminder text shows no preview line");
+
+  // The details page: a row opens #/timers/<id> with the full reminder text,
+  // and cancelling happens there, confirmed, not as a bare row button.
+  reminderTimer.reminder = "Bring the report and the slides.";
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  check(![...main.querySelectorAll("tbody button")].some((b) => b.textContent === "Cancel"), "no bare Cancel button sits in the table rows");
+  const row = [...main.querySelectorAll("tbody tr")].find((tr) => tr.textContent.includes("Standup"));
+  check(!!row, "the reminder timer has a row");
+  row.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  check(w.location.hash === "#/timers/2", "a row opens the timer's details page: " + w.location.hash);
+  await w.pageView(main, "timers", "2");
+  await wait();
+  check(!!main.querySelector("a.back[href='#/timers']"), "details page has a back link to the list");
+  check(main.querySelector("h1").textContent === "Standup", "details page titles the timer");
+  check(main.textContent.includes("Bring the report and the slides."), "details page shows the full reminder text");
+  check(main.textContent.includes("Scheduled") && main.textContent.includes("Once"), "details page shows the status and schedule facts");
+  const cancelBtn = button("Cancel timer", main);
+  check(!!cancelBtn && cancelBtn.className.includes("danger"), "Cancel sits on the details page as a ghost danger button");
+  cancelBtn.click();
+  await wait();
+  const confirmDlg = w.document.querySelector("dialog");
+  check(!!confirmDlg && /cancel/i.test(confirmDlg.textContent), "Cancel asks for confirmation first");
+  button("Cancel timer", confirmDlg).click();
+  await wait(); await wait();
+  check(w.location.hash === "#/timers", "a cancelled timer returns to the list: " + w.location.hash);
+  check(w.document.getElementById("toasts-polite").textContent.includes("Timer cancelled."), "cancelling toasts the result");
+
+  // A scheduled send on its own details page renders the whole message, with
+  // no null text from the conditional parts of scheduleDetails. Earlier steps
+  // turned can_cancel off, so restore it to check the Cancel foot as well.
+  message.can_cancel = true;
+  await w.pageView(main, "timers", "1");
+  await wait();
+  check(!!main.querySelector("a.back[href='#/timers']"), "a scheduled send's details page has a back link");
+  check(main.textContent.includes("Exact body") && main.textContent.includes("person@example.org"), "a scheduled send's details page shows the message and its recipients");
+  check(!main.textContent.includes("null"), "the scheduled-send details page renders no null text");
+  check(!!button("Cancel timer", main), "a cancellable scheduled send offers Cancel on its details page");
+
+  // An unknown timer id shows a notice with the way back, not a blank page.
+  await w.pageView(main, "timers", "999");
+  await wait();
+  check(!!main.querySelector("a.back[href='#/timers']"), "an unknown timer id still shows the back link");
+  check(!!main.querySelector(".notice.warn") && main.textContent.includes("not in the list any more"), "an unknown timer id says the timer is gone");
+
+  // A failed fetch says so plainly instead of showing a half-built page.
+  const realApi = w.api;
+  w.api = async () => ({ ok: false, status: 500, data: { error: "timers unavailable" } });
+  await w.pageView(main, "timers", "2");
+  await wait();
+  check(!!main.querySelector(".notice.bad") && main.textContent.includes("timers unavailable"), "a failed timer fetch shows the error inline");
+  w.api = realApi;
   console.log("timers.test.js: " + checks + " checks passed");
   process.exit(0);
 })().catch((e) => { console.error(e.stack || e); process.exit(1); });

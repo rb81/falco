@@ -35,6 +35,9 @@ const tasks = [
   { id: "t1", group_id: "g1", title: "Book flight", status: "open", priority: "high", recurrence: "daily", due_at: "2026-12-24T08:00:00Z", due_zone: "Europe/Berlin", overdue: true, archived: false, prereqs: [], prereqs_done: 0, created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-20T00:00:00Z" },
   { id: "t2", group_id: "g1", title: "Visa", status: "completed", priority: "normal", overdue: false, archived: false, prereqs: ["t1"], prereqs_done: 0, created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-21T00:00:00Z" },
 ];
+// Tasks edited on their own form page (#/todos/<group>/<task>).
+const archivedTask = { id: "t3", group_id: "g2", title: "Old task", status: "open", priority: "normal", archived: false, prereqs: [], prereqs_done: 0, updated_at: "2026-12-20T00:00:00Z" };
+const remindTask = { id: "t4", group_id: "g1", title: "Called", status: "open", priority: "normal", due_at: "2026-12-24T08:00:00Z", due_zone: "Europe/Berlin", remind_before: 15, archived: false, prereqs: [], prereqs_done: 0, updated_at: "2026-12-20T00:00:00Z" };
 const calls = [];
 w.api = async (method, url, body) => {
   calls.push([method, url, body]);
@@ -45,6 +48,8 @@ w.api = async (method, url, body) => {
   if (method === "GET" && url === "/api/todos/groups/g1") return { ok: true, data: groups[0] };
   if (method === "GET" && url === "/api/todos/groups/g2") return { ok: true, data: groups[1] };
   if (method === "GET" && url.startsWith("/api/todos/groups/g2/tasks")) return { ok: true, data: { group_id: "g2", tasks: [], total: 0, more: false } };
+  if (method === "GET" && url === "/api/todos/tasks/t3") return { ok: true, data: archivedTask };
+  if (method === "GET" && url === "/api/todos/tasks/t4") return { ok: true, data: remindTask };
   return { ok: true, data: { done: (body && body.ids ? body.ids.length : 0), failed: [] } };
 };
 
@@ -55,7 +60,8 @@ w.api = async (method, url, body) => {
   let stop = await w.todosView(root, "");
   let text = root.textContent.replace(/\s+/g, " ");
   check(root.querySelector("h1").textContent === "To-dos", "page head");
-  check(text.includes("2 groups"), "group count");
+  const gCount = root.querySelector(".section-head .count");
+  check(!!gCount && gCount.textContent === "2 groups", "group count is a .count badge in the section head, not floating text");
   let rows = root.querySelectorAll("tbody tr");
   check(rows.length === 2, "one row per group");
   check(rows[0].querySelector('a[href="#/todos/g1"]'), "group row links to its detail");
@@ -84,10 +90,13 @@ w.api = async (method, url, body) => {
   check(root.querySelector("h1").textContent === "Trip", "group name as the page title");
   check(root.querySelector("a.back[href='#/todos']"), "back link above the head");
   check(root.querySelector(".page-head .lede").textContent === "Lisbon", "one-line lede from the group description");
-  check(root.querySelector("h2").textContent === "Tasks", "task section head");
-  check(!root.textContent.includes("null"), "active group head renders the text null");
+  const tasksH2 = root.querySelector(".section-head h2");
+  check(!!tasksH2 && tasksH2.textContent.startsWith("Tasks"), "task section head");
+  const tCount = root.querySelector(".section-head .count");
+  check(!!tCount && tCount.textContent === "2 tasks", "task count is a .count badge in the section head");
+  check(!!root.querySelector(".toolbar"), "filters sit in the encapsulated toolbar");
+  check(!root.textContent.includes("null"), "active group head renders no null text");
   check(!text.includes("This group is archived"), "active group shows the archived notice");
-  check(text.includes("2 tasks in Trip"), "task count");
   rows = root.querySelectorAll("tbody tr");
   check(rows.length === 2, "one row per task");
   check(rows[0].textContent.includes("Overdue"), "overdue is a word, not just colour");
@@ -159,18 +168,23 @@ w.api = async (method, url, body) => {
   text = root.textContent.replace(/\s+/g, " ");
   check(root.querySelector("h1").textContent === "Old", "archived group name as the page title");
   check(text.includes("This group is archived"), "archived notice missing from the head");
-  check(!text.includes("null"), "archived group head renders the text null");
+  check(!text.includes("null"), "archived group head renders no null text");
   check(text.includes("Restore group"), "archived group offers Restore in the head");
   stop();
 
-  // Open the new-task dialog and check the due preview resolves in the owner zone.
+  // New task opens the create form on its own page; check the due preview
+  // resolves in the owner zone.
   stop = await w.todosView(root, "g1");
   const newBtn = [...root.querySelectorAll("button")].find((b) => b.textContent === "New task");
   newBtn.click();
   await new Promise((r) => setTimeout(r, 20));
-  dlg = w.document.querySelector("dialog");
-  check(!!dlg && !!dlg.querySelector("form"), "task form opened in a dialog");
-  const form = dlg.querySelector("form");
+  check(w.location.hash === "#/todos/g1/new", "New task opens the task form page: " + w.location.hash);
+  stop();
+  stop = await w.todosView(root, "g1", "new");
+  const form = root.querySelector("form");
+  check(!!form, "task form renders on its own page");
+  check(!!root.querySelector("a.back[href='#/todos/g1']"), "task form page has a back link to the group");
+  check(!form.querySelector(".field-row"), "the form is a single column, no staggered field rows");
   const due = form.querySelector('input[type="datetime-local"]');
   const zone = form.querySelector(".combo-input");
   check(!!zone && zone.value === "Europe/Berlin", "zone prefilled with the owner zone");
@@ -195,28 +209,69 @@ w.api = async (method, url, body) => {
   // The prereq picker lists the other active task of the group.
   await new Promise((r) => setTimeout(r, 20));
   check(form.textContent.includes("Prerequisites") && form.querySelector('input[aria-label="Prerequisite: Visa"]'), "prereq picker lists same-group tasks");
-  dlg.querySelector(".btn.ghost").click(); // close
+  const cancelBtn = [...form.querySelectorAll("button")].find((b) => b.textContent === "Cancel");
+  cancelBtn.click();
   await new Promise((r) => setTimeout(r, 10));
+  check(w.location.hash === "#/todos/g1", "Cancel returns to the group page: " + w.location.hash);
   stop();
+
+  // Saving the form creates the task and returns to the group page.
+  stop = await w.todosView(root, "g1", "new");
+  const form3 = root.querySelector("form");
+  form3.querySelector('input[type="text"]').value = "Pack bags";
+  form3.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 20));
+  const createCall = calls.find((c) => c[0] === "POST" && c[1] === "/api/todos/groups/g1/tasks");
+  check(!!createCall && createCall[2].title === "Pack bags", "save posts the new task to the group");
+  check(w.location.hash === "#/todos/g1", "saving returns to the group page: " + w.location.hash);
+  stop();
+
+  // A failed save keeps the form page and says so inline, next to the action.
+  const realApi = w.api;
+  w.api = async (method, url, body) => {
+    if (method === "POST" && url === "/api/todos/groups/g1/tasks") return { ok: false, status: 500, data: { error: "boom" } };
+    return realApi(method, url, body);
+  };
+  w.location.hash = "#/todos/g1/new";
+  stop = await w.todosView(root, "g1", "new");
+  const form4 = root.querySelector("form");
+  form4.querySelector('input[type="text"]').value = "Pack bags";
+  form4.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 20));
+  const err4 = form4.querySelector(".notice.bad");
+  check(!!err4 && !err4.hidden && err4.textContent.includes("boom"), "a failed create shows the error inline in the form");
+  check(!!root.querySelector("form"), "a failed save keeps the form page");
+  check(w.location.hash === "#/todos/g1/new", "a failed save does not navigate away: " + w.location.hash);
+  const saveBtn4 = [...form4.querySelectorAll("button")].find((b) => b.type === "submit");
+  check(!!saveBtn4 && !saveBtn4.disabled, "the save button is usable again after a failure");
+  check(form4.querySelector('input[type="text"]').value === "Pack bags", "a failed save keeps the entered values");
+  stop();
+
+  // A save conflict on the edit form says what happened, in words.
+  w.api = async (method, url, body) => {
+    if (method === "PUT" && url === "/api/todos/tasks/t4") return { ok: false, status: 409, data: { error: "conflict" } };
+    return realApi(method, url, body);
+  };
+  w.location.hash = "#/todos/g1/t4";
+  stop = await w.todosView(root, "g1", "t4");
+  const form5 = root.querySelector("form");
+  form5.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 20));
+  const err5 = form5.querySelector(".notice.bad");
+  check(!!err5 && !err5.hidden && err5.textContent.includes("changed since you read it"), "a 409 save shows the conflict message inline");
+  stop();
+  w.api = realApi;
 
   // Editing a task in an archived group: the group select keeps the current
   // group instead of showing "Choose…".
-  const archivedGroup = { id: "g2", name: "Old", description: "", archived: true, updated_at: "2026-12-21T00:00:00Z" };
-  const archivedTask = { id: "t3", group_id: "g2", title: "Old task", status: "open", priority: "normal", archived: false, prereqs: [], prereqs_done: 0, updated_at: "2026-12-20T00:00:00Z" };
-  w.taskDialog(archivedTask, archivedGroup, [{ id: "g1", name: "Trip" }], "UTC");
-  await new Promise((r) => setTimeout(r, 10));
-  dlg = w.document.querySelector("dialog");
-  const groupBtn = dlg && dlg.querySelector(".select-btn[aria-label='Group']");
+  stop = await w.todosView(root, "g2", "t3");
+  const groupBtn = root.querySelector(".select-btn[aria-label='Group']");
   check(!!groupBtn && groupBtn.textContent.includes("Old"), "archived current group stays selectable: " + (groupBtn && groupBtn.textContent));
-  dlg.querySelector(".btn.ghost").click(); // Cancel
-  await new Promise((r) => setTimeout(r, 10));
+  stop();
 
   // Clearing the due time says that the reminder turns off with it.
-  const remindTask = { id: "t4", group_id: "g1", title: "Called", status: "open", priority: "normal", due_at: "2026-12-24T08:00:00Z", due_zone: "Europe/Berlin", remind_before: 15, archived: false, prereqs: [], prereqs_done: 0, updated_at: "2026-12-20T00:00:00Z" };
-  w.taskDialog(remindTask, groups[0], [groups[0]], "Europe/Berlin");
-  await new Promise((r) => setTimeout(r, 10));
-  dlg = w.document.querySelector("dialog");
-  const form2 = dlg.querySelector("form");
+  stop = await w.todosView(root, "g1", "t4");
+  const form2 = root.querySelector("form");
   const due2 = form2.querySelector('input[type="datetime-local"]');
   check(due2.value === "2026-12-24T09:00", "edit form shows the due time in its zone");
   const remindBtn2 = [...form2.querySelectorAll(".select-btn")].find((b) => b.getAttribute("aria-label") === "Remind me");
@@ -226,8 +281,7 @@ w.api = async (method, url, body) => {
   const preview2 = form2.querySelector("p.hint[role=status]");
   check(preview2.textContent.includes("reminder"), "clearing the due time says the reminder turns off: " + preview2.textContent);
   check(remindBtn2.textContent.includes("No reminder"), "the reminder control actually turned off");
-  dlg.querySelector(".btn.ghost").click(); // Cancel
-  await new Promise((r) => setTimeout(r, 10));
+  stop();
 
   // Empty state.
   w.api = async (method, url) => {

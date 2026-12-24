@@ -4,9 +4,10 @@
 // message and the decision buttons. Contacts is the user's contact book:
 // people, each with their contact details, a "This is me" mark and the edits
 // the agent asked for. Timers lists scheduled reminders and actions; a row
-// opens a dialog with the full reminder. Each page works for every plugin and
-// fetches only the data its shown sections need, and each section loads and
-// fails on its own. Components and spacing follow docs/design-language.md.
+// opens the timer's own details page (#/timers/<id>) with the full reminder.
+// Each page works for every plugin and fetches only the data its shown
+// sections need, and each section loads and fails on its own. Components and
+// spacing follow docs/design-language.md.
 "use strict";
 
 // PAGES describes the core pages. They belong to Falco itself, not to any
@@ -21,7 +22,10 @@ const PAGES = {
 
 // pageView shows one core page (page head, then its sections) and returns a
 // cleanup function. Only the Contacts page has a main action, "Add a person".
-function pageView(root, id) {
+// With a record id (Timers so far), it shows that record's details page
+// instead of the list.
+async function pageView(root, id, recordID) {
+  if (id === "timers" && recordID) return timerDetailPage(root, recordID);
   const page = PAGES[id];
   const actions = page.sections.includes("contacts") ? h("div", { class: "row" }) : null;
   const box = h("div", {});
@@ -188,6 +192,67 @@ function libraryDeleteCard(r, onChange, onLater) {
     ],
   });
   return el;
+}
+
+// statusKind, statusLabel and detailText give a timer's state and note in
+// plain words; a value outside the maps gets a human fallback, never the raw
+// value. They sit at the top level so the timers list and the timer details
+// page say the same thing.
+const statusKind = { pending: "info", running: "info", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
+const statusLabel = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
+const detailText = {
+  missed: "An occurrence was missed.",
+  account: "The sending account needs attention.",
+  approval: "A recipient needs approval first.",
+  recipient: "A recipient needs attention.",
+  attachment_missing: "An attachment is unavailable.",
+  attachment_changed: "An attachment changed.",
+  attachment_unsupported: "This account no longer supports attachments.",
+  attachment_limit: "An attachment exceeds the supported limit.",
+  rejected: "The provider rejected the message or a recipient.",
+  uncertain: "The outcome is unknown.",
+  unknown: "The outcome is unknown.",
+};
+
+// repeatText says how often a timer repeats, in plain words ("Once" if never).
+function repeatText(s) {
+  if (!s) return "Once";
+  const [unit, name] = s % 86400 === 0 ? [86400, "day"] : s % 3600 === 0 ? [3600, "hour"] : s % 60 === 0 ? [60, "minute"] : [1, "second"];
+  const n = s / unit;
+  return "Every " + (n === 1 ? name : n + " " + name + "s");
+}
+
+// scheduleTime reports the saved wall time and the offset at its instant,
+// with the run instant in the user's locale rather than raw ISO.
+function scheduleTime(t) {
+  if (!t.local_time || !t.time_zone) return whenText(t.run_at) + " (original time zone unknown)";
+  const seconds = Math.round((Date.parse(t.local_time + "Z") - Date.parse(t.run_at)) / 1000);
+  let offset = "offset unavailable";
+  if (Number.isFinite(seconds)) {
+    const n = Math.abs(seconds), pad = (v) => String(v).padStart(2, "0");
+    offset = "UTC" + (seconds < 0 ? "-" : "+") + pad(Math.floor(n / 3600)) + ":" + pad(Math.floor(n % 3600 / 60)) +
+      (n % 60 ? ":" + pad(n % 60) : "");
+  }
+  return t.local_time.replace("T", " ") + " " + t.time_zone + " (" + offset + "; " + whenText(t.run_at) + ")";
+}
+
+// scheduleDetails shows every fact needed to approve a scheduled message. It
+// sits at the top level so the scheduled-send cards and the timer details page
+// show the same facts.
+function scheduleDetails(t, s) {
+  return [
+    settingsFacts([["Account", s.account + " (" + t.instance_id + ")"], ["Scheduled time", scheduleTime(t)],
+      ["Recipients", h("div", { class: "stack" }, ...s.recipients.map((r) =>
+        h("span", {}, (r.role || "to").toUpperCase() + ": " + personLabel(r) + " — " + r.contact_status)))],
+      ["Subject", s.subject || "(no subject)"], ...(s.reply_to ? [["Reply to message", String(s.reply_to)]] : [])]),
+    h("pre", { class: "msg-text" }, s.body),
+    s.attachments && s.attachments.length ? h("div", { class: "stack" },
+      h("h3", {}, "Attachments"), h("ul", {}, ...s.attachments.map((f) =>
+        h("li", {}, f.name + " (" + Number(f.size || 0).toLocaleString() + " bytes; " + f.mime + "; " +
+          f.source + " " + f.id + "; SHA-256 " + f.sha256 + ")")))) : h("p", { class: "hint" }, "No attachments."),
+    s.recipients.some((r) => r.contact_status !== "approved")
+      ? h("p", { class: "notice warn" }, "Approving a contact before the scheduled time only changes trust; it does not send this message. ", h("a", { href: "#/contacts" }, "Contacts")) : null,
+  ];
 }
 
 // coreSections draws the named sections into box and returns a cleanup function.
@@ -435,25 +500,6 @@ function coreSections(box, which, actions) {
   const dIcon = { approved: "check", pending: "timers", blocked: "hand" };
   const dLabel = { approved: "Approved", pending: "Waiting for a decision", blocked: "Blocked" };
 
-  // statusKind, statusLabel and detailText give a timer's state and note in
-  // plain words; a value outside the maps gets a human fallback, never the raw
-  // value.
-  const statusKind = { pending: "info", running: "info", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
-  const statusLabel = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
-  const detailText = {
-    missed: "An occurrence was missed.",
-    account: "The sending account needs attention.",
-    approval: "A recipient needs approval first.",
-    recipient: "A recipient needs attention.",
-    attachment_missing: "An attachment is unavailable.",
-    attachment_changed: "An attachment changed.",
-    attachment_unsupported: "This account no longer supports attachments.",
-    attachment_limit: "An attachment exceeds the supported limit.",
-    rejected: "The provider rejected the message or a recipient.",
-    uncertain: "The outcome is unknown.",
-    unknown: "The outcome is unknown.",
-  };
-
   // changeSection lists the edits and deletes the agent asked for as approval
   // cards stacked 16 apart, so the decision looks and works like the approval
   // dialog. Nothing changes until the user approves.
@@ -599,14 +645,6 @@ function coreSections(box, which, actions) {
     if (done) { toast("Saved."); draw(); }
   }
 
-  // repeatText says how often a timer repeats, in plain words ("Once" if never).
-  function repeatText(s) {
-    if (!s) return "Once";
-    const [unit, name] = s % 86400 === 0 ? [86400, "day"] : s % 3600 === 0 ? [3600, "hour"] : s % 60 === 0 ? [60, "minute"] : [1, "second"];
-    const n = s / unit;
-    return "Every " + (n === 1 ? name : n + " " + name + "s");
-  }
-
   // reminderPreview cuts a reminder's text for the table. The cut is marked
   // with an ellipsis and never splits a character in half.
   function reminderPreview(s) {
@@ -615,8 +653,9 @@ function coreSections(box, which, actions) {
   }
 
   // timerSection lists timers as a table, scheduled ones first and soonest
-  // first. A row opens a dialog with the full reminder text and every fact, so
-  // the cut preview never hides information.
+  // first. A row opens the timer's details page (#/timers/<id>) with the full
+  // reminder text and every fact, so the cut preview never hides information.
+  // Cancelling lives on that page: a destructive action never sits in a row.
   function timerSection(list) {
     if (!list.length) return emptyBox("timers", "No timers", "When the agent sets a reminder or schedules an action, it appears here.");
     const sorted = list.filter((t) => !t.scheduled_send).sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || Date.parse(a.run_at) - Date.parse(b.run_at));
@@ -627,58 +666,10 @@ function coreSections(box, which, actions) {
       { label: "Status", cell: (t) => pill(statusLabel[t.status] || "Unknown status", statusKind[t.status] || "") },
     ];
     if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => detailText[t.detail] || "Check the timer outcome before taking further action." });
-    columns.push({ label: "Actions", cls: "actions", cell: (t) => (t.status === "pending"
-      ? button("Cancel", () => act(api("DELETE", "/api/timers/" + t.id), "Timer cancelled."), "small ghost danger", { "aria-label": "Cancel timer " + t.title }) : null) });
     const sends = list.filter((t) => t.scheduled_send);
     return h("div", { class: "stack" },
       sends.map((t) => scheduledCard(t)),
-      sorted.length ? dataTable(columns, sorted, { caption: "Timers", onOpen: timerDetail }) : null);
-  }
-
-  // timerDetail opens a dialog with everything about one timer: the full
-  // reminder text (the table cuts it to one line), the schedule, the status
-  // and the note, all in plain words.
-  function timerDetail(t) {
-    return openDialog(t.title || "Timer", (close) => h("div", { class: "dialog-body" },
-      settingsFacts([
-        ["Status", pill(statusLabel[t.status] || "Unknown status", statusKind[t.status] || "")],
-        ["Schedule", repeatText(t.every_seconds)],
-        ["Next run", whenText(t.run_at)],
-        ...(t.detail ? [["Note", detailText[t.detail] || "Check the timer outcome before taking further action."]] : []),
-      ]),
-      t.reminder ? h("pre", { class: "msg-text" }, t.reminder) : null,
-      dialogFoot(button("Close", () => close(null), "ghost"))));
-  }
-
-  // scheduleTime reports the saved wall time and the offset at its instant,
-  // with the run instant in the user's locale rather than raw ISO.
-  function scheduleTime(t) {
-    if (!t.local_time || !t.time_zone) return whenText(t.run_at) + " (original time zone unknown)";
-    const seconds = Math.round((Date.parse(t.local_time + "Z") - Date.parse(t.run_at)) / 1000);
-    let offset = "offset unavailable";
-    if (Number.isFinite(seconds)) {
-      const n = Math.abs(seconds), pad = (v) => String(v).padStart(2, "0");
-      offset = "UTC" + (seconds < 0 ? "-" : "+") + pad(Math.floor(n / 3600)) + ":" + pad(Math.floor(n % 3600 / 60)) +
-        (n % 60 ? ":" + pad(n % 60) : "");
-    }
-    return t.local_time.replace("T", " ") + " " + t.time_zone + " (" + offset + "; " + whenText(t.run_at) + ")";
-  }
-
-  // scheduleDetails shows every fact needed to approve a message.
-  function scheduleDetails(t, s) {
-    return [
-      settingsFacts([["Account", s.account + " (" + t.instance_id + ")"], ["Scheduled time", scheduleTime(t)],
-        ["Recipients", h("div", { class: "stack" }, ...s.recipients.map((r) =>
-          h("span", {}, (r.role || "to").toUpperCase() + ": " + personLabel(r) + " — " + r.contact_status)))],
-        ["Subject", s.subject || "(no subject)"], ...(s.reply_to ? [["Reply to message", String(s.reply_to)]] : [])]),
-      h("pre", { class: "msg-text" }, s.body),
-      s.attachments && s.attachments.length ? h("div", { class: "stack" },
-        h("h3", {}, "Attachments"), h("ul", {}, ...s.attachments.map((f) =>
-          h("li", {}, f.name + " (" + Number(f.size || 0).toLocaleString() + " bytes; " + f.mime + "; " +
-            f.source + " " + f.id + "; SHA-256 " + f.sha256 + ")")))) : h("p", { class: "hint" }, "No attachments."),
-      s.recipients.some((r) => r.contact_status !== "approved")
-        ? h("p", { class: "notice warn" }, "Approving a contact before the scheduled time only changes trust; it does not send this message. ", h("a", { href: "#/contacts" }, "Contacts")) : null,
-    ];
+      sorted.length ? dataTable(columns, sorted, { caption: "Timers", onOpen: (t) => { location.hash = "#/timers/" + t.id; } }) : null);
   }
 
   // scheduledCard makes the scheduler state and the delivery state visible together.
@@ -790,6 +781,63 @@ function coreSections(box, which, actions) {
   // The approval dialog can decide a request while this page is showing.
   document.addEventListener("review-changed", draw);
   return () => { gone = true; document.removeEventListener("review-changed", draw); wrap.remove(); };
+}
+
+// timerDetailPage shows one timer on its own page (#/timers/<id>): a back
+// link, the timer's title as the heading, its status and schedule facts, the
+// full reminder text (the list cuts it to one line) and, for a scheduled
+// send, the whole message. Cancel sits far left in the card foot as a ghost
+// danger button and is confirmed; a failed cancel stays as an inline notice.
+async function timerDetailPage(root, id) {
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  const back = h("a", { class: "back", href: "#/timers" }, icon("back"), h("span", {}, "All timers"));
+  const r = await api("GET", "/api/timers");
+  const t = r.ok ? (r.data.timers || []).find((x) => String(x.id) === String(id)) : null;
+  if (!t) {
+    page.replaceChildren(back, h("p", { class: "notice " + (r.ok ? "warn" : "bad"), role: r.ok ? "status" : "alert" },
+      r.ok ? "This timer is not in the list any more. It may have run or been cancelled." : errMsg(r)));
+    return () => {};
+  }
+  const errBox = h("div", { hidden: true });
+  // cancel asks first; on success it returns to the list, on failure the
+  // notice stays on the page next to the action that failed.
+  const cancel = async () => {
+    const ok = await confirmDialog("Cancel " + (t.title || "this timer") + "?",
+      t.scheduled_send
+        ? "The scheduled message is cancelled if it has not started. This cannot be undone."
+        : "The timer is cancelled and will not run. This cannot be undone.", "Cancel timer", true);
+    if (!ok) return;
+    const res = await api("DELETE", "/api/timers/" + t.id);
+    if (!res.ok) {
+      errBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(res)));
+      errBox.hidden = false;
+      return;
+    }
+    toast("Timer cancelled.");
+    location.hash = "#/timers";
+  };
+  const canCancel = t.scheduled_send ? !!t.scheduled_send.can_cancel : t.status === "pending";
+  const when = t.status === "pending" ? "Next run" : t.status === "cancelled" ? "Was scheduled for" : "Last run";
+  const facts = [
+    ["Schedule", repeatText(t.every_seconds)],
+    [when, whenText(t.run_at)],
+    ...(t.detail ? [["Note", detailText[t.detail] || "Check the timer outcome before taking further action."]] : []),
+  ];
+  const head = pageHead(t.title || "Timer",
+    t.status === "pending" ? "Scheduled to run " + whenText(t.run_at) + "." : (statusLabel[t.status] || "Unknown status") + ".", null);
+  page.replaceChildren(back, head, card({
+    title: t.scheduled_send ? "Scheduled message" : t.reminder ? "Reminder" : "Timer",
+    status: pill(statusLabel[t.status] || "Unknown status", statusKind[t.status] || ""),
+    body: [
+      errBox,
+      settingsFacts(facts),
+      t.scheduled_send ? scheduleDetails(t, t.scheduled_send) : null,
+      t.reminder ? h("pre", { class: "msg-text" }, t.reminder) : null,
+    ],
+    foot: canCancel ? [button("Cancel timer", cancel, "ghost danger"), h("span", { class: "spacer" })] : null,
+  }));
+  return () => {};
 }
 
 // approveDetail approves an address. If received mail is waiting only for that

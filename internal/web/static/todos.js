@@ -1,12 +1,14 @@
 // Falco web UI: the To-dos page (todos.js). It lists To-do groups and, at
-// #/todos/<group id>, one group's tasks. It can create, edit, reorder, archive
-// and restore both (editing un-archives, so the loop closes without the agent),
+// #/todos/<group id>, one group's tasks. The task create/edit form is its own
+// page: #/todos/<group id>/new creates a task and #/todos/<group id>/<task id>
+// edits one. Groups and tasks can be created, edited, reordered, archived and
+// restored (editing un-archives, so the loop closes without the agent),
 // move a task to another group, set recurrence and a task-native reminder,
 // filter by text, status, owner, priority and archived state, page, pick
 // prerequisites, and run bulk actions on a selection. Due times are entered as
 // a local wall time plus an IANA zone (prefilled with the owner's saved zone)
 // and resolved on the server; the row shows the due time in its zone without
-// the zone name, and the edit dialog shows the full zoned time. A row's actions
+// the zone name, and the task form page shows the full zoned time. A row's actions
 // sit in one "more" menu, and prerequisite progress rides the small line under
 // the task title. Both lists refresh in place: current rows stay visible while
 // loading and a redraw happens only when the data changed. Overdue labels
@@ -186,27 +188,35 @@ function moveErrMsg(r, dir) {
   return msg;
 }
 
-// todosView shows the To-dos page: the group list, or one group's tasks when
-// groupID is set. It returns a cleanup function that stops the overdue timer.
-async function todosView(root, groupID) {
+// todosView shows the To-dos page: the group list, one group's tasks at
+// #/todos/<group id>, or the task form at #/todos/<group id>/new (create) and
+// #/todos/<group id>/<task id> (edit). It returns a cleanup function that
+// stops the overdue timer.
+async function todosView(root, groupID, taskID) {
   let ownerZone = "";
   try {
     const r = await api("GET", "/api/instructions");
     if (r.ok && r.data.timezone) ownerZone = r.data.timezone;
   } catch (e) { /* UTC fallback below */ }
   if (!ownerZone) ownerZone = "UTC";
+  if (groupID && taskID) return taskFormPage(root, groupID, taskID, ownerZone);
   if (groupID) return groupDetailView(root, groupID, ownerZone);
   return groupsView(root, ownerZone);
 }
 
 // groupsView lists the To-do groups with search, an archived filter, paging
-// and per-row reorder, edit, archive and restore actions. Rows stay visible
+// and per-row reorder, edit, archive and restore actions. The number of groups
+// sits as a .count badge in the Groups section head. Rows stay visible
 // while loading, swap only on success, and redraw only when the data changed.
 async function groupsView(root, ownerZone) {
   let offset = 0, total = 0, more = false;
-  let lastSig = "", countText = "";
+  let lastSig = "";
   let q = "", archived = "active";
-  const status = h("p", { class: "hint", role: "status", "aria-live": "polite" });
+  // The count lives in the section-head badge now, so this live region is
+  // screen-reader only: it announces the first load and stays out of the
+  // layout, because a visible line that appears and clears on every refresh
+  // would shift the list (the rows themselves stay in place while loading).
+  const status = h("p", { class: "sr-only", role: "status", "aria-live": "polite" });
   const listBox = h("div", { class: "stack" });
   const errBox = h("div", {});
   const pager = pagerBar((page) => { offset = page * TODOS_PAGE; load(); });
@@ -218,26 +228,36 @@ async function groupsView(root, ownerZone) {
     archived, (v) => { archived = v; offset = 0; load(); }, "Show");
   const newBtn = button("New group", () => openGroupDialog(null), "primary");
 
+  // groupsHead draws the Groups section head with the number of groups as a
+  // neutral .count badge beside the title, so the count never floats as bare
+  // text (the Library Files head follows the same pattern). The word "group"
+  // is screen-reader only.
+  function groupsHead(n) {
+    const head = sectionHead("Groups");
+    head.querySelector("h2").append(h("span", { class: "count" },
+      String(n), h("span", { class: "sr-only" }, n === 1 ? " group" : " groups")));
+    return head;
+  }
+
   // load fetches one page of groups. The refresh policy (shared with the group
   // detail): the current rows stay visible while loading, they swap only on
   // success, a failure keeps them and offers Retry, and a redraw is skipped
   // when nothing changed.
   async function load() {
-    status.textContent = "Loading…";
+    if (!listBox.childNodes.length) status.textContent = "Loading…";
     errBox.replaceChildren();
     const r = await api("GET", "/api/todos/groups?limit=" + TODOS_PAGE + "&offset=" + offset +
       "&q=" + encodeURIComponent(q) + "&archived=" + encodeURIComponent(archived));
     if (!r.ok) {
-      status.textContent = countText;
+      status.textContent = "";
       errBox.append(h("p", { class: "notice bad", role: "alert" }, errMsg(r) + " "),
         button("Retry", load, "small", {}));
       return;
     }
     total = r.data.total; more = r.data.more;
     const groups = r.data.groups || [];
-    countText = total + (total === 1 ? " group" : " groups");
     const sig = JSON.stringify([total, more, groups, q, archived, offset]);
-    if (sig === lastSig) { status.textContent = countText; return; }
+    if (sig === lastSig) { status.textContent = ""; return; }
     lastSig = sig;
     if (!groups.length) {
       const msg = archived === "archived" ? ["No archived groups", "Archived groups appear here and can be restored."]
@@ -245,9 +265,9 @@ async function groupsView(root, ownerZone) {
         : ["No groups yet", "Create a group to plan tasks in."];
       const box = emptyState("checks", msg[0], msg[1]);
       if (!q && archived === "active") box.append(button("New group", () => openGroupDialog(null), "primary"));
-      listBox.replaceChildren(box);
+      listBox.replaceChildren(groupsHead(total), box);
     } else {
-      listBox.replaceChildren(dataTable(
+      listBox.replaceChildren(groupsHead(total), dataTable(
         [
           { label: "Group", cls: "main", cell: (g) => h("a", { href: "#/todos/" + g.id }, g.name) },
           { label: "Description", cls: "text", cell: (g) => g.description || "" },
@@ -257,7 +277,7 @@ async function groupsView(root, ownerZone) {
         ],
         groups, { caption: "To-do groups" }));
     }
-    status.textContent = countText;
+    status.textContent = "";
     pager.set(offset / TODOS_PAGE, (offset + 1) + "–" + Math.min(offset + groups.length, total) + " of " + total, more);
   }
 
@@ -347,21 +367,26 @@ function groupDialog(g) {
 }
 
 // groupDetailView shows one group's tasks: a back link, the group's name as the
-// page title with one main action and a one-line lede, two labelled filter
-// rows, a paged table with selection, bulk actions, the task form in a dialog,
-// reorder, archive/restore, move to another group, and the overdue refresh.
+// page title with one main action and a one-line lede, one encapsulated toolbar
+// with every filter, a paged table with selection, bulk actions, reorder,
+// archive/restore, move to another group, and the overdue refresh. The task
+// count sits as a .count badge in the Tasks section head, and the create/edit
+// form is its own page (#/todos/<group id>/new, #/todos/<group id>/<task id>).
 // Row actions sit in one "more" menu per row, and prerequisite progress rides
 // the small line under the task title.
 async function groupDetailView(root, gid, ownerZone) {
   let offset = 0, total = 0, more = false;
-  let lastSig = "", countText = "";
+  let lastSig = "";
   let q = "", statusF = "", ownerF = "", priorityF = "", archived = "active";
   let group = null;
   let pageTasks = [];
   const selected = new Set();
   let headCb = null;
 
-  const status = h("p", { class: "hint", role: "status", "aria-live": "polite" });
+  // Screen-reader-only live region, as in the group list: the count lives in
+  // the Tasks section-head badge, and a visible loading line would shift the
+  // list on every refresh (the 60 s overdue tick included).
+  const status = h("p", { class: "sr-only", role: "status", "aria-live": "polite" });
   const listBox = h("div", { class: "stack" });
   const errBox = h("div", {});
   const headBox = h("div", { class: "stack" });
@@ -380,7 +405,8 @@ async function groupDetailView(root, gid, ownerZone) {
   const archSelect = select(
     [{ value: "active", label: "Active" }, { value: "archived", label: "Archived" }, { value: "all", label: "All" }],
     archived, (v) => { archived = v; offset = 0; load(); }, "Show");
-  const newBtn = button("New task", async () => { if (await openTaskDialog(null)) load(); }, "primary");
+  // New task opens the create form on its own page.
+  const newBtn = button("New task", () => { location.hash = "#/todos/" + gid + "/new"; }, "primary");
 
   // Bulk selection bar: hidden until at least one row is ticked. Like the chat
   // select-mode panel, a header row holds the count and a bordered Clear, and
@@ -418,7 +444,7 @@ async function groupDetailView(root, gid, ownerZone) {
   // the redraw so the 60 s overdue refresh never rebuilds the page under the
   // user.
   async function load() {
-    status.textContent = "Loading…";
+    if (!listBox.childNodes.length) status.textContent = "Loading…";
     errBox.replaceChildren();
     const [gr, tr] = await Promise.all([
       api("GET", "/api/todos/groups/" + gid),
@@ -428,7 +454,7 @@ async function groupDetailView(root, gid, ownerZone) {
         "&archived=" + encodeURIComponent(archived)),
     ]);
     if (!gr.ok || !tr.ok) {
-      status.textContent = countText;
+      status.textContent = "";
       const r = !gr.ok ? gr : tr;
       errBox.append(h("p", { class: "notice bad", role: "alert" }, errMsg(r) + " "),
         button("Retry", load, "small", {}));
@@ -437,9 +463,8 @@ async function groupDetailView(root, gid, ownerZone) {
     group = gr.data;
     total = tr.data.total; more = tr.data.more;
     pageTasks = tr.data.tasks || [];
-    countText = total + (total === 1 ? " task" : " tasks") + " in " + (group.name || "this group");
     const sig = JSON.stringify([group, total, more, pageTasks, q, statusF, ownerF, priorityF, archived, offset]);
-    if (sig === lastSig) { status.textContent = countText; return; }
+    if (sig === lastSig) { status.textContent = ""; return; }
     lastSig = sig;
     // Keep the selection to tasks that still exist on this page view.
     for (const id of [...selected]) if (!pageTasks.some((t) => t.id === id)) selected.delete(id);
@@ -450,7 +475,7 @@ async function groupDetailView(root, gid, ownerZone) {
         : q || statusF || ownerF || priorityF ? ["No tasks match", "Try clearing the filters."]
         : ["No tasks yet", "Add the first task to this group."];
       const box = emptyState("checks", msg[0], msg[1]);
-      if (!q && !statusF && !ownerF && !priorityF && archived === "active") box.append(button("New task", async () => { if (await openTaskDialog(null)) load(); }, "primary"));
+      if (!q && !statusF && !ownerF && !priorityF && archived === "active") box.append(button("New task", () => { location.hash = "#/todos/" + gid + "/new"; }, "primary"));
       listBox.replaceChildren(box);
     } else {
       const wrap = dataTable(
@@ -478,7 +503,7 @@ async function groupDetailView(root, gid, ownerZone) {
       }
       listBox.replaceChildren(wrap);
     }
-    status.textContent = countText;
+    status.textContent = "";
     pager.set(offset / TODOS_PAGE, (offset + 1) + "–" + Math.min(offset + pageTasks.length, total) + " of " + total, more);
   }
 
@@ -493,35 +518,41 @@ async function groupDetailView(root, gid, ownerZone) {
   }
 
   // renderHead draws the page head — the group's name as the title, a one-line
-  // lede, the one main action — and the task section head with the group's own
-  // actions. It runs after every load so the name, description and archive
-  // state stay current. The archived state shows once, as the notice.
+  // lede, the one main action — then the archived notice directly under it (a
+  // notice that describes the page sits above the toolbar), then the Tasks
+  // section head with the task count as a .count badge and the group's own
+  // actions. It runs after every load so the name, description, count and
+  // archive state stay current.
   function renderHead() {
     if (!group) { headBox.replaceChildren(); return; }
+    const tasksHead = sectionHead("Tasks", null, h("div", { class: "row" },
+      button("Edit group", async () => { if (await groupDialog(group)) load(); }, "small ghost"),
+      group.archived
+        ? button("Restore group", () => archiveRestoreGroup(true), "small")
+        : button("Archive group", () => archiveRestoreGroup(false), "small ghost danger")));
+    tasksHead.querySelector("h2").append(h("span", { class: "count" },
+      String(total), h("span", { class: "sr-only" }, total === 1 ? " task" : " tasks")));
     // Native replaceChildren renders a null child as the text "null", so the
     // conditional archived notice is filtered out of the child list instead.
     headBox.replaceChildren(...[
       pageHead(group.name, group.description || "Tasks in this group.", newBtn),
-      sectionHead("Tasks", null, h("div", { class: "row" },
-        button("Edit group", async () => { if (await groupDialog(group)) load(); }, "small ghost"),
-        group.archived
-          ? button("Restore group", () => archiveRestoreGroup(true), "small")
-          : button("Archive group", () => archiveRestoreGroup(false), "small ghost danger"))),
       group.archived
         ? h("p", { class: "notice warn" }, "This group is archived: its tasks are hidden from the active list and search. Restore the group to bring everything back; nothing was deleted.")
         : null,
+      tasksHead,
     ].filter(Boolean));
   }
 
   // taskActions is the one "more" menu per row — reorder (active tasks only),
-  // edit, and archive or restore — so the row stays narrow at any width.
+  // edit (on the task's own page), and archive or restore — so the row stays
+  // narrow at any width.
   function taskActions(t) {
     const items = [];
     if (!t.archived) {
       items.push({ label: "Move up", icon: "up", onclick: () => move(t.id, "up") });
       items.push({ label: "Move down", icon: "down", onclick: () => move(t.id, "down") });
     }
-    items.push({ label: "Edit", icon: "edit", onclick: async () => { if (await openTaskDialog(t)) load(); } });
+    items.push({ label: "Edit", icon: "edit", onclick: () => { location.hash = "#/todos/" + (t.group_id || gid) + "/" + t.id; } });
     if (t.archived) items.push({ label: "Restore", icon: "retry", onclick: () => archiveRestore(t.id, false) });
     else items.push({ label: "Archive", icon: "trash", danger: true, onclick: () => archiveTask(t) });
     return menuButton("more", "Actions for " + t.title, items);
@@ -616,14 +647,6 @@ async function groupDetailView(root, gid, ownerZone) {
     await bulk("move_group", { group_id: picked });
   }
 
-  // openTaskDialog opens the create/edit form for one task; it resolves true
-  // when the task was saved.
-  async function openTaskDialog(t) {
-    const groupsR = await api("GET", "/api/todos/groups?limit=50&archived=active");
-    const groups = groupsR.ok ? (groupsR.data.groups || []) : [{ id: gid, name: group ? group.name : "This group" }];
-    return taskDialog(t, group, groups, ownerZone);
-  }
-
   // backLink goes back to the group list, above the page head (the tasks.js
   // pattern), so the head's action slot keeps the one main action.
   function backLink() { return h("a", { class: "back", href: "#/todos" }, icon("back"), h("span", {}, "All groups")); }
@@ -632,14 +655,12 @@ async function groupDetailView(root, gid, ownerZone) {
     h("div", { class: "page" },
       backLink(),
       headBox,
-      h("div", { class: "stack" },
-        h("div", { class: "row", role: "group", "aria-label": "Task filters" },
-          h("div", { class: "grow" }, field("Search tasks", qInput)),
-          field("Status", statusSelect.el)),
-        h("div", { class: "row", role: "group", "aria-label": "More task filters" },
-          field("Owner", ownerCombo.el),
-          field("Priority", prioritySelect.el),
-          field("Show", archSelect.el))),
+      h("div", { class: "toolbar", role: "group", "aria-label": "Task filters" },
+        h("div", { class: "grow" }, field("Search tasks", qInput)),
+        field("Status", statusSelect.el),
+        field("Owner", ownerCombo.el),
+        field("Priority", prioritySelect.el),
+        field("Show", archSelect.el)),
       selBar,
       status, errBox, listBox, pager.el));
 
@@ -658,152 +679,185 @@ async function groupDetailView(root, gid, ownerZone) {
   return () => clearInterval(timer);
 }
 
-// taskDialog builds the create/edit form for one task in a modal dialog:
-// fields, due time with a live preview in human words, repeat rule, reminder,
-// the group (changing it moves the task; an archived current group is appended
-// to the choices), the archived switch (editing un-archives) and the
-// same-group prerequisite picker. It resolves true when saved.
-function taskDialog(t, group, groups, ownerZone) {
-  const editing = !!t;
-  return openDialog(editing ? "Edit task" : "New task", (done) => {
-    const title = input("text", t ? t.title : "", { maxlength: 800, required: true });
-    const desc = textarea(t ? t.description : "", 3, { maxlength: 8000 });
-    const owner = input("text", t ? (t.owner || "") : "", { maxlength: 400, placeholder: "Unassigned" });
-    const priority = select([{ value: "normal", label: "Normal" }, { value: "low", label: "Low" }, { value: "high", label: "High" }], t ? t.priority : "normal", null, "Priority");
-    const statusSel = select([{ value: "open", label: "Open" }, { value: "in_progress", label: "In progress" }, { value: "completed", label: "Completed" }, { value: "cancelled", label: "Cancelled" }], t ? t.status : "open", null, "Status");
-    // Prerequisite picker state is declared before the group select so its
-    // change callback can clear the picked set (prereqs cannot cross groups).
-    const selected = new Set(t && t.prereqs ? t.prereqs : []);
-    const prereqBox = h("div", { class: "stack" });
-    function loadPrereqs(forGroup) {
-      prereqBox.replaceChildren(h("p", { class: "hint" }, "Loading…"));
-      api("GET", "/api/todos/groups/" + forGroup + "/tasks?limit=50&archived=active").then((r) => {
-        prereqBox.replaceChildren();
-        if (!r.ok) { prereqBox.append(h("p", { class: "notice bad" }, errMsg(r))); return; }
-        const opts = (r.data.tasks || []).filter((o) => !editing || o.id !== t.id);
-        if (!opts.length) { prereqBox.append(h("p", { class: "hint" }, "No other active tasks in this group.")); return; }
-        for (const o of opts) {
-          const cb = h("input", { type: "checkbox" });
-          cb.checked = selected.has(o.id);
-          cb.setAttribute("aria-label", "Prerequisite: " + o.title);
-          cb.addEventListener("change", () => {
-            if (cb.checked) {
-              if (selected.size >= 20) { cb.checked = false; toast("At most 20 prerequisites.", "bad"); return; }
-              selected.add(o.id);
-            } else selected.delete(o.id);
-          });
-          prereqBox.append(h("label", { class: "check" }, cb, h("span", {}, o.title + " "), statusPill(o)));
-        }
-      });
-    }
-    let currentGroup = t ? t.group_id : (group ? group.id : "");
-    // The list holds active groups only; a task in an archived group must still
-    // show its own group instead of "Choose…", so append it when it is missing.
-    const groupOpts = groups.map((g) => ({ value: g.id, label: g.name }));
-    if (currentGroup && !groupOpts.some((o) => o.value === currentGroup)) {
-      const here = group && group.id === currentGroup ? group : null;
-      groupOpts.push({ value: currentGroup, label: here ? here.name + (here.archived ? " (archived)" : "") : "Current group" });
-    }
-    const groupSel = select(groupOpts, currentGroup, (v) => {
-      if (v === currentGroup) return;
-      currentGroup = v;
-      selected.clear(); // old prereqs cannot cross groups
-      loadPrereqs(v);
-    }, "Group");
-    const recur = select(RECUR_OPTIONS, t ? (t.recurrence || "") : "", null, "Repeat");
-    const remind = select(REMIND_OPTIONS, t ? (t.remind_before || 0) : 0, null, "Remind me");
-    const arch = editing ? switchEl("Archived", t.archived, null, ["Active", "Archived"]) : null;
-    const dueLocal = input("datetime-local", t && t.due_at ? toLocalInput(t.due_at, t.due_zone) : "", {});
-    // The zone is a combo: any typed name is allowed, and when the browser can
-    // list them, every IANA zone is a suggestion instead of two hand-picked ones.
-    const zone = combo(t && t.due_zone ? t.due_zone : ownerZone, { maxlength: 128, placeholder: "Time zone" });
-    if (typeof Intl.supportedValuesOf === "function") {
-      try {
-        zone.setOptions(Intl.supportedValuesOf("timeZone").map((z) => ({ value: z, label: z })));
-      } catch (e) { /* no list available; the free-text box still works */ }
-    }
-    const preview = h("p", { class: "hint", role: "status" });
-    const updatePreview = () => {
-      if (!dueLocal.value) {
-        // A reminder needs a due time, so clearing the due time turns the
-        // reminder off; the preview says so instead of doing it silently.
-        const had = !!remind.value;
-        if (had) remind.value = 0;
-        preview.textContent = had ? "No due time, so the reminder is off as well." : "";
-        return;
+// taskFormPage shows the create/edit form for one task on its own page:
+// #/todos/<group id>/new creates a task and #/todos/<group id>/<task id> edits
+// one. A back link returns to the group's task list. The form is a single
+// column of fields — no side-by-side field rows, whose bottom alignment
+// staggered the labels — with the due time's live preview in human words, the
+// repeat rule, the reminder, the group (changing it moves the task; an
+// archived current group is appended to the choices), the archived switch
+// (editing un-archives) and the same-group prerequisite picker. Cancel and
+// the save button sit in a right-aligned row at the end; saving returns to
+// the group the task ends up in.
+async function taskFormPage(root, gid, taskID, ownerZone) {
+  const editing = taskID !== "new";
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  // Load the task (when editing), then its group and the active groups for
+  // the group picker. A failed load shows a notice with the way back, never
+  // a half-built form.
+  const taskR = editing ? await api("GET", "/api/todos/tasks/" + taskID) : null;
+  if (editing && !taskR.ok) {
+    page.replaceChildren(h("a", { class: "back", href: "#/todos/" + gid }, icon("back"), h("span", {}, "Back to the group")),
+      h("p", { class: "notice bad", role: "alert" }, errMsg(taskR)));
+    return () => {};
+  }
+  const t = editing ? taskR.data : null;
+  const groupID = editing ? (t.group_id || gid) : gid;
+  const [groupR, groupsR] = await Promise.all([
+    api("GET", "/api/todos/groups/" + groupID),
+    api("GET", "/api/todos/groups?limit=50&archived=active"),
+  ]);
+  const group = groupR.ok ? groupR.data : null;
+  const back = h("a", { class: "back", href: "#/todos/" + groupID }, icon("back"),
+    h("span", {}, group && group.name ? "Back to " + group.name : "Back to the group"));
+  if (!group) {
+    page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, errMsg(groupR)));
+    return () => {};
+  }
+  const groups = groupsR.ok ? (groupsR.data.groups || []) : [group];
+  const title = input("text", t ? t.title : "", { maxlength: 800, required: true });
+  const desc = textarea(t ? t.description : "", 3, { maxlength: 8000 });
+  const owner = input("text", t ? (t.owner || "") : "", { maxlength: 400, placeholder: "Unassigned" });
+  const priority = select([{ value: "normal", label: "Normal" }, { value: "low", label: "Low" }, { value: "high", label: "High" }], t ? t.priority : "normal", null, "Priority");
+  const statusSel = select([{ value: "open", label: "Open" }, { value: "in_progress", label: "In progress" }, { value: "completed", label: "Completed" }, { value: "cancelled", label: "Cancelled" }], t ? t.status : "open", null, "Status");
+  // Prerequisite picker state is declared before the group select so its
+  // change callback can clear the picked set (prereqs cannot cross groups).
+  const selected = new Set(t && t.prereqs ? t.prereqs : []);
+  const prereqBox = h("div", { class: "stack" });
+  function loadPrereqs(forGroup) {
+    prereqBox.replaceChildren(h("p", { class: "hint" }, "Loading…"));
+    api("GET", "/api/todos/groups/" + forGroup + "/tasks?limit=50&archived=active").then((r) => {
+      prereqBox.replaceChildren();
+      if (!r.ok) { prereqBox.append(h("p", { class: "notice bad" }, errMsg(r))); return; }
+      const opts = (r.data.tasks || []).filter((o) => !editing || o.id !== t.id);
+      if (!opts.length) { prereqBox.append(h("p", { class: "hint" }, "No other active tasks in this group.")); return; }
+      for (const o of opts) {
+        const cb = h("input", { type: "checkbox" });
+        cb.checked = selected.has(o.id);
+        cb.setAttribute("aria-label", "Prerequisite: " + o.title);
+        cb.addEventListener("change", () => {
+          if (cb.checked) {
+            if (selected.size >= 20) { cb.checked = false; toast("At most 20 prerequisites.", "bad"); return; }
+            selected.add(o.id);
+          } else selected.delete(o.id);
+        });
+        prereqBox.append(h("label", { class: "check" }, cb, h("span", {}, o.title + " "), statusPill(o)));
       }
-      const z = zone.value || "UTC";
-      // An unknown zone name would make Intl throw; answer in words instead.
-      if (zoneOffsetMinutes(z, new Date()) === null) {
-        preview.textContent = "Unknown time zone: " + z + ". Pick a suggestion, for example UTC.";
-        return;
-      }
-      const inst = resolveLocalPreview(dueLocal.value, z);
-      preview.textContent = inst ? "Stored as " + fmtDue(inst, z)
-        : "That local time does not exist in " + z + " (a clock change); the server will refuse it.";
-    };
-    dueLocal.addEventListener("input", updatePreview);
-    zone.input.addEventListener("input", updatePreview);
-    updatePreview();
-
-    // Load the prerequisite picker for the group selected right now.
-    loadPrereqs(currentGroup);
-
-    const err = h("p", { class: "notice bad", role: "alert", hidden: true });
-    const form = h("form", { class: "dialog-body stack" }, err,
-      field("Title", title),
-      field("Description", desc, "Optional, up to 8,000 bytes."),
-      h("div", { class: "field-row" },
-        field("Owner", owner, "A display label only; blank means unassigned."),
-        field("Priority", priority.el),
-        field("Status", statusSel.el),
-        field("Group", groupSel.el, editing ? "Another group moves the task there (its prerequisites are dropped)." : null)),
-      h("div", { class: "field-row" },
-        field("Due (local time)", dueLocal),
-        field("Zone", zone.el, "Time zone for the due time.")),
-      preview,
-      h("div", { class: "field-row" },
-        field("Repeat", recur.el, "Completing a repeating task adds the next occurrence."),
-        field("Remind me", remind.el, "A nudge before the due time, in the notification bell — not tied to one chat.")),
-      arch ? field("Archived", arch.el, "Archived tasks are hidden but never deleted; turn this off to restore.") : null,
-      h("fieldset", { class: "field" }, h("legend", {}, "Prerequisites (same group, at most 20)"), prereqBox),
-      dialogFoot(button("Cancel", () => done(null), "ghost"),
-        h("button", { type: "submit", class: "btn primary" }, editing ? "Save task" : "Create task")));
-
-    form.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      err.hidden = true;
-      const body = {
-        title: title.value, description: desc.value, owner: owner.value,
-        priority: priority.value, status: statusSel.value,
-        recurrence: recur.value || "", remind_before: Number(remind.value) || 0,
-        prereqs: [...selected],
-      };
-      const newGroup = groupSel.value;
-      if (editing && newGroup !== t.group_id) body.group_id = newGroup;
-      if (dueLocal.value) {
-        body.due_local = dueLocal.value;
-        body.due_zone = zone.value || "UTC";
-      } else if (editing && t.due_at) {
-        body.due_at = ""; // cleared
-      }
-      if (editing) {
-        body.updated_at = t.updated_at;
-        if (arch && arch.value !== t.archived) body.archived = arch.value;
-      }
-      const r = editing ? await api("PUT", "/api/todos/tasks/" + t.id, body)
-        : await api("POST", "/api/todos/groups/" + newGroup + "/tasks", body);
-      if (!r.ok) {
-        err.textContent = r.status === 409
-          ? "This task changed since you read it; the form keeps your values. Reload to start over."
-          : errMsg(r);
-        err.hidden = false;
-        return;
-      }
-      toast(editing ? "Task saved." : "Task created.", "ok");
-      done(true);
     });
-    setTimeout(() => title.focus(), 0);
-    return form;
-  }, true);
+  }
+  let currentGroup = t ? t.group_id : groupID;
+  // The list holds active groups only; a task in an archived group must still
+  // show its own group instead of "Choose…", so append it when it is missing.
+  const groupOpts = groups.map((g) => ({ value: g.id, label: g.name }));
+  if (currentGroup && !groupOpts.some((o) => o.value === currentGroup)) {
+    const here = group && group.id === currentGroup ? group : null;
+    groupOpts.push({ value: currentGroup, label: here ? here.name + (here.archived ? " (archived)" : "") : "Current group" });
+  }
+  const groupSel = select(groupOpts, currentGroup, (v) => {
+    if (v === currentGroup) return;
+    currentGroup = v;
+    selected.clear(); // old prereqs cannot cross groups
+    loadPrereqs(v);
+  }, "Group");
+  const recur = select(RECUR_OPTIONS, t ? (t.recurrence || "") : "", null, "Repeat");
+  const remind = select(REMIND_OPTIONS, t ? (t.remind_before || 0) : 0, null, "Remind me");
+  const arch = editing ? switchEl("Archived", t.archived, null, ["Active", "Archived"]) : null;
+  const dueLocal = input("datetime-local", t && t.due_at ? toLocalInput(t.due_at, t.due_zone) : "", {});
+  // The zone is a combo: any typed name is allowed, and when the browser can
+  // list them, every IANA zone is a suggestion instead of two hand-picked ones.
+  const zone = combo(t && t.due_zone ? t.due_zone : ownerZone, { maxlength: 128, placeholder: "Time zone" });
+  if (typeof Intl.supportedValuesOf === "function") {
+    try {
+      zone.setOptions(Intl.supportedValuesOf("timeZone").map((z) => ({ value: z, label: z })));
+    } catch (e) { /* no list available; the free-text box still works */ }
+  }
+  const preview = h("p", { class: "hint", role: "status" });
+  const updatePreview = () => {
+    if (!dueLocal.value) {
+      // A reminder needs a due time, so clearing the due time turns the
+      // reminder off; the preview says so instead of doing it silently.
+      const had = !!remind.value;
+      if (had) remind.value = 0;
+      preview.textContent = had ? "No due time, so the reminder is off as well." : "";
+      return;
+    }
+    const z = zone.value || "UTC";
+    // An unknown zone name would make Intl throw; answer in words instead.
+    if (zoneOffsetMinutes(z, new Date()) === null) {
+      preview.textContent = "Unknown time zone: " + z + ". Pick a suggestion, for example UTC.";
+      return;
+    }
+    const inst = resolveLocalPreview(dueLocal.value, z);
+    preview.textContent = inst ? "Stored as " + fmtDue(inst, z)
+      : "That local time does not exist in " + z + " (a clock change); the server will refuse it.";
+  };
+  dueLocal.addEventListener("input", updatePreview);
+  zone.input.addEventListener("input", updatePreview);
+  updatePreview();
+
+  // Load the prerequisite picker for the group selected right now.
+  loadPrereqs(currentGroup);
+
+  const err = h("p", { class: "notice bad", role: "alert", hidden: true });
+  const saveBtn = h("button", { type: "submit", class: "btn primary" }, editing ? "Save task" : "Create task");
+  const form = h("form", { class: "stack" },
+    field("Title", title),
+    field("Description", desc, "Optional, up to 8,000 bytes."),
+    field("Owner", owner, "A display label only; blank means unassigned."),
+    field("Priority", priority.el),
+    field("Status", statusSel.el),
+    field("Group", groupSel.el, editing ? "Another group moves the task there (its prerequisites are dropped)." : null),
+    field("Due (local time)", dueLocal),
+    field("Zone", zone.el, "Time zone for the due time."),
+    preview,
+    field("Repeat", recur.el, "Completing a repeating task adds the next occurrence."),
+    field("Remind me", remind.el, "A nudge before the due time, in the notification bell — not tied to one chat."),
+    arch ? field("Archived", arch.el, "Archived tasks are hidden but never deleted; turn this off to restore.") : null,
+    h("fieldset", { class: "field" }, h("legend", {}, "Prerequisites (same group, at most 20)"), prereqBox),
+    err,
+    h("div", { class: "row end" },
+      button("Cancel", () => { location.hash = "#/todos/" + groupID; }, "ghost"),
+      saveBtn));
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    err.hidden = true;
+    const body = {
+      title: title.value, description: desc.value, owner: owner.value,
+      priority: priority.value, status: statusSel.value,
+      recurrence: recur.value || "", remind_before: Number(remind.value) || 0,
+      prereqs: [...selected],
+    };
+    const newGroup = groupSel.value;
+    if (editing && newGroup !== t.group_id) body.group_id = newGroup;
+    if (dueLocal.value) {
+      body.due_local = dueLocal.value;
+      body.due_zone = zone.value || "UTC";
+    } else if (editing && t.due_at) {
+      body.due_at = ""; // cleared
+    }
+    if (editing) {
+      body.updated_at = t.updated_at;
+      if (arch && arch.value !== t.archived) body.archived = arch.value;
+    }
+    saveBtn.disabled = true;
+    const r = editing ? await api("PUT", "/api/todos/tasks/" + t.id, body)
+      : await api("POST", "/api/todos/groups/" + newGroup + "/tasks", body);
+    saveBtn.disabled = false;
+    if (!r.ok) {
+      err.textContent = r.status === 409
+        ? "This task changed since you read it; the form keeps your values. Reload to start over."
+        : errMsg(r);
+      err.hidden = false;
+      return;
+    }
+    toast(editing ? "Task saved." : "Task created.", "ok");
+    location.hash = "#/todos/" + newGroup;
+  });
+  page.replaceChildren(back,
+    pageHead(editing ? "Edit task" : "New task", "In the group " + (group.name || "this group") + ".", null),
+    form);
+  setTimeout(() => title.focus(), 0);
+  return () => {};
 }
