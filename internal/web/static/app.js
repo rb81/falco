@@ -1,7 +1,7 @@
 // Falco web UI: the entry script. It handles first-time setup and login, the
 // shell (sidebar, top bar), hash-based routing between Chat, Tasks, the core
 // pages (Review, Contacts, Library, Memory, Timers) and Settings, the background-activity pill
-// and the approval pop-up. The notification bell is in notes.js, the chat in
+// and the approval carousel. The notification bell is in notes.js, the chat in
 // chat.js and the Tasks screen in tasks.js. Layout and feedback rules are in
 // docs/design-language.md.
 "use strict";
@@ -282,43 +282,89 @@ function navCount(n, unit, steady) {
   return h("span", { class: "nav-count" + (steady ? " steady" : "") }, String(n), h("span", { class: "sr-only" }, " " + unit));
 }
 
-// Held messages already shown in the approval dialog, so "Decide later" is
-// respected until a new request arrives.
+// Requests already shown in the approval carousel, so "Decide later" is
+// respected until a new request arrives. One set per approval kind.
 const offeredApprovals = new Set();
 const offeredChanges = new Set();
 const offeredDeletions = new Set();
 const offeredInvites = new Set();
+const offeredMemories = new Set();
 let askingApproval = false;
 
-// offerApprovals opens a dialog over whatever page is showing when a message is
-// waiting for approval (a send to someone not yet approved, or an edit or delete
-// of a contact, a Library file deletion, or an event with new attendees, that the agent asked for). It does not stack
-// on another open dialog. Undecided requests stay on the Review page and in the
-// sidebar count.
+// offerApprovals opens a carousel dialog over whatever page is showing when
+// something is waiting for approval: a held outgoing message, a contact change,
+// a Library file deletion, a calendar invite, or a memory the agent saved after
+// reading outside content. One request shows at a time; the owner steps through
+// them with Previous and Next, decides each on its card, or dismisses one (the
+// card's "Decide later") or all ("Dismiss all"). It does not stack on another
+// open dialog. Undecided requests stay on the Review page and in the sidebar
+// counts.
 async function offerApprovals() {
   if (askingApproval || document.hidden || document.querySelector("dialog[open]")) return;
   askingApproval = true;
   try {
-    const [r, cr, lr, ir] = await Promise.all([api("GET", "/api/channel-messages?status=held"), api("GET", "/api/contact-changes?status=pending"), api("GET", "/api/library-deletions?status=pending"), api("GET", "/api/calendar-invites")]);
+    const [r, cr, lr, ir, mr] = await Promise.all([
+      api("GET", "/api/channel-messages?status=held"),
+      api("GET", "/api/contact-changes?status=pending"),
+      api("GET", "/api/library-deletions?status=pending"),
+      api("GET", "/api/calendar-invites"),
+      api("GET", "/api/memory?status=pending&offset=0"),
+    ]);
     const fresh = r.ok ? (r.data.messages || []).filter((m) => !offeredApprovals.has(m.id)) : [];
     const freshChanges = cr.ok ? (cr.data.changes || []).filter((c) => !offeredChanges.has(c.id)) : [];
     const freshDeletions = lr.ok ? (lr.data.requests || []).filter((d) => !offeredDeletions.has(d.id)) : [];
     const freshInvites = ir.ok ? (ir.data.invites || []).filter((a) => !offeredInvites.has(a.id)) : [];
-    if (!(fresh.length + freshChanges.length + freshDeletions.length + freshInvites.length) || document.querySelector("dialog[open]")) return;
+    const freshMemories = mr.ok ? (mr.data.memories || []).filter((m) => !offeredMemories.has(m.id)) : [];
+    if (!(fresh.length + freshChanges.length + freshDeletions.length + freshInvites.length + freshMemories.length) || document.querySelector("dialog[open]")) return;
     fresh.forEach((m) => offeredApprovals.add(m.id));
     freshChanges.forEach((c) => offeredChanges.add(c.id));
     freshDeletions.forEach((d) => offeredDeletions.add(d.id));
     freshInvites.forEach((a) => offeredInvites.add(a.id));
+    freshMemories.forEach((m) => offeredMemories.add(m.id));
+
+    // Each queue entry builds its card; make receives the decision and
+    // decide-later callbacks the carousel wires to advance.
+    const queue = [
+      ...fresh.map((m) => ({ make: (ch, later) => heldCard(m, ch, later) })),
+      ...freshChanges.map((c) => ({ make: (ch, later) => contactChangeCard(c, ch, later) })),
+      ...freshDeletions.map((d) => ({ make: (ch, later) => libraryDeleteCard(d, ch, later) })),
+      ...freshInvites.map((a) => ({ make: (ch, later) => calendarInviteCard(a, ch, later) })),
+      ...freshMemories.map((m) => ({ make: (ch, later) => memoryApprovalCard(m, ch, later) })),
+    ];
+
     await openDialog("Approval needed", (close) => {
-      const list = h("div", { class: "stack" });
-      const decided = (el) => (ok) => { if (!ok) return; document.dispatchEvent(new Event("review-changed")); el.remove(); if (!list.children.length) close(true); };
-      fresh.forEach((m) => { const el = heldCard(m, (ok) => decided(el)(ok)); list.append(el); });
-      freshChanges.forEach((c) => { const el = contactChangeCard(c, (ok) => decided(el)(ok)); list.append(el); });
-      freshDeletions.forEach((d) => { const el = libraryDeleteCard(d, (ok) => decided(el)(ok)); list.append(el); });
-      freshInvites.forEach((a) => { const el = calendarInviteCard(a, (ok) => decided(el)(ok)); list.append(el); });
+      let index = 0;
+      const cardSlot = h("div", {});
+      const counter = h("span", { class: "hint", "aria-live": "polite" });
+      const prevBtn = button("Previous", () => show(index - 1), "ghost");
+      const nextBtn = button("Next", () => show(index + 1), "ghost");
+
+      // show draws the queue entry at i. A successful decision or "Decide
+      // later" removes the entry and advances; the dialog closes when the
+      // queue empties.
+      function show(i) {
+        if (i < 0 || i >= queue.length) return;
+        index = i;
+        counter.textContent = queue.length > 1 ? "Request " + (index + 1) + " of " + queue.length : "";
+        prevBtn.disabled = index === 0;
+        nextBtn.disabled = index === queue.length - 1;
+        const entry = queue[index];
+        const advance = () => {
+          queue.splice(index, 1);
+          if (!queue.length) { close(true); return; }
+          show(Math.min(index, queue.length - 1));
+        };
+        const decided = (ok) => { if (ok) { document.dispatchEvent(new Event("review-changed")); advance(); } };
+        cardSlot.replaceChildren(entry.make(decided, advance));
+      }
+
+      show(0);
+      const multi = queue.length > 1;
       return h("div", { class: "dialog-body" },
-        h("p", { class: "hint" }, "Your agent is asking for your approval. Nothing is sent or changed until you approve."), list,
-        dialogFoot(button("Decide later", () => close(null), "ghost")));
+        h("p", { class: "hint" }, "Your agent is asking for your approval. Nothing is sent or changed until you approve."),
+        multi ? h("div", { class: "row between" }, prevBtn, counter, nextBtn) : null,
+        cardSlot,
+        multi ? dialogFoot(button("Dismiss all", () => close(null), "ghost")) : null);
     }, true);
   } finally {
     askingApproval = false;
@@ -347,7 +393,7 @@ const Activity = {
       if (this.total) link.append(navCount(this.total, "running", false));
     }
     const rv = r.data.review || {};
-    const waiting = (rv.held || 0) + (rv.quarantined || 0);
+    const waiting = (rv.held || 0) + (rv.quarantined || 0) + (rv.contact_changes || 0) + (rv.library_deletes || 0) + (rv.calendar_invites || 0) + (rv.memory_pending || 0);
     const rl = document.querySelector('#rail-links a[data-id="review"]');
     if (rl) {
       rl.querySelector(".nav-count")?.remove();
@@ -363,7 +409,12 @@ const Activity = {
       ll.querySelector(".nav-count")?.remove();
       if (rv.library_deletes) ll.append(navCount(rv.library_deletes, "file changes waiting", true));
     }
-    if (rv.held || rv.contact_changes || rv.library_deletes || rv.calendar_invites) offerApprovals();
+    const ml = document.querySelector('#rail-links a[data-id="memory"]');
+    if (ml) {
+      ml.querySelector(".nav-count")?.remove();
+      if (rv.memory_pending) ml.append(navCount(rv.memory_pending, "memories waiting for approval", true));
+    }
+    if (rv.held || rv.contact_changes || rv.library_deletes || rv.calendar_invites || rv.memory_pending) offerApprovals();
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed
     this.listeners.forEach((f) => f());
   },

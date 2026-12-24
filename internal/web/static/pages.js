@@ -1,7 +1,9 @@
-// Falco web UI: the core pages that are not tied to one plugin. Review has two
-// tabs, each a table: outgoing messages waiting for approval, and incoming
-// messages the guardian quarantined. A row opens a dialog with the whole
-// message and the decision buttons. Contacts is the user's contact book:
+// Falco web UI: the core pages that are not tied to one plugin. Review shows
+// every approval kind as one flat table with a Type column: outgoing messages
+// waiting for approval, incoming messages the guardian quarantined, contact
+// changes, Library file deletions, calendar invites and memories the agent
+// saved after reading outside content. A row opens a dialog with the whole
+// item and the decision buttons. Contacts is the user's contact book:
 // people, each with their contact details, a "This is me" mark and the edits
 // the agent asked for. Timers lists scheduled reminders and actions as one
 // table under a search toolbar with a status filter; a row opens the timer's
@@ -17,7 +19,7 @@
 // one sentence; the rest of the explanation lives in section hints and empty
 // states.
 const PAGES = {
-  review: { title: "Review", lede: "Outgoing messages wait for your approval, and incoming messages the guardian flagged wait for your release.", sections: ["review"] },
+  review: { title: "Review", lede: "Everything waiting for your approval, in one list: messages, contact changes, Library files, calendar invites and memories.", sections: ["review"] },
   contacts: { title: "Contacts", lede: "Your people and how to reach them; the agent can only message approved addresses.", sections: ["contacts"] },
   timers: { title: "Timers", lede: "Reminders and actions the agent has scheduled, such as sending a message later.", sections: ["timers"] },
 };
@@ -288,7 +290,6 @@ function coreSections(box, which, actions) {
   const wrap = h("div", { class: "stack-lg" });
   box.append(wrap);
   let gone = false;
-  let tab = null; // the open Review tab; chosen on the first draw, then kept
   let problem = ""; // the last failed row action, shown above the table until the next draw succeeds
   const load = (path) => api("GET", path).then((r) => (r.ok ? r.data : null));
   const notice = (text) => h("p", { class: "notice bad", role: "alert" }, text);
@@ -317,12 +318,29 @@ function coreSections(box, which, actions) {
   // loaders fetch exactly the datasets one shown section needs. A failed
   // request resolves null so the section shows its own notice instead of
   // blanking the others. The guardian model is optional on Review: without it
-  // the page simply cannot warn that none is set.
+  // the page simply cannot warn that none is set. Review fetches every
+  // approval kind so the flat list shows them all in one table.
   const loaders = {
     review: async () => {
-      const [held, quar, guard] = await Promise.all([
-        load("/api/channel-messages?status=held"), load("/api/channel-messages?status=quarantined"), load("/api/models")]);
-      return held && quar ? { held: held.messages, quar: quar.messages, noGuardian: !!(guard && guard.roles && !guard.roles.guardian) } : null;
+      const [held, quar, changes, deletions, invites, memories, guard] = await Promise.all([
+        load("/api/channel-messages?status=held"),
+        load("/api/channel-messages?status=quarantined"),
+        load("/api/contact-changes?status=pending"),
+        load("/api/library-deletions?status=pending"),
+        load("/api/calendar-invites"),
+        load("/api/memory?status=pending&offset=0"),
+        load("/api/models"),
+      ]);
+      if (!held || !quar) return null;
+      return {
+        held: held.messages || [],
+        quar: quar.messages || [],
+        changes: changes ? changes.changes || [] : [],
+        deletions: deletions ? deletions.requests || [] : [],
+        invites: invites ? invites.invites || [] : [],
+        memories: memories ? memories.memories || [] : [],
+        noGuardian: !!(guard && guard.roles && !guard.roles.guardian),
+      };
     },
     contacts: async () => {
       const [book, changes] = await Promise.all([loadPeople(), load("/api/contact-changes?status=pending")]);
@@ -336,7 +354,7 @@ function coreSections(box, which, actions) {
 
   // renderers turn one section's loaded data into its content.
   const renderers = {
-    review: (d) => reviewSection(d.held, d.quar, d.noGuardian),
+    review: (d) => reviewSection(d),
     contacts: (d) => contactSection(d.book, d.changes),
     timers: (d) => timerSection(d.timers),
   };
@@ -376,33 +394,70 @@ function coreSections(box, which, actions) {
     draw();
   }
 
-  // reviewSection shows the two Review tabs with counts. The open tab survives
-  // a refresh, so deciding on one message does not jump to the other tab. It
-  // is a hand-made strip (not subTabs) because subTabs cannot restore a tab.
-  function reviewSection(heldList, quarList, noGuardian) {
-    if (!tab) tab = heldList.length || !quarList.length ? "held" : "quarantine";
-    const defs = [
-      { id: "held", label: "Waiting for you", n: heldList.length, alert: true },
-      { id: "quarantine", label: "Quarantined", n: quarList.length, alert: true },
-    ];
-    const panel = h("div", { class: "subpanel", role: "tabpanel", id: "review-panel", tabindex: "-1" });
-    const strip = h("div", { class: "subtabs", role: "tablist", "aria-label": "Review" });
-    const buttons = defs.map((d) => h("button", { type: "button", role: "tab", id: "review-tab-" + d.id, class: "subtab", "aria-controls": "review-panel", onclick: () => pick(d.id) },
-      d.label, h("span", { class: "count" + (d.n && d.alert ? " alert" : ""), "aria-label": d.n + " messages" }, String(d.n))));
-    strip.append(...buttons);
-    function pick(id, focus) {
-      tab = id;
-      defs.forEach((d, i) => { const on = d.id === id; buttons[i].classList.toggle("current", on); buttons[i].setAttribute("aria-selected", String(on)); buttons[i].tabIndex = on ? 0 : -1; if (on && focus) buttons[i].focus(); });
-      panel.setAttribute("aria-labelledby", "review-tab-" + id);
-      panel.replaceChildren(id === "held" ? heldPanel(heldList) : quarantinePanel(quarList, noGuardian));
+  // reviewSection shows every approval kind as one flat table with a Type
+  // column, newest first. A row opens the same decision card the approval
+  // carousel uses, so the decision looks and works the same everywhere.
+  function reviewSection(d) {
+    const rows = [];
+    d.held.forEach((m) => rows.push({
+      typeLabel: "Message", typeKind: "info",
+      title: m.subject || "(no subject)",
+      detail: "To: " + firstRecipient(m.recipients),
+      created: m.created_at,
+      open: () => openMessage("Approval needed", (ch, lat) => heldCard(m, ch, lat)),
+    }));
+    d.quar.forEach((m) => rows.push({
+      typeLabel: "Quarantined", typeKind: "warn",
+      title: m.subject || "(no subject)",
+      detail: "From: " + (m.recipients[0] ? personLabel(m.recipients[0]) : "unknown"),
+      created: m.created_at,
+      open: () => openQuarantined(m),
+    }));
+    d.changes.forEach((c) => rows.push({
+      typeLabel: "Contact", typeKind: "info",
+      title: c.action === "delete" ? "Delete a contact" : "Change a contact",
+      detail: c.summary,
+      created: c.created_at,
+      open: () => openMessage("Approval needed", (ch, lat) => contactChangeCard(c, ch, lat)),
+    }));
+    d.deletions.forEach((r) => rows.push({
+      typeLabel: "Library", typeKind: "info",
+      title: r.kind === "edit" ? "Edit a Library file" : "Delete a Library file",
+      detail: r.summary,
+      created: r.created_at,
+      open: () => openMessage("Approval needed", (ch, lat) => libraryDeleteCard(r, ch, lat)),
+    }));
+    d.invites.forEach((a) => rows.push({
+      typeLabel: "Calendar", typeKind: "info",
+      title: a.summary || "Invite attendees",
+      detail: a.calendar,
+      created: a.created_at,
+      open: () => openMessage("Approval needed", (ch, lat) => calendarInviteCard(a, ch, lat)),
+    }));
+    d.memories.forEach((m) => rows.push({
+      typeLabel: "Memory", typeKind: "warn",
+      title: m.title,
+      detail: m.description,
+      created: m.created_at,
+      open: () => openMessage("Approval needed", (ch, lat) => memoryApprovalCard(m, ch, lat)),
+    }));
+    rows.sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+
+    const warn = d.noGuardian && d.quar.length
+      ? h("p", { class: "notice bad", role: "alert" }, "No guardian model is set, so every incoming message is quarantined. Choose one in Settings, Models.")
+      : null;
+    if (!rows.length) {
+      return h("div", { class: "stack" }, warn,
+        emptyBox("review", "Nothing is waiting for you",
+          "When the agent needs your approval — a message to a new contact, a contact change, a Library file, a calendar invite or a memory — it waits here."));
     }
-    strip.addEventListener("keydown", (e) => {
-      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-      e.preventDefault();
-      pick(tab === "held" ? "quarantine" : "held", true);
-    });
-    pick(tab);
-    return h("div", { class: "subtabs-wrap" }, strip, panel);
+    const table = dataTable([
+      { label: "Type", cell: (r) => pill(r.typeLabel, r.typeKind) },
+      { label: "Summary", cls: "main", cell: (r) => r.title },
+      { label: "Detail", cls: "text", cell: (r) => r.detail },
+      { label: "Received", cls: "muted", cell: (r) => relTime(r.created) },
+    ], rows, { onOpen: (r) => r.open(), caption: "Items waiting for your approval" });
+    return h("div", { class: "stack" }, warn, table);
   }
 
   // firstRecipient shortens a recipient list to one line: the first person and a count.
@@ -431,20 +486,6 @@ function coreSections(box, which, actions) {
     }
     if (gone) return;
     openMessage("Quarantined message", (changed, later) => quarantineCard(m, known, changed, later));
-  }
-
-  // heldPanel lists outgoing messages waiting for approval, one per row. The
-  // row itself opens the decision card, so it carries no per-row button and no
-  // constant status column.
-  function heldPanel(list) {
-    if (!list.length) return emptyBox("review", "Nothing is waiting for you", "When the agent writes to someone you have not approved, the message waits here before anything is sent.");
-    const open = (m) => openMessage("Approval needed", (changed, later) => heldCard(m, changed, later));
-    return dataTable([
-      { label: "Subject", cls: "main", cell: (m) => m.subject || "(no subject)" },
-      { label: "To", cls: "muted", cell: (m) => firstRecipient(m.recipients) },
-      { label: "Received", cls: "muted", cell: (m) => relTime(m.created_at) },
-      { label: "Message", cls: "text", cell: (m) => m.body },
-    ], list, { onOpen: open, caption: "Messages waiting for your approval" });
   }
 
   // quarantineCard is the decision card for one quarantined incoming message.
@@ -497,22 +538,6 @@ function coreSections(box, which, actions) {
     });
     el.setAttribute("aria-label", "Quarantined message: " + (m.subject || "message"));
     return el;
-  }
-
-  // quarantinePanel lists incoming messages the agent cannot see, one per row.
-  // The row itself opens the decision card, so it carries no per-row button.
-  function quarantinePanel(list, noGuardian) {
-    const warn = noGuardian ? h("p", { class: "notice bad", role: "alert" }, "No guardian model is set, so every incoming message is quarantined. Choose one in Settings, Models.") : null;
-    const open = (m) => openQuarantined(m);
-    const table = list.length ? dataTable([
-      { label: "Subject", cls: "main", cell: (m) => m.subject || "(no subject)" },
-      { label: "Status", cell: (m) => pill(verdictText(m.verdict), "warn") },
-      { label: "From", cls: "muted", cell: (m) => (m.recipients[0] ? personLabel(m.recipients[0]) : "unknown") },
-      { label: "Received", cls: "muted", cell: (m) => relTime(m.created_at) },
-      { label: "Message", cls: "text", cell: (m) => m.body },
-    ], list, { onOpen: open, caption: "Quarantined incoming messages" })
-      : emptyBox("review", "Nothing is quarantined", "Incoming messages the guardian flags appear here, and the agent cannot see them until you approve.");
-    return h("div", { class: "stack" }, warn, table);
   }
 
   // The contact search and group filter survive a redraw.

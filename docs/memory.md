@@ -50,9 +50,10 @@ other than the agent's own safe tools (`memory`, `load_skill`,
 this check, and they count as outside content themselves: a timer's text may
 have been written while the agent was handling outside content. Outside content could be
 trying to plant an instruction. Pending memories are never suggested; the owner
-approves or rejects them on the page. Memories reach the model as labelled,
-quoted notes in the user role, never as instructions. Weights can only be
-changed by the owner.
+approves or rejects them on the Memory page, in the central approval carousel
+that pops up over any screen, or on the Review page. Memories reach the model
+as labelled, quoted notes in the user role, never as instructions. Weights can
+only be changed by the owner.
 
 ## Suggestions
 

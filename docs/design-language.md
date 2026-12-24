@@ -168,6 +168,13 @@ that needs most of a screen is a page with a back link, not a modal. Destructive
 dialog actions focus Cancel, never the destructive button (`confirmDialog` with
 `danger` set does this).
 
+**Approval carousel.** When several approval requests arrive back to back, they
+show one at a time in a single dialog: Previous and Next buttons with a
+"Request N of M" counter sit above the card, and "Dismiss all" closes the
+dialog. Each card carries its own decision buttons and a "Decide later" that
+skips just that request. A single request shows no carousel controls — the
+card's own "Decide later" covers dismissal.
+
 ## Top bar
 
 The top bar is one non-wrapping row: title, then page state (workspace tag,

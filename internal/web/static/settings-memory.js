@@ -4,9 +4,10 @@
 // permanently delete memories, and approve those saved after the agent read
 // outside content. A row opens the memory's own details page (#/memory/<id>)
 // with its full text, facts and older versions, and memories waiting for
-// approval sit as cards above the list. The suggestion settings are a separate
-// card on the Settings > Memory tab. Only the agent sees memories; workers
-// never do. See docs/memory.md and docs/design-language.md.
+// approval sit as cards above the list. Pending memories also appear in the
+// central approval carousel and on the Review page. The suggestion settings
+// are a separate card on the Settings > Memory tab. Only the agent sees
+// memories; workers never do. See docs/memory.md and docs/design-language.md.
 "use strict";
 
 const MEMORY_PAGE = 25; // rows per page; the server pages at the same size
@@ -250,8 +251,9 @@ async function memoryDelete(m) {
 // after reading outside content; every waiting memory is such a save. It
 // follows the contactChangeCard pattern: the decision buttons sit in the card
 // foot, Delete far left and confirmed, Approve last as the primary. onChange
-// runs with true after a successful decision.
-function memoryApprovalCard(m, onChange) {
+// runs with true after a successful decision. onLater, if given, adds a
+// "Decide later" button.
+function memoryApprovalCard(m, onChange, onLater) {
   const decide = (call, okText) => async () => onChange(await runDecision(el, call, okText));
   const el = card({
     title: m.title,
@@ -263,6 +265,7 @@ function memoryApprovalCard(m, onChange) {
     foot: [
       button("Delete", async () => { if (await memoryDelete(m)) onChange(true); }, "ghost danger"),
       h("span", { class: "spacer" }),
+      onLater ? button("Decide later", onLater, "ghost") : null,
       button("Approve", decide(() => api("POST", "/api/memory/" + m.id + "/approve"), "Approved."), "primary"),
     ],
   });
@@ -317,7 +320,7 @@ async function memorySettingsTab(box) {
 // cards above the list; with an id, that memory's details page.
 async function memoryView(root, id) {
   if (id) return memoryDetailPage(root, id);
-  const box = h("div", {});
+  const box = h("div", { class: "stack-lg" });
   let status = "active", offset = 0, lastQuery = "";
   const pages = pagerBar((n) => { offset = Math.max(0, n) * MEMORY_PAGE; load(); });
   const q = input("search", "", { maxlength: 100, placeholder: "Search by title or text", id: "memory-search" });
@@ -390,9 +393,10 @@ async function memoryView(root, id) {
         const pending = pr.data.memories || [];
         pending.forEach(memoryCached);
         if (pending.length) {
-          above.push(sectionHead("Waiting for your approval", "Memories the agent saved after reading outside content.",
-            h("span", { class: "count" }, String(pending.length), h("span", { class: "sr-only" }, " waiting"))),
-            h("div", { class: "stack" }, ...pending.map((m) => memoryApprovalCard(m, (ok) => { if (ok) load(); }))));
+          above.push(h("div", { class: "stack" },
+            sectionHead("Waiting for your approval", "Memories the agent saved after reading outside content.",
+              h("span", { class: "count" }, String(pending.length), h("span", { class: "sr-only" }, " waiting"))),
+            ...pending.map((m) => memoryApprovalCard(m, (ok) => { if (ok) load(); }))));
         }
       }
     }
