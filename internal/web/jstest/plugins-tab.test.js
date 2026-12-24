@@ -47,14 +47,41 @@ w.confirmDialog = async (title) => { confirms.push(title); return true; };
   must(rows.length === 4, "rows: " + rows.length);
   const [core, opt, avail, ext] = rows.map((r) => r.textContent);
   must(core.includes("Required") && core.includes("Enabled") && core.includes("Kind-a · version 1.0.0"), "core row: " + core);
-  must(!rows[0].querySelector("button") && rows[0].querySelector("a").textContent === "Edit", "required plugin has a remove button");
+  // Every row opens the plugin's own page by click or Enter, like the other
+  // settings tables, and its Actions cell holds one menu and nothing else:
+  // Open details first for an installed plugin, then Install, or Uninstall /
+  // Delete last and confirmed.
+  const menuBtn = (r) => r.querySelector("button[aria-haspopup=menu]");
+  must(rows.every((r) => r.classList.contains("clickable") && r.getAttribute("tabindex") === "0"), "every row is clickable and keyboard-operable");
+  must(rows.every((r) => menuBtn(r) && r.querySelectorAll("button").length === 1), "every row has one menu button and no other buttons");
+  // menuItems opens the row's menu when it is not open yet and lists its items.
+  const menuItems = (r) => {
+    const b = menuBtn(r);
+    if (b.getAttribute("aria-expanded") !== "true") b.click();
+    return [...r.querySelectorAll("[role=menuitem]")].map((x) => x.textContent);
+  };
+  must(menuItems(rows[0]).join() === "Open details", "required plugin's menu holds Open details only, no removal");
   must(opt.includes("Installed") && opt.includes("Disabled") && opt.includes("2 accounts need updates"), "optional row: " + opt);
-  must(rows[1].querySelector("a").getAttribute("aria-label") === "Edit Optional one" && rows[1].querySelector("a").getAttribute("href") === "#/settings/plugins/opt", "edit link");
-  must(rows[1].querySelector("button").textContent === "Uninstall", "official installed needs Uninstall");
+  must(menuBtn(rows[1]).getAttribute("aria-label") === "Actions for Optional one", "optional row menu is labelled");
+  must(menuItems(rows[1]).join() === "Open details,Uninstall", "official installed needs Open details and Uninstall");
   must(avail.includes("Not installed") && !avail.includes("Enabled") && !avail.includes("Disabled"), "available row: " + avail);
-  must(!rows[2].querySelector("a") && rows[2].querySelector("button").textContent === "Install", "available needs Install only");
-  must(ext.includes("third party") && rows[3].querySelector("button").textContent === "Delete", "third party needs Delete");
-  rows[1].querySelector("button").click();
+  must(menuItems(rows[2]).join() === "Install", "available needs Install only, in the menu");
+  must(ext.includes("third party") && menuItems(rows[3]).join() === "Open details,Delete", "third party needs Open details and Delete in the menu");
+  // Clicking a row (on a cell, not its menu button) opens the plugin's page.
+  rows[1].querySelector("td").click();
+  must(w.location.hash === "#/settings/plugins/opt", "row click goes to the plugin page: " + w.location.hash);
+  // The menu button keeps its own activation and does not navigate.
+  menuBtn(rows[1]).click();
+  must(w.location.hash === "#/settings/plugins/opt", "the menu button does not navigate: " + w.location.hash);
+  // Enter on a focused row opens the page too.
+  rows[3].dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  must(w.location.hash === "#/settings/plugins/ext", "Enter on a row goes to the plugin page: " + w.location.hash);
+  // The menu's Open details item goes to the same page.
+  [...rows[1].querySelectorAll("[role=menuitem]")].find((x) => x.textContent === "Open details").click();
+  must(w.location.hash === "#/settings/plugins/opt", "Open details goes to the plugin page: " + w.location.hash);
+  // Uninstall runs from the menu, confirmed.
+  menuItems(rows[1]);
+  [...rows[1].querySelectorAll("[role=menuitem]")].find((x) => x.textContent === "Uninstall").click();
   await wait();
   must(confirms[0] === "Uninstall Optional one?" && sent.includes("DELETE /api/plugins/opt"), "uninstall not confirmed and sent: " + sent);
 
@@ -83,6 +110,6 @@ w.confirmDialog = async (title) => { confirms.push(title); return true; };
   await w.pluginPage(box, "core");
   must(!box.querySelector("button[role=switch]") && !box.querySelector("button.danger") && box.textContent.includes("required"), "required page offers a switch or removal");
   await w.pluginPage(box, "avail");
-  must(box.textContent.includes("not installed") && box.querySelector("a").getAttribute("href") === "#/settings/plugins", "not-installed page");
+  must(box.textContent.includes("Available one is not installed") && box.querySelector("a").getAttribute("href") === "#/settings/plugins", "not-installed page names the plugin");
   console.log("ok");
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -105,7 +105,7 @@ async function searchTab(box) {
       body.push(h("p", { class: "hint" }, "An inference provider does the embedding instead of this computer; its card below shows where the text goes."));
     } else {
       body.push(h("div", { class: "form-grid" }, field("Model", pick.el, m.name + (m.note ? ". " + m.note : ".")), field("Vector size", dimsPick.el, "The default suits most people.")),
-        h("p", { class: "notice info" }, "Embeddings are made on this computer. Your text is never sent to another service for this. Searchable content includes accepted mail; held or rejected mail and plugin settings are excluded. Content is not automatically redacted."));
+        h("p", { class: "notice info" }, "Embeddings are made on this computer and your text is not sent to any service. Accepted mail is searchable; held or rejected mail and plugin settings are not. Content is not automatically redacted."));
     }
     return card({ title: "Search by meaning", hint: "Find passages that mean the same thing, not only ones that share words.", body });
   }
@@ -129,7 +129,7 @@ async function searchTab(box) {
     } else if (size === 0) {
       status = h("div", { class: "status-line" }, pill("Ready", "ok"), h("span", { class: "hint" }, "Engine and model are downloaded and checked."));
     } else {
-      status = [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Until then, search uses keywords only.")),
+      status = [h("div", { class: "status-line" }, pill("Not downloaded", "warn"), h("span", { class: "hint" }, "Search uses keywords only until the download finishes.")),
         d.download && d.download.finished && d.download.error ? h("p", { class: "notice bad", role: "alert" }, "The last download failed: " + d.download.error) : null];
       foot = button("Download (" + searchSize(size) + ")", (e) => act(e.currentTarget, "Starting…", "POST", "/api/embeddings/download", null, "Download started."), "primary");
     }
@@ -139,8 +139,9 @@ async function searchTab(box) {
   }
 
   // indexCard shows progress and the actions on the stored embeddings. The
-  // counts appear once: the status line, the problem notices and the per-source
-  // breakdown. The full counter list stays in the Technical tab's raw data.
+  // counts appear once: the status line and the problem notices. The per-source
+  // breakdown is its own section below (piecesSection). The full counter list
+  // stays in the Technical tab's raw data.
   function indexCard() {
     const done = d.done, total = Math.max(0, d.total - d.skipped);
     const bits = [];
@@ -164,16 +165,6 @@ async function searchTab(box) {
       d.chat_failed ? h("p", { class: "notice warn", role: "status" }, d.chat_failed + (d.chat_failed === 1 ? " chat turn could not be indexed for meaning search." : " chat turns could not be indexed for meaning search.")) : null,
       d.mail_failed ? h("p", { class: "notice warn", role: "status" }, d.mail_failed + " accepted messages could not be indexed. Falco will retry them.") : null,
       d.source_failed > d.mail_failed ? h("p", { class: "notice warn", role: "status" }, "Some Library files could not be extracted. Retry them in Library.") : null];
-    // sourceRows lists every embedding source with its own counts, so sources
-    // like the bundled help center are visible instead of folded into an
-    // aggregate row.
-    const sourceRows = (d.pieces_by_kind || []).map((k) => {
-      let v = k.done + " of " + k.total + " embedded";
-      if (k.pending) v += " · " + k.pending + " waiting";
-      if (k.failed) v += " · " + k.failed + " failed";
-      return [searchSourceLabels[k.kind] || k.kind, v];
-    });
-    if (sourceRows.length) body.push(h("div", {}, h("p", { class: "hint" }, "Pieces by source"), settingsFacts(sourceRows)));
     const clear = button("Clear embeddings", async (e) => {
       if (await confirmDialog("Clear all embeddings?", "This deletes every embedding and builds them again. Your content is not touched. Search uses keywords until the new index is done.", "Clear and rebuild", true)) {
         await act(e.currentTarget, "Clearing…", "POST", "/api/embeddings/clear", null, "Embeddings cleared. Rebuilding.");
@@ -187,12 +178,31 @@ async function searchTab(box) {
     return card({ title: "Indexing", hint: "Progress of the background work. It runs quietly and never blocks the agent.", body, foot });
   }
 
+  // piecesSection breaks the embedded pieces down by source as one neat table
+  // under its own section head, so sources like the bundled help files are
+  // visible instead of folded into an aggregate row. Each fact gets its own
+  // column; the Waiting and Failed columns appear only when a row needs them.
+  // It is null when there is nothing to break down.
+  function piecesSection() {
+    const rows = d.pieces_by_kind || [];
+    if (!rows.length) return null;
+    const cols = [
+      { label: "Source", cls: "main", cell: (k) => searchSourceLabels[k.kind] || k.kind },
+      { label: "Embedded", cls: "num", cell: (k) => k.done + " of " + k.total },
+    ];
+    if (rows.some((k) => k.pending)) cols.push({ label: "Waiting", cls: "num", cell: (k) => String(k.pending || 0) });
+    if (rows.some((k) => k.failed)) cols.push({ label: "Failed", cls: "num", cell: (k) => String(k.failed || 0) });
+    return h("section", { class: "section" },
+      sectionHead("Pieces by source", "How much of each kind of content is embedded for search by meaning."),
+      dataTable(cols, rows, { caption: "Pieces by source", pageSize: SETTINGS_PAGE }));
+  }
+
   // speedCard sets how many processor threads indexing may use.
   function speedCard() {
     const normal = input("number", d.threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
     const rebuild = input("number", d.reindex_threads, { min: "1", max: "64", step: "1", inputmode: "numeric" });
     const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
-    const form = h("form", {}, card({ title: "Speed", hint: "Threads are processor cores. The engine runs at low priority, so fewer is gentler on the computer and more is faster.",
+    const form = h("form", {}, card({ title: "Speed", hint: "How many processor cores indexing may use. It runs at low priority: fewer threads are gentler on the computer, more are faster.",
       body: h("div", { class: "form-grid" }, field("Threads while working normally", normal, "Used for new content and for search questions."), field("Threads while re-indexing", rebuild, "Used after a model change or a rebuild.")),
       foot: save }));
     form.addEventListener("submit", (e) => {
@@ -327,8 +337,11 @@ async function searchTab(box) {
       modelSlot.replaceChildren();
     }
     const is = JSON.stringify([d.enabled, d.paused, d.provider, d.provider_consent_valid, d.engine_ready, model().present, d.engine, d.reindexing, d.done, d.total, d.skipped, d.pending, d.failed, d.chat_pending, d.chat_skipped, d.chat_failed, d.source_pending, d.source_failed, d.source_truncated, d.mail_indexed, d.mail_total, d.mail_failed, d.rate, d.eta_seconds, d.detail, d.last_error, d.pieces_by_kind]);
-    if (is !== indexSig) { indexSig = is; indexSlot.replaceChildren(indexCard()); }
-    const want = [sw, pv, remote() ? null : modelSlot, indexSlot, speedEl].filter(Boolean);
+    if (is !== indexSig) { indexSig = is; fill(indexSlot, indexCard(), piecesSection()); }
+    // The order reads top to bottom: Search by meaning, the model on this
+    // computer, Indexing with its per-source breakdown, Speed, and the optional
+    // embedding provider last.
+    const want = [sw, remote() ? null : modelSlot, indexSlot, speedEl, pv].filter(Boolean);
     if (want.length !== sections.children.length || want.some((el, i) => sections.children[i] !== el)) {
       sections.replaceChildren(...want);
     }

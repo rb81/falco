@@ -73,6 +73,17 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
   check(/Failed/.test(text(fail)) && /404/.test(text(fail)) && fail.querySelector(".notice.bad") && btns(fail).includes("Retry"), "failed shows the reason and Retry");
   check(/Apache-2\.0/.test(text(by("s-none"))) && /100 MB/.test(text(by("s-none"))), "pills and facts line");
 
+  // The tab reads top to bottom in four ordered sections, and each kind's
+  // model cards sit in the slot under their own choice card.
+  const heads = [...box.querySelectorAll(".section-head h2")].map((h) => h.textContent);
+  check(heads.join("|") === "Voice mode|Speech recognition|Text to speech|Online voices", "the sections read in order: " + heads.join("|"));
+  const secOf = (title) => {
+    const h = [...box.querySelectorAll(".section-head h2")].find((x) => x.textContent === title);
+    return h ? h.closest("section.section") : null;
+  };
+  check(secOf("Speech recognition") && /Model s-none/.test(text(secOf("Speech recognition"))) && !/Model t-ready/.test(text(secOf("Speech recognition"))), "speech models sit under Speech recognition");
+  check(secOf("Text to speech") && /Model t-ready/.test(text(secOf("Text to speech"))) && !/Model s-none/.test(text(secOf("Text to speech"))), "voice models sit under Text to speech");
+
   // The choices card offers a preview for the ready voice and queues the chosen models.
   const all = [...box.querySelectorAll("button")];
   const tryBtn = all.find((b) => b.textContent === "Try this voice");
@@ -118,6 +129,7 @@ const text = (el) => el.textContent.replace(/\s+/g, " ");
   const net = w.document.createElement("div");
   await w.voiceTab(net);
   const nc = net.querySelector(".record");
+  check(!nc.closest("form.voice-choices"), "the online voice card's form does not nest inside the choices form");
   check(/Needs setup/.test(text(nc)) && /api\.example\.com/.test(text(nc)) && /The sentences to speak/.test(text(nc)) && /Chat, files and keys/.test(text(nc)), "online voice states what is sent and what is not");
   check(!/Download/.test(text(nc)) && nc.querySelector("input[type=password]").value === "" && nc.querySelector("input[type=checkbox]"), "online voice has no download, an empty key box and an agreement box");
   calls.length = 0;

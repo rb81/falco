@@ -66,24 +66,36 @@ async function pluginRemove(p) {
 
 // pluginsTab lists the plugins in a table. Optional ones can be installed and
 // removed, required ones cannot be removed or switched off, and third-party
-// ones are added from a zip file after a review and deleted from their row. An
-// installed plugin has an Edit link to its own page (pluginPage).
+// ones are added from a zip file after a review and deleted from their row.
+// Clicking a row opens the plugin's own page (pluginPage), like every other
+// settings table; the row's one menu holds Open details first for an installed
+// plugin, then Install, or Uninstall / Delete last and confirmed.
 async function pluginsTab(box) {
   let gone = false;
   const draw = async () => {
     const d = await loadOr(box, "/api/plugins");
     if (!d || gone) return;
-    const act = (p) => [
-      p.installed ? h("a", { class: "btn small ghost", href: PLUGIN_PAGE + encodeURIComponent(p.id), "aria-label": "Edit " + p.name }, "Edit") : null,
-      p.protected ? null : !p.installed ? button("Install", async () => { if (await pluginInstall(p)) draw(); }, "small primary", { "aria-label": "Install " + p.name })
-        : button(p.official ? "Uninstall" : "Delete", async () => { if (await pluginRemove(p)) draw(); }, "small ghost danger", { "aria-label": (p.official ? "Uninstall " : "Delete ") + p.name }),
-    ];
+    // openPlugin navigates to the plugin's own page; every row opens it by
+    // click or Enter, like every other settings table. A plugin that is not
+    // installed has no page of its own yet, and its page says so.
+    const openPlugin = (p) => { location.hash = PLUGIN_PAGE + encodeURIComponent(p.id); };
+    // rowMenu is the one menu of a row, the same shape for native and
+    // third-party plugins: Open details first for an installed plugin (the row
+    // opens the same page), then Install, or Uninstall / Delete last and
+    // confirmed. A plugin that is not installed has no page yet, so its menu
+    // holds Install only.
+    function rowMenu(p) {
+      const items = p.installed ? [{ label: "Open details", icon: "edit", onclick: () => openPlugin(p) }]
+        : [{ label: "Install", icon: "plus", onclick: async () => { if (await pluginInstall(p)) draw(); } }];
+      if (p.installed && !p.protected) items.push({ label: p.official ? "Uninstall" : "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p)) draw(); } });
+      return menuButton("more", "Actions for " + p.name, items);
+    }
     const table = dataTable([
       { label: "Plugin", cls: "main", cell: (p) => [p.name, h("span", { class: "sub" }, pluginSub(p))] },
       { label: "Installed", cell: (p) => [pluginInstalledPill(p), pluginUpdatePill(p)] },
       { label: "Status", cell: (p) => pluginStatusPill(p) },
-      { label: "Actions", cls: "actions", cell: act },
-    ], d.plugins, { caption: "Plugins", pageSize: SETTINGS_PAGE });
+      { label: "Actions", cls: "actions", cell: rowMenu },
+    ], d.plugins, { caption: "Plugins", onOpen: openPlugin, pageSize: SETTINGS_PAGE });
     const file = h("input", { type: "file", accept: ".zip,application/zip", hidden: true, "aria-label": "Plugin zip file" });
     file.addEventListener("change", async () => {
       const f = file.files[0];
@@ -115,9 +127,12 @@ async function pluginPage(box, id) {
   const back = h("a", { class: "back", href: "#/settings/plugins" }, icon("back"), h("span", {}, "All plugins"));
   const [list, pages] = await Promise.all([loadOr(box, "/api/plugins"), api("GET", "/api/adapters")]);
   if (!list) return;
-  const p = list.plugins.find((x) => x.id === id && x.installed);
+  const found = list.plugins.find((x) => x.id === id);
+  const p = found && found.installed ? found : null;
   if (!p) {
-    box.replaceChildren(h("div", { class: "stack-lg" }, back, h("p", { class: "notice warn", role: "status" }, "This plugin is not installed.")));
+    // A row click reaches this page for a plugin that is not installed too;
+    // name it, so the notice is never a dead end without a name.
+    box.replaceChildren(h("div", { class: "stack-lg" }, back, h("p", { class: "notice warn", role: "status" }, (found ? found.name : "This plugin") + " is not installed.")));
     return;
   }
   document.title = p.name + " · Plugins · Settings · Falco";

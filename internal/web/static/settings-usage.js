@@ -10,7 +10,7 @@ function usageCost(x) { return x == null ? "–" : fmtMoney(x); }
 // (the agent's tool calls are not broken down by model, so its table omits it).
 function usageTable(caption, rows, withTools) {
   const cols = [
-    { label: caption.first, cls: "main", cell: (r) => [r.name, r.sub ? h("span", { class: "sub" }, r.sub) : null] },
+    { label: caption.first, cls: "main", cell: (r) => r.name },
     { label: "Calls", cls: "num", cell: (r) => String(r.calls) },
     { label: "Tokens in", cls: "num", cell: (r) => fmtTokens(r.input_tokens) },
     { label: "Tokens out", cls: "num", cell: (r) => fmtTokens(r.output_tokens) },
@@ -34,8 +34,9 @@ async function usageTab(box) {
     ? [usageTable({ first: "Model", text: "Agent usage by model" }, agentRows, false)]
     : [emptyState("chart", "No model calls yet", "The agent's model calls will appear here once it has answered a message.")];
   cards.push(card({ title: "Agent", hint: "The chat agent's own model calls, by model.", body: agentBody }));
+  // A worker is named by its goal; the raw worker id stays out of the table.
   const workerRows = d.workers.map((w) => ({
-    name: w.goal || "Unnamed worker", sub: w.goal ? w.id : null,
+    name: w.goal || "Unnamed worker",
     calls: w.calls, input_tokens: w.input_tokens, output_tokens: w.output_tokens,
     tool_calls: w.tool_calls, cost_usd: w.cost_usd,
   }));
