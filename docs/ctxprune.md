@@ -39,7 +39,10 @@ message first, until the estimate reaches the target:
    message and tool calls are never cut.
 
 Never changed: system messages, the latest user message, and the newest
-`KeepRecent` messages (default 4, widened so a result keeps its call). Everything
+`KeepRecent` messages (default 4, widened so a result keeps its call). The
+runner may raise this floor dynamically when a worker nears its tool-call
+budget, to reserve context room for the wrap-up turn; it never lowers an
+explicitly configured value. Everything
 between them can be pruned, so one long run of tool calls after a single user
 message can still be shortened. Summaries are placed after the latest user
 message. Every

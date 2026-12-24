@@ -63,8 +63,15 @@ type Request struct {
 	SkillPlaceholders []SkillPlaceholder
 	// ToolCallsLeft is how many tool calls the worker may still make.
 	ToolCallsLeft int
-	// WrapUp asks for a final answer now: no tools are offered.
+	// WrapUp asks for a final answer now: only read_result and finish are offered.
 	WrapUp bool
+	// WrapUpReadsLeft is how many read_result calls remain during wrap-up.
+	// Zero means read_result is not offered during wrap-up.
+	WrapUpReadsLeft int
+	// ResultManifest lists the worker's stored results as "id (bytes)" lines,
+	// injected into the context when wrap-up begins so the model knows what
+	// it can still read. Empty when there are no stored results.
+	ResultManifest string
 	// Context is the current date, time and place note, built per request.
 	Context string
 	// WorkerID identifies the worker making the call, for usage accounting.

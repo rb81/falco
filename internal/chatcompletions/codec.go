@@ -593,6 +593,9 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 	if request.Context != "" {
 		body.Messages = append(body.Messages, mk("developer", "current_context", request.Context))
 	}
+	if request.ResultManifest != "" {
+		body.Messages = append(body.Messages, mk("developer", "result_manifest", request.ResultManifest))
+	}
 	goal := mk("user", "worker_goal", definition.Goal)
 	goal.Images = request.Images
 	body.Messages = append(body.Messages, goal,
@@ -772,9 +775,14 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 		}
 		return marshalRequest(body)
 	}
-	if !request.WrapUp {
-		for _, name := range definition.Tools {
-			parameters := json.RawMessage(`{"type":"object","additionalProperties":true}`)
+	// During wrap-up only read_result is offered (when reads remain), so the
+	// model can review its stored findings before handing in a final answer.
+	// All other tools are withheld.
+	for _, name := range definition.Tools {
+		if request.WrapUp && (name != runner.ReadResultTool || request.WrapUpReadsLeft <= 0) {
+			continue
+		}
+		parameters := json.RawMessage(`{"type":"object","additionalProperties":true}`)
 			if schema, ok := request.ToolSchemas[name]; ok && len(schema) <= maxToolSchemaBytes && jsonObject(schema) {
 				parameters = append(json.RawMessage(nil), schema...)
 			}
@@ -794,7 +802,6 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 					Parameters: parameters,
 				},
 			})
-		}
 	}
 	// The finish tool is always offered, even in the wrap-up turn, so the
 	// answer arrives as schema-checked arguments.
@@ -812,6 +819,11 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 // models tend to keep researching until the budget runs out and return nothing.
 func workerBudgetNote(request runner.Request) string {
 	if request.WrapUp {
+		if request.WrapUpReadsLeft > 0 {
+			return "No tool calls or time remain for new research. You can still call read_result to review your " +
+				"stored findings before answering. When you are ready, call finish with your best answer using " +
+				"everything you have gathered, and say plainly what you could not confirm."
+		}
 		return "No tool calls or time remain. Do not call any tool except finish. Using only what you have already gathered, call " +
 			"finish now with your best answer, and say plainly what you could not confirm."
 	}
@@ -1124,6 +1136,7 @@ func messageBuilder(media bool) func(role, name, content string) chatMessage {
 		return textMessage
 	}
 	labels := map[string]string{"worker_goal": "Goal", "worker_instructions": "Instructions", "current_context": "Current context",
+		"result_manifest": "Your stored results (read any with read_result)",
 		"skill_core": "Skill", "skill_preferences": "Skill preferences"}
 	return func(role, name, content string) chatMessage {
 		if role == "developer" {

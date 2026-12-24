@@ -15,7 +15,10 @@ import (
 func TestPruningReplacesOldResultsWithReload(t *testing.T) {
 	ctx := context.Background()
 	ws, rs := stores(t, results.Limits{ChunkBytes: 4096, MaxBytes: 1 << 16})
-	createWorker(t, ws, 10, 10)
+	// A high tool-call budget keeps the dynamic KeepRecent raise (which
+	// applies when the budget is nearly spent) from interfering with this
+	// test's explicit KeepRecent: 2.
+	createWorker(t, ws, 100, 10)
 	turns := 0
 	var last Request
 	model := modelFunc(func(_ context.Context, req Request) (Turn, error) {

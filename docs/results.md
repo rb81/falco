@@ -12,7 +12,8 @@ database through `internal/storage`.
   the chunk setting). Splits prefer line ends and never break a UTF-8 character.
   Changing the size affects only results saved afterwards.
 - **Read:** `Info` gives metadata only. `Read` returns up to 100 chunks from a
-  chunk number.
+  chunk number. `ListForTask` returns up to 50 result summaries (oldest first)
+  for one task, used to build the wrap-up manifest.
 - **Search:** each word in the query is matched literally (all must appear) over
   every chunk. Queries are at most 1024 bytes; pages hold up to 100 chunks.
   `SearchOrigin` restricts results to uploaded documents or other tasks before

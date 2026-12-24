@@ -257,6 +257,28 @@ func (s *Store) Info(ctx context.Context, id string) (Result, error) {
 	return result, nil
 }
 
+// ListForTask returns the metadata of every result a task stored, oldest
+// first, capped at 50 so the manifest stays bounded.
+func (s *Store) ListForTask(ctx context.Context, taskID string) ([]Result, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, tool, created_at, bytes, chunk_count, incomplete, truncated
+		FROM results WHERE task_id = ? ORDER BY created_at LIMIT 50`, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("list results: %w", err)
+	}
+	defer rows.Close()
+	var out []Result
+	for rows.Next() {
+		var r Result
+		var created string
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.Tool, &created, &r.Bytes, &r.ChunkCount, &r.Incomplete, &r.Truncated); err != nil {
+			return nil, fmt.Errorf("scan result: %w", err)
+		}
+		r.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // Read returns a bounded page of chunks, starting at a one-based number.
 func (s *Store) Read(ctx context.Context, id string, start, count int) ([]Chunk, error) {
 	if start < 1 || count < 1 || count > maxPageSize {

@@ -86,7 +86,9 @@ eviction of skill text is separate from the shared message pruning below. See [s
 for setup, reload and revocation semantics.
 
 `SetPruning(ctxprune.Config)` turns on the shared, model-aware pruning
-described in [ctxprune](ctxprune.md). Before each model call the runner prunes its
+described in [ctxprune](ctxprune.md). Workers are configured with `KeepRecent: 8`
+(versus the chat default of 4) so recent tool results stay visible longer
+during multi-step research. Before each model call the runner prunes its
 history and keeps the result as its new history, so memory and cost stay bounded
 however long the run lasts: old tool results with a result ID become reload
 placeholders, `load_skill` results say to call it again, and old arguments are
@@ -173,6 +175,14 @@ progress text, so a worker that used all its calls still returns what it found.
 The same wrap-up happens when less than 45 seconds of the time budget remain
 (a third of the budget if it is under two minutes), and the outcome is then
 `time_limit`.
+
+During wrap-up the worker can still call `read_result` (up to 10 times) to
+re-read stored results without spending tool-call budget, and receives a
+manifest listing its stored results (ID, size, part count, source tool) so it
+can cite specific findings in its summary. To guarantee room for the wrap-up
+turn, the runner raises the pruning keep-recent floor when few calls remain
+(12 when 5 or fewer calls left, 8 when 10 or fewer); this never lowers an
+explicitly configured `KeepRecent`.
 
 A call cut short by a stop, the time limit or a shutdown is not logged as a
 model error. After a shutdown the worker is `failed` with reason

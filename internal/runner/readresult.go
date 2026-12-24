@@ -153,3 +153,20 @@ func (r *Runner) readLibrary(ctx context.Context, workerID, fileID string, start
 	}
 	return text.String() + note + "]", nil
 }
+
+// resultManifest lists every stored result of a worker as one line each, so
+// the model knows what it can still read with read_result during wrap-up.
+// Returns an empty string when the worker has no stored results or the list
+// cannot be read.
+func (r *Runner) resultManifest(ctx context.Context, workerID string) string {
+	list, err := r.results.ListForTask(ctx, workerID)
+	if err != nil || len(list) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Your stored results from this task. Read any of them with read_result:\n")
+	for _, res := range list {
+		fmt.Fprintf(&b, "- %s (%d bytes, %d parts, from %s)\n", res.ID, res.Bytes, res.ChunkCount, res.Tool)
+	}
+	return b.String()
+}

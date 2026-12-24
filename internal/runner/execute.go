@@ -30,6 +30,7 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 	fileIDs, _ := r.workers.AttachmentIDs(ctx, worker.ID)
 	canRead := len(worker.Definition.Tools) > 0 || len(fileIDs) > 0
 	toolFailures := 0
+	wrapUpReads := 0
 	for {
 		guidanceIDs, stopped, err := r.loadGuidance(ctx, worker.ID, &messages, &historyBytes)
 		if err != nil {
@@ -92,7 +93,18 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		}
 		stampRefs(worker.ID, messages, &seq)
 		fixedBytes := len(worker.Definition.Goal) + len(worker.Definition.Instructions)
-		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, fixedBytes)
+		callsLeft := worker.Definition.MaxToolCalls - calls
+		wrapUp := callsLeft <= 0 || timeRunningOut(ctx, worker.Definition.MaxSeconds)
+		// When the budget is nearly spent, keep more recent messages in
+		// context so the model can synthesize from its findings instead of
+		// spending its last calls re-reading pruned results.
+		keepRecent := 0 // zero means "use the configured default"
+		if callsLeft <= 5 {
+			keepRecent = 12
+		} else if callsLeft <= 10 {
+			keepRecent = 8
+		}
+		viewMessages, err := r.pruneMessages(ctx, worker.ID, messages, fixedBytes, keepRecent)
 		if err == nil {
 			// Keep the compacted history, so the next call starts from it and
 			// a long run never reaches the history ceiling.
@@ -114,6 +126,14 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			}
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
 		}
+		// When wrap-up begins, build a manifest of stored results so the
+		// model knows what it can still read with read_result. It is passed
+		// as a separate request field, not as a history message, so pruning
+		// never removes it.
+		manifest := ""
+		if wrapUp && canRead {
+			manifest = r.resultManifest(ctx, worker.ID)
+		}
 		request := Request{
 			Definition: def, Messages: viewMessages,
 			CoreSkillLoading:  r.skills != nil,
@@ -121,8 +141,10 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 			SkillIndex:        append([]SkillIndexEntry(nil), skillIndex...),
 			SkillPlaceholders: append([]SkillPlaceholder(nil), skillState.evicted...),
 			WorkerID:          worker.ID,
-			ToolCallsLeft:     worker.Definition.MaxToolCalls - calls,
-			WrapUp:            calls >= worker.Definition.MaxToolCalls || timeRunningOut(ctx, worker.Definition.MaxSeconds),
+			ToolCallsLeft:     callsLeft,
+			WrapUp:            wrapUp,
+			WrapUpReadsLeft:   maxWrapUpReads - wrapUpReads,
+			ResultManifest:    manifest,
 		}
 		var turn Turn
 		infer := func() error {
@@ -196,7 +218,11 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		if (turn.Call == nil) == (turn.Complete == nil) {
 			return r.failModel(ctx, worker.ID, progress.String(), "model returned an invalid turn", nil)
 		}
-		if request.WrapUp {
+		// During wrap-up, read_result calls are still executed (up to
+		// maxWrapUpReads) so the model can review its stored findings before
+		// answering. Any other tool call, or a completion, goes to wrapUp.
+		wrapUpRead := request.WrapUp && turn.Call != nil && turn.Call.Name == ReadResultTool && canRead && wrapUpReads < maxWrapUpReads
+		if request.WrapUp && !wrapUpRead {
 			return r.wrapUp(ctx, worker.ID, turn, guidanceIDs, progress.String(), calls >= worker.Definition.MaxToolCalls)
 		}
 		if turn.Complete != nil {
@@ -254,7 +280,11 @@ func (r *Runner) execute(ctx context.Context, worker workers.Worker) outcome {
 		if err := r.acknowledgeGuidance(ctx, worker.ID, guidanceIDs); err != nil {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: err}
 		}
-		calls++
+		if wrapUpRead {
+			wrapUpReads++
+		} else {
+			calls++
+		}
 		if logErr := r.recordCallLog(ctx, worker.ID, workers.LogToolCall, call.Name, string(args)); logErr != nil {
 			return outcome{status: workers.Failed, reason: workers.ExecutionError, output: progress.String(), cause: logErr}
 		}
@@ -413,6 +443,11 @@ func expandCallBatch(turn Turn, tools []string, used map[string]struct{}, calls 
 // maxToolFailures is how many tool calls in a row may fail before the worker
 // gives up. Each earlier failure is reported to the model to work around.
 const maxToolFailures = 3
+
+// maxWrapUpReads caps how many read_result calls the model may make during
+// wrap-up, so a model that keeps reading instead of answering cannot loop
+// forever past its tool-call budget.
+const maxWrapUpReads = 10
 
 // toolFailureText is the message the model sees when a tool call fails.
 func toolFailureText(err error) string {

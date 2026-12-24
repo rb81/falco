@@ -305,7 +305,7 @@ func (a *App) applyLimits(ctx context.Context) error {
 	if err := a.Results.SetChunkBytes(chunkTokens(settings.ChunkTokens, min(a.workerWindow(ctx), a.orchestratorWindow(ctx))) * 4); err != nil {
 		return err
 	}
-	if err := a.runner.SetPruning(ctxprune.Config{Policy: policy, Summarizer: a.summarizer, Store: a.summaries}); err != nil {
+	if err := a.runner.SetPruning(ctxprune.Config{Policy: policy, Summarizer: a.summarizer, Store: a.summaries, KeepRecent: 8}); err != nil {
 		return err
 	}
 	ls := loopSettings{

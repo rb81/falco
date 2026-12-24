@@ -72,11 +72,17 @@ func stampRefs(workerID string, messages []Message, seq *int) {
 
 // pruneMessages returns the compacted history, to be used for the next model
 // call and kept as the new history. fixedBytes is the size of the goal and
-// instructions that are sent in addition to messages.
-func (r *Runner) pruneMessages(ctx context.Context, workerID string, messages []Message, fixedBytes int) ([]Message, error) {
+// instructions that are sent in addition to messages. keepRecent raises the
+// configured KeepRecent when larger, so the caller can protect more recent
+// messages when the tool-call budget is nearly spent. It never lowers an
+// explicit setting.
+func (r *Runner) pruneMessages(ctx context.Context, workerID string, messages []Message, fixedBytes int, keepRecent int) ([]Message, error) {
 	cfg := r.pruningConfig()
 	if cfg == nil {
 		return append([]Message(nil), messages...), nil
+	}
+	if keepRecent > cfg.KeepRecent {
+		cfg.KeepRecent = keepRecent
 	}
 	cfg.Policy.WindowTokens -= ctxprune.TokensForBytes(fixedBytes)
 	if cfg.Policy.WindowTokens < 1 {
