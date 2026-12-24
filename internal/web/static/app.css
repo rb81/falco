@@ -104,7 +104,6 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .bulk-actions { display: flex; gap: var(--s3); }
 .bulk-actions .grow { flex: 1; min-height: 36px; }
 .bulk-bar > .btn { align-self: flex-start; }
-.bulk-bar progress { max-width: none; }
 .bulk-fail { margin: 0 var(--s2) var(--s2); }
 .bulk-fail ul { margin: var(--s1) 0 0; padding-left: var(--s4); font-size: var(--t-sm); color: var(--muted); }
 .bulk-top { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
@@ -194,11 +193,13 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
    buttons align with the input, not with the label above it. */
 .field-row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: flex-end; }
 .field-row .field { flex: 1 1 200px; }
-/* Search and filter row above a list. */
-.toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; margin-bottom: var(--s4); }
+/* Search and filter row above a list: one encapsulated well (bordered,
+   raised, rounded) directly under the page head. A toolbar inside a card
+   body stays flat — the card is already the box. */
+.toolbar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; margin-bottom: var(--s4); padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
 .toolbar .grow { flex: 1 1 240px; }
 .toolbar .select { min-width: 200px; }
-.card-body > .toolbar { margin-bottom: 0; }
+.card-body > .toolbar { margin-bottom: 0; padding: 0; background: none; border: 0; }
 .table .select { min-width: 160px; }
 input[type=text], input[type=password], input[type=url], input[type=number], input[type=search], textarea, .select-btn {
   width: 100%; min-height: 36px; padding: 0 var(--s3); border: 1px solid var(--control); border-radius: var(--r-2); background: var(--surface); }
@@ -668,7 +669,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .voice-choices { display: block; }
 .update-slot:empty { display: none; }
 .update-slot ul { margin: var(--s2) 0 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
-progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }
+progress { width: 100%; accent-color: var(--accent); }
 
 /* Library: the drop area above the file list and one search hit. */
 .dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); padding: var(--s4) var(--s5); border: 1px dashed var(--control); border-radius: var(--r-3); background: var(--surface); }
@@ -697,7 +698,6 @@ progress { width: 100%; max-width: 16rem; accent-color: var(--accent); }
 .record.stacked .record-main { flex: 1 1 100%; }
 .record-status { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-2); }
 .record-status p { margin: 0; }
-.record-status progress { max-width: none; }
 .status-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
 .record-pager { border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
 .host-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }

@@ -498,7 +498,9 @@ async function groupDetailView(root, gid, ownerZone) {
   // state stay current. The archived state shows once, as the notice.
   function renderHead() {
     if (!group) { headBox.replaceChildren(); return; }
-    headBox.replaceChildren(
+    // Native replaceChildren renders a null child as the text "null", so the
+    // conditional archived notice is filtered out of the child list instead.
+    headBox.replaceChildren(...[
       pageHead(group.name, group.description || "Tasks in this group.", newBtn),
       sectionHead("Tasks", null, h("div", { class: "row" },
         button("Edit group", async () => { if (await groupDialog(group)) load(); }, "small ghost"),
@@ -507,7 +509,8 @@ async function groupDetailView(root, gid, ownerZone) {
           : button("Archive group", () => archiveRestoreGroup(false), "small ghost danger"))),
       group.archived
         ? h("p", { class: "notice warn" }, "This group is archived: its tasks are hidden from the active list and search. Restore the group to bring everything back; nothing was deleted.")
-        : null);
+        : null,
+    ].filter(Boolean));
   }
 
   // taskActions is the one "more" menu per row — reorder (active tasks only),

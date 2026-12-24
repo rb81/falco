@@ -766,12 +766,17 @@ function coreSections(box, which, actions) {
           if (result.ok) close(true); else previewError.replaceChildren(notice(errMsg(result)));
         };
         const heading = h("h3", { tabindex: "-1" }, "Review the complete replacement");
-        container.replaceChildren(heading, h("p", {}, "Title: " + request.title),
-          scheduleDetails(previewTimer, r.data.schedule),
+        // scheduleDetails returns a list that can hold a null and the reply
+        // line is conditional; native replaceChildren would render both as
+        // text, so the children are spread and filtered first.
+        container.replaceChildren(...[
+          heading, h("p", {}, "Title: " + request.title),
+          ...scheduleDetails(previewTimer, r.data.schedule),
           raw.in_reply_to ? h("p", {}, "Reply to message " + raw.in_reply_to) : null,
           h("p", {}, "Confirming cancels the old schedule and creates this new version."), previewError,
           dialogFoot(button("Back to editing", () => { container.replaceChildren(form); title.focus(); }, "ghost"),
-            button("Confirm replacement", confirm, "primary")));
+            button("Confirm replacement", confirm, "primary")),
+        ].filter(Boolean));
         heading.focus();
       });
       container.append(form);

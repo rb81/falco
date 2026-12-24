@@ -35,6 +35,7 @@ const must = (c, msg) => { if (!c) throw new Error(msg); };
   must(page.querySelector(".page-head h1").textContent === "Memory", "no page head");
   must(page.querySelector("table.table"), "no table");
   must(t.includes("Web tip") && t.includes("Outside content") && t.includes("Approve"), "row is missing parts: " + t);
+  must(t.includes("1 memory is waiting for your approval"), "pending notice missing above the table: " + t);
   must(!t.includes("Suggestions per message") && !t.includes("Suggest memories"), "settings are on the page");
   [...page.querySelectorAll("button")].find((b) => b.textContent === "Approve").click();
   await wait();
@@ -148,6 +149,16 @@ const must = (c, msg) => { if (!c) throw new Error(msg); };
   w.api = async () => ({ ok: true, data: { memories: list, more: true, counts: { active: 40 }, enabled: true, suggestions: 3 } });
   await w.memoryView(long);
   must(long.querySelector(".pager") && !long.querySelector(".pager").hidden && long.textContent.includes("1–25 of 40"), "no pager: " + long.textContent);
+
+  // A pending count of zero shows no notice above the table and never the
+  // text "null" (native replaceChildren used to stringify the null child).
+  list = [mk(30, { status: "active" })];
+  const zeroPending = w.document.createElement("main");
+  w.api = async () => ({ ok: true, data: { memories: list, more: false, counts: { pending: 0, active: 1 }, enabled: true, suggestions: 3 } });
+  await w.memoryView(zeroPending);
+  must(zeroPending.querySelector("table.table"), "pending=0 page lost its table");
+  must(!zeroPending.textContent.includes("null"), "pending=0 renders the text null: " + zeroPending.textContent);
+  must(!zeroPending.textContent.includes("waiting for your approval"), "pending=0 still shows the waiting notice");
 
   // The empty page says so and never shows null.
   const empty = w.document.createElement("main");

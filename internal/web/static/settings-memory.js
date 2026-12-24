@@ -245,7 +245,10 @@ async function memoryView(root) {
     const hasNext = !!r.data.more;
     pages.set(offset / MEMORY_PAGE, (offset + 1) + "–" + (offset + list.length) + (!words && total ? " of " + total : ""), hasNext);
     table.append(pages.el);
-    box.replaceChildren(pending && status !== "pending" ? h("p", { class: "notice warn", role: "status" }, pending + (pending === 1 ? " memory is" : " memories are") + " waiting for your approval. Choose “Waiting for approval” to review.") : null, table);
+    // Native replaceChildren renders a null child as the text "null", so the
+    // conditional notice is filtered out of the child list instead.
+    const kids = [pending && status !== "pending" ? h("p", { class: "notice warn", role: "status" }, pending + (pending === 1 ? " memory is" : " memories are") + " waiting for your approval. Choose “Waiting for approval” to review.") : null, table].filter(Boolean);
+    box.replaceChildren(...kids);
   }
   let pause = null;
   q.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(load, 250); });

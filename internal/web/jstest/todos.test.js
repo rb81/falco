@@ -43,6 +43,8 @@ w.api = async (method, url, body) => {
   if (method === "GET" && url === "/api/todos/groups?limit=50&archived=active") return { ok: true, data: { groups: [groups[0]], total: 1, more: false } };
   if (method === "GET" && url.startsWith("/api/todos/groups/g1/tasks")) return { ok: true, data: { group_id: "g1", tasks, total: 2, more: false } };
   if (method === "GET" && url === "/api/todos/groups/g1") return { ok: true, data: groups[0] };
+  if (method === "GET" && url === "/api/todos/groups/g2") return { ok: true, data: groups[1] };
+  if (method === "GET" && url.startsWith("/api/todos/groups/g2/tasks")) return { ok: true, data: { group_id: "g2", tasks: [], total: 0, more: false } };
   return { ok: true, data: { done: (body && body.ids ? body.ids.length : 0), failed: [] } };
 };
 
@@ -83,6 +85,8 @@ w.api = async (method, url, body) => {
   check(root.querySelector("a.back[href='#/todos']"), "back link above the head");
   check(root.querySelector(".page-head .lede").textContent === "Lisbon", "one-line lede from the group description");
   check(root.querySelector("h2").textContent === "Tasks", "task section head");
+  check(!root.textContent.includes("null"), "active group head renders the text null");
+  check(!text.includes("This group is archived"), "active group shows the archived notice");
   check(text.includes("2 tasks in Trip"), "task count");
   rows = root.querySelectorAll("tbody tr");
   check(rows.length === 2, "one row per task");
@@ -147,6 +151,16 @@ w.api = async (method, url, body) => {
   check(root.querySelectorAll("tbody tr").length === 2, "a failed refresh keeps the last good rows");
   check(!!root.querySelector(".notice.bad") && root.textContent.includes("Retry"), "a failed refresh shows a notice with Retry");
   w.api = goodApi;
+  stop();
+
+  // An archived group's head shows the archived notice once, and no "null"
+  // text (native replaceChildren used to stringify the null child).
+  stop = await w.todosView(root, "g2");
+  text = root.textContent.replace(/\s+/g, " ");
+  check(root.querySelector("h1").textContent === "Old", "archived group name as the page title");
+  check(text.includes("This group is archived"), "archived notice missing from the head");
+  check(!text.includes("null"), "archived group head renders the text null");
+  check(text.includes("Restore group"), "archived group offers Restore in the head");
   stop();
 
   // Open the new-task dialog and check the due preview resolves in the owner zone.
