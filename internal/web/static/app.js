@@ -8,17 +8,42 @@
 
 let leaveView = null; // cleanup for the screen currently shown
 
-const NAV = [
-  { id: "tasks", label: "Tasks", icon: "tasks" },
-  { id: "review", label: "Review", icon: "review" },
-  { id: "contacts", label: "Contacts", icon: "contacts" },
-  { id: "library", label: "Library", icon: "library" },
-  { id: "files", label: "Files", icon: "folder" },
-  { id: "memory", label: "Memory", icon: "archive" },
-  { id: "timers", label: "Timers", icon: "timers" },
-  { id: "todos", label: "To-dos", icon: "checks" },
-  { id: "settings", label: "Settings", icon: "sliders" },
+// NAV_GROUPS is the sidebar rail: destinations grouped under collapsible
+// headers so the list stops growing endlessly. Log out is the last row of
+// System, built in buildShell. The order inside a group is the order shown.
+const NAV_GROUPS = [
+  { id: "work", label: "Work", items: [
+    { id: "tasks", label: "Tasks", icon: "tasks" },
+    { id: "review", label: "Review", icon: "review" },
+    { id: "timers", label: "Timers", icon: "timers" },
+    { id: "todos", label: "To-dos", icon: "checks" },
+  ] },
+  { id: "knowledge", label: "Knowledge", items: [
+    { id: "library", label: "Library", icon: "library" },
+    { id: "files", label: "Files", icon: "folder" },
+    { id: "memory", label: "Memory", icon: "archive" },
+    { id: "contacts", label: "Contacts", icon: "contacts" },
+  ] },
+  { id: "system", label: "System", items: [
+    { id: "settings", label: "Settings", icon: "sliders" },
+  ] },
 ];
+
+// railCollapsed remembers which rail groups the user collapsed; the choice is
+// kept in localStorage so it survives reloads, and every group starts expanded.
+const railCollapsed = new Set(JSON.parse(localStorage.getItem("falco.rail.collapsed") || "[]"));
+
+// setRailGroup expands or collapses one rail group: the header's aria-expanded
+// and chevron follow and the list hides with the hidden attribute, so collapsed
+// links leave the tab order.
+function setRailGroup(head, list, open) {
+  head.setAttribute("aria-expanded", String(open));
+  head.classList.toggle("collapsed", !open);
+  list.hidden = !open;
+  const id = head.dataset.group;
+  if (open) railCollapsed.delete(id); else railCollapsed.add(id);
+  try { localStorage.setItem("falco.rail.collapsed", JSON.stringify([...railCollapsed])); } catch (e) { /* private mode: the session keeps the choice */ }
+}
 
 // setTop fills the top bar: a title, optional action buttons and an optional status.
 function setTop(title, actions, state) {
@@ -158,6 +183,14 @@ async function route() {
     a.classList.toggle("current", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
+  // A route inside a collapsed group opens that group, so the current
+  // destination is never hidden.
+  const current = $("rail-links").querySelector("a.current");
+  const currentList = current && current.closest("ul.rail-links");
+  if (currentList && currentList.hidden) {
+    const head = document.querySelector('.rail-group-head[data-group="' + currentList.dataset.group + '"]');
+    if (head) setRailGroup(head, currentList, true);
+  }
   if (narrow()) setSide(false);
   const main = $("main");
   main.className = "main view-" + id;
@@ -195,10 +228,26 @@ async function route() {
 
 // buildShell fills the sidebar controls once.
 function buildShell() {
-  $("rail-links").replaceChildren(...NAV.map((n) => h("li", {}, h("a", { href: "#/" + n.id, "data-id": n.id, class: "rail-link" }, icon(n.icon), h("span", {}, n.label)))));
-  const out = $("logout");
-  out.replaceChildren(icon("out"), h("span", {}, "Log out"));
-  out.addEventListener("click", async () => { await api("POST", "/api/auth/logout"); showAuth(); });
+  // The rail: one collapsible group per area, Log out last in System. The
+  // wrapper keeps the id rail-links because the activity badges look links up
+  // through it.
+  $("rail-links").replaceChildren(...NAV_GROUPS.map((g) => {
+    const listId = "rail-group-" + g.id;
+    const head = h("button", { type: "button", class: "rail-group-head", "data-group": g.id,
+      "aria-expanded": "true", "aria-controls": listId },
+      h("span", {}, g.label), icon("down"));
+    const items = g.items.map((n) => h("li", {}, h("a", { href: "#/" + n.id, "data-id": n.id, class: "rail-link" }, icon(n.icon), h("span", {}, n.label))));
+    if (g.id === "system") {
+      const out = h("button", { type: "button", id: "logout", class: "rail-link rail-out" });
+      out.replaceChildren(icon("out"), h("span", {}, "Log out"));
+      out.addEventListener("click", async () => { await api("POST", "/api/auth/logout"); showAuth(); });
+      items.push(h("li", {}, out));
+    }
+    const list = h("ul", { id: listId, class: "rail-links", "data-group": g.id }, ...items);
+    head.addEventListener("click", () => setRailGroup(head, list, head.getAttribute("aria-expanded") !== "true"));
+    if (railCollapsed.has(g.id)) setRailGroup(head, list, false);
+    return h("div", { class: "rail-group" }, head, list);
+  }));
   const nc = $("new-chat");
   nc.replaceChildren(icon("plus"), h("span", {}, "New chat"));
   nc.addEventListener("click", () => { Workspaces.takeNext(); if (location.hash === "#/chat" || location.hash === "") route(); else location.hash = "#/chat"; });

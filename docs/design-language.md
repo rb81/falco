@@ -97,6 +97,15 @@ Radii: `--r-1` 4 (tiny chips), `--r-2` 6 (buttons, inputs, menus), `--r-3` 10
 4. **Settings workspace**: opens full-screen as two panes — a navigation rail on
    the left and a content column up to 920 px wide on the right (see Settings
    navigation).
+5. **Sidebar rail**: the app's destinations sit at the bottom of the sidebar in
+   collapsible groups — Work (Tasks, Review, Timers, To-dos), Knowledge
+   (Library, Files, Memory, Contacts), System (Settings, Log out). Each group
+   header is a button with `aria-expanded` and a chevron that turns when
+   collapsed; the choice is remembered in localStorage, and routing into a
+   collapsed group opens it so the current destination is never hidden. Groups
+   keep the list from growing endlessly without hiding destinations behind
+   menus; if the rail ever outgrows the window, whole rarely-used groups move
+   into a single "More" popover, not per-item menus.
 
 ## Toolbars and encapsulation
 

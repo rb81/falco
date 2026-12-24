@@ -361,7 +361,8 @@ by our own small renderer that never produces raw HTML. It is used for both
 your messages and the agent's. Tool requests, results, worker logs and task
 results that are valid JSON are shown indented. Markdown supports tables.
 
-The shell has a sidebar (chat list, Tasks, Settings, log out), a top bar and
+The shell has a sidebar (chat list, then the destinations in collapsible Work,
+Knowledge and System groups — Log out is the last row of System), a top bar and
 the main area. The sidebar collapses on wide screens and is a drawer on narrow
 ones. Each chat has its own address (`#/chat/<id>`). Screens: Chat (stop,
 retry from any message, edit and resend, rename, delete), Tasks, and Settings.
