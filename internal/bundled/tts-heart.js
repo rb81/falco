@@ -2,10 +2,10 @@
 ---
 id: tts-heart
 name: Heart (tiny, fast)
-version: 1.0.4
+version: 1.0.5
 author: Rakan Brahedni
 author_url: https://github.com/rb81
-published: "2026-12-16"
+published: "2026-12-24"
 licence: Apache-2.0
 adapter: voice
 purpose: Speak replies aloud with a tiny open model (a few megabytes) that starts speaking within milliseconds and runs on this device after a one-time download. Text never leaves your browser.

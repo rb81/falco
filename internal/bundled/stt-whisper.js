@@ -2,10 +2,10 @@
 ---
 id: stt-whisper
 name: Whisper (English, small)
-version: 1.0.5
+version: 1.0.6
 author: Rakan Brahedni
 author_url: https://github.com/rb81
-published: "2026-12-16"
+published: "2026-12-24"
 licence: Apache-2.0
 adapter: voice
 purpose: Turn your speech into text with a small open model that runs on this device after a one-time download. Audio never leaves your browser.

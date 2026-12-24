@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"falco/internal/pluginmeta"
@@ -191,5 +192,57 @@ func TestBundledPluginsNameTheirAuthor(t *testing.T) {
 		if m.Author != "Rakan Brahedni" || m.AuthorURL != "https://github.com/rb81" {
 			t.Errorf("%s: author %q, url %q", m.ID, m.Author, m.AuthorURL)
 		}
+	}
+}
+
+// TestCatalogSyncUpgradesChangedBundledPlugin reproduces the startup conflict
+// that a bundled content change without a version bump caused: an older
+// bundled version with a different digest is already installed. Sync must
+// install the new bundled version and move the instances to it, not fail.
+func TestCatalogSyncUpgradesChangedBundledPlugin(t *testing.T) {
+	ctx := context.Background()
+	cat, st := newCatalog(t)
+	idx := -1
+	for i, m := range cat.metas {
+		if m.ID == "mcp" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal("mcp entry missing from the catalog")
+	}
+	e, m := cat.entries[idx], cat.metas[idx]
+	// Install an older version of the same plugin with different content, as
+	// an existing installation would have after the bundled file changed.
+	old := strings.Replace(e.Source, "version: "+m.Version, "version: 0.9.0", 1)
+	if old == e.Source {
+		t.Fatal("version line not found in the bundled source")
+	}
+	oldPlugin, err := st.InstallBuiltInFiles(ctx, old, e.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "mcp-old", PluginID: oldPlugin.ID, PluginVersion: oldPlugin.Version, Name: "Old",
+		Enabled: true, Deletable: true, ApprovePermissions: true,
+		Settings: map[string]any{"server_url": "https://tools.example.com/mcp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Sync installs the bundled version and moves the instance to it.
+	if err := cat.Sync(ctx); err != nil {
+		t.Fatalf("sync with an older installed version: %v", err)
+	}
+	latest, err := st.Latest(ctx, "mcp")
+	if err != nil || latest.Version != m.Version {
+		t.Fatalf("latest = %q, %v; want %q", latest.Version, err, m.Version)
+	}
+	inst, err := st.GetInstance(ctx, "mcp-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.PluginVersion != m.Version {
+		t.Fatalf("instance still on %s, want %s", inst.PluginVersion, m.Version)
 	}
 }

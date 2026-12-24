@@ -2,10 +2,10 @@
 ---
 id: mcp
 name: MCP server
-version: 1.0.2
+version: 1.0.3
 author: Rakan Brahedni
 author_url: https://github.com/rb81
-published: "2026-12-16"
+published: "2026-12-24"
 licence: Apache-2.0
 adapter: mcp
 purpose: Discover and call tools on a remote MCP server over Streamable HTTP.

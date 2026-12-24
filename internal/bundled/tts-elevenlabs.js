@@ -2,10 +2,10 @@
 ---
 id: tts-elevenlabs
 name: ElevenLabs (online)
-version: 1.1.5
+version: 1.1.6
 author: Rakan Brahedni
 author_url: https://github.com/rb81
-published: "2026-12-16"
+published: "2026-12-24"
 licence: Apache-2.0
 adapter: voice
 purpose: Speak replies aloud with natural ElevenLabs voices that understand tone tags such as [laughs]. Only the short spoken text is sent to ElevenLabs; it needs your own ElevenLabs API key.

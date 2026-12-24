@@ -2,10 +2,10 @@
 ---
 id: tts-kokoro
 name: Kokoro (open voice)
-version: 1.0.3
+version: 1.0.4
 author: Rakan Brahedni
 author_url: https://github.com/rb81
-published: "2026-12-16"
+published: "2026-12-24"
 licence: Apache-2.0
 adapter: voice
 purpose: Speak replies aloud with a small open model that runs on this device after a one-time download. Text never leaves your browser.
