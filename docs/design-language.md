@@ -23,7 +23,10 @@ Read these first; the sections below give the detail.
 11. **A new settings tab needs a new icon** in `ICONS` (`ui.js`).
 12. **Human words, not machine values:** enums, IDs, raw timestamps and hashes stay out of user-facing copy; facts go in `settingsFacts`, never dot-joined lines.
 13. **Refreshing pages update in place** — open tabs, focus and scroll survive; a failed poll shows a notice with Retry.
-14. **Change the language, change this document.**
+14. **Lists open details pages, not modals.** A collection is one neat table under one encapsulated toolbar; clicking a row opens a details page (`#/path/<id>`) with a back link. Modals are only for confirmations, one-field prompts and small choices.
+15. **One search per page.** Scope is chosen with checkboxes or filters inside the toolbar, never with a second search box.
+16. **Row actions follow one order:** the one or two most common safe actions sit in the row as icon buttons; everything else lives in the row's `...` menu, safest first, destructive last; Delete is always the last menu item and is always confirmed.
+17. **Change the language, change this document.**
 
 ## Identity
 
@@ -80,10 +83,26 @@ Radii: `--r-1` 4 (tiny chips), `--r-2` 6 (buttons, inputs, menus), `--r-3` 10
 
 1. **Page head** (`pageHead(title, lede, action)`): title (`--t-lg`) left,
    the page's one main action right, a one-line lede below. Nothing else sits
-   above the content.
+   above the content. The lede wraps at 64ch on purpose — a comfortable
+   measure for reading — so keep lede copy to one sentence that usually fits
+   one line; this wrap is deliberate and documented, not a bug.
 2. **Content**: a column at most 960 px wide, sections 24 apart.
 3. **Section**: an optional section head (`--t-md` title, hint, action right)
-   followed by a card or table.
+   followed by a card or table. A count of items belongs in the section head
+   as a neutral `.count` badge, never as floating text.
+
+## Toolbars and encapsulation
+
+Every search, filter and navigation aid sits in an **encapsulated toolbar**:
+one bordered, raised well (`.toolbar` carries the border, `--raised`
+background, `--r-3` radius and padding) directly under the page head and above
+the list it controls. The same component is used on every page — Tasks,
+Library, Files, Memory, To-dos, Review, Settings lists — so a search box never
+floats as bare text on one page and sits in a well on another. Breadcrumbs
+(the Files page folder path) get their own encapsulated bar in the same style.
+A page has exactly one toolbar and one search box; what the search covers is
+chosen with checkboxes or selects inside that toolbar ("include…"), never with
+a second search box elsewhere on the page.
 
 ## Popups and menus
 
@@ -221,6 +240,49 @@ Buttons: **primary** (ink) is the one main action per card or page;
 **danger** is red text and is confirmed when it cannot be undone. One primary
 per card.
 
+## Lists and details pages
+
+The standard shape for every collection page (Tasks, Timers, Memory, To-dos,
+Library, Files, worker presets, tool servers, channel and calendar accounts,
+skills, card templates):
+
+1. **Page head** — title, one-line lede, one main action (usually "Add…").
+2. **One encapsulated toolbar** — the page's single search box plus its
+   filters (see Toolbars and encapsulation).
+3. **One neat table** — human-readable columns only: the name first (600,
+   with at most one `.sub` line), then the key facts that are immediately
+   useful, a status pill, then the row's common actions (see Row actions).
+   No raw IDs, no empty columns, no column whose header word is repeated in
+   every cell.
+4. **A details page per record** — clicking the row (or its name) opens
+   `#/path/<id>`: a back link, the record's name as the `h1`, its facts in
+   `settingsFacts`, its full text, and its actions — destructive ones far
+   left, ghost danger, confirmed. Editing happens on that page (or a small
+   dialog from it), never in a cramped modal.
+
+A modal is only for confirmations, one-field prompts and small choices. Any
+form with more than about four fields, and any record view, is a page. When a
+record's details are short enough to fit one card, a card per record
+(`recordCard`) is also acceptable instead of table-plus-page — but never a
+wide table inside a modal.
+
+## Row actions: menus, icons and text
+
+One consistent approach everywhere:
+
+- **In the row (table column):** only the one or two most common, safe
+  actions, as `iconButton`s with tooltips and accessible names (open, edit).
+  Destructive actions never appear as bare row icons — they live in the menu
+  or on the details page, so they cannot be clicked by accident.
+- **The `...` menu (`menuButton`)** is the standard home for every other row
+  action. Items are ordered safest and most common first, destructive last;
+  **Delete is always the last item** and always confirmed. Move operations
+  come before Delete.
+- **Text buttons** are for page-level and card-foot actions, not for
+  per-row repetition.
+- The same action looks the same on every page: same icon, same menu position,
+  same words.
+
 ## Lists and tables
 
 **Tag chips** (`.tag-chips` with `.tag-chip`, and `.global` for the Global one) show which scopes an object belongs to, inside a table cell. They are static, use only tokens and never carry meaning by colour alone. Changing them opens a dialog with a labelled `fieldset` of checkboxes.
@@ -281,6 +343,22 @@ dismiss button. `ok` and `info` fade after 5 s (hover or focus keeps them);
 rely on a toast alone: `failIn(slot, msg)` in `settings-common.js` shows the
 inline notice and the toast together — use it (or the equivalent inline notice)
 for every failed action, and say what failed in words a person understands.
+
+**Where notices sit, and how long they stay:**
+
+- A notice that describes the **page** (why a feature is off, what a page is
+  for) sits directly under the page head, above the toolbar.
+- A notice that describes the **list** (items waiting, a filter's effect)
+  sits directly above the list, below the toolbar — never floating between
+  other elements.
+- A notice about **one record or one action** sits inside that record's card
+  or next to its control, and clears on the next successful action.
+- State notices (`info`, `warn`) are persistent while the state lasts — they
+  are not dismissible, because they describe reality, not a message. Only
+  toasts are transient. Never render a bare `null` or empty notice: build
+  child lists with `h()`/`fill()` (which skip nulls) or filter before
+  calling native `replaceChildren`, which stringifies null into the text
+  "null".
 
 ## Copy
 
