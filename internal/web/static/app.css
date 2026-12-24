@@ -200,6 +200,10 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .toolbar .grow { flex: 1 1 240px; }
 .toolbar .select { min-width: 200px; }
 .card-body > .toolbar { margin-bottom: 0; padding: 0; background: none; border: 0; }
+/* The Files page folder path: its own encapsulated bar in the same well style
+   as .toolbar. It sits inside the list's stack, so the stack's gap spaces it
+   and it carries no margin of its own. */
+.crumbs { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; padding: var(--s3) var(--s4); background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
 .table .select { min-width: 160px; }
 input[type=text], input[type=password], input[type=url], input[type=number], input[type=search], textarea, .select-btn {
   width: 100%; min-height: 36px; padding: 0 var(--s3); border: 1px solid var(--control); border-radius: var(--r-2); background: var(--surface); }

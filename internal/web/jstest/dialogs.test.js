@@ -146,6 +146,13 @@ function currentDialog(label) {
   ctx.errorNote = (message) => ctx.h("p", {}, message);
   ctx.failIn = (slot, message) => ctx.setSlot(slot, ctx.errorNote(message));
   ctx.toast = () => {};
+  // menuButton stub: the real one needs the popup module and a live DOM, which
+  // this stub document does not have (popup.test.js and the jsdom tests cover
+  // it). It renders the trigger and one button per item, so the tests below
+  // press the same actions a row menu offers.
+  ctx.menuButton = (iconName, label, items) => ctx.h("span", { class: "menu-wrap" },
+    ctx.h("button", { type: "button", "aria-haspopup": "menu", "aria-label": label }),
+    items.map((item) => ctx.h("button", { type: "button", role: "menuitem", class: item.danger ? "danger" : "", onclick: item.onclick }, item.label)));
   ctx.api = async (method, url, body) => {
     if (url === "/api/file-accounts") return { ok: true, data: { "file-accounts": [{ id: "one", name: "One", enabled: true, access, owner_upload_available: uploadAvailable }] } };
     if (method === "GET" && url.includes("/browse?")) {
@@ -165,20 +172,32 @@ function currentDialog(label) {
     return { ok: true, data: {} };
   };
   const tick = () => new Promise((resolve) => setImmediate(resolve));
+  // rowMenu returns the action items of the menu of the row holding `name`;
+  // the stubbed menuButton renders each item as a button with role="menuitem".
+  const rowMenu = (root, name) => {
+    const row = elements(root, "tr").find((tr) => text(tr).includes(name));
+    assert.ok(row, "missing row: " + name);
+    return buttons(row).filter((button) => button.attributes.role === "menuitem");
+  };
+  const rowItem = (root, name, label) => {
+    const found = rowMenu(root, name).find((button) => text(button) === label);
+    assert.ok(found, "missing menu item " + label + " for " + name);
+    return found;
+  };
   for (const [level, moveShown, deleteShown] of [["read", false, false], ["read_write", true, false], ["full", true, true]]) {
     access = level;
     const view = ctx.h("div", {});
     await ctx.filesView(view);
     await tick();
-    const labels = buttons(view).map((button) => text(button));
-    assert.equal(labels.includes("Move or rename"), moveShown, level + " move access");
-    assert.equal(labels.includes("Delete"), deleteShown, level + " delete access");
-    const actions = buttons(view).map((button) => button.attributes["aria-label"]);
+    // One menu per file row: Download always, Move or rename and Delete only
+    // when the account allows them, Delete last.
+    const expected = ["Download"].concat(moveShown ? ["Move or rename…"] : [], deleteShown ? ["Delete"] : []);
+    assert.deepEqual(rowMenu(view, "Note").map((button) => text(button)), expected, level + " row menu");
     for (const name of ["Unverified", "Missing status"]) {
-      assert.ok(actions.includes("Download " + name), level + " still offers download");
-      assert.ok(!actions.includes("Move or rename " + name), level + " hides unsafe move");
-      assert.ok(!actions.includes("Delete " + name), level + " hides unsafe delete");
+      assert.deepEqual(rowMenu(view, name).map((button) => text(button)), ["Download"], level + " hides unsafe actions for " + name);
     }
+    const triggers = buttons(view).filter((button) => button.attributes["aria-haspopup"] === "menu").map((button) => button.attributes["aria-label"]);
+    assert.ok(triggers.includes("Actions for Note"), level + " names the row menu for screen readers");
     if (moveShown) assert.ok(text(view).includes("Move and delete unavailable: file version unknown"), "unavailable file actions are explained");
   }
   uploadAvailable = false;
@@ -191,14 +210,16 @@ function currentDialog(label) {
   const view = ctx.h("div", {});
   await ctx.filesView(view);
   await tick();
+  const crumbBar = elements(view, "nav").find((nav) => nav.attributes["aria-label"] === "Folder breadcrumb");
+  assert.ok(crumbBar && crumbBar.className === "crumbs", "the folder path is its own encapsulated bar");
   const downloads = [];
   ctx.fetch = async (url) => { downloads.push(url); return { ok: true, blob: async () => ({}) }; };
   ctx.URL = { createObjectURL: () => "blob:test", revokeObjectURL: () => {} };
   ctx.setTimeout = (fn) => fn();
-  const downloadUnverified = buttons(view).find((button) => button.attributes["aria-label"] === "Download Unverified");
+  const downloadUnverified = rowItem(view, "Unverified", "Download");
   await downloadUnverified.click();
   assert.deepEqual(downloads, ["/api/owner-files/one/download/file2"], "unversioned files can still be downloaded");
-  pending = labelled(view, "Move or rename").click();
+  pending = rowItem(view, "Note", "Move or rename…").click();
   await tick();
   let dialog = document.body.children.at(-1);
   labelled(dialog, "Folder").click();
@@ -216,16 +237,16 @@ function currentDialog(label) {
   assert.equal(mutations.at(-1).body.destination_folder_id, "folder2");
   assert.equal(mutations.at(-1).body.name, "renamed.txt");
 
-  pending = labelled(view, "Delete").click();
+  pending = rowItem(view, "Note", "Delete").click();
   currentDialog("Delete file").cancel.click();
   await pending;
   assert.ok(!mutations.some((call) => call.url.includes("/delete/")));
-  pending = labelled(view, "Delete").click();
+  pending = rowItem(view, "Note", "Delete").click();
   currentDialog("Delete file").confirm.click();
   await pending;
   assert.ok(text(view).includes("Delete unavailable"), "delete error stays inline");
   failedDelete = false;
-  pending = labelled(view, "Delete").click();
+  pending = rowItem(view, "Note", "Delete").click();
   currentDialog("Delete file").confirm.click();
   await pending;
   assert.equal(mutations.at(-1).url, "/api/owner-files/one/delete/file1");

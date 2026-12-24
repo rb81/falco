@@ -1,4 +1,8 @@
-// Falco web UI: owner file browsing for remote file accounts.
+// Falco web UI: owner file browsing for remote file accounts. The folder path
+// is its own encapsulated bar above the list, in the same well style as the
+// toolbar, and each file row carries one actions menu like the Library's:
+// Download, Move or rename when the account allows it, Delete last and
+// confirmed. Components and spacing follow docs/design-language.md.
 "use strict";
 
 // FILES_PAGE is how many entries one browse page holds.
@@ -187,6 +191,16 @@ async function filesView(root) {
     setSlot(notice);
   }
 
+  // fileMenu builds the one actions menu of a file row, as the Library does:
+  // Download first, Move or rename when the account allows it, and Delete
+  // last, confirmed. Folders open from their name, so they get no menu.
+  function fileMenu(item) {
+    const items = [{ label: "Download", onclick: () => download(item) }];
+    if (canWrite && item.mutation_available === true) items.push({ label: "Move or rename…", onclick: () => move(item) });
+    if (canDelete && item.mutation_available === true) items.push({ label: "Delete", danger: true, onclick: () => deleteFile(item) });
+    return menuButton("more", "Actions for " + item.name, items);
+  }
+
   // browse loads a page and preserves the selected account on errors.
   async function browse() {
     const token = ++generation;
@@ -230,11 +244,7 @@ async function filesView(root) {
         : [item.name, canWrite && item.mutation_available !== true ? h("span", { class: "sub" }, "Move and delete unavailable: file version unknown.") : null] },
       { label: "Type", cell: (item) => item.kind === "folder" ? "Folder" : "File" },
       { label: "Size", cls: "num", cell: (item) => item.size == null ? "Not reported" : ownerFileSize(item.size) },
-      { label: "Actions", cls: "actions", cell: (item) => item.kind === "file" ? [
-        button("Download", () => download(item), "small ghost", { "aria-label": "Download " + item.name }),
-        canWrite && item.mutation_available === true ? button("Move or rename", () => move(item), "small ghost", { "aria-label": "Move or rename " + item.name }) : null,
-        canDelete && item.mutation_available === true ? button("Delete", () => deleteFile(item), "small ghost danger", { "aria-label": "Delete " + item.name }) : null,
-      ] : null },
+      { label: "Actions", cls: "actions", cell: (item) => item.kind === "file" ? fileMenu(item) : null },
     ], entries, { caption: "Files in this folder" }) : emptyCard("folder", "No files in this folder",
       canUpload ? "Files you upload appear here." : "Files in this folder will appear here.",
       canUpload ? button("Upload file", () => picker.click(), "primary") : null);
@@ -242,8 +252,12 @@ async function filesView(root) {
     const from = page * FILES_PAGE;
     pager.set(page, entries.length ? (from + 1) + "–" + (from + entries.length) : "0 files", !!nextCursor);
     const heading = h("h2", { tabindex: "-1" }, "Folder contents");
-    contents.replaceChildren(h("nav", { class: "row", "aria-label": "Folder breadcrumb" }, trail),
-      heading, rows, pager.el);
+    // The pager is the table's footer: it sits inside the table's border, as
+    // on the Library page, never as a bare row floating below it. An empty
+    // folder keeps it beside the empty state (hidden unless a next page exists).
+    const parts = [h("nav", { class: "crumbs", "aria-label": "Folder breadcrumb" }, trail), heading, rows];
+    if (entries.length) rows.append(pager.el); else parts.push(pager.el);
+    contents.replaceChildren(...parts);
     if (focusList) { focusList = false; heading.focus(); }
   }
 

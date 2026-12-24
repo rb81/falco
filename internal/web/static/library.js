@@ -4,10 +4,11 @@
 // on a small line underneath, its status, its size, where it is used (read-only
 // chips) and one menu holding all its actions. A drop zone adds files, a search
 // card looks through all files by keyword or meaning, and the Files section
-// keeps only the count in its head, shows the quota as facts above the table
-// and pages the list one server page at a time. libTable, libNotices, libTags
-// and libUploaded are shared with the workspace settings, which lists one
-// workspace's files. Components and spacing follow docs/design-language.md.
+// keeps the count as a neutral badge in its head, shows the quota as facts
+// above the table and pages the list one server page at a time. libTable,
+// libNotices, libTags and libUploaded are shared with the workspace settings,
+// which lists one workspace's files. Components and spacing follow
+// docs/design-language.md.
 "use strict";
 
 // LIB_STATUS gives each file status its pill colour, its word and what the
@@ -178,6 +179,16 @@ function libTable(files, opts) {
   return dataTable(cols, files, { caption: "Library files" });
 }
 
+// libFilesHead draws the Files section head: the title with the number of
+// files as a neutral .count badge beside it. The word "file" is screen-reader
+// only, so the count never floats as bare text next to the heading.
+function libFilesHead(total) {
+  const head = sectionHead("Files");
+  head.querySelector("h2").append(h("span", { class: "count" },
+    total.toLocaleString(), h("span", { class: "sr-only" }, total === 1 ? " file" : " files")));
+  return head;
+}
+
 // libraryView draws the page and keeps the list fresh while it is open. It
 // returns a cleanup function that stops the refresh.
 async function libraryView(root) {
@@ -293,8 +304,7 @@ async function libraryView(root) {
   // drawList draws the Files heading with the count, the quota facts, at most
   // one notice about problem files and the table of files, or the empty state.
   function drawList() {
-    const count = data.files_total === 1 ? "1 file" : data.files_total.toLocaleString() + " files";
-    filesHead.replaceWith(filesHead = sectionHead("Files", count));
+    filesHead.replaceWith(filesHead = libFilesHead(data.files_total));
     if (!data.files.length) {
       filesBox.replaceChildren(emptyCard("library", "No files yet", "Files you add appear here, with whether they are ready to search.", null));
       return;
