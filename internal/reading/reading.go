@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -42,6 +43,9 @@ const (
 	DefaultMaxReadBytes = 128 << 10
 	// MaxReadParts bounds the parts one read operation returns.
 	MaxReadParts = 16
+	// MaxRedirects bounds the redirect hops one fetch follows. Every hop is
+	// grant-checked and egress-vetted like the first request.
+	MaxRedirects = 5
 )
 
 // Fixed plugin operations. The adapter calls these on the plugin; their names
@@ -69,8 +73,10 @@ var (
 	ErrNoGrant = errors.New("reading: address needs the owner's approval")
 	// ErrTooLarge means the page or the reply exceeds its byte limit.
 	ErrTooLarge = errors.New("reading: too large")
-	// ErrRedirect means the server answered with a redirect, which is never followed.
-	ErrRedirect = errors.New("reading: the server redirected; approve the new address instead")
+	// ErrRedirect means a redirect could not be followed: too many hops or an
+	// unresolvable target. A redirect to an address without a grant is not
+	// this error — it records an approval request for the target instead.
+	ErrRedirect = errors.New("reading: redirect could not be followed")
 	// ErrFetch means the request could not be made or the server failed.
 	ErrFetch = errors.New("reading: fetch failed")
 	// ErrUnsupported means the reply is not readable text.
@@ -279,6 +285,10 @@ func (c *Client) resolveInstance(ctx context.Context, instanceID string) (plugin
 // Fetch reads one address through an instance: it checks the grant, fetches
 // through the egress layer and runs the plugin's fetch operation. An address
 // without a grant records a pending request and returns an ApprovalNeededError.
+// Redirects are followed hop by hop: each target is normalized and
+// grant-checked like the first address, so a redirect within an approved host
+// follows automatically while a redirect to a new address records an approval
+// request for that target and stops.
 func (c *Client) Fetch(ctx context.Context, instanceID, rawURL string) (FetchResult, error) {
 	inst, err := c.resolveInstance(ctx, instanceID)
 	if err != nil {
@@ -288,60 +298,88 @@ func (c *Client) Fetch(ctx context.Context, instanceID, rawURL string) (FetchRes
 	if err != nil {
 		return FetchResult{}, fmt.Errorf("%w: %v", ErrInvalidURL, err)
 	}
-	if _, ok, err := c.checkGrant(ctx, inst.ID, u); err != nil {
-		return FetchResult{}, err
-	} else if !ok {
-		req, rerr := c.requestApproval(ctx, inst.ID, u)
-		if rerr != nil {
-			return FetchResult{}, rerr
+	for hops := 0; ; hops++ {
+		if hops > MaxRedirects {
+			return FetchResult{}, fmt.Errorf("%w: more than %d redirects", ErrRedirect, MaxRedirects)
 		}
-		return FetchResult{}, &ApprovalNeededError{URL: u.String(), Host: u.Host, Port: u.Port, RequestID: req.ID}
+		if _, ok, err := c.checkGrant(ctx, inst.ID, u); err != nil {
+			return FetchResult{}, err
+		} else if !ok {
+			req, rerr := c.requestApproval(ctx, inst.ID, u)
+			if rerr != nil {
+				return FetchResult{}, rerr
+			}
+			return FetchResult{}, &ApprovalNeededError{URL: u.String(), Host: u.Host, Port: u.Port, RequestID: req.ID}
+		}
+		resp, err := c.fetchURL(ctx, inst, u)
+		var redirect *RedirectError
+		if errors.As(err, &redirect) {
+			next, nerr := NormalizeURL(resolveRedirect(u, redirect.Location), inst.ApprovedHTTPInsecure)
+			if nerr != nil {
+				return FetchResult{}, fmt.Errorf("%w: redirect target: %v", ErrRedirect, nerr)
+			}
+			u = next
+			continue
+		}
+		if err != nil {
+			return FetchResult{}, err
+		}
+		if resp.Status < 200 || resp.Status > 299 {
+			return FetchResult{}, fmt.Errorf("%w: the server answered status %d", ErrFetch, resp.Status)
+		}
+		if len(resp.Body) > c.opts.MaxFetchBytes {
+			return FetchResult{}, fmt.Errorf("%w: the page is larger than %d bytes", ErrTooLarge, c.opts.MaxFetchBytes)
+		}
+		if !utf8.Valid(resp.Body) {
+			return FetchResult{}, fmt.Errorf("%w: the reply is not valid text", ErrUnsupported)
+		}
+		if !readableContentType(resp.ContentType) {
+			return FetchResult{}, fmt.Errorf("%w: content type %q is not readable text", ErrUnsupported, contentTypeBase(resp.ContentType))
+		}
+		out, err := c.invoke(ctx, inst, OpFetch, map[string]any{
+			"url":          u.String(),
+			"status":       resp.Status,
+			"content_type": contentTypeBase(resp.ContentType),
+			"body":         string(resp.Body),
+		})
+		if err != nil {
+			return FetchResult{}, err
+		}
+		var parsed struct {
+			ID      string `json:"id"`
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			Chars   int    `json:"chars"`
+			Parts   int    `json:"parts"`
+			Excerpt string `json:"excerpt"`
+		}
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			return FetchResult{}, fmt.Errorf("%w: malformed fetch reply", ErrPlugin)
+		}
+		if parsed.ID == "" || len(parsed.ID) > 256 || len(parsed.Title) > 500 || len(parsed.Excerpt) > 4000 ||
+			parsed.Parts < 1 || parsed.Parts > 10000 || parsed.Chars < 0 {
+			return FetchResult{}, fmt.Errorf("%w: fetch reply breaks the output contract", ErrPlugin)
+		}
+		return FetchResult{
+			InstanceID: inst.ID, InstanceName: inst.Name,
+			ID: parsed.ID, Title: parsed.Title, URL: parsed.URL,
+			Chars: parsed.Chars, Parts: parsed.Parts, Excerpt: parsed.Excerpt,
+		}, nil
 	}
-	resp, err := c.fetchURL(ctx, inst, u)
+}
+
+// resolveRedirect resolves a redirect Location against the address that
+// produced it, so relative locations ("/page", "../x") work.
+func resolveRedirect(base canonicalURL, location string) string {
+	b, err := url.Parse(base.String())
 	if err != nil {
-		return FetchResult{}, err
+		return location
 	}
-	if resp.Status < 200 || resp.Status > 299 {
-		return FetchResult{}, fmt.Errorf("%w: the server answered status %d", ErrFetch, resp.Status)
-	}
-	if len(resp.Body) > c.opts.MaxFetchBytes {
-		return FetchResult{}, fmt.Errorf("%w: the page is larger than %d bytes", ErrTooLarge, c.opts.MaxFetchBytes)
-	}
-	if !utf8.Valid(resp.Body) {
-		return FetchResult{}, fmt.Errorf("%w: the reply is not valid text", ErrUnsupported)
-	}
-	if !readableContentType(resp.ContentType) {
-		return FetchResult{}, fmt.Errorf("%w: content type %q is not readable text", ErrUnsupported, contentTypeBase(resp.ContentType))
-	}
-	out, err := c.invoke(ctx, inst, OpFetch, map[string]any{
-		"url":          u.String(),
-		"status":       resp.Status,
-		"content_type": contentTypeBase(resp.ContentType),
-		"body":         string(resp.Body),
-	})
+	ref, err := url.Parse(location)
 	if err != nil {
-		return FetchResult{}, err
+		return location
 	}
-	var parsed struct {
-		ID      string `json:"id"`
-		Title   string `json:"title"`
-		URL     string `json:"url"`
-		Chars   int    `json:"chars"`
-		Parts   int    `json:"parts"`
-		Excerpt string `json:"excerpt"`
-	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		return FetchResult{}, fmt.Errorf("%w: malformed fetch reply", ErrPlugin)
-	}
-	if parsed.ID == "" || len(parsed.ID) > 256 || len(parsed.Title) > 500 || len(parsed.Excerpt) > 4000 ||
-		parsed.Parts < 1 || parsed.Parts > 10000 || parsed.Chars < 0 {
-		return FetchResult{}, fmt.Errorf("%w: fetch reply breaks the output contract", ErrPlugin)
-	}
-	return FetchResult{
-		InstanceID: inst.ID, InstanceName: inst.Name,
-		ID: parsed.ID, Title: parsed.Title, URL: parsed.URL,
-		Chars: parsed.Chars, Parts: parsed.Parts, Excerpt: parsed.Excerpt,
-	}, nil
+	return b.ResolveReference(ref).String()
 }
 
 // Read returns whole stored parts of one page, within the adapter's byte

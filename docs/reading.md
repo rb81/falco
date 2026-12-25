@@ -43,8 +43,11 @@ addresses are listed and revocable on the Web reading page
 
 Plain HTTP and private/loopback addresses stay refused unless the instance's
 network opt-ins allow them, exactly as for other adapters. Redirects are
-never followed: the agent gets the target address and can ask for it to be
-approved instead.
+followed hop by hop (at most 5): each target is normalized and grant-checked
+like the first address, so a redirect within an approved host follows
+automatically, while a redirect to a new address records an approval request
+for that target and stops. Scheme changes (http↔https) are separate grants
+and need approval too. Every hop goes through egress vetting.
 
 ## Agent tools
 

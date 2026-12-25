@@ -485,9 +485,6 @@ func TestFetchErrors(t *testing.T) {
 		{"invalid utf-8", func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
 			return FetchResponse{Status: 200, ContentType: "text/html", Body: []byte{0xff, 0xfe}}, nil
 		}, "https://example.com/a", ErrUnsupported},
-		{"redirect", func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
-			return FetchResponse{}, &RedirectError{Location: "https://example.com/new"}
-		}, "https://example.com/a", ErrRedirect},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -545,9 +542,10 @@ func TestResolveInstance(t *testing.T) {
 	}
 }
 
-// TestFetchThroughEgress runs one fetch through the real egress layer against
-// a loopback server (the instance opts into private addresses and plain
-// http), including a redirect, which is refused and never followed.
+// TestFetchThroughEgress runs fetches through the real egress layer against
+// loopback servers (the instance opts into private addresses and plain
+// http): a plain fetch, a same-host redirect that follows, and a cross-host
+// redirect that needs the target approved first.
 func TestFetchThroughEgress(t *testing.T) {
 	ctx := context.Background()
 	mux := http.NewServeMux()
@@ -575,14 +573,46 @@ func TestFetchThroughEgress(t *testing.T) {
 	if !strings.Contains(res.Excerpt, "Hello from the real egress path") {
 		t.Fatalf("egress fetch result: %+v", res)
 	}
-	// A redirect is refused with its target, never followed.
-	_, err = f.client.Fetch(ctx, "", srv.URL+"/redir")
-	if !errors.Is(err, ErrRedirect) {
-		t.Fatalf("redirect: %v", err)
+	// A same-host redirect is followed within the host grant.
+	res2, err := f.client.Fetch(ctx, "", srv.URL+"/redir")
+	if err != nil {
+		t.Fatalf("same-host redirect should follow: %v", err)
 	}
-	var redirect *RedirectError
-	if !errors.As(err, &redirect) || redirect.Location == "" {
-		t.Fatalf("redirect detail: %v", err)
+	if !strings.Contains(res2.Excerpt, "Hello from the real egress path") {
+		t.Fatalf("redirect target content: %+v", res2)
+	}
+	// A cross-host redirect records an approval request for the target and
+	// stops; approving that host lets the fetch through.
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<p>the other host</p>")
+	}))
+	t.Cleanup(other.Close)
+	mux.HandleFunc("/cross", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/page", http.StatusFound)
+	})
+	_, err = f.client.Fetch(ctx, "", srv.URL+"/cross")
+	var need *ApprovalNeededError
+	if !errors.As(err, &need) || need.URL != other.URL+"/page" {
+		t.Fatalf("cross-host redirect should need approval for the target: %v", err)
+	}
+	pending, err := f.client.PendingRequests(ctx)
+	if err != nil || len(pending) != 1 || pending[0].URL != other.URL+"/page" {
+		t.Fatalf("pending request for the redirect target: %v %v", pending, err)
+	}
+	ou, err := NormalizeURL(other.URL+"/page", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: ou.Scheme, Host: ou.Host, Port: ou.Port}); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := f.client.Fetch(ctx, "", srv.URL+"/cross")
+	if err != nil {
+		t.Fatalf("approved cross-host redirect should follow: %v", err)
+	}
+	if !strings.Contains(res3.Excerpt, "the other host") {
+		t.Fatalf("cross-host target content: %+v", res3)
 	}
 }
 
@@ -679,5 +709,74 @@ func TestBundledWebScraper(t *testing.T) {
 	}
 	if !strings.Contains(read3.Parts[0].Text, "line one\nline two") {
 		t.Fatalf("plain text altered: %q", read3.Parts[0].Text)
+	}
+}
+
+// TestRedirectPolicy checks the redirect rules with a fake transport: a
+// same-host redirect follows within the host grant, a cross-host redirect
+// records an approval request for the target, and a loop stops at the hop
+// limit.
+func TestRedirectPolicy(t *testing.T) {
+	ctx := context.Background()
+	hostGrant := func(f *fixture) {
+		t.Helper()
+		if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Same-host relative redirect: followed, two fetches in total.
+	calls := 0
+	f := newFixture(t, func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+		calls++
+		if calls == 1 {
+			return FetchResponse{}, &RedirectError{Location: "/new"}
+		}
+		return FetchResponse{Status: 200, ContentType: "text/html", Body: []byte("<p>the new page</p>")}, nil
+	})
+	hostGrant(f)
+	res, err := f.client.Fetch(ctx, "", "https://example.com/a")
+	if err != nil {
+		t.Fatalf("same-host redirect: %v", err)
+	}
+	if calls != 2 || !strings.Contains(res.Excerpt, "the new page") {
+		t.Fatalf("followed redirect: calls=%d result=%+v", calls, res)
+	}
+
+	// Cross-host redirect: approval request for the target, then follows once
+	// that host is approved.
+	calls = 0
+	f2 := newFixture(t, func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+		calls++
+		if calls == 1 {
+			return FetchResponse{}, &RedirectError{Location: "https://other.example/x"}
+		}
+		return FetchResponse{Status: 200, ContentType: "text/html", Body: []byte("<p>other host page</p>")}, nil
+	})
+	hostGrant(f2)
+	_, err = f2.client.Fetch(ctx, "", "https://example.com/a")
+	var need *ApprovalNeededError
+	if !errors.As(err, &need) || need.URL != "https://other.example/x" {
+		t.Fatalf("cross-host redirect: %v", err)
+	}
+	pending, err := f2.client.PendingRequests(ctx)
+	if err != nil || len(pending) != 1 || pending[0].URL != "https://other.example/x" {
+		t.Fatalf("pending for target: %v %v", pending, err)
+	}
+	if err := f2.client.addGrant(ctx, f2.inst, Grant{Scope: ScopeHost, Scheme: "https", Host: "other.example", Port: 443}); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := f2.client.Fetch(ctx, "", "https://example.com/a")
+	if err != nil || !strings.Contains(res2.Excerpt, "other host page") {
+		t.Fatalf("after approval: %v %+v", err, res2)
+	}
+
+	// A redirect loop stops at the hop limit.
+	f3 := newFixture(t, func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+		return FetchResponse{}, &RedirectError{Location: "/loop"}
+	})
+	hostGrant(f3)
+	if _, err := f3.client.Fetch(ctx, "", "https://example.com/a"); !errors.Is(err, ErrRedirect) {
+		t.Fatalf("redirect loop: %v", err)
 	}
 }
