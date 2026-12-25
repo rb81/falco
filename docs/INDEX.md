@@ -93,7 +93,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Attachments](attachments.md) | Users can attach images and PDFs to a chat message (paperclip, drag and drop). |
 | [Administrator authentication core](auth.md) | Describes administrator authentication and its storage requirements. |
 | [Autopilot](autopilot.md) | Lets one chat keep working on a long task without you pressing "continue". |
-| [Backup and restore](backup.md) | Describes the encrypted backup archives: what they contain, the format, and the core package that writes, ver… |
+| [Backup and restore](backup.md) | Describes the encrypted backup archives: what they contain, the format, and the packages and page that create… |
 | [Calendar adapter](calendar.md) | `internal/calendar` lets workers read and change events in a calendar account. |
 | [Cards](cards.md) | A card is a small widget shown in the chat: a layout (a template) filled with data. |
 | [Channel adapter](channels.md) | `internal/channel` lets the agent send messages (email first) through any plugin that declares `adapter: chan… |

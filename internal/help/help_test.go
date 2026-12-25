@@ -21,6 +21,7 @@ import (
 // TestIDs checks the exact set of bundled help IDs.
 func TestIDs(t *testing.T) {
 	want := []string{
+		"help/backup",
 		"help/help-center",
 		"help/style-docx",
 		"help/style-pdf",

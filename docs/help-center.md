@@ -26,6 +26,7 @@ The ID of `internal/help/files/<name>.md` is `help/<name>`:
 | `help/style-xlsx` | XLSX and CSV output: typed cells, formulas, sheet-name rules, CSV neutralisation, theme presets |
 | `help/tools-document-create` | the full `document_create` contract: kind/input union, outputs, limits, sidecars, fidelity, refusals |
 | `help/tools-file-lines` | `read_file_lines` and `edit_file_lines`: line ranges, edit shape, ownership rules |
+| `help/backup` | backups: what an archive contains, passphrase rules, schedule and retention, the staged restore flow |
 
 ## How the agent uses it
 

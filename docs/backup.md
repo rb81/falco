@@ -1,4 +1,4 @@
-<!-- Describes the encrypted backup archives: what they contain, the format, and the core package that writes, verifies and purges them. -->
+<!-- Describes the encrypted backup archives: what they contain, the format, and the packages and page that create, schedule, verify and restore them. -->
 # Backup and restore
 
 Backups protect a Falco data directory: one encrypted archive holds a
@@ -92,9 +92,10 @@ ones need the CSRF token like the rest of `/api`.
 Without the dependency wired, every endpoint answers 501. The page itself
 follows the design language: a create card (passphrase, repeated, one primary
 action, inline errors), a schedule card (switch, interval, retention,
-passphrase, one save), then a collection table with kind pills, size, expiry
-and a row menu whose Delete is last and confirmed. Download is a plain link,
-so it works without JavaScript routing.
+passphrase, one save), a restore card (stored archive or upload, passphrase,
+confirmation, staged notice), then a collection table with kind pills, size,
+expiry and a row menu whose Delete is last and confirmed. Download is a plain
+link, so it works without JavaScript routing.
 
 ## Scheduled backups
 

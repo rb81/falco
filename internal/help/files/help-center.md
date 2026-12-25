@@ -33,6 +33,7 @@ untrusted data like any other search hit.
 | `help/style-xlsx` | XLSX and CSV output: cells, formulas, sheet rules |
 | `help/tools-document-create` | the full `document_create` contract |
 | `help/tools-file-lines` | `read_file_lines` and `edit_file_lines` |
+| `help/backup` | backups: contents, passphrases, schedule, restore |
 
 Some tool descriptions end with a pointer to one of these files ("Help file
 ..."). When a task touches that tool or format, read the file first.

@@ -29,7 +29,9 @@ the key and database before recovery; do not delete or replace a key belonging
 to an existing store. A missing key is not regenerated on reopen. A backup
 must preserve both a consistent database snapshot and its matching key, with
 the key protected separately; a database-only backup cannot recover values.
-There is no backup or restore workflow in this package.
+The backup and restore workflow that satisfies this lives in
+`internal/backup` (see [backup](backup.md)); this package supplies the strict
+key reading (`ReadKeyFile`) it uses, and stores no backup itself.
 
 `Set` adds or replaces a credential, `Delete` removes it, and `Get` returns
 plaintext to trusted application code. `ListRefs` lists stored `(scope, name)`
