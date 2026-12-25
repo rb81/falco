@@ -54,27 +54,78 @@ function memoryEnded(m) {
   return !!m.expires_at && new Date(m.expires_at) < new Date();
 }
 
-// memoryForm opens a dialog to add or edit a memory. mem is null when adding.
-// save(body) returns the API reply; the dialog closes when it succeeds.
-function memoryForm(mem, save) {
+// memoryFormFields builds the five inputs of the memory form for mem (null
+// when adding) and returns them with read(), which collects the save body.
+// expires reads "keep" while the field is unchanged, so an untouched expiry
+// is never rewritten.
+function memoryFormFields(mem) {
   const title = input("text", mem ? mem.title : "", { maxlength: 120, "aria-label": "Title" });
   const desc = textarea(mem ? mem.description : "", 4);
   const when = textarea(mem ? mem.when_to_recall : "", 3);
   const event = textarea(mem ? mem.event : "", 3);
   const was = mem ? (mem.expires_at ? memoryLastDay(mem) : "forever") : "forever";
   const exp = input("text", was);
+  return {
+    fields: [
+      field("Title", title),
+      field("What to remember", desc),
+      field("When to recall it", when, "Say when the agent should bring this up."),
+      field("Keep for", exp, "forever, a length such as 30 days or 1 year, or a date as YYYY-MM-DD."),
+      field("What happened (optional)", event, "The event or context this memory comes from."),
+    ],
+    read: () => ({ title: title.value, event: event.value, description: desc.value, when_to_recall: when.value, expires: mem && exp.value.trim() === was ? "keep" : exp.value }),
+  };
+}
+
+// memoryFormPage shows the add or edit form on its own page: #/memory/new
+// adds a memory and #/memory/<id>/edit edits one. A back link returns to the
+// list (add) or the memory's details (edit), and saving returns the same way.
+// A failure stays inline next to the save button.
+async function memoryFormPage(root, id) {
+  const editing = id !== null;
+  const backHash = editing ? "#/memory/" + id : "#/memory";
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  const back = h("a", { class: "back", href: backHash }, icon("back"),
+    h("span", {}, editing ? "Back to the memory" : "All memories"));
+  let mem = null;
+  if (editing) {
+    const got = await memoryFetch(id);
+    if (got.error) {
+      page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, got.error));
+      return () => {};
+    }
+    if (!got.m) {
+      page.replaceChildren(back, h("p", { class: "notice warn", role: "status" }, "This memory is not in the bank any more. It may have been deleted."));
+      return () => {};
+    }
+    mem = got.m;
+  }
+  const f = memoryFormFields(mem);
   const slot = slotEl();
-  return openDialog(mem ? "Edit memory" : "Add a memory", (close) => h("div", { class: "dialog-body" },
-    field("Title", title),
-    field("What to remember", desc),
-    field("When to recall it", when, "Say when the agent should bring this up."),
-    field("Keep for", exp, "forever, a length such as 30 days or 1 year, or a date as YYYY-MM-DD."),
-    field("What happened (optional)", event, "The event or context this memory comes from."),
-    slot,
-    dialogFoot(button("Cancel", () => close(null), "ghost"), button("Save", async (e) => {
-      const r = await busy(e.currentTarget, "Saving…", () => save({ title: title.value, event: event.value, description: desc.value, when_to_recall: when.value, expires: mem && exp.value.trim() === was ? "keep" : exp.value }));
-      if (r.ok) close(true); else failIn(slot, errMsg(r));
-    }, "primary"))), true);
+  const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Save memory");
+  const form = h("form", { class: "stack-lg" },
+    card({ title: editing ? mem.title : "New memory",
+      hint: "Only the agent sees this memory; workers never do.",
+      body: [...f.fields, slot],
+      foot: [h("span", { class: "spacer" }), button("Cancel", () => { location.hash = backHash; }, "ghost"), save] }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await busy(save, "Saving…", () => editing
+      ? api("PUT", "/api/memory/" + mem.id, f.read())
+      : api("POST", "/api/memory", f.read()));
+    if (r.ok) {
+      toast("Saved.");
+      memoryCached(r.data);
+      location.hash = backHash;
+    } else failIn(slot, errMsg(r));
+  });
+  page.replaceChildren(back,
+    pageHead(editing ? "Edit memory" : "New memory",
+      editing ? "Changes apply from the next reply." : "A note only the agent sees; workers never do.", null),
+    form);
+  setTimeout(() => { const t = form.querySelector("input"); if (t) t.focus(); }, 0);
+  return () => {};
 }
 
 // MEMORY_STATUS and MEMORY_ORIGIN give the stored enum values human words.
@@ -128,8 +179,9 @@ function memoryOriginText(m) {
 
 // memoryDetailPage shows one memory on its own page (#/memory/<id>): a back
 // link, the memory's title as the heading, its full text, its facts, its older
-// versions and its actions. Edit opens the small form dialog; Delete sits far
-// left in the card foot as a ghost danger button and is confirmed.
+// versions and its actions. Edit opens the memory's own edit page
+// (#/memory/<id>/edit); Delete sits far left in the card foot as a ghost
+// danger button and is confirmed.
 async function memoryDetailPage(root, id) {
   const page = h("div", { class: "page" });
   root.replaceChildren(page);
@@ -143,10 +195,10 @@ async function memoryDetailPage(root, id) {
     page.replaceChildren(back, h("p", { class: "notice warn", role: "status" }, "This memory is not in the bank any more. It may have been deleted."));
     return;
   }
-  let m = got.m;
+  const m = got.m;
 
-  // draw rebuilds the page from m, so a saved edit shows at once. The heading
-  // takes focus after a redraw, so a keyboard reader stays oriented.
+  // draw rebuilds the page from m. The heading takes focus after a redraw,
+  // so a keyboard reader stays oriented.
   function draw(focus) {
     const facts = [["When to recall it", m.when_to_recall || "Not set"]];
     if (m.event) facts.push(["What happened", m.event]);
@@ -179,13 +231,10 @@ async function memoryDetailPage(root, id) {
     if (focus) title.focus();
   }
 
-  // edit opens the form dialog and redraws the page with the saved wording.
+  // edit opens the memory's own edit page; a saved edit shows at once when
+  // the page is drawn again.
   function edit() {
-    memoryForm(m, async (b) => {
-      const r = await api("PUT", "/api/memory/" + m.id, b);
-      if (r.ok) { toast("Saved."); m = r.data; memoryCached(m); draw(true); }
-      return r;
-    });
+    location.hash = "#/memory/" + m.id + "/edit";
   }
 
   draw(true);
@@ -317,8 +366,11 @@ async function memorySettingsTab(box) {
 
 // memoryView is the Memory page: with no id, a title, a search and filter row
 // and one page of memories as a table, with the waiting memories as approval
-// cards above the list; with an id, that memory's details page.
-async function memoryView(root, id) {
+// cards above the list; with an id, that memory's details page; with
+// #/memory/new, the add form; with #/memory/<id>/edit, the edit form.
+async function memoryView(root, id, sub) {
+  if (id === "new" && !sub) return memoryFormPage(root, null);
+  if (id && sub === "edit") return memoryFormPage(root, id);
   if (id) return memoryDetailPage(root, id);
   const box = h("div", { class: "stack-lg" });
   let status = "active", offset = 0, lastQuery = "";
@@ -326,7 +378,7 @@ async function memoryView(root, id) {
   const q = input("search", "", { maxlength: 100, placeholder: "Search by title or text", id: "memory-search" });
   const filter = select([{ value: "active", label: "Active" }, { value: "pending", label: "Waiting for approval" }, { value: "archived", label: "Archived" }],
     "active", (v) => { status = v; load(); }, "Show");
-  const add = button("Add a memory", () => memoryForm(null, async (b) => { const r = await api("POST", "/api/memory", b); if (r.ok) { toast("Saved."); load(); } return r; }), "primary");
+  const add = button("Add a memory", () => { location.hash = "#/memory/new"; }, "primary");
   const bar = h("div", { class: "toolbar", role: "search" },
     h("div", { class: "grow" }, field("Search memories", q)),
     field("Show", filter.el));
@@ -342,7 +394,7 @@ async function memoryView(root, id) {
     if (done) toast(done);
     load();
   }
-  const edit = (m) => memoryForm(m, async (b) => { const r = await api("PUT", "/api/memory/" + m.id, b); if (r.ok) { toast("Saved."); memoryCached(r.data); load(); } return r; });
+  const edit = (m) => { location.hash = "#/memory/" + m.id + "/edit"; };
   const remove = async (m) => { if (await memoryDelete(m)) load(); };
 
   // actionsOf gives a row its buttons: a decision for pending memories, and a

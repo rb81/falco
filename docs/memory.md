@@ -4,7 +4,8 @@ The memory bank holds what the agent was told to keep, or decided to keep.
 It is separate from search, which already lets the agent find past chats and
 other content. Package: `internal/memory`. Tool: `memory`
 (`internal/orchestrator/memory_tool.go`). Page: Memory (main navigation, `#/memory`), a searchable table of memories,
-25 per page, with a detail view and a row menu. The suggestion switch and count are
+25 per page, with a detail view (`#/memory/<id>`), add and edit form pages
+(`#/memory/new`, `#/memory/<id>/edit`) and a row menu. The suggestion switch and count are
 in Settings > Memory.
 
 **Only the agent sees memories.** Workers never get the tool or the notes. The

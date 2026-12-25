@@ -1,6 +1,6 @@
 // This test checks the Memory page (table, approval cards, details page,
-// version folds, edit dialog, pager, empty state, no stray "null") and the
-// Settings > Memory tab.
+// version folds, the add and edit form pages, pager, empty state, no stray
+// "null") and the Settings > Memory tab.
 "use strict";
 const fs = require("fs"), path = require("path"), vm = require("vm");
 let JSDOM;
@@ -222,21 +222,29 @@ w.api = async (m, p, b) => {
   await wait();
   must(vpanel2.textContent.includes("No older versions"), "empty history state missing: " + vpanel2.textContent);
 
-  // Editing from the details page saves and redraws the page.
+  // Editing opens the memory's own edit page (#/memory/<id>/edit) and saves
+  // there, then returns to the details page with the saved wording.
   memories = [mk(7, { title: "Web tip", status: "pending", external: true, source: "chat abcdef12" })];
   run("memoryCache.clear()");
   const epage = w.document.createElement("main");
   await w.memoryView(epage, "7");
   [...epage.querySelectorAll(".card-foot .btn")].find((b) => b.textContent === "Edit").click();
-  const edlg = w.document.querySelector("dialog");
-  must(edlg && edlg.textContent.includes("Edit memory"), "edit dialog did not open");
-  edlg.querySelector('input[aria-label="Title"]').value = "Web tip v2";
-  [...edlg.querySelectorAll("button")].find((b) => b.textContent === "Save").click();
+  must(w.location.hash === "#/memory/7/edit", "Edit did not open the edit page: " + w.location.hash);
+  must(!w.document.querySelector("dialog"), "Edit opened a dialog instead of the page");
+  const editPage = w.document.createElement("main");
+  await w.memoryView(editPage, "7", "edit");
+  must(editPage.querySelector(".page-head h1").textContent === "Edit memory", "the edit page titles itself");
+  must(editPage.querySelector("a.back[href='#/memory/7']"), "the edit page links back to the memory");
+  const titleInput = editPage.querySelector('input[aria-label="Title"]');
+  must(titleInput && titleInput.value === "Web tip", "the form starts from the saved title");
+  titleInput.value = "Web tip v2";
+  editPage.querySelector("form").dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
   await wait();
   must(sent.some((s) => s.startsWith("PUT /api/memory/7 ") && s.includes("Web tip v2")), "edit not sent: " + sent);
-  must(epage.querySelector(".page-head h1").textContent === "Web tip v2", "page did not redraw with the saved title");
-  must(!w.document.querySelector("dialog"), "edit dialog did not close");
-  noDialogs();
+  must(w.location.hash === "#/memory/7", "saving did not return to the memory: " + w.location.hash);
+  const afterEdit = w.document.createElement("main");
+  await w.memoryView(afterEdit, "7");
+  must(afterEdit.querySelector(".page-head h1").textContent === "Web tip v2", "the saved title did not stick");
 
   // Deleting from the details page confirms, deletes and returns to the list.
   const delPage = w.document.createElement("main");
@@ -300,12 +308,29 @@ w.api = async (m, p, b) => {
   await w.memoryView(empty2);
   must(empty2.textContent.includes("No memories yet") && !empty2.textContent.includes("null"), "empty page: " + empty2.textContent);
 
-  // Cancel resolves memoryForm to null rather than a MouseEvent.
+  // Adding opens the add page (#/memory/new); Cancel returns to the list
+  // without saving, and saving posts the new memory and returns to the list.
   memories = [mk(8, { title: "Coffee order" })];
-  const cancelled = w.memoryForm(memories[0], async () => ({ ok: true }));
-  const cancelDlg = w.document.querySelector("dialog");
-  [...cancelDlg.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
-  must((await cancelled) === null, "Cancel did not resolve to null");
+  run("memoryCache.clear()");
+  const listPage = w.document.createElement("main");
+  await w.memoryView(listPage);
+  [...listPage.querySelectorAll("button")].find((b) => b.textContent === "Add a memory").click();
+  must(w.location.hash === "#/memory/new", "Add a memory did not open the add page: " + w.location.hash);
+  const addPage = w.document.createElement("main");
+  await w.memoryView(addPage, "new");
+  must(addPage.querySelector(".page-head h1").textContent === "New memory", "the add page titles itself");
+  must(addPage.querySelector("a.back[href='#/memory']"), "the add page links back to the list");
+  const beforeCancel = sent.length;
+  [...addPage.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
+  must(w.location.hash === "#/memory", "Cancel did not return to the list: " + w.location.hash);
+  must(!sent.slice(beforeCancel).some((s) => s.startsWith("POST /api/memory")), "Cancel sent a save: " + sent.slice(beforeCancel));
+  const createPage = w.document.createElement("main");
+  await w.memoryView(createPage, "new");
+  createPage.querySelector('input[aria-label="Title"]').value = "Brand new";
+  createPage.querySelector("form").dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  must(sent.some((s) => s.startsWith("POST /api/memory ") && s.includes("Brand new")), "create not sent: " + sent);
+  must(w.location.hash === "#/memory", "creating did not return to the list: " + w.location.hash);
 
   // Stacked dialogs get unique heading IDs for aria-labelledby.
   const d1 = w.openDialog("First", (done) => w.button("Close", () => done(null)));
@@ -316,14 +341,15 @@ w.api = async (m, p, b) => {
   dlgs.forEach((d) => d.querySelector("button").click());
   await d1; await d2;
 
-  // Edit dialog: padded body, and an unchanged expiry is sent as "keep".
-  w.memoryForm(memories[0], async (b) => { sent.push("save " + b.expires); return { ok: true }; });
-  const form = w.document.querySelector("dialog");
-  must(form.classList.contains("wide") && form.querySelector(".dialog-body"), "edit dialog is not padded");
-  [...form.querySelectorAll("button")].find((b) => b.textContent === "Save").click();
+  // The edit form sends an unchanged expiry as "keep".
+  memories = [mk(8, { title: "Coffee order" })];
+  run("memoryCache.clear()");
+  const keepPage = w.document.createElement("main");
+  await w.memoryView(keepPage, "8", "edit");
+  sent.length = 0;
+  keepPage.querySelector("form").dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
   await wait();
-  must(sent.includes("save keep"), "expiry not kept: " + sent);
-  noDialogs();
+  must(sent.some((s) => s.startsWith("PUT /api/memory/8 ") && s.includes('"expires":"keep"')), "expiry not kept: " + sent);
 
   // A cold deep link pages the list until the memory turns up, and the cache
   // then answers a details page with no request, keyed by the exact id.
