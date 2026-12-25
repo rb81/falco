@@ -357,6 +357,15 @@ When a record's details are short enough to fit one card, a card per record
 (`recordCard`) is also acceptable instead of table-plus-page — but never a wide
 table inside a modal.
 
+**Accepted exceptions** (owner decision, 25 Dec 2026): these stay modals because
+they are quick, scoped inputs or looks rather than forms a person works through:
+renames and one-field prompts (chat, workspace, key entry, test recipient),
+move destinations, a contact's address or label, the chat-scoped Autopilot
+popover and usage readout, the Files move/rename browser, and the quick viewers
+(artifact image, reference card, task answer passage). The approval carousel
+and its decision cards are modals by design (see Dialogs). Anything longer or
+that asks for a considered decision is a page.
+
 ## Row actions: menus, icons and text
 
 One consistent approach everywhere:
