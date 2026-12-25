@@ -125,7 +125,10 @@ the model so it can try another way. Three failures in a row end it.
 requests rely on the model and tool dispatcher honoring their contexts. If
 they do not, the call continues to occupy its slot, and the worker is not
 reported as stopped until it returns. Cancellation cannot undo an external
-side effect.
+side effect. A stop request that arrives while the executor is finishing wins
+over a completed or limit-reached outcome: the worker records stopped with its
+output kept as incomplete progress, and the run reports `ErrStopped`. A failed
+outcome stays a failure record, with the stop request surviving on it.
 
 ## Reading saved results
 

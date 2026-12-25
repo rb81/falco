@@ -330,18 +330,25 @@ func (r *Runner) finish(ctx context.Context, id string, result outcome) error {
 		}
 	}
 	err = r.workers.Finish(ctx, id, result.status, result.reason, result.summary, saved.ID)
-	if errors.Is(err, workers.ErrConflict) && result.status == workers.Completed {
+	if errors.Is(err, workers.ErrConflict) {
 		current, getErr := r.workers.Get(ctx, id)
 		if getErr != nil {
 			return r.persistenceError(fmt.Errorf("inspect worker finish conflict: %w", getErr))
 		}
 		if current.StopRequested && current.Status == workers.Running {
-			partial, saveErr := r.results.Save(ctx, results.Input{TaskID: id, Text: result.output, Incomplete: true})
-			if saveErr != nil {
-				finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
-				return r.persistenceError(errors.Join(fmt.Errorf("store stopped worker output: %w", saveErr), finishErr))
+			// A stop request that arrived while the worker ran wins over a
+			// completed or limit-reached outcome; the output stays as
+			// incomplete progress.
+			resultID := saved.ID
+			if result.status == workers.Completed {
+				partial, saveErr := r.results.Save(ctx, results.Input{TaskID: id, Text: result.output, Incomplete: true})
+				if saveErr != nil {
+					finishErr := r.workers.Finish(ctx, id, workers.Failed, workers.ExecutionError, "", "")
+					return r.persistenceError(errors.Join(fmt.Errorf("store stopped worker output: %w", saveErr), finishErr))
+				}
+				resultID = partial.ID
 			}
-			if stopErr := r.workers.Finish(ctx, id, workers.Stopped, "", "", partial.ID); stopErr != nil {
+			if stopErr := r.workers.Finish(ctx, id, workers.Stopped, "", "", resultID); stopErr != nil {
 				return r.persistenceError(fmt.Errorf("finish stopped worker: %w", stopErr))
 			}
 			return ErrStopped

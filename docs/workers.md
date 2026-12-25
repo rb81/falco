@@ -25,8 +25,10 @@ Workers start queued. `ClaimNext` atomically claims the oldest queued worker;
 the executor must not run a worker without claiming it. A queued stop takes
 effect immediately. For a running worker, `RequestStop` sets a flag; the
 worker remains running until the executor actually stops it and records the
-stopped state. A pending stop takes precedence over completion. Finished
-workers cannot be restarted or changed.
+stopped state. A pending stop takes precedence over completion and over a
+limit-reached record, which conflict while it stands; a failure record stays
+possible and the flag survives it. Once set, the flag is never cleared.
+Finished workers cannot be restarted or changed.
 
 Completion requires a summary and a complete stored result belonging to that
 worker. Failed, limited and stopped workers may link to their own partial
@@ -61,9 +63,10 @@ includes queued stops. A requeued (recovered) worker also records a handoff,
 which is replaced when it finishes again.
 
 `Resume` requeues a `limit_reached` worker, or one that failed as
-`interrupted`, with the same progress note. The orchestrator's `resume` tool
-(and `POST /api/workers/{id}/resume`) raises the limits first, never above the
-configured maximums. The store applies the same ceilings as at creation
+`interrupted`, with the same progress note. A worker with a pending stop
+request conflicts instead: a resume never erases a stop. The orchestrator's
+`resume` tool (and `POST /api/workers/{id}/resume`) raises the limits first,
+never above the configured maximums. The store applies the same ceilings as at creation
 (1,000 calls, 86,400 seconds) to the limits `Resume` writes, whatever a direct
 caller passes.
 Older workers and workers created directly without a conversation have no

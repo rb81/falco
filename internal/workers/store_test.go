@@ -450,3 +450,112 @@ func TestResumeNoteIncludesLatestSummary(t *testing.T) {
 		t.Fatalf("progress note: %#v", note)
 	}
 }
+
+// TestStopRequestWinsOverTerminalStates checks that a stop request committed
+// while a worker ran blocks the completed and limit-reached states, survives a
+// failure record, and allows the stopped state to be recorded.
+func TestStopRequestWinsOverTerminalStates(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "workers.db")
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	outputs, err := results.Open(ctx, path, results.Limits{ChunkBytes: 16, MaxBytes: 128})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = outputs.Close() })
+	worker, err := store.Create(ctx, definition("Research"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	output, err := outputs.Save(ctx, results.Input{TaskID: worker.ID, Text: "output"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequestStop(ctx, worker.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []struct {
+		status Status
+		reason Reason
+		result string
+	}{
+		{Completed, "", output.ID},
+		{LimitReached, ToolLimit, ""},
+	} {
+		if err := store.Finish(ctx, worker.ID, attempt.status, attempt.reason, "summary", attempt.result); !errors.Is(err, ErrConflict) {
+			t.Fatalf("finish %s ignored a pending stop: %v", attempt.status, err)
+		}
+	}
+	pending, err := store.Get(ctx, worker.ID)
+	if err != nil || pending.Status != Running || !pending.StopRequested {
+		t.Fatalf("stop request did not survive the conflicts: %#v, %v", pending, err)
+	}
+	// A failure stays recordable while the stop is pending, and the request
+	// survives it: nothing may erase the flag afterwards.
+	if err := store.Finish(ctx, worker.ID, Failed, ExecutionError, "", ""); err != nil {
+		t.Fatalf("failure record refused a pending stop: %v", err)
+	}
+	failed, err := store.Get(ctx, worker.ID)
+	if err != nil || failed.Status != Failed || !failed.StopRequested {
+		t.Fatalf("failure record erased the stop request: %#v, %v", failed, err)
+	}
+	other, err := store.Create(ctx, definition("Other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequestStop(ctx, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Finish(ctx, other.ID, Stopped, "", "", ""); err != nil {
+		t.Fatalf("stopped state refused a pending stop: %v", err)
+	}
+	stopped, err := store.Get(ctx, other.ID)
+	if err != nil || stopped.Status != Stopped || !stopped.StopRequested {
+		t.Fatalf("stopped worker: %#v, %v", stopped, err)
+	}
+}
+
+// TestResumeKeepsPendingStop checks that a resume never erases a stop request:
+// a worker recorded in a resumable state while a stop is pending stays put
+// instead of being queued again.
+func TestResumeKeepsPendingStop(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "workers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	w, err := store.Create(ctx, definition("Search"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequestStop(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Record the limit state directly: a terminal write that landed while the
+	// stop request was pending left the flag standing on a resumable worker.
+	if _, err := store.db.ExecContext(ctx, `UPDATE workers SET status = ?, error = ? WHERE id = ?`,
+		LimitReached, ToolLimit, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Resume(ctx, w.ID, 40, 300); !errors.Is(err, ErrConflict) {
+		t.Fatalf("resume erased a pending stop: %v", err)
+	}
+	got, err := store.Get(ctx, w.ID)
+	if err != nil || got.Status != LimitReached || !got.StopRequested {
+		t.Fatalf("resume changed a stop-requested worker: %#v, %v", got, err)
+	}
+}

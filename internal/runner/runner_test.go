@@ -929,3 +929,51 @@ func raiseInlineCap(t *testing.T) {
 	maxInlineBytes = 64 << 10
 	t.Cleanup(func() { maxInlineBytes = old })
 }
+
+// TestPendingStopTurnsTerminalOutcomeIntoStopped checks that a stop request
+// committed while the worker ran wins over a completed or limit-reached
+// outcome the executor brings back: the worker records stopped with its output
+// kept as progress, and the runner reports the stop. A failed outcome stays a
+// failure record, with the stop request surviving on it.
+func TestPendingStopTurnsTerminalOutcomeIntoStopped(t *testing.T) {
+	for _, tc := range []struct {
+		status    workers.Status
+		reason    workers.Reason
+		results   int
+		wantState workers.Status
+		wantStop  bool
+	}{
+		{workers.Completed, "", 2, workers.Stopped, true},
+		{workers.LimitReached, workers.ToolLimit, 1, workers.Stopped, true},
+		{workers.Failed, workers.ExecutionError, 1, workers.Failed, false},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			ctx := context.Background()
+			ws, rs := stores(t, results.Limits{ChunkBytes: 32, MaxBytes: 1024})
+			worker := originWorker(t, ws)
+			if _, err := ws.ClaimNext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := ws.RequestStop(ctx, worker.ID); err != nil {
+				t.Fatal(err)
+			}
+			model := modelFunc(func(context.Context, Request) (Turn, error) { return Turn{}, nil })
+			tools := toolFunc(func(context.Context, string, string, []byte) (string, error) { return "", nil })
+			r, err := New(ctx, ws, rs, model, tools, 1, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.finish(ctx, worker.ID, outcome{status: tc.status, reason: tc.reason, output: "safe", summary: "done"})
+			if errors.Is(err, ErrStopped) != tc.wantStop {
+				t.Fatalf("finish stop reporting: %v", err)
+			}
+			got, err := ws.Get(ctx, worker.ID)
+			if err != nil || got.Status != tc.wantState || !got.StopRequested || got.ResultID == "" {
+				t.Fatalf("finished worker: %#v, %v", got, err)
+			}
+			if text, count := persistedText(t, rs); count != tc.results || !strings.Contains(text, "safe") {
+				t.Fatalf("finished output: count=%d text=%q", count, text)
+			}
+		})
+	}
+}

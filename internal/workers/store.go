@@ -406,6 +406,10 @@ func (s *Store) RequestStop(ctx context.Context, id string) error {
 }
 
 // Finish records a terminal state only after the executor has stopped.
+// A pending stop request blocks the completed and limit-reached states, which
+// conflict while it stands so a stop is never overwritten by a clean-looking
+// record. A failure stays recordable: it hides nothing and safety failures
+// must remain durably visible. Only the stopped state requires the request.
 func (s *Store) Finish(ctx context.Context, id string, status Status, reason Reason, summary, resultID string) error {
 	validReason := (status == Completed && reason == "" && resultID != "" && validText(summary, maxSummaryBytes, true)) ||
 		(status == Stopped && reason == "") ||
@@ -425,10 +429,11 @@ func (s *Store) Finish(ctx context.Context, id string, status Status, reason Rea
 		result_id = NULLIF(?, ''), updated_at = ?
 		WHERE id = ? AND status = ? AND (? != ? OR stop_requested = 1)
 		AND (? != ? OR stop_requested = 0)
+		AND (? != ? OR stop_requested = 0)
 		AND (? = '' OR EXISTS (SELECT 1 FROM results
 			WHERE id = ? AND task_id = workers.id AND (? != ? OR incomplete = 0)))
 		RETURNING id`, status, reason, summary, resultID, now, id, Running, status, Stopped,
-		status, Completed, resultID, resultID, status, Completed).Scan(&updated)
+		status, Completed, status, LimitReached, resultID, resultID, status, Completed).Scan(&updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrConflict
 	}

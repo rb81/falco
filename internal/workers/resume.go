@@ -124,8 +124,9 @@ func addProgressNote(ctx context.Context, tx *sql.Tx, id, why string) error {
 }
 
 // Resume queues a worker that hit a limit or was interrupted so it carries on
-// with new limits. Any other state is a conflict. The limits must stay inside
-// the same ceilings Create enforces, whatever the caller passes.
+// with new limits. Any other state is a conflict, and so is a pending stop
+// request: a resume never erases a stop, mirroring Recover. The limits must
+// stay inside the same ceilings Create enforces, whatever the caller passes.
 func (s *Store) Resume(ctx context.Context, id string, maxToolCalls, maxSeconds int) (Worker, error) {
 	if maxToolCalls < 1 || maxToolCalls > MaxToolCalls || maxSeconds < 1 || maxSeconds > MaxRunSeconds {
 		return Worker{}, errors.New("invalid worker limits")
@@ -138,8 +139,8 @@ func (s *Store) Resume(ctx context.Context, id string, maxToolCalls, maxSeconds 
 	now := nowText()
 	var updated string
 	err = tx.QueryRowContext(ctx, `UPDATE workers SET status = ?, error = '', summary = '', result_id = NULL,
-		stop_requested = 0, max_tool_calls = ?, max_seconds = ?, updated_at = ?
-		WHERE id = ? AND (status = ? OR (status = ? AND error = ?)) RETURNING id`,
+		max_tool_calls = ?, max_seconds = ?, updated_at = ?
+		WHERE id = ? AND (status = ? OR (status = ? AND error = ?)) AND stop_requested = 0 RETURNING id`,
 		Queued, maxToolCalls, maxSeconds, now, id, LimitReached, Failed, Interrupted).Scan(&updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists int
