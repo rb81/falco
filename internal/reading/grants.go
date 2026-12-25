@@ -263,6 +263,10 @@ func (c *Client) DecideRequest(ctx context.Context, id int64, decision, scope st
 	if err := tx.Commit(); err != nil {
 		return Request{}, fmt.Errorf("reading: commit decision: %w", err)
 	}
+	// Wake any fetch waiting on this request so an approved address is
+	// fetched at once and the agent's process continues, like a released
+	// held message.
+	c.notifyDecision(r.ID, decision)
 	r.Status, r.DecidedAt = decision, now
 	return r, nil
 }

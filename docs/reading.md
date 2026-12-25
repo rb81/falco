@@ -35,9 +35,13 @@ Grants live in `reading_grants` (schema v82) and reference the hidden instance
 `ON DELETE CASCADE`, so uninstalling removes them. The agent
 asks by calling `web_fetch`; an unapproved address records a pending request
 in `reading_requests` (one per address, never duplicated) and the call
-returns feedback naming the Review page. The owner decides there — Reject,
-Approve this page or Approve whole site — and the decision writes the grant
-and an immutable [receipt](approvals.md) in one transaction. Approved
+waits for the owner's decision, like a held action: the Review popup and
+page offer Reject, Approve this page or Approve whole site, and the
+decision writes the grant and an immutable [receipt](approvals.md) in one
+transaction, then wakes the waiting call — on approval it fetches and
+returns the page, on rejection it returns plain feedback. A call whose
+request stays undecided for five minutes returns the approval-needed
+feedback so the agent can tell the user. Approved
 addresses are listed and revocable on the Web reading page
 (Approved addresses card); revoking stops the next fetch at once.
 
@@ -46,7 +50,7 @@ network opt-ins allow them, exactly as for other adapters. Redirects are
 followed hop by hop (at most 5): each target is normalized and grant-checked
 like the first address, so a redirect within an approved host follows
 automatically, while a redirect to a new address records an approval request
-for that target and stops. Scheme changes (http↔https) are separate grants
+for that target and waits for its decision like the first address. Scheme changes (http↔https) are separate grants
 and need approval too. Every hop goes through egress vetting.
 
 ## Agent tools

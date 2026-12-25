@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -89,7 +90,17 @@ var (
 	ErrInvalidArguments = errors.New("reading: invalid arguments")
 	// ErrPlugin means the plugin failed or broke the output contract.
 	ErrPlugin = errors.New("reading: plugin failed")
+	// ErrDeclined means the owner rejected the address request while the
+	// fetch was waiting for the decision.
+	ErrDeclined = errors.New("reading: the owner declined to read this address")
+	// ErrApprovalTimeout means the owner did not decide within the wait.
+	ErrApprovalTimeout = errors.New("reading: the approval wait timed out")
 )
+
+// DefaultApprovalWait bounds how long one fetch waits for the owner's
+// decision before returning feedback. The run's context can cancel it
+// earlier (a stopped chat stops the wait).
+const DefaultApprovalWait = 5 * time.Minute
 
 // ApprovalNeededError reports that an address needs the owner's approval. It
 // matches ErrNoGrant and carries what the agent and the Review page need.
@@ -132,6 +143,9 @@ type Options struct {
 	Logger pluginrt.Logger
 	// DB holds the grants and requests. Without it no address can be read.
 	DB *sql.DB
+	// ApprovalWait bounds how long a fetch waits for the owner's decision
+	// (default DefaultApprovalWait). Tests shorten it.
+	ApprovalWait time.Duration
 	// FetchURL overrides the egress fetch (tests only); nil uses httpegress.
 	FetchURL func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error)
 }
@@ -141,6 +155,11 @@ type Client struct {
 	engine  pluginrt.Engine
 	plugins *plugins.Store
 	opts    Options
+
+	// waitMu guards waiters: fetches blocked on an approval decision, keyed
+	// by request id. DecideRequest wakes them with the decision.
+	waitMu  sync.Mutex
+	waiters map[int64][]chan string
 }
 
 // New creates a Client. All arguments except opts are required.
@@ -154,7 +173,56 @@ func New(engine pluginrt.Engine, store *plugins.Store, opts Options) *Client {
 	if opts.MaxReadBytes <= 0 {
 		opts.MaxReadBytes = DefaultMaxReadBytes
 	}
-	return &Client{engine: engine, plugins: store, opts: opts}
+	if opts.ApprovalWait <= 0 {
+		opts.ApprovalWait = DefaultApprovalWait
+	}
+	return &Client{engine: engine, plugins: store, opts: opts, waiters: map[int64][]chan string{}}
+}
+
+// waitDecision blocks until the owner decides the request (or the wait times
+// out or the run is cancelled), returning the decision ("approved" or
+// "rejected"). The waiter is always unregistered before returning.
+func (c *Client) waitDecision(ctx context.Context, requestID int64) (string, error) {
+	ch := make(chan string, 1)
+	c.waitMu.Lock()
+	c.waiters[requestID] = append(c.waiters[requestID], ch)
+	c.waitMu.Unlock()
+	defer func() {
+		c.waitMu.Lock()
+		list := c.waiters[requestID]
+		for i, w := range list {
+			if w == ch {
+				c.waiters[requestID] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(c.waiters[requestID]) == 0 {
+			delete(c.waiters, requestID)
+		}
+		c.waitMu.Unlock()
+	}()
+	timer := time.NewTimer(c.opts.ApprovalWait)
+	defer timer.Stop()
+	select {
+	case decision := <-ch:
+		return decision, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		return "", ErrApprovalTimeout
+	}
+}
+
+// notifyDecision wakes every fetch waiting on the request with the decision.
+func (c *Client) notifyDecision(requestID int64, decision string) {
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+	for _, ch := range c.waiters[requestID] {
+		select {
+		case ch <- decision:
+		default:
+		}
+	}
 }
 
 // FetchResult is what the agent gets back from a successful fetch: the stored
@@ -305,11 +373,25 @@ func (c *Client) Fetch(ctx context.Context, instanceID, rawURL string) (FetchRes
 		if _, ok, err := c.checkGrant(ctx, inst.ID, u); err != nil {
 			return FetchResult{}, err
 		} else if !ok {
+			// No grant yet: record the request and wait for the owner's
+			// decision, like a held message waits for its release. On
+			// approval the grant exists and the loop continues into the
+			// fetch; on rejection the agent gets plain feedback.
 			req, rerr := c.requestApproval(ctx, inst.ID, u)
 			if rerr != nil {
 				return FetchResult{}, rerr
 			}
-			return FetchResult{}, &ApprovalNeededError{URL: u.String(), Host: u.Host, Port: u.Port, RequestID: req.ID}
+			decision, werr := c.waitDecision(ctx, req.ID)
+			if errors.Is(werr, ErrApprovalTimeout) {
+				return FetchResult{}, &ApprovalNeededError{URL: u.String(), Host: u.Host, Port: u.Port, RequestID: req.ID}
+			}
+			if werr != nil {
+				return FetchResult{}, werr
+			}
+			if decision != StatusApproved {
+				return FetchResult{}, fmt.Errorf("%w: %s", ErrDeclined, u.String())
+			}
+			continue // approved: the grant check above now passes
 		}
 		resp, err := c.fetchURL(ctx, inst, u)
 		var redirect *RedirectError

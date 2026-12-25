@@ -42,6 +42,10 @@ func (l *Loop) readingTool(ctx context.Context, name string, raw []byte) (any, b
 			if errors.Is(err, reading.ErrPlugin) {
 				return nil, true, err
 			}
+			// A cancelled run is never model feedback.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, false, err
+			}
 			return nil, false, readingFeedback{err}
 		}
 		return res, true, nil

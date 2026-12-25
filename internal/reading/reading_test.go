@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"falco/internal/bundled"
 	"falco/internal/pluginrt"
@@ -191,7 +192,7 @@ func newFixturePlugin(t *testing.T, source string, fetch func(ctx context.Contex
 			t.Fatal(err)
 		}
 	}
-	c := New(testEngine, store, Options{DB: db, FetchURL: fetch})
+	c := New(testEngine, store, Options{DB: db, FetchURL: fetch, ApprovalWait: 200 * time.Millisecond})
 	return &fixture{client: c, store: store, db: db, inst: inst}
 }
 
@@ -778,5 +779,81 @@ func TestRedirectPolicy(t *testing.T) {
 	hostGrant(f3)
 	if _, err := f3.client.Fetch(ctx, "", "https://example.com/a"); !errors.Is(err, ErrRedirect) {
 		t.Fatalf("redirect loop: %v", err)
+	}
+}
+
+// TestFetchWaitsForDecision checks the held-action semantics: a fetch on an
+// unapproved address blocks until the owner decides, then continues — on
+// approval it fetches and returns the page, on rejection it returns plain
+// feedback, and on timeout it returns the approval-needed feedback.
+func TestFetchWaitsForDecision(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, htmlResponse("<p>the approved page</p>"))
+	f.client.opts.ApprovalWait = 5 * time.Second
+
+	type outcome struct {
+		res FetchResult
+		err error
+	}
+	fetchAsync := func(rawURL string) chan outcome {
+		done := make(chan outcome, 1)
+		go func() {
+			res, err := f.client.Fetch(ctx, "", rawURL)
+			done <- outcome{res, err}
+		}()
+		return done
+	}
+	waitRequest := func() Request {
+		t.Helper()
+		for i := 0; i < 100; i++ {
+			pending, _ := f.client.PendingRequests(ctx)
+			if len(pending) > 0 {
+				return pending[len(pending)-1]
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("no pending request while the fetch waits")
+		return Request{}
+	}
+
+	// Approval wakes the fetch, which then succeeds and returns the page.
+	done := fetchAsync("https://example.com/wait")
+	req := waitRequest()
+	if _, err := f.client.DecideRequest(ctx, req.ID, StatusApproved, ScopePage); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case o := <-done:
+		if o.err != nil {
+			t.Fatalf("after approval: %v", o.err)
+		}
+		if !strings.Contains(o.res.Excerpt, "the approved page") {
+			t.Fatalf("result after approval: %+v", o.res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("fetch did not wake on approval")
+	}
+
+	// Rejection wakes the fetch with a decline.
+	done = fetchAsync("https://example.com/declined")
+	req = waitRequest()
+	if _, err := f.client.DecideRequest(ctx, req.ID, StatusRejected, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case o := <-done:
+		if !errors.Is(o.err, ErrDeclined) {
+			t.Fatalf("after rejection: %v", o.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("fetch did not wake on rejection")
+	}
+
+	// No decision within the wait returns the approval-needed feedback.
+	f.client.opts.ApprovalWait = 50 * time.Millisecond
+	_, err := f.client.Fetch(ctx, "", "https://example.com/slow")
+	var need *ApprovalNeededError
+	if !errors.As(err, &need) {
+		t.Fatalf("timeout: %v", err)
 	}
 }

@@ -420,7 +420,7 @@ const Activity = {
       ml.querySelector(".nav-count")?.remove();
       if (rv.memory_pending) ml.append(navCount(rv.memory_pending, "memories waiting for approval", true));
     }
-    if (rv.held || rv.contact_changes || rv.library_deletes || rv.calendar_invites || rv.memory_pending) offerApprovals();
+    if (rv.held || rv.contact_changes || rv.library_deletes || rv.calendar_invites || rv.memory_pending || rv.reading_requests) offerApprovals();
     if (before !== JSON.stringify(this.byChat)) Convs.load(); // a chat's worker icon changed
     this.listeners.forEach((f) => f());
   },
