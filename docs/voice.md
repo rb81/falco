@@ -182,7 +182,10 @@ agreement and save. Only the short spoken text (the audio
 block of a reply, a sample or a read-aloud passage, after redaction) is sent,
 together with the voice and speed. Your chat, files, history and other keys
 are not sent. The audio streams back and plays as it arrives. The key is stored
-encrypted and is never shown again; "Remove key" deletes it. With the ElevenLabs plugin, the Voice list on the same page shows the voices
+encrypted and is never shown again; "Remove key" deletes it. Every operation
+that hands text to a remote plugin — speak, voice listing and text preparation
+— requires the same consent and stored key; withdrawing consent also clears
+the plugin from the voice preferences. With the ElevenLabs plugin, the Voice list on the same page shows the voices
 in your ElevenLabs account (the premade ones and any you added from their
 library); type a word and press Enter to search them. Free ElevenLabs plans
 cannot use library voices or some models through the API: Falco then says so,

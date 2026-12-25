@@ -105,7 +105,9 @@ func keepLines(s string) string {
 
 // fromPlugin runs the plugin's prepare operation on its first enabled
 // instance. It reports false when the plugin offers none or the answer is
-// unusable.
+// unusable. For remote-runtime plugins the same consent and key readiness
+// that Speak and ListVoices enforce is required first: a remote plugin must
+// not receive spoken text through prepare after the user withdrew consent.
 func (c *Client) fromPlugin(ctx context.Context, pluginID, text string) ([]string, bool) {
 	if pluginID == "" {
 		return nil, false
@@ -113,6 +115,14 @@ func (c *Client) fromPlugin(ctx context.Context, pluginID, text string) ([]strin
 	p, err := c.plugins.Latest(ctx, pluginID)
 	if err != nil || p.Adapter != Adapter || p.Meta.Voice == nil || !p.Meta.Voice.Prepare {
 		return nil, false
+	}
+	// Remote plugins gate every operation that hands text to the plugin on
+	// the user's consent and stored key, exactly like Speak and ListVoices.
+	if p.Meta.Voice.Runtime == "remote" {
+		st, err := c.remoteInstance(ctx, p)
+		if err != nil || !st.ready {
+			return nil, false
+		}
 	}
 	list, err := c.plugins.InstancesOf(ctx, pluginID)
 	if err != nil {

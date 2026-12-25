@@ -167,13 +167,22 @@ func (s *Service) remoteInfo(ctx context.Context, p plugins.Plugin) PluginInfo {
 	}
 }
 
-// SaveRemote stores the key, settings and consent of a remote plugin.
+// SaveRemote stores the key, settings and consent of a remote plugin. When
+// consent is withdrawn, the plugin is cleared from the voice preferences so
+// the page never shows a remote voice as selected after the user revoked the
+// agreement.
 func (s *Service) SaveRemote(ctx context.Context, pluginID string, values map[string]string, clear []string, consent bool) error {
 	p, err := s.Client.Plugin(ctx, pluginID, "tts")
 	if err != nil {
 		return ErrNotFound
 	}
-	return s.Client.SaveRemote(ctx, p, values, clear, consent)
+	if err := s.Client.SaveRemote(ctx, p, values, clear, consent); err != nil {
+		return err
+	}
+	if !consent && s.Prefs != nil {
+		return s.Prefs.ClearPlugin(ctx, pluginID)
+	}
+	return nil
 }
 
 // ErrBadPrefs means the chosen plugins or voice are not installed or do not
