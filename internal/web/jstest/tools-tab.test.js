@@ -102,8 +102,9 @@ const count = (hay, needle) => hay.split(needle).length - 1;
     "tools or their badges missing: " + text);
   // The tools card carries its count badge in the head.
   must(/1 of 2/.test(box.textContent), "the tools card lacks its count badge: " + box.textContent);
-  // The badges sit in their own row inside the label, not stuck to the name.
-  const labelRow = [...box.querySelectorAll(".setting-label .row")].find((r) => r.textContent.includes("pay"));
+  // The badges sit in their own row beside the name, in the tool-text column
+  // next to the fixed switch column.
+  const labelRow = [...box.querySelectorAll(".tool-text .row")].find((r) => r.textContent.includes("pay"));
   must(labelRow && labelRow.querySelector(".badge"), "badges are not in their own row span: " + text);
   must(labelRow.childNodes[0].nodeType === 3 && labelRow.childNodes[0].textContent === "pay",
     "the tool name is not a separate node from its badges");

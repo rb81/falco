@@ -37,7 +37,7 @@ const models = {
     { id: "p1", name: "Main", enabled: true, settings: { base_url: "https://api.example.com/v1" }, configured_secrets: ["key"], deletable: true, update: { version: "1.6.1", current: "1.3.0", adds: [] } },
     { id: "p2", name: "Local", enabled: false, settings: {}, configured_secrets: [], deletable: false },
   ],
-  worker_models: [{ name: "general", mode: "agent", built_in: true, notes: "General-purpose worker." }, { name: "fast", model: "m-1", mode: "one-shot", capabilities: [], model_outputs: ["image"] }],
+  worker_models: [{ name: "fast", model: "m-1", mode: "one-shot", capabilities: [], model_outputs: ["image"] }],
   roles: {},
 };
 w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? { plugins } : models });
@@ -160,14 +160,11 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   w.document.body.append(wbox);
   await w.workersTab(wbox);
   const wtables = [...wbox.querySelectorAll("table")];
-  check(wtables.length === 2 && !wbox.querySelector(".card"), "worker presets are two tables, built-in and own");
-  const builtRows = [...wtables[0].querySelectorAll("tbody tr")];
-  const ownRows = [...wtables[1].querySelectorAll("tbody tr")];
-  check(builtRows.length === 1 && /general/.test(text(builtRows[0])) && /The chat model/.test(text(builtRows[0])) &&
-    /Built-in/.test(text(builtRows[0])) && /Default/.test(text(builtRows[0])), "the built-in row shows its name, model and Built-in and Default pills");
+  check(wtables.length === 1 && !wbox.querySelector(".card"), "worker presets are one table, all of them the user's own");
+  const ownRows = [...wtables[0].querySelectorAll("tbody tr")];
   check(ownRows.length === 1 && /fast/.test(text(ownRows[0])) && /m-1/.test(text(ownRows[0])) && /Can make images/.test(text(ownRows[0])),
-    "the own row shows its name, model and the missed-media warning");
-  check(wbox.querySelectorAll("button[aria-haspopup=menu]").length === 2 && /Add preset/.test(text(wbox)), "every row has one menu and the own section offers Add preset");
+    "the row shows its name, model and the missed-media warning");
+  check(wbox.querySelectorAll("button[aria-haspopup=menu]").length === 1 && /Add preset/.test(text(wbox)), "the row has one menu and the section offers Add preset");
   ownRows[0].click();
   check(w.location.hash === "#/settings/workers/fast", "clicking a row opens the preset's page");
   let decided;

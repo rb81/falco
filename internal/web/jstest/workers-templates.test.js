@@ -1,13 +1,14 @@
-// Node test for Settings > Workers (the two preset tables and a preset's own
+// Node test for Settings > Workers (the preset table and a preset's own
 // page) and Settings > Advanced > Card templates (moved from the Skills tab).
-// It checks the alphabetical sections with their count badges and one menu per
-// row, the preset page (built-in read-only, the edit form's save and remove
-// round-trips with the media locks and the save-anyway path, the not-found and
-// no-provider notices, and that a preset named "new" stays reachable), the
-// templates section (fold closed by default, delete through the menu with a
-// confirmation, a failed delete shown inline, and a failed fetch that leaves
-// the other sections alone), and that the Skills tab never fetches card
-// templates. It needs the jsdom package; without it the test prints "skipped"
+// It checks the one alphabetical section with its count badge and one menu per
+// row, the preset page (the edit form's save and remove round-trips with the
+// media locks and the save-anyway path, the not-found and no-provider notices,
+// and that a preset named "new" stays reachable), the templates section (fold
+// closed by default, delete through the menu with a confirmation, a failed
+// delete shown inline, and a failed fetch that leaves the other sections
+// alone), and that the Skills tab never fetches card templates. There are no
+// built-in presets: the worker role is the default and every preset is the
+// user's own. It needs the jsdom package; without it the test prints "skipped"
 // and passes (see voice-tab.test.js for FALCO_JSDOM).
 "use strict";
 const fs = require("fs"), path = require("path"), vm = require("vm");
@@ -38,9 +39,8 @@ const menuItems = (root) => [...root.querySelectorAll('[role="menuitem"]')].map(
 
 // ---- fixtures and the api stub ------------------------------------------------
 const provider = { id: "p1", name: "Main", enabled: true, settings: { base_url: "https://api.example.com/v1" } };
-const builtIn = { name: "general", built_in: true, mode: "agent", capabilities: ["text"], inputs: [], notes: "General-purpose worker." };
 const ownPreset = (name, extra) => Object.assign({ name, instance_id: "p1", model: "m-1", stream: true, mode: "agent", capabilities: ["text"], inputs: [], structured: "auto", notes: "", sort_order: 0, model_outputs: ["text"] }, extra);
-let models = { providers: [provider], worker_models: [builtIn], roles: {} };
+let models = { providers: [provider], worker_models: [], roles: {} };
 let calls = [], handler = null;
 w.api = async (m, p, b) => {
   calls.push(m + " " + p + (b !== undefined ? " " + JSON.stringify(b) : ""));
@@ -53,26 +53,24 @@ let confirmTitle = null;
 w.confirmDialog = async (title) => { confirmTitle = title; return true; };
 
 (async () => {
-  // ---- Workers: two labelled alphabetical sections, count badges, one menu per row.
-  models = { providers: [provider], worker_models: [ownPreset("zeta"), builtIn, ownPreset("Alpha"), ownPreset("fast")], roles: {} };
+  // ---- Workers: one labelled alphabetical section, count badge, one menu per row.
+  models = { providers: [provider], worker_models: [ownPreset("zeta"), ownPreset("Alpha"), ownPreset("fast", { model_outputs: ["text", "image"] })], roles: {} };
   const b1 = box();
   await w.workersTab(b1);
   const heads = [...b1.querySelectorAll(".section-head h2")].map((h) => text(h));
-  check(heads.length === 2 && /^Built-in presets/.test(heads[0]) && /1 preset$/.test(heads[0]) && /^Your presets/.test(heads[1]) && /3 presets$/.test(heads[1]), "two labelled sections with count badges: " + heads);
+  check(heads.length === 1 && /^Worker presets/.test(heads[0]) && /3 presets$/.test(heads[0]), "one labelled section with a count badge: " + heads);
+  check(/background task model/.test(text(b1)), "the section explains that a task without a preset uses the background task model");
   const tables = [...b1.querySelectorAll("table")];
-  check(tables.length === 2, "two tables, built-in and own");
-  const ownNames = [...tables[1].querySelectorAll("tbody tr")].map((r) => text(r.querySelector("td")));
-  check(ownNames.join() === "Alpha,fast,zeta", "own presets are alphabetical: " + ownNames);
-  const builtRow = tables[0].querySelector("tbody tr"), ownRow = tables[1].querySelector("tbody tr");
-  check(/Built-in/.test(text(builtRow)) && !/Default/.test(text(builtRow)), "the built-in row is not the default when a user preset is first");
-  check(/Default/.test(text(tables[1].querySelectorAll("tbody tr")[2])), "the first preset in the server's list is the default");
-  check(b1.querySelectorAll("button[aria-haspopup=menu]").length === 4, "one menu per row");
-  builtRow.querySelector("button[aria-haspopup=menu]").click();
-  await wait(10);
-  check(menuItems(builtRow).join() === "View details", "the built-in row menu only views: " + menuItems(builtRow));
+  check(tables.length === 1, "one table of the user's presets");
+  const ownNames = [...tables[0].querySelectorAll("tbody tr")].map((r) => text(r.querySelector("td")));
+  check(ownNames.join() === "Alpha,fast,zeta", "presets are alphabetical: " + ownNames);
+  const fastRow = [...tables[0].querySelectorAll("tbody tr")][1];
+  check(/Can make images/.test(text(fastRow)), "a preset whose model makes more than it asks for carries the warning pill");
+  check(b1.querySelectorAll("button[aria-haspopup=menu]").length === 3, "one menu per row");
+  const ownRow = tables[0].querySelector("tbody tr");
   ownRow.querySelector("button[aria-haspopup=menu]").click();
   await wait(10);
-  check(menuItems(ownRow).join() === "Edit preset,Remove preset", "the own row menu edits and removes, remove last: " + menuItems(ownRow));
+  check(menuItems(ownRow).join() === "Edit preset,Remove preset", "the row menu edits and removes, remove last: " + menuItems(ownRow));
   check(ownRow.querySelectorAll('[role="menuitem"]')[1].className.includes("danger"), "Remove is the danger item");
 
   // A failed remove from the list shows an inline notice as well as a toast.
@@ -84,7 +82,7 @@ w.confirmDialog = async (title) => { confirmTitle = title; return true; };
   check(called("DELETE /api/worker-models/Alpha"), "remove calls the delete endpoint: " + calls);
   const alert1 = b1.querySelector('[role="alert"]');
   check(alert1 && /cannot remove/.test(text(alert1)) && toasts().some((t) => /cannot remove/.test(t)), "a failed remove shows an inline notice and a toast, not a toast alone");
-  check(tables[1].querySelectorAll("tbody tr").length === 3 && !toasts().some((t) => /Preset removed/.test(t)), "a failed remove redraws nothing and reports no success");
+  check(tables[0].querySelectorAll("tbody tr").length === 3 && !toasts().some((t) => /Preset removed/.test(t)), "a failed remove redraws nothing and reports no success");
 
   // The next successful remove clears the earlier error and redraws the list.
   handler = (m, p) => {
@@ -101,21 +99,14 @@ w.confirmDialog = async (title) => { confirmTitle = title; return true; };
   ownRow.querySelectorAll('[role="menuitem"]')[1].click();
   await wait(30);
   check(!b1.querySelector('[role="alert"]') && newToasts(seen1).some((t) => /Preset removed/.test(t)), "the next successful remove clears the earlier error");
-  check([...b1.querySelectorAll("table")][1].querySelectorAll("tbody tr").length === 2, "the list redraws without the removed preset");
+  check([...b1.querySelectorAll("table")][0].querySelectorAll("tbody tr").length === 2, "the list redraws without the removed preset");
   handler = null;
 
-  // ---- workerPage: the built-in preset is read-only.
-  models = { providers: [provider], worker_models: [ownPreset("fast"), builtIn], roles: {} };
-  const b2 = box();
-  await w.workerPage(b2, "general");
-  check(w.document.title === "general · Workers · Settings · Falco", "the page sets the window title: " + w.document.title);
-  const back2 = b2.querySelector("a.back");
-  check(back2 && back2.getAttribute("href") === "#/settings/workers", "the page has a back link to the list");
-  check(/The chat model/.test(text(b2)) && /Built-in/.test(text(b2)) && !/Default/.test(text(b2)), "built-in facts without the Default pill");
-  check(/cannot be edited or removed/.test(text(b2)), "the page says the preset is read-only");
-  check(!b2.querySelector("form") && !b2.querySelector("button[aria-haspopup=menu]"), "no edit form and no menu on the built-in page");
-  const add2 = [...b2.querySelectorAll("a")].find((a) => a.textContent === "Create custom preset");
-  check(add2 && add2.getAttribute("href") === "#/settings/workers/new" && add2.closest(".card-foot"), "the page offers creating a preset of the same name in the card foot");
+  // The empty list shows the empty state with the add action.
+  models = { providers: [provider], worker_models: [], roles: {} };
+  const b0 = box();
+  await w.workersTab(b0);
+  check(/No presets yet/.test(text(b0)) && /Add preset/.test(text(b0)) && !b0.querySelector("table"), "no presets shows the empty state, not an empty table");
 
   // ---- workerPage: a missing preset says so, with a way back.
   const b3 = box();
@@ -123,7 +114,7 @@ w.confirmDialog = async (title) => { confirmTitle = title; return true; };
   check(/This preset does not exist/.test(text(b3)) && b3.querySelector("a.back") && !b3.querySelector("form"), "the not-found notice keeps the back link and shows no form");
 
   // ---- workerPage: without an enabled provider the form is replaced by a notice with a link.
-  models = { providers: [Object.assign({}, provider, { enabled: false })], worker_models: [builtIn], roles: {} };
+  models = { providers: [Object.assign({}, provider, { enabled: false })], worker_models: [], roles: {} };
   const b4 = box();
   await w.workerPage(b4, "new");
   check(/Add a provider under Providers first/.test(text(b4)) && !b4.querySelector("form"), "the no-provider notice replaces the form");
@@ -131,20 +122,20 @@ w.confirmDialog = async (title) => { confirmTitle = title; return true; };
   check(prov4 && prov4.getAttribute("href") === "#/settings/providers", "the notice links to the Providers tab");
 
   // ---- workerPage: a preset named "new" wins over the add form, and without one "new" is the add form.
-  models = { providers: [provider], worker_models: [ownPreset("new", { model: "m-9" }), builtIn], roles: {} };
+  models = { providers: [provider], worker_models: [ownPreset("new", { model: "m-9" })], roles: {} };
   const b5 = box();
   await w.workerPage(b5, "new");
   const nm5 = b5.querySelector('input[placeholder="fast"]');
   check(nm5 && nm5.disabled && nm5.value === "new", "a preset named new stays reachable as its own edit page");
   check(text(b5.querySelector(".card-head h3")) === "new", "the page edits the preset named new, not the add form");
-  models = { providers: [provider], worker_models: [builtIn], roles: {} };
+  models = { providers: [provider], worker_models: [], roles: {} };
   const b6 = box();
   await w.workerPage(b6, "new");
   const nm6 = b6.querySelector('input[placeholder="fast"]');
   check(nm6 && !nm6.disabled && nm6.value === "" && /New worker preset/.test(text(b6)), "without such a preset, new is the add form");
 
   // ---- workerPage: the edit form saves (test-then-save, media locks, save-anyway).
-  models = { providers: [provider], worker_models: [ownPreset("fast"), builtIn], roles: {} };
+  models = { providers: [provider], worker_models: [ownPreset("fast")], roles: {} };
   const putLog = [];
   let putReply = { ok: true, status: 200, data: { saved: true } };
   handler = (m, p, b) => (m === "PUT" && p.startsWith("/api/worker-models/") ? (putLog.push({ p, b }), putReply) : null);

@@ -72,17 +72,17 @@ w.confirmDialog = async () => true;
   if (!puts.some((x) => x.p === "/api/embeddings" && x.b && x.b.provider === "inference" && x.b.choice && x.b.choice.consent === true)) {
     throw new Error("clicking the provider save button did not submit the form: " + JSON.stringify(puts));
   }
-  // The per-source breakdown is a neat table under its own section head.
-  const piecesHead = [...box.querySelectorAll(".section-head h2")].find((h) => h.textContent === "Pieces by source");
+  // The per-source breakdown is a bordered subgroup inside the Index status
+  // card, with one count per column.
+  const piecesGroup = [...box.querySelectorAll("fieldset.group")].find((f) => { const l = f.querySelector("legend"); return l && l.textContent === "Pieces by source"; });
   const piecesTable = box.querySelector("table[aria-label='Pieces by source']");
-  if (!piecesHead || !piecesTable) {
-    throw new Error("the per-source breakdown has no section head or table");
+  if (!piecesGroup || !piecesTable || !piecesGroup.contains(piecesTable)) {
+    throw new Error("the per-source breakdown is not a subgroup of the Index status card");
   }
   const ptext = piecesTable.textContent;
   const pheads = [...piecesTable.querySelectorAll("th")].map((th) => th.textContent);
-  if (!ptext.includes("Built-in help files") || !ptext.includes("1 of 3") ||
-      !ptext.includes("Library files") || !ptext.includes("2 of 2") ||
-      pheads.join("|") !== "Source|Embedded|Waiting") {
+  if (!ptext.includes("Built-in help files") || !ptext.includes("Library files") ||
+      pheads.join("|") !== "Source|Pieces|Embedded|Waiting") {
     throw new Error("the per-source piece breakdown is not shown: " + pheads.join("|") + " / " + ptext);
   }
   const speedInput = [...box.querySelectorAll("input[type=number]")][0];
@@ -97,8 +97,8 @@ w.confirmDialog = async () => true;
   if (typeof stop === "function") stop();
 
   // With the model on this computer chosen, the same three parts show, the
-  // local controls inside the first card, and the pieces table directly under
-  // the Index status card, gaining a Failed column only when a row needs it.
+  // local controls inside the first card, and the pieces breakdown inside the
+  // Index status card, gaining a Failed column only when a row needs it.
   const local = Object.assign({}, state, { provider: "local", provider_consent_valid: false, engine_supported: true, engine_ready: true,
     pieces_by_kind: [{ kind: "help", total: 3, done: 1, pending: 0, skipped: 0, failed: 2 },
       { kind: "library", total: 2, done: 2, pending: 0, skipped: 0, failed: 0 }] });
@@ -117,14 +117,13 @@ w.confirmDialog = async () => true;
   if (!modeBtn2 || !/This computer/.test(modeBtn2.textContent)) throw new Error("the mode select does not show the local mode");
   const table2 = box2.querySelector("table[aria-label='Pieces by source']");
   const pheads2 = table2 ? [...table2.querySelectorAll("th")].map((th) => th.textContent) : [];
-  if (pheads2.join("|") !== "Source|Embedded|Failed") {
+  if (pheads2.join("|") !== "Source|Pieces|Embedded|Failed") {
     throw new Error("the conditional pieces columns are wrong: " + pheads2.join("|"));
   }
-  const piecesHead2 = [...box2.querySelectorAll(".section-head h2")].find((h) => h.textContent === "Pieces by source");
-  const piecesSec = piecesHead2 && piecesHead2.closest("section");
-  if (!piecesSec || !piecesSec.previousElementSibling || !piecesSec.previousElementSibling.querySelector("h3") ||
-      piecesSec.previousElementSibling.querySelector("h3").textContent !== "Index status") {
-    throw new Error("the pieces table does not sit directly under the Index status card");
+  const group2 = table2 && table2.closest("fieldset.group");
+  const statusCard2 = group2 && group2.closest(".card");
+  if (!group2 || !statusCard2 || !statusCard2.querySelector("h3") || statusCard2.querySelector("h3").textContent !== "Index status") {
+    throw new Error("the pieces table does not sit inside the Index status card");
   }
   if (typeof stop2 === "function") stop2();
   console.log("ok: consent, coverage, per-source pieces, card order, form submit, and preserved inputs");

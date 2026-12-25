@@ -45,10 +45,12 @@ w.api = async (method, url, body) => {
   check(root.querySelector("h1").textContent === "Library", "page head");
   check(text.includes("from any chat") && !text.includes("own workspace"), "file access is described accurately");
   check(/2\.1 KiB|2 KiB/.test(text) && text.includes("of 1 GiB"), "quota facts sit above the table");
-  check(root.querySelector(".facts"), "quota is a facts block, not a hint line");
-  const headCount = root.querySelector("section .section-head .count");
+  const filesHead = [...root.querySelectorAll(".section-head")].find((h) => { const t = h.querySelector("h2"); return t && t.textContent.startsWith("Files"); });
+  const headHint = filesHead && filesHead.querySelector(".hint");
+  check(headHint && /of 1 GiB/.test(headHint.textContent) && /files up to/.test(headHint.textContent), "the quota is the Files head's one quiet hint line");
+  check(!root.querySelector(".facts"), "no facts block floats between the head and the table");
+  const headCount = filesHead && filesHead.querySelector(".count");
   check(headCount && headCount.textContent === "2 files", "section head carries the count as a neutral badge: " + (headCount && headCount.textContent));
-  check(!root.querySelector("section .section-head .hint"), "no count floats as hint text beside the heading");
   check(text.includes("2 files"), "file count");
   const rows = root.querySelectorAll("tbody tr");
   check(rows.length === 2, "one row per file");
