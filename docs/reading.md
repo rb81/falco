@@ -42,8 +42,8 @@ transaction, then wakes the waiting call — on approval it fetches and
 returns the page, on rejection it returns plain feedback. A call whose
 request stays undecided for five minutes returns the approval-needed
 feedback so the agent can tell the user. Approved
-addresses are listed and revocable on the Web reading page
-(Approved addresses card); revoking stops the next fetch at once.
+addresses are listed on the Web reading page as a collection table whose
+row menu holds the confirmed Revoke; revoking stops the next fetch at once.
 
 Plain HTTP and private/loopback addresses stay refused unless the instance's
 network opt-ins allow them, exactly as for other adapters. Redirects are
