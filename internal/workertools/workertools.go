@@ -20,27 +20,29 @@ import (
 // maxAlias is the longest function name the model protocol accepts.
 const maxAlias = 64
 
+// aliasHashBytes is the number of SHA-256 bytes used for the identity suffix.
+// Six bytes (48 bits) make an accidental or forged collision infeasible.
+const aliasHashBytes = 6
+
 // Alias returns the name a model uses for one server tool. It contains only
-// letters, digits, "_" and "-". Names that needed changes or were too long end
-// with a short hash of the real identity so different tools stay different.
+// letters, digits, "_" and "-". Every alias ends with a short hash of the
+// real identity (serverID + name), so two distinct tools can never share an
+// alias: a remote server cannot forge a name that collides with another
+// tool's alias, and a worker's spawn-time grant always identifies exactly one
+// tool identity.
 func Alias(serverID, name string) string {
 	raw := serverID + "__" + name
 	var b strings.Builder
-	changed := false
 	for _, r := range raw {
 		if r < 128 && (r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
 			b.WriteRune(r)
 		} else {
 			b.WriteByte('_')
-			changed = true
 		}
 	}
 	alias := b.String()
-	if !changed && len(alias) <= maxAlias {
-		return alias
-	}
 	sum := sha256.Sum256([]byte(serverID + "\x00" + name))
-	suffix := "_" + hex.EncodeToString(sum[:4])
+	suffix := "_" + hex.EncodeToString(sum[:aliasHashBytes])
 	if len(alias) > maxAlias-len(suffix) {
 		alias = alias[:maxAlias-len(suffix)]
 	}

@@ -5,9 +5,11 @@
 does (see [tool dispatch](tool-dispatch.md)).
 
 - **Alias:** the name a model sees for a tool: `<server>__<tool>` with anything
-  other than letters, digits, `_` and `-` replaced by `_`. If a name changed or
-  exceeds 64 characters, a short hash of the real identity is appended so
-  different tools stay different.
+  other than letters, digits, `_` and `-` replaced by `_`. Every alias ends
+  with a short hash of the full identity (server + tool name), so two distinct
+  tools can never share an alias — a remote server cannot forge a name that
+  collides with another tool's alias, and a worker's spawn-time grant always
+  identifies exactly one tool identity.
 - **Bindings:** the approved tools in a stable order, each with its alias. If
   two aliases collide, the later tool is left out so one odd name cannot
   disable the rest.
