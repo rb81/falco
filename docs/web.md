@@ -386,7 +386,7 @@ opens at `#/tasks/<id>` with **Overview** (brief, result, add context, stop),
 log). Every collection page follows the same standard (design language:
 "Lists and details pages"): one encapsulated toolbar with the page's single
 search, one neat table, and a details page per record — `#/tasks/<id>`,
-`#/timers/<id>`, `#/memory/<id>` (and `.../new`, `.../<id>/edit`), `#/todos/<group>/<task>` (and `.../new`),
+`#/timers/<id>` (and `.../<id>/edit`), `#/memory/<id>` (and `.../new`, `.../<id>/edit`), `#/todos/<group>/<task>` (and `.../new`),
 `#/settings/workers/<name>`, `#/settings/tools/<id>`,
 `#/settings/<adapter>/<account>` and `#/settings/file-accounts/<id>`. Row
 actions follow one order: common safe actions in the row, everything else in

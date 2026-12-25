@@ -80,20 +80,24 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   button("Edit or reschedule", main).focus();
   check(w.document.activeElement === button("Edit or reschedule", main), "edit is keyboard focusable at 320px");
   button("Edit or reschedule", main).click();
+  check(w.location.hash === "#/timers/1/edit", "edit opens the schedule's own page: " + w.location.hash);
+  check(!w.document.querySelector("dialog"), "edit opened a dialog instead of the page");
+  await w.pageView(main, "timers", "1", "edit");
   await wait();
-  const form = w.document.querySelector("dialog form");
-  check(!!form, "edit opens a form");
+  const form = main.querySelector("form");
+  check(!!form && main.querySelector(".page-head h1").textContent === "Edit scheduled message", "the edit page shows the form");
   form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
   await wait();
   check(w.document.activeElement.textContent === "Review the complete replacement", "preview receives keyboard focus");
   check(!calls.some((c) => c.url.endsWith("/replace")), "preview does not replace the schedule");
-  check(button("Confirm replacement"), "preview requires explicit confirmation");
-  button("Confirm replacement").click();
+  check(button("Confirm replacement", main), "preview requires explicit confirmation");
+  button("Confirm replacement", main).click();
   await wait();
   check(calls.find((c) => c.url.endsWith("/replace")).data.review_token === "review", "confirmation includes the reviewed snapshot token");
-  check(w.document.querySelector("dialog .notice.bad").textContent.includes("Schedule already started"), "replacement race error stays inline");
-  w.document.querySelector("dialog").dispatchEvent(new w.Event("cancel", { cancelable: true }));
-  await wait();
+  check(main.querySelector(".notice.bad").textContent.includes("Schedule already started"), "replacement race error stays inline");
+  button("Back to editing", main).click();
+  check(!!main.querySelector("form") && main.textContent.includes("Preview replacement"), "back to editing returns to the form");
+  await openDetails();
 
   // Cancelling asks first and keeps a failure inline on the details page.
   button("Cancel timer", main).click();

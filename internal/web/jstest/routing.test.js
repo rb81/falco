@@ -44,6 +44,7 @@ function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); proce
   // The views dispatch on the segments the router hands them.
   const pages = fs.readFileSync(path.join(dir, "pages.js"), "utf8");
   check(/if \(id === "timers" && recordID\) return timerDetailPage\(root, recordID\);/.test(pages), "pageView opens the timer details page only for timers with an id");
+  check(/if \(id === "timers" && recordID && sub === "edit"\) return scheduleEditPage\(root, recordID\);/.test(pages), "pageView opens the schedule edit page for timers with an edit segment");
   check(/if \(id === "contacts" && recordID === "new" && !sub\) return personFormPage\(root, null\);/.test(pages) &&
     /if \(id === "contacts" && recordID && sub === "edit"\) return personFormPage\(root, recordID\);/.test(pages), "pageView opens the contact form for new and edit");
   // Person ids are parsed as base-10 integers, so new and edit are safe segments.

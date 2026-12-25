@@ -27,9 +27,10 @@ const PAGES = {
 // pageView shows one core page (page head, then its sections) and returns a
 // cleanup function. Only the Contacts page has a main action, "Add a person".
 // With a record id it shows that record's page instead of the list: the
-// timer's details, or the contact form at #/contacts/new and
+// timer's details or edit form, or the contact form at #/contacts/new and
 // #/contacts/<id>/edit.
 async function pageView(root, id, recordID, sub) {
+  if (id === "timers" && recordID && sub === "edit") return scheduleEditPage(root, recordID);
   if (id === "timers" && recordID) return timerDetailPage(root, recordID);
   if (id === "contacts" && recordID === "new" && !sub) return personFormPage(root, null);
   if (id === "contacts" && recordID && sub === "edit") return personFormPage(root, recordID);
@@ -816,17 +817,41 @@ function coreSections(box, which, actions) {
   return () => { gone = true; document.removeEventListener("review-changed", draw); wrap.remove(); };
 }
 
-// editSchedule prepares a complete replacement for a scheduled send and asks
-// for confirmation of its exact snapshot. onError(msg) reports a failure (no
-// sendable account, a refused preview); onDone() runs after a saved replacement.
-async function editSchedule(t, onDone, onError) {
+// scheduleEditPage shows the edit form for a scheduled send on its own page
+// (#/timers/<id>/edit): every field of the message, then a review step that
+// shows the complete replacement before it is confirmed. Confirming cancels
+// the old schedule and creates a new timer with a new id, so a saved
+// replacement returns to the list. A timer that can no longer be edited says
+// so instead of showing a form that would fail.
+async function scheduleEditPage(root, id) {
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  const backHash = "#/timers/" + id;
+  const back = h("a", { class: "back", href: backHash }, icon("back"), h("span", {}, "Back to the timer"));
+  const list = await api("GET", "/api/timers");
+  const t = list.ok ? (list.data.timers || []).find((x) => String(x.id) === String(id)) : null;
+  if (!t) {
+    page.replaceChildren(back, h("p", { class: "notice " + (list.ok ? "warn" : "bad"), role: list.ok ? "status" : "alert" },
+      list.ok ? "This timer is not in the list any more. It may have run or been cancelled." : errMsg(list)));
+    return () => {};
+  }
+  if (!t.scheduled_send || !t.scheduled_send.can_edit) {
+    page.replaceChildren(back, h("p", { class: "notice warn", role: "status" }, "This schedule can no longer be edited."));
+    return () => {};
+  }
   const raw = t.args || {}, original = t.scheduled_send;
   const bad = (text) => h("p", { class: "notice bad", role: "alert" }, text);
   const accounts = await api("GET", "/api/channels");
-  if (!accounts.ok) { onError(errMsg(accounts)); return; }
+  if (!accounts.ok) {
+    page.replaceChildren(back, bad(errMsg(accounts)));
+    return () => {};
+  }
   const options = (accounts.data.channels || []).filter((a) => a.enabled && !a.receive_only && (a.tools || []).includes("send"))
     .map((a) => ({ value: a.id, label: a.name + " (" + a.id + ")" }));
-  if (!options.length) { onError("No channel account is available for sending."); return; }
+  if (!options.length) {
+    page.replaceChildren(back, h("p", { class: "notice warn", role: "status" }, "No channel account is available for sending."));
+    return () => {};
+  }
   const title = input("text", t.title, { maxlength: 200 });
   const account = select(options, options.some((a) => a.value === t.instance_id) ? t.instance_id : options[0].value, null, "Channel account");
   const local = input("datetime-local", t.local_time || "");
@@ -846,58 +871,76 @@ async function editSchedule(t, onDone, onError) {
     recipients.append(row);
   }
   function addFile(f) {
-    const source = input("text", f.source || "", { maxlength: 32 }), id = input("text", f.id || "", { maxlength: 256 });
+    const source = input("text", f.source || "", { maxlength: 32 }), fid = input("text", f.id || "", { maxlength: 256 });
     const row = h("div", { class: "stack" }, field("File source (library, attachment or artifact)", source),
-      field("File ID", id), button("Remove attachment", () => row.remove(), "ghost danger"));
-    row.readFile = () => ({ source: source.value, id: id.value });
+      field("File ID", fid), button("Remove attachment", () => row.remove(), "ghost danger"));
+    row.readFile = () => ({ source: source.value, id: fid.value });
     files.append(row);
   }
   original.recipients.forEach(addRecipient);
   (original.attachments || []).forEach(addFile);
-  const done = await openDialog("Edit scheduled message", (close) => {
-    const container = h("div", { class: "dialog-body" }), error = h("div", { "aria-live": "polite" });
-    const form = h("form", { class: "stack" }, field("Title", title), field("Channel account", account.el),
-      field("Local date and time", local), field("IANA time zone", zone), field("Clock-change occurrence", fold.el),
-      h("h3", {}, "Recipients"), recipients, button("Add recipient", () => addRecipient({}), "ghost"),
-      field("Subject", subject), field("Message", body), h("h3", {}, "Attachments"), files,
-      button("Add attachment", () => addFile({}), "ghost"), error,
-      dialogFoot(button("Cancel", () => close(false), "ghost"), h("button", { type: "submit", class: "btn primary" }, "Preview replacement")));
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const message = { recipients: [...recipients.children].map((r) => r.readRecipient()),
-        subject: subject.value, body: body.value, attachments: [...files.children].map((f) => f.readFile()) };
-      if (raw.in_reply_to) message.in_reply_to = raw.in_reply_to;
-      const request = { account_id: account.value, title: title.value, local_time: local.value,
-        time_zone: zone.value, fold: fold.value, message };
-      const r = await api("POST", "/api/timers/" + t.id + "/replacement-preview", request);
-      if (!r.ok) { error.replaceChildren(bad(errMsg(r))); return; }
-      request.message = r.data.message;
-      request.title = r.data.title;
-      request.review_token = r.data.review_token;
-      const previewTimer = { instance_id: request.account_id, local_time: request.local_time, time_zone: request.time_zone, run_at: r.data.run_at };
-      const previewError = h("div", { "aria-live": "polite" });
-      const confirm = async () => {
-        const result = await api("POST", "/api/timers/" + t.id + "/replace", { ...request, confirmed: true });
-        if (result.ok) close(true); else previewError.replaceChildren(bad(errMsg(result)));
-      };
-      const heading = h("h3", { tabindex: "-1" }, "Review the complete replacement");
-      // scheduleDetails returns a list that can hold a null and the reply
-      // line is conditional; native replaceChildren would render both as
-      // text, so the children are spread and filtered first.
-      container.replaceChildren(...[
-        heading, h("p", {}, "Title: " + request.title),
-        ...scheduleDetails(previewTimer, r.data.schedule),
-        raw.in_reply_to ? h("p", {}, "Reply to message " + raw.in_reply_to) : null,
-        h("p", {}, "Confirming cancels the old schedule and creates this new version."), previewError,
-        dialogFoot(button("Back to editing", () => { container.replaceChildren(form); title.focus(); }, "ghost"),
-          button("Confirm replacement", confirm, "primary")),
-      ].filter(Boolean));
-      heading.focus();
-    });
-    container.append(form);
-    return container;
-  }, true);
-  if (done) { toast("Schedule replaced."); onDone(); }
+  const error = h("div", { "aria-live": "polite" });
+  const preview = h("button", { type: "submit", class: "btn primary" }, "Preview replacement");
+  const form = h("form", { class: "stack-lg" },
+    card({ title: "Schedule",
+      body: [
+        field("Title", title), field("Channel account", account.el),
+        field("Local date and time", local), field("IANA time zone", zone), field("Clock-change occurrence", fold.el),
+      ] }),
+    card({ title: "Message",
+      body: [
+        h("fieldset", { class: "group" }, h("legend", {}, "Recipients"), recipients,
+          button("Add recipient", () => addRecipient({}), "ghost")),
+        field("Subject", subject), field("Message", body),
+        h("fieldset", { class: "group" }, h("legend", {}, "Attachments"), files,
+          button("Add attachment", () => addFile({}), "ghost")),
+        error,
+      ],
+      foot: [h("span", { class: "spacer" }), button("Cancel", () => { location.hash = backHash; }, "ghost"), preview] }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const message = { recipients: [...recipients.children].map((r) => r.readRecipient()),
+      subject: subject.value, body: body.value, attachments: [...files.children].map((f) => f.readFile()) };
+    if (raw.in_reply_to) message.in_reply_to = raw.in_reply_to;
+    const request = { account_id: account.value, title: title.value, local_time: local.value,
+      time_zone: zone.value, fold: fold.value, message };
+    const r = await api("POST", "/api/timers/" + t.id + "/replacement-preview", request);
+    if (!r.ok) { error.replaceChildren(bad(errMsg(r))); return; }
+    request.message = r.data.message;
+    request.title = r.data.title;
+    request.review_token = r.data.review_token;
+    const previewTimer = { instance_id: request.account_id, local_time: request.local_time, time_zone: request.time_zone, run_at: r.data.run_at };
+    const previewError = h("div", { "aria-live": "polite" });
+    const confirm = async () => {
+      const result = await api("POST", "/api/timers/" + t.id + "/replace", { ...request, confirmed: true });
+      // A confirmed replacement creates a new timer with a new id, so the
+      // old timer's page would no longer exist: return to the list.
+      if (result.ok) { toast("Schedule replaced."); location.hash = "#/timers"; }
+      else previewError.replaceChildren(bad(errMsg(result)));
+    };
+    const heading = h("h3", { tabindex: "-1" }, "Review the complete replacement");
+    // scheduleDetails returns a list that can hold a null and the reply line
+    // is conditional; native replaceChildren would render both as text, so
+    // the children are spread and filtered first.
+    const review = h("div", { class: "stack-lg" },
+      card({ title: "Review the replacement",
+        body: [
+          heading, h("p", {}, "Title: " + request.title),
+          ...scheduleDetails(previewTimer, r.data.schedule),
+          raw.in_reply_to ? h("p", {}, "Reply to message " + raw.in_reply_to) : null,
+          h("p", {}, "Confirming cancels the old schedule and creates this new version."), previewError,
+        ].filter(Boolean),
+        foot: [h("span", { class: "spacer" }),
+          button("Back to editing", () => { page.replaceChildren(back, pageHead("Edit scheduled message", "Changes apply when you confirm the replacement.", null), form); title.focus(); }, "ghost"),
+          button("Confirm replacement", confirm, "primary")] }));
+    page.replaceChildren(back, pageHead("Review the replacement", "Check every fact before confirming.", null), review);
+    heading.focus();
+  });
+  page.replaceChildren(back,
+    pageHead("Edit scheduled message", "Changes apply when you confirm the replacement.", null),
+    form);
+  setTimeout(() => title.focus(), 0);
+  return () => {};
 }
 
 // timerDetailPage shows one timer on its own page (#/timers/<id>): a back
@@ -969,7 +1012,7 @@ async function timerDetailPage(root, id) {
     foot: (canCancel || canEdit) ? [
       canCancel ? button("Cancel timer", cancel, "ghost danger") : null,
       h("span", { class: "spacer" }),
-      canEdit ? button("Edit or reschedule", () => editSchedule(t, () => { location.hash = "#/timers"; }, showErr), "primary") : null,
+      canEdit ? button("Edit or reschedule", () => { location.hash = "#/timers/" + t.id + "/edit"; }, "primary") : null,
     ].filter(Boolean) : null,
   }));
   return () => {};

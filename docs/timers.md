@@ -62,7 +62,9 @@ separately from its latest recorded outcome. A pending repeat can be cancelled
 even after earlier occurrences were recorded; running timers and pending
 occurrences already linked to a message cannot be cancelled. Only one-shot
 pending sends can be edited. A one-shot pending send can be replaced only
-after review: a transaction cancels the old version and creates a new timer
+after review: the edit form is its own page (`#/timers/<id>/edit`, opened from
+the timer's details page) and a transaction cancels the old version and
+creates a new timer
 with a new id and freshly prepared snapshots. A competing claim, cancellation
 or replacement wins instead; a failed replacement leaves the old timer intact.
 The review preview accepts a request body up to 30 KiB; the confirmed
