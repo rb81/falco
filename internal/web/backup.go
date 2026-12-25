@@ -6,6 +6,7 @@ package web
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -13,6 +14,9 @@ import (
 
 	"falco/internal/backup"
 )
+
+// maxPassphraseBytes bounds the passphrase part of a restore upload.
+const maxPassphraseBytes = 4096
 
 // backupRoutes registers the backup endpoints.
 func (s *Server) backupRoutes(m *http.ServeMux) {
@@ -22,6 +26,9 @@ func (s *Server) backupRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/backups/{name}", s.deleteBackup)
 	m.HandleFunc("GET /api/backups/schedule", s.getBackupSchedule)
 	m.HandleFunc("PUT /api/backups/schedule", s.putBackupSchedule)
+	m.HandleFunc("GET /api/backups/restore", s.getRestoreState)
+	m.HandleFunc("POST /api/backups/restore", s.restoreUpload)
+	m.HandleFunc("POST /api/backups/{name}/restore", s.restoreStored)
 }
 
 // backupRow shapes one archive for the settings page. One-time archives carry
@@ -195,4 +202,140 @@ func (s *Server) putBackupSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"schedule": scheduleRow(saved, s.d.Backups.PassphraseSet())})
+}
+
+// failStage maps a staging failure to a readable status. No error text names
+// secrets; the passphrase never appears in any of these errors.
+func (s *Server) failStage(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, backup.ErrWrongPassphrase):
+		s.fail(w, http.StatusBadRequest, "wrong passphrase")
+	case errors.Is(err, backup.ErrUnsupportedVersion):
+		s.fail(w, http.StatusBadRequest, "the archive was made by a newer version of Falco")
+	case errors.Is(err, backup.ErrInvalidArchive):
+		s.fail(w, http.StatusBadRequest, "the archive could not be verified")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not stage the restore")
+	}
+}
+
+// getRestoreState answers GET /api/backups/restore with whether a restore is
+// waiting to be applied at the next start.
+func (s *Server) getRestoreState(w http.ResponseWriter, r *http.Request) {
+	if s.d.Backups == nil {
+		s.fail(w, http.StatusNotImplemented, "backups are not available")
+		return
+	}
+	name, ok := s.d.Backups.StagedRestore()
+	s.json(w, http.StatusOK, map[string]any{"staged": ok, "name": name})
+}
+
+// restoreStored stages the stored archive named in the path. The swap happens
+// at the next start; this only verifies and materializes.
+func (s *Server) restoreStored(w http.ResponseWriter, r *http.Request) {
+	if s.d.Backups == nil {
+		s.fail(w, http.StatusNotImplemented, "backups are not available")
+		return
+	}
+	var body struct {
+		Passphrase string `json:"passphrase"`
+	}
+	if !s.readJSON(w, r, &body) {
+		return
+	}
+	path, err := s.d.Backups.Path(r.PathValue("name"))
+	if err != nil {
+		s.fail(w, http.StatusNotFound, "no such backup")
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		s.fail(w, http.StatusNotFound, "no such backup")
+		return
+	}
+	if _, err := s.d.Backups.Stage(path, body.Passphrase, time.Now()); err != nil {
+		s.failStage(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"staged": true})
+}
+
+// restoreUpload stages an uploaded archive, for recovering onto a fresh
+// installation. The multipart form carries the archive as "file" and the
+// passphrase as "passphrase"; any other part is refused. The upload streams
+// to an owner-only temp file that is removed either way, and the body limit
+// (see uploadBodyLimit) matches the archive format's own bound.
+func (s *Server) restoreUpload(w http.ResponseWriter, r *http.Request) {
+	if s.d.Backups == nil {
+		s.fail(w, http.StatusNotImplemented, "backups are not available")
+		return
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "multipart form required")
+		return
+	}
+	var passphrase, tmpPath string
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, "invalid upload")
+			return
+		}
+		switch part.FormName() {
+		case "passphrase":
+			data, err := io.ReadAll(io.LimitReader(part, maxPassphraseBytes+1))
+			if err != nil || len(data) > maxPassphraseBytes {
+				s.fail(w, http.StatusBadRequest, "invalid passphrase")
+				return
+			}
+			passphrase = string(data)
+		case "file":
+			if tmpPath != "" {
+				s.fail(w, http.StatusBadRequest, "one archive file only")
+				return
+			}
+			f, err := os.CreateTemp("", "falco-restore-upload-*")
+			if err != nil {
+				s.fail(w, http.StatusInternalServerError, "could not store the upload")
+				return
+			}
+			written, copyErr := io.Copy(f, io.LimitReader(part, backup.MaxArchiveBytes+1))
+			closeErr := f.Close()
+			if copyErr != nil || closeErr != nil {
+				_ = os.Remove(f.Name())
+				s.fail(w, http.StatusBadRequest, "invalid upload")
+				return
+			}
+			if written > backup.MaxArchiveBytes {
+				_ = os.Remove(f.Name())
+				s.fail(w, http.StatusRequestEntityTooLarge, "archive too large")
+				return
+			}
+			tmpPath = f.Name()
+		default:
+			s.fail(w, http.StatusBadRequest, "unknown upload part")
+			return
+		}
+	}
+	if tmpPath == "" {
+		s.fail(w, http.StatusBadRequest, "no archive file")
+		return
+	}
+	if passphrase == "" {
+		s.fail(w, http.StatusBadRequest, "passphrase required")
+		return
+	}
+	if _, err := s.d.Backups.Stage(tmpPath, passphrase, time.Now()); err != nil {
+		s.failStage(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"staged": true})
 }

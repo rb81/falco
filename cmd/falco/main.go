@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"time"
 
 	"falco/internal/app"
+	"falco/internal/backup"
 	"falco/internal/web"
 )
 
@@ -66,6 +68,15 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// A staged restore is swapped in before the data directory is opened; the
+	// previous data is kept as a rollback copy next to it.
+	applied, err := backup.ApplyStaged(*data, time.Now())
+	if err != nil {
+		return err
+	}
+	if applied {
+		fmt.Fprintf(os.Stderr, "falco: staged restore applied; previous data kept as a rollback copy\n")
+	}
 	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA})
 	if err != nil {
 		return err

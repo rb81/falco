@@ -46,15 +46,94 @@ function scheduleCard(d, out) {
   return form;
 }
 
-// backupTab builds the tab: the create card, the schedule card, then the
-// archives section. The list reloads after every change, so the table always
-// shows what the server has.
+// uploadRestore posts the multipart restore form (archive file + passphrase)
+// and shapes the reply like api() does. fetch sets the multipart boundary
+// itself, so this cannot go through api()'s JSON content type.
+async function uploadRestore(fd) {
+  try {
+    const res = await fetch("/api/backups/restore", {
+      method: "POST",
+      headers: { "X-Falco-Request": "1", "X-Falco-CSRF": csrf },
+      body: fd, credentials: "same-origin",
+    });
+    const text = await res.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { error: text.trim() }; }
+    return { ok: res.ok, status: res.status, data };
+  } catch (e) {
+    return { ok: false, status: 0, data: { error: "Cannot reach the server." } };
+  }
+}
+
+// stagedNotice tells the owner a restore is waiting for the next start.
+function stagedNotice(name) {
+  return h("div", { class: "notice info", role: "status" },
+    h("strong", {}, "A restore is staged."),
+    h("p", {}, "Restart Falco to apply it" + (name ? " (" + name + ")" : "") +
+      ". Your current data is kept as a rollback copy next to the data directory, so nothing is lost either way."));
+}
+
+// restoreCard builds the restore card: choose a stored archive or upload a
+// file, enter its passphrase, and stage the restore. Staging only verifies
+// and materializes the archive; the swap happens at the next start and the
+// current data is kept as a rollback copy. onStaged redraws the card after a
+// successful staging.
+function restoreCard(backups, out, onStaged) {
+  const options = backups.map((b) => ({
+    value: b.name,
+    label: new Date(b.created).toLocaleString() + (b.one_time ? " (one-time)" : " (scheduled)"),
+  }));
+  let picked = options.length ? options[0].value : "";
+  const archiveSel = options.length
+    ? select(options, picked, (v) => { picked = v; }, "Archive")
+    : h("p", { class: "hint" }, "No stored archives — upload one below.");
+  const file = input("file", "", { accept: ".falco-backup" });
+  const pass = input("password", "", { autocomplete: "off" });
+  const stage = h("button", { type: "submit", class: "btn primary" }, "Stage restore");
+  const form = h("form", {}, card({ title: "Restore from a backup",
+    help: "Restoring replaces this data directory with the archive's contents at the next start. The current data is kept as a rollback copy next to it, so a restore can be undone by hand. The archive is verified before anything is staged.",
+    body: [out,
+      field("Stored archive", archiveSel, { help: "Pick one of the archives listed below." }),
+      field("Or upload an archive", file, { help: "For recovering onto a fresh installation. A chosen file wins over the stored archive." }),
+      field("Passphrase", pass, { help: "The passphrase the archive was created with." })],
+    foot: [stage] }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const hasFile = file.files && file.files.length > 0;
+    if (!hasFile && !picked) { failIn(out, "Choose a stored archive or upload a file."); return; }
+    if (!pass.value) { failIn(out, "Enter the archive's passphrase."); pass.focus(); return; }
+    if (!await confirmDialog("Stage restore", "The restore is applied when Falco restarts. Your current data is kept as a rollback copy next to the data directory.", "Stage restore", false)) return;
+    let r;
+    if (hasFile) {
+      const fd = new FormData();
+      fd.append("passphrase", pass.value);
+      fd.append("file", file.files[0]);
+      r = await busy(stage, "Staging…", () => uploadRestore(fd));
+    } else {
+      r = await busy(stage, "Staging…", () => api("POST", "/api/backups/" + encodeURIComponent(picked) + "/restore", { passphrase: pass.value }));
+    }
+    if (!r.ok) { failIn(out, errMsg(r)); return; }
+    pass.value = "";
+    file.value = "";
+    setSlot(out);
+    toast("Restore staged. Restart Falco to apply it.");
+    onStaged();
+  });
+  return form;
+}
+
+// backupTab builds the tab: the create card, the schedule card, the restore
+// card, then the archives section. The list reloads after every change, so
+// the table always shows what the server has.
 async function backupTab(box) {
   const out = slotEl();
   const schedOut = slotEl();
+  const restoreOut = slotEl();
+  const restoreSlot = h("div", {});
   const listBox = h("div", {});
   let backups = [];
   let loadFailed = null;
+  let restoreState = { staged: false };
 
   const head = sectionHead("Backups", "Encrypted archives of this data directory. One-time backups expire after 7 days.");
   const count = h("span", { class: "count" });
@@ -84,6 +163,19 @@ async function backupTab(box) {
     loadFailed = null;
     backups = r.data.backups || [];
     drawList();
+    drawRestore();
+  };
+
+  // drawRestore redraws the restore card from the current state: the staged
+  // notice when a restore waits, the form otherwise.
+  const drawRestore = () => {
+    fill(restoreSlot, restoreState.staged
+      ? stagedNotice(restoreState.name)
+      : restoreCard(backups, restoreOut, async () => {
+        const r = await api("GET", "/api/backups/restore");
+        restoreState = r.ok ? (r.data || { staged: false }) : { staged: false };
+        drawRestore();
+      }));
   };
 
   // remove deletes one archive after a confirmation and redraws the list.
@@ -121,15 +213,22 @@ async function backupTab(box) {
     await refresh();
   });
 
-  const [listReply, schedReply] = await Promise.all([api("GET", "/api/backups"), api("GET", "/api/backups/schedule")]);
+  const [listReply, schedReply, restoreReply] = await Promise.all([
+    api("GET", "/api/backups"),
+    api("GET", "/api/backups/schedule"),
+    api("GET", "/api/backups/restore"),
+  ]);
   const schedule = schedReply.ok
     ? scheduleCard(schedReply.data.schedule || {}, schedOut)
     : errorNote("Could not load the schedule. " + errMsg(schedReply));
+  if (restoreReply.ok) restoreState = restoreReply.data || { staged: false };
 
-  fill(box, h("div", { class: "stack-lg" }, form, schedule, h("section", { class: "section" }, head, out, listBox)));
+  fill(box, h("div", { class: "stack-lg" }, form, schedule, restoreSlot, h("section", { class: "section" }, head, out, listBox)));
+  drawRestore();
   if (listReply.ok) {
     backups = listReply.data.backups || [];
     drawList();
+    drawRestore();
   } else {
     loadFailed = errMsg(listReply);
     drawList();

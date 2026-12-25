@@ -85,6 +85,9 @@ ones need the CSRF token like the rest of `/api`.
 | `DELETE /api/backups/{name}` | removes the archive, 204; unknown names are 404 |
 | `GET /api/backups/schedule` | the saved schedule: `enabled`, `interval`, `retention`, `passphrase_set`, `last_run` |
 | `PUT /api/backups/schedule` | body `{enabled, interval, retention, passphrase?}`; saves the schedule. An empty passphrase keeps the one on file; enabling without any is 400 |
+| `GET /api/backups/restore` | whether a restore is staged and waiting (`staged`, `name`) |
+| `POST /api/backups/{name}/restore` | body `{"passphrase": "…"}`; verifies and stages the stored archive. Wrong passphrase or an unverifiable archive is 400, an unknown name 404 |
+| `POST /api/backups/restore` | multipart upload (`file` + `passphrase` parts only) of an archive to recover onto a fresh installation; same staging and error mapping. The body limit matches the format's own bound |
 
 Without the dependency wired, every endpoint answers 501. The page itself
 follows the design language: a create card (passphrase, repeated, one primary
@@ -120,3 +123,22 @@ symlinks, no hard links, sane size; refused off-Linux like the secrets keys).
 The file is excluded from archives. Disabling the schedule removes it;
 changing the passphrase leaves older archives on the old one, and the UI says
 so. `SaveSchedule` refuses to enable without a passphrase.
+
+## Restore
+
+Restore never overwrites a running installation. `Service.Stage` opens the
+archive (a wrong passphrase fails at the key check), extracts it into a temp
+directory under `restore-staging/` in the data directory, runs the same
+integrity check as `Verify`, and only then replaces any previous staged
+restore — so a bad archive never destroys a good staged one. The web endpoints
+above stage a stored archive or an uploaded one; the Backup page shows a
+notice while a restore waits.
+
+`ApplyStaged` runs in `cmd/falco` before the data directory is opened. It
+re-checks the staged copy, moves it aside, renames the current data directory
+to a sibling `<data>.pre-restore-<time>` rollback copy, and moves the staged
+content into place. If the swap is interrupted (the data directory missing
+with exactly one rollback copy beside it), the next start moves the rollback
+copy back. A staged copy that fails verification is refused and left for the
+owner. Restoring an older archive into a newer binary is safe — migrations run
+forward; the existing schema check refuses the reverse.

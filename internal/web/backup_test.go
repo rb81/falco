@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -233,5 +234,134 @@ func TestBackupScheduleEndpoints(t *testing.T) {
 	}
 	if svc.PassphraseSet() {
 		t.Error("passphrase file still present after disable")
+	}
+}
+
+func TestRestoreStoredEndpoint(t *testing.T) {
+	svc := backupTestService(t)
+	_, call := backupTestServer(t, svc)
+	const pass = "correct horse battery staple"
+
+	info, err := svc.Create(context.Background(), true, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Nothing is staged yet.
+	code, body, _ := call("GET", "/api/backups/restore", "")
+	if code != 200 || body["staged"] != false {
+		t.Fatalf("GET restore state = %d %v", code, body)
+	}
+
+	// A wrong passphrase is refused and stages nothing.
+	code, body, _ = call("POST", "/api/backups/"+info.Name+"/restore", `{"passphrase":"wrong passphrase entirely"}`)
+	if code != 400 || body["error"] != "wrong passphrase" {
+		t.Fatalf("POST restore wrong passphrase = %d %v", code, body)
+	}
+	code, body, _ = call("GET", "/api/backups/restore", "")
+	if body["staged"] != false {
+		t.Fatalf("a failed restore staged something: %v", body)
+	}
+
+	// The right passphrase stages the archive.
+	code, body, _ = call("POST", "/api/backups/"+info.Name+"/restore", `{"passphrase":"`+pass+`"}`)
+	if code != 200 || body["staged"] != true {
+		t.Fatalf("POST restore = %d %v", code, body)
+	}
+	code, body, _ = call("GET", "/api/backups/restore", "")
+	if code != 200 || body["staged"] != true || body["name"] == "" {
+		t.Fatalf("GET restore state after staging = %d %v", code, body)
+	}
+
+	// An unknown archive is a 404.
+	code, _, _ = call("POST", "/api/backups/falco-backup-once-20200101-000000.falco-backup/restore", `{"passphrase":"`+pass+`"}`)
+	if code != 404 {
+		t.Errorf("POST restore unknown archive = %d, want 404", code)
+	}
+}
+
+// multipartBody builds a restore upload body with the given parts.
+func multipartBody(t *testing.T, fields map[string]string, fileName string, fileContent []byte) (string, string) {
+	t.Helper()
+	var buf strings.Builder
+	w := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fileName != "" {
+		part, err := w.CreateFormFile("file", fileName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(fileContent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return w.FormDataContentType(), buf.String()
+}
+
+func TestRestoreUploadEndpoint(t *testing.T) {
+	svc := backupTestService(t)
+	m, _ := backupTestServer(t, svc)
+	const pass = "correct horse battery staple"
+
+	info, err := svc.Create(context.Background(), true, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := os.ReadFile(filepath.Join(svc.Dir(), info.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(contentType, body string) (int, map[string]any) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/backups/restore", strings.NewReader(body))
+		r.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, r)
+		var parsed map[string]any
+		if w.Body.Len() > 0 {
+			if err := json.Unmarshal(w.Body.Bytes(), &parsed); err != nil {
+				t.Fatalf("bad json: %v", err)
+			}
+		}
+		return w.Code, parsed
+	}
+
+	// A valid upload stages the archive.
+	ct, body := multipartBody(t, map[string]string{"passphrase": pass}, info.Name, archive)
+	code, parsed := post(ct, body)
+	if code != 200 || parsed["staged"] != true {
+		t.Fatalf("POST upload = %d %v", code, parsed)
+	}
+	if _, ok := svc.StagedRestore(); !ok {
+		t.Error("upload did not stage a restore")
+	}
+
+	// A wrong passphrase is refused.
+	ct, body = multipartBody(t, map[string]string{"passphrase": "wrong passphrase entirely"}, info.Name, archive)
+	code, parsed = post(ct, body)
+	if code != 400 || parsed["error"] != "wrong passphrase" {
+		t.Errorf("POST upload wrong passphrase = %d %v", code, parsed)
+	}
+
+	// An unknown part is refused.
+	ct, body = multipartBody(t, map[string]string{"passphrase": pass, "extra": "x"}, info.Name, archive)
+	code, _ = post(ct, body)
+	if code != 400 {
+		t.Errorf("POST upload with unknown part = %d, want 400", code)
+	}
+
+	// No file at all is refused.
+	ct, body = multipartBody(t, map[string]string{"passphrase": pass}, "", nil)
+	code, _ = post(ct, body)
+	if code != 400 {
+		t.Errorf("POST upload without a file = %d, want 400", code)
 	}
 }

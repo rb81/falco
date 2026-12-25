@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"falco/internal/attachments"
+	"falco/internal/backup"
 	"falco/internal/library"
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
@@ -49,6 +50,9 @@ func uploadBodyLimit(path string) int64 {
 	}
 	if path == "/api/library" {
 		return library.MaxFileBytes + 1
+	}
+	if path == "/api/backups/restore" {
+		return backup.MaxArchiveBytes + 1
 	}
 	if strings.HasPrefix(path, "/api/timers/") {
 		if strings.HasSuffix(path, "/replacement-preview") {

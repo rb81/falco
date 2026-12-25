@@ -37,9 +37,10 @@ const (
 	headerLen       = len(magic) + 2 + 4 + 4 + 1 + saltLen + nonceLen + keyCheckLen
 	chunkSize       = 1 << 20 // plaintext bytes per encrypted record
 	maxRecordCipher = chunkSize + tagLen
-	// maxArchiveBytes bounds the plaintext an archive may carry (the Library
+	// MaxArchiveBytes bounds the plaintext an archive may carry (the Library
 	// quota alone is 2 GiB, so 8 GiB leaves headroom without allowing abuse).
-	maxArchiveBytes = 8 << 30
+	// It also bounds restore uploads.
+	MaxArchiveBytes = 8 << 30
 	// Key-derivation bounds a reader enforces, so a crafted header cannot make
 	// the KDF allocate unbounded memory or run unbounded iterations.
 	maxKDFTime    = 32
@@ -239,7 +240,7 @@ type chunkWriter struct {
 
 func (c *chunkWriter) Write(p []byte) (int, error) {
 	c.written += int64(len(p))
-	if c.written > maxArchiveBytes {
+	if c.written > MaxArchiveBytes {
 		return 0, fmt.Errorf("%w: archive exceeds the size limit", ErrInvalidArchive)
 	}
 	total := len(p)
@@ -453,7 +454,7 @@ func (a *Archive) Extract(destDir string) error {
 		if seen[hdr.Name] {
 			return fmt.Errorf("%w: duplicate entry %q", ErrInvalidArchive, hdr.Name)
 		}
-		if hdr.Size < 0 || hdr.Size > maxArchiveBytes {
+		if hdr.Size < 0 || hdr.Size > MaxArchiveBytes {
 			return fmt.Errorf("%w: entry %q has an invalid size", ErrInvalidArchive, hdr.Name)
 		}
 		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -503,11 +504,18 @@ func Verify(path, passphrase string) error {
 	if err := a.Extract(tmp); err != nil {
 		return err
 	}
-	st, err := os.Stat(filepath.Join(tmp, keyEntryName))
+	return checkExtracted(tmp)
+}
+
+// checkExtracted validates a materialized archive: the master key has the
+// expected size and the snapshot passes SQLite's integrity_check, opened
+// read-only without applying migrations.
+func checkExtracted(dir string) error {
+	st, err := os.Stat(filepath.Join(dir, keyEntryName))
 	if err != nil || st.Size() != masterKeyLen {
 		return fmt.Errorf("%w: master key has the wrong size", ErrInvalidArchive)
 	}
-	abs, err := filepath.Abs(filepath.Join(tmp, dbEntryName))
+	abs, err := filepath.Abs(filepath.Join(dir, dbEntryName))
 	if err != nil {
 		return fmt.Errorf("backup: resolve snapshot path: %w", err)
 	}

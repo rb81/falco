@@ -23,12 +23,19 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
 const sent = [];
 let backups = [];
 let schedule = { enabled: false, interval: "daily", retention: 7, passphrase_set: false };
+let restoreState = { staged: false, name: "" };
 let confirmed = 0;
 w.confirmDialog = async () => { confirmed++; return true; };
 w.api = async (m, p, b) => {
   sent.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
   if (m === "GET" && p === "/api/backups") return { ok: true, data: { backups } };
   if (m === "GET" && p === "/api/backups/schedule") return { ok: true, data: { schedule } };
+  if (m === "GET" && p === "/api/backups/restore") return { ok: true, data: restoreState };
+  const rr = /^POST \/api\/backups\/(.+)\/restore$/.exec(m + " " + p);
+  if (rr) {
+    restoreState = { staged: true, name: decodeURIComponent(rr[1]) };
+    return { ok: true, data: { staged: true } };
+  }
   if (m === "PUT" && p === "/api/backups/schedule") {
     schedule = Object.assign({}, schedule, { enabled: b.enabled, interval: b.interval, retention: b.retention });
     if (b.passphrase) schedule.passphrase_set = true;
@@ -109,7 +116,7 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
 
   // The schedule card: switching on without a passphrase is refused inline.
   const forms = box.querySelectorAll("form");
-  must(forms.length === 2, "expected the create and schedule forms, got " + forms.length);
+  must(forms.length === 3, "expected the create, schedule and restore forms, got " + forms.length);
   const schedForm = forms[1];
   const sw = schedForm.querySelector("button[role=switch]");
   must(sw, "schedule switch missing");
@@ -129,6 +136,20 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   must(puts.length === 1, "schedule was not saved exactly once: " + sent.join(" | "));
   must(puts[0].includes('"enabled":true') && puts[0].includes("correct horse battery staple"), "schedule body wrong: " + puts[0]);
   must(schedForm.querySelector("input[type=password]").value === "", "schedule passphrase field was not cleared");
+
+  // The restore card: a passphrase and a confirmation stage the stored archive,
+  // and the card then shows the waiting notice.
+  const restoreForm = forms[2];
+  const beforeConfirm = confirmed;
+  restoreForm.querySelector("input[type=password]").value = "correct horse battery staple";
+  restoreForm.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  await wait();
+  await wait();
+  must(confirmed === beforeConfirm + 1, "restore was not confirmed");
+  const restores = sent.filter((s) => /^POST \/api\/backups\/.+\/restore/.test(s));
+  must(restores.length === 1 && restores[0].includes("correct horse battery staple"), "restore was not posted once with the passphrase: " + sent.join(" | "));
+  must(box.textContent.includes("A restore is staged"), "the staged notice did not appear: " + box.textContent);
 
   console.log("backup-tab.test.js: passed");
   process.exit(0);
