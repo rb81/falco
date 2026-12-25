@@ -166,3 +166,7 @@ Schema v77 adds `todo_tasks.recurrence` (empty, `daily`, `weekly` or
 `monthly`), `todo_tasks.remind_before` (minutes before the due time, 0 means no
 reminder) and `todo_tasks.reminder_sent` (the one-shot nudge flag). Existing
 tasks get no recurrence and no reminder.
+
+Schema v80 adds `approval_receipts`, the append-only record of approval
+decisions (see [approvals](approvals.md)). Triggers refuse any update or
+delete of a receipt, so the record cannot be rewritten after the fact.

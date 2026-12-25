@@ -395,7 +395,7 @@ function coreSections(box, which, actions) {
   // approval kind so the flat list shows them all in one table.
   const loaders = {
     review: async () => {
-      const [held, quar, changes, deletions, invites, memories, guard] = await Promise.all([
+      const [held, quar, changes, deletions, invites, memories, guard, receipts] = await Promise.all([
         load("/api/channel-messages?status=held"),
         load("/api/channel-messages?status=quarantined"),
         load("/api/contact-changes?status=pending"),
@@ -403,6 +403,7 @@ function coreSections(box, which, actions) {
         load("/api/calendar-invites"),
         load("/api/memory?status=pending&offset=0"),
         load("/api/models"),
+        load("/api/approval-receipts?limit=100"),
       ]);
       if (!held || !quar) return null;
       return {
@@ -412,6 +413,7 @@ function coreSections(box, which, actions) {
         deletions: deletions ? deletions.requests || [] : [],
         invites: invites ? invites.invites || [] : [],
         memories: memories ? memories.memories || [] : [],
+        receipts: receipts ? receipts.receipts || [] : [],
         noGuardian: !!(guard && guard.roles && !guard.roles.guardian),
       };
     },
@@ -522,7 +524,8 @@ function coreSections(box, which, actions) {
     if (!rows.length) {
       return h("div", { class: "stack" }, warn,
         emptyBox("review", "Nothing is waiting for you",
-          "When the agent needs your approval — a message to a new contact, a contact change, a Library file, a calendar invite or a memory — it waits here."));
+          "When the agent needs your approval — a message to a new contact, a contact change, a Library file, a calendar invite or a memory — it waits here."),
+        decidedSection(d.receipts));
     }
     const table = dataTable([
       { label: "Type", cell: (r) => pill(r.typeLabel, r.typeKind) },
@@ -530,7 +533,30 @@ function coreSections(box, which, actions) {
       { label: "Detail", cls: "text", cell: (r) => r.detail },
       { label: "Received", cls: "muted", cell: (r) => relTime(r.created) },
     ], rows, { onOpen: (r) => r.open(), caption: "Items waiting for your approval" });
-    return h("div", { class: "stack" }, warn, table);
+    return h("div", { class: "stack" }, warn, table, decidedSection(d.receipts));
+  }
+
+  // RECEIPT_KIND and RECEIPT_DECISION give the stored receipt values human
+  // words, and RECEIPT_ASKER says who asked for the approval.
+  const RECEIPT_KIND = { message: "Message", quarantine: "Quarantined", contact: "Contact", library: "Library", calendar: "Calendar", memory: "Memory" };
+  const RECEIPT_DECISION = { approved: "Approved", rejected: "Rejected", discarded: "Discarded", deleted: "Deleted", superseded: "Superseded" };
+  const RECEIPT_ASKER = { agent: "Asked by the agent", guardian: "Flagged by the guardian" };
+
+  // decidedSection lists past approval decisions below the waiting list: the
+  // immutable receipts, newest first, each with what was asked, who asked, the
+  // decision and when. It shows nothing while there are no receipts.
+  function decidedSection(receipts) {
+    if (!receipts || !receipts.length) return null;
+    const head = sectionHead("Decided", "Past approval decisions, kept as an unchangeable record.");
+    const table = dataTable([
+      { label: "Type", cell: (r) => pill(RECEIPT_KIND[r.kind] || r.kind, "info") },
+      { label: "Summary", cls: "main", cell: (r) => [r.summary, h("span", { class: "sub" },
+        (RECEIPT_ASKER[r.requested_by] || r.requested_by) + (r.note ? " — " + r.note : ""))] },
+      { label: "Decision", cell: (r) => pill(RECEIPT_DECISION[r.decision] || r.decision,
+        r.decision === "approved" ? "ok" : r.decision === "rejected" || r.decision === "discarded" || r.decision === "deleted" ? "bad" : "warn") },
+      { label: "When", cls: "muted", cell: (r) => relTime(r.decided_at) },
+    ], receipts, { caption: "Past approval decisions", pageSize: 10 });
+    return h("div", { class: "stack" }, head, table);
   }
 
   // firstRecipient shortens a recipient list to one line: the first person and a count.

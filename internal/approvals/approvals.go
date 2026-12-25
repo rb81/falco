@@ -35,14 +35,14 @@ const (
 
 // Receipt is one immutable record of one decision.
 type Receipt struct {
-	ID          int64
-	Kind        string
-	Source      string // the originating row, for example "contact_changes:12"
-	Summary     string // what was asked, in human words
-	RequestedBy string // who asked: the agent, the guardian
-	Decision    string
-	DecidedAt   string // RFC3339Nano, UTC
-	Note        string
+	ID          int64  `json:"id"`
+	Kind        string `json:"kind"`
+	Source      string `json:"source"` // the originating row, for example "contact_changes:12"
+	Summary     string `json:"summary"` // what was asked, in human words
+	RequestedBy string `json:"requested_by"` // who asked: the agent, the guardian
+	Decision    string `json:"decision"`
+	DecidedAt   string `json:"decided_at"` // RFC3339Nano, UTC
+	Note        string `json:"note"`
 }
 
 // Record appends one receipt inside the caller's transaction, so the receipt

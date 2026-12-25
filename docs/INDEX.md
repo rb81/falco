@@ -13,6 +13,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `cmd/mkindex` | Command mkindex writes docs/INDEX.md, a short map of the repository: every Go package with a one-line purpose… | [project-index](project-index.md) |
 | `internal/app` | Package app wires Falco together: storage, secrets, plugins, model resolver, worker runner, orchestrator, sch… | [refs](refs.md) |
 | `internal/appconfig` | Package appconfig stores role models, worker models, model catalog cache and runtime limits. | [appconfig](appconfig.md) |
+| `internal/approvals` | Package approvals keeps the immutable receipts of approval decisions: every time the owner decides an approva… | [approvals](approvals.md) |
 | `internal/arch` | Package arch holds the test that enforces the plugin architecture rule (see docs/architecture-rules.md): the … |  |
 | `internal/artifacts` | Package artifacts holds the binary results of a worker: generated images and audio. | [artifacts](artifacts.md) |
 | `internal/attachments` | Package attachments stores the files a user attaches to a chat message. | [attachments](attachments.md) |
@@ -85,6 +86,7 @@ Names only; each file starts with a comment saying what it is for.
 | --- | --- |
 | [Adapters and plugins](adapters.md) | The rules between an adapter and its plugins, and how settings pages follow them. |
 | [Application and model configuration](appconfig.md) | `internal/appconfig` stores model-role bindings, named worker model presets, cached model catalog suggestions… |
+| [Approval receipts](approvals.md) | Every approval decision leaves an immutable receipt, so past decisions can be audited later. |
 | [Architecture rules](architecture-rules.md) | `internal/arch` holds a test that enforces one rule: the core never names a plugin or a vendor. |
 | [Artifacts (generated images and audio)](artifacts.md) | A worker whose preset makes images or audio can return files. |
 | [Attachments](attachments.md) | Users can attach images and PDFs to a chat message (paperclip, drag and drop). |

@@ -250,6 +250,7 @@ func (s *Server) routes() http.Handler {
 	s.ownerFileRoutes(api)
 	s.channelRoutes(api)
 	s.contactRoutes(api)
+	s.approvalRoutes(api)
 	s.pluginRoutes(api)
 	s.recordsRoutes(api)
 	s.adapterRoutes(api)
