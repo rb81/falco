@@ -190,6 +190,42 @@ func (c *Client) Available(ctx context.Context) bool {
 	return err == nil
 }
 
+// DefaultInstance returns the one reading instance the agent uses when no
+// instance is named: the single enabled and approved reading account. Feature
+// plugins have exactly one (hidden) instance, so this is the scraper itself.
+func (c *Client) DefaultInstance(ctx context.Context) (plugins.Instance, error) {
+	return c.resolveInstance(ctx, "")
+}
+
+// SettingsInstance returns the one instance of the installed reading plugin
+// for the settings page, regardless of enabled or approval state, so the page
+// can show a disabled scraper and switch it back on. It errors when no
+// reading plugin is installed or several instances exist. Fetching never uses
+// this: resolveInstance keeps the enabled and approved checks for that.
+func (c *Client) SettingsInstance(ctx context.Context) (plugins.Instance, error) {
+	list, err := c.plugins.ListInstances(ctx)
+	if err != nil {
+		return plugins.Instance{}, err
+	}
+	var found []plugins.Instance
+	for _, inst := range list {
+		p, err := c.plugins.GetPlugin(ctx, inst.PluginID, inst.PluginVersion)
+		if err != nil {
+			return plugins.Instance{}, err
+		}
+		if p.Adapter == Adapter {
+			found = append(found, inst)
+		}
+	}
+	if len(found) == 0 {
+		return plugins.Instance{}, ErrDisabled
+	}
+	if len(found) > 1 {
+		return plugins.Instance{}, ErrAmbiguous
+	}
+	return found[0], nil
+}
+
 // resolveInstance picks the instance: the given one, or the single enabled and
 // approved reading instance when none is named.
 func (c *Client) resolveInstance(ctx context.Context, instanceID string) (plugins.Instance, error) {

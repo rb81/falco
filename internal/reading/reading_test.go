@@ -123,6 +123,9 @@ type fixture struct {
 	client *Client
 	store  *plugins.Store
 	db     *sql.DB
+	// inst is the instance ID tests should use: the inline id for the inline test
+	// plugin, the auto-created hidden instance for a feature plugin.
+	inst string
 }
 
 // newFixture builds the stores, installs the test plugin and creates one
@@ -166,14 +169,30 @@ func newFixturePlugin(t *testing.T, source string, fetch func(ctx context.Contex
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
-		ID: "read", PluginID: p.ID, PluginVersion: p.Version, Name: "Reader", Enabled: true, Deletable: true,
-		ApprovePermissions: true, ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
-	}); err != nil {
+	// A feature plugin already has its hidden instance from the install;
+	// the inline test plugin gets one created here like an account plugin.
+	inst := "read"
+	all, err := store.ListInstances(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
+	created := false
+	for _, in := range all {
+		if in.PluginID == p.ID {
+			inst = in.ID
+			created = true
+		}
+	}
+	if !created {
+		if _, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
+			ID: inst, PluginID: p.ID, PluginVersion: p.Version, Name: "Reader", Enabled: true, Deletable: true,
+			ApprovePermissions: true, ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c := New(testEngine, store, Options{DB: db, FetchURL: fetch})
-	return &fixture{client: c, store: store, db: db}
+	return &fixture{client: c, store: store, db: db, inst: inst}
 }
 
 // htmlResponse is a fake fetch answer carrying one HTML page.
@@ -230,43 +249,43 @@ func TestGrantCheckAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := f.client.checkGrant(ctx, "read", u); err != nil || ok {
+	if _, ok, err := f.client.checkGrant(ctx, f.inst, u); err != nil || ok {
 		t.Fatalf("grant before any approval: ok=%v err=%v", ok, err)
 	}
 	// A host grant covers any page on the site.
-	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+	if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
 		t.Fatal(err)
 	}
-	g, ok, err := f.client.checkGrant(ctx, "read", u)
+	g, ok, err := f.client.checkGrant(ctx, f.inst, u)
 	if err != nil || !ok || g.Scope != ScopeHost {
 		t.Fatalf("host grant check: %+v ok=%v err=%v", g, ok, err)
 	}
 	other, _ := NormalizeURL("https://example.com/other", false)
-	if _, ok, err := f.client.checkGrant(ctx, "read", other); err != nil || !ok {
+	if _, ok, err := f.client.checkGrant(ctx, f.inst, other); err != nil || !ok {
 		t.Fatalf("host grant should cover other paths: ok=%v err=%v", ok, err)
 	}
 	// A page grant covers only the exact address, query included.
-	if err := f.client.RevokeGrant(ctx, "read", g); err != nil {
+	if err := f.client.RevokeGrant(ctx, f.inst, g); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopePage, Scheme: "https", Host: "example.com", Port: 443, Path: "/a", Query: "x=1"}); err != nil {
+	if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopePage, Scheme: "https", Host: "example.com", Port: 443, Path: "/a", Query: "x=1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := f.client.checkGrant(ctx, "read", u); err != nil || !ok {
+	if _, ok, err := f.client.checkGrant(ctx, f.inst, u); err != nil || !ok {
 		t.Fatalf("page grant check: ok=%v err=%v", ok, err)
 	}
 	different, _ := NormalizeURL("https://example.com/a?x=2", false)
-	if _, ok, err := f.client.checkGrant(ctx, "read", different); err != nil || ok {
+	if _, ok, err := f.client.checkGrant(ctx, f.inst, different); err != nil || ok {
 		t.Fatalf("page grant must not cover a different query: ok=%v err=%v", ok, err)
 	}
-	grants, err := f.client.ListGrants(ctx, "read")
+	grants, err := f.client.ListGrants(ctx, f.inst)
 	if err != nil || len(grants) != 1 {
 		t.Fatalf("ListGrants = %v, %v", grants, err)
 	}
-	if err := f.client.RevokeGrant(ctx, "read", grants[0]); err != nil {
+	if err := f.client.RevokeGrant(ctx, f.inst, grants[0]); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.client.RevokeGrant(ctx, "read", grants[0]); !errors.Is(err, ErrNotFound) {
+	if err := f.client.RevokeGrant(ctx, f.inst, grants[0]); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("revoke twice: %v", err)
 	}
 }
@@ -275,11 +294,11 @@ func TestRequestApprovalIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, nil)
 	u, _ := NormalizeURL("https://example.com/a", false)
-	r1, err := f.client.requestApproval(ctx, "read", u)
+	r1, err := f.client.requestApproval(ctx, f.inst, u)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r2, err := f.client.requestApproval(ctx, "read", u)
+	r2, err := f.client.requestApproval(ctx, f.inst, u)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +315,7 @@ func TestDecideRequest(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, nil)
 	u, _ := NormalizeURL("https://example.com/a?x=1", false)
-	req, err := f.client.requestApproval(ctx, "read", u)
+	req, err := f.client.requestApproval(ctx, f.inst, u)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +327,7 @@ func TestDecideRequest(t *testing.T) {
 	if decided.Status != StatusApproved || decided.DecidedAt == "" {
 		t.Fatalf("decided request: %+v", decided)
 	}
-	if _, ok, err := f.client.checkGrant(ctx, "read", u); err != nil || !ok {
+	if _, ok, err := f.client.checkGrant(ctx, f.inst, u); err != nil || !ok {
 		t.Fatalf("grant after approval: ok=%v err=%v", ok, err)
 	}
 	var receipts int
@@ -321,7 +340,7 @@ func TestDecideRequest(t *testing.T) {
 	}
 	// A second address approved with host scope covers the whole site.
 	u2, _ := NormalizeURL("https://other.example/b", false)
-	req2, err := f.client.requestApproval(ctx, "read", u2)
+	req2, err := f.client.requestApproval(ctx, f.inst, u2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,19 +348,19 @@ func TestDecideRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	anyPage, _ := NormalizeURL("https://other.example/anything", false)
-	if _, ok, err := f.client.checkGrant(ctx, "read", anyPage); err != nil || !ok {
+	if _, ok, err := f.client.checkGrant(ctx, f.inst, anyPage); err != nil || !ok {
 		t.Fatalf("host grant after approval: ok=%v err=%v", ok, err)
 	}
 	// Rejecting writes no grant but keeps a receipt.
 	u3, _ := NormalizeURL("https://third.example/c", false)
-	req3, err := f.client.requestApproval(ctx, "read", u3)
+	req3, err := f.client.requestApproval(ctx, f.inst, u3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.client.DecideRequest(ctx, req3.ID, StatusRejected, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := f.client.checkGrant(ctx, "read", u3); err != nil || ok {
+	if _, ok, err := f.client.checkGrant(ctx, f.inst, u3); err != nil || ok {
 		t.Fatalf("rejected address must have no grant: ok=%v err=%v", ok, err)
 	}
 	if err := f.db.QueryRow(`SELECT count(*) FROM approval_receipts WHERE kind = 'reading'`).Scan(&receipts); err != nil || receipts != 3 {
@@ -386,7 +405,7 @@ func TestFetchAndReadFlow(t *testing.T) {
 	ctx := context.Background()
 	body := "<html><head><title>T</title><style>x{}</style></head><body><script>bad()</script><p>Hello world, this is a test page with enough text to span several parts for paging.</p></body></html>"
 	f := newFixture(t, htmlResponse(body))
-	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+	if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.client.Fetch(ctx, "", "https://example.com/a")
@@ -425,7 +444,7 @@ func TestReadByteBudget(t *testing.T) {
 	body := "<p>" + strings.Repeat("word ", 200) + "</p>"
 	f := newFixture(t, htmlResponse(body))
 	f.client.opts.MaxReadBytes = 50 // smaller than one 40-char part plus the next
-	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+	if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.client.Fetch(ctx, "", "https://example.com/a")
@@ -473,7 +492,7 @@ func TestFetchErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, tc.fetch)
-			if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+			if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
 				t.Fatal(err)
 			}
 			_, err := f.client.Fetch(ctx, "", tc.url)
@@ -491,7 +510,7 @@ func TestResolveInstance(t *testing.T) {
 		t.Fatal("Available should be true with one instance")
 	}
 	// A second instance makes the choice ambiguous.
-	inst, err := f.store.GetInstance(ctx, "read")
+	inst, err := f.store.GetInstance(ctx, f.inst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,11 +527,11 @@ func TestResolveInstance(t *testing.T) {
 		t.Fatalf("explicit instance: %v", err)
 	}
 	// A non-reading instance is refused.
-	if _, err := f.client.resolveInstance(ctx, "read"); err != nil {
+	if _, err := f.client.resolveInstance(ctx, f.inst); err != nil {
 		t.Fatal(err)
 	}
 	// Disabling the only selectable instance disables reading.
-	if err := f.store.SetEnabled(ctx, "read", false); err != nil {
+	if err := f.store.SetEnabled(ctx, f.inst, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.store.SetEnabled(ctx, "read2", false); err != nil {
@@ -546,7 +565,7 @@ func TestFetchThroughEgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: u.Scheme, Host: u.Host, Port: u.Port}); err != nil {
+	if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: u.Scheme, Host: u.Host, Port: u.Port}); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.client.Fetch(ctx, "", srv.URL+"/page")
@@ -576,7 +595,7 @@ func TestBundledWebScraper(t *testing.T) {
 <body><script>trackUser()</script><h1>Main heading</h1><p>First &lt;paragraph&gt; with &amp; entities.</p>
 <ul><li>one</li><li>two</li></ul><p>See <a href="https://example.com/more">the more page</a>.</p></body></html>`
 	f := newFixturePlugin(t, bundled.WebScraper, htmlResponse(page), false, false)
-	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+	if err := f.client.addGrant(ctx, f.inst, Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
 		t.Fatal(err)
 	}
 	res, err := f.client.Fetch(ctx, "", "https://example.com/a")

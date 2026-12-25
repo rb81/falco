@@ -401,8 +401,8 @@ records:
 		t.Fatal("reading needs an access level so record search can check reading")
 	}
 	for _, invalid := range []string{
-		strings.Replace(base, "helpers: [crypto]", "helpers: [http]", 1), // network helper
-		strings.Replace(base, "helpers: [crypto]", "helpers: [crypto, tcp]", 1), // socket helper
+		strings.Replace(base, "helpers: [crypto]", "helpers: [http]", 1),                                                    // network helper
+		strings.Replace(base, "helpers: [crypto]", "helpers: [crypto, tcp]", 1),                                             // socket helper
 		strings.Replace(base, "helpers: [crypto]", "helpers: [crypto]\n  destinations:\n    - url: https://example.com", 1), // own destinations
 		strings.Replace(base, "helpers: [crypto]", "helpers: [crypto]\n  raw_secrets: [key]", 1) +
 			"settings:\n  - name: key\n    label: Key\n    type: secret\n", // raw secret
@@ -410,5 +410,44 @@ records:
 		if _, err := Parse(strings.NewReader(plugin(invalid))); err == nil {
 			t.Fatalf("expected reading plugin to be refused: %q", invalid)
 		}
+	}
+}
+
+// TestFeaturePluginDeclaration checks the instances: false declaration: it
+// parses, marks the plugin as a feature plugin, and refuses a required
+// setting without a default (the hidden instance could never be created).
+func TestFeaturePluginDeclaration(t *testing.T) {
+	base := `id: feature-x
+name: Feature X
+version: 1.0.0
+adapter: reading
+purpose: Test.
+instances: false
+permissions:
+  helpers: [crypto]
+`
+	m, err := Parse(strings.NewReader(plugin(base)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.Feature() {
+		t.Fatal("instances: false should mark a feature plugin")
+	}
+	plain, err := Parse(strings.NewReader(plugin(strings.Replace(base, "instances: false\n", "", 1))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Feature() {
+		t.Fatal("a plugin without the key is an account plugin")
+	}
+	// A required setting without a default has no way to be filled.
+	required := base + "settings:\n  - name: token\n    label: Token\n    type: string\n    required: true\n"
+	if _, err := Parse(strings.NewReader(plugin(required))); err == nil {
+		t.Fatal("feature plugin with a required setting and no default should fail")
+	}
+	// With a default it is fine.
+	withDefault := base + "settings:\n  - name: mode\n    label: Mode\n    type: string\n    required: true\n    default: \"auto\"\n"
+	if _, err := Parse(strings.NewReader(plugin(withDefault))); err != nil {
+		t.Fatalf("feature plugin with a defaulted setting: %v", err)
 	}
 }

@@ -393,7 +393,7 @@ async function accountPage(box, sub, page, cfg) {
     }
     document.title = c.name + " · " + ((page && page.title) || cfg.noun) + " · Settings · Falco";
     fill(box, h("div", { class: "stack-lg" }, back, noticeEls(S.notes),
-      connectionCard(S, c), oauthCard(S, c), invitationsCard(S, c), grantsCard(S, c), await toolsDataCard(S, c)));
+      connectionCard(S, c), oauthCard(S, c), invitationsCard(S, c), await toolsDataCard(S, c)));
   };
   S.onChange = render;
   await render();
@@ -592,32 +592,6 @@ function invitationsCard(S, c) {
   const rows = S.invitationRows(c, note);
   if (!rows.length) return null;
   return card({ title: "Invitations", body: [note, ...rows] });
-}
-
-// grantsCard is the approved-addresses card of a reading account: every
-// address or site the owner approved, with a confirmed Revoke per row. Null
-// when the account view carries no grants (only reading accounts do).
-function grantsCard(S, c) {
-  if (!Array.isArray(c.grants)) return null;
-  const note = slotEl();
-  const rows = c.grants.map((g) => h("div", { class: "tool-row" },
-    h("div", {},
-      h("div", {}, g.scope === "host" ? "Whole site" : "This page"),
-      h("div", { class: "hint" }, g.scope === "host" ? g.scheme + "://" + g.host + (g.port && !((g.scheme === "https" && g.port === 443) || (g.scheme === "http" && g.port === 80)) ? ":" + g.port : "") + " — any page" : (g.scheme + "://" + g.host + (g.path || "/") + (g.query ? "?" + g.query : "")))),
-    button("Revoke", async () => {
-      const noun = g.scope === "host" ? "this whole site" : "this page";
-      if (!await confirmDialog("Revoke " + noun + "?", "The agent can no longer read " + noun + " without asking again. Stored pages stay searchable.", "Revoke", true)) return;
-      const r = await api("DELETE", "/api/reading/" + encodeURIComponent(c.id) + "/grants", g);
-      if (!r.ok) { failIn(note, errMsg(r)); return; }
-      toast("Revoked.");
-      if (S.onChange) S.onChange();
-    }, "ghost danger")));
-  return card({ title: "Approved addresses",
-    body: [
-      note,
-      c.grants.length ? h("div", { class: "stack" }, rows) :
-        h("p", { class: "hint" }, "Nothing approved yet. Addresses the agent asks to read wait on the Review page; approving one adds it here."),
-    ] });
 }
 
 // toolsDataCard is the tools & stored data card: the account's tools behind a

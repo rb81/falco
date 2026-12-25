@@ -61,6 +61,10 @@ advanced). It draws each page by its `layout`:
 - `accounts`: the generic account list for `/api/<id>`, with a section per
   plugin when `grouped`.
 - `providers`, `tools`, `voice`: pages that need their own drawing.
+- `reading`: the feature-page layout for feature plugins (`instances: false`):
+  one plugin, no account list — the plugin's switch and its own data (the web
+  scraper's approved addresses). Feature pages are drawn by their own builder,
+  like `voice`.
 
 Installing or removing a plugin redraws the sidebar at once. A link to a page
 that no longer exists opens the first tab.

@@ -112,6 +112,16 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
+	// A feature plugin is installed once with no account form to fill, so a
+	// setting it requires must carry a default; otherwise the implicit
+	// instance could never be created.
+	if m.Feature() {
+		for _, s := range m.Settings {
+			if s.Required && s.Default.IsZero() {
+				return fmt.Errorf("settings: feature plugins cannot require %q without a default", s.Name)
+			}
+		}
+	}
 	// The web provider flow hardcodes the setting names base_url and api_key
 	// and promises write-only secret handling for the key. Enforce the types
 	// here so a plugin cannot declare api_key as a plain string and silently

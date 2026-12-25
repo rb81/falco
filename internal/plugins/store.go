@@ -446,8 +446,49 @@ func (s *Store) InstallBuiltInFiles(ctx context.Context, source string, files ma
 	return s.install(ctx, source, true, files)
 }
 
-// install parses front matter without running JS and stores an immutable plugin record.
+// install stores a plugin version and then makes sure a feature plugin has
+// its one hidden instance. The instance work runs after installRecord
+// returns, because installRecord holds the store lock while it writes.
 func (s *Store) install(ctx context.Context, source string, builtIn bool, files map[string][]byte) (Plugin, error) {
+	p, err := s.installRecord(ctx, source, builtIn, files)
+	if err != nil {
+		return Plugin{}, err
+	}
+	if err := s.ensureFeatureInstance(ctx, &p.Meta); err != nil {
+		return Plugin{}, err
+	}
+	return p, nil
+}
+
+// ensureFeatureInstance keeps the one hidden instance of a feature plugin:
+// it adopts a single existing instance (so grants and records survive the
+// introduction of feature plugins) and creates the implicit instance when
+// the plugin has none. Account plugins are untouched.
+func (s *Store) ensureFeatureInstance(ctx context.Context, meta *pluginmeta.Metadata) error {
+	if !meta.Feature() {
+		return nil
+	}
+	all, err := s.ListInstances(ctx)
+	if err != nil {
+		return err
+	}
+	for _, in := range all {
+		if in.PluginID == meta.ID {
+			return nil // adopted; extra legacy instances are left for the owner to remove
+		}
+	}
+	_, err = s.createInstance(ctx, CreateInstanceInput{
+		ID: meta.ID, PluginID: meta.ID, PluginVersion: meta.Version, Name: meta.Name,
+		Enabled: true, Deletable: false, ApprovePermissions: true,
+	}, true)
+	if errors.Is(err, ErrConflict) {
+		return nil // created concurrently; the row is there
+	}
+	return err
+}
+
+// installRecord parses front matter without running JS and stores an immutable plugin record.
+func (s *Store) installRecord(ctx context.Context, source string, builtIn bool, files map[string][]byte) (Plugin, error) {
 	meta, err := pluginmeta.Parse(strings.NewReader(source))
 	if err != nil {
 		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -564,6 +605,13 @@ func (s *Store) GetPlugin(ctx context.Context, id, version string) (Plugin, erro
 
 // CreateInstance validates settings against the plugin schema, isolates secrets, and saves the instance.
 func (s *Store) CreateInstance(ctx context.Context, in CreateInstanceInput) (Instance, error) {
+	return s.createInstance(ctx, in, false)
+}
+
+// createInstance creates an instance. allowFeature is true only for the
+// core's own implicit instance of a feature plugin; user-facing creation
+// refuses feature plugins, which have no accounts.
+func (s *Store) createInstance(ctx context.Context, in CreateInstanceInput, allowFeature bool) (Instance, error) {
 	if strings.TrimSpace(in.Name) == "" || len(in.Name) > 128 || !utf8.ValidString(in.Name) {
 		return Instance{}, fmt.Errorf("%w: invalid instance name", ErrInvalid)
 	}
@@ -584,6 +632,9 @@ func (s *Store) CreateInstance(ctx context.Context, in CreateInstanceInput) (Ins
 	plugin, err := s.GetPlugin(ctx, in.PluginID, in.PluginVersion)
 	if err != nil {
 		return Instance{}, err
+	}
+	if plugin.Meta.Feature() && !allowFeature {
+		return Instance{}, fmt.Errorf("%w: %s is a feature plugin; it is installed once and has no accounts", ErrConflict, plugin.ID)
 	}
 	if err := plugin.Meta.ValidateSettings(in.Settings); err != nil {
 		return Instance{}, fmt.Errorf("%w: %v", ErrInvalid, err)

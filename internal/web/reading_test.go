@@ -1,6 +1,7 @@
 // These tests exercise the web-reading API end to end at the handler level:
-// creating an account, deciding an address request into a grant, listing,
-// revoking and deleting (grants go with the account).
+// the feature plugin's state and switch, its approved addresses, request
+// decisions, and revoke. The bundled scraper is a feature plugin, so the
+// core keeps one hidden instance for it and no account endpoints exist.
 package web
 
 import (
@@ -22,7 +23,8 @@ import (
 )
 
 // readingTestServer builds a Server with a real plugin store, the bundled
-// scraper installed and a reading client over the same database.
+// scraper installed (which auto-creates its hidden instance) and a reading
+// client over the same database.
 func readingTestServer(t *testing.T) (*Server, *plugins.Store, *reading.Client) {
 	t.Helper()
 	ctx := context.Background()
@@ -58,10 +60,14 @@ func callJSON(t *testing.T, h http.HandlerFunc, method, target, body string, pat
 	return rec.Code, out
 }
 
-// insertRequest writes one pending address request row, the way an agent
-// fetch without a grant would have recorded it.
-func insertRequest(t *testing.T, s *Server, instanceID, rawURL string) int64 {
+// insertRequest writes one pending address request row for the scraper's
+// hidden instance, the way an agent fetch without a grant would record it.
+func insertRequest(t *testing.T, s *Server, rawURL string) int64 {
 	t.Helper()
+	inst, err := s.d.Reading.DefaultInstance(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +81,7 @@ func insertRequest(t *testing.T, s *Server, instanceID, rawURL string) int64 {
 	}
 	res, err := s.d.DB.Exec(`INSERT INTO reading_requests(instance_id, url, scheme, host, port, path, query, status, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'now')`,
-		instanceID, rawURL, u.Scheme, u.Hostname(), port, u.EscapedPath(), u.RawQuery)
+		inst.ID, rawURL, u.Scheme, u.Hostname(), port, u.EscapedPath(), u.RawQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,43 +93,58 @@ func TestReadingAPI(t *testing.T) {
 	ctx := context.Background()
 	s, store, rd := readingTestServer(t)
 
-	// Creating an account without approval is refused.
-	code, _ := callJSON(t, s.createReading, "POST", "/api/reading",
-		`{"id":"wr","name":"Web reader","plugin_id":"web-scraper"}`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("create without approve: %d", code)
-	}
-	// With approval it is created at the adapter's default access level.
-	code, created := callJSON(t, s.createReading, "POST", "/api/reading",
-		`{"id":"wr","name":"Web reader","plugin_id":"web-scraper","approve":true}`)
-	if code != http.StatusCreated {
-		t.Fatalf("create: %d %v", code, created)
-	}
-	if created["access"] != "read" {
-		t.Fatalf("default access = %v", created["access"])
-	}
-
-	// An address request decided with page scope writes an exact grant.
-	pageReq := insertRequest(t, s, "wr", "https://example.com/a?x=1")
-	if _, err := rd.DecideRequest(ctx, pageReq, "approved", "page"); err != nil {
+	// The feature plugin installed itself with one hidden instance.
+	inst, err := rd.DefaultInstance(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	code, listed := callJSON(t, s.getReading, "GET", "/api/reading", "")
+	if inst.ID != "web-scraper" || inst.Deletable {
+		t.Fatalf("hidden instance: %+v", inst)
+	}
+	// No account creation for a feature plugin.
+	if _, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "extra", PluginID: inst.PluginID, PluginVersion: inst.PluginVersion, Name: "Extra", Enabled: true, Deletable: true,
+		ApprovePermissions: true,
+	}); err == nil {
+		t.Fatal("feature plugin accepted a manual instance")
+	}
+
+	// The page state shows the plugin and no grants yet.
+	code, state := callJSON(t, s.getReading, "GET", "/api/reading", "")
 	if code != http.StatusOK {
-		t.Fatalf("list: %d", code)
+		t.Fatalf("get: %d %v", code, state)
 	}
-	accounts := listed["reading"].([]any)
-	if len(accounts) != 1 {
-		t.Fatalf("accounts: %v", accounts)
+	plugin := state["plugin"].(map[string]any)
+	if plugin["id"] != "web-scraper" || plugin["enabled"] != true {
+		t.Fatalf("plugin state: %v", plugin)
 	}
-	grants := accounts[0].(map[string]any)["grants"].([]any)
-	if len(grants) != 1 || grants[0].(map[string]any)["scope"] != "page" {
+	if grants := state["grants"].([]any); len(grants) != 0 {
 		t.Fatalf("grants: %v", grants)
 	}
 
-	// The pending list shows an undecided request, and the decide endpoint
-	// settles it with host scope.
-	hostReq := insertRequest(t, s, "wr", "https://other.example/b")
+	// The switch turns the whole plugin off and on.
+	code, _ = callJSON(t, s.setReadingEnabled, "PUT", "/api/reading", `{"enabled":false}`)
+	if code != http.StatusOK {
+		t.Fatalf("disable: %d", code)
+	}
+	if on, err := store.PluginEnabled(ctx, "web-scraper"); err != nil || on {
+		t.Fatalf("plugin still enabled: %v %v", on, err)
+	}
+	if _, err := rd.DefaultInstance(ctx); err == nil {
+		t.Fatal("default instance should be unavailable while the plugin is off")
+	}
+	code, _ = callJSON(t, s.setReadingEnabled, "PUT", "/api/reading", `{"enabled":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("enable: %d", code)
+	}
+
+	// A request decided with page scope writes an exact grant, shown on the
+	// page; the decide endpoint settles a second one with host scope.
+	pageReq := insertRequest(t, s, "https://example.com/a?x=1")
+	if _, err := rd.DecideRequest(ctx, pageReq, "approved", "page"); err != nil {
+		t.Fatal(err)
+	}
+	hostReq := insertRequest(t, s, "https://other.example/b")
 	code, pending := callJSON(t, s.getReadingRequests, "GET", "/api/reading-requests", "")
 	if code != http.StatusOK || len(pending["requests"].([]any)) != 1 {
 		t.Fatalf("pending: %d %v", code, pending)
@@ -139,35 +160,23 @@ func TestReadingAPI(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("decide twice: %d", code)
 	}
+	code, state = callJSON(t, s.getReading, "GET", "/api/reading", "")
+	if code != http.StatusOK {
+		t.Fatalf("get after decides: %d", code)
+	}
+	grants := state["grants"].([]any)
+	if len(grants) != 2 {
+		t.Fatalf("grants after decides: %v", grants)
+	}
 
 	// Revoking a grant removes it.
-	grantsNow, err := rd.ListGrants(ctx, "wr")
-	if err != nil || len(grantsNow) != 2 {
-		t.Fatalf("grants before revoke: %v %v", grantsNow, err)
-	}
-	body, _ := json.Marshal(grantsNow[0])
-	code, _ = callJSON(t, s.revokeReadingGrant, "DELETE", "/api/reading/wr/grants", string(body), "id", "wr")
+	body, _ := json.Marshal(grants[0])
+	code, _ = callJSON(t, s.revokeReadingGrant, "DELETE", "/api/reading/grants", string(body))
 	if code != http.StatusNoContent {
 		t.Fatalf("revoke: %d", code)
 	}
-	grantsNow, _ = rd.ListGrants(ctx, "wr")
-	if len(grantsNow) != 1 {
-		t.Fatalf("grants after revoke: %v", grantsNow)
-	}
-
-	// Deleting the account removes its grants and requests with it.
-	code, _ = callJSON(t, s.deleteReading, "DELETE", "/api/reading/wr", "", "id", "wr")
-	if code != http.StatusNoContent {
-		t.Fatalf("delete: %d", code)
-	}
-	if _, err := store.GetInstance(ctx, "wr"); err == nil {
-		t.Fatal("instance still exists after delete")
-	}
-	var n int
-	if err := s.d.DB.QueryRow(`SELECT count(*) FROM reading_grants`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("grants after account delete = %d, %v", n, err)
-	}
-	if err := s.d.DB.QueryRow(`SELECT count(*) FROM reading_requests`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("requests after account delete = %d, %v", n, err)
+	grantsNow, err := rd.ListGrants(ctx, inst.ID)
+	if err != nil || len(grantsNow) != 1 {
+		t.Fatalf("grants after revoke: %v %v", grantsNow, err)
 	}
 }

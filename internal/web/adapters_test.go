@@ -182,7 +182,7 @@ func TestEveryAdapterHasAPage(t *testing.T) {
 			t.Errorf("page %q needs a title, icon, lede and raw path", pg.ID)
 		}
 		switch pg.Layout {
-		case layoutProviders, layoutTools, layoutVoice, layoutStorage:
+		case layoutProviders, layoutTools, layoutVoice, layoutStorage, layoutReading:
 		case layoutAccounts:
 			if pg.Noun == "" || pg.RemoveNote == "" || (!pg.Grouped && (pg.Heading == "" || pg.Empty == "")) || pg.Raw != "/api/"+pg.ID {
 				t.Errorf("accounts page %q is missing a noun, remove note, heading or empty text, or its raw path is not /api/%s", pg.ID, pg.ID)

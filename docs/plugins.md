@@ -193,6 +193,15 @@ ones only if the user already installed them; everything else is offered in
   honours it, while the instance's own switch is left alone and turning the
   plugin on again restores it. Protected plugins cannot be switched off
   (`ErrConflict`); `Uninstall` deletes the state row.
+- **Feature plugins** (`instances: false` in metadata, see
+  [plugin metadata](plugin-metadata.md)) are installed once with no account
+  list. At install the core keeps one hidden instance for the plugin — it
+  adopts a single existing instance if there is one, so data survives the
+  change, and creates the implicit instance (id = plugin id, not deletable,
+  permissions approved) otherwise. `CreateInstance` refuses feature plugins
+  (`ErrConflict`). Grants, records, secrets and approvals still attach to the
+  hidden instance, so uninstalling removes everything as usual; the plugin
+  switch (`SetPluginEnabled`) is the on/off the settings page shows.
 - Past conversations, results and logs may still mention the plugin; no code or
   plugin-owned data remains.
 - Adapters find plugins by the `adapter` field, never by id. Inference and MCP

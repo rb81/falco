@@ -4,7 +4,7 @@
 `internal/reading` lets the chat agent read web pages through a reading
 plugin (bundled: `web-scraper`, install it in Settings, Plugins). The adapter
 owns the network gate; the plugin only turns what was fetched into stored,
-searchable text. Uninstalling the plugin or deleting the account removes the
+searchable text. Uninstalling the plugin removes the
 tools, the approved addresses and the stored pages with it.
 
 ## How it is put together
@@ -12,8 +12,8 @@ tools, the approved addresses and the stored pages with it.
 | Layer | Owns |
 | --- | --- |
 | Plugin (such as `web-scraper`) | Turning a fetched reply into text: HTML-junk removal, entity decoding, simple Markdown, splitting into parts, storing them. |
-| Adapter (`reading`) | The address rules, the per-account grants, the fetch itself, the fixed plugin operations, input and output checks, error mapping. |
-| Account | One instance of a reading plugin: name, on/off, access level, network opt-ins, approved addresses. |
+| Adapter (`reading`) | The address rules, the per-instance grants, the fetch itself, the fixed plugin operations, input and output checks, error mapping. |
+| Instance (hidden) | The one instance the core keeps for the feature plugin: on/off, access level, network opt-ins, approved addresses. Never shown as an account. |
 
 **The core fetches, never the plugin.** Reading plugins are refused any
 network helpers, destinations, sockets, secret bindings or OAuth of their own
@@ -26,22 +26,22 @@ reply (status, content type, body up to 512 KiB) goes to the plugin's fixed
 
 ## Approved addresses
 
-Every address needs the owner's approval, per account, before it can be read:
+Every address needs the owner's approval, per installation, before it can be read:
 
 - **This page** — an exact address, query string included.
 - **Whole site** — any page on one scheme://host:port.
 
-Grants live in `reading_grants` (schema v82) and reference the account
-`ON DELETE CASCADE`, so removing the account removes its grants. The agent
+Grants live in `reading_grants` (schema v82) and reference the hidden instance
+`ON DELETE CASCADE`, so uninstalling removes them. The agent
 asks by calling `web_fetch`; an unapproved address records a pending request
 in `reading_requests` (one per address, never duplicated) and the call
 returns feedback naming the Review page. The owner decides there — Reject,
 Approve this page or Approve whole site — and the decision writes the grant
 and an immutable [receipt](approvals.md) in one transaction. Approved
-addresses are listed and revocable on the account's Settings page
+addresses are listed and revocable on the Web reading page
 (Approved addresses card); revoking stops the next fetch at once.
 
-Plain HTTP and private/loopback addresses stay refused unless the account's
+Plain HTTP and private/loopback addresses stay refused unless the instance's
 network opt-ins allow them, exactly as for other adapters. Redirects are
 never followed: the agent gets the target address and can ask for it to be
 approved instead.
@@ -50,7 +50,7 @@ approved instead.
 
 - `web_fetch(url, instance_id?)` — read one address. The result names the
   stored page id, title, size in parts and a short excerpt. `instance_id` is
-  optional when exactly one reading account is enabled and approved.
+  optional when exactly one reading instance is enabled and approved.
 - `web_read(id, start?, count?, instance_id?)` — read whole parts of a stored
   page (1 to 16 per call, within a byte budget, never cut mid-part); the
   answer names the total parts.
@@ -71,13 +71,24 @@ the adapter's byte budget. Known limits: it is not a full HTML5 parser, so
 badly broken markup can leave artifacts; plain text, Markdown, JSON and feeds
 pass through untouched; pages over 512 KiB are refused, not truncated.
 
+## The settings page
+
+The scraper is a **feature plugin** (`instances: false`): installed once, no
+accounts. The Web reading page shows the plugin's on/off switch (which switches
+the whole plugin) and its approved addresses with confirmed revoke; pending
+requests wait on the Review page. The core keeps one hidden instance for the
+plugin — grants, stored pages and approvals attach to it, and uninstalling
+removes everything — but no account list is ever shown. See
+[plugins](plugins.md) for the feature-plugin lifecycle.
+
 ## Web API
 
-`GET/POST /api/reading`, `PUT/DELETE /api/reading/{id}`,
-`DELETE /api/reading/{id}/grants` (body: the grant as listed),
-`GET /api/reading-requests`, `POST /api/reading-requests/{id}/decide`
-(`{decision: "approved"|"rejected", scope: "page"|"host"}`). Pending requests
-also count toward the Review badge in `GET /api/status`. See [web](web.md).
+`GET /api/reading` (the plugin's state and its grants), `PUT /api/reading`
+(`{enabled}` switches the whole plugin), `DELETE /api/reading/grants` (body:
+the grant as listed), `GET /api/reading-requests`,
+`POST /api/reading-requests/{id}/decide` (`{decision: "approved"|"rejected",
+scope: "page"|"host"}`). Pending requests also count toward the Review badge
+in `GET /api/status`. See [web](web.md).
 
 ## Tests
 

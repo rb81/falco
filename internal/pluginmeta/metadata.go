@@ -82,7 +82,16 @@ type Metadata struct {
 	// the token lifecycle and injects Bearer headers through the plugin's
 	// ordinary secret bindings, so plugin code never sees a credential.
 	OAuth *OAuth `yaml:"oauth"`
+	// Instances is nil for account plugins (the default: one configured
+	// instance per account, like mail or calendar accounts). False marks a
+	// feature plugin: it is installed once, the core keeps one hidden
+	// instance for it, and no account list is offered. See Feature.
+	Instances *bool `yaml:"instances"`
 }
+
+// Feature reports whether the plugin is a feature extension rather than an
+// account plugin: installed once, no user-configured instances.
+func (m *Metadata) Feature() bool { return m.Instances != nil && !*m.Instances }
 
 // OAuth declares an OAuth 2.0 authorization-code flow for a plugin. URLs may
 // contain {setting} placeholders that resolve from the instance's declared

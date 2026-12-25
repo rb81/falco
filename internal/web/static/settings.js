@@ -33,7 +33,7 @@ const SYSTEM_TABS = [
 
 // The drawing routine for each page layout an adapter can ask for. "accounts"
 // is generic: its forms come from the settings each plugin declares.
-const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab, storage: fileAccountsTab };
+const PAGE_LAYOUTS = { providers: providersTab, tools: toolsTab, voice: voiceTab, storage: fileAccountsTab, reading: readingTab };
 
 // PAGE_DETAILS is the details-page builder of each layout that has one: a row
 // of the list opens #/settings/<tab>/<id> and the builder draws that record.

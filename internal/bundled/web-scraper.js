@@ -9,6 +9,7 @@ published: "2026-12-26"
 licence: Apache-2.0
 adapter: reading
 purpose: Turn a fetched web page into clean text or Markdown, stored in parts the agent can read and search.
+instances: false
 permissions:
   helpers: [crypto]
 records:

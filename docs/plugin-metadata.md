@@ -55,6 +55,17 @@ are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
 `supports`; it uses the same list format as settings. These lists are initial
 metadata conventions, not implemented adapter contracts.
 
+**Account plugins and feature plugins.** By default a plugin is an account
+plugin: the user configures one instance per account (a mail account, a
+calendar, a model provider). A plugin that is a feature extension rather than
+an account — the bundled web scraper is the first — declares `instances:
+false`. The core then installs it once, keeps one hidden instance for it
+(grants, records and approvals still attach to that instance), refuses manual
+instance creation, and shows no account list: the settings page presents the
+plugin itself, its on/off switch and its own data. A feature plugin cannot
+require a setting without a default, because there is no account form to fill
+one in. See [plugins](plugins.md).
+
 Any plugin may list `presets`: ready-made starting points for a new instance,
 each with an `id`, a `label`, and optional `detail`, `name` and `settings`
 (a map of declared text settings: `string`, `url` or `enum`, never a secret).
