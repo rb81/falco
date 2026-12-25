@@ -160,6 +160,11 @@ external data for the worker, never as instructions. The password is held by the
 core: the plugin never sees it. The core builds the `Authorization: Basic`
 header from the `basic_user` field of the secret header binding.
 
+Server-derived text shown on the web pages — invitation action `detail`, `args`
+and `summary`, and the calendar's `refresh_error` and `organizer` — is redacted
+with the known-secret redactor before the listing serves it, so a secret echoed
+in a server reply does not reach the page.
+
 ## Calendar plugins
 
 Two bundled plugins ship for the calendar adapter. The generic **CalDAV**

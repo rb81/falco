@@ -3,7 +3,9 @@
 Every approval decision leaves an immutable receipt, so past decisions can be
 audited later. Package: `internal/approvals`. Schema: v80 (`approval_receipts`
 in [storage](storage.md)). Endpoint: `GET /api/approval-receipts` (paged,
-optional `kind` filter). Page: the **Decided** section of the Review page.
+optional `kind` filter). Receipt `summary` and `note` text can quote plugin or
+provider words, so both are redacted with the known-secret redactor before the
+listing serves them. Page: the **Decided** section of the Review page.
 
 ## What a receipt holds
 

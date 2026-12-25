@@ -69,9 +69,16 @@ func (s *Server) invitationsOf(r *http.Request, id string) *invitationsView {
 	if err != nil {
 		return nil
 	}
+	// Refresh errors and the organizer address come from the plugin or server,
+	// so they get the same known-secret scrub as other shown text.
+	st.RefreshError = s.redact(st.RefreshError)
+	st.Organizer = s.redact(st.Organizer)
 	acts, err := s.d.Calendar.Actions(r.Context(), id, 20)
 	if err != nil || acts == nil {
 		acts = []calendar.Action{}
+	}
+	for i := range acts {
+		redactCalendarAction(s, &acts[i])
 	}
 	v := &invitationsView{Settings: st, Actions: acts}
 	// Warn only once the server was checked and found not to send.
@@ -391,6 +398,15 @@ func (s *Server) discardCalendarAction(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// redactCalendarAction scrubs plugin- or provider-derived text from one
+// calendar action: the detail, the raw arguments and the summary built from
+// them can all quote plugin or server words.
+func redactCalendarAction(s *Server, a *calendar.Action) {
+	a.Detail = s.redact(a.Detail)
+	a.Args = s.redact(a.Args)
+	a.Summary = s.redact(a.Summary)
+}
+
 // inviteView is one held invitation action as the approval prompt shows it.
 type inviteView struct {
 	calendar.Action
@@ -407,6 +423,7 @@ func (s *Server) getCalendarInvites(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]inviteView, 0, len(held))
 	for _, a := range held {
+		redactCalendarAction(s, &a)
 		name := a.InstanceID
 		if in, err := s.instanceOf(r.Context(), a.InstanceID, calendar.Adapter); err == nil {
 			name = in.Name

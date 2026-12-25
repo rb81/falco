@@ -75,6 +75,9 @@ func (s *Server) redact(text string) string {
 	if text == "" {
 		return ""
 	}
+	if s.d.Redactor == nil {
+		return withheld
+	}
 	r := s.d.Redactor()
 	if r == nil {
 		return withheld

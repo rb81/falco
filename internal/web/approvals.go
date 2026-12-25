@@ -17,7 +17,8 @@ func (s *Server) approvalRoutes(m *http.ServeMux) {
 
 // getApprovalReceipts lists receipts newest first, optionally narrowed to one
 // kind, paged by limit (default 50, at most 200) and offset. The reply carries
-// the page, the total count and whether another page follows.
+// the page, the total count and whether another page follows. Summary and note
+// text can quote plugin or provider words, so both are redacted before serving.
 func (s *Server) getApprovalReceipts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	kind := q.Get("kind")
@@ -31,6 +32,10 @@ func (s *Server) getApprovalReceipts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not load approval receipts")
 		return
+	}
+	for i := range receipts {
+		receipts[i].Summary = s.redact(receipts[i].Summary)
+		receipts[i].Note = s.redact(receipts[i].Note)
 	}
 	s.json(w, http.StatusOK, map[string]any{
 		"receipts": receipts, "total": total, "more": offset+len(receipts) < total,
