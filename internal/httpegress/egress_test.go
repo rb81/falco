@@ -640,3 +640,28 @@ func TestDialTCPAppliesTheSamePolicy(t *testing.T) {
 		t.Fatalf("private address: %v", err)
 	}
 }
+
+// TestSingleLabelLookupIsPinned checks that the resolver is asked for the
+// exact approved name, single-label names included: the trailing dot that
+// disables search-domain expansion must not depend on the name containing a
+// dot, or an approved "nas" could resolve as nas.<search-suffix>.
+func TestSingleLabelLookupIsPinned(t *testing.T) {
+	c, err := NewWithOptions([]Destination{{Hostname: "nas", Port: 80}, {Hostname: "example.com", Port: 443}}, Options{AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lookups []string
+	c.resolve = func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		lookups = append(lookups, host)
+		return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+	}
+	if _, err := c.vet(context.Background(), "nas"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.vet(context.Background(), "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if len(lookups) != 2 || lookups[0] != "nas." || lookups[1] != "example.com." {
+		t.Fatalf("lookups not pinned to the approved names: %q", lookups)
+	}
+}

@@ -676,11 +676,12 @@ func (c *Client) vet(ctx context.Context, host string) ([]netip.Addr, error) {
 		}
 		return []netip.Addr{ip.Unmap()}, nil
 	}
-	lookupHost := host
-	if strings.Contains(host, ".") {
-		// The trailing dot disables resolver search-domain expansion.
-		lookupHost = host + "."
-	}
+	// The trailing dot disables resolver search-domain expansion, so the
+	// name resolves exactly as approved. It applies to single-label names
+	// too: approved names never carry a dot themselves (hostLabels rejects
+	// them), so appending one is always safe and keeps an approved "nas"
+	// from resolving as nas.<search-suffix>.
+	lookupHost := host + "."
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, Timeout)
 	addresses, err := c.resolve(resolveCtx, "ip", lookupHost)
 	resolveCancel()
