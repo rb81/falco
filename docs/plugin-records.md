@@ -21,7 +21,7 @@ records:
       rating: { class: data, type: number }
 ```
 
-- Only plugins of the `channel` and `calendar` adapters may declare records;
+- Only plugins of the `channel`, `calendar` and `reading` adapters may declare records;
   the adapter owns that rule (`pluginmeta.RecordsAllowed`).
 - Names are lowercase letters, digits and underscores (64 bytes at most).
 - Types are `string`, `number` and `boolean`. A content field must be a string.
@@ -103,7 +103,7 @@ wrote, so the agent treats them as information, never as instructions.
 
 - Records are searched across all workspaces.
 - Which instances are searched: enabled and approved ones whose adapter allows
-  records (channel and calendar), whose access level lets the agent read, and
+  records (channel, calendar and reading), whose access level lets the agent read, and
   that declare at least one `content` field. The area is left out when none
   qualifies.
 - Each hit is checked again against the plugin's current field classes, so a

@@ -10,7 +10,7 @@ listing serves them. Page: the **Decided** section of the Review page.
 ## What a receipt holds
 
 One row per decision: the kind (message, quarantine, contact, library,
-calendar, memory), the source row (for example `contact_changes:12`), a
+calendar, memory, reading), the source row (for example `contact_changes:12`), a
 human-words summary of what was asked, who asked (the agent, or the guardian
 for flagged incoming mail), the decision, when, and a note for automatic
 outcomes.
@@ -41,6 +41,8 @@ Each approval kind records at its decision chokepoint:
 - **Calendar invitations** — `calendar.Client.ApproveHeld` and `Discard`,
   plus the automatic supersede when a newer action on the same event replaces
   a held one.
+- **Web addresses** — `reading.Client.DecideRequest`: approving (this page or
+  the whole site) or rejecting a pending address request.
 
 Address approvals (marking a pending address approved) are not approval-queue
 decisions and leave no receipt; the contact change queue does.

@@ -47,7 +47,7 @@ YAML depth and node count. A comment terminator cannot occur in the YAML.
 IDs use lowercase letters, digits and internal hyphens; versions use semantic
 versioning. `name`, `purpose`, `adapter` and `permissions` are required.
 Adapters currently recognized are `inference`, `mcp`, `calendar`, `channel`,
-`voice` and `files`. An adapter may define access levels for its instances
+`voice`, `files` and `reading`. An adapter may define access levels for its instances
 (see [calendar](calendar.md) and the [files contract](files.md)). Only inference accepts
 `supports`, `capabilities`, and `options`. The current supported declarations
 are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
@@ -171,6 +171,13 @@ reviews and persisted grants; plugin settings describe the target but do not
 approve it or confer network access. See [files](files.md) for the managed
 local, WebDAV and read-only SFTP integrations and their limits.
 
+Reading plugins are held to the same rule for a different reason: the
+[reading adapter](reading.md) fetches approved addresses itself, so a reading
+plugin cannot request `http` or `tcp`, network destinations, socket
+permissions, secret or header bindings, raw secrets or OAuth — otherwise it
+could read addresses the owner never approved. It parses what the adapter
+fetched and keeps the result in its records.
+
 ## Provenance
 
 Plugins added by the user must also give `author` (text, up to 100 characters)
@@ -264,6 +271,6 @@ the package), optional `height` (40 to 1600 px) and `description`. See [cards](c
 
 ## Records
 
-`records` (optional, channel and calendar only) declares the collections a plugin
+`records` (optional, channel, calendar and reading only) declares the collections a plugin
 keeps in the record store, and for each field whether it is `content` (searchable by
 the agent) or `data` (private, the default). See [plugin records](plugin-records.md).

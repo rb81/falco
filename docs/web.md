@@ -236,7 +236,9 @@ interface alone does not establish or enforce an endpoint grant.
   currently authorized worker tools or `null` when status is unavailable.
 - Channels: `channels` (messaging accounts; same shape and rules as `calendars`, with `PUT/DELETE channels/{id}` and `POST channels/{id}/test` which sends a test message to `{recipient}`),
   contacts: `people` (`GET` returns `{people, groups, identifier_types}`, `POST`, `PUT/DELETE people/{id}`, `POST people/{id}/details`),
-  `PUT/DELETE details/{id}` (`status`, `is_approver`, `label`), `contact-changes` (`GET ?status=pending`, `POST …/{id}/approve`, `…/reject`); `/api/status` `review` counts `held`, `quarantined`, `contact_changes`, `library_deletes`, `calendar_invites` and `memory_pending` (agent requests waiting for the owner's approval across all kinds; see [library](library.md) and [memory](memory.md)). See [contacts](contacts.md).
+  `PUT/DELETE details/{id}` (`status`, `is_approver`, `label`), `contact-changes` (`GET ?status=pending`, `POST …/{id}/approve`, `…/reject`); `/api/status` `review` counts `held`, `quarantined`, `contact_changes`, `library_deletes`, `calendar_invites`, `memory_pending` and `reading_requests` (agent requests waiting for the owner's approval across all kinds; see [library](library.md) and [memory](memory.md)). See [contacts](contacts.md).
+
+  Web reading: `GET/POST /api/reading`, `PUT/DELETE /api/reading/{id}`, `DELETE /api/reading/{id}/grants` (body: the grant as listed), `GET /api/reading-requests`, `POST /api/reading-requests/{id}/decide` (`{decision, scope}`). Accounts carry their approved addresses; pending address requests appear on the Review page. See [reading](reading.md).
   
   `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`). Message `detail` is redacted like timer detail before the listing serves it.
   A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.

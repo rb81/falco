@@ -52,7 +52,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/pluginpkg` | Package pluginpkg reads, checks and stages plugin packages that users add through the web page. | [cards](cards.md) |
 | `internal/pluginrt` | Package pluginrt runs single-file JavaScript plugins inside a contained QuickJS/WASI runtime. |  |
 | `internal/plugins` | Package plugins manages versioned plugin records, instance settings, approvals and secret redaction. | [plugins](plugins.md) |
-| `internal/reading` | Package reading is Falco's web-reading adapter. |  |
+| `internal/reading` | Package reading is Falco's web-reading adapter. | [reading](reading.md) |
 | `internal/records` | Package records is the plugin record store. |  |
 | `internal/recordsearch` | Package recordsearch lets the agent search the content fields of plugin records. |  |
 | `internal/redact` | Package redact replaces explicitly supplied secret values in bounded text. |  |
@@ -128,6 +128,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Plugin runtime](plugin-runtime.md) | `internal/pluginrt` executes single-file JavaScript ES module plugins inside an embedded QuickJS-ng WebAssemb… |
 | [Plugin registry and instances](plugins.md) | `internal/plugins` stores versioned JavaScript plugins, configured instances, non-secret settings, and coordi… |
 | [Project index](project-index.md) | How the generated project index (docs/INDEX.md) works and when to regenerate it. |
+| [Web reading adapter](reading.md) | Describes the web-reading adapter: approved addresses, the core fetch, the plugin's job, the agent tools and … |
 | [Redaction](redaction.md) | `internal/redact` replaces explicitly supplied secret values in text. |
 | [Reference cards](refs.md) | The agent can point at a stored item instead of writing it out. |
 | [Results](results.md) | `internal/results` keeps the output of worker tool calls so it can be read and searched later without filling… |
