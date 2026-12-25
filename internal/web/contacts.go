@@ -15,6 +15,7 @@ import (
 // contactRoutes registers the contact book endpoints.
 func (s *Server) contactRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/people", s.getPeople)
+	m.HandleFunc("GET /api/people/{id}", s.getPerson)
 	m.HandleFunc("POST /api/people", s.createPerson)
 	m.HandleFunc("PUT /api/people/{id}", s.updatePerson)
 	m.HandleFunc("DELETE /api/people/{id}", s.deletePerson)
@@ -68,6 +69,21 @@ func (s *Server) getPeople(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"people": people, "more": more, "groups": groups, "identifier_types": identifierTypes})
+}
+
+// getPerson reads one person with their details, for the person's own page.
+func (s *Server) getPerson(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	p, err := s.d.Channel.Records().Contacts.GetPerson(r.Context(), id)
+	if err != nil {
+		s.contactFail(w, err)
+		return
+	}
+	s.json(w, http.StatusOK, p)
 }
 
 // detailIn is one contact detail in a request body.

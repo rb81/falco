@@ -26,15 +26,87 @@ const PAGES = {
 
 // pageView shows one core page (page head, then its sections) and returns a
 // cleanup function. Only the Contacts page has a main action, "Add a person".
-// With a record id (Timers so far), it shows that record's details page
-// instead of the list.
-async function pageView(root, id, recordID) {
+// With a record id it shows that record's page instead of the list: the
+// timer's details, or the contact form at #/contacts/new and
+// #/contacts/<id>/edit.
+async function pageView(root, id, recordID, sub) {
   if (id === "timers" && recordID) return timerDetailPage(root, recordID);
+  if (id === "contacts" && recordID === "new" && !sub) return personFormPage(root, null);
+  if (id === "contacts" && recordID && sub === "edit") return personFormPage(root, recordID);
   const page = PAGES[id];
   const actions = page.sections.includes("contacts") ? h("div", { class: "row" }) : null;
   const box = h("div", {});
   root.replaceChildren(h("div", { class: "page" }, pageHead(page.title, page.lede, actions), box));
   return coreSections(box, page.sections, actions);
+}
+
+// personFormPage shows the add or edit form for one person on its own page:
+// #/contacts/new adds a person and #/contacts/<id>/edit edits one. A back link
+// returns to the contact book, and saving returns there too. Adding may
+// include a first address; editing changes the name, group, notes and the
+// "me" mark (addresses keep their own actions on the contact book page). A
+// failure stays inline next to the save button. Person ids are integers, so
+// the new and edit segments never collide with a real id.
+async function personFormPage(root, id) {
+  const editing = id !== null;
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  const back = h("a", { class: "back", href: "#/contacts" }, icon("back"), h("span", {}, "All contacts"));
+  let p = null;
+  if (editing) {
+    const r = await api("GET", "/api/people/" + encodeURIComponent(id));
+    if (!r.ok) {
+      page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+      return () => {};
+    }
+    p = r.data;
+  }
+  const nm = input("text", p ? p.name : "", { maxlength: 200 });
+  const grp = input("text", p ? (p.group || "") : "", { maxlength: 100 });
+  const notes = textarea(p ? (p.notes || "") : "", 3, { maxlength: 2000 });
+  const me = checkbox("This is me", p ? !!p.is_me : false);
+  const type = select([{ value: "email", label: "Email address" }, { value: "phone", label: "Phone number" },
+    { value: "handle", label: "Handle" }, { value: "id", label: "Other id" }], "email", null, "Kind of address");
+  const addr = input("text", "");
+  const label = input("text", "", { maxlength: 100 });
+  const slot = slotEl();
+  const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Add person");
+  const form = h("form", { class: "stack-lg" },
+    card({ title: editing ? (p.name || "Edit person") : "New person",
+      hint: "Shared by every plugin that has access to the contact book.",
+      body: [
+        field("Name", nm),
+        field("Group (optional)", grp),
+        field("Notes (optional)", notes),
+        me.el,
+        editing ? null : [
+          field("First address (optional)", addr),
+          field("Kind of address", type.el),
+          field("Label (optional)", label, "For example work or personal."),
+        ],
+        slot,
+      ],
+      foot: [h("span", { class: "spacer" }), button("Cancel", () => { location.hash = "#/contacts"; }, "ghost"), save] }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = { name: nm.value.trim(), group: grp.value.trim(), notes: notes.value.trim(), is_me: me.box.checked };
+    if (!editing && addr.value.trim()) {
+      body.details = [{ identifier_type: type.value, identifier: addr.value.trim(), label: label.value.trim() }];
+    }
+    const r = await busy(save, "Saving…", () => editing
+      ? api("PUT", "/api/people/" + encodeURIComponent(p.id), body)
+      : api("POST", "/api/people", body));
+    if (r.ok) {
+      toast(editing ? "Saved." : "Person added.");
+      location.hash = "#/contacts";
+    } else failIn(slot, errMsg(r));
+  });
+  page.replaceChildren(back,
+    pageHead(editing ? "Edit person" : "Add a person",
+      editing ? "Changes apply everywhere this person is used." : "Someone the agent can write to, shared by every plugin.", null),
+    form);
+  setTimeout(() => nm.focus(), 0);
+  return () => {};
 }
 
 // personLabel shows a person as "Name <address>" or just the address.
@@ -579,7 +651,7 @@ function coreSections(box, which, actions) {
     const pendingChanges = changeSection(changes);
     if (pendingChanges) parts.push(pendingChanges);
     if (!people.length) {
-      parts.push(emptyBox("contacts", "No contacts yet", "People appear here when the agent first writes to them or they write to you; contacts are shared by every plugin. You can also add one yourself.", button("Add a person", addPerson, "primary")));
+      parts.push(emptyBox("contacts", "No contacts yet", "People appear here when the agent first writes to them or they write to you; contacts are shared by every plugin. You can also add one yourself.", button("Add a person", () => { location.hash = "#/contacts/new"; }, "primary")));
       return h("div", { class: "stack-lg" }, parts);
     }
     const list = h("div", { class: "stack" });
@@ -629,7 +701,7 @@ function coreSections(box, which, actions) {
           }, "ghost danger", { "aria-label": "Delete " + personName(p) }),
           h("span", { class: "spacer" }),
           button("Add an address", () => addDetail(p), "", { "aria-label": "Add an address to " + personName(p) }),
-          button("Edit", () => editPerson(p), "primary", { "aria-label": "Edit " + personName(p) }),
+          button("Edit", () => { location.hash = "#/contacts/" + p.id + "/edit"; }, "primary", { "aria-label": "Edit " + personName(p) }),
         ],
       });
     }
@@ -653,35 +725,6 @@ function coreSections(box, which, actions) {
 
   // typeOptions lists the address kinds the book accepts.
   const typeOptions = [{ value: "email", label: "Email address" }, { value: "phone", label: "Phone number" }, { value: "handle", label: "Handle" }, { value: "id", label: "Other id" }];
-
-  // addPerson asks for a person's name, group and notes and a first address.
-  async function addPerson() {
-    const nm = input("text", "", { maxlength: 200 });
-    const grp = input("text", "", { maxlength: 100 });
-    const notes = textarea("", 3, { maxlength: 2000 });
-    const type = select(typeOptions, "email", null, "Kind of address");
-    const addr = input("text", "");
-    const label = input("text", "", { maxlength: 100 });
-    const me = checkbox("This is me", false);
-    const done = await formDialog("Add a person", [field("Name", nm), field("Group (optional)", grp), field("Notes (optional)", notes),
-      field("First address (optional)", addr), field("Kind of address", type.el), field("Label (optional)", label, "For example work or personal."), me.el], "Add", () => {
-      const body = { name: nm.value.trim(), group: grp.value.trim(), notes: notes.value.trim(), is_me: me.box.checked, details: [] };
-      if (addr.value.trim()) body.details.push({ identifier_type: type.value, identifier: addr.value.trim(), label: label.value.trim() });
-      return api("POST", "/api/people", body);
-    });
-    if (done) { toast("Person added."); draw(); }
-  }
-
-  // editPerson changes a person's name, group, notes and the "me" mark.
-  async function editPerson(p) {
-    const nm = input("text", p.name, { maxlength: 200 });
-    const grp = input("text", p.group, { maxlength: 100 });
-    const notes = textarea(p.notes, 3, { maxlength: 2000 });
-    const me = checkbox("This is me", p.is_me);
-    const done = await formDialog("Edit " + personName(p), [field("Name", nm), field("Group (optional)", grp), field("Notes (optional)", notes), me.el], "Save",
-      () => api("PUT", "/api/people/" + p.id, { name: nm.value.trim(), group: grp.value.trim(), notes: notes.value.trim(), is_me: me.box.checked }));
-    if (done) { toast("Saved."); draw(); }
-  }
 
   // addDetail adds one address to a person. The user adds it, so it is approved.
   async function addDetail(p) {
@@ -766,7 +809,7 @@ function coreSections(box, which, actions) {
     return dataTable(columns, sorted, { caption: "Timers", onOpen: (t) => { location.hash = "#/timers/" + t.id; } });
   }
 
-  if (actions && which.includes("contacts")) fill(actions, button("Add a person", addPerson, "primary"));
+  if (actions && which.includes("contacts")) fill(actions, button("Add a person", () => { location.hash = "#/contacts/new"; }, "primary"));
   draw();
   // The approval dialog can decide a request while this page is showing.
   document.addEventListener("review-changed", draw);

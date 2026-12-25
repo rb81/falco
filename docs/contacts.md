@@ -61,7 +61,10 @@ release actions held for that address.
 ## User control
 
 The Contacts page lets the user add, edit, group, delete, mark "This is me",
-and approve, block or set approver per address. Settings → Channels shows a
+and approve, block or set approver per address. Adding and editing a person
+happen on their own pages (`#/contacts/new`, `#/contacts/<id>/edit`, served by
+`GET /api/people/{id}`); a single address or label stays a small dialog.
+Settings → Channels shows a
 notice with a link until someone is marked me. The marked person's name (only
 the name) is added to the model context.
 

@@ -207,7 +207,7 @@ async function route() {
       else if (id === "files") { setTop("Files", [], null); cleanup = await filesView(main); }
       else if (id === "memory") { setTop("Memory", [], null); cleanup = await memoryView(main, parts[1] || "", parts[2] || ""); }
       else if (id === "todos") { setTop("To-dos", [], null); cleanup = await todosView(main, parts[1] || "", parts[2] || ""); }
-      else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id, parts[1] || ""); }
+      else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id, parts[1] || "", parts[2] || ""); }
       else {
         // The top bar keeps just "Settings"; on narrow screens it also carries
         // the back link (the rail's own back link hides there, see app.css).
