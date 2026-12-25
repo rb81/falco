@@ -108,6 +108,8 @@ func TestRejectMetadata(t *testing.T) {
 		"invalid rules":       strings.Replace(example, "min_length: 2", "min_length: 5", 1),
 		"unknown adapter":     strings.Replace(example, "adapter: inference", "adapter: other", 1),
 		"mcp inference field": strings.Replace(example, "adapter: inference", "adapter: mcp", 1),
+		"api_key not secret":  strings.Replace(example, "type: secret", "type: string", 1),
+		"base_url not url":    strings.Replace(example, "type: url", "type: string", 1),
 		"unknown capability":  strings.Replace(example, "[tools, streaming]", "[tools, magic]", 1),
 		"no options support":  strings.Replace(example, "[temperature, options]", "[temperature]", 1),
 		"bad semver":          strings.Replace(example, "version: 1.0.0", "version: 01.0.0", 1),

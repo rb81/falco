@@ -96,6 +96,19 @@ func (m *Metadata) validate(root *yaml.Node) error {
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
+	// The web provider flow hardcodes the setting names base_url and api_key
+	// and promises write-only secret handling for the key. Enforce the types
+	// here so a plugin cannot declare api_key as a plain string and silently
+	// bypass encrypted storage, write-only disclosure, redaction and
+	// clearability.
+	if m.Adapter == "inference" {
+		if t, ok := settings["api_key"]; ok && t != "secret" {
+			return fmt.Errorf("inference setting api_key must be type secret, not %q", t)
+		}
+		if t, ok := settings["base_url"]; ok && t != "url" {
+			return fmt.Errorf("inference setting base_url must be type url, not %q", t)
+		}
+	}
 	plain := make(map[string]Setting, len(m.Settings))
 	for _, s := range m.Settings {
 		if s.Type != "secret" {

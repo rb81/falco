@@ -76,6 +76,11 @@ Secret defaults are forbidden. URLs must be absolute HTTP(S), without user
 credentials or fragments. This syntax check does not authorize destinations,
 resolve DNS, or block private addresses.
 
+For `inference` plugins, a setting named `api_key` must be `type: secret` and
+a setting named `base_url` must be `type: url`: the web provider flow hardcodes
+these names and promises write-only key handling, so the schema layer enforces
+the types that make that promise true.
+
 `ValidateSettings` accepts a map of setting names to Go values: strings,
 booleans, and `int`, `int64`, or `float64` numbers. Integers must be exact and
 within the safe JSON integer range. Text values are bounded to 64 KiB.
