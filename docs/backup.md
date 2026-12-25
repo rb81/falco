@@ -83,9 +83,40 @@ ones need the CSRF token like the rest of `/api`.
 | `POST /api/backups` | body `{"passphrase": "…"}`; creates a one-time archive, 201 with its row. A passphrase under 12 characters is 400 |
 | `GET /api/backups/{name}/download` | the archive bytes as an attachment; the name is validated, so the path cannot traverse; unknown names are 404 |
 | `DELETE /api/backups/{name}` | removes the archive, 204; unknown names are 404 |
+| `GET /api/backups/schedule` | the saved schedule: `enabled`, `interval`, `retention`, `passphrase_set`, `last_run` |
+| `PUT /api/backups/schedule` | body `{enabled, interval, retention, passphrase?}`; saves the schedule. An empty passphrase keeps the one on file; enabling without any is 400 |
 
 Without the dependency wired, every endpoint answers 501. The page itself
 follows the design language: a create card (passphrase, repeated, one primary
-action, inline errors), then a collection table with kind pills, size, expiry
+action, inline errors), a schedule card (switch, interval, retention,
+passphrase, one save), then a collection table with kind pills, size, expiry
 and a row menu whose Delete is last and confirmed. Download is a plain link,
 so it works without JavaScript routing.
+
+## Scheduled backups
+
+The schedule lives in one `backup_schedule` row (schema v81): enabled,
+interval (`daily` or `weekly`), retention (1–100, default 7) and the last run
+time. `Service.Run` is the housekeeping loop the app starts with its other
+background loops; it checks once a minute:
+
+- **Due run:** when enabled and the interval has passed since the last run
+  (enabling resets the last run, so the first backup is due within a minute),
+  the loop reads the passphrase file, creates a scheduled archive, **verifies
+  it**, purges older scheduled archives beyond the retention count and only
+  then marks the run. A failed pass changes nothing and is retried in full on
+  the next tick, so a bad new backup never costs an older good one.
+- **Expiry sweep:** one-time archives older than `OneTimeMaxAge` (7 days,
+  measured from the time in their name) are removed on every pass, scheduled
+  or not.
+
+**The passphrase file.** Scheduled backups need their passphrase without
+anyone typing it, but it must not sit in the database: an archive contains
+`falco.db` and `keys/master.key`, so a database-stored passphrase could be
+recovered from the archive itself and would protect nothing. It therefore
+lives in `keys/backup.passphrase`, an owner-only 0600 file beside the master
+key, written and read with the same strictness (owner-only directory, no
+symlinks, no hard links, sane size; refused off-Linux like the secrets keys).
+The file is excluded from archives. Disabling the schedule removes it;
+changing the passphrase leaves older archives on the old one, and the UI says
+so. `SaveSchedule` refuses to enable without a passphrase.

@@ -593,7 +593,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 // serves the web UI on ln until ctx ends. It then waits for background work.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(11)
+	wg.Add(12)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	go func() { defer wg.Done(); a.todos.Run(ctx) }()
@@ -620,6 +620,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string
 	go func() { defer wg.Done(); a.calendar.RunRefresh(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()
 	go func() { defer wg.Done(); a.Waker.Run(ctx) }()
+	go func() { defer wg.Done(); a.Backups.Run(ctx) }()
 	a.recoverConversations(ctx)
 	err := a.Server.Serve(ctx, ln, certFile, keyFile)
 	wg.Wait()

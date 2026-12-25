@@ -170,3 +170,9 @@ tasks get no recurrence and no reminder.
 Schema v80 adds `approval_receipts`, the append-only record of approval
 decisions (see [approvals](approvals.md)). Triggers refuse any update or
 delete of a receipt, so the record cannot be rewritten after the fact.
+
+Schema v81 adds `backup_schedule`, the one row holding the backup schedule
+(enabled, interval, retention, last run; see [backup](backup.md)). The
+scheduled-backup passphrase is deliberately not stored here — it lives in an
+owner-only file in the keys directory, because an archive contains this
+database and could otherwise decrypt itself.

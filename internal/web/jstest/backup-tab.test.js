@@ -22,11 +22,19 @@ const wait = () => new Promise((r) => setTimeout(r, 30));
 const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
 const sent = [];
 let backups = [];
+let schedule = { enabled: false, interval: "daily", retention: 7, passphrase_set: false };
 let confirmed = 0;
 w.confirmDialog = async () => { confirmed++; return true; };
 w.api = async (m, p, b) => {
   sent.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
   if (m === "GET" && p === "/api/backups") return { ok: true, data: { backups } };
+  if (m === "GET" && p === "/api/backups/schedule") return { ok: true, data: { schedule } };
+  if (m === "PUT" && p === "/api/backups/schedule") {
+    schedule = Object.assign({}, schedule, { enabled: b.enabled, interval: b.interval, retention: b.retention });
+    if (b.passphrase) schedule.passphrase_set = true;
+    if (!b.enabled) schedule.passphrase_set = false;
+    return { ok: true, data: { schedule } };
+  }
   if (m === "POST" && p === "/api/backups") {
     const row = { name: "falco-backup-once-20261225-143058.falco-backup", size: 12345, created: "2026-12-25T14:30:58Z", one_time: true, expires: "2027-01-01T14:30:58Z", expired: false };
     backups = [row].concat(backups);
@@ -98,6 +106,29 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   must(confirmed === 1, "delete was not confirmed");
   must(sent.some((s) => s.startsWith("DELETE /api/backups/")), "delete was not sent: " + sent.join(" | "));
   must(rows() === 2, "the list did not shrink after delete, rows = " + rows());
+
+  // The schedule card: switching on without a passphrase is refused inline.
+  const forms = box.querySelectorAll("form");
+  must(forms.length === 2, "expected the create and schedule forms, got " + forms.length);
+  const schedForm = forms[1];
+  const sw = schedForm.querySelector("button[role=switch]");
+  must(sw, "schedule switch missing");
+  click(sw);
+  await wait();
+  schedForm.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  must(box.textContent.includes("A passphrase is required"), "enabling without a passphrase was not refused: " + box.textContent);
+  must(!sent.some((s) => s.startsWith("PUT")), "an invalid schedule was saved: " + sent.join(" | "));
+
+  // With a passphrase the schedule saves once and reports the saved state.
+  schedForm.querySelector("input[type=password]").value = "correct horse battery staple";
+  schedForm.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  await wait();
+  const puts = sent.filter((s) => s.startsWith("PUT /api/backups/schedule"));
+  must(puts.length === 1, "schedule was not saved exactly once: " + sent.join(" | "));
+  must(puts[0].includes('"enabled":true') && puts[0].includes("correct horse battery staple"), "schedule body wrong: " + puts[0]);
+  must(schedForm.querySelector("input[type=password]").value === "", "schedule passphrase field was not cleared");
 
   console.log("backup-tab.test.js: passed");
   process.exit(0);

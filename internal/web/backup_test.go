@@ -5,7 +5,6 @@ package web
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +14,12 @@ import (
 	"testing"
 
 	"falco/internal/backup"
+	"falco/internal/storage"
 )
 
 // backupTestService builds a Service over a real data directory with a real
-// database and a master key that passes the strict key checks, with cheap
-// key-derivation parameters so the test stays fast.
+// migrated database and a master key that passes the strict key checks, with
+// cheap key-derivation parameters so the test stays fast.
 func backupTestService(t *testing.T) *backup.Service {
 	t.Helper()
 	dataDir := t.TempDir()
@@ -34,14 +34,8 @@ func backupTestService(t *testing.T) *backup.Service {
 	if err := os.WriteFile(filepath.Join(keys, "master.key"), key, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dataDir, "falco.db"))
+	db, err := storage.Open(context.Background(), filepath.Join(dataDir, "falco.db"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE t(x TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO t VALUES ('hello')`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
@@ -169,12 +163,75 @@ func TestBackupUnavailable(t *testing.T) {
 	s := &Server{d: Deps{}}
 	m := http.NewServeMux()
 	s.backupRoutes(m)
-	for _, path := range []string{"/api/backups"} {
+	for _, path := range []string{"/api/backups", "/api/backups/schedule"} {
 		r := httptest.NewRequest("GET", path, nil)
 		w := httptest.NewRecorder()
 		m.ServeHTTP(w, r)
 		if w.Code != http.StatusNotImplemented {
 			t.Errorf("GET %s without the dependency = %d, want 501", path, w.Code)
 		}
+	}
+}
+
+func TestBackupScheduleEndpoints(t *testing.T) {
+	svc := backupTestService(t)
+	_, call := backupTestServer(t, svc)
+
+	// A fresh installation answers the defaults.
+	code, body, _ := call("GET", "/api/backups/schedule", "")
+	if code != 200 {
+		t.Fatalf("GET schedule = %d %v", code, body)
+	}
+	sch := body["schedule"].(map[string]any)
+	if sch["enabled"] != false || sch["interval"] != "daily" || sch["retention"] != float64(7) || sch["passphrase_set"] != false {
+		t.Fatalf("default schedule = %v", sch)
+	}
+
+	// Switching on without a passphrase is refused.
+	code, body, _ = call("PUT", "/api/backups/schedule", `{"enabled":true,"interval":"daily","retention":7}`)
+	if code != 400 {
+		t.Fatalf("PUT enable without passphrase = %d %v", code, body)
+	}
+	// A short passphrase is refused.
+	code, body, _ = call("PUT", "/api/backups/schedule", `{"enabled":true,"interval":"daily","retention":7,"passphrase":"short"}`)
+	if code != 400 || !strings.Contains(body["error"].(string), "12") {
+		t.Fatalf("PUT short passphrase = %d %v", code, body)
+	}
+	// A bad interval and a bad retention are refused.
+	code, _, _ = call("PUT", "/api/backups/schedule", `{"enabled":false,"interval":"hourly","retention":7}`)
+	if code != 400 {
+		t.Errorf("PUT bad interval = %d, want 400", code)
+	}
+	code, _, _ = call("PUT", "/api/backups/schedule", `{"enabled":false,"interval":"daily","retention":0}`)
+	if code != 400 {
+		t.Errorf("PUT bad retention = %d, want 400", code)
+	}
+
+	// A valid enable saves and reports the passphrase on file.
+	code, body, _ = call("PUT", "/api/backups/schedule", `{"enabled":true,"interval":"weekly","retention":5,"passphrase":"correct horse battery staple"}`)
+	if code != 200 {
+		t.Fatalf("PUT enable = %d %v", code, body)
+	}
+	sch = body["schedule"].(map[string]any)
+	if sch["enabled"] != true || sch["interval"] != "weekly" || sch["retention"] != float64(5) || sch["passphrase_set"] != true {
+		t.Fatalf("saved schedule = %v", sch)
+	}
+	if !svc.PassphraseSet() {
+		t.Error("passphrase file missing after enable")
+	}
+
+	// Saving without a passphrase keeps the one on file.
+	code, body, _ = call("PUT", "/api/backups/schedule", `{"enabled":true,"interval":"daily","retention":7}`)
+	if code != 200 || body["schedule"].(map[string]any)["passphrase_set"] != true {
+		t.Fatalf("PUT keep passphrase = %d %v", code, body)
+	}
+
+	// Disabling removes the passphrase file.
+	code, body, _ = call("PUT", "/api/backups/schedule", `{"enabled":false,"interval":"daily","retention":7}`)
+	if code != 200 || body["schedule"].(map[string]any)["passphrase_set"] != false {
+		t.Fatalf("PUT disable = %d %v", code, body)
+	}
+	if svc.PassphraseSet() {
+		t.Error("passphrase file still present after disable")
 	}
 }

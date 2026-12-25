@@ -1,14 +1,57 @@
 // Falco web UI: the Backup tab of the settings screen. It creates one-time
-// encrypted backups of the data directory, lists every archive with its kind,
-// size and expiry, and downloads or deletes them. Scheduled backups and the
-// restore flow join this page as they ship; the table and the create card stay
-// the same.
+// encrypted backups of the data directory, runs scheduled backups on a daily
+// or weekly rhythm with a retention count, lists every archive with its kind,
+// size and expiry, and downloads or deletes them. The restore flow joins this
+// page as it ships; the cards and the table stay the same.
 "use strict";
 
-// backupTab builds the tab: a create card, then the archives section. The list
-// reloads after every change, so the table always shows what the server has.
+// scheduleCard builds the scheduled-backups card: an on/off switch, the
+// interval, the retention count and the passphrase. The passphrase is required
+// when switching on and is stored on the server in an owner-only file (never
+// in the database, which the archives contain); leaving the field empty keeps
+// the saved one. The card saves as one form with the single primary action in
+// its foot.
+function scheduleCard(d, out) {
+  let interval = d.interval || "daily";
+  const enabledSwitch = switchEl("Scheduled backups", d.enabled, null, ["Off", "On"]);
+  const intervalSel = select([{ value: "daily", label: "Daily" }, { value: "weekly", label: "Weekly" }], interval, (v) => { interval = v; }, "Interval");
+  const retention = input("number", String(d.retention || 7), { min: "1", max: "100", step: "1", inputmode: "numeric" });
+  const pass = input("password", "", { autocomplete: "new-password", placeholder: d.passphrase_set ? "Leave empty to keep the saved passphrase" : "" });
+  const save = h("button", { type: "submit", class: "btn primary" }, "Save schedule");
+  const form = h("form", {}, card({ title: "Scheduled backups",
+    help: "Automatic encrypted backups of this data directory. The passphrase is kept in an owner-only file on this machine so backups can run on their own; it is never stored in the database. Changing it leaves older archives on the old passphrase.",
+    body: [out,
+      settingRow("Automatic backups", "Run a backup on a schedule and keep the newest archives.", enabledSwitch.el),
+      field("Interval", intervalSel, { help: "How often a scheduled backup runs. Switching on runs the first one within a minute." }),
+      field("Keep", retention, { help: "How many scheduled archives are kept. Older ones are purged only after a new one has verified." }),
+      field("Passphrase", pass, { help: d.passphrase_set ? "A passphrase is saved. Enter a new one to change it; older archives keep the old passphrase." : "Required to switch on. At least 12 characters." })],
+    foot: [save] }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const on = enabledSwitch.value;
+    const ret = Number(retention.value);
+    if (!Number.isInteger(ret) || ret < 1 || ret > 100) { failIn(out, "Keep must be a whole number between 1 and 100."); retention.focus(); return; }
+    if (pass.value && pass.value.length < 12) { failIn(out, "The passphrase must be at least 12 characters."); pass.focus(); return; }
+    if (on && !d.passphrase_set && !pass.value) { failIn(out, "A passphrase is required to switch on scheduled backups."); pass.focus(); return; }
+    const body = { enabled: on, interval, retention: ret };
+    if (pass.value) body.passphrase = pass.value;
+    const r = await busy(save, "Saving…", () => api("PUT", "/api/backups/schedule", body));
+    if (!r.ok) { failIn(out, errMsg(r)); return; }
+    pass.value = "";
+    d = r.data.schedule;
+    pass.placeholder = d.passphrase_set ? "Leave empty to keep the saved passphrase" : "";
+    setSlot(out);
+    toast("Schedule saved.");
+  });
+  return form;
+}
+
+// backupTab builds the tab: the create card, the schedule card, then the
+// archives section. The list reloads after every change, so the table always
+// shows what the server has.
 async function backupTab(box) {
   const out = slotEl();
+  const schedOut = slotEl();
   const listBox = h("div", {});
   let backups = [];
   let loadFailed = null;
@@ -78,6 +121,17 @@ async function backupTab(box) {
     await refresh();
   });
 
-  fill(box, h("div", { class: "stack-lg" }, form, h("section", { class: "section" }, head, out, listBox)));
-  await refresh();
+  const [listReply, schedReply] = await Promise.all([api("GET", "/api/backups"), api("GET", "/api/backups/schedule")]);
+  const schedule = schedReply.ok
+    ? scheduleCard(schedReply.data.schedule || {}, schedOut)
+    : errorNote("Could not load the schedule. " + errMsg(schedReply));
+
+  fill(box, h("div", { class: "stack-lg" }, form, schedule, h("section", { class: "section" }, head, out, listBox)));
+  if (listReply.ok) {
+    backups = listReply.data.backups || [];
+    drawList();
+  } else {
+    loadFailed = errMsg(listReply);
+    drawList();
+  }
 }

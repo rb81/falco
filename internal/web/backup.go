@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"falco/internal/backup"
@@ -19,6 +20,8 @@ func (s *Server) backupRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/backups", s.createBackup)
 	m.HandleFunc("GET /api/backups/{name}/download", s.downloadBackup)
 	m.HandleFunc("DELETE /api/backups/{name}", s.deleteBackup)
+	m.HandleFunc("GET /api/backups/schedule", s.getBackupSchedule)
+	m.HandleFunc("PUT /api/backups/schedule", s.putBackupSchedule)
 }
 
 // backupRow shapes one archive for the settings page. One-time archives carry
@@ -124,4 +127,72 @@ func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// scheduleRow shapes the saved schedule for the settings page.
+func scheduleRow(sch backup.Schedule, passphraseSet bool) map[string]any {
+	row := map[string]any{
+		"enabled":        sch.Enabled,
+		"interval":       sch.Interval,
+		"retention":      sch.Retention,
+		"passphrase_set": passphraseSet,
+	}
+	if !sch.LastRun.IsZero() {
+		row["last_run"] = sch.LastRun.UTC().Format(time.RFC3339)
+	}
+	return row
+}
+
+// getBackupSchedule answers GET /api/backups/schedule with the saved schedule
+// and whether a passphrase is on file.
+func (s *Server) getBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	if s.d.Backups == nil {
+		s.fail(w, http.StatusNotImplemented, "backups are not available")
+		return
+	}
+	sch, err := s.d.Backups.Schedule(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load the schedule")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"schedule": scheduleRow(sch, s.d.Backups.PassphraseSet())})
+}
+
+// putBackupSchedule saves the schedule. The passphrase field is optional: an
+// empty one keeps the passphrase already on file, and switching on without any
+// passphrase is refused. Error texts name no secrets.
+func (s *Server) putBackupSchedule(w http.ResponseWriter, r *http.Request) {
+	if s.d.Backups == nil {
+		s.fail(w, http.StatusNotImplemented, "backups are not available")
+		return
+	}
+	var body struct {
+		Enabled    bool   `json:"enabled"`
+		Interval   string `json:"interval"`
+		Retention  int    `json:"retention"`
+		Passphrase string `json:"passphrase"`
+	}
+	if !s.readJSON(w, r, &body) {
+		return
+	}
+	sch := backup.Schedule{Enabled: body.Enabled, Interval: body.Interval, Retention: body.Retention}
+	if err := s.d.Backups.SaveSchedule(r.Context(), sch, body.Passphrase); err != nil {
+		switch {
+		case errors.Is(err, backup.ErrShortPassphrase):
+			s.fail(w, http.StatusBadRequest, "the passphrase must be at least 12 characters")
+		case errors.Is(err, backup.ErrInvalid):
+			// The validation messages carry no secrets; strip the package prefix.
+			msg := strings.TrimPrefix(err.Error(), "backup: invalid argument: ")
+			s.fail(w, http.StatusBadRequest, strings.TrimPrefix(msg, "backup: "))
+		default:
+			s.fail(w, http.StatusInternalServerError, "could not save the schedule")
+		}
+		return
+	}
+	saved, err := s.d.Backups.Schedule(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load the schedule")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"schedule": scheduleRow(saved, s.d.Backups.PassphraseSet())})
 }
