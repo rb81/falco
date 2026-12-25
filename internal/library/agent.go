@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"falco/internal/approvals"
 	"falco/internal/docconv"
 )
 
@@ -405,9 +406,20 @@ func (s *Store) CountPendingDeletes(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// decideRequest records a decision, only for a request still pending.
-func (s *Store) decideRequest(ctx context.Context, id int64, status string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE library_delete_requests SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`,
+// decideRequest records a decision and its immutable receipt, only for a
+// request still pending. The note explains an automatic outcome (the file was
+// already gone); a user decision carries none.
+func (s *Store) decideRequest(ctx context.Context, id int64, status, note string) error {
+	r, err := s.getRequest(ctx, id)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("decide library delete request: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE library_delete_requests SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`,
 		status, time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return fmt.Errorf("decide library delete request: %w", err)
@@ -415,12 +427,22 @@ func (s *Store) decideRequest(ctx context.Context, id int64, status string) erro
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	decision := approvals.DecisionRejected
+	if status == DeleteApproved {
+		decision = approvals.DecisionApproved
+	}
+	if err := approvals.Record(ctx, tx, approvals.Receipt{
+		Kind: approvals.KindLibrary, Source: fmt.Sprintf("library_delete_requests:%d", id),
+		Summary: r.Summary, RequestedBy: "agent", Decision: decision, Note: note,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RejectDelete discards a pending request; the file stays.
 func (s *Store) RejectDelete(ctx context.Context, id int64) error {
-	return s.decideRequest(ctx, id, DeleteRejected)
+	return s.decideRequest(ctx, id, DeleteRejected, "")
 }
 
 // ApproveDelete carries out a pending request: it deletes the file, or for an
@@ -441,11 +463,11 @@ func (s *Store) ApproveDelete(ctx context.Context, id int64) error {
 	}
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			_ = s.decideRequest(ctx, id, DeleteRejected)
+			_ = s.decideRequest(ctx, id, DeleteRejected, "the file was already gone")
 		}
 		return err
 	}
-	return s.decideRequest(ctx, id, DeleteApproved)
+	return s.decideRequest(ctx, id, DeleteApproved, "")
 }
 
 // approveEdit applies the stored text of an edit request. The file keeps its author.

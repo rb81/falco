@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"falco/internal/approvals"
 	"falco/internal/cards"
 	"falco/internal/contacts"
 	"falco/internal/pluginmeta"
@@ -635,7 +636,7 @@ func (c *Client) Release(ctx context.Context, id int64) error {
 		return err
 	}
 	if m.Direction == "in" {
-		return c.admit(ctx, m)
+		return c.admit(ctx, m, "")
 	}
 	if m.Status != MsgHeld {
 		return fmt.Errorf("%w: it is %s", ErrNotReleasable, m.Status)
@@ -668,17 +669,47 @@ func (c *Client) Release(ctx context.Context, id int64) error {
 			return fmt.Errorf("%w: %s is not an approved contact", ErrNotReleasable, r.Identifier)
 		}
 	}
-	if err := c.store.SetMessage(ctx, id, []string{MsgHeld}, MsgSending, "", ""); err != nil {
+	// The user's approval is decided here, before delivery: a failed delivery
+	// still leaves the receipt of the decision, and the message log carries
+	// the delivery outcome itself.
+	receipt := &approvals.Receipt{
+		Kind: approvals.KindMessage, Source: fmt.Sprintf("channel_messages:%d", id),
+		Summary: messageSummary(m), RequestedBy: "agent", Decision: approvals.DecisionApproved,
+	}
+	if err := c.store.SetMessageReceipt(ctx, id, []string{MsgHeld}, MsgSending, "", "", receipt); err != nil {
 		return fmt.Errorf("%w: already handled", ErrNotReleasable)
 	}
 	_, err = c.deliver(ctx, inst, m)
 	return err
 }
 
+// messageSummary names a message for its approval receipt: the subject when
+// there is one, otherwise the first recipient.
+func messageSummary(m Message) string {
+	if m.Subject != "" {
+		return m.Subject
+	}
+	if len(m.Recipients) > 0 {
+		return "Message to " + m.Recipients[0].Identifier
+	}
+	return "Message"
+}
+
 // Discard drops a held message without sending it, or a quarantined message
-// without ever showing it to an agent.
+// without ever showing it to an agent, and leaves the receipt of the decision.
 func (c *Client) Discard(ctx context.Context, id int64) error {
-	if err := c.store.SetMessage(ctx, id, []string{MsgHeld, MsgQuarantined}, MsgDiscarded, "", "discarded by you"); err != nil {
+	var receipt *approvals.Receipt
+	if m, err := c.store.GetMessage(ctx, id); err == nil {
+		kind, by := approvals.KindMessage, "agent"
+		if m.Status == MsgQuarantined {
+			kind, by = approvals.KindQuarantine, "guardian"
+		}
+		receipt = &approvals.Receipt{
+			Kind: kind, Source: fmt.Sprintf("channel_messages:%d", id),
+			Summary: messageSummary(m), RequestedBy: by, Decision: approvals.DecisionDiscarded, Note: "discarded by you",
+		}
+	}
+	if err := c.store.SetMessageReceipt(ctx, id, []string{MsgHeld, MsgQuarantined}, MsgDiscarded, "", "discarded by you", receipt); err != nil {
 		return fmt.Errorf("%w: it is no longer held", ErrNotReleasable)
 	}
 	return nil

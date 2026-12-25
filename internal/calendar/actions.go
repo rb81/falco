@@ -10,8 +10,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
+	"falco/internal/approvals"
 	"falco/internal/contacts"
 )
 
@@ -64,9 +66,36 @@ func (c *Client) hold(ctx context.Context, instanceID, tool string, args []byte,
 	defer tx.Rollback()
 	now := time.Now().UTC()
 	if eventKey != "" {
+		// A newer action on the same event supersedes the held ones; each
+		// superseded action leaves a receipt of that automatic outcome.
+		rows, err := tx.QueryContext(ctx, `SELECT id, tool, args_json FROM calendar_actions
+			WHERE instance_id = ? AND event_key = ? AND state = 'held'`, instanceID, eventKey)
+		if err != nil {
+			return 0, err
+		}
+		var superseded []Action
+		for rows.Next() {
+			var a Action
+			if err := rows.Scan(&a.ID, &a.Tool, &a.Args); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			a.Summary = summarize(a.Tool, a.Args)
+			superseded = append(superseded, a)
+		}
+		rows.Close()
 		if _, err := tx.ExecContext(ctx, `UPDATE calendar_actions SET state = 'superseded', detail = 'replaced by a newer action on the same event', updated_at = ?
 			WHERE instance_id = ? AND event_key = ? AND state = 'held'`, nowText(now), instanceID, eventKey); err != nil {
 			return 0, err
+		}
+		for _, a := range superseded {
+			if err := approvals.Record(ctx, tx, approvals.Receipt{
+				Kind: approvals.KindCalendar, Source: fmt.Sprintf("calendar_actions:%d", a.ID),
+				Summary: a.Summary, RequestedBy: "agent", Decision: approvals.DecisionSuperseded,
+				Note: "replaced by a newer action on the same event",
+			}); err != nil {
+				return 0, err
+			}
 		}
 	}
 	var held int
@@ -106,12 +135,21 @@ func (c *Client) finish(ctx context.Context, id int64, state, detail string) err
 	return err
 }
 
-// Discard cancels a held action at the user's request.
+// Discard cancels a held action at the user's request and leaves the receipt.
 func (c *Client) Discard(ctx context.Context, instanceID string, id int64) error {
 	if c.opts.DB == nil {
 		return ErrNotFound
 	}
-	res, err := c.opts.DB.ExecContext(ctx, `UPDATE calendar_actions SET state = 'superseded', detail = 'discarded by the user', updated_at = ?
+	a, err := c.getAction(ctx, id)
+	if err != nil || a.State != StateHeld || a.InstanceID != instanceID {
+		return ErrNotFound
+	}
+	tx, err := c.opts.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE calendar_actions SET state = 'superseded', detail = 'discarded by the user', updated_at = ?
 		WHERE id = ? AND instance_id = ? AND state = 'held'`, nowText(time.Now()), id, instanceID)
 	if err != nil {
 		return err
@@ -119,7 +157,13 @@ func (c *Client) Discard(ctx context.Context, instanceID string, id int64) error
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if err := approvals.Record(ctx, tx, approvals.Receipt{
+		Kind: approvals.KindCalendar, Source: fmt.Sprintf("calendar_actions:%d", id),
+		Summary: a.Summary, RequestedBy: "agent", Decision: approvals.DecisionDiscarded, Note: "discarded by the user",
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // scanAction reads one action row.
@@ -218,7 +262,12 @@ func (c *Client) ApproveHeld(ctx context.Context, id int64) error {
 	// Run it now too, in case every address was already approved. The claim
 	// step makes a second run impossible.
 	c.Release(ctx, "")
-	return nil
+	// The user's approval leaves a receipt; the action's own run records its
+	// outcome in the action log.
+	return approvals.RecordDB(ctx, c.opts.DB, approvals.Receipt{
+		Kind: approvals.KindCalendar, Source: fmt.Sprintf("calendar_actions:%d", id),
+		Summary: a.Summary, RequestedBy: "agent", Decision: approvals.DecisionApproved,
+	})
 }
 
 // getAction loads one action.

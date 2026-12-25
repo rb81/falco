@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"falco/internal/approvals"
 	"falco/internal/contacts"
 	"falco/internal/mailindex"
 )
@@ -230,6 +231,13 @@ func (s *Store) ListMessages(ctx context.Context, pluginID, status string, limit
 // currently in one of the allowed states, so two actions cannot both win (for
 // example releasing and discarding the same held message).
 func (s *Store) SetMessage(ctx context.Context, id int64, from []string, status, providerRef, detail string) error {
+	return s.SetMessageReceipt(ctx, id, from, status, providerRef, detail, nil)
+}
+
+// SetMessageReceipt moves a message like SetMessage and, when receipt is
+// given, appends the approval receipt in the same transaction, so the decision
+// and its record commit or fail together.
+func (s *Store) SetMessageReceipt(ctx context.Context, id int64, from []string, status, providerRef, detail string, receipt *approvals.Receipt) error {
 	if len(detail) > 500 {
 		detail = strings.ToValidUTF8(detail[:500], "")
 	}
@@ -253,6 +261,11 @@ func (s *Store) SetMessage(ctx context.Context, id int64, from []string, status,
 	// Releasing a quarantined message indexes it; rejecting one removes it, at once.
 	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
 		return err
+	}
+	if receipt != nil {
+		if err := approvals.Record(ctx, tx, *receipt); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

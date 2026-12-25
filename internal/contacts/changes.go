@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"falco/internal/approvals"
 )
 
 // Change kinds.
@@ -192,21 +194,42 @@ func (s *Store) CountPendingChanges(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// decide records the decision, only for a change that is still pending.
-func (s *Store) decide(ctx context.Context, id int64, status string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE contact_changes SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, status, now(), id)
+// decide records the decision and its immutable receipt, only for a change
+// that is still pending. The note explains an automatic outcome (the target
+// was already gone); a user decision carries none.
+func (s *Store) decide(ctx context.Context, id int64, status, note string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE contact_changes SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, status, now(), id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	var summary string
+	if err := tx.QueryRowContext(ctx, `SELECT summary FROM contact_changes WHERE id = ?`, id).Scan(&summary); err != nil {
+		return err
+	}
+	decision := approvals.DecisionRejected
+	if status == ChangeApproved {
+		decision = approvals.DecisionApproved
+	}
+	if err := approvals.Record(ctx, tx, approvals.Receipt{
+		Kind: approvals.KindContact, Source: fmt.Sprintf("contact_changes:%d", id),
+		Summary: summary, RequestedBy: "agent", Decision: decision, Note: note,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Reject discards a pending change without applying it.
 func (s *Store) Reject(ctx context.Context, id int64) error {
-	return s.decide(ctx, id, ChangeRejected)
+	return s.decide(ctx, id, ChangeRejected, "")
 }
 
 // Approve applies a pending change. If its target has gone, the change is
@@ -221,13 +244,13 @@ func (s *Store) Approve(ctx context.Context, id int64) error {
 	}
 	err = s.apply(ctx, c)
 	if errors.Is(err, ErrNotFound) {
-		_ = s.decide(ctx, id, ChangeRejected)
+		_ = s.decide(ctx, id, ChangeRejected, "the contact was already gone")
 		return err
 	}
 	if err != nil {
 		return err
 	}
-	return s.decide(ctx, id, ChangeApproved)
+	return s.decide(ctx, id, ChangeApproved, "")
 }
 
 // apply carries out one change.

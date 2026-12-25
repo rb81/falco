@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/approvals"
 	"falco/internal/content"
 	"falco/internal/memory"
 	"falco/internal/storage"
@@ -525,5 +526,36 @@ func TestLongSearchIsShortened(t *testing.T) {
 	s, _, _ := setup(t)
 	if _, _, err := s.List(context.Background(), memory.Filter{Status: memory.Active, Query: strings.Repeat("é", 150), Limit: 10}); err != nil {
 		t.Fatalf("long search refused: %v", err)
+	}
+}
+
+// TestPendingDecisionReceipts checks that approving or deleting a waiting
+// memory each leave an immutable receipt of the decision.
+func TestPendingDecisionReceipts(t *testing.T) {
+	ctx := context.Background()
+	svc, _, db := setup(t)
+	m1, err := svc.Add(ctx, in("Tea", "green"), memory.Agent, memory.Pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Approve(ctx, m1.ID); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := svc.Add(ctx, in("Coffee", "black"), memory.Agent, memory.Pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Forget(ctx, m2.ID); err != nil {
+		t.Fatal(err)
+	}
+	receipts, total, err := approvals.List(ctx, db, approvals.KindMemory, 50, 0)
+	if err != nil || total != 2 || len(receipts) != 2 {
+		t.Fatalf("receipts: %v total=%d len=%d", err, total, len(receipts))
+	}
+	if receipts[0].Decision != approvals.DecisionDeleted || receipts[1].Decision != approvals.DecisionApproved {
+		t.Fatalf("decisions not newest first: %+v", receipts)
+	}
+	if receipts[1].Summary != "Tea" {
+		t.Fatalf("receipt summary: %+v", receipts[1])
 	}
 }

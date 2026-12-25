@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/approvals"
 	"falco/internal/storage"
 )
 
@@ -209,5 +210,37 @@ func TestOnApprovedFires(t *testing.T) {
 	}
 	if v := <-got; v != "email:y@example.com" {
 		t.Fatalf("notified %q", v)
+	}
+}
+
+// TestChangeDecisionReceipts checks that approving and rejecting a proposal
+// each leave an immutable receipt of the decision.
+func TestChangeDecisionReceipts(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	p, _ := s.CreatePerson(ctx, PersonInput{Name: "Ann"})
+	c1, err := s.Propose(ctx, ChangeInput{Action: ActionEdit, PersonID: p.ID, Edits: Edits{Name: str("Anne")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Approve(ctx, c1.ID); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := s.Propose(ctx, ChangeInput{Action: ActionEdit, PersonID: p.ID, Edits: Edits{Name: str("Annie")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reject(ctx, c2.ID); err != nil {
+		t.Fatal(err)
+	}
+	receipts, total, err := approvals.List(ctx, s.db, approvals.KindContact, 50, 0)
+	if err != nil || total != 2 || len(receipts) != 2 {
+		t.Fatalf("receipts: %v total=%d len=%d", err, total, len(receipts))
+	}
+	if receipts[0].Decision != approvals.DecisionRejected || receipts[1].Decision != approvals.DecisionApproved {
+		t.Fatalf("decisions not newest first: %+v", receipts)
+	}
+	if receipts[1].Summary == "" || receipts[1].RequestedBy != "agent" || receipts[1].Source == "" {
+		t.Fatalf("receipt fields incomplete: %+v", receipts[1])
 	}
 }

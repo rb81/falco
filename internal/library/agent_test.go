@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"falco/internal/approvals"
 )
 
 // TestCleanNameDotDot checks that a bare ".." (and names that reduce to it)
@@ -275,5 +277,37 @@ func TestAgentAddFile(t *testing.T) {
 	f2, dup, err := s.AddFileForAgent(ctx, "agent-copy.txt", []byte("shared words"))
 	if err != nil || !dup || f2.ID != user.ID || f2.Author != AuthorUser {
 		t.Fatalf("duplicate: %+v %v %v", f2, dup, err)
+	}
+}
+
+// TestDeleteDecisionReceipts checks that rejecting and approving a delete
+// request each leave an immutable receipt of the decision.
+func TestDeleteDecisionReceipts(t *testing.T) {
+	ctx := context.Background()
+	s, db := open(t)
+	user := addReady(t, s, "theirs.txt", "theirs", "")
+	res, err := s.DeleteForAgent(ctx, user.ID)
+	if err != nil || res.Request == nil {
+		t.Fatalf("request: %+v %v", res, err)
+	}
+	if err := s.RejectDelete(ctx, res.Request.ID); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := s.DeleteForAgent(ctx, user.ID)
+	if err != nil || res2.Request == nil {
+		t.Fatalf("second request: %+v %v", res2, err)
+	}
+	if err := s.ApproveDelete(ctx, res2.Request.ID); err != nil {
+		t.Fatal(err)
+	}
+	receipts, total, err := approvals.List(ctx, db, approvals.KindLibrary, 50, 0)
+	if err != nil || total != 2 || len(receipts) != 2 {
+		t.Fatalf("receipts: %v total=%d len=%d", err, total, len(receipts))
+	}
+	if receipts[0].Decision != approvals.DecisionApproved || receipts[1].Decision != approvals.DecisionRejected {
+		t.Fatalf("decisions not newest first: %+v", receipts)
+	}
+	if receipts[0].Summary == "" {
+		t.Fatalf("receipt summary empty: %+v", receipts[0])
 	}
 }

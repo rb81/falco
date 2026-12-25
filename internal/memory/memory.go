@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/approvals"
 	"falco/internal/content"
 )
 
@@ -446,6 +447,20 @@ func (s *Service) setStatus(ctx context.Context, id int64, to string, from ...st
 	if _, err := tx.ExecContext(ctx, `UPDATE memories SET status=?, archived_at=?, external=?, updated_at=? WHERE id=?`, to, archived, ext, now.Format(stamp), id); err != nil {
 		return Memory{}, fmt.Errorf("change memory: %w", err)
 	}
+	// A decision on a waiting memory leaves an immutable receipt: approving
+	// it, or archiving it without approving (a rejection).
+	if m.Status == Pending {
+		decision := approvals.DecisionRejected
+		if to == Active {
+			decision = approvals.DecisionApproved
+		}
+		if err := approvals.Record(ctx, tx, approvals.Receipt{
+			Kind: approvals.KindMemory, Source: fmt.Sprintf("memories:%d", id),
+			Summary: m.Title, RequestedBy: "agent", Decision: decision,
+		}); err != nil {
+			return Memory{}, err
+		}
+	}
 	if m, err = get(ctx, tx, id); err != nil {
 		return Memory{}, err
 	}
@@ -484,6 +499,17 @@ func (s *Service) Forget(ctx context.Context, id int64) error {
 		return fmt.Errorf("begin forget memory: %w", err)
 	}
 	defer tx.Rollback()
+	// Deleting a memory that still waited for approval is a decision too, and
+	// leaves a receipt like any other.
+	m, err := get(ctx, tx, id)
+	if err == nil && m.Status == Pending {
+		if err := approvals.Record(ctx, tx, approvals.Receipt{
+			Kind: approvals.KindMemory, Source: fmt.Sprintf("memories:%d", id),
+			Summary: m.Title, RequestedBy: "agent", Decision: approvals.DecisionDeleted,
+		}); err != nil {
+			return err
+		}
+	}
 	if err := forgetTx(ctx, tx, id); err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"falco/internal/approvals"
 	"falco/internal/content"
 	"falco/internal/guardian"
 	"falco/internal/pluginrt"
@@ -627,5 +628,52 @@ func TestSenderChecks(t *testing.T) {
 	}
 	if v, f := authVerdict("spf=pass dkim=pass dmarc=none"); !v || f {
 		t.Fatal("spf and dkim pass should verify")
+	}
+}
+
+// TestDiscardReceipts checks that discarding a held outgoing message and a
+// quarantined incoming one each leave a receipt of the right kind.
+func TestDiscardReceipts(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, "send")
+	held, err := f.client.store.CreateMessage(ctx, Message{
+		PluginID: "test", InstanceID: "mail", Direction: "out", Status: MsgHeld,
+		Subject: "Report", IdempotencyKey: "held-receipt",
+		Recipients: []Recipient{{Identifier: "a@example.com", IdentifierType: "email"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quar, err := f.client.store.CreateMessage(ctx, Message{
+		PluginID: "test", InstanceID: "mail", Direction: "in", Status: MsgQuarantined,
+		Subject: "Invoice", IdempotencyKey: "quar-receipt",
+		Recipients: []Recipient{{Identifier: "b@example.com", IdentifierType: "email"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Discard(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Discard(ctx, quar); err != nil {
+		t.Fatal(err)
+	}
+	receipts, total, err := approvals.List(ctx, f.client.store.db, "", 50, 0)
+	if err != nil || total != 2 || len(receipts) != 2 {
+		t.Fatalf("receipts: %v total=%d len=%d", err, total, len(receipts))
+	}
+	if receipts[0].Kind != approvals.KindQuarantine || receipts[1].Kind != approvals.KindMessage {
+		t.Fatalf("kinds not newest first: %+v", receipts)
+	}
+	for _, r := range receipts {
+		if r.Decision != approvals.DecisionDiscarded || r.Summary == "" {
+			t.Fatalf("receipt fields: %+v", r)
+		}
+	}
+	if receipts[1].Summary != "Report" || receipts[1].RequestedBy != "agent" {
+		t.Fatalf("held receipt: %+v", receipts[1])
+	}
+	if receipts[0].RequestedBy != "guardian" {
+		t.Fatalf("quarantine receipt: %+v", receipts[0])
 	}
 }
