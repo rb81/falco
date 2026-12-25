@@ -2,7 +2,7 @@
 ---
 id: web-scraper
 name: Web scraper
-version: 1.0.0
+version: 1.1.0
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-26"
