@@ -194,7 +194,12 @@ func checkVoice(ctx context.Context, p *Package, r *Review, add func(string, str
 	}
 	for _, s := range v.Sources {
 		if u, err := url.Parse(s.BaseURL); err == nil {
-			r.Permissions = append(r.Permissions, Row{"download", "Downloads model files from " + u.Host + ". You approve each download first, and every file is checked against a pinned hash.", "medium"})
+			detail := "Downloads model files from " + u.Host
+			if len(s.RedirectHosts) > 0 {
+				detail += " (redirects to " + strings.Join(s.RedirectHosts, ", ") + ")"
+			}
+			detail += ". You approve each download first, and every file is checked against a pinned hash."
+			r.Permissions = append(r.Permissions, Row{"download", detail, "medium"})
 		}
 	}
 	if v.Runtime == "remote" {

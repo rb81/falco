@@ -297,3 +297,39 @@ func TestDownloadSeveralSources(t *testing.T) {
 		t.Fatalf("status %+v", s)
 	}
 }
+
+// TestDownloadApprovalIncludesRedirectHosts checks that a source's declared
+// redirect hosts are part of the approved set: approving only the base host
+// is refused, and approving both the base host and the redirect pattern is
+// accepted. An override drops the redirect hosts from the approved set.
+func TestDownloadApprovalIncludesRedirectHosts(t *testing.T) {
+	data := []byte("model-bytes")
+	sum := sha256.Sum256(data)
+	meta := &pluginmeta.Voice{Kind: "tts", Version: "1.0.0", Sources: []pluginmeta.VoiceSource{{
+		ID: "main", BaseURL: "https://models.example.com/r/",
+		RedirectHosts: []string{"*.hf.co"},
+		Files:         []pluginmeta.VoiceFile{{Path: "m.bin", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))}}}}}
+	net := &fakeNet{data: map[string][]byte{"https://models.example.com/r/m.bin": data}}
+
+	// Base host only: refused, because the download may also contact *.hf.co.
+	d := NewDownloader(NewFiles(t.TempDir()), net)
+	defer d.Close()
+	if err := d.Start("p", meta, nil, []string{"models.example.com"}); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("base host only approved: %v", err)
+	}
+
+	// Base host plus redirect pattern: accepted.
+	d2 := NewDownloader(NewFiles(t.TempDir()), net)
+	defer d2.Close()
+	if err := d2.Start("p", meta, nil, []string{"*.hf.co", "models.example.com"}); err != nil {
+		t.Fatalf("base + redirect approved: %v", err)
+	}
+
+	// An override drops the redirect hosts: base host alone is enough again.
+	d3 := NewDownloader(NewFiles(t.TempDir()), net)
+	defer d3.Close()
+	overrides := map[string]string{"main": "https://mirror.example.org/m/"}
+	if err := d3.Start("p", meta, overrides, []string{"mirror.example.org"}); err != nil {
+		t.Fatalf("override drops redirects: %v", err)
+	}
+}

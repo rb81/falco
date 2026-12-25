@@ -14,10 +14,26 @@ function voiceHostOf(url) {
   try { const u = new URL(url); return u.protocol === "https:" ? u.host.toLowerCase() : ""; } catch (e) { return ""; }
 }
 
-// voiceHosts lists the distinct hosts a model's download contacts, given the
-// source addresses in use (a map of source id to address; others use the default).
+// voiceHosts lists the distinct hosts and redirect-host patterns a model's
+// download contacts, given the source addresses in use (a map of source id to
+// address; others use the default). An override drops that source's redirect
+// hosts, matching the server-side targets() behavior. The approved_hosts sent
+// on download must match the server's Hosts() exactly.
 function voiceHosts(p, use) {
-  return [...new Set(p.sources.map((s) => voiceHostOf((use && use[s.id]) || s.override || s.base_url)))];
+  const out = [];
+  for (const s of p.sources) {
+    const override = (use && use[s.id]) || s.override || "";
+    const host = voiceHostOf(override || s.base_url);
+    if (host) out.push(host);
+    // Redirect hosts apply only when no override replaces the source address.
+    if (!override && Array.isArray(s.redirect_hosts)) {
+      for (const r of s.redirect_hosts) {
+        const pattern = String(r).trim().toLowerCase();
+        if (pattern) out.push(pattern);
+      }
+    }
+  }
+  return [...new Set(out)];
 }
 
 // voiceNeeds says in words what a model asks of the device.

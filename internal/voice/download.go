@@ -154,9 +154,10 @@ func totalSize(v *pluginmeta.Voice) int64 {
 }
 
 // Start queues a plugin's files for download. approved must list exactly the
-// hosts the download will contact. A model that is already queued or running
-// is left as it is and the call succeeds, so a repeated click is harmless. It
-// returns ErrQueueFull when MaxQueued downloads are already waiting.
+// hosts and redirect-host patterns the download will contact (see Hosts). A
+// model that is already queued or running is left as it is and the call
+// succeeds, so a repeated click is harmless. It returns ErrQueueFull when
+// MaxQueued downloads are already waiting.
 func (d *Downloader) Start(pluginID string, v *pluginmeta.Voice, overrides map[string]string, approved []string) error {
 	ts, err := targets(v, overrides)
 	if err != nil {

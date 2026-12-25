@@ -55,8 +55,11 @@ func targets(v *pluginmeta.Voice, overrides map[string]string) ([]target, error)
 	return out, nil
 }
 
-// Hosts returns the distinct host[:port] values a download would contact,
-// sorted, using any overrides. The settings page shows them for approval.
+// Hosts returns the distinct host[:port] values and redirect-host patterns a
+// download would contact, sorted, using any overrides. The settings page shows
+// them for approval and Start requires the approved list to match exactly, so
+// every host the fetcher may contact — including redirect targets — is covered
+// by the admin's approval. An override drops that source's redirect hosts.
 func Hosts(v *pluginmeta.Voice, overrides map[string]string) ([]string, error) {
 	ts, err := targets(v, overrides)
 	if err != nil {
@@ -68,6 +71,13 @@ func Hosts(v *pluginmeta.Voice, overrides map[string]string) ([]string, error) {
 		if h := strings.ToLower(t.base.Host); !seen[h] {
 			seen[h] = true
 			hosts = append(hosts, h)
+		}
+		for _, r := range t.redirects {
+			r = strings.ToLower(strings.TrimSpace(r))
+			if r != "" && !seen[r] {
+				seen[r] = true
+				hosts = append(hosts, r)
+			}
 		}
 	}
 	sort.Strings(hosts)
