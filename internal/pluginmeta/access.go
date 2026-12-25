@@ -71,6 +71,10 @@ var adapterAccess = map[string][]AccessLevel{
 		{Name: AccessFull, Label: "Full access", Description: "The agent can also delete files.",
 			Allows: []string{ClassRead, ClassWrite, ClassDelete}},
 	},
+	"reading": {
+		{Name: AccessRead, Label: "Read only", Description: "The agent can read web pages through addresses you approve. Every address needs your approval first.",
+			Allows: []string{ClassRead}},
+	},
 }
 
 // AccessLevels returns the levels of an adapter, least access first, or nil

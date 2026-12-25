@@ -1,0 +1,561 @@
+// These tests run the reading adapter against a small inline test plugin in
+// the real plugin runtime: URL normalization, grant checks, the approval
+// request flow, fetching (through a fake transport and once through the real
+// egress layer against a loopback server), paged reads and the error paths.
+package reading
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"falco/internal/pluginrt"
+	"falco/internal/plugins"
+	"falco/internal/records"
+	"falco/internal/secrets"
+	"falco/internal/skills"
+	"falco/internal/storage"
+)
+
+var testEngine *pluginrt.WazeroEngine
+
+// TestMain shares one plugin engine across all tests.
+func TestMain(m *testing.M) {
+	ctx := context.Background()
+	e, err := pluginrt.NewWazeroEngine(ctx, pluginrt.WazeroConfig{})
+	if err != nil {
+		panic(err)
+	}
+	testEngine = e
+	code := m.Run()
+	_ = e.Close(ctx)
+	os.Exit(code)
+}
+
+// testPlugin is a minimal reading plugin: it strips tags crudely, stores the
+// text in small parts and pages through them within the byte budget.
+const testPlugin = `/*
+---
+id: test-reader
+name: Test reader
+version: 1.0.0
+author: Rakan Brahedni
+published: "2026-12-26"
+adapter: reading
+purpose: Test double for the reading adapter.
+permissions:
+  helpers: [crypto]
+records:
+  pages:
+    fields:
+      url: {type: string}
+      title: {class: content, type: string}
+      text: {class: content, type: string}
+      part: {type: number}
+      parts: {type: number}
+---
+*/
+
+function fail(kind, msg) { throw new Error('read_' + kind + ': ' + msg); }
+
+function extract(html) {
+  return String(html)
+    .replace(/<script[\s\S]*?<\/script>/g, ' ')
+    .replace(/<style[\s\S]*?<\/style>/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n/g, '\n')
+    .trim();
+}
+
+async function fetch(req, ctx) {
+  const text = extract(req.body || '');
+  if (!text) fail('unsupported', 'no readable text');
+  const id = 'p1';
+  const size = 40;
+  const parts = [];
+  for (let i = 0; i < text.length; i += size) parts.push(text.slice(i, i + size));
+  if (parts.length === 0) parts.push('');
+  for (let i = 0; i < parts.length; i++) {
+    ctx.records.put('pages', id + ':' + (i + 1), {
+      url: String(req.url), title: 'Test page', text: parts[i], part: i + 1, parts: parts.length,
+    });
+  }
+  return { id, title: 'Test page', url: String(req.url), chars: text.length, parts: parts.length, excerpt: text.slice(0, 120) };
+}
+
+async function read(req, ctx) {
+  const id = String(req.id || '');
+  const start = Math.max(1, Number(req.start) || 1);
+  const count = Math.max(1, Number(req.count) || 1);
+  const maxBytes = Math.max(1, Number(req.max_bytes) || 65536);
+  const first = ctx.records.get('pages', id + ':' + start);
+  if (!first) fail('not_found', 'no such page part');
+  const total = Number(first.parts) || 1;
+  const out = [];
+  let used = 0;
+  for (let i = start; i < start + count && i <= total; i++) {
+    const rec = ctx.records.get('pages', id + ':' + i);
+    if (!rec) break;
+    const text = String(rec.text || '');
+    if (used + text.length > maxBytes) break;
+    used += text.length;
+    out.push({ part: i, text });
+  }
+  return { title: String(first.title || ''), url: String(first.url || ''), total_parts: total, parts: out };
+}
+
+export default { fetch, read };
+`
+
+// fixture holds a reading client over a real store with one installed instance.
+type fixture struct {
+	client *Client
+	store  *plugins.Store
+	db     *sql.DB
+}
+
+// newFixture builds the stores, installs the test plugin and creates one
+// enabled, approved instance. fetch, when non-nil, overrides the egress fetch;
+// the instance flags allow plain http and private addresses when set.
+func newFixture(t *testing.T, fetch func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error)) *fixture {
+	t.Helper()
+	return newFixtureFlags(t, fetch, false, false)
+}
+
+// newFixtureFlags is newFixture with explicit instance approval flags.
+func newFixtureFlags(t *testing.T, fetch func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error), insecure, private bool) *fixture {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("linux key storage test")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, filepath.Join(dir, "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	keyDir := filepath.Join(dir, "keys")
+	if err := os.Mkdir(keyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sec, err := secrets.Initialize(ctx, db, filepath.Join(keyDir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := plugins.NewStore(db, sec, skills.New(db))
+	store.SetRecords(records.New(db))
+	p, err := store.InstallBuiltIn(ctx, testPlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "read", PluginID: p.ID, PluginVersion: p.Version, Name: "Reader", Enabled: true, Deletable: true,
+		ApprovePermissions: true, ApproveHTTPInsecure: insecure, ApprovePrivateNet: private,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := New(testEngine, store, Options{DB: db, FetchURL: fetch})
+	return &fixture{client: c, store: store, db: db}
+}
+
+// htmlResponse is a fake fetch answer carrying one HTML page.
+func htmlResponse(body string) func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+	return func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+		return FetchResponse{Status: 200, ContentType: "text/html; charset=utf-8", Body: []byte(body)}, nil
+	}
+}
+
+func TestNormalizeURL(t *testing.T) {
+	cases := []struct {
+		raw       string
+		allowHTTP bool
+		want      string
+		wantErr   bool
+	}{
+		{"https://example.com/path?q=1", false, "https://example.com/path?q=1", false},
+		{"https://example.com", false, "https://example.com/", false},
+		{"HTTPS://Example.COM:443/a", false, "https://example.com/a", false},
+		{"https://example.com:8443/a", false, "https://example.com:8443/a", false},
+		{"http://example.com/a", false, "", true},
+		{"http://example.com/a", true, "http://example.com/a", false},
+		{"ftp://example.com/a", false, "", true},
+		{"https://user@example.com/a", false, "", true},
+		{"https://example.com/a#frag", false, "", true},
+		{"https://exämple.com/a", false, "", true},
+		{"https://example.com./a", false, "", true},
+		{"https:///a", false, "", true},
+		{"not a url", false, "", true},
+		{"https://example.com/" + strings.Repeat("a", MaxURLBytes), false, "", true},
+	}
+	for _, tc := range cases {
+		u, err := NormalizeURL(tc.raw, tc.allowHTTP)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("NormalizeURL(%q) = %q, want error", tc.raw, u.String())
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("NormalizeURL(%q): %v", tc.raw, err)
+			continue
+		}
+		if u.String() != tc.want {
+			t.Errorf("NormalizeURL(%q) = %q, want %q", tc.raw, u.String(), tc.want)
+		}
+	}
+}
+
+func TestGrantCheckAndRevoke(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	u, err := NormalizeURL("https://example.com/a?x=1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := f.client.checkGrant(ctx, "read", u); err != nil || ok {
+		t.Fatalf("grant before any approval: ok=%v err=%v", ok, err)
+	}
+	// A host grant covers any page on the site.
+	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+		t.Fatal(err)
+	}
+	g, ok, err := f.client.checkGrant(ctx, "read", u)
+	if err != nil || !ok || g.Scope != ScopeHost {
+		t.Fatalf("host grant check: %+v ok=%v err=%v", g, ok, err)
+	}
+	other, _ := NormalizeURL("https://example.com/other", false)
+	if _, ok, err := f.client.checkGrant(ctx, "read", other); err != nil || !ok {
+		t.Fatalf("host grant should cover other paths: ok=%v err=%v", ok, err)
+	}
+	// A page grant covers only the exact address, query included.
+	if err := f.client.RevokeGrant(ctx, "read", g); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopePage, Scheme: "https", Host: "example.com", Port: 443, Path: "/a", Query: "x=1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := f.client.checkGrant(ctx, "read", u); err != nil || !ok {
+		t.Fatalf("page grant check: ok=%v err=%v", ok, err)
+	}
+	different, _ := NormalizeURL("https://example.com/a?x=2", false)
+	if _, ok, err := f.client.checkGrant(ctx, "read", different); err != nil || ok {
+		t.Fatalf("page grant must not cover a different query: ok=%v err=%v", ok, err)
+	}
+	grants, err := f.client.ListGrants(ctx, "read")
+	if err != nil || len(grants) != 1 {
+		t.Fatalf("ListGrants = %v, %v", grants, err)
+	}
+	if err := f.client.RevokeGrant(ctx, "read", grants[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.RevokeGrant(ctx, "read", grants[0]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoke twice: %v", err)
+	}
+}
+
+func TestRequestApprovalIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	u, _ := NormalizeURL("https://example.com/a", false)
+	r1, err := f.client.requestApproval(ctx, "read", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := f.client.requestApproval(ctx, "read", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.ID != r2.ID {
+		t.Fatalf("two requests for one address: %d vs %d", r1.ID, r2.ID)
+	}
+	pending, err := f.client.PendingRequests(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("PendingRequests = %v, %v", pending, err)
+	}
+}
+
+func TestDecideRequest(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, nil)
+	u, _ := NormalizeURL("https://example.com/a?x=1", false)
+	req, err := f.client.requestApproval(ctx, "read", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Approving with page scope writes an exact grant and a receipt.
+	decided, err := f.client.DecideRequest(ctx, req.ID, StatusApproved, ScopePage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decided.Status != StatusApproved || decided.DecidedAt == "" {
+		t.Fatalf("decided request: %+v", decided)
+	}
+	if _, ok, err := f.client.checkGrant(ctx, "read", u); err != nil || !ok {
+		t.Fatalf("grant after approval: ok=%v err=%v", ok, err)
+	}
+	var receipts int
+	if err := f.db.QueryRow(`SELECT count(*) FROM approval_receipts WHERE kind = 'reading'`).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("receipts = %d, %v", receipts, err)
+	}
+	// Deciding again conflicts.
+	if _, err := f.client.DecideRequest(ctx, req.ID, StatusApproved, ScopePage); !errors.Is(err, ErrConflict) {
+		t.Fatalf("decide twice: %v", err)
+	}
+	// A second address approved with host scope covers the whole site.
+	u2, _ := NormalizeURL("https://other.example/b", false)
+	req2, err := f.client.requestApproval(ctx, "read", u2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.DecideRequest(ctx, req2.ID, StatusApproved, ScopeHost); err != nil {
+		t.Fatal(err)
+	}
+	anyPage, _ := NormalizeURL("https://other.example/anything", false)
+	if _, ok, err := f.client.checkGrant(ctx, "read", anyPage); err != nil || !ok {
+		t.Fatalf("host grant after approval: ok=%v err=%v", ok, err)
+	}
+	// Rejecting writes no grant but keeps a receipt.
+	u3, _ := NormalizeURL("https://third.example/c", false)
+	req3, err := f.client.requestApproval(ctx, "read", u3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.DecideRequest(ctx, req3.ID, StatusRejected, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := f.client.checkGrant(ctx, "read", u3); err != nil || ok {
+		t.Fatalf("rejected address must have no grant: ok=%v err=%v", ok, err)
+	}
+	if err := f.db.QueryRow(`SELECT count(*) FROM approval_receipts WHERE kind = 'reading'`).Scan(&receipts); err != nil || receipts != 3 {
+		t.Fatalf("receipts = %d, %v", receipts, err)
+	}
+	// Bad decisions are refused.
+	if _, err := f.client.DecideRequest(ctx, req3.ID, "maybe", ""); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("bad decision: %v", err)
+	}
+}
+
+func TestFetchNeedsApproval(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, htmlResponse("<html><body><p>Hello</p></body></html>"))
+	_, err := f.client.Fetch(ctx, "", "https://example.com/a")
+	var need *ApprovalNeededError
+	if !errors.As(err, &need) {
+		t.Fatalf("Fetch without grant: %v", err)
+	}
+	if !errors.Is(err, ErrNoGrant) {
+		t.Fatalf("error should match ErrNoGrant: %v", err)
+	}
+	if need.URL != "https://example.com/a" || need.RequestID == 0 {
+		t.Fatalf("approval detail: %+v", need)
+	}
+	pending, err := f.client.PendingRequests(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending requests = %v, %v", pending, err)
+	}
+	// Asking again reuses the same request.
+	_, err = f.client.Fetch(ctx, "", "https://example.com/a")
+	if !errors.Is(err, ErrNoGrant) {
+		t.Fatalf("second Fetch: %v", err)
+	}
+	pending, _ = f.client.PendingRequests(ctx)
+	if len(pending) != 1 {
+		t.Fatalf("duplicate requests stacked up: %v", pending)
+	}
+}
+
+func TestFetchAndReadFlow(t *testing.T) {
+	ctx := context.Background()
+	body := "<html><head><title>T</title><style>x{}</style></head><body><script>bad()</script><p>Hello world, this is a test page with enough text to span several parts for paging.</p></body></html>"
+	f := newFixture(t, htmlResponse(body))
+	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.client.Fetch(ctx, "", "https://example.com/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ID != "p1" || res.Title != "Test page" || res.Parts < 2 || res.Chars == 0 || res.Excerpt == "" {
+		t.Fatalf("fetch result: %+v", res)
+	}
+	if strings.Contains(res.Excerpt, "bad()") || strings.Contains(res.Excerpt, "x{}") {
+		t.Fatalf("script or style leaked into the text: %q", res.Excerpt)
+	}
+	// Reading pages through the stored parts.
+	page, err := f.client.Read(ctx, "", res.ID, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.TotalParts != res.Parts || len(page.Parts) != 2 || page.Parts[0].Part != 1 {
+		t.Fatalf("read page: %+v", page)
+	}
+	if !strings.Contains(page.Parts[0].Text+page.Parts[1].Text, "Hello world") {
+		t.Fatalf("read text: %q", page.Parts[0].Text)
+	}
+	// Reading past the end says so through the plugin's not-found error.
+	if _, err := f.client.Read(ctx, "", res.ID, res.Parts+1, 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("read past the end: %v", err)
+	}
+	// An unknown id is refused by the adapter before the plugin runs.
+	if _, err := f.client.Read(ctx, "", "bad/id", 1, 1); !errors.Is(err, ErrInvalidArguments) {
+		t.Fatalf("bad id: %v", err)
+	}
+}
+
+func TestReadByteBudget(t *testing.T) {
+	ctx := context.Background()
+	body := "<p>" + strings.Repeat("word ", 200) + "</p>"
+	f := newFixture(t, htmlResponse(body))
+	f.client.opts.MaxReadBytes = 50 // smaller than one 40-char part plus the next
+	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.client.Fetch(ctx, "", "https://example.com/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.client.Read(ctx, "", res.ID, 1, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Parts) != 1 {
+		t.Fatalf("budget should limit the parts returned: %+v", page.Parts)
+	}
+	if page.TotalParts != res.Parts {
+		t.Fatalf("total parts should still be reported: %+v", page)
+	}
+}
+
+func TestFetchErrors(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		fetch func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error)
+		url   string
+		want  error
+	}{
+		{"bad url", nil, "ftp://example.com/", ErrInvalidURL},
+		{"http not allowed", htmlResponse("x"), "http://example.com/", ErrInvalidURL},
+		{"server error", func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+			return FetchResponse{Status: 404, ContentType: "text/html", Body: []byte("nope")}, nil
+		}, "https://example.com/a", ErrFetch},
+		{"too large", func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+			return FetchResponse{Status: 200, ContentType: "text/html", Body: make([]byte, DefaultMaxFetchBytes+1)}, nil
+		}, "https://example.com/a", ErrTooLarge},
+		{"binary content type", func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+			return FetchResponse{Status: 200, ContentType: "image/png", Body: []byte("PNG")}, nil
+		}, "https://example.com/a", ErrUnsupported},
+		{"invalid utf-8", func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+			return FetchResponse{Status: 200, ContentType: "text/html", Body: []byte{0xff, 0xfe}}, nil
+		}, "https://example.com/a", ErrUnsupported},
+		{"redirect", func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+			return FetchResponse{}, &RedirectError{Location: "https://example.com/new"}
+		}, "https://example.com/a", ErrRedirect},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, tc.fetch)
+			if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := f.client.Fetch(ctx, "", tc.url)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Fetch error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveInstance(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, htmlResponse("<p>x</p>"))
+	if !f.client.Available(ctx) {
+		t.Fatal("Available should be true with one instance")
+	}
+	// A second instance makes the choice ambiguous.
+	inst, err := f.store.GetInstance(ctx, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.CreateInstance(ctx, plugins.CreateInstanceInput{
+		ID: "read2", PluginID: inst.PluginID, PluginVersion: inst.PluginVersion, Name: "Reader 2", Enabled: true, Deletable: true,
+		ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.resolveInstance(ctx, ""); !errors.Is(err, ErrAmbiguous) {
+		t.Fatalf("two instances: %v", err)
+	}
+	if _, err := f.client.resolveInstance(ctx, "read2"); err != nil {
+		t.Fatalf("explicit instance: %v", err)
+	}
+	// A non-reading instance is refused.
+	if _, err := f.client.resolveInstance(ctx, "read"); err != nil {
+		t.Fatal(err)
+	}
+	// Disabling the only selectable instance disables reading.
+	if err := f.store.SetEnabled(ctx, "read", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetEnabled(ctx, "read2", false); err != nil {
+		t.Fatal(err)
+	}
+	if f.client.Available(ctx) {
+		t.Fatal("Available should be false with every instance disabled")
+	}
+	if _, err := f.client.resolveInstance(ctx, ""); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("disabled: %v", err)
+	}
+}
+
+// TestFetchThroughEgress runs one fetch through the real egress layer against
+// a loopback server (the instance opts into private addresses and plain
+// http), including a redirect, which is refused and never followed.
+func TestFetchThroughEgress(t *testing.T) {
+	ctx := context.Background()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html><body><p>Hello from the real egress path.</p></body></html>")
+	})
+	mux.HandleFunc("/redir", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/page", http.StatusFound)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	f := newFixtureFlags(t, nil, true, true)
+	u, err := NormalizeURL(srv.URL+"/page", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: u.Scheme, Host: u.Host, Port: u.Port}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.client.Fetch(ctx, "", srv.URL+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Excerpt, "Hello from the real egress path") {
+		t.Fatalf("egress fetch result: %+v", res)
+	}
+	// A redirect is refused with its target, never followed.
+	_, err = f.client.Fetch(ctx, "", srv.URL+"/redir")
+	if !errors.Is(err, ErrRedirect) {
+		t.Fatalf("redirect: %v", err)
+	}
+	var redirect *RedirectError
+	if !errors.As(err, &redirect) || redirect.Location == "" {
+		t.Fatalf("redirect detail: %v", err)
+	}
+}

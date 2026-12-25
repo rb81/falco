@@ -68,7 +68,7 @@ type RecordField struct {
 // recordsAdapters are the adapters whose plugins may keep records. Plugins that
 // only talk to a model, a voice engine or a tool server have no use for them, so
 // the core does not offer the store there.
-var recordsAdapters = []string{"channel", "calendar"}
+var recordsAdapters = []string{"channel", "calendar", "reading"}
 
 // RecordsAllowed reports whether plugins of the adapter may declare records.
 func RecordsAllowed(adapter string) bool { return slices.Contains(recordsAdapters, adapter) }

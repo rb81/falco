@@ -30,7 +30,7 @@ func ValidHeaderName(name string) bool {
 
 // Adapters lists the adapters built into the core. A plugin names exactly one
 // of them; adding an adapter is a core change.
-var Adapters = []string{"inference", "mcp", "calendar", "channel", "voice", "files"}
+var Adapters = []string{"inference", "mcp", "calendar", "channel", "voice", "files", "reading"}
 
 // IsAdapter reports whether name is a built-in adapter.
 func IsAdapter(name string) bool { return slices.Contains(Adapters, name) }

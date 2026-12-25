@@ -15,7 +15,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 81
+const CurrentSchemaVersion = 82
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -204,6 +204,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	if err := upgradePluginsAdapters(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := upgradePluginsReadingAdapter(ctx, tx, version); err != nil {
 		return err
 	}
 	if err := upgradeModelRoles(ctx, tx, version); err != nil {
@@ -435,6 +438,9 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	if err := migrateV81(ctx, tx, version); err != nil {
 		return err
 	}
+	if err := migrateV82(ctx, tx, version); err != nil {
+		return err
+	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
 	for _, ddl := range []string{
 		`CREATE TRIGGER IF NOT EXISTS plugins_no_update BEFORE UPDATE ON plugins
@@ -499,7 +505,7 @@ var applicationTables = []auxiliaryTable{
 	{"plugins", `CREATE TABLE plugins (
  id TEXT NOT NULL,
  version TEXT NOT NULL,
- adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice', 'files')),
+ adapter TEXT NOT NULL CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice', 'files', 'reading')),
  digest BLOB NOT NULL CHECK(typeof(digest) = 'blob' AND length(digest) = 32),
  source TEXT NOT NULL,
  metadata_json TEXT NOT NULL,
@@ -772,7 +778,8 @@ const (
 	calendarAdapterCheck = "CHECK(adapter IN ('inference', 'mcp', 'calendar'))"
 	channelAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel'))"
 	voiceAdapterCheck    = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice'))"
-	currentAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice', 'files'))"
+	previousAdapterCheck = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice', 'files'))"
+	currentAdapterCheck  = "CHECK(adapter IN ('inference', 'mcp', 'calendar', 'channel', 'voice', 'files', 'reading'))"
 )
 
 // upgradePluginsAdapters rebuilds a recognized historical plugins table so it

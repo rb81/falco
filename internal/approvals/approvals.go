@@ -22,6 +22,7 @@ const (
 	KindLibrary    = "library"    // a Library file deletion or edit
 	KindCalendar   = "calendar"   // a calendar invitation
 	KindMemory     = "memory"     // a memory waiting for approval
+	KindReading    = "reading"    // a web address the agent asked to read
 )
 
 // Decisions a receipt can record.
