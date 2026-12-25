@@ -422,10 +422,12 @@ func (s *Server) start(ctx context.Context, cfg ServerConfig) (*proc, error) {
 
 // waitReady polls the engine's health address until it answers, the child
 // exits, or the wait runs out (loading the model takes some seconds). An
-// answer counts only when the listening socket belongs to the child (where the
-// system can show that), so a process that grabbed the port before the engine
-// bound it cannot impersonate the engine and receive the run key and the
-// texts sent to it.
+// answer counts only when the listening socket belongs to the child; where
+// the system cannot show that, the start fails rather than trust the answer,
+// so a process that grabbed the port before the engine bound it cannot
+// impersonate the engine and receive the run key and the texts sent to it
+// (off Linux no ownership check exists and the answer is trusted, as
+// documented in docs/embeddings.md).
 func (s *Server) waitReady(ctx context.Context, p *proc) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/health"
@@ -450,6 +452,9 @@ func (s *Server) waitReady(ctx context.Context, p *proc) error {
 			held, checked := portHeldBy(p.cmd.Process.Pid, p.port)
 			if checked && !held {
 				return errors.New("the engine port is answered by another process, not the engine child")
+			}
+			if !checked && !portCheckOptional {
+				return errors.New("cannot verify that the engine port belongs to the engine child: kernel socket tables are unreadable")
 			}
 			return nil
 		}

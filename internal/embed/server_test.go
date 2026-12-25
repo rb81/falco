@@ -269,6 +269,76 @@ func TestWaitReadyRejectsImpostor(t *testing.T) {
 	}
 }
 
+// TestWaitReadyRefusesUnverifiedPort checks that a health answer is refused
+// when socket ownership cannot be determined (here: the kernel tables are
+// unreadable), so an impostor never receives the run key and the texts on
+// Linux. Off Linux no ownership check exists and the answer is trusted, as
+// documented.
+func TestWaitReadyRefusesUnverifiedPort(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("socket ownership is read from /proc on Linux only")
+	}
+	// Unreadable kernel tables: a directory cannot be read as a file.
+	old := kernelTables
+	kernelTables = []string{t.TempDir()}
+	t.Cleanup(func() { kernelTables = old })
+	// The impostor: any local server that answers every request with 200.
+	impostor, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer impostor.Close()
+	go func() {
+		_ = http.Serve(impostor, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+	}()
+	// The child: a process of ours that holds no socket at all.
+	cmd := exec.Command(os.Args[0], "--sleeper")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	p := &proc{cmd: cmd, port: impostor.Addr().(*net.TCPAddr).Port, done: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(p.done) }()
+	s := NewServer(ServerConfig{})
+	err = s.waitReady(context.Background(), p)
+	if err == nil || !strings.Contains(err.Error(), "cannot verify") {
+		t.Fatalf("unverified impostor accepted as the engine: %v", err)
+	}
+}
+
+// TestListenInodesSkipsMissingTables checks that a kernel table that does not
+// exist (a kernel without IPv6 has no tcp6 table) is skipped while a readable
+// one is parsed, and that no readable table at all is an error.
+func TestListenInodesSkipsMissingTables(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("kernel TCP tables are read from /proc on Linux only")
+	}
+	dir := t.TempDir()
+	old := kernelTables
+	t.Cleanup(func() { kernelTables = old })
+	// One LISTEN row for port 4321 (0x10E1) with inode 99; the parser reads
+	// the local address (field 1), the state (field 3) and the inode (field 9).
+	table := filepath.Join(dir, "tcp")
+	row := "0: 0100007F:10E1 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 99 1 0000000000000000\n"
+	if err := os.WriteFile(table, []byte(row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kernelTables = []string{filepath.Join(dir, "missing"), table}
+	inodes, err := listenInodes(4321)
+	if err != nil || !inodes["99"] {
+		t.Fatalf("listening socket not found beside a missing table: %v %v", inodes, err)
+	}
+	if inodes, err := listenInodes(9999); err != nil || len(inodes) != 0 {
+		t.Fatalf("unexpected listener on another port: %v %v", inodes, err)
+	}
+	kernelTables = []string{filepath.Join(dir, "missing")}
+	if _, err := listenInodes(4321); err == nil {
+		t.Fatal("no readable kernel table accepted")
+	}
+}
+
 // TestRealEngine runs the real llama-server and model when FALCO_TEST_LLAMA and
 // FALCO_TEST_MODEL name them. It checks that related texts score higher than
 // unrelated ones. It is skipped otherwise.

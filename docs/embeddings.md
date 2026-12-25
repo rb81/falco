@@ -133,9 +133,10 @@ stays responsive while it works. What is enforced:
 - on Linux, once the engine answers, Falco reads `/proc` to check that the
   listening socket belongs to the child process it started, so another local
   user's process that grabbed the port in the meantime cannot impersonate the
-  engine and receive the run key and the indexed text (where `/proc` is
-  unavailable, this check is skipped and the loopback listener and random key
-  are the safeguards);
+  engine and receive the run key and the indexed text. When ownership cannot
+  be determined (the kernel tables or the child's files are unreadable), the
+  start fails rather than trust the answer. Off Linux no ownership check
+  exists; there the loopback listener and random key are the safeguards;
 - the child gets a minimal environment, so no Falco secret reaches it;
 - it runs in its own process group and the whole group is killed on stop;
 - a failed start is retried with a growing delay (5 seconds up to 5 minutes).

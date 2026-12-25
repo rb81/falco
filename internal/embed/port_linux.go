@@ -17,10 +17,15 @@ import (
 	"strings"
 )
 
+// portCheckOptional says whether a health answer may be trusted when socket
+// ownership cannot be determined. On Linux it may not: the start fails
+// instead, so an impostor never receives the run key.
+const portCheckOptional = false
+
 // portHeldBy reports whether the process pid holds a socket listening on the
 // given port. checked is false when socket ownership cannot be determined
 // (the kernel tables or the process's files are unreadable), and the caller
-// then falls back to trusting the answer as before.
+// then refuses the start (see portCheckOptional).
 func portHeldBy(pid, port int) (held, checked bool) {
 	inodes, err := listenInodes(port)
 	if err != nil {
@@ -53,16 +58,28 @@ func portHeldBy(pid, port int) (held, checked bool) {
 	return false, true
 }
 
+// kernelTables are the kernel TCP tables listenInodes reads. They are a
+// variable so a test can point them at unreadable paths and exercise the
+// unverifiable case.
+var kernelTables = []string{"/proc/net/tcp", "/proc/net/tcp6"}
+
 // listenInodes returns the inodes of every socket listening on the port, from
 // the kernel's TCP tables. Any local address counts: a process bound to all
-// interfaces receives loopback traffic too.
+// interfaces receives loopback traffic too. A table that does not exist (a
+// kernel without IPv6 has no tcp6 table) is skipped; when no table can be
+// read at all, ownership cannot be determined and an error is returned.
 func listenInodes(port int) (map[string]bool, error) {
 	inodes := make(map[string]bool)
-	for _, table := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+	read := 0
+	for _, table := range kernelTables {
 		data, err := os.ReadFile(table)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return nil, err
 		}
+		read++
 		for _, line := range strings.Split(string(data), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 10 || fields[3] != "0A" { // 0A is the LISTEN state
@@ -78,6 +95,9 @@ func listenInodes(port int) (map[string]bool, error) {
 			}
 			inodes[fields[9]] = true
 		}
+	}
+	if read == 0 {
+		return nil, errors.New("no kernel TCP table is readable")
 	}
 	return inodes, nil
 }
