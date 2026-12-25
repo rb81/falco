@@ -12,6 +12,7 @@ import (
 	"falco/internal/library"
 	"falco/internal/mailindex"
 	"falco/internal/memory"
+	"falco/internal/reading"
 	"falco/internal/recordsearch"
 	"falco/internal/timers"
 	"falco/internal/todos"
@@ -216,6 +217,25 @@ type RecordSearcher interface {
 // WithRecordSearch adds the plugin_data area to the chat agent's search tool.
 func WithRecordSearch(r RecordSearcher) LoopOption {
 	return func(l *Loop) { l.recordSearch = r }
+}
+
+// ReadingService reads web pages through the reading adapter for the chat
+// agent. The adapter owns grants, fetching and the plugin call; the loop only
+// frames the tools and their feedback.
+type ReadingService interface {
+	// Available reports whether any reading account could read right now.
+	Available(ctx context.Context) bool
+	// Fetch reads one address. An address without a grant returns an error
+	// matching reading.ErrNoGrant after recording an approval request.
+	Fetch(ctx context.Context, instanceID, rawURL string) (reading.FetchResult, error)
+	// Read returns whole stored parts of one page.
+	Read(ctx context.Context, instanceID, id string, start, count int) (reading.ReadResult, error)
+}
+
+// WithReading enables the web_fetch and web_read tools for the chat agent.
+// Workers never see them.
+func WithReading(service ReadingService) LoopOption {
+	return func(l *Loop) { l.reading = service }
 }
 
 // LibraryReader gives the chat agent tool access to the user's Library. The

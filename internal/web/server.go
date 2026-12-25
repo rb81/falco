@@ -28,6 +28,7 @@ import (
 	"falco/internal/backup"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
+	"falco/internal/reading"
 	"falco/internal/cards"
 	"falco/internal/channel"
 	"falco/internal/deletion"
@@ -97,6 +98,8 @@ type Deps struct {
 	MCP          *mcpclient.Client
 	Calendar     *calendar.Client
 	Channel      *channel.Client
+	// Reading is optional; without it the web-reading endpoints are off.
+	Reading *reading.Client
 	// Receiver is optional; it supplies each account's latest receive error.
 	Receiver *channel.Receiver
 	Timers   *timers.Service
@@ -253,6 +256,7 @@ func (s *Server) routes() http.Handler {
 	s.settingsRoutes(api)
 	s.mcpRoutes(api)
 	s.calendarRoutes(api)
+	s.readingRoutes(api)
 	s.fileAccountRoutes(api)
 	s.ownerFileRoutes(api)
 	s.channelRoutes(api)

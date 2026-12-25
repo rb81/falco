@@ -24,6 +24,12 @@ var CalDAV string
 //go:embed zoho-calendar.js
 var ZohoCalendar string
 
+// WebScraper is the bundled reading plugin: it turns a page the adapter
+// fetched into stored, searchable text parts.
+//
+//go:embed web-scraper.js
+var WebScraper string
+
 // WebDAVFiles is the bundled, read/write-capable wrapper for an approved WebDAV collection.
 var WebDAVFiles = `/*
 ---

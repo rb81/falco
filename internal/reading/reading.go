@@ -95,7 +95,7 @@ type ApprovalNeededError struct {
 }
 
 func (e *ApprovalNeededError) Error() string {
-	return fmt.Sprintf("%s: %s", ErrNoGrant, e.URL)
+	return fmt.Sprintf("reading %s needs the owner's approval first; a request is waiting in the Review page — the owner can approve this page or the whole site, then the fetch can be retried", e.URL)
 }
 
 // Is matches ErrNoGrant.

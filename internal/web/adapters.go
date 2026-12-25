@@ -16,6 +16,7 @@ import (
 	"falco/internal/contacts"
 	"falco/internal/files"
 	"falco/internal/mcpclient"
+	"falco/internal/reading"
 	"falco/internal/voice"
 )
 
@@ -73,6 +74,10 @@ var adapterPages = []adapterPage{
 		Noun: "calendar", Heading: "Calendar accounts", Hint: "Each account has its own access level.", RemoveNote: "Your calendar itself is not touched.",
 		Empty: "Add an account to let the agent read, and optionally change, your events.",
 		Lede:  "Connect a calendar account and choose what the agent may do with it."},
+	{Adapter: reading.Adapter, ID: "reading", Title: "Web reading", Icon: "globe", Layout: layoutAccounts, Raw: "/api/reading",
+		Noun: "reading account", Heading: "Reading accounts", Hint: "Each account reads only the addresses you approve.", RemoveNote: "Stored pages and approvals go with the account.",
+		Empty: "Add an account to let the agent read web pages you approve.",
+		Lede:  "Let the agent read web pages. Every address needs your approval first, one page or a whole site."},
 	{Adapter: files.Adapter, ID: "file-accounts", Title: "File accounts", Icon: "fileAccounts", Layout: layoutStorage, Raw: "/api/file-accounts",
 		Noun: "file account", Heading: "File accounts", Hint: "Connect a file service, then choose what the agent may do with it.", RemoveNote: "Your files are not touched.",
 		Empty: "Add an account so the agent can read and manage files stored on another service.",

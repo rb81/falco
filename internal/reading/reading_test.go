@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/bundled"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
 	"falco/internal/records"
@@ -129,11 +130,17 @@ type fixture struct {
 // the instance flags allow plain http and private addresses when set.
 func newFixture(t *testing.T, fetch func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error)) *fixture {
 	t.Helper()
-	return newFixtureFlags(t, fetch, false, false)
+	return newFixturePlugin(t, testPlugin, fetch, false, false)
 }
 
 // newFixtureFlags is newFixture with explicit instance approval flags.
 func newFixtureFlags(t *testing.T, fetch func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error), insecure, private bool) *fixture {
+	t.Helper()
+	return newFixturePlugin(t, testPlugin, fetch, insecure, private)
+}
+
+// newFixturePlugin is newFixtureFlags with an explicit plugin source.
+func newFixturePlugin(t *testing.T, source string, fetch func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error), insecure, private bool) *fixture {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("linux key storage test")
@@ -155,7 +162,7 @@ func newFixtureFlags(t *testing.T, fetch func(ctx context.Context, inst plugins.
 	}
 	store := plugins.NewStore(db, sec, skills.New(db))
 	store.SetRecords(records.New(db))
-	p, err := store.InstallBuiltIn(ctx, testPlugin)
+	p, err := store.InstallBuiltIn(ctx, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,5 +564,101 @@ func TestFetchThroughEgress(t *testing.T) {
 	var redirect *RedirectError
 	if !errors.As(err, &redirect) || redirect.Location == "" {
 		t.Fatalf("redirect detail: %v", err)
+	}
+}
+
+// TestBundledWebScraper runs the real bundled scraper plugin through the
+// adapter: HTML extraction, storage, paged reads and a re-fetch that replaces
+// the stored page instead of leaving stale parts behind.
+func TestBundledWebScraper(t *testing.T) {
+	ctx := context.Background()
+	page := `<html><head><title>Example &amp; Test</title><style>.x{color:red}</style></head>
+<body><script>trackUser()</script><h1>Main heading</h1><p>First &lt;paragraph&gt; with &amp; entities.</p>
+<ul><li>one</li><li>two</li></ul><p>See <a href="https://example.com/more">the more page</a>.</p></body></html>`
+	f := newFixturePlugin(t, bundled.WebScraper, htmlResponse(page), false, false)
+	if err := f.client.addGrant(ctx, "read", Grant{Scope: ScopeHost, Scheme: "https", Host: "example.com", Port: 443}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.client.Fetch(ctx, "", "https://example.com/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Title != "Example & Test" {
+		t.Fatalf("title = %q", res.Title)
+	}
+	if strings.Contains(res.Excerpt, "trackUser") || strings.Contains(res.Excerpt, "color:red") {
+		t.Fatalf("script or style leaked: %q", res.Excerpt)
+	}
+	if !strings.Contains(res.Excerpt, "# Main heading") || !strings.Contains(res.Excerpt, "- one") {
+		t.Fatalf("structure lost: %q", res.Excerpt)
+	}
+	if !strings.Contains(res.Excerpt, "the more page (https://example.com/more)") {
+		t.Fatalf("link text lost: %q", res.Excerpt)
+	}
+	// Reading returns the same text in whole parts.
+	read, err := f.client.Read(ctx, "", res.ID, 1, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.TotalParts != res.Parts || len(read.Parts) == 0 {
+		t.Fatalf("read: %+v", read)
+	}
+	joined := ""
+	for _, p := range read.Parts {
+		joined += p.Text
+	}
+	if !strings.Contains(joined, "First <paragraph> with & entities.") {
+		t.Fatalf("entities not decoded: %q", joined)
+	}
+	// A re-fetch of the same address replaces the page: a shorter page leaves
+	// no stale parts behind. First store a page long enough to span parts.
+	long := "<html><body><p>" + strings.Repeat("filler text for paging. ", 4000) + "</p></body></html>"
+	f.client.opts.FetchURL = htmlResponse(long)
+	longRes, err := f.client.Fetch(ctx, "", "https://example.com/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if longRes.Parts < 2 {
+		t.Fatalf("long page should span parts, got %d", longRes.Parts)
+	}
+	if longRes.ID != res.ID {
+		t.Fatalf("re-fetch changed the page id: %q vs %q", longRes.ID, res.ID)
+	}
+	short := "<html><body><p>Short again.</p></body></html>"
+	f.client.opts.FetchURL = htmlResponse(short)
+	res2, err := f.client.Fetch(ctx, "", "https://example.com/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.ID != res.ID {
+		t.Fatalf("re-fetch changed the page id: %q vs %q", res2.ID, res.ID)
+	}
+	if res2.Parts != 1 {
+		t.Fatalf("short re-fetch should need one part, got %d", res2.Parts)
+	}
+	if _, err := f.client.Read(ctx, "", res.ID, longRes.Parts, 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale part survived the re-fetch: %v", err)
+	}
+	read2, err := f.client.Read(ctx, "", res2.ID, 1, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read2.Parts[0].Text, "Short again.") {
+		t.Fatalf("re-fetched text: %q", read2.Parts[0].Text)
+	}
+	// Plain text passes through untouched.
+	f.client.opts.FetchURL = func(ctx context.Context, inst plugins.Instance, u canonicalURL) (FetchResponse, error) {
+		return FetchResponse{Status: 200, ContentType: "text/plain; charset=utf-8", Body: []byte("line one\nline two")}, nil
+	}
+	res3, err := f.client.Fetch(ctx, "", "https://example.com/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read3, err := f.client.Read(ctx, "", res3.ID, 1, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read3.Parts[0].Text, "line one\nline two") {
+		t.Fatalf("plain text altered: %q", read3.Parts[0].Text)
 	}
 }

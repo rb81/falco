@@ -86,6 +86,22 @@ func (m *Metadata) validate(root *yaml.Node) error {
 			return fmt.Errorf("files plugins cannot declare oauth")
 		}
 	}
+	if m.Adapter == "reading" {
+		// The reading adapter fetches approved addresses itself; a plugin with
+		// its own network access could read addresses the owner never approved.
+		if contains(m.Permissions.Helpers, "http") || contains(m.Permissions.Helpers, "tcp") ||
+			len(m.Permissions.Destinations) > 0 || len(m.Permissions.SecretBindings) > 0 ||
+			len(m.Permissions.HeaderBindings) > 0 ||
+			len(m.Permissions.Sockets) > 0 || len(m.Permissions.SocketSecrets) > 0 {
+			return fmt.Errorf("reading plugins cannot request network helpers or destinations; the adapter fetches approved addresses")
+		}
+		if len(m.Permissions.RawSecrets) > 0 {
+			return fmt.Errorf("reading plugins cannot expose secrets directly to plugin code")
+		}
+		if m.OAuth != nil {
+			return fmt.Errorf("reading plugins cannot declare oauth")
+		}
+	}
 	if err := uniqueAllowed("capabilities", m.Capabilities, map[string]bool{"tools": true, "streaming": true, "vision": true, "image_output": true, "audio_output": true, "embeddings": true}); err != nil {
 		return err
 	}

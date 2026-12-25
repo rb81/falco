@@ -34,7 +34,7 @@ var allowedFiles = map[string]string{
 func pluginWords(t *testing.T) []string {
 	t.Helper()
 	var words []string
-	for _, src := range []string{bundled.OpenAICompatible, bundled.MCP, bundled.CalDAV, bundled.SMTP, bundled.IMAP, bundled.STTWhisper, bundled.TTSKokoro, bundled.STTMoonshine, bundled.TTSHeart} {
+	for _, src := range []string{bundled.OpenAICompatible, bundled.MCP, bundled.CalDAV, bundled.SMTP, bundled.IMAP, bundled.STTWhisper, bundled.TTSKokoro, bundled.STTMoonshine, bundled.TTSHeart, bundled.WebScraper} {
 		m, err := pluginmeta.Parse(strings.NewReader(src))
 		if err != nil {
 			t.Fatal(err)

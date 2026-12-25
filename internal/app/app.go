@@ -29,6 +29,7 @@ import (
 	"falco/internal/backup"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
+	"falco/internal/reading"
 	"falco/internal/cards"
 	"falco/internal/channel"
 	"falco/internal/content"
@@ -125,6 +126,7 @@ type App struct {
 	channel    *channel.Client
 	receiver   *channel.Receiver
 	calendar   *calendar.Client
+	reading    *reading.Client
 	db         *sql.DB
 	guardSrc   *guardianSource
 	gateway    *orchestrator.Gateway
@@ -330,6 +332,9 @@ func New(ctx context.Context, o Options) (*App, error) {
 		}
 	})
 	a.calendar = cal
+	// Web reading: the adapter fetches approved addresses and hands them to a
+	// reading plugin; the chat agent gets web_fetch and web_read from it.
+	a.reading = reading.New(engine, pluginStore, reading.Options{DB: db})
 	// Calendar tools follow each instance's stored access level; do this
 	// before tools are bound so the first run already sees them.
 	if err := cal.SyncAll(ctx); err != nil {
@@ -576,7 +581,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Backups = backup.New(db, o.DataDir)
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
-		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
+		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway, Reading: a.reading,
 		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups,
 		Redactor: func() *redact.Redactor { return redactor() }, FileConnector: a.FileConnector, FileAccountStatus: a.FileAccountStatus,
 		OwnerFiles: a.OwnerFiles, OwnerFileMutations: a.OwnerFileMutations,

@@ -55,6 +55,7 @@ func entries() []Entry {
 		}}},
 		{Source: CalDAV, Files: CalDAVFiles()},
 		{Source: ZohoCalendar},
+		{Source: WebScraper, Seeds: []Seed{{InstanceID: "web-reader", Name: "Web reader"}}},
 		{Source: WebDAVFiles},
 		{Source: SFTPFiles},
 		{Source: SMTP},

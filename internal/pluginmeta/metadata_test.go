@@ -231,10 +231,10 @@ settings:
 		t.Fatal(err)
 	}
 	for _, invalid := range []string{
-		strings.Replace(base, "from_setting: mcp_headers", "from_setting: server_url", 1), // not a string setting
-		strings.Replace(base, "from_setting: mcp_headers", "from_setting: missing", 1),    // undeclared setting
+		strings.Replace(base, "from_setting: mcp_headers", "from_setting: server_url", 1),                                        // not a string setting
+		strings.Replace(base, "from_setting: mcp_headers", "from_setting: missing", 1),                                           // undeclared setting
 		strings.Replace(base, "        from_setting: server_url\nsettings:", "        url: https://other.example\nsettings:", 1), // undeclared destination
-		strings.Replace(base, "type: string", "type: secret", 1),                           // wrong setting type
+		strings.Replace(base, "type: string", "type: secret", 1),                                                                 // wrong setting type
 	} {
 		if _, err := Parse(strings.NewReader(plugin(invalid))); err == nil {
 			t.Fatal("expected invalid header binding to fail")
@@ -370,5 +370,45 @@ func TestProvenance(t *testing.T) {
 				t.Fatal("expected error")
 			}
 		})
+	}
+}
+
+// TestReadingAdapter checks the reading adapter's rules: it is recognized,
+// its plugins may keep records, and they can never request network access of
+// their own (the adapter fetches approved addresses, so a plugin with network
+// helpers could read addresses the owner never approved).
+func TestReadingAdapter(t *testing.T) {
+	base := `id: web-scraper
+name: Web scraper
+version: 1.0.0
+adapter: reading
+purpose: Turn fetched pages into stored text.
+permissions:
+  helpers: [crypto]
+records:
+  pages:
+    fields:
+      text: {class: content, type: string}
+`
+	m, err := Parse(strings.NewReader(plugin(base)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !RecordsAllowed(m.Adapter) {
+		t.Fatal("reading plugins should be allowed to keep records")
+	}
+	if len(AccessLevels(m.Adapter)) == 0 || DefaultAccess(m.Adapter) == "" {
+		t.Fatal("reading needs an access level so record search can check reading")
+	}
+	for _, invalid := range []string{
+		strings.Replace(base, "helpers: [crypto]", "helpers: [http]", 1), // network helper
+		strings.Replace(base, "helpers: [crypto]", "helpers: [crypto, tcp]", 1), // socket helper
+		strings.Replace(base, "helpers: [crypto]", "helpers: [crypto]\n  destinations:\n    - url: https://example.com", 1), // own destinations
+		strings.Replace(base, "helpers: [crypto]", "helpers: [crypto]\n  raw_secrets: [key]", 1) +
+			"settings:\n  - name: key\n    label: Key\n    type: secret\n", // raw secret
+	} {
+		if _, err := Parse(strings.NewReader(plugin(invalid))); err == nil {
+			t.Fatalf("expected reading plugin to be refused: %q", invalid)
+		}
 	}
 }
