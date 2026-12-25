@@ -33,9 +33,10 @@ function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); proce
   // route() dispatches the segments. app.js starts the shell on load, so
   // check its source, like settings-title.test.js does.
   const app = fs.readFileSync(path.join(dir, "app.js"), "utf8");
-  check(/\["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos"\]/.test(app), "route() knows every core page id");
+  check(/\["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos", "workspaces"\]/.test(app), "route() knows every core page id");
   check(/cleanup = await pageView\(main, id, parts\[1\] \|\| "", parts\[2\] \|\| ""\)/.test(app), "route() passes parts[1] and parts[2] to pageView for the core pages");
   check(/cleanup = await todosView\(main, parts\[1\] \|\| "", parts\[2\] \|\| ""\)/.test(app), "route() passes parts[1] and parts[2] to todosView");
+  check(/cleanup = await workspacePage\(main, parts\[1\] \|\| ""\)/.test(app), "route() passes parts[1] to workspacePage");
   check(/cleanup = await memoryView\(main, parts\[1\] \|\| "", parts\[2\] \|\| ""\)/.test(app), "route() passes parts[1] and parts[2] to memoryView");
   check(/cleanup = await tasksView\(main, parts\[1\] \|\| ""\)/.test(app), "route() passes parts[1] to tasksView");
   check(/if \(leaveView\) \{ leaveView\(\); leaveView = null; \}/.test(app) && /leaveView = cleanup;/.test(app), "route() still runs the previous view's cleanup and stores the new one");

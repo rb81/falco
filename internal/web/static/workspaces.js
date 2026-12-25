@@ -1,8 +1,8 @@
 // Falco web UI: workspaces. A workspace groups chats and carries its own
 // instructions for the chat agent. This file loads the workspace list, draws
-// the grouped sidebar, and has the dialogs to create, change, delete and move
-// chats, and the Library files section of the workspace settings (files can belong
-// to several workspaces).
+// the grouped sidebar, the workspace settings page (#/workspaces/<id>) with
+// its Library files section, and the dialogs to create and move chats (files
+// can belong to several workspaces).
 // Workers never see workspace instructions (docs/workspaces.md).
 // The chat list itself is in chat-list.js.
 "use strict";
@@ -81,7 +81,7 @@ const Workspaces = {
     return h("div", { class: "grp", "data-ws": w.id },
       h("div", { class: "grp-head" }, pick ? pick(w, chats) : null, toggle,
         iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
-        iconButton("gear", "Settings for " + w.name, () => this.settings(w.id), "mini")),
+        iconButton("gear", "Settings for " + w.name, () => { location.hash = "#/workspaces/" + w.id; }, "mini")),
       body);
   },
 
@@ -95,8 +95,8 @@ const Workspaces = {
   // takeNext returns the workspace chosen for the next new chat and clears it.
   takeNext() { const id = this.next; this.next = ""; return id; },
 
-  // create asks for a name and makes the workspace, then opens its settings so
-  // the instructions can be written straight away.
+  // create asks for a name and makes the workspace, then opens its settings
+  // page so the instructions can be written straight away.
   async create() {
     const name = await promptDialog("New workspace", "Workspace name", "", MAX_WS_NAME);
     if (name === null) return;
@@ -104,59 +104,7 @@ const Workspaces = {
     if (!r.ok) { toast(errMsg(r), "bad"); return; }
     await Convs.load();
     toast("Workspace created.");
-    this.settings(r.data.id);
-  },
-
-  // settings opens the dialog to rename a workspace, edit its instructions or
-  // delete it. Deleting keeps its chats; they move to "no workspace".
-  async settings(id) {
-    const r = await api("GET", "/api/workspaces/" + id);
-    if (!r.ok) { toast(errMsg(r), "bad"); Convs.load(); return; }
-    const w = r.data;
-    const saved = await openDialog("Workspace settings", (done) => {
-      const name = input("text", w.name, { maxlength: MAX_WS_NAME, required: true });
-      const text = textarea(w.instructions, 8, { maxlength: MAX_WS_TEXT, placeholder: "Rules and background for chats in this workspace" });
-      const count = h("span", {});
-      const byteNote = h("span", { class: "hint", hidden: true }, " This text is too long once non-ASCII characters are counted; shorten it to save.");
-      const slot = h("div", {});
-      const library = this.libraryPanel(id);
-      const save = h("button", { type: "submit", class: "btn primary" }, "Save");
-      const update = () => {
-        // Characters, the same unit maxlength caps, so the count and the cap agree.
-        const n = text.value.length;
-        count.textContent = n.toLocaleString() + " of " + MAX_WS_TEXT.toLocaleString() + " characters";
-        // The server caps the saved text at MAX_WS_TEXT bytes, so text heavy in
-        // non-ASCII characters can run out of room before the character count
-        // does; say so and refuse the save here instead of at the server.
-        const tooManyBytes = new TextEncoder().encode(text.value).length > MAX_WS_TEXT;
-        save.disabled = n > MAX_WS_TEXT || tooManyBytes;
-        byteNote.hidden = !tooManyBytes;
-      };
-      text.addEventListener("input", update);
-      update();
-      const del = button("Delete workspace", async () => {
-        if (!await confirmDialog("Delete this workspace?", "Its chats and Library files are kept. Its instructions are deleted.", "Delete workspace", true)) return;
-        const d = await api("DELETE", "/api/workspaces/" + id);
-        if (!d.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(d))); return; }
-        done("deleted");
-      }, "ghost danger");
-      const form = h("form", { class: "dialog-body" }, slot,
-        field("Name", name),
-        field("Instructions", text, "Added after your personality and general instructions, for the agent in this workspace's chats only. Workers never see them."),
-        h("p", { class: "hint", "aria-live": "polite" }, count, byteNote),
-        library,
-        h("div", { class: "row between" }, del, dialogFoot(button("Cancel", () => done(null), "ghost"), save)));
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const u = await busy(save, "Saving…", () => api("PUT", "/api/workspaces/" + id, { name: name.value, instructions: text.value }));
-        if (!u.ok) { fill(slot, h("p", { class: "notice bad", role: "alert" }, errMsg(u))); return; }
-        done("saved");
-      });
-      return form;
-    }, true);
-    if (!saved) return;
-    await Convs.load();
-    toast(saved === "deleted" ? "Workspace deleted. Its chats were kept." : "Workspace saved.");
+    location.hash = "#/workspaces/" + r.data.id;
   },
 
   // libraryPanel builds the "Library files" section of the workspace settings:
@@ -354,7 +302,7 @@ const Workspaces = {
         button("Add files", () => picker.click(), "small")),
       notes, box, modesBox, pages.el, moveBox, picker);
     load();
-    // Refresh quickly while files are being read, and stop when the dialog closes.
+    // Refresh quickly while files are being read, and stop when the page is left.
     const tick = async () => {
       if (!el.isConnected) return;
       if (!document.hidden) await load();
@@ -457,3 +405,79 @@ const Workspaces = {
     return true;
   },
 };
+
+// workspacePage shows one workspace's settings on its own page
+// (#/workspaces/<id>): a back link, the workspace's name as the heading, a
+// card with the name and instructions form, Delete far left in the foot and
+// confirmed, and the Library files panel below. The character count and the
+// byte cap match what the server enforces, so an over-long text is refused
+// here instead of at the server. Saving keeps the reader on the page and
+// follows a rename in the heading; deleting returns to the chat list with the
+// chats kept. Workspace ids are hex, so the segment is always a real id.
+async function workspacePage(root, id) {
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  const back = h("a", { class: "back", href: "#/chat" }, icon("back"), h("span", {}, "All chats"));
+  const r = await api("GET", "/api/workspaces/" + encodeURIComponent(id));
+  if (!r.ok) {
+    page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+    return () => {};
+  }
+  const w = r.data;
+  document.title = w.name + " · Falco";
+  const name = input("text", w.name, { maxlength: MAX_WS_NAME, required: true });
+  const text = textarea(w.instructions, 8, { maxlength: MAX_WS_TEXT, placeholder: "Rules and background for chats in this workspace" });
+  const count = h("span", {});
+  const byteNote = h("span", { class: "hint", hidden: true }, " This text is too long once non-ASCII characters are counted; shorten it to save.");
+  const slot = slotEl();
+  const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
+  const update = () => {
+    // Characters, the same unit maxlength caps, so the count and the cap agree.
+    const n = text.value.length;
+    count.textContent = n.toLocaleString() + " of " + MAX_WS_TEXT.toLocaleString() + " characters";
+    // The server caps the saved text at MAX_WS_TEXT bytes, so text heavy in
+    // non-ASCII characters can run out of room before the character count
+    // does; say so and refuse the save here instead of at the server.
+    const tooManyBytes = new TextEncoder().encode(text.value).length > MAX_WS_TEXT;
+    save.disabled = n > MAX_WS_TEXT || tooManyBytes;
+    byteNote.hidden = !tooManyBytes;
+  };
+  text.addEventListener("input", update);
+  update();
+  const form = h("form", { class: "stack-lg" },
+    card({ title: "Workspace settings",
+      hint: "Added after your personality and general instructions, for the agent in this workspace's chats only. Workers never see them.",
+      body: [
+        field("Name", name),
+        field("Instructions", text),
+        h("p", { class: "hint", "aria-live": "polite" }, count, byteNote),
+        slot,
+      ],
+      foot: [
+        button("Delete workspace", async () => {
+          if (!await confirmDialog("Delete this workspace?", "Its chats and Library files are kept. Its instructions are deleted.", "Delete workspace", true)) return;
+          const d = await api("DELETE", "/api/workspaces/" + encodeURIComponent(id));
+          if (!d.ok) { failIn(slot, errMsg(d)); return; }
+          await Convs.load();
+          toast("Workspace deleted. Its chats were kept.");
+          location.hash = "#/chat";
+        }, "ghost danger"),
+        h("span", { class: "spacer" }),
+        save] }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const u = await busy(save, "Saving…", () => api("PUT", "/api/workspaces/" + encodeURIComponent(id), { name: name.value, instructions: text.value }));
+    if (!u.ok) { failIn(slot, errMsg(u)); return; }
+    await Convs.load();
+    toast("Workspace saved.");
+    // The heading and the window title follow a rename.
+    const head = page.querySelector("h1");
+    if (head) head.textContent = name.value;
+    document.title = name.value + " · Falco";
+  });
+  page.replaceChildren(back,
+    pageHead(w.name, "Group chats and give them shared instructions.", null),
+    form,
+    Workspaces.libraryPanel(id));
+  return () => {};
+}

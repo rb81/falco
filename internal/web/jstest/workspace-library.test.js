@@ -214,25 +214,24 @@ w.confirmDialog = async () => true;
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/g1" && c[2].remove_workspace === "w1" && c[2].when_last === "global"), "choice is sent as when_last");
 
-  // Deleting the workspace keeps its files and uses one confirmation.
+  // Deleting the workspace from its settings page keeps its files and uses
+  // one confirmation.
   ev("globalThis.Convs = { load() {} }");
-  let orphans = 2;
   const base = w.api;
   w.api = async (method, url, body) => {
-    if (method === "GET" && url === "/api/workspaces/w1") return { ok: true, data: { id: "w1", name: "Work", instructions: "", library_files: orphans } };
+    if (method === "GET" && url === "/api/workspaces/w1") return { ok: true, data: { id: "w1", name: "Work", instructions: "" } };
     if (method === "DELETE" && url.startsWith("/api/workspaces/")) { calls.push([method, url, body]); return { ok: true, data: {} }; }
     return base(method, url, body);
-  };
-  const openDelete = async () => {
-    ev('Workspaces.settings("w1")');
-    await tick(); await tick();
-    [...w.document.querySelectorAll("dialog button")].find((b) => b.textContent === "Delete workspace").click();
-    await tick(); await tick();
   };
   let asked = "";
   w.confirmDialog = async (t) => { asked = t; return true; };
   calls.length = 0;
-  await openDelete();
+  const wsRoot = w.document.getElementById("root");
+  await ev("workspacePage(document.getElementById('root'), 'w1')");
+  await tick(); await tick();
+  check(wsRoot.querySelector(".page-head h1").textContent === "Work", "the settings page titles the workspace");
+  [...wsRoot.querySelectorAll("button")].find((b) => b.textContent === "Delete workspace").click();
+  await tick(); await tick();
   check(asked === "Delete this workspace?" && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1"), "workspace deletion keeps files with a plain confirmation");
 
   // Every linked file remains manageable beyond the first 200-file page.

@@ -171,7 +171,7 @@ async function route() {
   const parts = (location.hash.replace(/^#\/?/, "") || "chat").split("/").map((p) => {
     try { return decodeURIComponent(p); } catch (e) { return p; }
   });
-  const id = ["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos"].includes(parts[0]) ? parts[0] : "chat";
+  const id = ["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos", "workspaces"].includes(parts[0]) ? parts[0] : "chat";
   if (id !== "settings") lastAppHash = location.hash || "#/chat";
   // Settings opens full-screen: the chat sidebar hides while it is open,
   // without changing the user's saved sidebar state.
@@ -207,6 +207,7 @@ async function route() {
       else if (id === "files") { setTop("Files", [], null); cleanup = await filesView(main); }
       else if (id === "memory") { setTop("Memory", [], null); cleanup = await memoryView(main, parts[1] || "", parts[2] || ""); }
       else if (id === "todos") { setTop("To-dos", [], null); cleanup = await todosView(main, parts[1] || "", parts[2] || ""); }
+      else if (id === "workspaces") { setTop("Workspace", [], null); cleanup = await workspacePage(main, parts[1] || ""); }
       else if (PAGES[id]) { setTop(PAGES[id].title, [], null); cleanup = await pageView(main, id, parts[1] || "", parts[2] || ""); }
       else {
         // The top bar keeps just "Settings"; on narrow screens it also carries

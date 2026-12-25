@@ -78,6 +78,9 @@ Moves and deletes go through the bulk endpoints, so a batch either fully
 succeeds or changes nothing. Moving one chat at a time still works from the chat
 header.
 
-The workspace settings dialog has a Library files section to add, remove and re-tag the workspace's files; see [library](library.md).
+The workspace settings page (`#/workspaces/<id>`, opened from the sidebar
+gear) renames the workspace, edits its instructions and deletes it (confirmed;
+chats and Library files are kept), and has a Library files section to add,
+remove and re-tag the workspace's files; see [library](library.md).
 Links organize files and choose what chats in that workspace receive; all
 chats can still read every Library file through the existing tools.
