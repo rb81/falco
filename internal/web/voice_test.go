@@ -159,7 +159,23 @@ func TestVoiceDownloadAndModelRoute(t *testing.T) {
 	if rr.Code != 206 || rr.Body.String() != "234" {
 		t.Fatalf("range: %d %q", rr.Code, rr.Body)
 	}
-	for _, p := range []string{"/voice/model/p/../x", "/voice/model/p/other.bin", "/voice/model/p/%2e%2e/m.wasm", "/voice/model/p//m.wasm", "/voice/model/zzz/m.wasm"} {
+	for _, p := range []string{
+		"/voice/model/p/../x",
+		"/voice/model/p/other.bin",
+		"/voice/model/p/%2e%2e/m.wasm",
+		"/voice/model/p//m.wasm",
+		"/voice/model/zzz/m.wasm",
+		"/voice/model/p/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+		"/voice/model/p/..%2fm.wasm",
+		"/voice/model/p/.%2e/m.wasm",
+		"/voice/model/p/%2e./m.wasm",
+		"/voice/model/p/m.wasm%00",
+		"/voice/model/p/m.wasm/..%2f..%2f",
+		"/voice/model/p/%2e%2e%5cm.wasm",
+		"/voice/model/p/..%5cm.wasm",
+		"/voice/model/p/m.wasm/",
+		"/voice/model/p/./m.wasm",
+	} {
 		if c := do(mux, "GET", p, "").Code; c == 200 {
 			t.Errorf("%s served", p)
 		}
