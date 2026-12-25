@@ -1,0 +1,104 @@
+// Node test for Settings > Backup: the empty state, the archives table with
+// kind pills and download links, the create flow (short and mismatched
+// passphrases refused inline, a good one posted once and listed) and delete
+// through the row menu with its confirmation. It needs the jsdom package;
+// without it the test prints "skipped" and passes.
+"use strict";
+const fs = require("fs"), path = require("path"), vm = require("vm");
+let JSDOM;
+try {
+  const base = process.env.FALCO_JSDOM ? require("module").createRequire(path.join(process.env.FALCO_JSDOM, "x.js")) : require;
+  ({ JSDOM } = base("jsdom"));
+} catch (_) { console.log("skipped: jsdom is not installed"); process.exit(0); }
+const dom = new JSDOM('<!doctype html><body><div id="toasts-polite"></div><div id="toasts-urgent"></div><div id="box"></div></body>', { runScripts: "outside-only", url: "https://falco.test/" });
+const w = dom.window, ctx = dom.getInternalVMContext(), dir = path.join(__dirname, "..", "static");
+for (const f of ["ui.js", "ui-components.js", "ui-records.js", "ui-listbox.js", "ui-format.js", "ui-dialogs.js", "settings-common.js", "settings-backup.js"]) {
+  new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
+}
+w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+const must = (c, msg) => { if (!c) { console.error("FAIL: " + msg); process.exit(1); } };
+const wait = () => new Promise((r) => setTimeout(r, 30));
+const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+const sent = [];
+let backups = [];
+let confirmed = 0;
+w.confirmDialog = async () => { confirmed++; return true; };
+w.api = async (m, p, b) => {
+  sent.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
+  if (m === "GET" && p === "/api/backups") return { ok: true, data: { backups } };
+  if (m === "POST" && p === "/api/backups") {
+    const row = { name: "falco-backup-once-20261225-143058.falco-backup", size: 12345, created: "2026-12-25T14:30:58Z", one_time: true, expires: "2027-01-01T14:30:58Z", expired: false };
+    backups = [row].concat(backups);
+    return { ok: true, status: 201, data: { backup: row } };
+  }
+  const dm = /^DELETE \/api\/backups\/(.+)$/.exec(m + " " + p);
+  if (dm) { backups = backups.filter((x) => x.name !== decodeURIComponent(dm[1])); return { ok: true, status: 204, data: {} }; }
+  return { ok: false, status: 404, data: { error: "not found" } };
+};
+const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr").length;
+
+(async () => {
+  const box = w.document.getElementById("box");
+
+  // The empty state shows when there are no archives.
+  await w.backupTab(box);
+  must(box.textContent.includes("No backups yet"), "empty state missing: " + box.textContent);
+
+  // The table lists both kinds, each with a download link.
+  backups = [
+    { name: "falco-backup-scheduled-20261224-100000.falco-backup", size: 2048, created: "2026-12-24T10:00:00Z", one_time: false },
+    { name: "falco-backup-once-20261225-090000.falco-backup", size: 4096, created: "2026-12-25T09:00:00Z", one_time: true, expires: "2027-01-01T09:00:00Z", expired: false },
+  ];
+  await w.backupTab(box);
+  must(rows() === 2, "expected 2 rows, got " + rows());
+  must(box.textContent.includes("Scheduled") && box.textContent.includes("One-time"), "kind pills missing: " + box.textContent);
+  const links = [...box.querySelectorAll("a[download]")];
+  must(links.length === 2, "expected 2 download links, got " + links.length);
+  must(links[0].href.includes("/api/backups/falco-backup-scheduled-20261224-100000.falco-backup/download"), "download href wrong: " + links[0].href);
+
+  // A short passphrase is refused inline and never posted.
+  const form = box.querySelector("form");
+  const passes = form.querySelectorAll("input[type=password]");
+  passes[0].value = "short";
+  passes[1].value = "short";
+  form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  must(box.textContent.includes("at least 12 characters"), "short passphrase not refused: " + box.textContent);
+  must(!sent.some((s) => s.startsWith("POST")), "a short passphrase was posted: " + sent.join(" | "));
+
+  // Mismatched passphrases are refused inline and never posted.
+  passes[0].value = "correct horse battery staple";
+  passes[1].value = "different horse battery staple";
+  form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  must(box.textContent.includes("do not match"), "mismatch not refused: " + box.textContent);
+  must(!sent.some((s) => s.startsWith("POST")), "a mismatched passphrase was posted");
+
+  // A good passphrase posts exactly once, clears the fields and lists the archive.
+  passes[1].value = "correct horse battery staple";
+  form.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await wait();
+  await wait();
+  const posts = sent.filter((s) => s.startsWith("POST"));
+  must(posts.length === 1 && posts[0].includes("correct horse battery staple"), "create did not post the passphrase exactly once: " + sent.join(" | "));
+  must(passes[0].value === "" && passes[1].value === "", "passphrase fields were not cleared");
+  must(rows() === 3, "the new archive is not listed, rows = " + rows());
+
+  // Delete goes through the row menu and its confirmation, then the list shrinks.
+  const menuBtn = [...box.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") || "").startsWith("Actions for the backup"));
+  must(menuBtn, "row menu missing");
+  click(menuBtn);
+  await wait();
+  const item = [...w.document.querySelectorAll("[role=menuitem]")].find((b) => /Delete backup/.test(b.textContent));
+  must(item, "Delete backup missing from the row menu");
+  click(item);
+  await wait();
+  await wait();
+  must(confirmed === 1, "delete was not confirmed");
+  must(sent.some((s) => s.startsWith("DELETE /api/backups/")), "delete was not sent: " + sent.join(" | "));
+  must(rows() === 2, "the list did not shrink after delete, rows = " + rows());
+
+  console.log("backup-tab.test.js: passed");
+  process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });

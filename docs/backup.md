@@ -69,3 +69,23 @@ iterations. Archives larger than 8 GiB of plaintext are refused.
 Passphrases are at least 12 characters (`MinPassphraseLen`), enforced on every
 write path. The passphrase is never stored by this package; how scheduled
 backups keep theirs is described with the scheduling flow.
+
+## HTTP API and the Settings page
+
+`backup.Service` binds the operations to one data directory; the app wires it
+into the web layer, which serves the Settings > Backup tab
+(`settings-backup.js`). Every endpoint needs a session, and the state-changing
+ones need the CSRF token like the rest of `/api`.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/backups` | the archives newest first: name, size, created (RFC3339), `one_time`, and for one-time archives `expires` and `expired` |
+| `POST /api/backups` | body `{"passphrase": "…"}`; creates a one-time archive, 201 with its row. A passphrase under 12 characters is 400 |
+| `GET /api/backups/{name}/download` | the archive bytes as an attachment; the name is validated, so the path cannot traverse; unknown names are 404 |
+| `DELETE /api/backups/{name}` | removes the archive, 204; unknown names are 404 |
+
+Without the dependency wired, every endpoint answers 501. The page itself
+follows the design language: a create card (passphrase, repeated, one primary
+action, inline errors), then a collection table with kind pills, size, expiry
+and a row menu whose Delete is last and confirmed. Download is a plain link,
+so it works without JavaScript routing.

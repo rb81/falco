@@ -26,6 +26,7 @@ import (
 	"falco/internal/attachments"
 	"falco/internal/auth"
 	"falco/internal/autopilot"
+	"falco/internal/backup"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
 	"falco/internal/cards"
@@ -89,14 +90,16 @@ type App struct {
 	memory      *memory.Service
 	Server      *web.Server
 	DB          *sql.DB
-	Workers     *workers.Store
-	Results     *results.Store
-	Embed       *embed.Service
-	Loop        *LiveLoop
-	Waker       *scheduler.Waker
-	Scheduler   *scheduler.Scheduler
-	Plugins     *plugins.Store
-	Config      *appconfig.Store
+	// Backups creates and lists the encrypted archives of this data directory.
+	Backups   *backup.Service
+	Workers   *workers.Store
+	Results   *results.Store
+	Embed     *embed.Service
+	Loop      *LiveLoop
+	Waker     *scheduler.Waker
+	Scheduler *scheduler.Scheduler
+	Plugins   *plugins.Store
+	Config    *appconfig.Store
 	// FileTargets is the backend-neutral host interface for reviewing remote file targets.
 	FileTargets web.FileEndpointApprovals
 	// FileConnector tests typed file-account settings and connects saved accounts.
@@ -570,10 +573,11 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.Scheduler = sched
 
 	a.deletions = deletion.New(db, a.Loop, a.Hub.ClearError)
+	a.Backups = backup.New(db, o.DataDir)
 	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway,
-		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request,
+		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups,
 		Redactor: func() *redact.Redactor { return redactor() }, FileConnector: a.FileConnector, FileAccountStatus: a.FileAccountStatus,
 		OwnerFiles: a.OwnerFiles, OwnerFileMutations: a.OwnerFileMutations,
 	})

@@ -25,6 +25,7 @@ import (
 	"falco/internal/attachments"
 	"falco/internal/auth"
 	"falco/internal/autopilot"
+	"falco/internal/backup"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
 	"falco/internal/cards"
@@ -120,6 +121,8 @@ type Deps struct {
 	Refs *refs.Registry
 	// Usage is optional; without it the usage endpoint reports nothing.
 	Usage *usage.Store
+	// Backups is optional; without it the backup endpoints return 501.
+	Backups *backup.Service
 	// Autopilot is optional; without it the chat has no autopilot switch.
 	Autopilot *autopilot.Store
 	// Embed is the search index (optional; without it its settings page is empty).
@@ -272,6 +275,7 @@ func (s *Server) routes() http.Handler {
 	s.attachmentRoutes(api)
 	s.refRoutes(api)
 	s.usageRoutes(api)
+	s.backupRoutes(api)
 	s.notifyRoutes(api)
 	s.voiceRoutes(api)
 	api.HandleFunc("GET /api/status", s.status)
@@ -288,7 +292,7 @@ func (s *Server) staticHandler(files http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/cards.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-file-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-memory.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js", "/library.js", "/files.js", "/todos.js":
+		case "/", "/index.html", "/app.js", "/app.css", "/ui.js", "/ui-components.js", "/ui-records.js", "/ui-listbox.js", "/ui-format.js", "/ui-dialogs.js", "/ui-markdown.js", "/artifacts.js", "/refs.js", "/cards.js", "/chat-list.js", "/workspaces.js", "/chat-steps.js", "/chat.js", "/settings-common.js", "/settings-agent.js", "/settings-models.js", "/settings-providers.js", "/settings-workers.js", "/settings-tools.js", "/settings-accounts.js", "/settings-file-accounts.js", "/settings-plugins.js", "/settings-skills.js", "/settings-usage.js", "/settings-updates.js", "/settings-advanced.js", "/settings-search.js", "/settings-memory.js", "/settings-backup.js", "/settings-voice.js", "/settings-voice-model.js", "/settings-voice-remote.js", "/voice-protocol.js", "/voice-client.js", "/voice-speaker.js", "/voice-bench.js", "/voice-chat.js", "/settings.js", "/tasks.js", "/pages.js", "/notes.js", "/library.js", "/files.js", "/todos.js":
 			files.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
