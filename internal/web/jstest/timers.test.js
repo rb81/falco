@@ -45,16 +45,41 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   w.coreSections(w.document.querySelector("main"), ["timers"]);
   await wait();
   const main = w.document.querySelector("main");
+  // The list is one table: the name with its preview line, the schedule, the
+  // run time under one neutral header and the status word. Row actions live on
+  // the details page, not in the list.
+  check(main.textContent.includes("Later") && main.textContent.includes("Standup"), "both timers are listed");
+  const sub = main.querySelector(".col-main .sub");
+  check(sub && sub.textContent.includes("Bring the report <img"), "the reminder preview sits under the timer name as text");
+  check(!main.querySelector("img"), "untrusted reminder text is text, not markup");
+  check([...main.querySelectorAll("th")].some((th) => th.textContent.trim() === "Run at"), "the run-time column keeps one neutral header for every status");
+  check(main.textContent.includes("Scheduled") && main.textContent.includes("Once"), "the status word and the schedule are visible");
+  check(!button("Edit or reschedule", main) && !button("Cancel timer", main), "the list carries no actions; they live on the details page");
+
+  // A long reminder is cut at 120 characters with a marked ellipsis.
+  reminderTimer.reminder = "x".repeat(200);
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  const cut = main.querySelector(".col-main .sub");
+  check(cut && cut.textContent === "x".repeat(120) + "…", "a long reminder is cut at 120 characters with a marked ellipsis");
+  delete reminderTimer.reminder;
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  const standupRow = [...main.querySelectorAll("tbody tr")].find((tr) => tr.textContent.includes("Standup"));
+  check(standupRow && !standupRow.querySelector(".sub"), "a timer without reminder text shows no preview line");
+  reminderTimer.reminder = "Bring the report <img src=x onerror=alert(1)>";
+
+  // The details page shows the whole scheduled message, its states and its
+  // actions. It fetches on open, so each state change re-opens it.
+  const openDetails = async () => { await w.pageView(main, "timers", "1"); await wait(); };
+  await openDetails();
   check(main.textContent.includes("BCC: person@example.org") && main.textContent.includes("pending"), "recipient role and trust are visible");
   check(main.textContent.includes("UTC-05:00") && main.textContent.includes("America/New_York") && main.textContent.includes("test.txt") && main.textContent.includes("Exact body"), "stored time, offset, file and body are visible");
   check(main.textContent.includes("<img") && !main.querySelector("img"), "untrusted subject is text, not markup");
-  check(main.textContent.includes("Bring the report"), "reminder text is visible on the Timers page");
-  const sub = main.querySelector(".col-main .sub");
-  check(sub && sub.textContent.includes("Bring the report <img"), "the reminder preview sits under the timer name as text");
-  check(button("Edit or reschedule") && button("Cancel schedule"), "pending schedule offers both actions");
-  button("Edit or reschedule").focus();
-  check(w.document.activeElement === button("Edit or reschedule"), "edit is keyboard focusable at 320px");
-  button("Edit or reschedule").click();
+  check(button("Edit or reschedule", main) && button("Cancel timer", main), "a pending schedule offers both actions");
+  button("Edit or reschedule", main).focus();
+  check(w.document.activeElement === button("Edit or reschedule", main), "edit is keyboard focusable at 320px");
+  button("Edit or reschedule", main).click();
   await wait();
   const form = w.document.querySelector("dialog form");
   check(!!form, "edit opens a form");
@@ -69,21 +94,23 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   check(w.document.querySelector("dialog .notice.bad").textContent.includes("Schedule already started"), "replacement race error stays inline");
   w.document.querySelector("dialog").dispatchEvent(new w.Event("cancel", { cancelable: true }));
   await wait();
-  button("Cancel schedule").click();
+
+  // Cancelling asks first and keeps a failure inline on the details page.
+  button("Cancel timer", main).click();
   await wait();
-  check(w.document.querySelector("dialog").textContent.includes("Exact body"), "cancellation shows the complete message");
-  button("Cancel schedule", w.document.querySelector("dialog")).click();
+  const cancelDlg = w.document.querySelector("dialog");
+  check(!!cancelDlg && /cancel/i.test(cancelDlg.textContent), "Cancel asks for confirmation first");
+  button("Cancel timer", cancelDlg).click();
   await wait(); await wait();
   check(main.querySelector(".notice.bad").textContent.includes("Already started"), "cancellation error stays inline");
+
   message.can_edit = false; message.can_cancel = true;
-  w.document.dispatchEvent(new w.Event("review-changed"));
-  await wait();
-  check(!button("Edit or reschedule", main) && button("Cancel schedule", main), "pending legacy repeat remains cancellable");
+  await openDetails();
+  check(!button("Edit or reschedule", main) && button("Cancel timer", main), "a send that cannot be edited stays cancellable");
   message.state = "uncertain"; message.reason = "Delivery may have happened. Check before creating another send.";
   message.can_edit = false; message.can_cancel = false;
-  w.document.dispatchEvent(new w.Event("review-changed"));
-  await wait();
-  check(main.textContent.includes("Outcome uncertain") && !button("Edit or reschedule", main) && !button("Cancel schedule", main), "uncertain schedule has no retry or cancellation");
+  await openDetails();
+  check(main.textContent.includes("Outcome uncertain") && !button("Edit or reschedule", main) && !button("Cancel timer", main), "uncertain schedule has no retry or cancellation");
   check([...main.querySelectorAll(".notice.warn")].some((n) => n.textContent.includes("Delivery may have happened")), "uncertain delivery has a warning");
   check(![...main.querySelectorAll("button")].some((b) => /retry/i.test(b.textContent)), "no retry is offered");
   for (const [state, label] of [["sending", "Sending"], ["sent", "Sent"], ["held", "Held — contact approval needed"],
@@ -91,9 +118,8 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
     message.state = state;
     message.reason = state === "failed" ? "The account is disabled. Review settings." :
       (state === "held" || state === "missed" ? "Review this outcome." : "");
-    w.document.dispatchEvent(new w.Event("review-changed"));
-    await wait();
-    check(main.textContent.includes(label) && !button("Edit or reschedule", main) && !button("Cancel schedule", main),
+    await openDetails();
+    check(main.textContent.includes(label) && !button("Edit or reschedule", main) && !button("Cancel timer", main),
       state + " shows a text state without pending actions");
     if (state === "held") check(main.querySelector('a[href="#/review"]') && main.querySelector('a[href="#/contacts"]'), "held message links to Review and Contacts");
     if (state === "failed") check([...main.querySelectorAll(".notice.bad")].some((n) => n.textContent.includes("account is disabled")), "failure guidance uses an inline error");
@@ -102,8 +128,7 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   message.state = "failed";
   for (const [reason, href] of [["account", "#/settings/channels"], ["approval", "#/settings/channels"], ["recipient", "#/contacts"]]) {
     timer.detail = reason;
-    w.document.dispatchEvent(new w.Event("review-changed"));
-    await wait();
+    await openDetails();
     const link = main.querySelector('a[href="' + href + '"]');
     check(!!link, reason + " links to the relevant settings");
     link.focus();
@@ -119,20 +144,16 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   ]) {
     timer.detail = reason;
     message.reason = guidance;
-    w.document.dispatchEvent(new w.Event("review-changed"));
-    await wait();
+    await openDetails();
     check([...main.querySelectorAll(".notice.bad")].some((n) => n.textContent.includes(guidance)), reason + " shows corrective guidance");
     check(![...main.querySelectorAll("button")].some((b) => /retry/i.test(b.textContent)), reason + " offers no retry");
   }
-  reminderTimer.reminder = "x".repeat(200);
-  w.document.dispatchEvent(new w.Event("review-changed"));
+  delete timer.detail;
+  message.state = "pending"; message.reason = ""; message.can_edit = true; message.can_cancel = true;
+
+  // Back to the list for the row-opens-details checks below.
+  await w.pageView(main, "timers");
   await wait();
-  const cut = main.querySelector(".col-main .sub");
-  check(cut && cut.textContent === "x".repeat(120) + "…", "a long reminder is cut at 120 characters with a marked ellipsis");
-  delete reminderTimer.reminder;
-  w.document.dispatchEvent(new w.Event("review-changed"));
-  await wait();
-  check(!main.querySelector(".col-main .sub"), "a timer without reminder text shows no preview line");
 
   // The details page: a row opens #/timers/<id> with the full reminder text,
   // and cancelling happens there, confirmed, not as a bare row button.

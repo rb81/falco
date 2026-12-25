@@ -749,10 +749,17 @@ function coreSections(box, which, actions) {
     const rank = (t) => (timerPhase(t) === "upcoming" ? 0 : 1);
     const sorted = shown.slice().sort((a, b) => rank(a) - rank(b) || Date.parse(a.run_at) - Date.parse(b.run_at));
     const columns = [
-      { label: "Name", cls: "main", cell: (t) => [t.title, h("span", { class: "sub" },
-        t.scheduled_send ? (t.scheduled_send.subject || "Scheduled message") : reminderPreview(t.reminder || ""))] },
+      // The preview line under the name is omitted when there is no text, so
+      // a timer without a reminder or subject shows no empty line.
+      { label: "Name", cls: "main", cell: (t) => {
+        const preview = t.scheduled_send ? (t.scheduled_send.subject || "Scheduled message") : reminderPreview(t.reminder || "");
+        return preview ? [t.title, h("span", { class: "sub" }, preview)] : t.title;
+      } },
       { label: "Schedule", cls: "muted", cell: (t) => repeatText(t.every_seconds) },
-      { label: "Next run", cell: (t) => whenText(t.run_at) },
+      // One header serves every status, so it stays neutral: the Status pill
+      // says whether the time is upcoming, past or cancelled. The details page
+      // spells the difference out per timer ("Next run", "Last run", …).
+      { label: "Run at", cell: (t) => whenText(t.run_at) },
       { label: "Status", cell: (t) => { const s = timerStateOf(t); return pill(s[0], s[1]); } },
     ];
     if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => detailText[t.detail] || "Check the timer outcome before taking further action." });
