@@ -120,7 +120,8 @@ w.api = async (method, p) => {
   check(goneRoot.textContent.includes("no longer waiting"), "a withdrawn update is explained: " + goneRoot.textContent);
 
   // A dead server shows ONE error box on a settings page (docs/design-language.md):
-  // the tab's failed load and the updates check fold into the same box, and
+  // the tab's failed load and the updates check fold into the same box, the
+  // box replaces the content below it (no half-rendered tab under it), and
   // Retry reloads the whole page without stacking a second box.
   w.api = async () => ({ ok: false, status: 0, data: { error: "Cannot reach the server." } });
   const deadRoot = w.document.createElement("div");
@@ -131,12 +132,28 @@ w.api = async (method, p) => {
   check(/Could not load this page\./.test(deadRoot.textContent), "the box names the failed page: " + deadRoot.textContent);
   check(/Cannot reach the server\./.test(deadRoot.textContent), "the box carries the reason: " + deadRoot.textContent);
   check(!deadRoot.querySelector(".err-lines"), "a same-reason follow-up added a compact line");
+  const deadBody = deadRoot.querySelector(".panel-body");
+  check(deadBody && deadBody.hidden, "the tab content still shows under the error box");
   const deadRetry = [...deadRoot.querySelectorAll("button")].find((b) => b.textContent === "Retry");
   check(deadRetry, "the single box carries Retry");
   deadRetry.click();
   await new Promise((ok) => setTimeout(ok, 20));
   boxes = deadRoot.querySelectorAll(".notice.bad");
   check(boxes.length === 1, "Retry stacked a second box: " + boxes.length);
+  check(deadBody.hidden, "Retry revealed the content while the server is still down");
+
+  // The server comes back: Retry reloads the page, the box clears and the
+  // tab content returns. (The box was re-rendered by the first Retry, so the
+  // button is found again.)
+  w.api = async (method, p) => {
+    if (p === "/api/usage") return { ok: true, status: 200, data: usage };
+    if (p === "/api/updates") return { ok: true, status: 200, data: { updates: [] } };
+    return { ok: false, status: 500, data: { error: "unexpected " + p } };
+  };
+  [...deadRoot.querySelectorAll("button")].find((b) => b.textContent === "Retry").click();
+  await new Promise((ok) => setTimeout(ok, 20));
+  check(!deadRoot.querySelector(".notice.bad"), "the box did not clear after a successful Retry: " + deadRoot.textContent);
+  check(!deadBody.hidden && /Overview/.test(deadBody.textContent), "the tab content did not return after Retry: " + deadBody.textContent);
 
   // A follow-up failure with a different reason folds into the same box as a
   // compact line, without its own Retry button.
@@ -150,6 +167,7 @@ w.api = async (method, p) => {
   check(boxes.length === 1, "a different-reason failure stacked a second box: " + boxes.length);
   check(/Also could not load updates\./.test(diffRoot.textContent), "the different-reason failure is not a compact line: " + diffRoot.textContent);
   check([...diffRoot.querySelectorAll("button")].filter((b) => b.textContent === "Retry").length === 1, "the compact line grew its own Retry");
+  check(diffRoot.querySelector(".panel-body").hidden, "the content shows under a boxed error");
 
   console.log("settings-shell.test.js: " + n + " checks passed");
   process.exit(0);

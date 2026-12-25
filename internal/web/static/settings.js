@@ -133,18 +133,21 @@ async function settingsView(root, tabId, sub) {
   const body = h("div", { class: "panel-body" }, h("p", { class: "loading" }, "Loading…"));
   // The page's single load-error slot (docs/design-language.md): every failed
   // load on this page reports into it, so a dead server never stacks boxes.
+  // While the box shows it replaces the content below it — the updates banner
+  // and the tab body stay hidden, so no half-rendered tab appears under it.
   const errSlot = h("div", { class: "err-slot" });
   // Pages with raw data offer a quiet Technical toggle in the page head instead
   // of a second tab strip: it swaps the tab's content for the read-only JSON.
   let technical = false;
   let cleanup = null;
   const updates = h("div", { class: "update-slot" });
-  // runBuild runs one build attempt: it registers the error slot and its
-  // reload (the whole page), runs the build, reports a throw into the slot,
+  // runBuild runs one build attempt: it registers the error slot, its reload
+  // (the whole page) and the content the error box replaces (the updates
+  // banner and the tab body), runs the build, reports a throw into the slot,
   // and then checks for updates — sequenced after the build so the tab's own
   // failure claims the slot first and the updates check cannot stack a box.
   const runBuild = async (build, reload) => {
-    setSettingsErrorSlot(errSlot, reload);
+    setSettingsErrorSlot(errSlot, reload, [updates, body]);
     try { cleanup = await build(); } catch (e) {
       body.replaceChildren();
       settingsLoadError("this page", (e && e.message) || "Unknown error.");

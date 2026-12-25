@@ -266,23 +266,25 @@ w.confirmDialog = async (title) => { confirmTitle = title; return true; };
   check(!tplSection.querySelector('[role="alert"]') && newToasts(seen9).some((t) => /Template deleted/.test(t)), "the next successful delete clears the earlier error");
   check(tplSection.querySelectorAll("tbody tr").length === 0 && /No card templates/.test(text(tplSection)) && tplHead.querySelector(".count").hidden, "deleting the last template shows the empty state and hides the count");
 
-  // A failed templates fetch reports into the page's single error slot and
-  // leaves the limits form and the clean-up card alone.
+  // A failed templates fetch reports into the page's single error slot, and
+  // the box replaces the content below it: the tab body hides, so no
+  // half-rendered page shows under the error.
   tplReply = { ok: false, status: 500, data: { error: "templates down" } };
   const b10 = box(), slot10 = box();
-  w.setSettingsErrorSlot(slot10, async () => {});
+  w.setSettingsErrorSlot(slot10, async () => {}, b10);
   await w.advancedTab(b10);
-  check(b10.querySelector("form") && /Tasks at the same time/.test(text(b10)) && /Data from deleted chats/.test(text(b10)), "a failed templates fetch leaves the limits form and the clean-up card");
+  check(b10.hidden, "the tab content still shows under the error box");
+  check(b10.querySelector("form") && /Tasks at the same time/.test(text(b10)) && /Data from deleted chats/.test(text(b10)), "a failed templates fetch leaves the limits form and the clean-up card rendered");
   check(/Could not load the card templates/.test(text(slot10)) && /templates down/.test(text(slot10)), "the templates failure is reported in the page's error slot: " + text(slot10));
   check(!/Could not load/.test(text(b10)), "the tab rendered its own error box: " + text(b10));
 
-  // A failed limits fetch reports into the same slot and leaves the templates
-  // section alone.
+  // A failed limits fetch reports into the same slot and hides the content too.
   tplReply = { ok: true, status: 200, data: { templates: [{ name: "Invoice", description: "Shows an invoice.", height: 400, fields: ["total"], updated_at: "" }] } };
   limReply = { ok: false, status: 500, data: { error: "limits down" } };
   const b11 = box(), slot11 = box();
-  w.setSettingsErrorSlot(slot11, async () => {});
+  w.setSettingsErrorSlot(slot11, async () => {}, b11);
   await w.advancedTab(b11);
+  check(b11.hidden, "the tab content still shows under the limits error box");
   check(/Could not load the safety limits/.test(text(slot11)) && /limits down/.test(text(slot11)) && !b11.querySelector("form"), "a failed limits fetch is reported in the error slot and shows no form");
   check(b11.querySelectorAll("button[aria-haspopup=menu]").length === 1 && /Invoice/.test(text(b11)) && /Data from deleted chats/.test(text(b11)),
     "the templates section and the clean-up card still render");

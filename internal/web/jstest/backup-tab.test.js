@@ -169,14 +169,15 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   const reload = async () => {
     reloaded++;
     failList = false;
-    w.setSettingsErrorSlot(errSlot, reload); // the shell re-registers (and clears) on every build
+    w.setSettingsErrorSlot(errSlot, reload, box2); // the shell re-registers (and clears) on every build
     await w.backupTab(box2);
   };
-  w.setSettingsErrorSlot(errSlot, reload);
+  w.setSettingsErrorSlot(errSlot, reload, box2);
   await w.backupTab(box2);
   const notice = errSlot.querySelector(".notice.bad");
   must(notice, "no load-failure notice in the error slot: " + errSlot.textContent);
   must(!box2.querySelector(".notice.bad"), "the tab rendered its own error box: " + box2.textContent);
+  must(box2.hidden, "the tab content still shows under the error box");
   must(notice.getAttribute("role") === "alert", "notice is not an alert");
   must(notice.querySelector("strong") && notice.querySelector("strong").textContent === "Could not load backups.",
     "subject wrong: " + notice.textContent);
@@ -189,6 +190,7 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   await wait();
   must(reloaded === 1, "Retry did not reload the page, reloaded = " + reloaded);
   must(!errSlot.querySelector(".notice.bad"), "Retry did not clear the notice: " + errSlot.textContent);
+  must(!box2.hidden, "Retry did not reveal the tab content");
   must(box2.querySelectorAll("tbody tr").length === 2, "the list did not redraw after Retry: " + box2.textContent);
 
   console.log("backup-tab.test.js: passed");

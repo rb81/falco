@@ -100,37 +100,56 @@ function keyDialog(name, canClear, hint) {
 }
 
 // Settings pages show ONE load-failure box per page (docs/design-language.md,
-// "Settings pages: one error box per page"). The shell registers the slot and
-// the page reload with setSettingsErrorSlot; tabs report failures with
-// settingsLoadError instead of rendering their own notices, so a dead server
-// never stacks boxes.
+// "Settings pages: one error box per page"). The shell registers the slot, the
+// page reload and the content the box replaces with setSettingsErrorSlot; tabs
+// report failures with settingsLoadError instead of rendering their own
+// notices, so a dead server never stacks boxes.
 let settingsErrSlot = null;
 let settingsErrWhat = "";
 let settingsErrReason = "";
 let settingsReload = null;
+let settingsErrContent = null;
 
-// setSettingsErrorSlot registers the page's error slot and its reload
-// (re-running the tab build), clearing both for a new attempt.
-function setSettingsErrorSlot(slot, reload) {
+// setSettingsErrorSlot registers the page's error slot, its reload (re-running
+// the tab build) and the content hidden while the box shows (one element or an
+// array), clearing the slot and revealing the content for a new attempt.
+function setSettingsErrorSlot(slot, reload, content) {
   settingsErrSlot = slot;
   settingsErrWhat = "";
   settingsErrReason = "";
   settingsReload = reload;
+  settingsErrContent = content || null;
   slot.replaceChildren();
+  showSettingsContent();
 }
 
 // clearSettingsErrorSlot detaches the slot when the settings view closes.
 function clearSettingsErrorSlot() {
   settingsErrSlot = null;
   settingsReload = null;
+  settingsErrContent = null;
+}
+
+// showSettingsContent reveals the content hidden behind the error box.
+function showSettingsContent() {
+  if (!settingsErrContent) return;
+  for (const el of [settingsErrContent].flat()) el.hidden = false;
+}
+
+// hideSettingsContent hides the page content below the error box. The box
+// replaces the page, so a half-rendered tab — a form with no data, an empty
+// section — never shows under it (docs/design-language.md).
+function hideSettingsContent() {
+  if (!settingsErrContent) return;
+  for (const el of [settingsErrContent].flat()) el.hidden = true;
 }
 
 // settingsLoadError reports a failed load into the page's single error slot.
 // The first failure renders the full notice — subject, reason, and a Retry
-// that reloads the whole page. A later failure with the same reason is
-// ignored; one with a different reason is appended as a compact line without
-// a button. Without a registered slot (tabs built outside the shell, as in
-// tests) it does nothing.
+// that reloads the whole page — and hides the page content below the box. A
+// later failure with the same reason is ignored; one with a different reason
+// is appended as a compact line without a button. Without a registered slot
+// (tabs built outside the shell, as in tests) it does nothing.
 function settingsLoadError(what, reason) {
   if (!settingsErrSlot) return;
   let box = settingsErrSlot.firstChild;
@@ -144,6 +163,7 @@ function settingsLoadError(what, reason) {
     settingsErrSlot.replaceChildren(h("div", { class: "notice bad", role: "alert" },
       h("div", {}, h("strong", {}, "Could not load " + what + "."), h("p", {}, reason)),
       h("div", { class: "row" }, retry)));
+    hideSettingsContent();
     return;
   }
   if (reason === settingsErrReason) return;
@@ -157,12 +177,14 @@ function settingsLoadError(what, reason) {
 
 // settingsLoadClear clears the page's error slot after the subject it names
 // loads successfully (a refresh that recovers), but only when that subject
-// heads the slot; a slot headed by another subject keeps its notice.
+// heads the slot; a slot headed by another subject keeps its notice. Clearing
+// reveals the page content again.
 function settingsLoadClear(what) {
   if (!settingsErrSlot || settingsErrWhat !== what) return;
   settingsErrSlot.replaceChildren();
   settingsErrWhat = "";
   settingsErrReason = "";
+  showSettingsContent();
 }
 
 // loadOr fetches one GET and answers its data. On failure it clears the box
