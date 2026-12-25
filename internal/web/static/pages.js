@@ -19,7 +19,7 @@
 // one sentence; the rest of the explanation lives in section hints and empty
 // states.
 const PAGES = {
-  review: { title: "Review", lede: "Everything waiting for your approval, in one list: messages, contact changes, Library files, calendar invites and memories.", sections: ["review"] },
+  review: { title: "Review", lede: "Everything waiting for your approval, in one list: messages, contact changes, Library files, calendar invites, memories and web addresses.", sections: ["review"] },
   contacts: { title: "Contacts", lede: "Your people and how to reach them; the agent can only message approved addresses.", sections: ["contacts"] },
   timers: { title: "Timers", lede: "Reminders and actions the agent has scheduled, such as sending a message later.", sections: ["timers"] },
 };
@@ -245,6 +245,34 @@ function calendarInviteCard(a, onChange, onLater) {
   return el;
 }
 
+// readingApprovalCard is the approval request for one web address the agent
+// asked to read. Approving can cover exactly this page or the whole site; the
+// page scope is the smaller grant and stays the primary action. It is used in
+// the approval dialog and on the Review page like the other decision cards.
+function readingApprovalCard(q, onChange, onLater) {
+  const decide = (call, okText) => async () => onChange(await runDecision(el, call, okText));
+  const host = (() => { try { return new URL(q.url).host; } catch (e) { return q.host || q.url; } })();
+  const el = card({
+    title: "Read a web page",
+    status: pill("Needs your approval", "warn"),
+    body: [
+      h("dl", { class: "facts" },
+        h("dt", {}, "Address"), h("dd", {}, q.url)),
+      h("p", { class: "hint" }, "The agent asked to read this address. Approving this page allows exactly this address, query included; approving the whole site allows any page on " + host + ". You can revoke either later in Settings, Web reading."),
+    ],
+    foot: [
+      button("Reject", decide(() => api("POST", "/api/reading-requests/" + q.id + "/decide", { decision: "rejected" }), "Rejected."), "ghost danger"),
+      h("span", { class: "spacer" }),
+      onLater ? button("Decide later", onLater, "ghost") : null,
+      button("Approve whole site", decide(() => api("POST", "/api/reading-requests/" + q.id + "/decide", { decision: "approved", scope: "host" }), "Approved. The agent can read any page on " + host + "."), "ghost"),
+      button("Approve this page", decide(() => api("POST", "/api/reading-requests/" + q.id + "/decide", { decision: "approved", scope: "page" }), "Approved. The agent can read this page."), "primary"),
+    ],
+    cls: "approval",
+  });
+  el.setAttribute("aria-label", "Approval request: read " + q.url);
+  return el;
+}
+
 // libraryDeleteCard is the approval request for a change the agent wants to
 // make to a Library file it did not add: deleting it or replacing its text. It
 // is used in the approval dialog like contactChangeCard.
@@ -402,13 +430,14 @@ function coreSections(box, which, actions) {
   // approval kind so the flat list shows them all in one table.
   const loaders = {
     review: async () => {
-      const [held, quar, changes, deletions, invites, memories, guard, receipts] = await Promise.all([
+      const [held, quar, changes, deletions, invites, memories, readingReq, guard, receipts] = await Promise.all([
         load("/api/channel-messages?status=held"),
         load("/api/channel-messages?status=quarantined"),
         load("/api/contact-changes?status=pending"),
         load("/api/library-deletions?status=pending"),
         load("/api/calendar-invites"),
         load("/api/memory?status=pending&offset=0"),
+        load("/api/reading-requests"),
         load("/api/models"),
         load("/api/approval-receipts?limit=100"),
       ]);
@@ -420,6 +449,7 @@ function coreSections(box, which, actions) {
         deletions: deletions ? deletions.requests || [] : [],
         invites: invites ? invites.invites || [] : [],
         memories: memories ? memories.memories || [] : [],
+        reading: readingReq ? readingReq.requests || [] : [],
         receipts: receipts ? receipts.receipts || [] : [],
         noGuardian: !!(guard && guard.roles && !guard.roles.guardian),
       };
@@ -525,6 +555,13 @@ function coreSections(box, which, actions) {
       created: m.created_at,
       open: () => openMessage("Approval needed", (ch, lat) => memoryApprovalCard(m, ch, lat)),
     }));
+    (d.reading || []).forEach((q) => rows.push({
+      typeLabel: "Web", typeKind: "info",
+      title: "Read a web page",
+      detail: q.url,
+      created: q.created_at,
+      open: () => openMessage("Approval needed", (ch, lat) => readingApprovalCard(q, ch, lat)),
+    }));
     rows.sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
 
     const warn = d.noGuardian && d.quar.length
@@ -533,7 +570,7 @@ function coreSections(box, which, actions) {
     if (!rows.length) {
       return h("div", { class: "stack" }, warn,
         emptyBox("review", "Nothing is waiting for you",
-          "When the agent needs your approval — a message to a new contact, a contact change, a Library file, a calendar invite or a memory — it waits here."),
+          "When the agent needs your approval — a message to a new contact, a contact change, a Library file, a calendar invite, a memory or a web address — it waits here."),
         decidedSection(d.receipts));
     }
     const table = dataTable([
@@ -547,7 +584,7 @@ function coreSections(box, which, actions) {
 
   // RECEIPT_KIND and RECEIPT_DECISION give the stored receipt values human
   // words, and RECEIPT_ASKER says who asked for the approval.
-  const RECEIPT_KIND = { message: "Message", quarantine: "Quarantined", contact: "Contact", library: "Library", calendar: "Calendar", memory: "Memory" };
+  const RECEIPT_KIND = { message: "Message", quarantine: "Quarantined", contact: "Contact", library: "Library", calendar: "Calendar", memory: "Memory", reading: "Web" };
   const RECEIPT_DECISION = { approved: "Approved", rejected: "Rejected", discarded: "Discarded", deleted: "Deleted", superseded: "Superseded" };
   const RECEIPT_ASKER = { agent: "Asked by the agent", guardian: "Flagged by the guardian" };
 

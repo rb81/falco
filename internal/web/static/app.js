@@ -290,6 +290,7 @@ const offeredChanges = new Set();
 const offeredDeletions = new Set();
 const offeredInvites = new Set();
 const offeredMemories = new Set();
+const offeredReading = new Set();
 let askingApproval = false;
 
 // offerApprovals opens a carousel dialog over whatever page is showing when
@@ -304,24 +305,27 @@ async function offerApprovals() {
   if (askingApproval || document.hidden || document.querySelector("dialog[open]")) return;
   askingApproval = true;
   try {
-    const [r, cr, lr, ir, mr] = await Promise.all([
+    const [r, cr, lr, ir, mr, rr] = await Promise.all([
       api("GET", "/api/channel-messages?status=held"),
       api("GET", "/api/contact-changes?status=pending"),
       api("GET", "/api/library-deletions?status=pending"),
       api("GET", "/api/calendar-invites"),
       api("GET", "/api/memory?status=pending&offset=0"),
+      api("GET", "/api/reading-requests"),
     ]);
     const fresh = r.ok ? (r.data.messages || []).filter((m) => !offeredApprovals.has(m.id)) : [];
     const freshChanges = cr.ok ? (cr.data.changes || []).filter((c) => !offeredChanges.has(c.id)) : [];
     const freshDeletions = lr.ok ? (lr.data.requests || []).filter((d) => !offeredDeletions.has(d.id)) : [];
     const freshInvites = ir.ok ? (ir.data.invites || []).filter((a) => !offeredInvites.has(a.id)) : [];
     const freshMemories = mr.ok ? (mr.data.memories || []).filter((m) => !offeredMemories.has(m.id)) : [];
-    if (!(fresh.length + freshChanges.length + freshDeletions.length + freshInvites.length + freshMemories.length) || document.querySelector("dialog[open]")) return;
+    const freshReading = rr.ok ? (rr.data.requests || []).filter((q) => !offeredReading.has(q.id)) : [];
+    if (!(fresh.length + freshChanges.length + freshDeletions.length + freshInvites.length + freshMemories.length + freshReading.length) || document.querySelector("dialog[open]")) return;
     fresh.forEach((m) => offeredApprovals.add(m.id));
     freshChanges.forEach((c) => offeredChanges.add(c.id));
     freshDeletions.forEach((d) => offeredDeletions.add(d.id));
     freshInvites.forEach((a) => offeredInvites.add(a.id));
     freshMemories.forEach((m) => offeredMemories.add(m.id));
+    freshReading.forEach((q) => offeredReading.add(q.id));
 
     // Each queue entry builds its card; make receives the decision and
     // decide-later callbacks the carousel wires to advance.
@@ -331,6 +335,7 @@ async function offerApprovals() {
       ...freshDeletions.map((d) => ({ make: (ch, later) => libraryDeleteCard(d, ch, later) })),
       ...freshInvites.map((a) => ({ make: (ch, later) => calendarInviteCard(a, ch, later) })),
       ...freshMemories.map((m) => ({ make: (ch, later) => memoryApprovalCard(m, ch, later) })),
+      ...freshReading.map((q) => ({ make: (ch, later) => readingApprovalCard(q, ch, later) })),
     ];
 
     await openDialog("Approval needed", (close) => {
@@ -394,7 +399,7 @@ const Activity = {
       if (this.total) link.append(navCount(this.total, "running", false));
     }
     const rv = r.data.review || {};
-    const waiting = (rv.held || 0) + (rv.quarantined || 0) + (rv.contact_changes || 0) + (rv.library_deletes || 0) + (rv.calendar_invites || 0) + (rv.memory_pending || 0);
+    const waiting = (rv.held || 0) + (rv.quarantined || 0) + (rv.contact_changes || 0) + (rv.library_deletes || 0) + (rv.calendar_invites || 0) + (rv.memory_pending || 0) + (rv.reading_requests || 0);
     const rl = document.querySelector('#rail-links a[data-id="review"]');
     if (rl) {
       rl.querySelector(".nav-count")?.remove();

@@ -473,10 +473,16 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			memoryPending = counts[memory.Pending]
 		}
 	}
+	readingRequests := 0
+	if s.d.Reading != nil {
+		if list, err := s.d.Reading.PendingRequests(r.Context()); err == nil {
+			readingRequests = len(list)
+		}
+	}
 	_, orchErr := s.d.Config.GetRole(r.Context(), appconfig.RoleOrchestrator)
 	_, workerErr := s.d.Config.GetRole(r.Context(), appconfig.RoleWorker)
 	s.json(w, http.StatusOK, map[string]any{
-		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined, "contact_changes": contactChanges, "library_deletes": libraryDeletes, "calendar_invites": calendarInvites, "memory_pending": memoryPending}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
+		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined, "contact_changes": contactChanges, "library_deletes": libraryDeletes, "calendar_invites": calendarInvites, "memory_pending": memoryPending, "reading_requests": readingRequests}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
 		"orchestrator_configured": orchErr == nil, "worker_configured": workerErr == nil,
 	})
 }
