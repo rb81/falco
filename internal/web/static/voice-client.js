@@ -14,7 +14,10 @@ const voiceFrames = new Map(); // plugin id -> voiceFrame, kept while the page i
 // voiceFrame returns the (cached) sandboxed frame of a voice plugin. The frame
 // is loaded from the host page of that plugin; sandbox "allow-scripts" without
 // "allow-same-origin" gives it an opaque origin, so it has no cookies, storage
-// or access to the page or the API.
+// or access to the page or the API. Any load after the first means the frame
+// navigated to another document, so it is destroyed: the new document would
+// otherwise inherit the frame's trusted identity and keep receiving pushed
+// microphone audio.
 function voiceFrame(pluginId, kind) {
   const have = voiceFrames.get(pluginId);
   if (have) return have;
@@ -26,6 +29,8 @@ function voiceFrame(pluginId, kind) {
   el.hidden = true;
   const pending = new Map(); // job id -> {ok, fail, progress, audio, timer}
   let nextId = 0;
+  let loads = 0; // load events seen; the first is the host page itself
+  let dead = false;
   let helloOK, helloFail;
   const hello = new Promise((ok, fail) => { helloOK = ok; helloFail = fail; });
   hello.catch(() => {});
@@ -57,8 +62,19 @@ function voiceFrame(pluginId, kind) {
     if (err) j.fail(err); else j.ok(value);
   }
 
+  // onLoad treats any load after the first as the frame navigating to another
+  // document. The host page is gone, so the frame is destroyed and every
+  // waiting call fails rather than talking to the new document.
+  function onLoad() {
+    if (++loads === 1) return;
+    helloFail(new Error("the voice engine navigated away"));
+    for (const id of [...pending.keys()]) finish(id, null, new Error("the voice engine navigated away"));
+    api.destroy();
+  }
+
   // call sends one request and resolves when the frame answers it.
   async function call(msg, ms, handlers, transfer) {
+    if (dead) throw new Error("the voice engine is gone");
     await Promise.race([hello, new Promise((_, no) => setTimeout(() => no(new Error("the voice engine did not start")), VOICE_TIMEOUT.hello))]);
     const id = ++nextId;
     const checked = VoiceProtocol.toFrame({ ...msg, id });
@@ -71,6 +87,7 @@ function voiceFrame(pluginId, kind) {
   }
 
   window.addEventListener("message", onMessage);
+  el.addEventListener("load", onLoad);
   el.src = "/voice/host/" + encodeURIComponent(pluginId);
   document.body.append(el);
   setTimeout(() => helloFail(new Error("the voice engine did not start")), VOICE_TIMEOUT.hello);
@@ -88,7 +105,7 @@ function voiceFrame(pluginId, kind) {
       for (const id of [...pending.keys()]) finish(id, null, new Error("cancelled"));
     },
     // destroy removes the frame.
-    destroy: () => { window.removeEventListener("message", onMessage); el.remove(); voiceFrames.delete(pluginId); },
+    destroy: () => { dead = true; window.removeEventListener("message", onMessage); el.removeEventListener("load", onLoad); el.remove(); voiceFrames.delete(pluginId); },
   };
   voiceFrames.set(pluginId, api);
   return api;

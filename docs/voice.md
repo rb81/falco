@@ -140,7 +140,11 @@ version, no audio or text of yours.
   (`voice-protocol.js`). Each side checks message source (the parent window,
   or the frame's own window with origin `"null"`), type, id, field types and
   sizes, and passes on a clean copy. Audio is transferred as `Float32Array` PCM
-  (bounded). Unknown messages are dropped.
+  (bounded). Unknown messages are dropped. The parent also watches the frame's
+  load event: any load after the first means the frame navigated to another
+  document, so the parent destroys the frame, fails every waiting call and
+  stops listening — navigated content cannot inherit the frame's trusted
+  identity or keep receiving pushed microphone audio.
 - The page needs `microphone=(self)`. Audio is recorded in the page, resampled to
   16 kHz mono, sent to the frame and never leaves the device.
 
