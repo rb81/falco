@@ -432,3 +432,23 @@ async function busy(btn, label, action) {
   btn.textContent = label;
   try { return await action(); } finally { btn.disabled = false; btn.textContent = old; }
 }
+
+// loadErrorNotice builds the one standard notice for a failed load (rule:
+// docs/design-language.md, "Load failures"): a bold "Could not load <what>."
+// subject, the reason on its own line, and a small Retry inside the box, so
+// the spacing always comes from the notice itself. onRetry re-runs the load;
+// the button disables while it runs and the caller redraws on success; without
+// onRetry no button is shown. Where
+// the last good content is still on screen, the caller places this notice
+// above it instead of replacing it.
+function loadErrorNotice(what, reason, onRetry) {
+  const kids = [h("div", {}, h("strong", {}, "Could not load " + what + "."), h("p", {}, reason))];
+  if (onRetry) {
+    const retry = button("Retry", async () => {
+      retry.disabled = true;
+      try { await onRetry(); } finally { retry.disabled = false; }
+    }, "small");
+    kids.push(h("div", { class: "row" }, retry));
+  }
+  return h("div", { class: "notice bad", role: "alert" }, kids);
+}

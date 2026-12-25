@@ -328,7 +328,7 @@ function memoryApprovalCard(m, onChange, onLater) {
 // toast alone.
 async function memorySettingsTab(box) {
   const r = await api("GET", "/api/memory?status=active");
-  if (!r.ok) { box.replaceChildren(errorNote(errMsg(r))); return; }
+  if (!r.ok) { box.replaceChildren(loadErrorNotice("the memory settings", errMsg(r), () => memorySettingsTab(box))); return; }
   const d = r.data;
   const out = slotEl();
   const save = (enabled, n) => api("PUT", "/api/memory/settings", { enabled, suggestions: n });
@@ -431,7 +431,7 @@ async function memoryView(root, id, sub) {
     const waiting = status === "pending" ? Promise.resolve(null)
       : api("GET", "/api/memory?" + new URLSearchParams({ status: "pending", offset: "0" }).toString());
     const [r, pr] = await Promise.all([api("GET", "/api/memory?" + new URLSearchParams({ status, q: words, offset: String(offset) }).toString()), waiting]);
-    if (!r.ok) { box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+    if (!r.ok) { box.replaceChildren(loadErrorNotice("memories", errMsg(r), load)); return; }
     const list = r.data.memories || [];
     list.forEach(memoryCached);
     if (!list.length && offset > 0) { offset = Math.max(0, offset - MEMORY_PAGE); return load(); }
@@ -440,7 +440,7 @@ async function memoryView(root, id, sub) {
     const above = [];
     if (pr) {
       if (!pr.ok) {
-        above.push(h("p", { class: "notice bad", role: "alert" }, errMsg(pr)), button("Retry", load, "small ghost"));
+        above.push(loadErrorNotice("waiting memories", errMsg(pr), load));
       } else {
         const pending = pr.data.memories || [];
         pending.forEach(memoryCached);

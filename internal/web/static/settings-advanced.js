@@ -29,8 +29,8 @@ const LIMIT_GROUPS = [
 async function advancedTab(box) {
   const [limits, templates] = await Promise.all([api("GET", "/api/settings/runtime"), api("GET", "/api/card-templates")]);
   fill(box, h("div", { class: "stack-lg" },
-    limits.ok ? limitsForm(limits.data) : errorNote("Could not load the safety limits. " + errMsg(limits)),
-    cardTemplatesSection(templates),
+    limits.ok ? limitsForm(limits.data) : loadErrorNotice("the safety limits", errMsg(limits), () => advancedTab(box)),
+    cardTemplatesSection(templates, () => advancedTab(box)),
     await leftoverCard()));
 }
 
@@ -82,7 +82,7 @@ function limitsForm(d) {
 // date, no usage count and no template HTML — so the table shows exactly
 // those, and nothing it cannot know. A failed fetch shows an inline error and
 // leaves the other sections alone.
-function cardTemplatesSection(reply) {
+function cardTemplatesSection(reply, reload) {
   const out = slotEl();
   const list = h("div", {});
   const head = sectionHead("Card templates", "Layouts the assistant saved for showing data as cards. Deleting one does not change cards already shown.");
@@ -94,7 +94,7 @@ function cardTemplatesSection(reply) {
   const draw = () => {
     count.hidden = templates.length === 0;
     fill(count, String(templates.length), h("span", { class: "sr-only" }, templates.length === 1 ? " template" : " templates"));
-    if (!reply.ok) { fill(list, errorNote("Could not load the card templates. " + errMsg(reply))); return; }
+    if (!reply.ok) { fill(list, loadErrorNotice("the card templates", errMsg(reply), reload)); return; }
     fill(list, templates.length ? dataTable([
       { label: "Name", cls: "main", cell: (t) => [t.name, t.description ? h("span", { class: "sub" }, t.description) : null] },
       { label: "Updated", cell: (t) => (t.updated_at ? relTime(t.updated_at) : "–") },
@@ -138,7 +138,7 @@ async function leftoverCard() {
   const count = async () => {
     const r = await api("GET", "/api/deletions/leftover");
     if (r.ok) show(r.data.chats);
-    else { btn.disabled = true; setSlot(out, errorNote("Could not check for leftover data. " + errMsg(r))); }
+    else { btn.disabled = true; setSlot(out, loadErrorNotice("the leftover data count", errMsg(r), count)); }
   };
 
   const pollFailed = (job, message) => {

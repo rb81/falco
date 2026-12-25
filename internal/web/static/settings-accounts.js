@@ -36,7 +36,7 @@ function enumWords(v) {
 // carries a failed reload and sits at the top of either page.
 async function accountsSession(box, cfg) {
   const S = { cfg, data: null, notes: cfg.notices || [], gone: false, onChange: () => {}, pageNote: slotEl() };
-  const d = await loadOr(box, cfg.url);
+  const d = await loadOr(box, cfg.url, () => accountsSession(box, cfg));
   if (!d) return null;
   S.data = d;
 
@@ -47,9 +47,7 @@ async function accountsSession(box, cfg) {
     const [r, n] = await Promise.all([api("GET", cfg.url), adapterNotices(cfg.id)]);
     if (S.gone) return;
     if (!r.ok) {
-      setSlot(S.pageNote, h("div", { class: "notice bad", role: "alert" },
-        h("div", {}, h("strong", {}, "Could not refresh the list"), h("p", {}, errMsg(r))),
-        h("div", { class: "row" }, button("Retry", refresh, "small"))));
+      setSlot(S.pageNote, loadErrorNotice("the list", errMsg(r), refresh));
       return;
     }
     S.data = r.data;

@@ -47,7 +47,7 @@ function voiceStatusPill(p) {
 // services table. The table updates in place while a download runs; the card's
 // controls are never rebuilt by polling, so unsaved choices survive it.
 async function voiceTab(box) {
-  const first = await loadOr(box, "/api/voice");
+  const first = await loadOr(box, "/api/voice", () => voiceTab(box));
   if (!first) return;
   if (!first.available) { box.replaceChildren(emptyCard("wave", "Voice is not available", "This build of Falco has no voice support.")); return; }
   let latest = first;
@@ -172,7 +172,7 @@ async function voiceTab(box) {
       const r = await api("GET", "/api/voice/plugins/" + encodeURIComponent(t.id) + "/voices?search=" + encodeURIComponent(search.value.trim()));
       if (mine !== searchSeq) return;
       if (!accountVoices() || accountVoices().id !== t.id) { setSlot(voiceNote); return; }
-      if (!r.ok) { voice.setOptions(keep ? [{ value: keep, label: "Current voice" }] : []); setSlot(voiceNote, errorNote("Could not load your voices: " + errMsg(r))); return; }
+      if (!r.ok) { voice.setOptions(keep ? [{ value: keep, label: "Current voice" }] : []); setSlot(voiceNote, loadErrorNotice("your voices", errMsg(r), findVoices)); return; }
       const list = (r.data.voices || []).map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") }));
       const found = list.length;
       if (keep && !list.some((o) => o.value === keep)) list.unshift({ value: keep, label: ((voicesOf(t.id).find((o) => o.value === keep) || { label: "Current voice" }).label) + " (saved choice)" });

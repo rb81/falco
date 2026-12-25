@@ -135,7 +135,7 @@ function failReport(r) {
 async function modelsTab(box) {
   let models = null;
   const render = async () => {
-    const m = await loadOr(box, "/api/models");
+    const m = await loadOr(box, "/api/models", render);
     if (!m) return;
     models = m;
     if (!(m.providers || []).some((p) => p.enabled)) {

@@ -14,15 +14,14 @@
 function scheduleCard(d, out) {
   let interval = d.interval || "daily";
   const enabledSwitch = switchEl("Scheduled backups", d.enabled, null, ["Off", "On"]);
-  const intervalSel = select([{ value: "daily", label: "Daily" }, { value: "weekly", label: "Weekly" }], interval, (v) => { interval = v; }, "Interval");
-  const retention = input("number", String(d.retention || 7), { min: "1", max: "100", step: "1", inputmode: "numeric" });
+  const intervalSel = select([{ value: "daily", label: "Daily" }, { value: "weekly", label: "Weekly" }], interval, (v) => { interval = v; }, "Interval");  const retention = input("number", String(d.retention || 7), { min: "1", max: "100", step: "1", inputmode: "numeric" });
   const pass = input("password", "", { autocomplete: "new-password", placeholder: d.passphrase_set ? "Leave empty to keep the saved passphrase" : "" });
   const save = h("button", { type: "submit", class: "btn primary" }, "Save schedule");
   const form = h("form", {}, card({ title: "Scheduled backups",
     help: "Automatic encrypted backups of this data directory. The passphrase is kept in an owner-only file on this machine so backups can run on their own; it is never stored in the database. Changing it leaves older archives on the old passphrase.",
     body: [out,
       settingRow("Automatic backups", "Run a backup on a schedule and keep the newest archives.", enabledSwitch.el),
-      field("Interval", intervalSel, { help: "How often a scheduled backup runs. Switching on runs the first one within a minute." }),
+      field("Interval", intervalSel.el, { help: "How often a scheduled backup runs. Switching on runs the first one within a minute." }),
       field("Keep", retention, { help: "How many scheduled archives are kept. Older ones are purged only after a new one has verified." }),
       field("Passphrase", pass, { help: d.passphrase_set ? "A passphrase is saved. Enter a new one to change it; older archives keep the old passphrase." : "Required to switch on. At least 12 characters." })],
     foot: [save] }));
@@ -86,14 +85,15 @@ function restoreCard(backups, out, onStaged) {
   let picked = options.length ? options[0].value : "";
   const archiveSel = options.length
     ? select(options, picked, (v) => { picked = v; }, "Archive")
-    : h("p", { class: "hint" }, "No stored archives — upload one below.");
+    : null;
+  const archiveControl = archiveSel ? archiveSel.el : h("p", { class: "hint" }, "No stored archives — upload one below.");
   const file = input("file", "", { accept: ".falco-backup" });
   const pass = input("password", "", { autocomplete: "off" });
   const stage = h("button", { type: "submit", class: "btn primary" }, "Stage restore");
   const form = h("form", {}, card({ title: "Restore from a backup",
     help: "Restoring replaces this data directory with the archive's contents at the next start. The current data is kept as a rollback copy next to it, so a restore can be undone by hand. The archive is verified before anything is staged.",
     body: [out,
-      field("Stored archive", archiveSel, { help: "Pick one of the archives listed below." }),
+      field("Stored archive", archiveControl, { help: "Pick one of the archives listed below." }),
       field("Or upload an archive", file, { help: "For recovering onto a fresh installation. A chosen file wins over the stored archive." }),
       field("Passphrase", pass, { help: "The passphrase the archive was created with." })],
     foot: [stage] }));
@@ -134,6 +134,7 @@ async function backupTab(box) {
   let backups = [];
   let loadFailed = null;
   let restoreState = { staged: false };
+  let restoreFailed = "";
 
   const head = sectionHead("Backups", "Encrypted archives of this data directory. One-time backups expire after 7 days.");
   const count = h("span", { class: "count" });
@@ -143,7 +144,7 @@ async function backupTab(box) {
   const drawList = () => {
     count.hidden = backups.length === 0 && !loadFailed;
     fill(count, String(backups.length), h("span", { class: "sr-only" }, backups.length === 1 ? " backup" : " backups"));
-    if (loadFailed) { fill(listBox, errorNote("Could not load the backups. " + loadFailed)); return; }
+    if (loadFailed) { fill(listBox, loadErrorNotice("backups", loadFailed, refresh)); return; }
     fill(listBox, backups.length ? dataTable([
       { label: "Created", cell: (b) => [relTime(b.created), h("span", { class: "sub" }, new Date(b.created).toLocaleString())] },
       { label: "Kind", cell: (b) => pill(b.one_time ? "One-time" : "Scheduled", b.one_time ? "warn" : "ok") },
@@ -169,11 +170,19 @@ async function backupTab(box) {
   // drawRestore redraws the restore card from the current state: the staged
   // notice when a restore waits, the form otherwise.
   const drawRestore = () => {
+    if (restoreFailed) {
+      fill(restoreSlot, loadErrorNotice("the restore status", restoreFailed, async () => {
+        const r = await api("GET", "/api/backups/restore");
+        if (r.ok) { restoreFailed = ""; restoreState = r.data || { staged: false }; }
+        drawRestore();
+      }));
+      return;
+    }
     fill(restoreSlot, restoreState.staged
       ? stagedNotice(restoreState.name)
       : restoreCard(backups, restoreOut, async () => {
         const r = await api("GET", "/api/backups/restore");
-        restoreState = r.ok ? (r.data || { staged: false }) : { staged: false };
+        if (r.ok) { restoreState = r.data || { staged: false }; } else { restoreFailed = errMsg(r); }
         drawRestore();
       }));
   };
@@ -218,12 +227,20 @@ async function backupTab(box) {
     api("GET", "/api/backups/schedule"),
     api("GET", "/api/backups/restore"),
   ]);
-  const schedule = schedReply.ok
-    ? scheduleCard(schedReply.data.schedule || {}, schedOut)
-    : errorNote("Could not load the schedule. " + errMsg(schedReply));
-  if (restoreReply.ok) restoreState = restoreReply.data || { staged: false };
+  const schedSlot = h("div", {});
+  // drawSchedule redraws the schedule card; a failed fetch shows the standard
+  // notice, whose Retry fetches again.
+  const drawSchedule = (reply) => {
+    fill(schedSlot, reply.ok
+      ? scheduleCard(reply.data.schedule || {}, schedOut)
+      : loadErrorNotice("the schedule", errMsg(reply), async () => {
+        drawSchedule(await api("GET", "/api/backups/schedule"));
+      }));
+  };
+  if (restoreReply.ok) { restoreState = restoreReply.data || { staged: false }; } else { restoreFailed = errMsg(restoreReply); }
 
-  fill(box, h("div", { class: "stack-lg" }, form, schedule, restoreSlot, h("section", { class: "section" }, head, out, listBox)));
+  fill(box, h("div", { class: "stack-lg" }, form, schedSlot, restoreSlot, h("section", { class: "section" }, head, out, listBox)));
+  drawSchedule(schedReply);
   drawRestore();
   if (listReply.ok) {
     backups = listReply.data.backups || [];

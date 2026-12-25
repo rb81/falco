@@ -100,16 +100,19 @@ function keyDialog(name, canClear, hint) {
 }
 
 // loadOr fetches a path and returns data, or shows the error inside box and returns null.
-async function loadOr(box, path) {
+// loadOr fetches one GET and answers its data, or replaces the box with the
+// standard load-failure notice (docs/design-language.md) and answers null.
+// onRetry re-runs the caller's load; without it the notice shows no button.
+async function loadOr(box, path, onRetry) {
   const r = await api("GET", path);
-  if (!r.ok) { box.replaceChildren(errorNote(errMsg(r))); return null; }
+  if (!r.ok) { box.replaceChildren(loadErrorNotice("this page", errMsg(r), onRetry)); return null; }
   return r.data;
 }
 
 // rawDataTab shows a settings page's stored data as JSON for power users.
 // Secrets such as API keys are never part of it; only whether one is saved.
 async function rawDataTab(box, tab) {
-  const d = await loadOr(box, tab.raw);
+  const d = await loadOr(box, tab.raw, () => rawDataTab(box, tab));
   if (!d) return;
   box.replaceChildren(card({
     title: "Raw data",

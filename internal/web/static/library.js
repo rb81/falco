@@ -291,7 +291,7 @@ async function libraryView(root) {
   // past the end (files were removed) steps back to the last page.
   async function load() {
     const r = await api("GET", "/api/library?limit=" + LIB_PAGE + "&offset=" + page * LIB_PAGE);
-    if (!r.ok) { shown = ""; filesBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r))); return; }
+    if (!r.ok) { shown = ""; filesBox.replaceChildren(loadErrorNotice("Library files", errMsg(r), load)); return; }
     data = r.data;
     const lastPage = Math.max(Math.ceil(matching() / LIB_PAGE) - 1, 0);
     if (page > lastPage) { page = lastPage; shown = ""; return load(); }

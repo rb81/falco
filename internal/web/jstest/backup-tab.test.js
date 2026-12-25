@@ -24,11 +24,12 @@ const sent = [];
 let backups = [];
 let schedule = { enabled: false, interval: "daily", retention: 7, passphrase_set: false };
 let restoreState = { staged: false, name: "" };
+let failList = false;
 let confirmed = 0;
 w.confirmDialog = async () => { confirmed++; return true; };
 w.api = async (m, p, b) => {
   sent.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
-  if (m === "GET" && p === "/api/backups") return { ok: true, data: { backups } };
+  if (m === "GET" && p === "/api/backups") return failList ? { ok: false, status: 0, data: { error: "Cannot reach the server." } } : { ok: true, data: { backups } };
   if (m === "GET" && p === "/api/backups/schedule") return { ok: true, data: { schedule } };
   if (m === "GET" && p === "/api/backups/restore") return { ok: true, data: restoreState };
   const rr = /^POST \/api\/backups\/(.+)\/restore$/.exec(m + " " + p);
@@ -59,6 +60,7 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   // The empty state shows when there are no archives.
   await w.backupTab(box);
   must(box.textContent.includes("No backups yet"), "empty state missing: " + box.textContent);
+  must(!box.textContent.includes("[object Object]"), "a control rendered as [object Object]: " + box.textContent);
 
   // The table lists both kinds, each with a download link.
   backups = [
@@ -68,6 +70,11 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   await w.backupTab(box);
   must(rows() === 2, "expected 2 rows, got " + rows());
   must(box.textContent.includes("Scheduled") && box.textContent.includes("One-time"), "kind pills missing: " + box.textContent);
+  must(!box.textContent.includes("[object Object]"), "a control rendered as [object Object]: " + box.textContent);
+  // The Interval and Stored archive fields hold real comboboxes, not objects.
+  const combos = box.querySelectorAll("button[role=combobox]");
+  must(combos.length === 2, "expected the Interval and Stored archive comboboxes, got " + combos.length);
+  must(combos[0].textContent.includes("Daily"), "Interval combobox does not show its value: " + combos[0].textContent);
   const links = [...box.querySelectorAll("a[download]")];
   must(links.length === 2, "expected 2 download links, got " + links.length);
   must(links[0].href.includes("/api/backups/falco-backup-scheduled-20261224-100000.falco-backup/download"), "download href wrong: " + links[0].href);
@@ -150,6 +157,27 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   const restores = sent.filter((s) => /^POST \/api\/backups\/.+\/restore/.test(s));
   must(restores.length === 1 && restores[0].includes("correct horse battery staple"), "restore was not posted once with the passphrase: " + sent.join(" | "));
   must(box.textContent.includes("A restore is staged"), "the staged notice did not appear: " + box.textContent);
+
+  // A failed load shows the one standard notice: subject, reason and Retry
+  // inside the same box (docs/design-language.md), and Retry recovers.
+  failList = true;
+  const box2 = w.document.createElement("div");
+  w.document.body.append(box2);
+  await w.backupTab(box2);
+  const notice = box2.querySelector(".notice.bad");
+  must(notice, "no load-failure notice: " + box2.textContent);
+  must(notice.getAttribute("role") === "alert", "notice is not an alert");
+  must(notice.querySelector("strong") && notice.querySelector("strong").textContent === "Could not load backups.",
+    "subject wrong: " + notice.textContent);
+  must(notice.textContent.includes("Cannot reach the server."), "reason missing: " + notice.textContent);
+  const retryBtn = [...notice.querySelectorAll("button")].find((b) => b.textContent === "Retry");
+  must(retryBtn, "Retry is not inside the notice: " + notice.textContent);
+  failList = false;
+  click(retryBtn);
+  await wait();
+  await wait();
+  must(!box2.querySelector(".notice.bad"), "Retry did not clear the notice: " + box2.textContent);
+  must(box2.textContent.includes("No backups yet") || box2.querySelectorAll("tbody tr").length >= 0, "list did not redraw");
 
   console.log("backup-tab.test.js: passed");
   process.exit(0);

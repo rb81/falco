@@ -90,7 +90,7 @@ async function filesView(root) {
         const result = await api("GET", endpoint + "/browse?" + q.toString());
         if (!alive || seq !== request) return;
         if (!result.ok) {
-          folders.replaceChildren(errorNote(errMsg(result)), button("Retry", () => loadFolders(true), "small"));
+          folders.replaceChildren(loadErrorNotice("folders", errMsg(result), () => loadFolders(true)));
           if (focus) folders.focus();
           return;
         }
@@ -216,9 +216,10 @@ async function filesView(root) {
     if (!result.ok) {
       // A failed browse leaves Upload as the account allows it, not disabled.
       upload.disabled = !canUpload;
-      contents.replaceChildren(errorNote(errMsg(result)), h("div", { class: "row" },
-        button("Retry", () => browse(), "small"),
-        button("Return to root", () => { folder = ""; cursor = ""; history = []; crumbs = []; focusList = true; browse(); }, "small ghost")));
+      const failed = loadErrorNotice("files", errMsg(result), () => browse());
+      failed.querySelector(".row").append(
+        button("Return to root", () => { folder = ""; cursor = ""; history = []; crumbs = []; focusList = true; browse(); }, "small ghost"));
+      contents.replaceChildren(failed);
       return;
     }
     setSlot(notice);
@@ -289,7 +290,7 @@ async function filesView(root) {
 
   const response = await api("GET", "/api/file-accounts");
   if (gone) return () => {};
-  if (!response.ok) { error(errMsg(response)); return () => { gone = true; }; }
+  if (!response.ok) { contents.replaceChildren(loadErrorNotice("file accounts", errMsg(response), () => filesView(root))); return () => { gone = true; }; }
   accounts = (response.data["file-accounts"] || []).filter((a) => a.enabled);
   if (!accounts.length) {
     contents.replaceChildren(emptyCard("fileAccounts", "No enabled file accounts", "Add or enable an account in Settings.", h("a", { class: "btn", href: "#/settings/file-accounts" }, "File accounts")));

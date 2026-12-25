@@ -128,13 +128,13 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   click(removeItem);
   await wait();
   must(box.textContent.includes("New account"), "a failed reload blanked the list: " + box.textContent);
-  must(box.textContent.includes("Could not refresh the list") && box.textContent.includes("reload broke"),
+  must(box.textContent.includes("Could not load the list.") && box.textContent.includes("reload broke"),
     "the failed reload is not reported: " + box.textContent);
   const retry = [...box.querySelectorAll("button")].find((b) => b.textContent === "Retry");
   must(retry, "Retry missing after a failed reload");
   click(retry);
   await wait();
-  must(!box.textContent.includes("Could not refresh the list"), "Retry did not clear the notice: " + box.textContent);
+  must(!box.textContent.includes("Could not load the list."), "Retry did not clear the notice: " + box.textContent);
   console.log("file-accounts-tab.test.js: passed");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

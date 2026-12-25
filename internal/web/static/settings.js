@@ -150,6 +150,6 @@ async function settingsView(root, tabId, sub) {
     if (sub && tab.detail) cleanup = await tab.detail(body, sub);
     else if (!tab.raw) cleanup = await tab.build(body);
     else await showMain();
-  } catch (e) { body.replaceChildren(errorNote("Could not load this page. " + (e && e.message || ""))); }
+  } catch (e) { body.replaceChildren(loadErrorNotice("this page", (e && e.message) || "Unknown error.", showMain)); }
   return () => { settingsRefreshTabs = async () => {}; settingsHeadSlot = null; if (typeof cleanup === "function") cleanup(); };
 }

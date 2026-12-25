@@ -79,7 +79,7 @@ function voiceStatus(p) {
 // download runs the page polls its status; the returned function stops that.
 async function voiceModelPage(box, sub) {
   const back = h("a", { class: "back", href: "#/settings/voice" }, icon("back"), h("span", {}, "All models"));
-  const d = await loadOr(box, "/api/voice");
+  const d = await loadOr(box, "/api/voice", () => voiceModelPage(box, sub));
   if (!d) return;
   const p = (d.plugins || []).find((x) => x.id === sub);
   if (!p) {

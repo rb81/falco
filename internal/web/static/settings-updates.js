@@ -91,10 +91,7 @@ async function updatesNotice(slot) {
   const r = await api("GET", "/api/updates");
   if (!slot.isConnected) return;
   if (!r.ok) {
-    const retry = button("Retry", () => { retry.disabled = true; updatesNotice(slot); }, "small", { "aria-label": "Retry checking for updates" });
-    slot.replaceChildren(h("div", { class: "notice bad", role: "alert" },
-      h("div", {}, h("strong", {}, "Could not check for updates"), h("p", {}, errMsg(r))),
-      h("div", { class: "row" }, retry)));
+    slot.replaceChildren(loadErrorNotice("updates", errMsg(r), () => updatesNotice(slot)));
     return;
   }
   if (!r.data.updates.length) { slot.replaceChildren(); return; }

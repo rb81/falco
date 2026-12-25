@@ -16,7 +16,7 @@ Read these first; the sections below give the detail.
 4. **A page** is a page head (title, one main action, one-line lede) and a column of at most 960 px with sections 24 apart.
 5. **A card** has head, body, foot in that order. Foot buttons are right-aligned with the primary last; one primary per card; a destructive action sits alone at the far left as a ghost danger button and is confirmed.
 6. **A table** (`dataTable`) comes in two variants: **simple** for read-only metrics, facts or permissions (always `flush: true` inside a card), and **collection** for manageable lists directly under a section head or toolbar. Use a card per record only when facts cannot fit in one short cell.
-7. **Feedback:** `toast` for a success, an inline `.notice` for a failure or a problem that stays; errors never rely on a toast alone. Status uses a pill or `statusLight` with a word or icon, never colour alone.
+7. **Feedback:** `toast` for a success, an inline `.notice` for a failure or a problem that stays; errors never rely on a toast alone. Every failed load uses the one standard notice (see Feedback below). Status uses a pill or `statusLight` with a word or icon, never colour alone.
 8. **Empty state:** icon, one-line title, one muted sentence, the main action if the user can create something.
 9. **Popups** (`select`, `combo`, `menuButton`, `helpTip`) use the shared popover, never an inline layout. Dialogs scroll their content; a form that needs most of a screen is a page.
 10. **Accessibility (WCAG 2.2 AA):** text 4.5:1, controls and focus 3:1, full keyboard use with a visible focus ring, targets at least 24 px, reflow at 320 px.
@@ -456,6 +456,7 @@ a detail page, a fold or a link.
 | A problem that stays until fixed | Inline `.notice` (`bad`, `warn`, `info`) at the top of the card body |
 | An ongoing state | `statusLight`, `pill` or text |
 | A failed progress check | Inline `.notice.bad` with Retry to resume watching the job; never report success while work is unfinished |
+| A failed load (page, section, list, card) | The one standard load-failure notice below, with Retry |
 | Happened while you were away | The notification bell |
 
 Toasts have four kinds (`ok`, `info`, `warn`, `bad`), an icon, words and a
@@ -480,6 +481,29 @@ for every failed action, and say what failed in words a person understands.
   child lists with `h()`/`fill()` (which skip nulls) or filter before
   calling native `replaceChildren`, which stringifies null into the text
   "null".
+
+### Load failures: one standard notice
+
+Every failed load — a page, a section, a list, a card, a settings tab — shows
+the same notice, built by `loadErrorNotice(what, reason, onRetry)` in
+`ui-components.js`:
+
+- A `.notice.bad` box with `role="alert"`, containing a bold subject line
+  (**"Could not load \<what\>."**, `what` in human words: "tasks",
+  "this section", "the schedule"), the reason on its own line (`errMsg`,
+  which reads "Cannot reach the server." when the server is unreachable),
+  and a small **Retry inside the box** in its own row. Spacing comes from the
+  notice's own gap, never from sibling layout, so Retry never floats
+  unspaced under the text.
+- `onRetry` re-runs the load (the page's, section's or card's own reload
+  function); the button disables while it runs. A page-specific extra action
+  (for example Files' "Return to root") may be appended to the notice's row.
+- Where the last good content is still on screen (a refresh that failed), the
+  notice sits **above** the kept content instead of replacing it.
+- A load failure is never a bare toast, never a silent empty state, and never
+  a notice without a way to retry (when a reload is possible). Action
+  failures (save, delete, move) keep their own inline notices and toasts —
+  this rule is only for loads.
 
 ## Copy
 

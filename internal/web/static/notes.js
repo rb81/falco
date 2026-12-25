@@ -194,10 +194,7 @@ const Notes = {
   // list stays visible under it; Retry loads again.
   loadNotice() {
     if (!this.loadError) return null;
-    const retry = button("Retry", async () => { retry.disabled = true; await this.refresh(); retry.disabled = false; }, "small");
-    return h("div", { class: "notice bad", role: "alert" },
-      h("div", {}, h("strong", {}, "Could not load notifications"), h("p", {}, this.loadError)),
-      h("div", { class: "row" }, retry));
+    return loadErrorNotice("notifications", this.loadError, () => this.refresh());
   },
 
   // drawList shows the notifications, unread first.

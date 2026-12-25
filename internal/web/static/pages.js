@@ -57,7 +57,7 @@ async function personFormPage(root, id) {
   if (editing) {
     const r = await api("GET", "/api/people/" + encodeURIComponent(id));
     if (!r.ok) {
-      page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+      page.replaceChildren(back, loadErrorNotice("this person", errMsg(r), () => personFormPage(root, id)));
       return () => {};
     }
     p = r.data;
@@ -364,7 +364,14 @@ function coreSections(box, which, actions) {
   box.append(wrap);
   let gone = false;
   let problem = ""; // the last failed row action, shown above the table until the next draw succeeds
-  const load = (path) => api("GET", path).then((r) => (r.ok ? r.data : null));
+  // lastLoadError carries the reason of the most recent failed load, so a
+  // section's failure notice can say why.
+  let lastLoadError = "";
+  const load = (path) => api("GET", path).then((r) => {
+    if (r.ok) { lastLoadError = ""; return r.data; }
+    lastLoadError = errMsg(r);
+    return null;
+  });
   const notice = (text) => h("p", { class: "notice bad", role: "alert" }, text);
 
   // loadPeople reads the whole book page by page, because the search and group
@@ -373,7 +380,7 @@ function coreSections(box, which, actions) {
     const people = [];
     for (let page = 0; page < 20; page++) {
       const r = await api("GET", "/api/people?limit=500&offset=" + people.length);
-      if (!r.ok) return null;
+      if (!r.ok) { lastLoadError = errMsg(r); return null; }
       people.push(...r.data.people);
       if (!r.data.more) return { ...r.data, people, more: false };
     }
@@ -444,11 +451,13 @@ function coreSections(box, which, actions) {
   async function reload(k, seq) {
     const slot = slots.get(k);
     if (!slot.childNodes.length) slot.replaceChildren(h("p", { class: "hint" }, "Loading…"));
-    let data = null;
-    try { data = await loaders[k](); } catch (e) { data = null; }
+    let data = null, reason = "";
+    try {
+      data = await loaders[k]();
+      if (!data) reason = lastLoadError || "The request failed.";
+    } catch (e) { reason = (e && e.message) || "The request failed."; }
     if (gone || seq !== drawSeq) return;
-    slot.replaceChildren(data ? renderers[k](data) : h("p", { class: "notice bad", role: "alert" },
-      "This section could not be loaded. ", button("Retry", () => draw(), "small ghost")));
+    slot.replaceChildren(data ? renderers[k](data) : loadErrorNotice("this section", reason, () => draw()));
   }
 
   // draw reloads only the datasets the shown sections need and redraws each

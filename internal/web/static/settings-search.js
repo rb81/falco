@@ -34,7 +34,7 @@ const searchSourceLabels = {
 // searchTab draws the page. It refreshes itself while work is going on and
 // stops when the tab is left.
 async function searchTab(box) {
-  const first = await loadOr(box, "/api/embeddings");
+  const first = await loadOr(box, "/api/embeddings", () => searchTab(box));
   if (!first) return;
   let d = first;
   let timer = 0;
@@ -69,10 +69,7 @@ async function searchTab(box) {
     if (r.ok) { setSlot(pollNote); d = r.data; draw(); return; }
     // A failed check is shown, not swallowed: the last good data stays and
     // Retry tries again.
-    const retry = button("Retry", () => { setSlot(pollNote); refresh(); }, "small");
-    setSlot(pollNote, h("div", { class: "notice bad", role: "alert" },
-      h("div", {}, h("strong", {}, "Could not check the indexing status"), h("p", {}, errMsg(r) + " The status below may be out of date.")),
-      h("div", { class: "row" }, retry)));
+    setSlot(pollNote, loadErrorNotice("the indexing status", errMsg(r) + " The status below may be out of date.", refresh));
     if (downloading() || working()) timer = setTimeout(refresh, 4000);
   }
 

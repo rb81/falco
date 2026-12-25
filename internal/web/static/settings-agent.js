@@ -9,7 +9,7 @@
 // partial update). Explanations sit in help tooltips beside the labels,
 // keeping the form scannable.
 async function agentTab(box) {
-  const d = await loadOr(box, "/api/instructions");
+  const d = await loadOr(box, "/api/instructions", () => agentTab(box));
   if (!d) return;
   const name = input("text", d.agent_name, { maxlength: 80, placeholder: "Falco" });
   const desc = textarea(d.agent_description, 3, { maxlength: 500, placeholder: "What this agent is for, in a sentence or two" });
@@ -57,32 +57,37 @@ async function agentTab(box) {
 // thoughtsCard is the switch for showing the agent's thoughts in the chat and
 // the button that deletes the stored ones. It saves as soon as the switch moves.
 async function thoughtsCard() {
-  const out = slotEl();
-  const r0 = await api("GET", "/api/settings/thoughts");
-  const d = r0.ok ? r0.data : null;
-  if (!d) setSlot(out, errorNote("Could not load the thinking setting. Reload the page to try again."));
-  const body = [];
-  const on = !!(d && d.show);
-  const sw = switchEl("Show the agent's thinking", on, async (next) => {
-    const r = await api("PUT", "/api/settings/thoughts", { show: next });
-    if (!r.ok) { failIn(out, errMsg(r)); return false; }
-    setSlot(out);
-    toast(next ? "Thinking is shown in chats." : "Thinking is hidden.");
-    return true;
-  }, ["Off", "On"]);
-  if (d) {
-    body.push(settingRow("Show the agent's thinking", null, sw.el,
-      "Adds a collapsed “Thinking” note above replies and steps. It is only what the provider returns, which may be a summary and may contain private details."),
-      h("p", { class: "hint" }, "Stored thinking is kept for 30 days on this device even when hidden; this switch only decides whether it is shown."));
-  }
-  const clear = async () => {
-    if (!(await confirmDialog("Delete stored thinking?", "Every stored thought is removed from this device. Chats are not changed.", "Delete", true))) return;
-    const r = await api("DELETE", "/api/settings/thoughts");
-    if (!r.ok) { failIn(out, errMsg(r)); return; }
-    setSlot(out);
-    toast("Stored thinking deleted.");
+  const wrap = h("div", {});
+  // draw fetches the setting and rebuilds the card; a failure shows the
+  // standard load-failure notice, whose Retry runs draw again.
+  const draw = async () => {
+    const r0 = await api("GET", "/api/settings/thoughts");
+    if (!r0.ok) { wrap.replaceChildren(loadErrorNotice("the thinking setting", errMsg(r0), draw)); return; }
+    const d = r0.data;
+    const out = slotEl();
+    const sw = switchEl("Show the agent's thinking", !!d.show, async (next) => {
+      const r = await api("PUT", "/api/settings/thoughts", { show: next });
+      if (!r.ok) { failIn(out, errMsg(r)); return false; }
+      setSlot(out);
+      toast(next ? "Thinking is shown in chats." : "Thinking is hidden.");
+      return true;
+    }, ["Off", "On"]);
+    const body = [
+      settingRow("Show the agent's thinking", null, sw.el,
+        "Adds a collapsed “Thinking” note above replies and steps. It is only what the provider returns, which may be a summary and may contain private details."),
+      h("p", { class: "hint" }, "Stored thinking is kept for 30 days on this device even when hidden; this switch only decides whether it is shown."),
+    ];
+    const clear = async () => {
+      if (!(await confirmDialog("Delete stored thinking?", "Every stored thought is removed from this device. Chats are not changed.", "Delete", true))) return;
+      const r = await api("DELETE", "/api/settings/thoughts");
+      if (!r.ok) { failIn(out, errMsg(r)); return; }
+      setSlot(out);
+      toast("Stored thinking deleted.");
+    };
+    wrap.replaceChildren(card({ title: "Agent thinking",
+      body: [out, ...body],
+      foot: [button("Delete stored thinking", clear, "ghost danger"), h("span", { class: "spacer" })] }));
   };
-  return card({ title: "Agent thinking",
-    body: [out, ...body],
-    foot: [button("Delete stored thinking", clear, "ghost danger"), h("span", { class: "spacer" })] });
+  await draw();
+  return wrap;
 }

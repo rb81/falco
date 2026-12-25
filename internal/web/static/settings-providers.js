@@ -12,7 +12,7 @@ const PROVIDER_PAGE = "#/settings/providers/";
 // providersTab lists the connected providers as one collection table; clicking
 // a row opens the provider's own page. The add action sits in the page head.
 async function providersTab(box) {
-  const m = await loadOr(box, "/api/models");
+  const m = await loadOr(box, "/api/models", () => providersTab(box));
   if (!m) return;
   const providers = m.providers || [];
   // openProvider navigates to the provider's own page.
@@ -60,7 +60,7 @@ async function providersTab(box) {
 // returns to the list.
 async function providerNewPage(box) {
   const back = h("a", { class: "back", href: "#/settings/providers" }, icon("back"), h("span", {}, "All providers"));
-  const m = await loadOr(box, "/api/models");
+  const m = await loadOr(box, "/api/models", () => providerNewPage(box));
   if (!m) return;
   const plugins = m.plugins || [];
   if (!plugins.length) {
@@ -128,7 +128,7 @@ async function providerNewPage(box) {
 // form, unless a provider whose id is "new" exists, which stays reachable.
 async function providerPage(box, sub) {
   const back = h("a", { class: "back", href: "#/settings/providers" }, icon("back"), h("span", {}, "All providers"));
-  const m = await loadOr(box, "/api/models");
+  const m = await loadOr(box, "/api/models", () => providerPage(box, sub));
   if (!m) return;
   const p = (m.providers || []).find((x) => x.id === sub);
   if (!p && sub === "new") { providerNewPage(box); return; }

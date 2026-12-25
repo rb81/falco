@@ -168,7 +168,7 @@ function mcpConfigEditor(initial, configured, onChange) {
 // action sits in the page head and opens the add page.
 async function toolsTab(box, page) {
   const tabId = (page && page.id) || "tools";
-  let data = await loadOr(box, "/api/mcp");
+  let data = await loadOr(box, "/api/mcp", () => toolsTab(box, page));
   if (!data) return;
   let gone = false;
   const pendingErrors = new Map(); // server id -> inline error that survives a refresh
@@ -241,9 +241,7 @@ async function toolsTab(box, page) {
     const r = await api("GET", "/api/mcp");
     if (gone) return;
     if (!r.ok) {
-      setSlot(pageNote, h("div", { class: "notice bad", role: "alert" },
-        h("div", {}, h("strong", {}, "Could not refresh the list"), h("p", {}, errMsg(r))),
-        h("div", { class: "row" }, button("Retry", refresh, "small"))));
+      setSlot(pageNote, loadErrorNotice("the list", errMsg(r), refresh));
       return;
     }
     data = r.data;
@@ -278,7 +276,7 @@ async function toolsTab(box, page) {
 async function toolServerNewPage(box, page) {
   const tabId = (page && page.id) || "tools";
   const back = h("a", { class: "back", href: "#/settings/" + tabId }, icon("back"), h("span", {}, "All tool servers"));
-  const m = await loadOr(box, "/api/mcp");
+  const m = await loadOr(box, "/api/mcp", () => toolServerNewPage(box, page));
   if (!m) return;
   document.title = "New tool server · " + ((page && page.title) || "Tools") + " · Settings · Falco";
   const nm = input("text", "", { maxlength: 60 });
@@ -335,7 +333,7 @@ async function toolServerPage(box, sub, page) {
   const tabId = (page && page.id) || "tools";
   const tabTitle = (page && page.title) || "Tools";
   const back = h("a", { class: "back", href: "#/settings/" + tabId }, icon("back"), h("span", {}, "All tool servers"));
-  let data = await loadOr(box, "/api/mcp");
+  let data = await loadOr(box, "/api/mcp", () => toolServerPage(box, sub, page));
   if (!data) return;
   if (sub === "new" && !data.servers.some((x) => x.id === "new")) { toolServerNewPage(box, page); return; }
   let gone = false;

@@ -14,7 +14,7 @@
 async function fileAccountsSession(box, page) {
   const url = "/api/file-accounts";
   const S = { page, url, data: null, notes: page.notices || [], gone: false, onChange: () => {}, pageNote: slotEl() };
-  const d = await loadOr(box, url);
+  const d = await loadOr(box, url, () => fileAccountsSession(box, page));
   if (!d) return null;
   S.data = d;
 
@@ -26,9 +26,7 @@ async function fileAccountsSession(box, page) {
     const [r, n] = await Promise.all([api("GET", url), adapterNotices(page.id)]);
     if (S.gone) return false;
     if (!r.ok) {
-      setSlot(S.pageNote, h("div", { class: "notice bad", role: "alert" },
-        h("div", {}, h("strong", {}, "Could not refresh the list"), h("p", {}, errMsg(r))),
-        h("div", { class: "row" }, button("Retry", S.refresh, "small"))));
+      setSlot(S.pageNote, loadErrorNotice("the list", errMsg(r), S.refresh));
       return false;
     }
     S.data = r.data;

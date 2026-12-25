@@ -181,8 +181,7 @@ async function taskList(root) {
     if (seq !== loadSeq) return;
     if (tr && !tr.ok) {
       shown = "";
-      fill(box, h("p", { class: "notice bad", role: "alert" }, errMsg(tr)),
-        h("div", { class: "row" }, button("Retry", load, "small")));
+      fill(box, loadErrorNotice("tasks", errMsg(tr), load));
       return;
     }
     const list = tr ? tr.data.workers : [];

@@ -256,8 +256,7 @@ async function groupsView(root, ownerZone) {
       "&q=" + encodeURIComponent(q) + "&archived=" + encodeURIComponent(archived));
     if (!r.ok) {
       status.textContent = "";
-      errBox.append(h("p", { class: "notice bad", role: "alert" }, errMsg(r) + " "),
-        button("Retry", load, "small", {}));
+      errBox.replaceChildren(loadErrorNotice("groups", errMsg(r), load));
       return;
     }
     total = r.data.total; more = r.data.more;
@@ -359,7 +358,7 @@ async function groupFormPage(root, gid) {
   if (editing) {
     const r = await api("GET", "/api/todos/groups/" + gid);
     if (!r.ok) {
-      page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+      page.replaceChildren(back, loadErrorNotice("this group", errMsg(r), () => groupFormPage(root, gid)));
       return () => {};
     }
     g = r.data;
@@ -497,8 +496,7 @@ async function groupDetailView(root, gid, ownerZone) {
     if (!gr.ok || !tr.ok) {
       status.textContent = "";
       const r = !gr.ok ? gr : tr;
-      errBox.append(h("p", { class: "notice bad", role: "alert" }, errMsg(r) + " "),
-        button("Retry", load, "small", {}));
+      errBox.replaceChildren(loadErrorNotice("tasks", errMsg(r), load));
       return;
     }
     group = gr.data;
@@ -770,7 +768,7 @@ async function taskFormPage(root, gid, taskID, ownerZone) {
   const taskR = editing ? await api("GET", "/api/todos/tasks/" + taskID) : null;
   if (editing && !taskR.ok) {
     page.replaceChildren(h("a", { class: "back", href: "#/todos/" + gid }, icon("back"), h("span", {}, "Back to the group")),
-      h("p", { class: "notice bad", role: "alert" }, errMsg(taskR)));
+      loadErrorNotice("this task", errMsg(taskR), () => taskFormPage(root, gid, taskID, ownerZone)));
     return () => {};
   }
   const t = editing ? taskR.data : null;
@@ -783,7 +781,7 @@ async function taskFormPage(root, gid, taskID, ownerZone) {
   const back = h("a", { class: "back", href: "#/todos/" + groupID }, icon("back"),
     h("span", {}, group && group.name ? "Back to " + group.name : "Back to the group"));
   if (!group) {
-    page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, errMsg(groupR)));
+    page.replaceChildren(back, loadErrorNotice("this group", errMsg(groupR), () => taskFormPage(root, gid, taskID, ownerZone)));
     return () => {};
   }
   const groups = groupsR.ok ? (groupsR.data.groups || []) : [group];

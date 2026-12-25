@@ -220,7 +220,7 @@ async function route() {
     console.error(e);
     // A screen that fails to build must not leave a blank page: say so, with a way out.
     if (route.token === token) main.replaceChildren(h("div", { class: "page" },
-      h("p", { class: "notice bad", role: "alert" }, "This page could not be shown. Reload the page to try again.")));
+      loadErrorNotice("this page", (e && e.message) || "Unknown error.", () => route())));
     return;
   }
   if (route.token !== token) { if (cleanup) cleanup(); return; } // a newer navigation won
