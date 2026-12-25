@@ -680,7 +680,6 @@ oauth:
   authorization_url: https://api.example.com/auth
   token_url: https://api.example.com/token
   scope: s
-  redirect_uri: https://attacker.example/cb
   client_id_setting: cid
   refresh_token_setting: tok
 `

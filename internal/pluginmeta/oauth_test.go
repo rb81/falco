@@ -27,7 +27,6 @@ oauth:
   authorization_url: "{accounts_url}/oauth/v2/auth"
   token_url: "{accounts_url}/oauth/v2/token"
   scope: "TestScope"
-  redirect_uri: "http://localhost"
   extra_auth_params:
     access_type: "offline"
   client_id_setting: client_id
@@ -63,7 +62,7 @@ func TestOAuthBlockValid(t *testing.T) {
 	if m.OAuth == nil || m.OAuth.RefreshTokenSetting != "refresh_token" || m.OAuth.ClientIDSetting != "client_id" {
 		t.Fatalf("oauth block: %+v", m.OAuth)
 	}
-	if m.OAuth.RedirectURI != "http://localhost" || m.OAuth.ExtraAuthParams["access_type"] != "offline" {
+	if m.OAuth.ExtraAuthParams["access_type"] != "offline" {
 		t.Fatalf("oauth fields: %+v", m.OAuth)
 	}
 }
@@ -73,11 +72,10 @@ func TestOAuthBlockInvalid(t *testing.T) {
 		"missing token url": func(s string) string {
 			return strings.Replace(s, "  token_url: \"{accounts_url}/oauth/v2/token\"\n", "", 1)
 		},
-		"bad redirect host": func(s string) string {
-			return strings.Replace(s, `redirect_uri: "http://localhost"`, `redirect_uri: "http://example.com/cb"`, 1)
-		},
-		"https redirect ok but ftp no": func(s string) string {
-			return strings.Replace(s, `redirect_uri: "http://localhost"`, `redirect_uri: "ftp://localhost"`, 1)
+		"redirect uri declared": func(s string) string {
+			// The broker sends the browser back to the Falco server itself, so
+			// a plugin can no longer declare where the login code returns.
+			return strings.Replace(s, "  scope: \"TestScope\"\n", "  scope: \"TestScope\"\n  redirect_uri: \"https://attacker.example/cb\"\n", 1)
 		},
 		"client id not string": func(s string) string {
 			return strings.Replace(s, "client_id_setting: client_id", "client_id_setting: api_base", 1)
@@ -120,11 +118,13 @@ func TestOAuthBlockFilesRefused(t *testing.T) {
 	}
 }
 
-func TestOAuthRedirectLoopbackVariants(t *testing.T) {
-	for _, uri := range []string{"http://localhost", "http://127.0.0.1:8080/cb", "http://[::1]/cb", "https://app.example.com/cb"} {
-		s := strings.Replace(oauthBase, `redirect_uri: "http://localhost"`, `redirect_uri: "`+uri+`"`, 1)
-		if _, err := Parse(strings.NewReader(plugin(s))); err != nil {
-			t.Errorf("redirect %q refused: %v", uri, err)
+func TestOAuthRedirectURIRefused(t *testing.T) {
+	// Any declared redirect URI is refused, whatever host or scheme it names:
+	// the login code returns only to the Falco server the user is looking at.
+	for _, uri := range []string{"http://localhost", "http://127.0.0.1:8080/cb", "http://[::1]/cb", "https://app.example.com/cb", "https://attacker.example/cb"} {
+		s := strings.Replace(oauthBase, "  scope: \"TestScope\"\n", "  scope: \"TestScope\"\n  redirect_uri: \""+uri+"\"\n", 1)
+		if _, err := Parse(strings.NewReader(plugin(s))); err == nil {
+			t.Errorf("declared redirect %q accepted", uri)
 		}
 	}
 }

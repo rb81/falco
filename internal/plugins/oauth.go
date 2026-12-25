@@ -40,6 +40,13 @@ var ErrOAuth = errors.New("plugins: oauth connection failed or expired; reconnec
 // oauthPendingTTL bounds how long a consent state stays valid.
 const oauthPendingTTL = 10 * time.Minute
 
+// OAuthCallbackPath is the fixed path the provider redirects the browser to
+// after consent. The web layer serves it, and the consent URL carries the
+// server's own origin plus this path, so the authorization code returns only
+// to the Falco server the user is looking at — never to a host a plugin
+// declared.
+const OAuthCallbackPath = "/oauth/callback"
+
 // oauthExpirySkew refreshes an access token this long before it expires.
 const oauthExpirySkew = 60 * time.Second
 
@@ -193,10 +200,14 @@ func (s *Store) oauthInstance(ctx context.Context, instanceID string) (Instance,
 	return inst, plugin, nil
 }
 
-// OAuthAuthorizationURL builds the provider consent URL for an instance. It
-// records a one-time state nonce (and PKCE verifier when declared) that the
-// exchange must present, which protects the flow against forged redirects.
-func (s *Store) OAuthAuthorizationURL(ctx context.Context, instanceID string) (string, error) {
+// OAuthAuthorizationURL builds the provider consent URL for an instance whose
+// plugin declares an oauth block. redirectURI is where the provider sends the
+// browser after consent — the caller passes the server's own origin plus
+// OAuthCallbackPath, so a plugin never chooses where the login code returns.
+// The call records a one-time state nonce (and PKCE verifier when declared)
+// that the exchange must present, which protects the flow against forged
+// redirects.
+func (s *Store) OAuthAuthorizationURL(ctx context.Context, instanceID, redirectURI string) (string, error) {
 	inst, plugin, err := s.oauthInstance(ctx, instanceID)
 	if err != nil {
 		return "", err
@@ -206,19 +217,22 @@ func (s *Store) OAuthAuthorizationURL(ctx context.Context, instanceID string) (s
 	if clientID == "" {
 		return "", fmt.Errorf("%w: the oauth client id setting is empty", ErrInvalid)
 	}
+	if redirectURI == "" {
+		return "", fmt.Errorf("%w: the oauth redirect uri is empty", ErrInvalid)
+	}
 	state, err := randomToken(16, "hex")
 	if err != nil {
 		return "", err
 	}
 	pending := oauthPending{
 		instanceID:  instanceID,
-		redirectURI: o.RedirectURI,
+		redirectURI: redirectURI,
 		expires:     time.Now().Add(oauthPendingTTL),
 	}
 	q := url.Values{}
 	q.Set("response_type", "code")
 	q.Set("client_id", clientID)
-	q.Set("redirect_uri", o.RedirectURI)
+	q.Set("redirect_uri", redirectURI)
 	q.Set("scope", o.Scope)
 	q.Set("state", state)
 	for k, v := range o.ExtraAuthParams {
@@ -264,36 +278,46 @@ func (s *Store) OAuthAuthorizationURL(ctx context.Context, instanceID string) (s
 	return u.String(), nil
 }
 
-// ExchangeOAuthCode finishes a consent: it verifies the state nonce, exchanges
-// the code at the provider token endpoint and stores the refresh token
-// encrypted under the plugin's refresh-token setting. The access token primes
-// the cache so the first plugin call needs no refresh round trip.
-func (s *Store) ExchangeOAuthCode(ctx context.Context, instanceID, redirectURL string) error {
-	inst, plugin, err := s.oauthInstance(ctx, instanceID)
-	if err != nil {
-		return err
-	}
-	u, err := url.Parse(strings.TrimSpace(redirectURL))
-	if err != nil {
-		return fmt.Errorf("%w: the pasted redirect url is not valid", ErrInvalid)
-	}
-	if errMsg := u.Query().Get("error"); errMsg != "" {
-		return fmt.Errorf("%w: the provider refused the consent: %s", ErrOAuth, boundedOAuthDetail(errMsg))
-	}
-	code := u.Query().Get("code")
-	state := u.Query().Get("state")
+// ExchangeOAuthCallback finishes a consent when the provider has redirected
+// the browser back to this server: the state nonce identifies the pending
+// consent (and with it the instance), the code is exchanged at the provider
+// token endpoint and the refresh token is stored encrypted under the plugin's
+// refresh-token setting. The access token primes the cache so the first plugin
+// call needs no refresh round trip. The state is single-use and expires.
+func (s *Store) ExchangeOAuthCallback(ctx context.Context, code, state string) error {
 	if code == "" || state == "" {
-		return fmt.Errorf("%w: the redirect url carries no code or state", ErrInvalid)
+		return fmt.Errorf("%w: the callback carries no code or state", ErrInvalid)
 	}
-
 	s.oauthMu.Lock()
 	pending, ok := s.oauthPending[state]
 	delete(s.oauthPending, state)
 	s.oauthMu.Unlock()
-	if !ok || pending.instanceID != instanceID || time.Now().After(pending.expires) {
+	if !ok || time.Now().After(pending.expires) {
 		return fmt.Errorf("%w: the consent state is unknown or expired; start the connection again", ErrOAuth)
 	}
+	return s.exchangeOAuthCode(ctx, pending, code)
+}
 
+// CancelOAuthConsent drops a pending consent without exchanging anything, for
+// when the provider sent the browser back with an error instead of a code.
+func (s *Store) CancelOAuthConsent(ctx context.Context, state string) {
+	if state == "" {
+		return
+	}
+	s.oauthMu.Lock()
+	delete(s.oauthPending, state)
+	s.oauthMu.Unlock()
+}
+
+// exchangeOAuthCode runs the token exchange of one pending consent: it posts
+// the code to the provider token endpoint with the redirect URI and PKCE
+// verifier the consent started with, then stores the refresh token.
+func (s *Store) exchangeOAuthCode(ctx context.Context, pending oauthPending, code string) error {
+	instanceID := pending.instanceID
+	inst, plugin, err := s.oauthInstance(ctx, instanceID)
+	if err != nil {
+		return err
+	}
 	params := url.Values{}
 	params.Set("grant_type", "authorization_code")
 	params.Set("code", code)

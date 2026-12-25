@@ -64,6 +64,10 @@ type instanceView struct {
 type oauthStatusView struct {
 	Available bool `json:"available"`
 	Connected bool `json:"connected"`
+	// RedirectURI is the address to register with the provider as the
+	// redirect URI when creating the client: this server's own origin plus
+	// the fixed callback path, so the login code returns here.
+	RedirectURI string `json:"redirect_uri,omitempty"`
 }
 
 // updateView tells the browser what a waiting plugin update asks for.
@@ -89,7 +93,7 @@ func (s *Server) viewOf(ctx context.Context, in plugins.Instance) instanceView {
 	}
 	if plugin, err := s.d.Plugins.GetPlugin(ctx, in.PluginID, in.PluginVersion); err == nil && plugin.Meta.OAuth != nil {
 		st := s.d.Plugins.OAuthStatusOf(in, plugin)
-		view.OAuth = &oauthStatusView{Available: st.Available, Connected: st.Connected}
+		view.OAuth = &oauthStatusView{Available: st.Available, Connected: st.Connected, RedirectURI: s.origin + plugins.OAuthCallbackPath}
 	}
 	return view
 }

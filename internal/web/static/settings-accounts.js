@@ -192,10 +192,11 @@ async function accountsSession(box, cfg) {
 
   // oauthRows builds the connection controls of an account whose plugin uses
   // the core OAuth broker: a Connect button that opens the provider's sign-in
-  // page, and a paste field for the redirect URL that finishes the connection.
-  // It returns the body rows and the foot buttons (Connect or Reconnect, then
-  // Finish connection as the primary while a sign-in is unfinished). The
-  // broker stores the refresh token encrypted; the page never sees it.
+  // page, and the redirect address to register with the provider when
+  // creating the client. The browser returns to Falco by itself after
+  // sign-in, so there is nothing to paste. It returns the body rows and the
+  // foot button (Connect or Reconnect). The broker stores the refresh token
+  // encrypted; the page never sees it.
   function oauthRows(c, note) {
     if (!c.oauth || !c.oauth.available) return null;
     if (c.oauth.connected) {
@@ -203,32 +204,50 @@ async function accountsSession(box, cfg) {
           h("p", { class: "hint" }, "Signed in through the provider. Reconnect if the provider ever refuses the token.")],
         foot: [button("Reconnect", () => connectOAuth(c, note))] };
     }
-    return { body: [h("p", { class: "hint" }, "Sign in with the provider so it sends invitations itself. The refresh token is stored encrypted on this computer."),
+    return { body: [h("p", { class: "hint" }, "Sign in with the provider; the browser comes back to Falco by itself and this card updates when you return. The refresh token is stored encrypted on this computer."),
         field("Redirect URL",
-          input("text", "", { autocomplete: "off", id: "oauth-paste-" + c.id, placeholder: "Paste the redirect URL from the address bar" }),
-          "After you sign in, the browser shows a redirect URL that starts with http://localhost. Copy the whole address into this field.")],
-      foot: [button("Connect", () => connectOAuth(c, note)), button("Finish connection", () => finishOAuth(c, note), "primary")] };
+          input("text", c.oauth.redirect_uri || "", { readonly: true }),
+          "When you create the client at the provider, register this exact address as its redirect URI. The login code returns only to this Falco server, never to an address the plugin chooses.")],
+      foot: [button("Connect", () => connectOAuth(c, note))] };
   }
 
-  // connectOAuth opens the provider consent page for the account.
+  // oauthWatch holds the account ids whose sign-in round trip is being
+  // watched, so a second Connect click never starts a second poller.
+  const oauthWatch = new Set();
+
+  // connectOAuth opens the provider consent page for the account, then
+  // refreshes the list until the browser round trip lands the connection.
   async function connectOAuth(c, note) {
     const r = await api("GET", "/api/instances/" + encodeURIComponent(c.id) + "/oauth/url");
     if (!r.ok) { failIn(note, errMsg(r)); return; }
     const url = r.data && r.data.url;
     if (!url) { failIn(note, "The server returned no sign-in address."); return; }
     window.open(url, "_blank", "noopener");
-    toast("Sign in with the provider, then paste the redirect URL on the account card.");
+    toast("Sign in with the provider; this card updates when you come back.");
+    watchOAuth(c.id);
   }
 
-  // finishOAuth exchanges the pasted redirect URL for a stored connection.
-  async function finishOAuth(c, note) {
-    const paste = document.getElementById("oauth-paste-" + c.id);
-    const redirect = paste ? paste.value.trim() : "";
-    if (!redirect) { failIn(note, "Paste the redirect URL first."); return; }
-    const r = await api("POST", "/api/instances/" + encodeURIComponent(c.id) + "/oauth/exchange", { redirect_url: redirect });
-    if (!r.ok) { failIn(note, errMsg(r)); return; }
-    toast(c.name + " is connected.");
-    refresh();
+  // watchOAuth refreshes the account list until the connection lands or the
+  // wait runs out, so the card shows the result of the browser round trip
+  // without a manual reload.
+  function watchOAuth(id) {
+    if (oauthWatch.has(id)) return;
+    oauthWatch.add(id);
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      if (S.gone || Date.now() - started > 5 * 60 * 1000) {
+        clearInterval(timer);
+        oauthWatch.delete(id);
+        return;
+      }
+      await refresh();
+      const c = S.data[cfg.list].find((x) => x.id === id);
+      if (c && c.oauth && c.oauth.connected) {
+        clearInterval(timer);
+        oauthWatch.delete(id);
+        toast(c.name + " is connected.");
+      }
+    }, 2000);
   }
 
   // toolsFacts shows how many tools an account has. The names themselves wait
@@ -273,7 +292,7 @@ async function accountsSession(box, cfg) {
   }
 
   Object.assign(S, { refresh, put, levelOptions, levelText, pluginOf, healthPill, healthLine, statusLine,
-    test, testByMessage, settingField, invitationRows, oauthRows, connectOAuth, finishOAuth, toolsFacts,
+    test, testByMessage, settingField, invitationRows, oauthRows, connectOAuth, toolsFacts,
     removeAccount, uniqueID, pairOther, checkNew });
   return S;
 }

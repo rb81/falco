@@ -89,12 +89,14 @@ type Metadata struct {
 // non-secret settings, so one plugin can serve several regions or hosts. The
 // refresh token is stored encrypted by the core under RefreshTokenSetting; a
 // secret binding on that setting receives the current access token at call
-// time, which is how plugin requests carry the Bearer header.
+// time, which is how plugin requests carry the Bearer header. The plugin never
+// declares where the login code returns: the broker sends the browser back to
+// the Falco server itself (plugins.OAuthCallbackPath), so the code cannot be
+// routed to a host the plugin chose.
 type OAuth struct {
 	AuthorizationURL string `yaml:"authorization_url"`
 	TokenURL         string `yaml:"token_url"`
 	Scope            string `yaml:"scope"`
-	RedirectURI      string `yaml:"redirect_uri"`
 	// PKCE adds a code challenge to the consent URL and the verifier to the
 	// exchange, for providers that require public clients.
 	PKCE bool `yaml:"pkce"`

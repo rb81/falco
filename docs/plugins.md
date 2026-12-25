@@ -69,7 +69,11 @@ with a one-time state nonce and optional PKCE, exchanges authorization codes at
 the provider token endpoint through an egress client built from the instance's
 approved destinations, stores the refresh token encrypted under the declared
 secret setting, and keeps a bounded in-memory access-token cache that refreshes
-before expiry. The refresh runs outside the store mutex under a per-instance
+before expiry. The consent redirect URI is always the server's own origin plus
+the fixed path `OAuthCallbackPath` (`/oauth/callback`), which the web layer
+serves: the login code returns only to the Falco server the user is looking
+at, never to an address a plugin declared, and the exchange runs server-side
+when the browser arrives back. The refresh runs outside the store mutex under a per-instance
 lock, and the broker's token request has its own short timeout (10 seconds),
 so a slow or hanging provider endpoint stalls only that instance's calls,
 never the whole plugin store. A cached access token is tied to the hash of the

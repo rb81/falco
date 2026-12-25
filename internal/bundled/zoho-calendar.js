@@ -2,10 +2,10 @@
 ---
 id: zoho-calendar
 name: Zoho Calendar
-version: 1.0.5
+version: 1.1.0
 author: Rakan Brahedni
 author_url: https://github.com/rb81
-published: "2026-12-21"
+published: "2026-12-25"
 licence: Apache-2.0
 adapter: calendar
 purpose: Read and manage events in a Zoho Calendar account through Zoho's own API, so Zoho sends the invitations itself.
@@ -24,7 +24,6 @@ oauth:
   authorization_url: "{accounts_url}/oauth/v2/auth"
   token_url: "{accounts_url}/oauth/v2/token"
   scope: "ZohoCalendar.calendar.READ,ZohoCalendar.event.ALL"
-  redirect_uri: "http://localhost"
   extra_auth_params:
     access_type: "offline"
     prompt: "consent"   # force the consent screen so a re-connect grants new scopes instead of reusing the old grant

@@ -293,11 +293,14 @@ func newZohoFixture(t *testing.T, connect bool, accountEmail ...string) *zohoFix
 	return f
 }
 
-// connect runs the broker consent flow against the fake accounts server.
+// connect runs the broker consent flow against the fake accounts server, the
+// way the web callback does: the consent URL carries this server's own
+// callback address, and the code returns with the state nonce.
 func (f *zohoFixture) connect(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	raw, err := f.store.OAuthAuthorizationURL(ctx, "zoho")
+	callback := "http://127.0.0.1:8484" + plugins.OAuthCallbackPath
+	raw, err := f.store.OAuthAuthorizationURL(ctx, "zoho", callback)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,11 +308,14 @@ func (f *zohoFixture) connect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := u.Query().Get("redirect_uri"); got != callback {
+		t.Fatalf("consent url redirect_uri = %q, want %q", got, callback)
+	}
 	state := u.Query().Get("state")
 	if state == "" {
 		t.Fatalf("consent url carries no state: %s", raw)
 	}
-	if err := f.store.ExchangeOAuthCode(ctx, "zoho", f.accountsSrv.URL+"/callback?code=ok&state="+state); err != nil {
+	if err := f.store.ExchangeOAuthCallback(ctx, "ok", state); err != nil {
 		t.Fatal(err)
 	}
 }

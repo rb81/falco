@@ -207,7 +207,7 @@ func (m *Metadata) validateOAuth(settings map[string]string, rawSecrets, bound m
 	}
 	for name, v := range map[string]string{
 		"authorization_url": o.AuthorizationURL, "token_url": o.TokenURL,
-		"scope": o.Scope, "redirect_uri": o.RedirectURI,
+		"scope":             o.Scope,
 		"client_id_setting": o.ClientIDSetting, "refresh_token_setting": o.RefreshTokenSetting,
 	} {
 		if strings.TrimSpace(v) == "" {
@@ -218,9 +218,6 @@ func (m *Metadata) validateOAuth(settings map[string]string, rawSecrets, bound m
 		if err := validateOAuthURLTemplate(tmpl, settings); err != nil {
 			return fmt.Errorf("oauth: %v", err)
 		}
-	}
-	if err := validateOAuthRedirectURI(o.RedirectURI); err != nil {
-		return fmt.Errorf("oauth redirect_uri: %v", err)
 	}
 	if settings[o.ClientIDSetting] != "string" {
 		return fmt.Errorf("oauth client_id_setting %q must name a declared string setting", o.ClientIDSetting)
@@ -275,27 +272,6 @@ func validateOAuthURLTemplate(tmpl string, settings map[string]string) error {
 		return fmt.Errorf("endpoint url must be absolute HTTP(S) without credentials or fragment: %q", tmpl)
 	}
 	return nil
-}
-
-// validateOAuthRedirectURI checks the redirect URI the broker sends to the
-// provider. Plain HTTP is allowed on loopback hosts only, which is where a
-// desktop app's consent redirect lands.
-func validateOAuthRedirectURI(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("must be an absolute URL without credentials or fragment")
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return nil
-	case "http":
-		host := strings.ToLower(u.Hostname())
-		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
-			return nil
-		}
-		return fmt.Errorf("http is only allowed on loopback hosts")
-	}
-	return fmt.Errorf("must use http or https")
 }
 
 // destinationKey identifies an already validated destination by its declaration.

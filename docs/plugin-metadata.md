@@ -121,7 +121,6 @@ oauth:
   authorization_url: "{accounts_url}/oauth/v2/auth"   # {setting} placeholders resolve from instance settings
   token_url: "{accounts_url}/oauth/v2/token"
   scope: "Scope.One Scope.Two"
-  redirect_uri: "http://localhost"                     # http allowed on loopback hosts only
   pkce: false                                          # true adds a code challenge and verifier
   extra_auth_params: {access_type: "offline"}          # extra consent-URL query parameters
   client_id_setting: client_id                         # declared string setting
@@ -129,12 +128,15 @@ oauth:
   refresh_token_setting: refresh_token                 # declared secret setting the core stores the refresh token under
 ```
 
-The browser flow: Settings shows a Connect button on the account card; the core
-builds the consent URL (with a one-time `state` nonce and a PKCE verifier when
-declared), the user authorizes at the provider and pastes the redirect URL
-back, and the core exchanges the code at `token_url` through the egress
-client built from the instance's approved destinations — the token URL must
-resolve to one of them. The refresh token is stored encrypted under
+The plugin never declares where the login code returns. The browser flow:
+Settings shows a Connect button and the redirect address to register with the
+provider; the core builds the consent URL with that address — the Falco
+server's own origin plus the fixed path `/oauth/callback` — a one-time `state`
+nonce and a PKCE verifier when declared. The user authorizes at the provider,
+the provider redirects the browser back to that address, and the core
+exchanges the code at `token_url` through the egress client built from the
+instance's approved destinations — the token URL must resolve to one of them.
+The refresh token is stored encrypted under
 `refresh_token_setting`; the access token lives in a bounded in-memory cache
 and is refreshed before expiry. Providers that silently reuse an existing
 grant (Zoho, Google) need `prompt: "consent"` in `extra_auth_params`, otherwise
@@ -151,7 +153,9 @@ refresh-token setting must carry a secret binding (that is the injection
 path), and neither oauth secret setting may appear in `raw_secrets`. Files
 plugins cannot declare `oauth`. Adding or changing the `oauth` block in an
 upgrade requires the user's approval, and package review shows a row naming
-the sign-in host and where the login code returns.
+the sign-in host and noting that the login code returns to the Falco server
+itself. Declaring a `redirect_uri` is refused: the code returns only to the
+server the user is looking at.
 
 The `files` adapter accepts an optional `backend` key that names a registered
 host backend, never a plugin or vendor. Files plugins cannot request `http` or

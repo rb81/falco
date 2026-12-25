@@ -45,7 +45,6 @@ oauth:
   authorization_url: "{accounts_url}/oauth/v2/auth"
   token_url: "{accounts_url}/oauth/v2/token"
   scope: "TestScope"
-  redirect_uri: "http://localhost"
   extra_auth_params:
     access_type: "offline"
     prompt: "consent"
@@ -172,11 +171,15 @@ func newOAuthInstanceWithID(t *testing.T, store *Store, instanceID, providerURL 
 	}
 }
 
+// testRedirectURI is the callback address the web layer passes to the broker:
+// the server's own origin plus the fixed callback path.
+const testRedirectURI = "http://127.0.0.1:8484" + OAuthCallbackPath
+
 // connect runs the consent flow against the fake provider.
 func connect(t *testing.T, store *Store, providerURL, instanceID string) {
 	t.Helper()
 	ctx := context.Background()
-	raw, err := store.OAuthAuthorizationURL(ctx, instanceID)
+	raw, err := store.OAuthAuthorizationURL(ctx, instanceID, testRedirectURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +191,7 @@ func connect(t *testing.T, store *Store, providerURL, instanceID string) {
 	if state == "" {
 		t.Fatalf("consent url carries no state: %s", raw)
 	}
-	if err := store.ExchangeOAuthCode(ctx, instanceID, providerURL+"/callback?code=test-code&state="+state); err != nil {
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", state); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -200,7 +203,7 @@ func TestOAuthConsentURL(t *testing.T) {
 	defer srv.Close()
 	newOAuthInstance(t, store, srv.URL)
 
-	raw, err := store.OAuthAuthorizationURL(context.Background(), "oauth1")
+	raw, err := store.OAuthAuthorizationURL(context.Background(), "oauth1", testRedirectURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +216,7 @@ func TestOAuthConsentURL(t *testing.T) {
 		t.Fatalf("consent url host: %s", raw)
 	}
 	for k, want := range map[string]string{
-		"response_type": "code", "client_id": "cid", "redirect_uri": "http://localhost",
+		"response_type": "code", "client_id": "cid", "redirect_uri": testRedirectURI,
 		"scope": "TestScope", "access_type": "offline", "prompt": "consent",
 	} {
 		if q.Get(k) != want {
@@ -298,35 +301,45 @@ func TestOAuthExchangeErrors(t *testing.T) {
 	ctx := context.Background()
 
 	// Unknown state is refused.
-	if err := store.ExchangeOAuthCode(ctx, "oauth1", srv.URL+"/callback?code=test-code&state=bogus"); !errors.Is(err, ErrOAuth) {
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", "bogus"); !errors.Is(err, ErrOAuth) {
 		t.Fatalf("want ErrOAuth for bad state, got %v", err)
 	}
-	// A redirect without a code is refused.
-	if err := store.ExchangeOAuthCode(ctx, "oauth1", srv.URL+"/callback?state=bogus"); !errors.Is(err, ErrInvalid) {
+	// A callback without a code or without a state is refused.
+	if err := store.ExchangeOAuthCallback(ctx, "", "bogus"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("want ErrInvalid for missing code, got %v", err)
 	}
-	// A provider error in the redirect is surfaced.
-	if err := store.ExchangeOAuthCode(ctx, "oauth1", srv.URL+"/callback?error=access_denied&state=bogus"); !errors.Is(err, ErrOAuth) {
-		t.Fatalf("want ErrOAuth for provider error, got %v", err)
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("want ErrInvalid for missing state, got %v", err)
 	}
-	// A state belongs to one instance only and is single-use.
-	raw, err := store.OAuthAuthorizationURL(ctx, "oauth1")
+	// A cancelled consent (the provider sent an error instead of a code) is
+	// dropped, so its state no longer exchanges.
+	raw0, err := store.OAuthAuthorizationURL(ctx, "oauth1", testRedirectURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := mustState(t, raw0)
+	store.CancelOAuthConsent(ctx, cancelled)
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", cancelled); !errors.Is(err, ErrOAuth) {
+		t.Fatalf("want ErrOAuth for cancelled state, got %v", err)
+	}
+	// A state is single-use.
+	raw, err := store.OAuthAuthorizationURL(ctx, "oauth1", testRedirectURI)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := mustState(t, raw)
-	if err := store.ExchangeOAuthCode(ctx, "oauth1", srv.URL+"/callback?code=test-code&state="+state); err != nil {
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", state); err != nil {
 		t.Fatal(err)
 	}
-	raw2, err := store.OAuthAuthorizationURL(ctx, "oauth1")
+	raw2, err := store.OAuthAuthorizationURL(ctx, "oauth1", testRedirectURI)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state2 := mustState(t, raw2)
-	if err := store.ExchangeOAuthCode(ctx, "oauth1", srv.URL+"/callback?code=test-code&state="+state); !errors.Is(err, ErrOAuth) {
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", state); !errors.Is(err, ErrOAuth) {
 		t.Fatalf("reused state must fail, got %v", err)
 	}
-	if err := store.ExchangeOAuthCode(ctx, "oauth1", srv.URL+"/callback?code=test-code&state="+state2); err != nil {
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", state2); err != nil {
 		t.Fatalf("fresh state must work: %v", err)
 	}
 
@@ -388,7 +401,7 @@ func TestOAuthPendingExpiry(t *testing.T) {
 	newOAuthInstance(t, store, srv.URL)
 	ctx := context.Background()
 
-	raw, err := store.OAuthAuthorizationURL(ctx, "oauth1")
+	raw, err := store.OAuthAuthorizationURL(ctx, "oauth1", testRedirectURI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +412,7 @@ func TestOAuthPendingExpiry(t *testing.T) {
 	p.expires = time.Now().Add(-time.Minute)
 	store.oauthPending[state] = p
 	store.oauthMu.Unlock()
-	if err := store.ExchangeOAuthCode(ctx, "oauth1", srv.URL+"/callback?code=test-code&state="+state); !errors.Is(err, ErrOAuth) {
+	if err := store.ExchangeOAuthCallback(ctx, "test-code", state); !errors.Is(err, ErrOAuth) {
 		t.Fatalf("want ErrOAuth for expired state, got %v", err)
 	}
 }
@@ -1051,14 +1064,14 @@ func TestOAuthExchangeKeepsConcurrentSettingsEdit(t *testing.T) {
 	newOAuthInstance(t, store, srv.URL)
 	ctx := context.Background()
 
-	raw, err := store.OAuthAuthorizationURL(ctx, "oauth1")
+	raw, err := store.OAuthAuthorizationURL(ctx, "oauth1", testRedirectURI)
 	if err != nil {
 		t.Fatal(err)
 	}
-	redirect := srv.URL + "/callback?code=test-code&state=" + mustState(t, raw)
+	state := mustState(t, raw)
 
 	done := make(chan error, 1)
-	go func() { done <- store.ExchangeOAuthCode(ctx, "oauth1", redirect) }()
+	go func() { done <- store.ExchangeOAuthCallback(ctx, "test-code", state) }()
 	<-provider.started
 
 	// Edit a non-secret setting while the code exchange is in flight.

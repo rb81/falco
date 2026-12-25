@@ -312,10 +312,14 @@ interface alone does not establish or enforce an endpoint grant.
   that grants new access focuses Cancel, not Update.
 - OAuth broker: `GET /api/instances/{id}/oauth/url` builds the provider consent
   URL for an instance whose plugin declares an `oauth` block (400 when it does
-  not); `POST /api/instances/{id}/oauth/exchange` with `{redirect_url}` verifies
-  the state nonce, exchanges the code and stores the refresh token encrypted.
-  Account payloads carry `oauth: {available, connected}` and plugin payloads
-  carry `oauth: true`, which the account card's Connect controls use. See
+  not); its redirect URI is this server's own origin plus the fixed path
+  `/oauth/callback`, which the response also returns so the card can show the
+  address to register with the provider. `GET /oauth/callback` is the public
+  route the provider redirects the browser to: it verifies the state nonce,
+  exchanges the code server-side and stores the refresh token encrypted, then
+  shows a small result page. Account payloads carry
+  `oauth: {available, connected, redirect_uri}` and plugin payloads carry
+  `oauth: true`, which the account card's Connect controls use. See
   [plugin metadata](plugin-metadata.md#oauth-broker).
 - Voice: `GET /api/voice` (plugins, sources, download state, saved choices
   including the voice mode switch), `PUT /api/voice` (choices, source overrides

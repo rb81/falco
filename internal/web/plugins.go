@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 
 	"falco/internal/pluginmeta"
@@ -23,37 +24,77 @@ func (s *Server) pluginRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/plugins/{id}/enabled", s.setPluginEnabled)
 	m.HandleFunc("POST /api/instances/{id}/upgrade", s.upgradeInstance)
 	m.HandleFunc("GET /api/instances/{id}/oauth/url", s.oauthURL)
-	m.HandleFunc("POST /api/instances/{id}/oauth/exchange", s.oauthExchange)
 	m.HandleFunc("GET /api/updates", s.getUpdates)
 	s.uploadRoutes(m)
 }
 
 // oauthURL builds the provider consent URL for an instance whose plugin
-// declares an oauth block. The browser opens it; the user authorizes there
-// and pastes the resulting redirect URL back to oauthExchange.
+// declares an oauth block. The redirect URI is this server's own origin plus
+// the fixed callback path, so the login code returns here, never to an
+// address the plugin chose. The browser opens the URL; the provider sends it
+// back to oauthCallback, which finishes the connection. The response also
+// carries the redirect URI so the page can show which address to register
+// with the provider.
 func (s *Server) oauthURL(w http.ResponseWriter, r *http.Request) {
-	u, err := s.d.Plugins.OAuthAuthorizationURL(r.Context(), r.PathValue("id"))
+	redirectURI := s.origin + plugins.OAuthCallbackPath
+	u, err := s.d.Plugins.OAuthAuthorizationURL(r.Context(), r.PathValue("id"), redirectURI)
 	if err != nil {
 		s.pluginErr(w, err)
 		return
 	}
-	s.json(w, http.StatusOK, map[string]any{"url": u})
+	s.json(w, http.StatusOK, map[string]any{"url": u, "redirect_uri": redirectURI})
 }
 
-// oauthExchange finishes a consent: the core verifies the state nonce,
-// exchanges the code and stores the refresh token encrypted.
-func (s *Server) oauthExchange(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		RedirectURL string `json:"redirect_url"`
-	}
-	if !s.readJSON(w, r, &in) {
+// oauthCallback finishes a consent when the provider redirects the browser
+// back to this server. The state nonce identifies the pending consent and is
+// the only credential the call needs, so the route sits outside the session
+// API; checkAuthority still restricts it to the configured host. The code is
+// exchanged server-side and the page tells the user to return to Falco.
+func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	state := q.Get("state")
+	if msg := q.Get("error"); msg != "" {
+		s.d.Plugins.CancelOAuthConsent(r.Context(), state)
+		runes := []rune(msg)
+		if len(runes) > 120 {
+			msg = string(runes[:120]) + "…"
+		}
+		s.oauthCallbackPage(w, "Sign-in failed", "The provider refused the sign-in ("+msg+"). Start the connection again from the account card.", false)
 		return
 	}
-	if err := s.d.Plugins.ExchangeOAuthCode(r.Context(), r.PathValue("id"), in.RedirectURL); err != nil {
-		s.pluginErr(w, err)
+	if err := s.d.Plugins.ExchangeOAuthCallback(r.Context(), q.Get("code"), state); err != nil {
+		s.oauthCallbackPage(w, "Sign-in failed", "The connection could not be finished. Start it again from the account card.", false)
 		return
 	}
-	s.json(w, http.StatusOK, map[string]any{"ok": true})
+	s.oauthCallbackPage(w, "Account connected", "Return to the Falco tab — it updates on its own — and close this one.", true)
+}
+
+// oauthCallbackPage renders the small result page the browser lands on after
+// the provider redirect. It uses the shared stylesheet and its classes only:
+// the strict content security policy allows no inline script or style, and
+// every dynamic value is escaped.
+func (s *Server) oauthCallbackPage(w http.ResponseWriter, title, message string, ok bool) {
+	class := "notice bad"
+	if ok {
+		class = "notice ok"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Falco — %s</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main class="page">
+<div class="page-head"><div><h1>%s</h1></div></div>
+<p class="%s">%s</p>
+</main>
+</body>
+</html>`, html.EscapeString(title), html.EscapeString(title), class, html.EscapeString(message))
 }
 
 // upgradeInstance moves any instance, whatever its adapter, to its newer

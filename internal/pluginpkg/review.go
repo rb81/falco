@@ -248,18 +248,15 @@ func permissionRows(m *pluginmeta.Metadata, add func(string, string, ...any)) []
 		rows = append(rows, Row{"secret", "Your “" + label[name] + "” is written into those connections by Falco. The plugin never sees it.", "low"})
 	}
 	if m.OAuth != nil {
-		authHost, redirHost := "the provider", "the address the provider sends you back to"
+		authHost := "the provider"
 		if u, err := url.Parse(m.OAuth.AuthorizationURL); err == nil && u.Host != "" {
 			authHost = u.Host
-		}
-		if u, err := url.Parse(m.OAuth.RedirectURI); err == nil && u.Host != "" {
-			redirHost = u.Host
 		}
 		pkce := "without"
 		if m.OAuth.PKCE {
 			pkce = "with"
 		}
-		rows = append(rows, Row{"oauth", "Signs you in to " + authHost + " through your browser " + pkce + " extra proof; the login code comes back to " + redirHost + ".", "medium"})
+		rows = append(rows, Row{"oauth", "Signs you in to " + authHost + " through your browser " + pkce + " extra proof; the login code comes back to this Falco server, never to an address the plugin chooses.", "medium"})
 	}
 	for _, hb := range m.Permissions.HeaderBindings {
 		to := "the address you enter for “" + label[destSetting(hb.Destination)] + "”"

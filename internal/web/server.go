@@ -238,6 +238,10 @@ func (s *Server) routes() http.Handler {
 	static, _ := fs.Sub(staticFiles, "static")
 	root.Handle("/", s.staticHandler(http.FileServerFS(static)))
 	s.voiceAssetRoutes(root)
+	// The OAuth callback arrives as a plain browser redirect from the
+	// provider, so it sits outside the session API; the state nonce is its
+	// credential and checkAuthority restricts it to the configured host.
+	root.HandleFunc("GET "+plugins.OAuthCallbackPath, s.oauthCallback)
 	root.HandleFunc("GET /api/auth/state", s.authState)
 	root.Handle("/api/auth/", http.StripPrefix("/api/auth", s.sameOriginAPI(s.authHandler)))
 
