@@ -1,7 +1,8 @@
 // Falco web UI: the To-dos page (todos.js). It lists To-do groups and, at
-// #/todos/<group id>, one group's tasks. The task create/edit form is its own
-// page: #/todos/<group id>/new creates a task and #/todos/<group id>/<task id>
-// edits one. Groups and tasks can be created, edited, reordered, archived and
+// #/todos/<group id>, one group's tasks. The group create/edit form is its own
+// page: #/todos/new creates a group and #/todos/<group id>/edit edits one. The
+// task create/edit form is its own page too: #/todos/<group id>/new creates a
+// task and #/todos/<group id>/<task id> edits one. Groups and tasks can be created, edited, reordered, archived and
 // restored (editing un-archives, so the loop closes without the agent), and
 // permanently deleted (with a confirmation, since that cannot be undone),
 // move a task to another group, set recurrence and a task-native reminder,
@@ -190,9 +191,11 @@ function moveErrMsg(r, dir) {
 }
 
 // todosView shows the To-dos page: the group list, one group's tasks at
-// #/todos/<group id>, or the task form at #/todos/<group id>/new (create) and
-// #/todos/<group id>/<task id> (edit). It returns a cleanup function that
-// stops the overdue timer.
+// #/todos/<group id>, the group form at #/todos/new (create) and
+// #/todos/<group id>/edit (edit), or the task form at #/todos/<group id>/new
+// (create) and #/todos/<group id>/<task id> (edit). Group and task ids are
+// numeric, so the words "new" and "edit" never collide with a real id. It
+// returns a cleanup function that stops the overdue timer.
 async function todosView(root, groupID, taskID) {
   let ownerZone = "";
   try {
@@ -200,6 +203,8 @@ async function todosView(root, groupID, taskID) {
     if (r.ok && r.data.timezone) ownerZone = r.data.timezone;
   } catch (e) { /* UTC fallback below */ }
   if (!ownerZone) ownerZone = "UTC";
+  if (groupID === "new" && !taskID) return groupFormPage(root, null);
+  if (groupID && taskID === "edit") return groupFormPage(root, groupID);
   if (groupID && taskID) return taskFormPage(root, groupID, taskID, ownerZone);
   if (groupID) return groupDetailView(root, groupID, ownerZone);
   return groupsView(root, ownerZone);
@@ -227,7 +232,7 @@ async function groupsView(root, ownerZone) {
   const archSelect = select(
     [{ value: "active", label: "Active" }, { value: "archived", label: "Archived" }, { value: "all", label: "All" }],
     archived, (v) => { archived = v; offset = 0; load(); }, "Show");
-  const newBtn = button("New group", () => openGroupDialog(null), "primary");
+  const newBtn = button("New group", () => { location.hash = "#/todos/new"; }, "primary");
 
   // groupsHead draws the Groups section head with the number of groups as a
   // neutral .count badge beside the title, so the count never floats as bare
@@ -265,7 +270,7 @@ async function groupsView(root, ownerZone) {
         : q ? ["No groups match", "Try a different search."]
         : ["No groups yet", "Create a group to plan tasks in."];
       const box = emptyState("checks", msg[0], msg[1]);
-      if (!q && archived === "active") box.append(button("New group", () => openGroupDialog(null), "primary"));
+      if (!q && archived === "active") box.append(button("New group", () => { location.hash = "#/todos/new"; }, "primary"));
       listBox.replaceChildren(groupsHead(total), box);
     } else {
       listBox.replaceChildren(groupsHead(total), dataTable(
@@ -288,7 +293,7 @@ async function groupsView(root, ownerZone) {
       acts.push(iconButton("up", "Move " + g.name + " up", () => move(g.id, "up")));
       acts.push(iconButton("down", "Move " + g.name + " down", () => move(g.id, "down")));
     }
-    acts.push(iconButton("edit", "Edit " + g.name, () => openGroupDialog(g)));
+    acts.push(iconButton("edit", "Edit " + g.name, () => { location.hash = "#/todos/" + g.id + "/edit"; }));
     if (g.archived) acts.push(iconButton("retry", "Restore " + g.name, () => archiveRestore(g.id, false)));
     else acts.push(iconButton("archive", "Archive " + g.name, () => archiveGroup(g)));
     acts.push(iconButton("trash", "Delete " + g.name, () => deleteGroup(g), "danger"));
@@ -327,11 +332,6 @@ async function groupsView(root, ownerZone) {
     load();
   }
 
-  async function openGroupDialog(g) {
-    const ok = await groupDialog(g);
-    if (ok === true) load();
-  }
-
   root.replaceChildren(
     h("div", { class: "page" },
       pageHead("To-dos", "Personal task groups you and the chat agent plan in. Separate from worker Tasks and Timers.", newBtn),
@@ -343,42 +343,68 @@ async function groupsView(root, ownerZone) {
   return () => { /* no timers on this view */ };
 }
 
-// groupDialog opens the create/edit form for one group in a modal. Saving an
-// archived group with the switch off restores it. It resolves true on save.
-function groupDialog(g) {
-  return openDialog(g ? "Edit group" : "New group", (done) => {
-    const name = input("text", g ? g.name : "", { maxlength: 480, required: true });
-    const desc = textarea(g ? g.description : "", 3, { maxlength: 2000 });
-    const arch = g ? switchEl("Archived", g.archived, null, ["Active", "Archived"]) : null;
-    const err = h("p", { class: "notice bad", role: "alert", hidden: true });
-    const form = h("form", { class: "dialog-body stack" }, err,
-      field("Name", name), field("Description", desc, "Optional, up to 2,000 bytes."),
-      arch ? field("Archived", arch.el, "Archived groups and their tasks are hidden from the active list and search; turn this off to restore.") : null,
-      dialogFoot(button("Cancel", () => done(null), "ghost"),
-        h("button", { type: "submit", class: "btn primary" }, g ? "Save group" : "Create group")));
-    form.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      err.hidden = true;
-      const body = { name: name.value, description: desc.value };
-      if (g) {
-        body.updated_at = g.updated_at;
-        if (arch && arch.value !== g.archived) body.archived = arch.value;
-      }
-      const r = g ? await api("PUT", "/api/todos/groups/" + g.id, body)
-        : await api("POST", "/api/todos/groups", body);
-      if (!r.ok) {
-        err.textContent = r.status === 409
-          ? "This group changed since you read it; the form keeps your values. Reload to start over."
-          : errMsg(r);
-        err.hidden = false;
-        return;
-      }
-      toast(g ? "Group saved." : "Group created.", "ok");
-      done(true);
-    });
-    setTimeout(() => name.focus(), 0);
-    return form;
+// groupFormPage shows the create/edit form for one group on its own page:
+// #/todos/new creates a group and #/todos/<group id>/edit edits one. A back
+// link returns to the group list (create) or the group's tasks (edit). Saving
+// an archived group with the switch off restores it; a stale updated_at is a
+// 409 and keeps the entered values. Creating goes to the new group's page.
+async function groupFormPage(root, gid) {
+  const editing = gid !== null;
+  const backHash = editing ? "#/todos/" + gid : "#/todos";
+  const page = h("div", { class: "page" });
+  root.replaceChildren(page);
+  const back = h("a", { class: "back", href: backHash }, icon("back"),
+    h("span", {}, editing ? "Back to the group" : "All groups"));
+  let g = null;
+  if (editing) {
+    const r = await api("GET", "/api/todos/groups/" + gid);
+    if (!r.ok) {
+      page.replaceChildren(back, h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
+      return () => {};
+    }
+    g = r.data;
+  }
+  const name = input("text", g ? g.name : "", { maxlength: 480, required: true });
+  const desc = textarea(g ? g.description : "", 3, { maxlength: 2000 });
+  const arch = g ? switchEl("Archived", g.archived, null, ["Active", "Archived"]) : null;
+  const err = h("p", { class: "notice bad", role: "alert", hidden: true });
+  const saveBtn = h("button", { type: "submit", class: "btn primary" }, g ? "Save group" : "Create group");
+  const form = h("form", { class: "stack" },
+    field("Name", name),
+    field("Description", desc, "Optional, up to 2,000 bytes."),
+    arch ? field("Archived", arch.el, "Archived groups and their tasks are hidden from the active list and search; turn this off to restore.") : null,
+    err,
+    h("div", { class: "row end" },
+      button("Cancel", () => { location.hash = backHash; }, "ghost"),
+      saveBtn));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    err.hidden = true;
+    const body = { name: name.value, description: desc.value };
+    if (g) {
+      body.updated_at = g.updated_at;
+      if (arch.value !== g.archived) body.archived = arch.value;
+    }
+    saveBtn.disabled = true;
+    const r = g ? await api("PUT", "/api/todos/groups/" + g.id, body)
+      : await api("POST", "/api/todos/groups", body);
+    saveBtn.disabled = false;
+    if (!r.ok) {
+      err.textContent = r.status === 409
+        ? "This group changed since you read it; the form keeps your values. Reload to start over."
+        : errMsg(r);
+      err.hidden = false;
+      return;
+    }
+    toast(g ? "Group saved." : "Group created.", "ok");
+    location.hash = g ? "#/todos/" + g.id : "#/todos/" + r.data.id;
   });
+  page.replaceChildren(back,
+    pageHead(g ? "Edit group" : "New group",
+      g ? "Rename it, change its description or archive it." : "A named place for the tasks you and the agent plan in.", null),
+    form);
+  setTimeout(() => name.focus(), 0);
+  return () => {};
 }
 
 // groupDetailView shows one group's tasks: a back link, the group's name as the
@@ -545,7 +571,7 @@ async function groupDetailView(root, gid, ownerZone) {
       group.archived
         ? button("Restore group", () => archiveRestoreGroup(true), "ghost")
         : button("Archive group", () => archiveRestoreGroup(false), "ghost"),
-      button("Edit group", async () => { if (await groupDialog(group)) load(); }, ""),
+      button("Edit group", () => { location.hash = "#/todos/" + group.id + "/edit"; }, ""),
       button("Delete group", () => deleteGroup(), "ghost danger"),
       newBtn);
     const tasksHead = sectionHead("Tasks");

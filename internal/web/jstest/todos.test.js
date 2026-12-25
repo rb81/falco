@@ -1,9 +1,9 @@
 // Node test for the To-dos page (todos.js): it renders the group list and one
 // group's tasks against a fake API and checks the head, rows, status pills,
 // the one "more" menu per row, the prereq readout on the sub line, the refresh
-// policy, the empty state, the archive confirmation, the dialog forms with the
-// due preview, and the bulk selection bar. It needs the jsdom package; without
-// it the test prints "skipped" and passes.
+// policy, the empty state, the archive confirmation, the group and task form
+// pages with the due preview, and the bulk selection bar. It needs the jsdom
+// package; without it the test prints "skipped" and passes.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -50,6 +50,7 @@ w.api = async (method, url, body) => {
   if (method === "GET" && url.startsWith("/api/todos/groups/g2/tasks")) return { ok: true, data: { group_id: "g2", tasks: [], total: 0, more: false } };
   if (method === "GET" && url === "/api/todos/tasks/t3") return { ok: true, data: archivedTask };
   if (method === "GET" && url === "/api/todos/tasks/t4") return { ok: true, data: remindTask };
+  if (method === "POST" && url === "/api/todos/groups") return { ok: true, status: 201, data: { id: "g9", name: body.name, description: body.description, archived: false, updated_at: "2026-12-24T00:00:00Z" } };
   return { ok: true, data: { done: (body && body.ids ? body.ids.length : 0), failed: [] } };
 };
 
@@ -72,16 +73,36 @@ w.api = async (method, url, body) => {
   check(root.querySelector('button[aria-label="Edit Trip"]'), "edit action");
   stop();
 
-  // New group opens a dialog form (not an inline block above the list).
+  // New group opens its own page (#/todos/new), not a dialog.
   stop = await w.todosView(root, "");
   const newGroupBtn = [...root.querySelectorAll("button")].find((b) => b.textContent === "New group");
   newGroupBtn.click();
   await new Promise((r) => setTimeout(r, 10));
-  let dlg = w.document.querySelector("dialog");
-  check(!!dlg && !!dlg.querySelector("form"), "group form opens in a dialog");
-  check(dlg.querySelector('input[type="text"]').value === "", "empty name on create");
-  dlg.querySelector("dialog .btn.ghost, dialog button").click(); // close
+  check(w.location.hash === "#/todos/new", "New group opens the group form page: " + w.location.hash);
+  check(!w.document.querySelector("dialog"), "no dialog opens for the group form");
+  stop();
+  stop = await w.todosView(root, "new");
+  check(root.querySelector("h1").textContent === "New group", "the create page titles itself");
+  check(root.querySelector("a.back[href='#/todos']"), "the create page links back to the list");
+  const nameInput = root.querySelector('form input[type="text"]');
+  check(nameInput && nameInput.value === "", "empty name on create");
+  check(!root.querySelector("[role=switch]"), "no archived switch on create");
+  // Creating saves and goes to the new group's page.
+  nameInput.value = "Errands";
+  root.querySelector("form").dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
   await new Promise((r) => setTimeout(r, 10));
+  const post = calls.find((c) => c[0] === "POST" && c[1] === "/api/todos/groups");
+  check(!!post && post[2].name === "Errands", "creating posts the group: " + JSON.stringify(post));
+  check(w.location.hash === "#/todos/g9", "creating goes to the new group's page: " + w.location.hash);
+  stop();
+
+  // Edit group opens its own page (#/todos/<id>/edit) with the saved values.
+  stop = await w.todosView(root, "g1", "edit");
+  check(root.querySelector("h1").textContent === "Edit group", "the edit page titles itself");
+  check(root.querySelector("a.back[href='#/todos/g1']"), "the edit page links back to the group");
+  const editName = root.querySelector('form input[type="text"]');
+  check(editName && editName.value === "Trip", "the form starts from the saved name");
+  check(!!root.querySelector("[role=switch]"), "the edit page carries the archived switch");
   stop();
 
   // Group detail.

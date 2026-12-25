@@ -160,15 +160,18 @@ An accessible To-dos page at `#/todos` (own sidebar item; the Tasks page and
 active/archived/all filter, server paging by 20, up/down icon buttons (never
 drag-only), archive with a confirmation that says what gets hidden, restore,
 permanent delete with a confirmation that says it cannot be undone, and a
-create/edit dialog. `#/todos/<group id>` shows the group's tasks with
+create/edit form page (`#/todos/new` creates, `#/todos/<group id>/edit`
+edits). `#/todos/<group id>` shows the group's tasks with
 query, status, owner, priority and archived filters, paging, a selection
 checkbox per row with a bulk bar (archive, restore, move to group…, mark
-completed), the same reorder and archive actions, a task dialog (title,
+completed), the same reorder and archive actions, a task form page
+(`#/todos/<group id>/new` creates, `#/todos/<group id>/<task id>` edits)
+with title,
 description, owner, priority, status, group — changing it moves the task —,
 due as a local wall time plus an IANA zone prefilled with the owner's saved
 zone and a live preview of the resolved instant, repeat rule, reminder,
 an archived switch that un-archives on save, and a same-group prerequisite
-picker capped at 20), the "x of y done" prerequisite readout (with an
+picker capped at 20, the "x of y done" prerequisite readout (with an
 "out of order" note when a completed task has unmet ones), and a 60-second
 overdue-label refresh that stops on route cleanup. Empty states distinguish no
 groups, an empty group, no matches and no archived items; errors stay inline
