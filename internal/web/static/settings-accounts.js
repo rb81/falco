@@ -518,7 +518,7 @@ function connectionCard(S, c) {
         fields.length ? h("p", { class: "hint" }, "Secrets are stored on this computer and never shown. Leave a secret empty to keep it.") : null,
         trust.el],
       foot: [button("Remove", () => S.removeAccount(c, note, () => { location.hash = "#/settings/" + cfg.id; }), "ghost danger"), h("span", { class: "spacer" }),
-        c.update ? button("Update", () => updateInstance(c, S.refresh, note), "", { "aria-label": "Review the update for " + c.name }) : null,
+        c.update ? button("Update", () => openUpdateReview(c.id), "", { "aria-label": "Review the update for " + c.name }) : null,
         checkBtn,
         save] }));
   form.addEventListener("submit", async (e) => {

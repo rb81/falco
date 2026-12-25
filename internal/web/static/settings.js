@@ -79,6 +79,10 @@ let settingsRefreshTabs = async () => {};
 // own title stays on top. Settings opens as a full-screen two-pane workspace: a
 // navigation rail with a back link on the left, the content stage on the right.
 async function settingsView(root, tabId, sub) {
+  // The update review is its own page (#/settings/updates/<instance id>),
+  // opened from every tab that shows an update waiting; it renders outside
+  // the tab shell with a back link to where it was opened from.
+  if (tabId === "updates" && sub) return updateReviewPage(root, sub);
   const pagesReply = await api("GET", "/api/adapters");
   let tabs = settingsTabs(pagesReply.ok ? pagesReply.data.adapters || [] : []);
   const tab = tabs.find((t) => t.id === tabId) || tabs[0];

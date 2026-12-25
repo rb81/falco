@@ -76,6 +76,47 @@ w.api = async (method, p) => {
   const headAction = root.querySelector(".page-head .row a.btn.primary");
   check(headAction && headAction.textContent === "Add provider", "a tab's main action sits in the page head");
 
+  // The update review page: #/settings/updates/<id> renders the review outside
+  // the tab shell, updates through the upgrade endpoint and returns to where
+  // it was opened from.
+  const calls = [];
+  w.api = async (method, p, b) => {
+    calls.push(method + " " + p);
+    if (p === "/api/adapters") return { ok: true, status: 200, data: { adapters: [] } };
+    if (p === "/api/updates") return { ok: true, status: 200, data: { updates: [
+      { id: "p1", name: "Main", update: { version: "1.6.1", current: "1.3.0", adds: ["read contacts"], blocked: "" } },
+    ] } };
+    if (method === "POST" && p === "/api/instances/p1/upgrade") return { ok: true, status: 200, data: {} };
+    return { ok: false, status: 500, data: { error: "unexpected " + p } };
+  };
+  w.location.hash = "#/settings/providers";
+  ev("openUpdateReview('p1')");
+  check(w.location.hash === "#/settings/updates/p1", "openUpdateReview opens the review page: " + w.location.hash);
+  const upRoot = w.document.createElement("div");
+  w.document.body.append(upRoot);
+  await w.settingsView(upRoot, "updates", "p1");
+  check(!upRoot.querySelector(".settings-shell"), "the review page renders outside the tab shell");
+  check(upRoot.querySelector(".page-head h1").textContent === "Update Main", "the review page titles the update");
+  check(upRoot.querySelector("a.back").getAttribute("href") === "#/settings/providers", "the back link returns to where the review was opened");
+  const utext = upRoot.textContent;
+  check(utext.includes("1.3.0") && utext.includes("1.6.1") && utext.includes("read contacts"), "the review shows the version change and the new access: " + utext);
+  await new Promise((ok) => setTimeout(ok, 20));
+  check(w.document.activeElement.textContent === "Cancel", "new access focuses the way back, not Update");
+  [...upRoot.querySelectorAll("button")].find((b) => b.textContent === "Update").click();
+  await new Promise((ok) => setTimeout(ok, 20));
+  check(calls.includes("POST /api/instances/p1/upgrade"), "Update calls the upgrade endpoint: " + calls);
+  check(w.location.hash === "#/settings/providers", "a saved update returns to where the review was opened: " + w.location.hash);
+
+  // An update that is no longer waiting says so instead of showing a form.
+  w.api = async (method, p) => {
+    if (p === "/api/updates") return { ok: true, status: 200, data: { updates: [] } };
+    return { ok: false, status: 500, data: { error: "unexpected " + p } };
+  };
+  const goneRoot = w.document.createElement("div");
+  w.document.body.append(goneRoot);
+  await w.settingsView(goneRoot, "updates", "p1");
+  check(goneRoot.textContent.includes("no longer waiting"), "a withdrawn update is explained: " + goneRoot.textContent);
+
   console.log("settings-shell.test.js: " + n + " checks passed");
   process.exit(0);
 })().catch((e) => { console.error("FAIL: " + (e && e.stack || e)); process.exit(1); });

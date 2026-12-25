@@ -160,8 +160,9 @@ Updates are shown in four places: an **Update available** pill and an **Update**
 button on every instance row, a count pill per plugin in Settings, Plugins, a
 warning notice at the top of Settings listing every outdated instance
 (`GET /api/updates`), and the error a worker gets when a request needs a newer
-version. The update dialog states the version change and the destinations or
-permissions it adds before the user approves.
+version. The update review page (`#/settings/updates/<instance id>`, opened
+from any Update or Review button) states the version change and the destinations
+or permissions it adds before the user approves.
 
 Only the OpenAI-compatible inference and MCP plugins are protected: `Sync`
 installs them at every start. Every other bundled plugin can be uninstalled.

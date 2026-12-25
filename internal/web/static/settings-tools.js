@@ -471,7 +471,7 @@ async function toolServerPage(box, sub, page) {
           field("API key", key, { hint: keySet ? "Saved. Leave empty to keep it." : "No key is saved yet.", help: "Stored on this computer and never shown again." }),
           clearKey.el],
         foot: [!s.builtin ? [button("Remove", () => removeServer(s), "ghost danger"), h("span", { class: "spacer" })] : null,
-          s.update ? button("Update", () => updateInstance(s, refresh, note), "", { "aria-label": "Review the update for " + s.name }) : null,
+          s.update ? button("Update", () => openUpdateReview(s.id), "", { "aria-label": "Review the update for " + s.name }) : null,
           s.enabled ? button("Check now", () => check(s)) : null,
           save] }));
     form.addEventListener("submit", async (e) => {

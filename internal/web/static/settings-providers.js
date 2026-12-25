@@ -24,7 +24,7 @@ async function providersTab(box) {
   // the update when one waits, and the removal last and confirmed.
   function rowMenu(p) {
     const items = [{ label: "Open details", icon: "edit", onclick: () => openProvider(p) }];
-    if (p.update) items.push({ label: "Review update", icon: "download", onclick: () => updateInstance(p, () => providersTab(box), null) });
+    if (p.update) items.push({ label: "Review update", icon: "download", onclick: () => openUpdateReview(p.id) });
     if (p.deletable) items.push({ label: "Remove provider", icon: "trash", danger: true, onclick: () => removeProvider(p, () => providersTab(box)) });
     return menuButton("more", "Actions for " + p.name, items);
   }
@@ -175,7 +175,7 @@ async function providerPage(box, sub) {
         field("API key", key, { hint: keySet ? "Saved. Leave empty to keep it." : "No key is saved yet.", help: "Stored on this computer and never shown again." }),
         clearKey.el],
       foot: [p.deletable ? [button("Remove", () => removeProvider(), "ghost danger", { "aria-label": "Remove " + p.name }), h("span", { class: "spacer" })] : null,
-        p.update ? button("Update", () => updateInstance(p, () => providerPage(box, sub), note), "", { "aria-label": "Review the update for " + p.name }) : null,
+        p.update ? button("Update", () => openUpdateReview(p.id), "", { "aria-label": "Review the update for " + p.name }) : null,
         save] }));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
