@@ -232,3 +232,47 @@ func TestSocketReadLineTimeout(t *testing.T) {
 		}
 	}
 }
+
+// TestSocketStartTLSRefusesSavedPartial checks that a line fragment saved by
+// a timed-out read counts as data received on the plain connection: the
+// upgrade must refuse it, so plaintext-phase bytes can never be read back as
+// if they had arrived encrypted. The plugin must not read in between the
+// timed-out read and startTLS, or the fragment would merge into that earlier
+// plain-text line instead.
+func TestSocketStartTLSRefusesSavedPartial(t *testing.T) {
+	out, err := runSocketPlugin(t, "starttls", `export default { async talk() {
+		const c = await tcp.open({socket: "mail"});
+		await c.readLine();
+		await c.write("STARTTLS\r\n");
+		const t = await c.readLine(50);
+		let upgraded = true, why = "";
+		try { await c.startTLS(); } catch (e) { upgraded = false; why = String(e); }
+		let r = null;
+		if (upgraded) { r = await c.readLine(); }
+		return {t, upgraded, why, r};
+	} };`, func(conn net.Conn, cfg *tls.Config) {
+		r := bufio.NewReader(conn)
+		_, _ = conn.Write([]byte("220 hi\r\n"))
+		if line, _ := r.ReadString('\n'); !strings.HasPrefix(line, "STARTTLS") {
+			t.Errorf("expected STARTTLS, got %q", line)
+			return
+		}
+		// A plaintext fragment with no line ending, then silence: a timed
+		// read saves it as the partial line.
+		_, _ = conn.Write([]byte("235 Auth"))
+		time.Sleep(300 * time.Millisecond)
+		tc := tls.Server(conn, cfg)
+		if tc.Handshake() != nil {
+			return
+		}
+		_, _ = tc.Write([]byte("235 real\r\n"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"upgraded":false`, "unexpected data before TLS"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s in %s", want, out)
+		}
+	}
+}

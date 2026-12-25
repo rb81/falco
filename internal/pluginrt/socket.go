@@ -196,14 +196,15 @@ func (sc *socketConn) upgrade(ctx context.Context) error {
 	return nil
 }
 
-// socketStartTLS upgrades a "starttls" socket. Data already buffered from the
-// plain connection must be empty, otherwise a network attacker could inject
-// commands that would be read as if they were encrypted.
+// socketStartTLS upgrades a "starttls" socket. Data already received from the
+// plain connection must be empty — both what still sits in the reader and a
+// line fragment a timed-out read saved — otherwise a network attacker could
+// inject commands that would be read as if they were encrypted.
 func (d *callDispatcher) socketStartTLS(sc *socketConn) ([]byte, error) {
 	if sc.security != "starttls" || sc.secure {
 		return nil, ErrInvalidCall
 	}
-	if sc.r.Buffered() != 0 {
+	if sc.r.Buffered() != 0 || len(sc.partial) != 0 {
 		return nil, errors.New("unexpected data before TLS")
 	}
 	if err := sc.upgrade(d.ctx); err != nil {
