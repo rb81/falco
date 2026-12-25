@@ -287,6 +287,9 @@ func (s *Server) getChannelMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range list {
 		list[i] = safeScheduledMessage(list[i])
+		// Delivery details can quote plugin or provider words, so they get
+		// the same known-secret scrub the timers listing applies.
+		list[i].Detail = s.redact(list[i].Detail)
 	}
 	s.json(w, http.StatusOK, map[string]any{"messages": list})
 }

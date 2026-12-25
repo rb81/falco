@@ -238,7 +238,7 @@ interface alone does not establish or enforce an endpoint grant.
   contacts: `people` (`GET` returns `{people, groups, identifier_types}`, `POST`, `PUT/DELETE people/{id}`, `POST people/{id}/details`),
   `PUT/DELETE details/{id}` (`status`, `is_approver`, `label`), `contact-changes` (`GET ?status=pending`, `POST …/{id}/approve`, `…/reject`); `/api/status` `review` counts `held`, `quarantined`, `contact_changes`, `library_deletes`, `calendar_invites` and `memory_pending` (agent requests waiting for the owner's approval across all kinds; see [library](library.md) and [memory](memory.md)). See [contacts](contacts.md).
   
-  `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`).
+  `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`). Message `detail` is redacted like timer detail before the listing serves it.
   A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.
   Block a sender with `PUT details/{id}` and `status: blocked`
   and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). Timer rows include
