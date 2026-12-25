@@ -107,7 +107,8 @@ itself lives in the instance's secret scope under the entry's name, stored
 through `plugins.Store.SetInstanceSecrets`, and is injected only into that
 header towards that destination. Entries with a plain value need no binding:
 plain headers to an approved destination are already allowed. A list that no
-longer parses fails the call closed.
+longer parses fails the call closed. Adding or changing `header_bindings` in an
+upgrade requires the user's approval, and package review shows the row.
 
 ## OAuth broker
 
@@ -148,7 +149,9 @@ example, declares a binding on `refresh_token` and sends
 leaves the core is `Authorization: Bearer <access token>`. Rules: the
 refresh-token setting must carry a secret binding (that is the injection
 path), and neither oauth secret setting may appear in `raw_secrets`. Files
-plugins cannot declare `oauth`.
+plugins cannot declare `oauth`. Adding or changing the `oauth` block in an
+upgrade requires the user's approval, and package review shows a row naming
+the sign-in host and where the login code returns.
 
 The `files` adapter accepts an optional `backend` key that names a registered
 host backend, never a plugin or vendor. Files plugins cannot request `http` or

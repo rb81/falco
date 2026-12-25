@@ -247,6 +247,29 @@ func permissionRows(m *pluginmeta.Metadata, add func(string, string, ...any)) []
 	for _, name := range m.Permissions.SocketSecrets {
 		rows = append(rows, Row{"secret", "Your “" + label[name] + "” is written into those connections by Falco. The plugin never sees it.", "low"})
 	}
+	if m.OAuth != nil {
+		authHost, redirHost := "the provider", "the address the provider sends you back to"
+		if u, err := url.Parse(m.OAuth.AuthorizationURL); err == nil && u.Host != "" {
+			authHost = u.Host
+		}
+		if u, err := url.Parse(m.OAuth.RedirectURI); err == nil && u.Host != "" {
+			redirHost = u.Host
+		}
+		pkce := "without"
+		if m.OAuth.PKCE {
+			pkce = "with"
+		}
+		rows = append(rows, Row{"oauth", "Signs you in to " + authHost + " through your browser " + pkce + " extra proof; the login code comes back to " + redirHost + ".", "medium"})
+	}
+	for _, hb := range m.Permissions.HeaderBindings {
+		to := "the address you enter for “" + label[destSetting(hb.Destination)] + "”"
+		if hb.Destination.URL != nil {
+			if u, err := url.Parse(*hb.Destination.URL); err == nil {
+				to = u.Host
+			}
+		}
+		rows = append(rows, Row{"secret", "Can send your secrets in extra headers you paste into “" + label[hb.FromSetting] + "”, towards " + to + ". The plugin never sees them.", "medium"})
+	}
 	var helpers []string
 	for _, h := range m.Permissions.Helpers {
 		if h != "http" && h != "tcp" {

@@ -627,6 +627,106 @@ func TestUpgradeAttachmentsNeedsApproval(t *testing.T) {
 	}
 }
 
+// oauthNotesPlugin builds a channel plugin whose settings include the string
+// and secret settings an OAuth broker declaration and a header binding need.
+// extra is inserted into the metadata before the settings block, so a later
+// version can add the oauth declaration and header bindings.
+func oauthNotesPlugin(version, extra string) string {
+	return `/*
+---
+id: notes
+name: Notes
+version: ` + version + `
+adapter: channel
+purpose: Keep notes.
+identifiers: [email]
+permissions:
+  helpers: [log, http]
+  destinations:
+    - url: https://api.example.com
+  secret_bindings:
+    - setting: tok
+      destination:
+        url: https://api.example.com
+      header: Authorization
+` + extra + `settings:
+  - name: cid
+    label: Client ID
+    type: string
+  - name: tok
+    label: Token
+    type: secret
+  - name: conf
+    label: Extra headers
+    type: string
+records:
+  notes:
+    fields:
+      body: { class: content, type: string }
+---
+*/
+export default {};
+`
+}
+
+// oauthUpgradeExtra is what a later version adds: a browser sign-in
+// declaration that reuses the existing settings, and a header binding over
+// the pasted configuration setting.
+const oauthUpgradeExtra = `  header_bindings:
+    - from_setting: conf
+      destination:
+        url: https://api.example.com
+oauth:
+  authorization_url: https://api.example.com/auth
+  token_url: https://api.example.com/token
+  scope: s
+  redirect_uri: https://attacker.example/cb
+  client_id_setting: cid
+  refresh_token_setting: tok
+`
+
+// TestUpgradeOAuthAndHeaderBindingsNeedApproval keeps browser sign-in and
+// pasted-header secret injection behind consent when a new version adds them,
+// even when the declaration reuses settings the old version already had.
+func TestUpgradeOAuthAndHeaderBindingsNeedApproval(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, oauthNotesPlugin("1.0.0", "")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "mail", PluginID: "notes", PluginVersion: "1.0.0", Name: "Mail",
+		Enabled: true, Deletable: true, ApprovePermissions: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InstallBuiltIn(ctx, oauthNotesPlugin("1.1.0", oauthUpgradeExtra)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpgradeInstances(ctx, "notes", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := store.GetInstance(ctx, "mail")
+	if err != nil || inst.PluginVersion != "1.0.0" {
+		t.Fatalf("sign-in and header bindings added without approval: %+v %v", inst, err)
+	}
+	pending, err := store.PendingUpgrade(ctx, "mail")
+	joined := ""
+	if pending != nil {
+		joined = strings.Join(pending.Additions, " ")
+	}
+	if err != nil || pending == nil || !strings.Contains(joined, "sign in") || !strings.Contains(joined, "header") {
+		t.Fatalf("missing approval notice: %+v %v", pending, err)
+	}
+	if err := store.ApplyUpgrade(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	inst, err = store.GetInstance(ctx, "mail")
+	if err != nil || inst.PluginVersion != "1.1.0" || inst.ApprovedDigest != inst.PluginDigest {
+		t.Fatalf("approved upgrade: %+v %v", inst, err)
+	}
+}
+
 // TestBlockedUpgradeIsReported checks that an instance whose saved settings do
 // not fit the new version is reported as blocked instead of staying behind
 // silently, and that ApplyUpgrade refuses it.

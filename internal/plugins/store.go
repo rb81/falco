@@ -1017,6 +1017,12 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 	for _, f := range newly {
 		additions = append(additions, "let the agent search "+string(f))
 	}
+	// Browser sign-in is a capability of its own: a version that adds or
+	// changes the OAuth declaration asks for something the earlier approval
+	// did not cover, so it waits like any other addition.
+	if pluginmeta.OAuthAddition(old.Meta.OAuth, target.Meta.OAuth) {
+		additions = append(additions, "sign in to a service through your browser")
+	}
 	return upgradePlan{settings: settings, additions: additions}, nil
 }
 

@@ -6,6 +6,7 @@ package pluginmeta
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -256,8 +257,33 @@ func PermissionAdditions(old, next Permissions) []string {
 			out = append(out, "use the secret "+name+" on a connection")
 		}
 	}
+	oldHB := map[string]bool{}
+	for _, b := range old.HeaderBindings {
+		oldHB[describeHeaderBinding(b)] = true
+	}
+	for _, b := range next.HeaderBindings {
+		if text := describeHeaderBinding(b); !oldHB[text] {
+			out = append(out, "send secrets in headers pasted into the setting "+b.FromSetting+" to "+describeDestination(b.Destination))
+		}
+	}
 	sort.Strings(out)
 	return out
+}
+
+// OAuthAddition reports whether next asks for browser sign-in beyond what old
+// already declared: a new declaration, or a changed one, since a different
+// redirect or endpoint is a permission the earlier approval did not cover.
+// Removing the declaration is not an addition.
+func OAuthAddition(old, next *OAuth) bool {
+	if next == nil {
+		return false
+	}
+	return old == nil || !reflect.DeepEqual(old, next)
+}
+
+// describeHeaderBinding names a header binding for people.
+func describeHeaderBinding(b HeaderBinding) string {
+	return b.FromSetting + " to " + describeDestination(b.Destination)
 }
 
 // describeDestination names a destination for people: the fixed address, or
