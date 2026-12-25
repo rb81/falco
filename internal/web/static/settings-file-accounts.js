@@ -10,28 +10,28 @@
 // fileAccountsSession loads the file accounts and the helpers both the list
 // (fileAccountsTab) and the add/edit page (fileAccountPage) draw with.
 // S.onChange runs after every successful change, so the open page redraws.
-// S.pageNote carries a failed reload and sits at the top of the list.
+// A failed reload goes to the page's single error slot (settingsLoadError).
 async function fileAccountsSession(box, page) {
   const url = "/api/file-accounts";
-  const S = { page, url, data: null, notes: page.notices || [], gone: false, onChange: () => {}, pageNote: slotEl() };
-  const d = await loadOr(box, url, () => fileAccountsSession(box, page));
+  const S = { page, url, data: null, notes: page.notices || [], gone: false, onChange: () => {} };
+  const d = await loadOr(box, url);
   if (!d) return null;
   S.data = d;
 
   // refresh reloads the accounts and the adapter's notices, which may change
   // with them. A failed reload keeps the current list on screen and reports
-  // the problem in the page note, with Retry, instead of blanking the page.
+  // the problem in the page's error slot instead of blanking the page.
   // It returns whether the reload succeeded.
   S.refresh = async () => {
     const [r, n] = await Promise.all([api("GET", url), adapterNotices(page.id)]);
     if (S.gone) return false;
     if (!r.ok) {
-      setSlot(S.pageNote, loadErrorNotice("the list", errMsg(r), S.refresh));
+      settingsLoadError("the list", errMsg(r));
       return false;
     }
     S.data = r.data;
     S.notes = n;
-    setSlot(S.pageNote);
+    settingsLoadClear("the list");
     S.onChange();
     return true;
   };
@@ -132,7 +132,7 @@ async function fileAccountsTab(box, page) {
 
   // render redraws the list.
   const render = () => {
-    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noPlugin())); return; }
+    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, out, noPlugin())); return; }
     const accounts = S.data["file-accounts"];
     const table = dataTable([
       { label: "Name", cls: "main", cell: (c) => c.name },
@@ -141,7 +141,7 @@ async function fileAccountsTab(box, page) {
       { label: "Status", cell: (c) => [S.statusPill(c), updatePill(c)] },
       { label: "Actions", cls: "actions", cell: (c) => rowMenu(c) },
     ], accounts, { caption: page.heading || "File accounts", onOpen: openForm, pageSize: SETTINGS_PAGE });
-    fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noticeEls(S.notes), h("section", { class: "section" },
+    fill(box, h("div", { class: "stack-lg" }, out, noticeEls(S.notes), h("section", { class: "section" },
       sectionHead(page.heading, page.hint),
       accounts.length ? table
         : emptyCard("fileAccounts", "No file accounts yet", page.empty, button("Add a file account", () => openForm(null), "primary")))));

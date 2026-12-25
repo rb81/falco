@@ -9,7 +9,7 @@
 // partial update). Explanations sit in help tooltips beside the labels,
 // keeping the form scannable.
 async function agentTab(box) {
-  const d = await loadOr(box, "/api/instructions", () => agentTab(box));
+  const d = await loadOr(box, "/api/instructions");
   if (!d) return;
   const name = input("text", d.agent_name, { maxlength: 80, placeholder: "Falco" });
   const desc = textarea(d.agent_description, 3, { maxlength: 500, placeholder: "What this agent is for, in a sentence or two" });
@@ -22,7 +22,7 @@ async function agentTab(box) {
   tz.setOptions(zones.map((z) => ({ value: z, label: z })));
   // Location is picked from a bundled list of places; any other short text may still be typed.
   const loc = combo(d.location, { maxlength: 200, placeholder: "Choose or type a city", "aria-label": "Location" });
-  loadOr(h("div"), "/api/places").then((p) => { if (p) loc.setOptions(p.places.map((x) => ({ value: x, label: x }))); });
+  loadOr(h("div"), "/api/places", true).then((p) => { if (p) loc.setOptions(p.places.map((x) => ({ value: x, label: x }))); });
   const out = slotEl();
   const save = h("button", { type: "submit", class: "btn primary" }, "Save changes");
   const form = h("form", {},
@@ -58,11 +58,11 @@ async function agentTab(box) {
 // the button that deletes the stored ones. It saves as soon as the switch moves.
 async function thoughtsCard() {
   const wrap = h("div", {});
-  // draw fetches the setting and rebuilds the card; a failure shows the
-  // standard load-failure notice, whose Retry runs draw again.
+  // draw fetches the setting and rebuilds the card; a failure clears the card
+  // and reports into the page's single error slot.
   const draw = async () => {
     const r0 = await api("GET", "/api/settings/thoughts");
-    if (!r0.ok) { wrap.replaceChildren(loadErrorNotice("the thinking setting", errMsg(r0), draw)); return; }
+    if (!r0.ok) { wrap.replaceChildren(); settingsLoadError("the thinking setting", errMsg(r0)); return; }
     const d = r0.data;
     const out = slotEl();
     const sw = switchEl("Show the agent's thinking", !!d.show, async (next) => {

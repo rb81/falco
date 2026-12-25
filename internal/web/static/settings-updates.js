@@ -85,15 +85,17 @@ async function updateReviewPage(root, id) {
 // one-line summary of the instances that have an update waiting, each with a
 // Review button. With more than two updates the rows wait behind a fold, so
 // the banner never pushes the tab's content below the fold. It shows nothing
-// when everything is current. A failed check shows an inline error with Retry
-// instead, so a failure never looks like "no updates waiting".
+// when everything is current. A failed check reports into the page's single
+// error slot (settingsLoadError), so it folds into the tab's own failure
+// instead of stacking a second box; a later success clears that line again.
 async function updatesNotice(slot) {
   const r = await api("GET", "/api/updates");
   if (!slot.isConnected) return;
   if (!r.ok) {
-    slot.replaceChildren(loadErrorNotice("updates", errMsg(r), () => updatesNotice(slot)));
+    settingsLoadError("updates", errMsg(r));
     return;
   }
+  settingsLoadClear("updates");
   if (!r.data.updates.length) { slot.replaceChildren(); return; }
   const list = r.data.updates;
   const rows = list.map((u) => h("li", {},

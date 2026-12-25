@@ -484,9 +484,11 @@ for every failed action, and say what failed in words a person understands.
 
 ### Load failures: one standard notice
 
-Every failed load — a page, a section, a list, a card, a settings tab — shows
+Every failed load — a page, a section, a list, a card — shows
 the same notice, built by `loadErrorNotice(what, reason, onRetry)` in
-`ui-components.js`:
+`ui-components.js`. Settings tabs are the one exception: they report into
+the shell's single error box instead (see "Settings pages: one error box per
+page" below). The notice:
 
 - A `.notice.bad` box with `role="alert"`, containing a bold subject line
   (**"Could not load \<what\>."**, `what` in human words: "tasks",
@@ -504,6 +506,33 @@ the same notice, built by `loadErrorNotice(what, reason, onRetry)` in
   a notice without a way to retry (when a reload is possible). Action
   failures (save, delete, move) keep their own inline notices and toasts —
   this rule is only for loads.
+
+### Settings pages: one error box per page
+
+A settings page shows **one** load-error box, owned by the settings shell
+(`settings.js`) and sitting directly under the page head. Tabs never render
+their own load-failure boxes; they report through `settingsLoadError(what,
+reason)` in `settings-common.js`:
+
+- The **first** failure renders the full standard notice (subject, reason,
+  Retry). **Retry reloads the whole page** (the tab or detail build runs
+  again), not just the failed fetch.
+- A later failure with the **same reason** is ignored (a dead server fails
+  every fetch alike, so one box says it all). A failure with a **different
+  reason** is appended inside the same box as a compact "Also could not load
+  \<what\>." line, without a button.
+- A section whose fetch failed renders nothing (or keeps its last good
+  content on a refresh); the box explains what is missing. Sections that
+  loaded still render.
+- The updates check runs after the tab build and reports into the same slot,
+  so it can never stack a second box.
+- When a refresh later succeeds, `settingsLoadClear(what)` removes the box if
+  the recovered subject heads it.
+- Failures **after** the page has loaded keep their own single inline notice
+  where they happen: a live status poll (Search indexing, Voice downloads), an
+  as-you-type lookup (voice search, model facts), or a job in progress
+  (clean-up progress). These are contextual feedback, not page loads, and
+  whole-page Retry would be wrong for them.
 
 ## Copy
 

@@ -145,7 +145,7 @@ async function pluginsTab(box) {
   // draw reloads the list and keeps the type filter's options in step with
   // the adapters actually present.
   const draw = async () => {
-    const d = await loadOr(box, "/api/plugins", draw);
+    const d = await loadOr(box, "/api/plugins");
     if (!d || gone) return;
     plugins = d.plugins;
     const types = [...new Set(plugins.map((p) => p.adapter))].sort();
@@ -181,7 +181,7 @@ function pluginHelp(p) {
 async function pluginPage(box, id) {
   const back = h("a", { class: "back", href: "#/settings/plugins" }, icon("back"), h("span", {}, "All plugins"));
   if (id === "upload") return uploadPage(box, back);
-  const [list, pages] = await Promise.all([loadOr(box, "/api/plugins", () => pluginPage(box, id)), api("GET", "/api/adapters")]);
+  const [list, pages] = await Promise.all([loadOr(box, "/api/plugins"), api("GET", "/api/adapters")]);
   if (!list) return;
   const p = list.plugins.find((x) => x.id === id);
   if (!p) {

@@ -32,27 +32,28 @@ function enumWords(v) {
 
 // accountsSession loads one adapter's accounts and the helpers both the list
 // (accountsTab) and a details page (accountPage) draw with. S.onChange runs
-// after every successful change, so the open page redraws itself; S.pageNote
-// carries a failed reload and sits at the top of either page.
+// after every successful change, so the open page redraws itself. A failed
+// reload goes to the page's single error slot (settingsLoadError), so a dead
+// server never stacks a second box at the top of the page.
 async function accountsSession(box, cfg) {
-  const S = { cfg, data: null, notes: cfg.notices || [], gone: false, onChange: () => {}, pageNote: slotEl() };
-  const d = await loadOr(box, cfg.url, () => accountsSession(box, cfg));
+  const S = { cfg, data: null, notes: cfg.notices || [], gone: false, onChange: () => {} };
+  const d = await loadOr(box, cfg.url);
   if (!d) return null;
   S.data = d;
 
   // refresh reloads the accounts and the adapter's notices, which may change
   // with them. A failed reload keeps the current list on screen and reports
-  // the problem in the page note, with Retry, instead of blanking the page.
+  // the problem in the page's error slot instead of blanking the page.
   async function refresh() {
     const [r, n] = await Promise.all([api("GET", cfg.url), adapterNotices(cfg.id)]);
     if (S.gone) return;
     if (!r.ok) {
-      setSlot(S.pageNote, loadErrorNotice("the list", errMsg(r), refresh));
+      settingsLoadError("the list", errMsg(r));
       return;
     }
     S.data = r.data;
     S.notes = n;
-    setSlot(S.pageNote);
+    settingsLoadClear("the list");
     S.onChange();
   }
 
@@ -340,9 +341,9 @@ async function accountsTab(box, cfg) {
   const render = () => {
     setSlot(out); // a redraw clears the notice of the action that failed before it
     if (cfg.group) { renderGroups(); return; }
-    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noPlugin())); return; }
+    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, out, noPlugin())); return; }
     const accounts = S.data[cfg.list];
-    fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noticeEls(S.notes), h("section", { class: "section" },
+    fill(box, h("div", { class: "stack-lg" }, out, noticeEls(S.notes), h("section", { class: "section" },
       sectionHead(cfg.title, cfg.hint, button("Add " + cfg.article + " " + cfg.noun, () => addAccount(), "primary")),
       accounts.length ? accountTable(accounts, cfg.title || cfg.noun + "s", true)
         : emptyCard(emptyIcon, "No " + cfg.noun + "s yet", cfg.empty, button("Add " + cfg.article + " " + cfg.noun, () => addAccount(), "primary")))));
@@ -350,8 +351,8 @@ async function accountsTab(box, cfg) {
   // renderGroups shows one section per installed plugin: its own accounts
   // table and its own "Add" button, so each service is set up on its own.
   const renderGroups = () => {
-    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noPlugin())); return; }
-    fill(box, h("div", { class: "stack-lg" }, S.pageNote, out, noticeEls(S.notes.filter((n) => !n.plugin)), S.data.plugins.map((p) => {
+    if (!S.data.plugins.length) { fill(box, h("div", { class: "stack-lg" }, out, noPlugin())); return; }
+    fill(box, h("div", { class: "stack-lg" }, out, noticeEls(S.notes.filter((n) => !n.plugin)), S.data.plugins.map((p) => {
       const mine = S.data[cfg.list].filter((c) => c.plugin_id === p.id);
       return h("section", { class: "section", "aria-label": p.name },
         sectionHead(p.name, p.purpose, button("Add " + p.name + " " + cfg.noun, () => addAccount(p.id), "primary")),
@@ -386,12 +387,12 @@ async function accountPage(box, sub, page, cfg) {
   const render = async () => {
     const c = S.data[cfg.list].find((x) => x.id === subId);
     if (!c) {
-      fill(box, h("div", { class: "stack-lg" }, back, S.pageNote,
+      fill(box, h("div", { class: "stack-lg" }, back,
         h("p", { class: "notice warn", role: "status" }, "This " + cfg.noun + " does not exist. It may have been removed.")));
       return;
     }
     document.title = c.name + " · " + ((page && page.title) || cfg.noun) + " · Settings · Falco";
-    fill(box, h("div", { class: "stack-lg" }, back, S.pageNote, noticeEls(S.notes),
+    fill(box, h("div", { class: "stack-lg" }, back, noticeEls(S.notes),
       connectionCard(S, c), oauthCard(S, c), invitationsCard(S, c), await toolsDataCard(S, c)));
   };
   S.onChange = render;

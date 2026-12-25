@@ -132,19 +132,20 @@ async function backupTab(box) {
   const restoreSlot = h("div", {});
   const listBox = h("div", {});
   let backups = [];
-  let loadFailed = null;
-  let restoreState = { staged: false };
-  let restoreFailed = "";
+  let listLoaded = false;
+  let restoreState = null;
 
   const head = sectionHead("Backups", "Encrypted archives of this data directory. One-time backups expire after 7 days.");
   const count = h("span", { class: "count" });
   head.querySelector("h2").append(count);
 
-  // drawList fills the section: the table, the empty state or the error.
+  // drawList fills the section with the table or the empty state. When the
+  // list has not loaded it renders nothing: the shell's error slot explains
+  // the failure, so the tab must not stack a second message.
   const drawList = () => {
-    count.hidden = backups.length === 0 && !loadFailed;
+    count.hidden = !listLoaded || backups.length === 0;
     fill(count, String(backups.length), h("span", { class: "sr-only" }, backups.length === 1 ? " backup" : " backups"));
-    if (loadFailed) { fill(listBox, loadErrorNotice("backups", loadFailed, refresh)); return; }
+    if (!listLoaded) { fill(listBox); return; }
     fill(listBox, backups.length ? dataTable([
       { label: "Created", cell: (b) => [relTime(b.created), h("span", { class: "sub" }, new Date(b.created).toLocaleString())] },
       { label: "Kind", cell: (b) => pill(b.one_time ? "One-time" : "Scheduled", b.one_time ? "warn" : "ok") },
@@ -157,34 +158,30 @@ async function backupTab(box) {
     ], backups, { caption: "Backups", pageSize: SETTINGS_PAGE }) : emptyIn("download", "No backups yet", "Create one above and it will appear here."));
   };
 
-  // refresh reloads the list from the server.
+  // refresh reloads the list from the server. A failure goes to the shell's
+  // error slot and leaves the current list untouched.
   const refresh = async () => {
     const r = await api("GET", "/api/backups");
-    if (!r.ok) { loadFailed = errMsg(r); drawList(); return; }
-    loadFailed = null;
+    if (!r.ok) { settingsLoadError("backups", errMsg(r)); return; }
+    listLoaded = true;
     backups = r.data.backups || [];
     drawList();
     drawRestore();
   };
 
   // drawRestore redraws the restore card from the current state: the staged
-  // notice when a restore waits, the form otherwise.
+  // notice when a restore waits, the form otherwise. It renders nothing while
+  // the status or the archive list is unknown; the shell's error slot covers
+  // those failures.
   const drawRestore = () => {
-    if (restoreFailed) {
-      fill(restoreSlot, loadErrorNotice("the restore status", restoreFailed, async () => {
-        const r = await api("GET", "/api/backups/restore");
-        if (r.ok) { restoreFailed = ""; restoreState = r.data || { staged: false }; }
-        drawRestore();
-      }));
-      return;
-    }
-    fill(restoreSlot, restoreState.staged
-      ? stagedNotice(restoreState.name)
-      : restoreCard(backups, restoreOut, async () => {
-        const r = await api("GET", "/api/backups/restore");
-        if (r.ok) { restoreState = r.data || { staged: false }; } else { restoreFailed = errMsg(r); }
-        drawRestore();
-      }));
+    if (!restoreState) { fill(restoreSlot); return; }
+    if (restoreState.staged) { fill(restoreSlot, stagedNotice(restoreState.name)); return; }
+    if (!listLoaded) { fill(restoreSlot); return; }
+    fill(restoreSlot, restoreCard(backups, restoreOut, async () => {
+      const r = await api("GET", "/api/backups/restore");
+      if (r.ok) { restoreState = r.data || { staged: false }; } else { settingsLoadError("the restore status", errMsg(r)); }
+      drawRestore();
+    }));
   };
 
   // remove deletes one archive after a confirmation and redraws the list.
@@ -228,26 +225,19 @@ async function backupTab(box) {
     api("GET", "/api/backups/restore"),
   ]);
   const schedSlot = h("div", {});
-  // drawSchedule redraws the schedule card; a failed fetch shows the standard
-  // notice, whose Retry fetches again.
+  // drawSchedule redraws the schedule card. A failed fetch goes to the shell's
+  // error slot and leaves the slot empty.
   const drawSchedule = (reply) => {
-    fill(schedSlot, reply.ok
-      ? scheduleCard(reply.data.schedule || {}, schedOut)
-      : loadErrorNotice("the schedule", errMsg(reply), async () => {
-        drawSchedule(await api("GET", "/api/backups/schedule"));
-      }));
+    if (!reply.ok) { settingsLoadError("the schedule", errMsg(reply)); fill(schedSlot); return; }
+    fill(schedSlot, scheduleCard(reply.data.schedule || {}, schedOut));
   };
-  if (restoreReply.ok) { restoreState = restoreReply.data || { staged: false }; } else { restoreFailed = errMsg(restoreReply); }
 
   fill(box, h("div", { class: "stack-lg" }, form, schedSlot, restoreSlot, h("section", { class: "section" }, head, out, listBox)));
+  // Report failures in a fixed order — list, schedule, restore — so the
+  // shell's error slot names the backups first when the server is down.
+  if (listReply.ok) { listLoaded = true; backups = listReply.data.backups || []; } else { settingsLoadError("backups", errMsg(listReply)); }
   drawSchedule(schedReply);
+  if (restoreReply.ok) { restoreState = restoreReply.data || { staged: false }; } else { settingsLoadError("the restore status", errMsg(restoreReply)); }
+  drawList();
   drawRestore();
-  if (listReply.ok) {
-    backups = listReply.data.backups || [];
-    drawList();
-    drawRestore();
-  } else {
-    loadFailed = errMsg(listReply);
-    drawList();
-  }
 }

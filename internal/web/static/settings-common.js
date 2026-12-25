@@ -99,20 +99,88 @@ function keyDialog(name, canClear, hint) {
   });
 }
 
-// loadOr fetches a path and returns data, or shows the error inside box and returns null.
-// loadOr fetches one GET and answers its data, or replaces the box with the
-// standard load-failure notice (docs/design-language.md) and answers null.
-// onRetry re-runs the caller's load; without it the notice shows no button.
-async function loadOr(box, path, onRetry) {
+// Settings pages show ONE load-failure box per page (docs/design-language.md,
+// "Settings pages: one error box per page"). The shell registers the slot and
+// the page reload with setSettingsErrorSlot; tabs report failures with
+// settingsLoadError instead of rendering their own notices, so a dead server
+// never stacks boxes.
+let settingsErrSlot = null;
+let settingsErrWhat = "";
+let settingsErrReason = "";
+let settingsReload = null;
+
+// setSettingsErrorSlot registers the page's error slot and its reload
+// (re-running the tab build), clearing both for a new attempt.
+function setSettingsErrorSlot(slot, reload) {
+  settingsErrSlot = slot;
+  settingsErrWhat = "";
+  settingsErrReason = "";
+  settingsReload = reload;
+  slot.replaceChildren();
+}
+
+// clearSettingsErrorSlot detaches the slot when the settings view closes.
+function clearSettingsErrorSlot() {
+  settingsErrSlot = null;
+  settingsReload = null;
+}
+
+// settingsLoadError reports a failed load into the page's single error slot.
+// The first failure renders the full notice — subject, reason, and a Retry
+// that reloads the whole page. A later failure with the same reason is
+// ignored; one with a different reason is appended as a compact line without
+// a button. Without a registered slot (tabs built outside the shell, as in
+// tests) it does nothing.
+function settingsLoadError(what, reason) {
+  if (!settingsErrSlot) return;
+  let box = settingsErrSlot.firstChild;
+  if (!box) {
+    const retry = button("Retry", async () => {
+      retry.disabled = true;
+      try { if (settingsReload) await settingsReload(); } finally { retry.disabled = false; }
+    }, "small");
+    settingsErrWhat = what;
+    settingsErrReason = reason;
+    settingsErrSlot.replaceChildren(h("div", { class: "notice bad", role: "alert" },
+      h("div", {}, h("strong", {}, "Could not load " + what + "."), h("p", {}, reason)),
+      h("div", { class: "row" }, retry)));
+    return;
+  }
+  if (reason === settingsErrReason) return;
+  let lines = box.querySelector(".err-lines");
+  if (!lines) {
+    lines = h("div", { class: "err-lines stack" });
+    box.insertBefore(lines, box.querySelector(".row"));
+  }
+  lines.append(h("p", { class: "hint" }, "Also could not load " + what + "."));
+}
+
+// settingsLoadClear clears the page's error slot after the subject it names
+// loads successfully (a refresh that recovers), but only when that subject
+// heads the slot; a slot headed by another subject keeps its notice.
+function settingsLoadClear(what) {
+  if (!settingsErrSlot || settingsErrWhat !== what) return;
+  settingsErrSlot.replaceChildren();
+  settingsErrWhat = "";
+  settingsErrReason = "";
+}
+
+// loadOr fetches one GET and answers its data. On failure it clears the box
+// and reports into the page's error slot (unless optional, for data the page
+// can degrade without, which fails silently), then answers null.
+async function loadOr(box, path, optional) {
   const r = await api("GET", path);
-  if (!r.ok) { box.replaceChildren(loadErrorNotice("this page", errMsg(r), onRetry)); return null; }
+  if (!r.ok) {
+    if (!optional) { box.replaceChildren(); settingsLoadError("this page", errMsg(r)); }
+    return null;
+  }
   return r.data;
 }
 
 // rawDataTab shows a settings page's stored data as JSON for power users.
 // Secrets such as API keys are never part of it; only whether one is saved.
 async function rawDataTab(box, tab) {
-  const d = await loadOr(box, tab.raw, () => rawDataTab(box, tab));
+  const d = await loadOr(box, tab.raw);
   if (!d) return;
   box.replaceChildren(card({
     title: "Raw data",

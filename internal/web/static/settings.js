@@ -131,25 +131,55 @@ async function settingsView(root, tabId, sub) {
   const headSlot = h("div", { class: "row" });
   settingsHeadSlot = headSlot;
   const body = h("div", { class: "panel-body" }, h("p", { class: "loading" }, "Loading…"));
+  // The page's single load-error slot (docs/design-language.md): every failed
+  // load on this page reports into it, so a dead server never stacks boxes.
+  const errSlot = h("div", { class: "err-slot" });
   // Pages with raw data offer a quiet Technical toggle in the page head instead
   // of a second tab strip: it swaps the tab's content for the read-only JSON.
   let technical = false;
   let cleanup = null;
-  const showMain = async () => { body.replaceChildren(h("p", { class: "loading" }, "Loading…")); cleanup = await tab.build(body); };
+  const updates = h("div", { class: "update-slot" });
+  // runBuild runs one build attempt: it registers the error slot and its
+  // reload (the whole page), runs the build, reports a throw into the slot,
+  // and then checks for updates — sequenced after the build so the tab's own
+  // failure claims the slot first and the updates check cannot stack a box.
+  const runBuild = async (build, reload) => {
+    setSettingsErrorSlot(errSlot, reload);
+    try { cleanup = await build(); } catch (e) {
+      body.replaceChildren();
+      settingsLoadError("this page", (e && e.message) || "Unknown error.");
+    }
+    updatesNotice(updates);
+  };
+  const showMain = async () => runBuild(async () => {
+    body.replaceChildren(h("p", { class: "loading" }, "Loading…"));
+    return await tab.build(body);
+  }, showMain);
+  // showTechnical rebuilds the raw JSON view the Technical toggle opens, so
+  // Retry in the error slot re-runs the raw load and not the normal tab.
+  const showTechnical = async () => runBuild(async () => {
+    body.replaceChildren(h("p", { class: "loading" }, "Loading…"));
+    return await rawDataTab(body, tab);
+  }, showTechnical);
   const techBtn = tab.raw && !sub ? button("Technical", async () => {
     technical = !technical;
     techBtn.setAttribute("aria-pressed", String(technical));
-    if (technical) { body.replaceChildren(h("p", { class: "loading" }, "Loading…")); await rawDataTab(body, tab); }
-    else await showMain();
+    if (technical) await showTechnical(); else await showMain();
   }, "ghost technical-toggle", { "aria-pressed": "false" }) : null;
   panel.append(pageHead(tab.label, tab.lede, h("div", { class: "row" }, headSlot, techBtn)));
-  const updates = h("div", { class: "update-slot" });
-  panel.append(updates, body);
-  updatesNotice(updates);
-  try {
-    if (sub && tab.detail) cleanup = await tab.detail(body, sub);
-    else if (!tab.raw) cleanup = await tab.build(body);
-    else await showMain();
-  } catch (e) { body.replaceChildren(loadErrorNotice("this page", (e && e.message) || "Unknown error.", showMain)); }
-  return () => { settingsRefreshTabs = async () => {}; settingsHeadSlot = null; if (typeof cleanup === "function") cleanup(); };
+  panel.append(errSlot, updates, body);
+  if (sub && tab.detail) {
+    const reloadDetail = () => runBuild(async () => {
+      body.replaceChildren(h("p", { class: "loading" }, "Loading…"));
+      return await tab.detail(body, sub);
+    }, reloadDetail);
+    await reloadDetail();
+  } else if (!tab.raw) {
+    const reloadTab = () => runBuild(async () => {
+      body.replaceChildren(h("p", { class: "loading" }, "Loading…"));
+      return await tab.build(body);
+    }, reloadTab);
+    await reloadTab();
+  } else await showMain();
+  return () => { clearSettingsErrorSlot(); settingsRefreshTabs = async () => {}; settingsHeadSlot = null; if (typeof cleanup === "function") cleanup(); };
 }

@@ -13,7 +13,7 @@ const SKILLS_PAGE = "#/settings/skills/";
 // skill's own page. A search toolbar appears once the list is long enough to
 // need one; it filters the loaded list, so it never fetches anything.
 async function skillsTab(box) {
-  const d = await loadOr(box, "/api/skills", () => skillsTab(box));
+  const d = await loadOr(box, "/api/skills");
   if (!d) return;
   const skills = d.skills || [];
   const openSkill = (s) => { location.hash = SKILLS_PAGE + encodeURIComponent(s.id); };
@@ -49,7 +49,7 @@ async function skillsTab(box) {
 // preferences. Saving stays on the page; the back link returns to the list.
 async function skillPage(box, sub) {
   const back = h("a", { class: "back", href: "#/settings/skills" }, icon("back"), h("span", {}, "All skills"));
-  const d = await loadOr(box, "/api/skills", () => skillPage(box, sub));
+  const d = await loadOr(box, "/api/skills");
   if (!d) return;
   const s = (d.skills || []).find((x) => x.id === sub || x.name === sub);
   if (!s) {

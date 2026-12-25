@@ -773,6 +773,10 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .talk { min-width: 120px; min-height: 40px; }
 .update-slot:empty { display: none; }
 .update-slot ul { margin: var(--s2) 0 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
+/* The settings page's single load-error slot: hidden while empty so it never
+   adds a gap under the page head; one box per page (docs/design-language.md). */
+.err-slot:empty { display: none; }
+.err-slot .err-lines { margin-top: var(--s2); }
 progress { width: 100%; accent-color: var(--accent); }
 
 /* Library: the drop area above the file list and one search hit. */

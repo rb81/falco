@@ -328,7 +328,7 @@ function memoryApprovalCard(m, onChange, onLater) {
 // toast alone.
 async function memorySettingsTab(box) {
   const r = await api("GET", "/api/memory?status=active");
-  if (!r.ok) { box.replaceChildren(loadErrorNotice("the memory settings", errMsg(r), () => memorySettingsTab(box))); return; }
+  if (!r.ok) { box.replaceChildren(); settingsLoadError("the memory settings", errMsg(r)); return; }
   const d = r.data;
   const out = slotEl();
   const save = (enabled, n) => api("PUT", "/api/memory/settings", { enabled, suggestions: n });

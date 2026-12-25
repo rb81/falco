@@ -158,26 +158,38 @@ const rows = () => w.document.getElementById("box").querySelectorAll("tbody tr")
   must(restores.length === 1 && restores[0].includes("correct horse battery staple"), "restore was not posted once with the passphrase: " + sent.join(" | "));
   must(box.textContent.includes("A restore is staged"), "the staged notice did not appear: " + box.textContent);
 
-  // A failed load shows the one standard notice: subject, reason and Retry
-  // inside the same box (docs/design-language.md), and Retry recovers.
+  // A failed load reports into the page's single error slot, which the shell
+  // owns (docs/design-language.md): one box with subject, reason and Retry;
+  // the tab itself renders no error box, and Retry reloads the whole page.
   failList = true;
   const box2 = w.document.createElement("div");
-  w.document.body.append(box2);
+  const errSlot = w.document.createElement("div");
+  w.document.body.append(box2, errSlot);
+  let reloaded = 0;
+  const reload = async () => {
+    reloaded++;
+    failList = false;
+    w.setSettingsErrorSlot(errSlot, reload); // the shell re-registers (and clears) on every build
+    await w.backupTab(box2);
+  };
+  w.setSettingsErrorSlot(errSlot, reload);
   await w.backupTab(box2);
-  const notice = box2.querySelector(".notice.bad");
-  must(notice, "no load-failure notice: " + box2.textContent);
+  const notice = errSlot.querySelector(".notice.bad");
+  must(notice, "no load-failure notice in the error slot: " + errSlot.textContent);
+  must(!box2.querySelector(".notice.bad"), "the tab rendered its own error box: " + box2.textContent);
   must(notice.getAttribute("role") === "alert", "notice is not an alert");
   must(notice.querySelector("strong") && notice.querySelector("strong").textContent === "Could not load backups.",
     "subject wrong: " + notice.textContent);
   must(notice.textContent.includes("Cannot reach the server."), "reason missing: " + notice.textContent);
   const retryBtn = [...notice.querySelectorAll("button")].find((b) => b.textContent === "Retry");
   must(retryBtn, "Retry is not inside the notice: " + notice.textContent);
-  failList = false;
   click(retryBtn);
   await wait();
   await wait();
-  must(!box2.querySelector(".notice.bad"), "Retry did not clear the notice: " + box2.textContent);
-  must(box2.textContent.includes("No backups yet") || box2.querySelectorAll("tbody tr").length >= 0, "list did not redraw");
+  await wait();
+  must(reloaded === 1, "Retry did not reload the page, reloaded = " + reloaded);
+  must(!errSlot.querySelector(".notice.bad"), "Retry did not clear the notice: " + errSlot.textContent);
+  must(box2.querySelectorAll("tbody tr").length === 2, "the list did not redraw after Retry: " + box2.textContent);
 
   console.log("backup-tab.test.js: passed");
   process.exit(0);

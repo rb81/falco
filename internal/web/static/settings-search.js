@@ -34,7 +34,7 @@ const searchSourceLabels = {
 // searchTab draws the page. It refreshes itself while work is going on and
 // stops when the tab is left.
 async function searchTab(box) {
-  const first = await loadOr(box, "/api/embeddings", () => searchTab(box));
+  const first = await loadOr(box, "/api/embeddings");
   if (!first) return;
   let d = first;
   let timer = 0;

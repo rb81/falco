@@ -43,7 +43,7 @@ async function workersTab(box) {
   // out carries the error of a failed row action, above the tables.
   const out = slotEl();
   const render = async () => {
-    const m = await loadOr(box, "/api/models", render);
+    const m = await loadOr(box, "/api/models");
     if (!m) return;
     models = m;
     setSlot(out); // a redraw clears the notice of the action that failed before it
@@ -115,7 +115,7 @@ async function workersTab(box) {
 // returns to the list.
 async function workerPage(box, sub) {
   const back = h("a", { class: "back", href: "#/settings/workers" }, icon("back"), h("span", {}, "All worker presets"));
-  const models = await loadOr(box, "/api/models", () => workerPage(box, sub));
+  const models = await loadOr(box, "/api/models");
   if (!models) return;
   // A preset named "new" wins over the add form, so such a preset stays reachable.
   const cur = (models.worker_models || []).find((x) => x.name === sub) || null;

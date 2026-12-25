@@ -73,7 +73,7 @@ function usageTable(caption, rows, withTools, onOpen) {
 
 // usageTab loads /api/usage and shows the totals, the agent's models and the workers.
 async function usageTab(box) {
-  const d = await loadOr(box, "/api/usage", () => usageTab(box));
+  const d = await loadOr(box, "/api/usage");
   if (!d) return;
   const workers = d.workers || [];
   // sum totals one counter across the agent and every listed worker.

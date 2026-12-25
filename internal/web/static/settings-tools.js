@@ -168,13 +168,10 @@ function mcpConfigEditor(initial, configured, onChange) {
 // action sits in the page head and opens the add page.
 async function toolsTab(box, page) {
   const tabId = (page && page.id) || "tools";
-  let data = await loadOr(box, "/api/mcp", () => toolsTab(box, page));
+  let data = await loadOr(box, "/api/mcp");
   if (!data) return;
   let gone = false;
   const pendingErrors = new Map(); // server id -> inline error that survives a refresh
-  // pageNote sits at the top of the section and carries a failed reload, so a
-  // refresh problem never blanks the list that is already on screen.
-  const pageNote = slotEl();
   // out carries the error of a failed row action or check, above the table.
   const out = slotEl();
 
@@ -230,22 +227,22 @@ async function toolsTab(box, page) {
     });
     pendingErrors.clear();
     setSlot(out, ...failed);
-    fill(box, h("section", { class: "section" }, pageNote, out,
+    fill(box, h("section", { class: "section" }, out,
       sectionHead("Tool servers", "Each server offers a set of tools. Allow the ones the agent may use."),
       data.servers.length ? serverTable()
         : emptyCard("tool", "No tool servers yet", "Add a tool server to give the agent more things to do.", button("Add tool server", addServer, "primary"))));
   };
   // refresh reloads the servers and redraws. A failed reload keeps the current
-  // list on screen and reports the problem in the page note, with Retry.
+  // list on screen and reports the problem in the page's error slot.
   const refresh = async () => {
     const r = await api("GET", "/api/mcp");
     if (gone) return;
     if (!r.ok) {
-      setSlot(pageNote, loadErrorNotice("the list", errMsg(r), refresh));
+      settingsLoadError("the list", errMsg(r));
       return;
     }
     data = r.data;
-    setSlot(pageNote);
+    settingsLoadClear("the list");
     render();
   };
 
@@ -276,7 +273,7 @@ async function toolsTab(box, page) {
 async function toolServerNewPage(box, page) {
   const tabId = (page && page.id) || "tools";
   const back = h("a", { class: "back", href: "#/settings/" + tabId }, icon("back"), h("span", {}, "All tool servers"));
-  const m = await loadOr(box, "/api/mcp", () => toolServerNewPage(box, page));
+  const m = await loadOr(box, "/api/mcp");
   if (!m) return;
   document.title = "New tool server · " + ((page && page.title) || "Tools") + " · Settings · Falco";
   const nm = input("text", "", { maxlength: 60 });
@@ -333,7 +330,7 @@ async function toolServerPage(box, sub, page) {
   const tabId = (page && page.id) || "tools";
   const tabTitle = (page && page.title) || "Tools";
   const back = h("a", { class: "back", href: "#/settings/" + tabId }, icon("back"), h("span", {}, "All tool servers"));
-  let data = await loadOr(box, "/api/mcp", () => toolServerPage(box, sub, page));
+  let data = await loadOr(box, "/api/mcp");
   if (!data) return;
   if (sub === "new" && !data.servers.some((x) => x.id === "new")) { toolServerNewPage(box, page); return; }
   let gone = false;

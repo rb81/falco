@@ -115,8 +115,18 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   await w.fileAccountPage(box, "new", page);
   must(box.textContent.includes("Edit New account"), "an account id of \"new\" did not win over the add form: " + box.textContent);
 
-  // A failed reload keeps the list on screen and offers Retry, never blanks it.
+  // A failed reload keeps the list on screen and reports into the page's
+  // single error slot, which the shell owns; Retry reloads the whole page.
   // Remove from the row menu: the delete succeeds but the reload fails.
+  const errSlot = w.document.createElement("div");
+  w.document.body.append(errSlot);
+  let reloaded = 0;
+  const reload = async () => {
+    reloaded++;
+    w.setSettingsErrorSlot(errSlot, reload); // the shell re-registers (and clears) on every build
+    await w.fileAccountsTab(box, page);
+  };
+  w.setSettingsErrorSlot(errSlot, reload);
   await w.fileAccountsTab(box, page);
   failGet = 1;
   const menuBtn = [...box.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Actions for New account");
@@ -127,14 +137,18 @@ const click = (el) => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true
   must(removeItem, "Remove missing from the row menu");
   click(removeItem);
   await wait();
+  await wait();
   must(box.textContent.includes("New account"), "a failed reload blanked the list: " + box.textContent);
-  must(box.textContent.includes("Could not load the list.") && box.textContent.includes("reload broke"),
-    "the failed reload is not reported: " + box.textContent);
-  const retry = [...box.querySelectorAll("button")].find((b) => b.textContent === "Retry");
-  must(retry, "Retry missing after a failed reload");
+  must(errSlot.textContent.includes("Could not load the list.") && errSlot.textContent.includes("reload broke"),
+    "the failed reload is not reported in the error slot: " + errSlot.textContent);
+  must(!box.textContent.includes("Could not load the list."), "the tab rendered its own error box: " + box.textContent);
+  const retry = [...errSlot.querySelectorAll("button")].find((b) => b.textContent === "Retry");
+  must(retry, "Retry missing in the error slot");
   click(retry);
   await wait();
-  must(!box.textContent.includes("Could not load the list."), "Retry did not clear the notice: " + box.textContent);
+  await wait();
+  must(reloaded === 1, "Retry did not reload the page, reloaded = " + reloaded);
+  must(!errSlot.textContent.includes("Could not load the list."), "Retry did not clear the notice: " + errSlot.textContent);
   console.log("file-accounts-tab.test.js: passed");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

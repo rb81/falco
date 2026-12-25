@@ -28,10 +28,14 @@ const LIMIT_GROUPS = [
 // the others.
 async function advancedTab(box) {
   const [limits, templates] = await Promise.all([api("GET", "/api/settings/runtime"), api("GET", "/api/card-templates")]);
-  fill(box, h("div", { class: "stack-lg" },
-    limits.ok ? limitsForm(limits.data) : loadErrorNotice("the safety limits", errMsg(limits), () => advancedTab(box)),
-    cardTemplatesSection(templates, () => advancedTab(box)),
-    await leftoverCard()));
+  // Each failed load reports into the page's single error slot; the sections
+  // that loaded still render (docs/design-language.md, "Load failures").
+  const parts = [];
+  if (limits.ok) parts.push(limitsForm(limits.data));
+  else settingsLoadError("the safety limits", errMsg(limits));
+  parts.push(cardTemplatesSection(templates));
+  parts.push(await leftoverCard());
+  fill(box, h("div", { class: "stack-lg" }, parts));
 }
 
 // limitsForm builds the one form that saves every runtime limit. The card
@@ -80,9 +84,9 @@ function limitsForm(d) {
 // last and confirmed. The list reply carries only the name, description,
 // height, the data fields the template reads and its updated date — no created
 // date, no usage count and no template HTML — so the table shows exactly
-// those, and nothing it cannot know. A failed fetch shows an inline error and
-// leaves the other sections alone.
-function cardTemplatesSection(reply, reload) {
+// those, and nothing it cannot know. A failed fetch reports into the page's
+// single error slot and leaves the other sections alone.
+function cardTemplatesSection(reply) {
   const out = slotEl();
   const list = h("div", {});
   const head = sectionHead("Card templates", "Layouts the assistant saved for showing data as cards. Deleting one does not change cards already shown.");
@@ -90,11 +94,12 @@ function cardTemplatesSection(reply, reload) {
   head.querySelector("h2").append(count);
   let templates = reply.ok ? ((reply.data && reply.data.templates) || []) : [];
 
-  // draw fills the section: the table, the empty state, or the error.
+  // draw fills the section with the table or the empty state. When the fetch
+  // failed it fills nothing: the page's error slot explains the failure.
   const draw = () => {
     count.hidden = templates.length === 0;
     fill(count, String(templates.length), h("span", { class: "sr-only" }, templates.length === 1 ? " template" : " templates"));
-    if (!reply.ok) { fill(list, loadErrorNotice("the card templates", errMsg(reply), reload)); return; }
+    if (!reply.ok) { settingsLoadError("the card templates", errMsg(reply)); return; }
     fill(list, templates.length ? dataTable([
       { label: "Name", cls: "main", cell: (t) => [t.name, t.description ? h("span", { class: "sub" }, t.description) : null] },
       { label: "Updated", cell: (t) => (t.updated_at ? relTime(t.updated_at) : "–") },
@@ -138,7 +143,7 @@ async function leftoverCard() {
   const count = async () => {
     const r = await api("GET", "/api/deletions/leftover");
     if (r.ok) show(r.data.chats);
-    else { btn.disabled = true; setSlot(out, loadErrorNotice("the leftover data count", errMsg(r), count)); }
+    else { btn.disabled = true; settingsLoadError("the leftover data count", errMsg(r)); }
   };
 
   const pollFailed = (job, message) => {

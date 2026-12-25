@@ -47,7 +47,7 @@ function voiceStatusPill(p) {
 // services table. The table updates in place while a download runs; the card's
 // controls are never rebuilt by polling, so unsaved choices survive it.
 async function voiceTab(box) {
-  const first = await loadOr(box, "/api/voice", () => voiceTab(box));
+  const first = await loadOr(box, "/api/voice");
   if (!first) return;
   if (!first.available) { box.replaceChildren(emptyCard("wave", "Voice is not available", "This build of Falco has no voice support.")); return; }
   let latest = first;

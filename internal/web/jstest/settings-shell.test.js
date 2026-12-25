@@ -1,9 +1,11 @@
 // Node test for the full-screen Settings workspace (settingsView in
 // settings.js): the two-pane shell with its rail and back link, the quiet
-// Technical toggle that swaps a raw-backed tab for its read-only JSON, and the
-// page-head action slot a tab fills with its main action. It needs the jsdom
-// package; without it the test prints "skipped" and passes (see
-// voice-tab.test.js for FALCO_JSDOM).
+// Technical toggle that swaps a raw-backed tab for its read-only JSON, the
+// page-head action slot a tab fills with its main action, and the single
+// error box a dead server leaves on a page (one box, one Retry, follow-up
+// failures folded in as compact lines). It needs the jsdom package; without
+// it the test prints "skipped" and passes (see voice-tab.test.js for
+// FALCO_JSDOM).
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -116,6 +118,38 @@ w.api = async (method, p) => {
   w.document.body.append(goneRoot);
   await w.settingsView(goneRoot, "updates", "p1");
   check(goneRoot.textContent.includes("no longer waiting"), "a withdrawn update is explained: " + goneRoot.textContent);
+
+  // A dead server shows ONE error box on a settings page (docs/design-language.md):
+  // the tab's failed load and the updates check fold into the same box, and
+  // Retry reloads the whole page without stacking a second box.
+  w.api = async () => ({ ok: false, status: 0, data: { error: "Cannot reach the server." } });
+  const deadRoot = w.document.createElement("div");
+  w.document.body.append(deadRoot);
+  await w.settingsView(deadRoot, "usage");
+  let boxes = deadRoot.querySelectorAll(".notice.bad");
+  check(boxes.length === 1, "a dead server stacks error boxes: " + boxes.length);
+  check(/Could not load this page\./.test(deadRoot.textContent), "the box names the failed page: " + deadRoot.textContent);
+  check(/Cannot reach the server\./.test(deadRoot.textContent), "the box carries the reason: " + deadRoot.textContent);
+  check(!deadRoot.querySelector(".err-lines"), "a same-reason follow-up added a compact line");
+  const deadRetry = [...deadRoot.querySelectorAll("button")].find((b) => b.textContent === "Retry");
+  check(deadRetry, "the single box carries Retry");
+  deadRetry.click();
+  await new Promise((ok) => setTimeout(ok, 20));
+  boxes = deadRoot.querySelectorAll(".notice.bad");
+  check(boxes.length === 1, "Retry stacked a second box: " + boxes.length);
+
+  // A follow-up failure with a different reason folds into the same box as a
+  // compact line, without its own Retry button.
+  w.api = async (method, p) => (p === "/api/updates"
+    ? { ok: false, status: 500, data: { error: "updates broke" } }
+    : { ok: false, status: 0, data: { error: "Cannot reach the server." } });
+  const diffRoot = w.document.createElement("div");
+  w.document.body.append(diffRoot);
+  await w.settingsView(diffRoot, "usage");
+  boxes = diffRoot.querySelectorAll(".notice.bad");
+  check(boxes.length === 1, "a different-reason failure stacked a second box: " + boxes.length);
+  check(/Also could not load updates\./.test(diffRoot.textContent), "the different-reason failure is not a compact line: " + diffRoot.textContent);
+  check([...diffRoot.querySelectorAll("button")].filter((b) => b.textContent === "Retry").length === 1, "the compact line grew its own Retry");
 
   console.log("settings-shell.test.js: " + n + " checks passed");
   process.exit(0);
