@@ -84,6 +84,18 @@ func createKey(path string) ([]byte, error) {
 	return key, nil
 }
 
+// ReadKeyFile returns the key at path after the same strict checks Open
+// applies: an owner-only regular file of the expected size without hard links,
+// inside an owner-only directory whose final component is not a symlink. Other
+// packages (the backup archive) read the master key through it so the checks
+// stay in one place.
+func ReadKeyFile(path string) ([]byte, error) {
+	if err := checkPlatform(); err != nil {
+		return nil, err
+	}
+	return readKey(path)
+}
+
 // readKey rejects links, special files, wrong ownership, permissions and length.
 func readKey(path string) ([]byte, error) {
 	dir, name, err := keyDirectory(path)

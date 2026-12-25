@@ -19,6 +19,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/attachments` | Package attachments stores the files a user attaches to a chat message. | [attachments](attachments.md) |
 | `internal/auth` | Package auth provides the local administrator's password and session store. | [auth](auth.md) |
 | `internal/autopilot` | Package autopilot lets one chat run for as long as it needs. | [autopilot](autopilot.md) |
+| `internal/backup` | Package backup creates, verifies and restores encrypted backups of a Falco data directory: a consistent snaps… | [backup](backup.md) |
 | `internal/bundled` | Package bundled embeds the first-party plugin sources that ship with Falco. |  |
 | `internal/calendar` | Package calendar is Falco's calendar adapter. | [calendar](calendar.md), [cards](cards.md) |
 | `internal/cards` | Package cards stores and serves cards: small widgets shown inside a chat. | [cards](cards.md) |
@@ -92,6 +93,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Attachments](attachments.md) | Users can attach images and PDFs to a chat message (paperclip, drag and drop). |
 | [Administrator authentication core](auth.md) | Describes administrator authentication and its storage requirements. |
 | [Autopilot](autopilot.md) | Lets one chat keep working on a long task without you pressing "continue". |
+| [Backup and restore](backup.md) | Describes the encrypted backup archives: what they contain, the format, and the core package that writes, ver… |
 | [Calendar adapter](calendar.md) | `internal/calendar` lets workers read and change events in a calendar account. |
 | [Cards](cards.md) | A card is a small widget shown in the chat: a layout (a template) filled with data. |
 | [Channel adapter](channels.md) | `internal/channel` lets the agent send messages (email first) through any plugin that declares `adapter: chan… |

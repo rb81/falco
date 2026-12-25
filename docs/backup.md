@@ -1,0 +1,71 @@
+<!-- Describes the encrypted backup archives: what they contain, the format, and the core package that writes, verifies and purges them. -->
+# Backup and restore
+
+Backups protect a Falco data directory: one encrypted archive holds a
+consistent snapshot of the database together with the secrets master key, so a
+restore recovers chats, Library files, settings and every stored credential.
+The core package is `internal/backup`; the settings page, scheduled backups and
+the restore flow build on it.
+
+## What a backup contains
+
+| Entry | Source | Why |
+| --- | --- | --- |
+| `falco.db` | `VACUUM INTO` snapshot of the live database | consistent copy while the app keeps running; holds chats, content, Library originals, attachments, artifacts, plugin records and the encrypted secrets |
+| `keys/master.key` | read through `secrets.ReadKeyFile` | without it a restored database cannot decrypt any credential; the strict key checks apply, so a bad key file fails the backup |
+
+Downloaded models, voice data and script runtimes (`models/`, `voice/`,
+`runtime/`) are not included: they are re-downloadable. A backup never contains
+other backups.
+
+## Archive format (version 1)
+
+- **Header (plaintext, 67 bytes):** magic `FALCO-BACKUP`, format version,
+  Argon2id parameters (iterations, memory, threads), a random 16-byte salt, a
+  random 12-byte base nonce, and a 16-byte key check (HMAC-SHA256 of a fixed
+  message under the derived key). A wrong passphrase fails at open against the
+  key check, with a clear error, instead of surfacing later as a decryption
+  failure. The header is the associated data of every record, so altering it
+  breaks authentication.
+- **Records:** the payload (a tar stream of the two entries) is encrypted in
+  chunks of at most 1 MiB of plaintext. Each record is a big-endian length
+  followed by AES-256-GCM ciphertext; the per-record nonce is the base nonce
+  with its last four bytes XORed with the record counter. Chunking keeps large
+  databases out of memory.
+- **Terminator:** a zero-length record whose tag authenticates the empty
+  plaintext under the next counter. A stream cut short, extended with trailing
+  bytes, or missing its terminator always fails verification.
+
+Key derivation is Argon2id (default 3 iterations, 64 MiB, 4 threads) from
+`golang.org/x/crypto`, already a dependency; encryption is AES-256-GCM from the
+standard library. Readers take the parameters from the header and refuse
+out-of-range values, so a crafted header cannot force unbounded memory or
+iterations. Archives larger than 8 GiB of plaintext are refused.
+
+## Core operations (`internal/backup`)
+
+- `Create` snapshots the database, reads the master key and writes the archive
+  atomically into the backups directory (temp file, sync, rename, owner-only
+  0600). Names carry the kind and UTC time — `falco-backup-scheduled-<ts>` or
+  `falco-backup-once-<ts>` plus `.falco-backup`, with a numeric suffix on a
+  same-second collision — so listing and retention need no side data.
+- `Open` + `Extract` materialize an archive into a directory, refusing any
+  entry other than the two known ones, duplicates, non-regular files and
+  existing destination files; extracted files are 0600 and the keys directory
+  0700.
+- `Verify` decrypts the whole archive into a temporary directory and runs
+  SQLite's `integrity_check` on the snapshot, without applying migrations.
+- `List` returns the archives newest first; a missing directory is an empty
+  list.
+- `Purge` removes the oldest *scheduled* archives beyond a keep count (refusing
+  keep < 1 and never removing the newest). The caller must verify a newer
+  archive first, so a bad new backup never costs an older good one.
+- `SweepOneTime` removes *one-time* archives older than a max age, measured
+  from the time in their name; scheduled archives are never touched.
+- `Snapshot` wraps `VACUUM INTO` and checks the destination does not exist
+  first, because SQLite silently overwrites a near-empty file (it treats it as
+  an empty database) even though it refuses an existing valid database.
+
+Passphrases are at least 12 characters (`MinPassphraseLen`), enforced on every
+write path. The passphrase is never stored by this package; how scheduled
+backups keep theirs is described with the scheduling flow.

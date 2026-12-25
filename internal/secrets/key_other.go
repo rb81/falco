@@ -17,3 +17,8 @@ func createKey(string) ([]byte, error) {
 func readKey(string) ([]byte, error) {
 	return nil, ErrUnsupportedPlatform
 }
+
+// ReadKeyFile refuses to read a key without the Linux protections.
+func ReadKeyFile(string) ([]byte, error) {
+	return nil, ErrUnsupportedPlatform
+}
