@@ -144,12 +144,18 @@ above stage a stored archive or an uploaded one; the Backup page shows a
 notice while a restore waits.
 
 `ApplyStaged` runs in `cmd/falco` before the data directory is opened. It
-re-checks the staged copy, moves it aside, renames the current data directory
-to a sibling `<data>.pre-restore-<time>` rollback copy, and moves the staged
-content into place. If the swap is interrupted (the data directory missing
-with exactly one rollback copy beside it), the next start moves the rollback
-copy back. A staged copy that fails verification is refused and left for the
-owner. Restoring an older archive into a newer binary is safe — migrations run
-forward; the existing schema check refuses the reverse. The staged notice on
-the Backup page offers a **Restart now** button that restarts the process from
-the UI (see [web](web.md)), so applying a restore needs no terminal.
+re-checks the staged copy, moves the current data into a sibling
+`<data>.pre-restore-<time>` rollback copy, and moves the staged content into
+the data directory. The swap moves the data directory's *contents*, never the
+directory itself, so it works when the data directory is a mount point (a
+volume or an external disk): moves rename within one filesystem and
+copy-then-delete across filesystem boundaries. A marker file in the staging
+area names the rollback copy and the swap phase while the swap runs, so an
+interrupted swap is undone deterministically at the next start and the staged
+restore is put back whole; a swap that fails is undone immediately and
+reported, and startup continues on the previous data with the staged restore
+still waiting. A staged copy that fails verification is refused and left for
+the owner. Restoring an older archive into a newer binary is safe — migrations
+run forward; the existing schema check refuses the reverse. The staged notice
+on the Backup page offers a **Restart now** button that restarts the process
+from the UI (see [web](web.md)), so applying a restore needs no terminal.

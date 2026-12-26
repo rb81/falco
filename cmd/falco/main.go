@@ -83,10 +83,13 @@ func run(args []string) error {
 	// A staged restore is swapped in before the data directory is opened; the
 	// previous data is kept as a rollback copy next to it.
 	applied, err := backup.ApplyStaged(*data, time.Now())
-	if err != nil {
+	if errors.Is(err, backup.ErrRestoreRecovered) {
+		// The swap failed and was undone; start normally on the previous data
+		// and let the owner retry the staged restore deliberately.
+		fmt.Fprintf(os.Stderr, "falco: %v\n", err)
+	} else if err != nil {
 		return err
-	}
-	if applied {
+	} else if applied {
 		fmt.Fprintf(os.Stderr, "falco: staged restore applied; previous data kept as a rollback copy\n")
 	}
 	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA,
