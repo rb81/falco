@@ -27,7 +27,7 @@ const SYSTEM_TABS = [
   { id: "plugins", label: "Plugins", icon: "plug", lede: "Install, manage or add plugins for providers and external services.", build: pluginsTab, detail: pluginPage, raw: "/api/plugins" },
   { id: "usage", label: "Usage", icon: "chart", lede: "Model calls, tokens, tool calls and estimated costs.", build: usageTab, raw: "/api/usage" },
   { id: "search", label: "Search index", icon: "search", lede: "Manage search by meaning across your chats, library, mail and notes.", build: searchTab, raw: "/api/embeddings" },
-  { id: "backup", label: "Backup", icon: "download", lede: "Create, download and manage encrypted backups of this data directory.", build: backupTab, raw: "/api/backups" },
+  { id: "backup", label: "Backup", icon: "download", lede: "Encrypted archives of this data directory: a snapshot of the database plus the key that decrypts your saved credentials.", build: backupTab, raw: "/api/backups" },
   { id: "advanced", label: "Advanced", icon: "gear", lede: "Runtime limits, saved card templates and cleanup tools.", build: advancedTab },
 ];
 

@@ -179,8 +179,6 @@ async function backupTab(box) {
   let listLoaded = false;
   let restoreState = null;
 
-  const head = sectionHead("Backups", "Encrypted archives of this data directory: a snapshot of the database plus the key that decrypts your saved credentials.");
-
   // drawStaged shows the waiting-restore notice above the tabs, or nothing.
   const drawStaged = () => {
     fill(stagedSlot, restoreState && restoreState.staged ? stagedNotice(restoreState.name) : null);
@@ -263,7 +261,7 @@ async function backupTab(box) {
     { id: "schedule", label: "Schedule a backup", build: (b) => { if (schedReply.ok) fill(b, schedulePanel(schedReply.data.schedule || {}, schedOut)); } },
   ], "Backup options");
 
-  fill(box, h("div", { class: "stack-lg" }, head, stagedSlot, tabs,
+  fill(box, h("div", { class: "stack-lg" }, stagedSlot, tabs,
     h("section", { class: "section" }, listHead, out, listBox)));
 
   if (listReply.ok) { listLoaded = true; backups = listReply.data.backups || []; } else { settingsLoadError("backups", errMsg(listReply)); }
