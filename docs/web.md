@@ -33,6 +33,11 @@ Stop with Ctrl+C: new requests stop, running work gets a short grace period.
   the marker header `X-Falco-Request: 1`, a matching `Origin`, and a
   `Sec-Fetch-Site` that is not cross-site. The `Host` header must match the
   configured origin.
+- Plain same-origin GET file links cannot carry the marker header, so a fixed
+  allowlist serves them without it — artifacts, attachments, Library content,
+  card frames and backup downloads. Each still needs the session cookie and a
+  `Sec-Fetch-Site` of exactly `same-origin`, so a cross-site page cannot
+  trigger or read them.
 - JSON bodies must be `application/json`, have no unknown fields, and stay
   under the size limit (413 otherwise). Endpoints that legitimately carry
   large payloads use fixed per-path limits that override the configured

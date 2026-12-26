@@ -90,12 +90,20 @@ ones need the CSRF token like the rest of `/api`.
 | `POST /api/backups/restore` | multipart upload (`file` + `passphrase` parts only) of an archive to recover onto a fresh installation; same staging and error mapping. The body limit matches the format's own bound |
 
 Without the dependency wired, every endpoint answers 501. The page itself
-follows the design language: a create card (passphrase, repeated, one primary
-action, inline errors), a schedule card (switch, interval, retention,
-passphrase, one save), a restore card (stored archive or upload, passphrase,
-confirmation, staged notice), then a collection table with kind pills, size,
-expiry and a row menu whose Delete is last and confirmed. Download is a plain
-link, so it works without JavaScript routing.
+follows the design language: two tabs above the archives table — **Back up
+now** (the default; passphrase, repeated, one primary action, inline errors,
+and an inline success notice that points at the list) and **Schedule a backup**
+(switch, interval, retention, a passphrase asked only when switching on, one
+save, and a status line naming the last run). The table sits directly under
+the tabs, with kind pills, size and an honest expiry label ('in 6 d', or an
+Expired pill once a one-time archive has lapsed but not yet been swept). Each
+row downloads through a plain link — allowlisted in the same-origin gate like
+attachments, so it works without JavaScript routing — and its row menu offers
+Restore (a dialog that asks only for that archive's passphrase, explains the
+rollback copy and stays open on a wrong passphrase) and Delete, last and
+confirmed. A Restore from a file… button in the list head stages an uploaded
+archive for fresh installations, and a staged restore shows a notice above the
+tabs.
 
 ## Scheduled backups
 

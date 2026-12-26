@@ -165,15 +165,19 @@ function errMsg(r) {
   return (r.data && r.data.error) || "Request failed (" + r.status + ").";
 }
 
-// relTime renders a timestamp as a short "5 min ago" style label.
+// relTime renders a timestamp as a short "5 min ago" style label. Future
+// timestamps read "in 5 min" instead, so an expiry never looks already passed.
 function relTime(iso) {
   const t = Date.parse(iso);
   if (!t) return "";
-  const s = Math.max(0, (Date.now() - t) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return Math.floor(s / 60) + " min ago";
-  if (s < 86400) return Math.floor(s / 3600) + " h ago";
-  if (s < 86400 * 7) return Math.floor(s / 86400) + " d ago";
+  const s = (Date.now() - t) / 1000;
+  const a = Math.abs(s);
+  const pre = s < 0 ? "in " : "";
+  const post = s < 0 ? "" : " ago";
+  if (a < 60) return s < 0 ? "in under a minute" : "just now";
+  if (a < 3600) return pre + Math.floor(a / 60) + " min" + post;
+  if (a < 86400) return pre + Math.floor(a / 3600) + " h" + post;
+  if (a < 86400 * 7) return pre + Math.floor(a / 86400) + " d" + post;
   return new Date(t).toLocaleDateString();
 }
 

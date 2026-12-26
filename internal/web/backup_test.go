@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/auth"
 	"falco/internal/backup"
 	"falco/internal/storage"
 )
@@ -363,5 +364,120 @@ func TestRestoreUploadEndpoint(t *testing.T) {
 	code, _ = post(ct, body)
 	if code != 400 {
 		t.Errorf("POST upload without a file = %d, want 400", code)
+	}
+}
+
+// TestBackupDownloadMediaFetch checks the marker-less download link is allowed
+// only for a same-origin GET of exactly one archive, so the plain download
+// link on the Backup page works while cross-site, non-GET and malformed
+// requests stay refused (they would otherwise get 403 from the session gate).
+func TestBackupDownloadMediaFetch(t *testing.T) {
+	s := &Server{}
+	name := "falco-backup-once-20261225-143058.falco-backup"
+	req := func(method, path, site string) *http.Request {
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set("Sec-Fetch-Site", site)
+		return r
+	}
+	ok := req("GET", "/api/backups/"+name+"/download", "same-origin")
+	cross := req("GET", "/api/backups/"+name+"/download", "cross-site")
+	del := req("DELETE", "/api/backups/"+name+"/download", "same-origin")
+	nested := req("GET", "/api/backups/a/b/download", "same-origin")
+	empty := req("GET", "/api/backups//download", "same-origin")
+	other := req("GET", "/api/backups/schedule", "same-origin")
+	if !s.mediaFetch(ok) {
+		t.Error("same-origin GET download link refused")
+	}
+	for label, r := range map[string]*http.Request{"cross-site": cross, "DELETE": del, "nested path": nested, "empty name": empty, "other route": other} {
+		if s.mediaFetch(r) {
+			t.Errorf("%s request allowed as a media fetch", label)
+		}
+	}
+}
+
+// TestBackupDownloadThroughGate proves the plain download link works end to
+// end through the session gate: a same-origin GET with the session cookie but
+// no marker header serves the archive, while a cross-site request, a missing
+// cookie and a state-changing request without CSRF stay refused.
+func TestBackupDownloadThroughGate(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	keys := filepath.Join(dataDir, "keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keys, "master.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.Open(ctx, filepath.Join(dataDir, "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	svc := backup.New(db, dataDir)
+	svc.Options = backup.Options{ArgonTime: 1, ArgonMemory: 8 * 1024, ArgonThreads: 1}
+	info, err := svc.Create(ctx, true, "correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authStore := auth.New(db)
+	if err := authStore.Setup(ctx, "a sufficiently long test password"); err != nil {
+		t.Fatal(err)
+	}
+	token, err := authStore.Login(ctx, "a sufficiently long test password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cfg: Config{MaxBodyBytes: DefaultMaxBodyBytes}, origin: "http://example.test", cookie: "session",
+		d: Deps{Backups: svc, Auth: authStore}}
+	mux := http.NewServeMux()
+	s.backupRoutes(mux)
+	handler := s.requireSession(mux)
+
+	get := func(path, site string, withCookie, marker bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Sec-Fetch-Site", site)
+		if marker {
+			req.Header.Set("X-Falco-Request", "1")
+		}
+		if withCookie {
+			req.AddCookie(&http.Cookie{Name: s.cookie, Value: token})
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	path := "/api/backups/" + info.Name + "/download"
+
+	// The plain link: no marker header, same-origin, signed in.
+	rec := get(path, "same-origin", true, false)
+	if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "FALCO-BACKUP") {
+		t.Fatalf("plain download link = %d, want 200 with archive bytes", rec.Code)
+	}
+	// The regular API client path still works.
+	if rec := get(path, "same-origin", true, true); rec.Code != 200 {
+		t.Fatalf("marker-header download = %d, want 200", rec.Code)
+	}
+	// Cross-site and signed-out requests stay refused.
+	if rec := get(path, "cross-site", true, false); rec.Code != 403 {
+		t.Errorf("cross-site download = %d, want 403", rec.Code)
+	}
+	if rec := get(path, "same-origin", false, false); rec.Code != 401 {
+		t.Errorf("signed-out download = %d, want 401", rec.Code)
+	}
+	// A state-changing request without the CSRF token stays refused.
+	del := httptest.NewRequest("DELETE", "/api/backups/"+info.Name, nil)
+	del.Header.Set("Sec-Fetch-Site", "same-origin")
+	del.Header.Set("X-Falco-Request", "1")
+	del.Header.Set("Origin", s.origin)
+	del.AddCookie(&http.Cookie{Name: s.cookie, Value: token})
+	recDel := httptest.NewRecorder()
+	handler.ServeHTTP(recDel, del)
+	if recDel.Code != 403 {
+		t.Errorf("DELETE without CSRF = %d, want 403", recDel.Code)
 	}
 }
