@@ -17,8 +17,10 @@ go run ./cmd/falco -data ~/falco-data   # choose the data directory
 | --- | --- |
 | `-data` | Data directory (default `~/.local/share/falco`, mode 0700). |
 | `-listen` | `host:port` (default `127.0.0.1:8484`). A malformed address or port stops the start with a clear message. |
-| `-origin` | Public origin, e.g. `https://falco.example`. Required when not on loopback. |
-| `-tls-cert`, `-tls-key` | TLS files. Required when not on loopback. |
+| `-origin` | Public origin, e.g. `https://falco.example`. An explicit HTTPS origin is required off loopback and in proxy mode. |
+| `-tls-cert`, `-tls-key` | TLS files. Supply both for direct HTTPS; required off loopback unless `-behind-proxy` is set. |
+| `-behind-proxy` | Serve plain HTTP to a trusted TLS-terminating reverse proxy. Requires an explicit HTTPS `-origin` and forbids either TLS file. |
+| `-proxy-ip` | Accept connections from this single reverse proxy TCP peer IP instead of loopback peers. Only valid with `-behind-proxy`. |
 | `-embed-server`, `-embed-server-sha256` | Serve a pre-built embedded web UI instead of the built-in one; the SHA-256 pin must match. |
 
 The binary carries a release version stamped at build time
@@ -46,14 +48,15 @@ the page tells the owner to start Falco the way they usually do.
 
 ## Security model
 
-- Loopback by default. A non-loopback address is refused without TLS and an
-  explicit origin.
+- Loopback by default. Without proxy mode, a non-loopback address requires
+  direct TLS and an explicit HTTPS origin.
 - Every `/api/*` request needs the marker header `X-Falco-Request: 1` (or the
-  file-link allowlist below), a matching `Origin` and a non-cross-site
-  `Sec-Fetch-Site`. Changing requests additionally need the `X-Falco-CSRF`
-  header. Endpoints except `auth/setup`, `auth/login`, `auth/logout`,
-  `auth/session` and `auth/state` also need a valid session cookie. The `Host`
-  header must match the configured origin.
+  file-link allowlist below). If present, `Origin` must match the configured
+  origin and `Sec-Fetch-Site` must be `same-origin` or `none`. Requests other
+  than GET and HEAD require `Origin`; mutations on a session also require
+  `X-Falco-CSRF`. All endpoints except `auth/setup`, `auth/login` and
+  `auth/state` need a valid session cookie. The `Host` header must match the
+  configured origin.
 - Plain same-origin GET file links cannot carry the marker header, so a fixed
   allowlist serves them without it — artifacts, attachments, Library content,
   card frames and backup downloads. Each still needs the session cookie and a
@@ -72,6 +75,39 @@ the page tells the owner to start Falco the way they usually do.
   the live redactor and is shown with `textContent` only. Tool and worker text is
   marked untrusted in the UI.
 - Provider and Exa keys are write-only: the API reports only whether one is set.
+
+### Reverse proxy
+
+For a proxy on the same host, leave `-listen` on loopback:
+
+```sh
+falco -behind-proxy -origin=https://falco.example
+```
+
+The proxy must terminate TLS, serve the configured public origin over HTTPS
+only, and forward plain HTTP to Falco. It must preserve the public `Host`
+(including any non-default port), the browser's `Origin`, and the usual API
+headers and cookies. Falco still checks Host, Origin, the marker header, the
+session and CSRF as it does with direct HTTPS. Secure session cookies and
+HSTS still apply at the public HTTPS origin. They do not encrypt the backend
+connection: the proxy can see passwords and session cookies, so keep the proxy
+and its connection to Falco private and trusted.
+
+Falco checks the socket peer IP, not `Forwarded` or `X-Forwarded-*` headers.
+Those headers, like Host and Origin, can be forged by a direct HTTP client.
+Proxy mode accepts loopback peers by default even on a non-loopback bind.
+If the proxy connects from elsewhere, bind to a private interface and set
+`-proxy-ip` to the source IP Falco sees; only that IP is accepted. Do not expose
+the HTTP listener directly. A peer IP is not proof of proxy identity: anyone
+who can connect from a permitted address is treated as the proxy. Keep
+untrusted clients away from first-run setup until you create the administrator.
+
+Omitting `-origin` or supplying a non-HTTPS origin fails with
+`-behind-proxy requires an explicit https -origin`. Supplying either local TLS
+file fails with `-behind-proxy cannot be used with -tls-cert or -tls-key`.
+`-proxy-ip` without proxy mode fails with `-proxy-ip requires -behind-proxy`;
+a hostname, address range or other invalid peer fails with
+`-proxy-ip must be a single unicast IP address without a zone`.
 
 ## Owner files
 

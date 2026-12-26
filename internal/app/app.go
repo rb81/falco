@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,7 +30,6 @@ import (
 	"falco/internal/backup"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
-	"falco/internal/reading"
 	"falco/internal/cards"
 	"falco/internal/channel"
 	"falco/internal/content"
@@ -49,6 +49,7 @@ import (
 	"falco/internal/orchestrator"
 	"falco/internal/pluginrt"
 	"falco/internal/plugins"
+	"falco/internal/reading"
 	"falco/internal/redact"
 	"falco/internal/results"
 	"falco/internal/runner"
@@ -73,6 +74,10 @@ type Options struct {
 	DataDir string
 	// Origin is the public address of the web UI, for example http://127.0.0.1:8484.
 	Origin string
+	// BehindProxy serves plain HTTP from a trusted reverse proxy. A zero
+	// ProxyIP accepts only loopback TCP peers.
+	BehindProxy bool
+	ProxyIP     netip.Addr
 	// EmbedServer is the path of the llama-server binary used for local
 	// embeddings, and EmbedServerSHA256 its pinned hash (optional). Without a
 	// binary, embeddings stay idle and search uses keywords only.
@@ -592,7 +597,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	a.deletions = deletion.New(db, a.Loop, a.Hub.ClearError)
 	a.Backups = backup.New(db, o.DataDir)
-	srv, err := web.New(web.Config{Origin: o.Origin, Version: o.Version}, web.Deps{
+	srv, err := web.New(web.Config{Origin: o.Origin, Version: o.Version, BehindProxy: o.BehindProxy, ProxyIP: o.ProxyIP}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway, Reading: a.reading,
 		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups, Restart: o.Restart,

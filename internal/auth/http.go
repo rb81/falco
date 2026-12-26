@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -44,6 +45,8 @@ type httpAuth struct {
 	host            string
 	defaultPortHost string
 	secure          bool
+	behindProxy     bool
+	proxyIP         netip.Addr
 	cookie          string
 	workers         chan struct{}
 	cross           http.CrossOriginProtection
@@ -60,6 +63,41 @@ func NewHTTPHandler(store *Store, origin string) (http.Handler, error) {
 		return nil, errors.New("auth store is required")
 	}
 	return newHTTPHandler(store, origin)
+}
+
+// NewProxyHTTPHandler creates an auth handler for an HTTPS origin served over
+// HTTP from the trusted proxy peer and returns the browser's canonical origin.
+func NewProxyHTTPHandler(store *Store, origin string, peer netip.Addr) (http.Handler, string, error) {
+	if store == nil || store.db == nil {
+		return nil, "", errors.New("auth store is required")
+	}
+	h, err := newHTTPHandler(store, origin)
+	if err != nil {
+		return nil, "", err
+	}
+	if !h.secure {
+		return nil, "", errors.New("-behind-proxy requires an explicit https -origin")
+	}
+	h.behindProxy = true
+	h.proxyIP = peer.Unmap()
+	return h, h.origin, nil
+}
+
+// ProxyHTTPAllowed checks the actual TCP peer of a plain HTTP request.
+// Forwarding headers do not establish that a request came from the proxy.
+func ProxyHTTPAllowed(r *http.Request, peer netip.Addr) bool {
+	if r.TLS != nil {
+		return false
+	}
+	remote, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := remote.Addr().Unmap()
+	if peer.IsValid() {
+		return ip == peer
+	}
+	return ip.IsLoopback()
 }
 
 // newHTTPHandler validates the origin and prepares shared in-process limits.
@@ -126,7 +164,11 @@ func newHTTPHandler(store httpStore, origin string) (*httpAuth, error) {
 func (h *httpAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if (!strings.EqualFold(r.Host, h.host) && (h.defaultPortHost == "" || !strings.EqualFold(r.Host, h.defaultPortHost))) || (r.TLS != nil) != h.secure {
+	transportOK := (r.TLS != nil) == h.secure
+	if h.behindProxy {
+		transportOK = ProxyHTTPAllowed(r, h.proxyIP)
+	}
+	if (!strings.EqualFold(r.Host, h.host) && (h.defaultPortHost == "" || !strings.EqualFold(r.Host, h.defaultPortHost))) || !transportOK {
 		http.Error(w, "invalid request authority", http.StatusForbidden)
 		return
 	}

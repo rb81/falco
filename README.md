@@ -119,7 +119,8 @@ you. See [autopilot](docs/autopilot.md).
 | --- | --- |
 | `-data DIR` | Where Falco keeps its data. Default `~/.local/share/falco`. |
 | `-listen ADDR` | Address to listen on, written `host:port`. Default `127.0.0.1:8484` (this computer only). |
-| `-origin URL`, `-tls-cert FILE`, `-tls-key FILE` | Needed together to make Falco reachable from other computers. Use HTTPS. |
+| `-origin URL`, `-tls-cert FILE`, `-tls-key FILE` | Required together for direct HTTPS access from other computers. |
+| `-behind-proxy` | Serve HTTP to a [trusted TLS-terminating reverse proxy](docs/web.md#reverse-proxy) instead of serving TLS directly. Requires an explicit HTTPS `-origin`. |
 
 ## For developers
 

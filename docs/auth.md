@@ -55,8 +55,10 @@ The origin is an explicit scheme and authority, such as
 The handler serves `/setup`,
 `/login`, `/logout` and `/session`; mounting it under a prefix requires
 `http.StripPrefix`. It checks the request Host, whether the connection uses
-TLS, and the configured origin. It does not trust forwarded headers or support
-TLS termination at a reverse proxy.
+TLS, and the configured origin. Falco's proxy mode instead uses
+`NewProxyHTTPHandler`: it requires an HTTPS origin and accepts plain HTTP
+only from a trusted TCP peer. Neither constructor trusts forwarding headers.
+See [reverse proxy deployment](web.md#reverse-proxy).
 
 All requests require `X-Falco-Request: 1`. Setup, login and logout are POSTs
 requiring the exact `Origin` as well. The handler also applies Go's
@@ -95,9 +97,9 @@ Cookies are host-only, HttpOnly, SameSite=Strict and scoped to `/`. HTTPS uses
 the Secure `__Host-falco_session` cookie; loopback HTTP uses a non-Secure
 `falco_session` cookie, which provides no transport encryption. Server-side
 expiry remains authoritative. The origin and cookie settings do not secure a
-listener by themselves: bind HTTP only to loopback, and configure and verify
+listener by themselves: keep an HTTP backend private, and configure and verify
 TLS for remote access. The handler cannot verify listener exposure, certificate
-trust or whether a proxy forwards external requests. Direct non-browser clients
+trust or whether a trusted peer actually forwarded a request. Direct non-browser clients
 can forge browser headers; same-origin and CSRF checks are not authentication.
 Initialize the first admin before allowing untrusted clients to reach setup,
 since the first successful setup wins.

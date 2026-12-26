@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -83,6 +84,26 @@ func TestHTTPOriginConfiguration(t *testing.T) {
 	for _, origin := range []string{"http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080", "https://example.com"} {
 		if _, err := NewHTTPHandler(store, origin); err != nil {
 			t.Errorf("rejected origin %q: %v", origin, err)
+		}
+	}
+}
+
+// TestProxyHTTPDefaultPeer checks that a wildcard bind still trusts only loopback by default.
+func TestProxyHTTPDefaultPeer(t *testing.T) {
+	for _, tc := range []struct {
+		remote string
+		want   bool
+	}{
+		{"127.0.0.1:1234", true},
+		{"[::1]:1234", true},
+		{"[::ffff:127.0.0.1]:1234", true},
+		{"192.0.2.10:1234", false},
+		{"127.0.0.1", false},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "http://falco.example", nil)
+		r.RemoteAddr = tc.remote
+		if got := ProxyHTTPAllowed(r, netip.Addr{}); got != tc.want {
+			t.Errorf("peer %q: got %t, want %t", tc.remote, got, tc.want)
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,7 +29,6 @@ import (
 	"falco/internal/backup"
 	"falco/internal/bundled"
 	"falco/internal/calendar"
-	"falco/internal/reading"
 	"falco/internal/cards"
 	"falco/internal/channel"
 	"falco/internal/deletion"
@@ -41,6 +41,7 @@ import (
 	"falco/internal/orchestrator"
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
+	"falco/internal/reading"
 	"falco/internal/records"
 	"falco/internal/redact"
 	"falco/internal/refs"
@@ -74,9 +75,13 @@ const (
 // Config holds the server's own settings.
 type Config struct {
 	// Origin is the exact browser origin, such as http://127.0.0.1:8484.
-	// HTTP is accepted only for loopback; anything else needs HTTPS served by
-	// this process (see internal/auth).
+	// HTTP origins are accepted only for loopback. HTTPS terminates here
+	// unless BehindProxy is set.
 	Origin string
+	// BehindProxy serves HTTP only from the configured TCP peer, or from
+	// loopback peers when ProxyIP is zero.
+	BehindProxy bool
+	ProxyIP     netip.Addr
 	// Version is the release version of the running binary, stamped at build
 	// time ("dev" for development builds); GET /api/version reports it.
 	Version string
@@ -212,11 +217,19 @@ func New(cfg Config, d Deps) (*Server, error) {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = DefaultMaxBodyBytes
 	}
-	ah, err := auth.NewHTTPHandler(d.Auth, cfg.Origin)
+	var ah http.Handler
+	var err error
+	origin := cfg.Origin
+	if cfg.BehindProxy {
+		cfg.ProxyIP = cfg.ProxyIP.Unmap()
+		ah, origin, err = auth.NewProxyHTTPHandler(d.Auth, origin, cfg.ProxyIP)
+	} else {
+		ah, err = auth.NewHTTPHandler(d.Auth, origin)
+	}
 	if err != nil {
 		return nil, err
 	}
-	u, _ := url.Parse(cfg.Origin) // already validated by the auth handler
+	u, _ := url.Parse(origin) // already validated by the auth handler
 	s := &Server{
 		cfg: cfg, d: d, origin: u.Scheme + "://" + u.Host, secure: u.Scheme == "https",
 		hosts: map[string]bool{}, authHandler: ah,
@@ -341,7 +354,11 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 // configured one (which blocks DNS rebinding) or over the wrong transport.
 func (s *Server) checkAuthority(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.hosts[strings.ToLower(r.Host)] || (r.TLS != nil) != s.secure {
+		transportOK := (r.TLS != nil) == s.secure
+		if s.cfg.BehindProxy {
+			transportOK = auth.ProxyHTTPAllowed(r, s.cfg.ProxyIP)
+		}
+		if !s.hosts[strings.ToLower(r.Host)] || !transportOK {
 			http.Error(w, "invalid request authority", http.StatusForbidden)
 			return
 		}
@@ -504,6 +521,9 @@ func (s *Server) authState(w http.ResponseWriter, r *http.Request) {
 // When certFile is set the listener serves HTTPS. Live streams are ended by
 // cancelling the base context before the graceful wait.
 func (s *Server) Serve(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
+	if s.cfg.BehindProxy && (certFile != "" || keyFile != "") {
+		return errors.New("-behind-proxy cannot be used with -tls-cert or -tls-key")
+	}
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
 	srv := &http.Server{

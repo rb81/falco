@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -49,11 +51,17 @@ func run(args []string) error {
 	data := fs.String("data", filepath.Join(home, ".local", "share", "falco"), "data directory (database and keys)")
 	listen := fs.String("listen", "127.0.0.1:8484", "address to listen on")
 	origin := fs.String("origin", "", "public origin of the UI (default: derived from -listen)")
-	cert := fs.String("tls-cert", "", "TLS certificate file (required for a non-loopback address)")
+	cert := fs.String("tls-cert", "", "TLS certificate file (required off loopback unless -behind-proxy is set)")
 	key := fs.String("tls-key", "", "TLS key file")
+	behindProxy := fs.Bool("behind-proxy", false, "serve HTTP behind a trusted TLS-terminating reverse proxy")
+	proxyIP := fs.String("proxy-ip", "", "trusted reverse proxy TCP peer IP (default: loopback peers only)")
 	embedServer := fs.String("embed-server", "", "path of the llama-server binary for local embeddings (optional)")
 	embedSHA := fs.String("embed-server-sha256", "", "SHA-256 the embedding server binary must match (optional)")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	peer, err := validateProxyFlags(*behindProxy, *origin, *cert, *key, *proxyIP)
+	if err != nil {
 		return err
 	}
 	if (*cert == "") != (*key == "") {
@@ -65,7 +73,7 @@ func run(args []string) error {
 		return fmt.Errorf("-listen %q has an invalid port %q", *listen, port)
 	}
 	loopback := web.IsLoopbackAddr(*listen)
-	if !loopback && *cert == "" {
+	if !loopback && *cert == "" && !*behindProxy {
 		return errors.New("listening beyond loopback requires -tls-cert and -tls-key")
 	}
 	if !loopback && *origin == "" {
@@ -98,6 +106,7 @@ func run(args []string) error {
 		fmt.Fprintf(os.Stderr, "falco: staged restore applied; previous data kept at %s\n", rollback)
 	}
 	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA, Version: version,
+		BehindProxy: *behindProxy, ProxyIP: peer,
 		Restart: func() { restartRequested.Store(true); stop() }})
 	if err != nil {
 		return err
@@ -106,6 +115,9 @@ func run(args []string) error {
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
+	}
+	if *behindProxy {
+		fmt.Fprintln(os.Stderr, "Running behind a proxy. TLS is terminated by the proxy. Ensure the proxy is trusted.")
 	}
 	fmt.Fprintf(os.Stderr, "falco: listening on %s\n", *origin)
 	runErr := a.Run(ctx, ln, *cert, *key)
@@ -125,4 +137,30 @@ func run(args []string) error {
 		return nil
 	}
 	return runErr
+}
+
+// validateProxyFlags rejects incompatible TLS settings before opening application data.
+func validateProxyFlags(behindProxy bool, origin, cert, key, proxyIP string) (netip.Addr, error) {
+	if !behindProxy {
+		if proxyIP != "" {
+			return netip.Addr{}, errors.New("-proxy-ip requires -behind-proxy")
+		}
+		return netip.Addr{}, nil
+	}
+	if cert != "" || key != "" {
+		return netip.Addr{}, errors.New("-behind-proxy cannot be used with -tls-cert or -tls-key")
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return netip.Addr{}, errors.New("-behind-proxy requires an explicit https -origin")
+	}
+	if proxyIP == "" {
+		return netip.Addr{}, nil
+	}
+	ip, err := netip.ParseAddr(proxyIP)
+	ip = ip.Unmap()
+	if err != nil || ip.Zone() != "" || !(ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+		return netip.Addr{}, errors.New("-proxy-ip must be a single unicast IP address without a zone")
+	}
+	return ip, nil
 }
