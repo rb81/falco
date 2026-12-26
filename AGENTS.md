@@ -51,3 +51,38 @@ JavaScript front end embedded in the binary. Run it with `go run ./cmd/falco`.
 8. **Keep the repository clean and public-safe.** Code, comments, README, docs, tests, examples and commit messages must never reveal conversations between agent and developer, internal plans, local paths, private details, credentials or anything the owner would not want public. Keep private material in the ignored `.local/` folder only.
 9. **The adapter is the only door.** A plugin reaches the core only through its adapter. The adapter owns the rules: fixed operations, input and output checks, access levels, limits and error mapping. It stays plugin-agnostic: no plugin id, vendor name or provider-specific field in adapter, web or app code (`internal/arch` enforces this). Adapters find their plugins by the `adapter:` field in plugin metadata, never by id. Plugin-specific features are declared by the plugin (name, input schema, risk class) and passed through the adapter generically; the adapter validates and gates them but never interprets them. A plugin can never weaken its adapter. Details: `docs/adapters.md`.
 10. **UI work follows the design language.** Read `docs/design-language.md` before changing anything in `internal/web/static`. Use its tokens, components and feedback rules (toast, inline notice, status light), keep WCAG 2.2 AA, and update that document when the language changes. Do not add raw colours, sizes or radii; `internal/web/design_test.go` enforces this.
+
+## Building a new component
+
+A component is a Go package under `internal/` with its own doc page. Follow
+these steps in order:
+
+1. **Create the package.** One directory under `internal/`, named for what it
+   does (snake_case, no vendor or plugin names). Every `.go` file opens with a
+   header comment saying what the file is for. The package clause has a package
+   comment whose first sentence says what the package is — `docs/INDEX.md`
+   shows it.
+2. **Write the doc page first.** Create `docs/<name>.md` with a `# Title` and a
+   first paragraph that says what the package does and where its code lives.
+   Keep it short; add detail only where a reader needs it. Reference it as
+   `docs/<name>.md` in the package comment so `mkindex` links them.
+3. **Depend inward.** A component may import other `internal/` packages but
+   never `cmd/`. The core never names a plugin or vendor; if the component
+   touches plugins, it goes through an adapter (rule 9).
+4. **Write tests.** Every behaviour the doc claims needs a test in the same
+   package. Run `go test ./internal/<package>` until it passes.
+5. **Wire it in `internal/app`.** If the component needs to be reachable from
+   the running application, `internal/app` constructs and connects it. Keep
+   wiring in `internal/app`, not in the component itself.
+6. **Finish.** Run `go run ./cmd/mkindex` (new package or doc), then the tests
+   from the Finish routine above.
+
+## Writing a plugin
+
+Plugins are single-file JavaScript ES modules with YAML front matter, executed
+in a sandboxed QuickJS runtime. The adapter owns the rules; the plugin declares
+its capabilities within them. For a step-by-step guide, read
+[`docs/writing-plugins.md`](docs/writing-plugins.md). The reference docs are
+[`docs/plugin-metadata.md`](docs/plugin-metadata.md) (metadata format),
+[`docs/adapters.md`](docs/adapters.md) (adapter contract) and
+[`docs/plugin-runtime.md`](docs/plugin-runtime.md) (runtime limits).

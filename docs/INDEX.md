@@ -150,3 +150,4 @@ Names only; each file starts with a comment saying what it is for.
 | [Worker tools](worker-tools.md) | `internal/workertools` connects workers to the tools (MCP) the user approved (see [tool policy](tool-policy.m… |
 | [Worker storage](workers.md) | The worker store records definitions, state changes and guidance in SQLite. |
 | [Workspaces](workspaces.md) | Describes workspaces: grouping chats and per-group instructions. |
+| [Writing a plugin](writing-plugins.md) | A getting-started guide to writing a Falco plugin. |
