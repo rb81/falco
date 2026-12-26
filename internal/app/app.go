@@ -597,8 +597,20 @@ func New(ctx context.Context, o Options) (*App, error) {
 	return a, nil
 }
 
+// loopDrainTimeout bounds how long Run waits for the background loops after
+// the server stops. A loop blocked on I/O (a mail watch can sit in a socket
+// read for minutes) must not hold the process — and a requested restart —
+// hostage: the caller decides what a stuck drain means.
+const loopDrainTimeout = 10 * time.Second
+
+// ErrLoopsStuck marks a shutdown where the background loops did not finish
+// within loopDrainTimeout. A restart re-execs anyway (the kernel reclaims
+// everything); a plain stop exits.
+var ErrLoopsStuck = errors.New("app: background loops did not stop within the drain timeout")
+
 // Run starts the scheduler and waker, recovers interrupted conversations and
-// serves the web UI on ln until ctx ends. It then waits for background work.
+// serves the web UI on ln until ctx ends. It then waits for background work,
+// bounded by loopDrainTimeout.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
 	wg.Add(12)
@@ -631,8 +643,25 @@ func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string
 	go func() { defer wg.Done(); a.Backups.Run(ctx) }()
 	a.recoverConversations(ctx)
 	err := a.Server.Serve(ctx, ln, certFile, keyFile)
-	wg.Wait()
+	if !waitDrained(&wg, loopDrainTimeout) {
+		if err != nil {
+			return errors.Join(err, ErrLoopsStuck)
+		}
+		return ErrLoopsStuck
+	}
 	return err
+}
+
+// waitDrained waits for wg, reporting false when the timeout hits first.
+func waitDrained(wg *sync.WaitGroup, timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // recoverConversations marks conversations that were mid-run at the last

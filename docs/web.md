@@ -29,10 +29,13 @@ CSRF like every mutation; buttons on the staged-restore notice and in
 Settings > Advanced). After the graceful shutdown the process re-execs itself
 on Linux — same pid, same arguments — so startup runs again and applies any
 staged restore; `GET /api/status` carries a `started` timestamp the page
-watches to know the new process is up. Off-Linux, or if the re-exec fails, the
-process exits with status 75 so a supervisor (a systemd user unit or wrapper
-script) can start it again, and the page tells the owner to start Falco the
-way they usually do.
+watches to know the new process is up. The shutdown is bounded: the HTTP
+drain waits at most 10 seconds and the background loops at most 10 more, and
+blocked socket reads (a mail watch can sit in one for minutes) abort as soon
+as the shutdown context is cancelled, so a restart never waits out a loop.
+Off-Linux, or if the re-exec fails, the process exits with status 75 so a
+supervisor (a systemd user unit or wrapper script) can start it again, and
+the page tells the owner to start Falco the way they usually do.
 
 ## Security model
 

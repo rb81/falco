@@ -224,8 +224,27 @@ func (d *callDispatcher) addRead(n int) error {
 	return nil
 }
 
+// interruptOnCancel forces a blocked read to return when the call's context
+// is cancelled: a watcher sets the read deadline to now, so a restart or
+// shutdown never waits out a socket read (a mail watch can block for
+// minutes). The returned function stops the watcher; the read itself reports
+// the cancellation through the usual ctx check.
+func (d *callDispatcher) interruptOnCancel(sc *socketConn) func() {
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-d.ctx.Done():
+			_ = sc.conn.SetReadDeadline(time.Now())
+		case <-stop:
+		}
+	}()
+	return func() { close(stop) }
+}
+
 // socketReadLine reads one line, without its line ending, up to maxSocketLine.
 func (d *callDispatcher) socketReadLine(sc *socketConn, timeoutMS int) ([]byte, error) {
+	stopWatch := d.interruptOnCancel(sc)
+	defer stopWatch()
 	line := sc.partial
 	sc.partial = nil
 	if timeoutMS > 0 {
@@ -266,6 +285,8 @@ func (d *callDispatcher) socketRead(sc *socketConn, n int, binary bool) ([]byte,
 	if n < 0 || n > maxSocketRead {
 		return nil, ErrOutputLimit
 	}
+	stopWatch := d.interruptOnCancel(sc)
+	defer stopWatch()
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(sc.r, buf); err != nil {
 		return nil, fmt.Errorf("read: %w", err)

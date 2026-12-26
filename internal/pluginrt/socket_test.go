@@ -276,3 +276,97 @@ func TestSocketStartTLSRefusesSavedPartial(t *testing.T) {
 		}
 	}
 }
+
+// TestSocketReadAbortsOnCancel checks that a blocked socket read returns
+// promptly when the call's context is cancelled — a restart or shutdown must
+// never wait out a mail watch read that can block for minutes.
+func TestSocketReadAbortsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &callDispatcher{ctx: ctx}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	sc := &socketConn{conn: a, r: bufio.NewReader(a)}
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.socketReadLine(sc, 300000) // a five-minute read
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // let the read block
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("cancelled read returned no error")
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("cancelled read took %v to return", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("cancelled read did not return within 3s")
+	}
+}
+
+// TestSocketCallAbortsOnCancel runs a plugin blocked in a socket read and
+// cancels the call's context: the whole call must return promptly, not after
+// the read's own multi-minute deadline. This is the path a restart relies on
+// when a mail watch is in progress.
+func TestSocketCallAbortsOnCancel(t *testing.T) {
+	cert, pool := testCert(t, "mail.example.com")
+	old := socketTLSConfig
+	socketTLSConfig = func(host string) *tls.Config {
+		return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host, RootCAs: pool}
+	}
+	t.Cleanup(func() { socketTLSConfig = old })
+	a, b := net.Pipe()
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		tc := tls.Server(b, &tls.Config{Certificates: []tls.Certificate{cert}})
+		defer tc.Close()
+		if tc.Handshake() != nil {
+			return
+		}
+		buf := make([]byte, 1)
+		_, _ = tc.Read(buf) // hold the connection open, never write
+	}()
+	d := &pipeDialer{conns: make(chan net.Conn, 1)}
+	d.conns <- a
+	eng := newTestEngine(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := eng.Call(ctx, Call{
+			PluginID: "p", InstanceID: "i", Operation: "talk",
+			Code: `export default { async talk() {
+				const c = await tcp.open({socket: "mail"});
+				await c.readLine(300000);
+				return {done: true};
+			} };`,
+			Permissions: Permissions{
+				Helpers: []string{"tcp"},
+				Sockets: []ApprovedSocket{{Name: "mail", Hostname: "mail.example.com", Port: 465, Security: "tls"}},
+			},
+			Dialer: d,
+			Limits: Limits{Timeout: 300 * time.Second},
+		})
+		callDone <- err
+	}()
+	time.Sleep(500 * time.Millisecond) // let the plugin block in the read
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-callDone:
+		if err == nil {
+			t.Error("cancelled call returned no error")
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("cancelled call took %v to return", elapsed)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("cancelled call did not return within 10s")
+	}
+	_ = a.Close()
+	<-srvDone
+}

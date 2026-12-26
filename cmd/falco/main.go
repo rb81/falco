@@ -105,12 +105,19 @@ func run(args []string) error {
 	fmt.Fprintf(os.Stderr, "falco: listening on %s\n", *origin)
 	runErr := a.Run(ctx, ln, *cert, *key)
 	if restartRequested.Load() {
-		// The UI asked for a restart. Close explicitly — a re-exec skips
-		// deferred calls, and the new image must not inherit open files or
-		// locks. Close is idempotent, so the deferred call above is a no-op
-		// when restartSelf returns an error.
-		_ = a.Close()
+		// A clean drain closes properly before the re-exec. A stuck drain skips
+		// Close: the re-exec replaces the process image and the kernel reclaims
+		// everything (SQLite recovers through its journal on the next open).
+		if errors.Is(runErr, app.ErrLoopsStuck) {
+			fmt.Fprintf(os.Stderr, "falco: %v; re-execing anyway\n", runErr)
+		} else {
+			_ = a.Close()
+		}
 		return restartSelf()
+	}
+	if errors.Is(runErr, app.ErrLoopsStuck) {
+		fmt.Fprintf(os.Stderr, "falco: %v; exiting anyway\n", runErr)
+		return nil
 	}
 	return runErr
 }
