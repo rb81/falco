@@ -44,6 +44,8 @@ type chatModel struct {
 	hub      *web.Hub
 	tools    *workertools.Tools
 	redactor func() *redact.Redactor
+	// showThoughts reports whether the user chose to see the agent's thinking.
+	showThoughts func(ctx context.Context) bool
 	// voice is nil when voice mode is not built in.
 	voice *voiceHooks
 }
@@ -60,7 +62,7 @@ func (m *chatModel) Next(ctx context.Context, req orchestrator.ConversationReque
 	var tap *voiceTap
 	id, _ := ctx.Value(convKey{}).(string)
 	if id != "" {
-		s := &snapshotter{hub: m.hub, id: id, redactor: m.redactor}
+		s := &snapshotter{hub: m.hub, id: id, redactor: m.redactor, showThoughts: m.showThoughts}
 		if req.VoiceInstructions != "" && m.voice != nil {
 			tap = &voiceTap{hooks: m.voice, hub: m.hub, id: id, redactor: m.redactor}
 			s.tap = tap
@@ -83,30 +85,69 @@ type snapshotter struct {
 	hub      *web.Hub
 	id       string
 	redactor func() *redact.Redactor
+	// showThoughts reports whether reasoning text may be sent to browsers.
+	showThoughts func(ctx context.Context) bool
 
 	// tap hides the spoken-block markers while voice mode is on; nil otherwise.
 	tap *voiceTap
 
-	mu   sync.Mutex
-	text strings.Builder
-	last time.Time
-	sent bool
+	mu           sync.Mutex
+	text         strings.Builder
+	thoughts     strings.Builder
+	last         time.Time
+	thoughtsLast time.Time
+	sent         bool
+	thoughtsSent bool
+	// thoughtsOn is resolved once per turn: the setting is not re-checked per token.
+	thoughtsOn bool
+	checked    bool
 }
 
-// add records a text delta and publishes a snapshot if enough time has passed.
-// Reasoning text is never shown.
+// add records a text or reasoning delta and publishes a snapshot if enough
+// time has passed. Reasoning text is only captured when the user has chosen
+// to see the agent's thinking.
 func (s *snapshotter) add(ev inference.Event) {
-	if ev.Type != inference.EventText {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.text.Len()+len(ev.Delta) <= maxSnapshotBytes {
-		s.text.WriteString(ev.Delta)
+	if !s.checked {
+		s.checked = true
+		s.thoughtsOn = s.showThoughts != nil && s.showThoughts(context.Background())
 	}
-	if time.Since(s.last) >= snapshotEvery {
-		s.publishLocked()
+	switch ev.Type {
+	case inference.EventText:
+		if s.text.Len()+len(ev.Delta) <= maxSnapshotBytes {
+			s.text.WriteString(ev.Delta)
+		}
+		if time.Since(s.last) >= snapshotEvery {
+			s.publishLocked()
+		}
+	case inference.EventReasoning:
+		if !s.thoughtsOn {
+			return
+		}
+		if s.thoughts.Len()+len(ev.Delta) <= maxSnapshotBytes {
+			s.thoughts.WriteString(ev.Delta)
+		}
+		if time.Since(s.thoughtsLast) >= snapshotEvery {
+			s.publishThoughtsLocked()
+		}
 	}
+}
+
+// publishThoughtsLocked sends the redacted reasoning text so far as a
+// "thoughts" event. Text that cannot be redacted is never sent.
+func (s *snapshotter) publishThoughtsLocked() {
+	s.thoughtsLast = time.Now()
+	r := s.redactor()
+	if r == nil {
+		return
+	}
+	out, err := r.Redact(s.thoughts.String())
+	if err != nil {
+		return
+	}
+	s.thoughtsSent = true
+	s.hub.Publish(s.id, web.Event{Name: "thoughts", Text: out})
 }
 
 // publishLocked sends the redacted text so far. Text that cannot be redacted
@@ -133,10 +174,14 @@ func (s *snapshotter) publishLocked() {
 }
 
 // finish tells browsers the streamed text is complete; the stored message
-// replaces it.
+// replaces it. A final thoughts snapshot is sent so the last reasoning
+// deltas are not lost.
 func (s *snapshotter) finish() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.thoughtsOn && s.thoughts.Len() > 0 {
+		s.publishThoughtsLocked()
+	}
 	if s.sent {
 		s.hub.Publish(s.id, web.Event{Name: "turn_end"})
 	}

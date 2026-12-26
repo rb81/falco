@@ -538,7 +538,8 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .msg-user .bubble { background: var(--raised); border-radius: var(--r-3); padding: var(--s3) var(--s4); overflow-wrap: anywhere; }
 .msg-user .bubble > :first-child, .md > :first-child { margin-top: 0; }
 .msg-user .bubble > :last-child, .md > :last-child { margin-bottom: 0; }
-.msg-assistant, .msg-assistant .body { min-width: 0; }
+.msg-assistant { min-width: 0; display: flex; flex-direction: column; gap: var(--s3); }
+.msg-assistant .body { min-width: 0; }
 .actions { display: flex; gap: 2px; }
 .msg-user .actions { opacity: .75; }
 .msg-user:hover .actions, .msg-user:focus-within .actions { opacity: 1; }
@@ -584,7 +585,8 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 .steps-more { padding: var(--s2) var(--s4); color: var(--muted); font-size: var(--t-sm); }
 .note { border: 1px dashed var(--control); border-radius: var(--r-3); padding: var(--s3) var(--s4); font-size: var(--t-sm); color: var(--muted); }
 .note summary { cursor: pointer; }
-.thought-text { white-space: pre-wrap; overflow-wrap: anywhere; padding-top: var(--s2); }
+.thought-text { padding-top: var(--s2); }
+.thought-text .md { font-size: var(--t-sm); color: var(--muted); }
 .thinking { display: inline-flex; align-items: center; gap: var(--s3); color: var(--muted); font-size: var(--t-base); }
 .typing { display: inline-flex; gap: var(--s1); }
 .typing span { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: pulse 1.2s ease-in-out infinite; }

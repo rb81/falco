@@ -10,7 +10,7 @@ import (
 
 // Event is one live message for a conversation's stream.
 type Event struct {
-	// Name is the SSE event name: "snapshot", "turn_end" or "error".
+	// Name is the SSE event name: "snapshot", "thoughts", "turn_end" or "error".
 	Name string `json:"name"`
 	// Text is the (already redacted) payload text.
 	Text string `json:"text"`

@@ -364,13 +364,15 @@ When the model returns reasoning with a call or an answer, the loop stores it
 - Thoughts are for the user to read only. They are never sent back to the
   model, never added to the search index, summaries or embeddings.
 - They are always stored; the `show_thoughts` setting (default off) only
-  decides whether the web API returns them. Off means the server sends none.
+  decides whether the web API returns them. Off means the server sends none,
+  neither in the message list nor as live stream events.
 - Rows older than 30 days are deleted whenever a new thought is written, and
   rows go with their turns on rewind and conversation delete. "Delete stored
   thinking" in Settings > Agent removes all of them.
 - A failure to save a thought is ignored; it never fails the run.
-- A thought is saved just after its turn, so a live view may show a turn a
-  moment before its thought; reloading shows it.
+- While the setting is on, reasoning tokens also stream live to the browser
+  as `thoughts` SSE events (throttled and redacted like text snapshots), so
+  thinking appears during the run rather than only after it.
 - Providers may return only a summary, and the text may hold private details.
 
 Worker instructions and results are untrusted content; a future model adapter

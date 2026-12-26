@@ -18,7 +18,7 @@ const TEXT_HINT = "Enter to send, Shift+Enter for a new line. Replies come from 
 
 async function chatView(root, convId) {
   const S = {
-    id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", lastId: 0, alert: "",
+    id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", liveThoughts: "", lastId: 0, alert: "",
     use: null, useTimer: 0, ctl: null, closed: false, stick: true, hasModel: true, editing: 0, queued: false, liveTimer: 0,
   };
   const cache = new Map(); // block key -> {el, sig, upd}
@@ -38,11 +38,12 @@ async function chatView(root, convId) {
   const thread = h("div", { class: "thread", role: "log", "aria-label": "Conversation", tabindex: "0" }, inner);
   const emptyEl = h("div", {});
   const pendEl = h("div", { class: "pend" });
+  const liveThoughtsEl = h("article", { class: "msg msg-assistant live", hidden: true });
   const liveEl = h("article", { class: "msg msg-assistant live", hidden: true });
   const thinkEl = h("div", { class: "thinking", hidden: true, role: "status" }, h("span", { class: "typing", "aria-hidden": "true" }, h("span"), h("span"), h("span")), h("span", {}, "Working…"));
   // waitEl tells the user the agent is idle only because a background task is still working.
   const waitEl = h("a", { class: "thinking waiting", hidden: true, role: "status", href: "#/tasks" }, h("span", { class: "typing", "aria-hidden": "true" }, h("span"), h("span"), h("span")), h("span", {}));
-  const tailEl = h("div", { class: "tail" }, pendEl, liveEl, thinkEl, waitEl);
+  const tailEl = h("div", { class: "tail" }, pendEl, liveThoughtsEl, liveEl, thinkEl, waitEl);
   const jump = h("button", { type: "button", class: "jump", hidden: true, "aria-label": "Jump to latest message", onclick: () => scrollDown(true) }, icon("down"), "Latest");
   const notice = h("div", { class: "notice-slot" });
   const box = h("textarea", { class: "composer-input", rows: 1, maxlength: 8192, placeholder: "Message " + agentName, "aria-label": "Message" });
@@ -348,9 +349,10 @@ async function chatView(root, convId) {
   }
 
   // thinkingEl is a collapsed "Thinking" note holding the agent's stored
-  // thoughts. It is null when the server sent none (the setting is off).
+  // thoughts, rendered as markdown. It is null when the server sent none
+  // (the setting is off).
   function thinkingEl(text) {
-    return text ? h("details", { class: "note" }, h("summary", {}, "Thinking"), h("div", { class: "thought-text" }, text)) : null;
+    return text ? h("details", { class: "note" }, h("summary", {}, "Thinking"), h("div", { class: "thought-text" }, renderMarkdown(text))) : null;
   }
 
   // assistantBlock draws a reply. Only the closing reply of a turn gets buttons.
@@ -528,9 +530,18 @@ async function chatView(root, convId) {
   }
 
   // drawLive shows the reply as it is written. It stays until the stored reply
-  // arrives, so text never blinks out in between.
+  // arrives, so text never blinks out in between. Streaming thoughts appear
+  // above the reply text while the model is reasoning.
   let liveText = null;
+  let liveThoughtsText = null;
   function drawLive(bl, running) {
+    const hasThoughts = !!S.liveThoughts;
+    liveThoughtsEl.hidden = !hasThoughts;
+    if (hasThoughts && S.liveThoughts !== liveThoughtsText) {
+      liveThoughtsText = S.liveThoughts;
+      liveThoughtsEl.replaceChildren(
+        h("details", { class: "note", open: true }, h("summary", {}, "Thinking"), h("div", { class: "thought-text" }, renderMarkdown(S.liveThoughts))));
+    } else if (!hasThoughts) liveThoughtsText = null;
     const has = !!S.live;
     liveEl.hidden = !has;
     if (has && S.live !== liveText) {
@@ -538,7 +549,7 @@ async function chatView(root, convId) {
       liveEl.replaceChildren(h("div", { class: "live-text" + (running ? " streaming" : "") }, renderMarkdown(S.live)));
     } else if (!has) liveText = null;
     const last = bl[bl.length - 1];
-    thinkEl.hidden = !(running && !has && !(last && last.kind === "steps"));
+    thinkEl.hidden = !(running && !has && !hasThoughts && !(last && last.kind === "steps"));
     drawWait();
   }
 
@@ -624,7 +635,7 @@ async function chatView(root, convId) {
     S.alert = "";
     S.messages = S.messages.filter((m) => m.id < id);
     S.lastId = S.messages.length ? S.messages[S.messages.length - 1].id : 0;
-    S.live = ""; S.editing = 0;
+    S.live = ""; S.liveThoughts = ""; S.editing = 0;
     S.pending = [{ id: r.data.id, content: content || "", opt: true }];
     S.run = { state: "running", outcome: "", error: "" };
     S.stick = true;
@@ -639,7 +650,7 @@ async function chatView(root, convId) {
       let firstUser = false;
       for (const m of data) {
         if (m.id <= S.lastId) continue;
-        if (m.kind === "assistant" || m.kind === "call") S.live = "";
+        if (m.kind === "assistant" || m.kind === "call") { S.live = ""; S.liveThoughts = ""; }
         if (m.kind === "user" && !S.messages.some((x) => x.kind === "user")) firstUser = true;
         S.messages.push(m);
         S.lastId = m.id;
@@ -651,10 +662,12 @@ async function chatView(root, convId) {
     } else if (name === "status") {
       S.run = { state: data.state, outcome: data.outcome, error: data.error || "" };
       voice.runState(data.state);
-      if (data.state !== "running") { S.live = ""; Convs.load(); loadUsage(); markSeen(S.id); }
+      if (data.state !== "running") { S.live = ""; S.liveThoughts = ""; Convs.load(); loadUsage(); markSeen(S.id); }
     } else if (name === "snapshot") {
       const lastA = [...S.messages].reverse().find((m) => m.kind === "assistant");
       if (!(lastA && lastA.content === data.text && S.run.state !== "running")) S.live = data.text;
+    } else if (name === "thoughts") {
+      S.liveThoughts = data.text;
     } else if (name === "speech") {
       // The server wraps the speech JSON in the event's text field.
       let body = null;
@@ -664,10 +677,15 @@ async function chatView(root, convId) {
     } else if (name === "turn_end") {
       // Keep the text on screen until its stored message arrives; drop it only if none does.
       const t = S.live;
+      const tt = S.liveThoughts;
       clearTimeout(S.liveTimer);
-      S.liveTimer = setTimeout(() => { if (S.live === t) { S.live = ""; redraw(); } }, 2500);
+      S.liveTimer = setTimeout(() => {
+        if (S.live === t) { S.live = ""; }
+        if (S.liveThoughts === tt) { S.liveThoughts = ""; }
+        redraw();
+      }, 2500);
     } else if (name === "error") {
-      S.run.error = data.text; S.live = "";
+      S.run.error = data.text; S.live = ""; S.liveThoughts = "";
     }
     redraw();
   }

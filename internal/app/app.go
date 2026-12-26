@@ -507,7 +507,13 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 
 	a.gateway = gateway
-	a.chat = &chatModel{inner: resolver.ConversationModel(), hub: a.Hub, tools: tools, redactor: redactor}
+	a.chat = &chatModel{
+		inner: resolver.ConversationModel(), hub: a.Hub, tools: tools, redactor: redactor,
+		showThoughts: func(ctx context.Context) bool {
+			on, err := orchestrator.ShowThoughts(ctx, db)
+			return err == nil && on
+		},
+	}
 	files := voice.NewFiles(filepath.Join(o.DataDir, "voice"))
 	downloads := voice.NewDownloader(files, voice.EgressFetcher{})
 	a.closers = append(a.closers, func() error { downloads.Close(); return nil })

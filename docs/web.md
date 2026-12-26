@@ -201,8 +201,10 @@ interface alone does not establish or enforce an endpoint grant.
   unknown, and then nothing is deleted). See [workspaces](workspaces.md).
 - Agent thinking: `GET|PUT settings/thoughts` (`{"show": bool}`, default off)
   and `DELETE settings/thoughts` (removes every stored thought). While `show`
-  is off the message list carries no `thoughts`; when on, call and answer
-  messages carry a `thoughts` text, shown as a collapsed "Thinking" note. See
+  is off the message list carries no `thoughts` and the stream sends no
+  `thoughts` events; when on, call and answer messages carry a `thoughts`
+  text, shown as a collapsed "Thinking" note, and reasoning tokens stream
+  live as `thoughts` SSE events during the run. See
   [orchestrator](orchestrator.md#agent-thoughts).
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
 - Model info: `GET model-info?model=` (context size and price per million
@@ -288,8 +290,8 @@ interface alone does not establish or enforce an endpoint grant.
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,
   `…/stop`, `…/rewind` (`{from, content?}`: drop that user message and all
   after it, then resend it, or resend `content` instead; this is retry and
-  edit), `…/stream` (SSE: `messages`, `pending`, `status`, `snapshot`, `turn_end`,
-  `error`). The stream is read with `fetch` so the headers can be sent.
+  edit), `…/stream` (SSE: `messages`, `pending`, `status`, `snapshot`, `thoughts`,
+  `turn_end`, `error`). The stream is read with `fetch` so the headers can be sent.
   Sending while the agent is busy queues the message (interruption). Worker
   completions wait for the current reply to finish and arrive on the next run.
 - Notifications: `GET notifications` (newest 200 and `unread`), `POST
