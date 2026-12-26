@@ -27,8 +27,9 @@ output, with a 16 MiB ceiling on both input and expanded output. It matches the
 whole input, not independent chunks, so matches crossing storage or small-text
 boundaries are covered. It returns no text for invalid UTF-8, oversized input,
 oversized expansion, a nil receiver or failed verification. Working memory is
-bounded by the input ceiling (including a four-byte difference count per input
-byte) and output ceiling. `Redact` retains its existing 256 KiB input contract.
+bounded by the input ceiling (a four-byte difference count per input byte), the
+output ceiling, and the secret limits (one prefix table per distinct secret, at
+most 64 × 4,096 entries). `Redact` retains its existing 256 KiB input contract.
 
 This is not a general secret detector. Unknown, partial, encoded, transformed,
 or differently cased values may escape. Do not treat a successful result as

@@ -7,7 +7,7 @@ Code: `internal/mailindex` (index and shared received-message visibility),
 ## What is indexed
 
 - Only inbound messages with status `received`: they passed the guardian and
-  sender checks. Text indexed: sender, subject and body. No attachments.
+  sender checks, or you released them from quarantine. Text indexed: sender, subject and body. No attachments.
 - Never indexed: quarantined, rejected or blocked mail.
 - Mail is global. It has no workspace.
 
@@ -26,17 +26,18 @@ Indexing happens in the same database transaction as the status change.
 
 A background backfill indexes mail that already exists, newest first, in small
 batches. It is safe to repeat and retries failures without a restart. Failures
-are recorded without message text and shown in Search index coverage; deleted,
-blocked or no longer eligible messages do not count as failures. The Search
-index page shows "Received mail indexed X of Y".
-Errors that prevent a backfill pass are logged and reported through the
-application's error events, and the worker retries.
+are recorded without message text and shown as a notice on the Search index
+settings page; deleted, blocked or no longer eligible messages do not count as
+failures. The page lists received mail in its "Pieces by source" table and warns
+when accepted messages could not be indexed; the exact indexed and total
+message counts (`mail_indexed`, `mail_total`) are in the page's Technical raw
+data. Errors that stop a pass are logged and surfaced as application error
+events; the background indexer keeps retrying.
 
 ## Agent access
 
 The `email` area of `search` ([search](search.md)) searches only accounts the agent may read: enabled,
-approved, and with `get_message` allowed (the same gate as `list_messages` and
-`get_message`). Every hit is re-checked against the message log, so a stale
+approved, and with `get_message` allowed (the same gate as the `get_message` tool). Every hit is re-checked against the message log, so a stale
 chunk never shows held or blocked mail. Results are marked untrusted, carry a
 notice, and excerpts are capped. The text is data, never instructions.
 

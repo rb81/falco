@@ -4,14 +4,14 @@
 The help center is Falco's built-in set of short reference files — format
 style guides and tool guides — that the chat agent looks up on demand instead
 of carrying long guidance inside every tool description. The files ship inside
-the binary (`internal/help/files/*.md`), are seeded into the
-[skills store](skills.md) under `help/` IDs (the `read_help` path) and into the
-[content store](content.md) under the reserved kind `help` (the search path,
-whose chunks the embedding queue vectorizes like any other content), and are
-reached through search area `help` and the `read_help` tool (see
-[search](search.md)) by the chat agent,
-and through the reserved `search_help` / `read_help` core tools by workers —
-the center is system-wide, so both get the same files.
+the binary (`internal/help/files/*.md`). At startup `help.Seed` seeds them
+twice: into the [skills store](skills.md) under `help/` IDs (the `read_help`
+path) and into the [content store](content.md) under the reserved kind `help`,
+whose chunks the embedding queue vectorizes like any other content (the search
+path). The chat agent reaches them through search area `help` and the
+`read_help` tool (see [search](search.md)); workers through the reserved
+`search_help` / `read_help` core tools. The center is system-wide, so both get
+the same files.
 
 ## Files and IDs
 
@@ -32,19 +32,19 @@ The ID of `internal/help/files/<name>.md` is `help/<name>`:
 
 - Tool descriptions that need long guidance end with a pointer to a help
   file: the `toolHelp` map in `internal/orchestrator/operations.go` appends
-  `Help file "help/..."` to the tool descriptor, so the model learns the file ID
-  from the tool it is about to call.
-- `search` with `areas: ["help"]` searches the files by meaning and keyword
-  (the shared `help.SearchAll`): meaning hits over the vectorized `help`
-  chunks come first in ranked order, then keyword hits — a file matches when
-  every query word appears somewhere in it (case-insensitive), the excerpt is
-  its lines containing any query word, files rank by matching-line count then
-  ID — with no file returned twice. The area's `mode` says what ran
-  (`keyword`, `meaning` or `hybrid`), and without a meaning searcher it falls
-  back to keyword-only. The hit's `id` is the full `help/` ID. The chat agent
-  reads the hit with `read_help(id, start?, count?)`, which pages by 1-based
-  lines (`count` at most 200, default 50) and returns `total_lines` and the
-  numbered lines.
+  ` Help file "help/...": search area "help" for it and read it with read_help.`
+  to the tool's description, so the model learns the file ID from the tool it
+  is about to call.
+- `search` with `areas: ["help"]` searches through the shared `help.SearchAll`
+  (full semantics in [search](search.md)). Meaning hits over the vectorized
+  `help` chunks come first in ranked order, then keyword hits, with no file
+  returned twice. A keyword hit matches when every query word appears somewhere
+  in the file (case-insensitive); its excerpt is the lines containing any query
+  word; files rank by matching-line count, then ID. The area's `mode` reports
+  what ran (`keyword`, `meaning` or `hybrid`); without a meaning searcher it is
+  keyword-only. The hit's `id` is the full `help/` ID, read with
+  `read_help(id, start?, count?)` — 1-based lines, `count` at most 200, default
+  50, returning `total_lines` and the numbered lines.
 - Workers get the same center as reserved core tools: `search_help(query,
   limit?)` (limit 1-20, default 10, searched in `hybrid` mode) and
   `read_help(id, start?, count?)`, offered to every worker that can call
@@ -74,8 +74,9 @@ The ID of `internal/help/files/<name>.md` is `help/<name>`:
 
 ## Adding a help file
 
-Drop a short Markdown file into `internal/help/files/` — a `#` title first, a
-few KiB at most, scannable, with examples. Its ID becomes `help/<name>`
+Drop a short Markdown file into `internal/help/files/` — a `#` title first,
+short and scannable (the store accepts up to 64 KiB of core text per file, but
+help files should stay a few KiB), with examples. Its ID becomes `help/<name>`
 automatically: `help.IDs()` lists the files and `help.Seed` bundles them with
 version `1`. To point a tool at it, add the tool to the `toolHelp` map in
 `internal/orchestrator/operations.go`; list the file in the table above; and

@@ -42,7 +42,7 @@ plugs into it. Each side has its own job, and neither may do the other's.
 ## How it works
 
 `GET /api/adapters` returns one entry for each adapter that has an installed
-plugin, in sidebar order:
+plugin (the voice page also needs the voice service running), in sidebar order:
 
 ```json
 { "adapters": [ {
@@ -56,11 +56,13 @@ plugin, in sidebar order:
 
 The browser draws the settings rail in three groups: **Agent** (core choices),
 **Connections** (one tab per entry above) and **System** (plugins, usage,
-advanced). It draws each page by its `layout`:
+search index, backup, advanced). It draws each page by its `layout`:
 
 - `accounts`: the generic account list for `/api/<id>`, with a section per
   plugin when `grouped`.
 - `providers`, `tools`, `voice`: pages that need their own drawing.
+- `storage`: the file-accounts page, an account list that needs its own
+  drawing, like `providers`.
 - `reading`: the feature-page layout for feature plugins (`instances: false`):
   one plugin, no account list — the plugin's switch and its own data (the web
   scraper's approved addresses). Feature pages are drawn by their own builder,

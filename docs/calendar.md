@@ -26,7 +26,7 @@ delete) and a level allows a set of classes.
 
 | Level | Tools |
 | --- | --- |
-| `read` (default) | `list_calendars`, `list_events`, `get_event` |
+| `read` (default) | `list_calendars`, `list_events`, `get_event`, `list_changes` |
 | `read_write` | the above, `create_event`, `update_event` |
 | `full` | the above, `delete_event` |
 
@@ -45,9 +45,10 @@ Other adapters decide for themselves. MCP keeps per-tool approval.
 
 ## Tools
 
-Tool names reach the model as `<instance>__<tool>`.
+Tool names reach the model as `<instance>__<tool>` plus a short hash suffix
+(see `workertools.Alias`).
 
-- `list_calendars`: calendars with `id`, `name`, `color`, `read_only`.
+- `list_calendars`: calendars with `id`, `name`, `description`.
 - `list_events`: `calendar_id`, `start`, `end` (at most 400 days), `limit`
   (default 50, at most 200).
 - `get_event`: `id`; returns the event and its `etag`.
@@ -58,7 +59,7 @@ Tool names reach the model as `<instance>__<tool>`.
   (`[{email, name}]`, at most 50). The result is the event as the server stored
   it, with the id the server actually used: some servers file a new object
   under a name derived from its UID rather than the requested address, and the
-  adapter finds it and returns the real id instead of failing.
+  plugin finds it and returns the real id instead of failing.
 - `update_event`: `id`, partial `changes`, optional `etag`. Changing `start` or
   `end` needs both. An empty string clears an optional field. `attendees`
   replaces the whole list.
@@ -79,7 +80,7 @@ or plugin that writes the wrong instant cannot report success. Search ranges in
 which is harmless for a filter.
 
 Events carry `organizer` and `attendees` in each reply (response is
-`needs_action`, `accepted`, `declined` or `tentative`). The calendar only
+`needs_action`, `accepted`, `declined`, `tentative` or `delegated`). The calendar only
 creates, changes and deletes invitations; it does not handle invitations the
 user receives, which the user answers in their own calendar app.
 
@@ -126,17 +127,20 @@ does it, under these rules (all in `internal/calendar`, no vendor named):
   check compares the event's `ORGANIZER` with the address the server uses for
   the user and with the chosen mail account's sender; when no address is known
   yet it re-checks with the server before refusing. A reply that names no
-  `ORGANIZER` leaves ownership unverifiable from the event alone: the event
-  counts as the user's own only when the server sends the invitations itself
-  (it rejects attendee changes on events the account does not organize), or
-  when the adapter recorded creating that event — every successful
-  `create_event` records the id the server actually used, and the record is
-  dropped when the event is deleted or a refresh notices it gone, so a reused
-  id inherits nothing. Otherwise the event is treated as someone else's:
-  attendee changes are refused and no invitation or cancellation is mailed
-  for it. Events created before this record existed count as someone else's
-  until they are recreated. A refusal is its own error (`only the organizer
-  can change the attendees`), not an arguments error.
+  `ORGANIZER` leaves ownership unverifiable from the event alone. The event
+  then counts as the user's own only when:
+  - the server sends the invitations itself (it rejects attendee changes on
+    events the account does not organize), or
+  - the adapter recorded creating that event — every successful `create_event`
+    records the id the server actually used, and the record is dropped when
+    the event is deleted or a refresh notices it gone, so a reused id inherits
+    nothing.
+
+  Otherwise the event is treated as someone else's: attendee changes are
+  refused and no invitation or cancellation is mailed for it. Events created
+  before this record existed count as someone else's until they are recreated.
+  A refusal is its own error (`only the organizer can change the attendees`),
+  not an arguments error.
 - **Refresh.** Each enabled calendar is re-read every 5 minutes by default
   (60 s to 24 h, user setting) over the next 60 days. Changes made elsewhere are
   written to `calendar_changes` (removed or changed events, attendee replies,
@@ -219,8 +223,9 @@ application with the scopes the plugin declares), `accounts_url` and `api_base`
 (regional data-centre hosts), an optional `calendar_id` to restrict the
 account to one calendar, and an optional `account_email` (your Zoho address,
 used only to recognize your own events). The account connects through the
-OAuth broker: press Connect on the account card, sign in at Zoho, and paste
-the redirect URL back. The plugin maps the adapter's operations onto Zoho's
+OAuth broker: press Connect on the account card and sign in at Zoho; the
+browser returns to Falco by itself (register the redirect URL the card shows
+with Zoho when creating the client). The plugin maps the adapter's operations onto Zoho's
 REST API (`GET/POST/PUT/DELETE /api/v1/calendars/...`); ids are adapter-safe
 paths that encode the Zoho calendar and event UIDs. Its `scheduling` operation
 reports `sends: true` with the `account_email` address when set, so the

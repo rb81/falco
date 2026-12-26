@@ -1,8 +1,9 @@
 # Approval receipts
 
-Every approval decision leaves an immutable receipt, so past decisions can be
-audited later. Package: `internal/approvals`. Schema: v80 (`approval_receipts`
-in [storage](storage.md)). Endpoint: `GET /api/approval-receipts` (paged,
+Every approval decision made at a decision chokepoint leaves an immutable
+receipt, so past decisions can be audited later (automatic janitor sweeps that
+close stale requests leave none). Package: `internal/approvals`. Table
+`approval_receipts`, added in schema v80 (see [storage](storage.md)). Endpoint: `GET /api/approval-receipts` (paged,
 optional `kind` filter). Receipt `summary` and `note` text can quote plugin or
 provider words, so both are redacted with the known-secret redactor before the
 listing serves them. Page: the **Decided** section of the Review page.
@@ -20,9 +21,11 @@ Decisions: `approved`, `rejected`, `discarded`, `deleted`, `superseded`.
 ## Immutability
 
 The table is append-only: database triggers refuse any `UPDATE` or `DELETE`,
-so a receipt cannot be rewritten or removed after the fact. Receipts are
+so a receipt cannot be rewritten or removed after the fact. Most receipts are
 written in the same transaction as the decision they record, so the two
-commit or fail together.
+commit or fail together. Calendar approvals are the exception: `ApproveHeld`
+approves the attendees first, then writes the receipt in its own transaction
+(`approvals.RecordDB`).
 
 ## Where receipts are written
 
@@ -44,5 +47,6 @@ Each approval kind records at its decision chokepoint:
 - **Web addresses** — `reading.Client.DecideRequest`: approving (this page or
   the whole site) or rejecting a pending address request.
 
-Address approvals (marking a pending address approved) are not approval-queue
-decisions and leave no receipt; the contact change queue does.
+Approving a pending contact address directly (`contacts.Store.SetDetail`, for
+example when a calendar invitation is approved) leaves no receipt; decisions on
+the contact change queue (`contacts.Store.decide`) do.

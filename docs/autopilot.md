@@ -21,7 +21,7 @@ sender review still wait for you. It only restarts runs that ended at a limit.
 
 ## Budgets
 
-Both are optional; empty means no limit. Tokens count the agent and its
+Both are optional; zero means no limit. Tokens count the agent and its
 workers from the moment autopilot is turned on. If usage cannot be read, the
 token budget counts as used up. Time is capped at 720 hours.
 
@@ -29,8 +29,10 @@ token budget counts as used up. Time is capped at 720 hours.
 
 - `internal/autopilot`: the settings store (`conversation_autopilot`) and the
   `Controller` that wraps the chat loop.
-- `GET`/`PUT /api/conversations/{id}/autopilot`: `enabled`, `max_tokens`,
-  `max_hours`, `runs`, `used_tokens`, `reason`.
-- While autopilot is on, the agent gets an extra instruction (`autopilot`
-  developer message) to keep going and resume stopped workers.
+- `GET`/`PUT /api/conversations/{id}/autopilot`: `PUT` takes `enabled`,
+  `max_tokens`, `max_hours`; `GET` returns those plus `runs`, `used_tokens`,
+  `reason`.
+- While autopilot is on, the agent gets an extra fixed instruction (a
+  `developer`-role message named `autopilot`) to keep going and resume stopped
+  workers.
 - Very long chats keep working: see [context pruning](ctxprune.md).

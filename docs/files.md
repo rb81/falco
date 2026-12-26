@@ -109,8 +109,9 @@ use the same adapter contract without provider-specific branches.
 
 Files plugins cannot request HTTP or TCP helpers, network destinations,
 socket access, secret bindings or raw secrets. A registered host backend may
-use host-held settings and credentials; the runtime does not expose them to
-JavaScript. The guest bridge executes at most once per call, without accepting
+use host-held settings and credentials; secret values are never exposed to
+JavaScript — the plugin receives only its ordinary non-secret settings in the
+call request. The guest bridge executes at most once per call, without accepting
 plugin-selected arguments. Its reply is only `{"ok":true}`. The adapter ignores
 plugin-generated file results and validates the backend's host-side response
 instead.
@@ -152,8 +153,8 @@ still overwrite it.
 
 Remote grants are stored in schema v64 and bound to the instance, backend,
 approved plugin digest, canonical endpoint and root, plus any SFTP server-root
-and host-key identity. Private-network access is an explicit choice in this
-approval flow; it does not follow from confirming the SFTP jail. The grant is
+and host-key identity. Private-network access follows from the owner typing the
+address; it does not follow from confirming the SFTP jail. The grant is
 rechecked against current account settings before backend use. Changing
 settings, plugin identity/version, approved digest or network permissions
 invalidates the grant. The one exception is a plugin update the account's own
@@ -162,13 +163,6 @@ its stored digest is renewed, so updates never disconnect accounts. Grant insert
 cached file references. Worker backend calls and owner remote writes hold a
 shared authorization lease from their fresh grant check through completion.
 Owner remote downloads hold that lease as well.
-Local worker and owner calls hold the same instance-scoped lease while checking
-access and executing, so disabling or lowering access cannot return before an
-already-authorized local mutation finishes.
-Owner calls acquire that lease before the managed-storage lock. Their immediate
-SQLite transaction also excludes account changes while issuing references and
-performing local file work; the lease stays held if cancellation rolls back
-the transaction before a filesystem operation finishes.
 Approval changes, revocations, account settings or access changes, disabling,
 upgrading and deletion wait for these calls to finish; later calls must pass
 the fresh grant and access checks. Instance changes and endpoint-grant changes
@@ -231,9 +225,9 @@ it does not make file content trustworthy.
 
 The Library remains a separate store for deliberately imported and indexed
 reference material; the files adapter does not copy files into it. The
-owner-only `OwnerFiles` service is injected by the app and supports managed
-local browse, binary upload and download, retained-root listing, recovery and
-cleanup. Remote browse/download are available for approved WebDAV and SFTP
+owner-only `OwnerFiles` service is injected by the app and serves approved
+remote (WebDAV and SFTP) accounts: browse, create-only binary upload, download,
+and version-checked move and delete. Remote browse/download are available for approved WebDAV and SFTP
 accounts; create-only upload is available for WebDAV and for SFTP accounts with
 both required mutation and exclusive-create confirmations. The owner API caps
 transfers at 50 MiB, while each remote wrapper applies its stricter 16 MiB
@@ -258,11 +252,6 @@ existing referenced folder or the account root and deletion. Other backends
 need a host-owned root-move hook before that operation is enabled. Mutation
 results and uncertain outcomes retire cached references so the browser must
 refresh before another operation.
-Local browsing uses a single bounded content hash per file while excluding
-worker mutations, rather than reading a one-byte page with two full-file hashes.
-The managed root's 50 MiB quota bounds the normal aggregate file bytes on a page.
-Continuation IDs are scoped to the root and folder. Upload versions are computed
-from the bytes atomically published by the store, without rereading the new file.
 
 SFTP listings do not supply a content version. Before returning an owner file
 ID, the app reads bounded files and binds the observed bytes' content hash to

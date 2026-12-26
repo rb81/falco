@@ -20,15 +20,25 @@ folders and size lies are refused.
 
 ## Review
 
-- Maker, version, date, licence, repo, digest, files and update notice.
-- A permissions table (network, secrets, helpers, sockets, browser module, cards).
+- Maker, version, date, licence, repo, digest (the SHA-256 fingerprint of
+  `plugin.js`), files and update notice.
+- A permissions table (network, secrets and raw secrets, helpers, sockets,
+  OAuth sign-in, model downloads, browser module, cards, records).
 - Findings: **block** (cannot install), **warn**, **info**.
 
-Blocked: no `author` or `published`; an official id; the same or an older
-version; code that does not load in the sandbox; destinations that are not https
-or are local or raw IPs; `eval`, `Function`, `import`, `WebAssembly`,
-`constructor` tricks; a `module.js` that does not match the pinned hash; a declared card template that
-is missing or fails the card checks.
+Blocked:
+
+- no `author` or `published`; an official id;
+- the same code, an older version, or the same version number with different
+  code;
+- code that does not load in the sandbox;
+- destinations that are not https or are local or raw IPs;
+- `eval`, `Function`, `import`, `WebAssembly`, `constructor` tricks;
+- a browser voice plugin with no `module.js`, a `module.js` on any other
+  plugin, or a `module.js` whose size or SHA-256 does not match the metadata's
+  pin;
+- a declared card template that is missing or fails the card checks.
+
 Warned: `require`, own network APIs, encoded blobs, hosts in strings that the
 metadata does not declare, and similar.
 
@@ -41,5 +51,6 @@ and the declared permissions. The user is responsible for trusting the author.
 
 Deleting a third-party plugin removes it, its stored files and its instances.
 Logs and audit history stay; `plugin_events` records the install and removal.
-Official plugins can be uninstalled but not deleted from Falco; required ones
-cannot be uninstalled.
+Official plugins ship with Falco: uninstalling one removes it and its accounts,
+but it stays in the catalog and can be installed again. Required plugins (part
+of the default setup) cannot be uninstalled.

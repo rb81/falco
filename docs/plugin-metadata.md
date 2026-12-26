@@ -50,10 +50,11 @@ Adapters currently recognized are `inference`, `mcp`, `calendar`, `channel`,
 `voice`, `files` and `reading`. An adapter may define access levels for its instances
 (see [calendar](calendar.md) and the [files contract](files.md)). Only inference accepts
 `supports`, `capabilities`, and `options`. The current supported declarations
-are `temperature`, `top_p`, `stop`, `reasoning`, `options` and capabilities
+are `temperature`, `top_p`, `stop`, `reasoning`, `options`, `strict_tools`,
+`response_format` and capabilities
 `tools`, `streaming`, `vision` (the plugin can send pictures to the model), `image_output`, `audio_output`, `embeddings` (the plugin can create embeddings; see [inference](inference.md)). An `options` schema requires `options` in
-`supports`; it uses the same list format as settings. These lists are initial
-metadata conventions, not implemented adapter contracts.
+`supports`; it uses the same list format as settings. The inference adapter
+checks these declarations before sending the corresponding request fields.
 
 **Account plugins and feature plugins.** By default a plugin is an account
 plugin: the user configures one instance per account (a mail account, a
@@ -99,12 +100,14 @@ Unknown, missing required and invalid values return errors without printing the
 values. A valid default satisfies a missing required setting, but the method
 does not insert defaults. Call it only on metadata returned by `Parse`.
 
-The helper allow-list is `http`, `log`, `crypto`, and `time`. Each destination
+The helper allow-list is `http`, `log`, `crypto`, `time` and `tcp` (`tcp` only
+together with declared sockets, see Channel plugins). Each destination
 specifies either `url` or `from_setting`; the latter must refer to a URL
 setting. Destinations require the `http` helper. A `raw_secrets` entry names a
 secret setting the plugin asks to read. Every other secret setting needs at
 least one `secret_bindings` entry naming a declared destination and an HTTP
-header. At call time the core decrypts the bound secrets and injects them into
+header (a `socket_secrets` entry also satisfies this; secrets held by a files
+`backend` or the OAuth broker are exempt — see below). At call time the core decrypts the bound secrets and injects them into
 matching request headers — a plugin passes `{"secret": name, "prefix": ...,
 "suffix": ...}` (or `basic_user` for HTTP Basic) as a header value, and the
 runtime replaces it only when the binding matches the request's destination
@@ -222,9 +225,11 @@ upgrades:
 ## Voice plugins
 
 A plugin with `adapter: voice` declares a `voice:` block: `kind` (`tts`/`stt`),
-`runtime` (`browser` or `remote`), `version`, `voices`, `prepare`, `module`
+`runtime` (`browser` or `remote`), `version`, `voices`, `recommended`,
+`prepare`, `module`
 (sha256, size), `requirements` and `sources` with pinned `files`. A `remote`
-voice has no module or sources; it adds `sample_rate`, `tags` and `disclosure`
+voice has no module or sources; it adds `sample_rate`, `tags`, `account_voices`
+and `disclosure`
 (`sends`, `not_sent`). See
 [voice plugins](voice-plugins.md).
 
@@ -240,12 +245,12 @@ A plugin with `adapter: channel` also declares:
   `description`, `required`, `options`, `max_length`). The adapter turns each one
   into a tool and checks input against the fields; it never interprets them.
 - `permissions.sockets`: text connections the plugin may open, each with a
-  `name` and the settings that hold its host (`string`), port (`integer`) and
-  security (`enum` of `tls` or `starttls`). Plain connections are not possible.
+  `name` and the settings that hold its host (`host_setting`, `string`), port
+  (`port_setting`, `integer`) and security (`security_setting`, `enum` of
+  `tls` or `starttls`). Plain connections are not possible.
   Sockets need the `tcp` helper.
 - `permissions.socket_secrets`: secret settings the core may write into a
   socket on the plugin's behalf, after TLS. The plugin never sees them.
-
 - `replies` (optional, channel only): `true` when `send` accepts a `reply_ref`; the
   adapter then offers an `in_reply_to` field (see [channels](channels.md#replies)).
 - `attachments` (optional, channel only): `true` when `send` supports typed
@@ -270,14 +275,14 @@ A plugin with `adapter: channel` also declares:
 
 - `calendar_mail` (optional, boolean) and `sender_setting`: the plugin can send
   calendar invitations by email; `sender_setting` names the setting holding the
-  address it sends from. Both are required together. See [channels](channels.md).
-
-See [channels](channels.md).
+  address it sends from. Both are required together, and the plugin must list
+  `email` in `identifiers`. See [channels](channels.md).
 
 ## Cards
 
-`cards` (optional, up to 8) declares the card templates a plugin ships: `name`
-(lowercase letters, digits, underscores), `file` (a lowercase `.html` file in
+`cards` (optional, up to 8; `mcp`, `calendar` and `channel` plugins only)
+declares the card templates a plugin ships: `name`
+(1–32 lowercase letters, digits, underscores, starting with a letter), `file` (a lowercase `.html` file in
 the package), optional `height` (40 to 1600 px) and `description`. See [cards](cards.md).
 
 ## Records

@@ -11,8 +11,9 @@ operations, checks input and output, applies access levels and limits, and maps
 errors. Core, adapter, web and app code never name a plugin or a vendor and
 find plugins by the `adapter:` field in their metadata, never by id. A feature
 only one plugin has is declared by that plugin (name, input schema, risk class)
-and passed through the adapter generically. `internal/arch` fails the build if
-production code outside `internal/bundled` names a bundled plugin or a vendor.
+and passed through the adapter generically. `internal/arch`'s test fails
+`go test` if production code (outside `internal/bundled`, the vendored QuickJS
+engine and test files) names a bundled plugin or a vendor.
 Who owns which rule, and how settings pages follow the installed plugins, is in
 [adapters](adapters.md).
 
@@ -27,8 +28,6 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
 - `InstallThirdParty` stores a plugin the user added from a zip (see
   [plugin packages](plugin-packages.md)). A third-party plugin cannot take an
   official id, and an official plugin cannot replace a third-party one.
-- Only the OpenAI-compatible and MCP plugins are required: they install on
-  every start. Every other official plugin is offered and installed on request.
 - Uninstalling removes the plugin, its instances and plugin-owned files. Logs
   and audit records are kept, and `plugin_events` (append-only) records every
   install and removal. Files a plugin keeps on a remote server are not touched.
@@ -64,38 +63,46 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
 
 `internal/plugins/oauth.go` runs the generic OAuth 2.0 broker for any plugin
 whose metadata declares an `oauth` block (see
-[plugin metadata](plugin-metadata.md#oauth-broker)). It builds consent URLs
-with a one-time state nonce and optional PKCE, exchanges authorization codes at
-the provider token endpoint through an egress client built from the instance's
-approved destinations, stores the refresh token encrypted under the declared
-secret setting, and keeps a bounded in-memory access-token cache that refreshes
-before expiry. The consent redirect URI is always the server's own origin plus
-the fixed path `OAuthCallbackPath` (`/oauth/callback`), which the web layer
-serves: the login code returns only to the Falco server the user is looking
-at, never to an address a plugin declared, and the exchange runs server-side
-when the browser arrives back. The refresh runs outside the store mutex under a per-instance
-lock, and the broker's token request has its own short timeout (10 seconds),
-so a slow or hanging provider endpoint stalls only that instance's calls,
-never the whole plugin store. A cached access token is tied to the hash of the
-refresh token it was derived from, so rotating or reconnecting an account
-never serves the previous account's token, and a token whose lifetime is
-shorter than the refresh skew is cached only until its real expiry, never
-longer. Endpoint templates are substituted in a single pass over the original
-template, so a setting value that itself contains braces is inserted verbatim
-and cannot loop. The code exchange stores the refresh token through a
-secret-only update that changes no other setting, so an edit made while the
-exchange was in flight is never reverted. `RuntimeConfig` substitutes the
-current access token under the refresh-token setting's name, so the plugin's
-ordinary secret binding injects a Bearer header; the substitution happens
-after the redactor snapshot is built, so the short-lived access token is not
-part of that snapshot — it is host-injected into the binding header only and
-never appears in the JavaScript settings. If the instance's plugin identity,
-version, settings, secret names or approval change while a refresh runs,
-`RuntimeConfig` notices when it re-reads the instance and plugin under the
-store lock and rebuilds the config once with fresh state, failing with
-`ErrConflict` if the instance keeps changing. Secret values themselves are
-re-read fresh under the lock rather than compared. Failures surface as
-`ErrOAuth`, which adapters map to their authentication error.
+[plugin metadata](plugin-metadata.md#oauth-broker)):
+
+- Consent URLs carry a one-time `state` nonce and optional PKCE; the redirect
+  URI is always the server's own origin plus the fixed path `OAuthCallbackPath`
+  (`/oauth/callback`), served by the web layer — the login code returns only to
+  the Falco server the user is looking at, never to an address a plugin
+  declared.
+- Codes are exchanged server-side at the token endpoint through an egress
+  client built from the instance's approved destinations, when the browser
+  arrives back. The refresh runs outside the store mutex under a per-instance
+  lock, and the broker's token request has its own short timeout (10 seconds),
+  so a slow or hanging provider endpoint stalls only that instance's calls,
+  never the whole plugin store.
+- The refresh token is stored encrypted under the declared secret setting
+  through a secret-only update that changes no other setting, so an edit made
+  while the exchange was in flight is never reverted. The access token lives in
+  a bounded in-memory cache tied to the hash of the refresh token it was
+  derived from, so rotating or reconnecting an account never serves the
+  previous account's token; it refreshes before expiry, and a token whose
+  lifetime is shorter than the refresh skew is cached only until its real
+  expiry.
+- Endpoint templates are substituted in a single pass over the original
+  template, so a setting value that itself contains braces is inserted verbatim
+  and cannot loop.
+- `RuntimeConfig` substitutes the current access token under the refresh-token
+  setting's name after the redactor snapshot is built, so the plugin's ordinary
+  secret binding injects a Bearer header while the short-lived access token
+  never appears in the JavaScript settings or the snapshot — it is
+  host-injected into the binding header only.
+- If the instance's plugin identity, version, settings, secret names or
+  approval change while a refresh runs, `RuntimeConfig` notices when it re-reads
+  the instance and plugin under the store lock and rebuilds the config once
+  with fresh state, failing with `ErrConflict` if the instance keeps changing.
+  Secret values themselves are re-read fresh under the lock rather than
+  compared.
+- Failures surface as `ErrOAuth`, which adapters map to their authentication
+  error.
+
+## Instance changes, access, leases and health
+
 - Creating, updating and deleting an instance changes settings and secrets in
   one transaction. A redactor for the new secret set is built before commit,
   so a change that cannot be redacted is rolled back and the old snapshot stays.
@@ -142,7 +149,7 @@ re-read fresh under the lock rather than compared. Failures surface as
 When a newer version of a plugin is installed (bundled, or a newer zip the user
 added and reviewed), `UpgradeInstances` moves each
 instance and migrates its settings with the plugin's `upgrades` rules (see
-`plugin-metadata.md`). It moves an instance by itself only when the new version
+[plugin metadata](plugin-metadata.md)). It moves an instance by itself only when the new version
 asks for no permission beyond the old one; the approval is then pinned to the
 new digest. Adding inbound message receiving, a new or changed `oauth` browser
 sign-in declaration, or new `header_bindings` also requires explicit approval.
@@ -168,9 +175,6 @@ warning notice at the top of Settings listing every outdated instance
 version. The update review page (`#/settings/updates/<instance id>`, opened
 from any Update or Review button) states the version change and the destinations
 or permissions it adds before the user approves.
-
-Only the OpenAI-compatible inference and MCP plugins are protected: `Sync`
-installs them at every start. Every other bundled plugin can be uninstalled.
 
 ## Life cycle: install and uninstall
 
@@ -205,8 +209,9 @@ ones only if the user already installed them; everything else is offered in
 - Past conversations, results and logs may still mention the plugin; no code or
   plugin-owned data remains.
 - Adapters find plugins by the `adapter` field, never by id. Inference and MCP
-  define fixed required settings (`base_url`, `api_key` and `server_url`,
-  `api_key`); the calendar adapter has none and uses the plugin's declared ones.
+  define fixed setting names (`base_url` + `api_key`, `server_url` + `api_key`;
+  the URL is required, the key optional); the calendar adapter has none and
+  uses the plugin's declared ones.
 - `RuntimeConfig` verifies that the instance is enabled and its
   `approved_digest` matches the installed plugin's digest (`ErrUnapproved`
   otherwise), checks explicit opt-in flags for plain HTTP

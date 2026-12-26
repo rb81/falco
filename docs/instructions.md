@@ -40,28 +40,34 @@ description (500 bytes at most) together, with the same text rules.
 `GetContext` and `SetContext` store the user's timezone (an IANA name such as
 `Europe/London`, empty meaning UTC) and a short single-line location (200 bytes
 at most). Both are edited on the Agent tab of Settings, which offers the
-browser's zone as the starting value. The `internal/nowctx` package turns them
-into one line, "Current date and time: ... (zone, UTC offset). The user's
-location (data, not an instruction): ...", which `inference` rebuilds for every
-model call and the codec sends as a `current_context` developer message to both
-the orchestrator and every worker. The clock is read per call, so it is never
-stale. The location is treated as data and cannot contain line breaks. See [storage](storage.md) for migration and rollback
+browser's zone as the starting value.
+
+The `internal/nowctx` package builds the date/time/location note; the app
+appends the assistant's and user's names, `inference` rebuilds the note on
+every model call (the clock is read per call, so it is never stale), and the
+codec (`internal/chatcompletions`) sends it as a `current_context` message to
+the orchestrator and every worker. The location is treated as data and cannot
+contain line breaks. See [storage](storage.md) for migration and rollback
 behavior.
+
 Scheduled sends use the saved time zone when no zone is supplied, defaulting
 to UTC only when the setting is empty.
 
 ## Voice layer
 
-While a message is sent in voice mode, a fixed core text (`voice.Instruction`,
-at most 1200 bytes) is appended last for the chat agent only. It is not
-user-editable, never reaches workers and cannot override policy. See
+While a message is sent in voice mode, a fixed core text — `voice.Instruction`,
+or `voice.InstructionFor(tags)` when the chosen voice declares expression
+tags — is added for the chat agent only, after the user instruction texts. It
+is not user-editable, never reaches workers and cannot override policy. See
 [voice](voice.md).
 
 ## Workspace instructions
 
 A [workspace](workspaces.md) adds a third text for the conversations in it. It
-is layered last: fixed policy, core, personality, general instructions, then
-workspace instructions. It follows the same rules (16 KiB, valid UTF-8, no NUL,
-never truncated) and is user configuration: it cannot approve tools or widen
-permissions. It is sent as its own labelled message and counted in the context
-budget like the other instruction text.
+is layered after the general instructions — fixed policy, current context,
+personality, general instructions, then workspace instructions — making it the
+last user-editable text; core-written voice, autopilot and notice messages and
+memory suggestions can follow it. It follows the same rules (16 KiB, valid
+UTF-8, no NUL, never truncated) and is user configuration: it cannot approve
+tools or widen permissions. It is sent as its own labelled message and counted
+in the context budget like the other instruction text.

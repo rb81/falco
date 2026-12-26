@@ -53,8 +53,8 @@ include this chat-only field.
 
 Open the shared file-backed database with `storage.Open`, create a conversation
 with `inbox.CreateConversation`, and send messages using `inbox.Send`.
-Construct a `Loop` with that database, the gateway, an injected model and
-explicit `LoopConfig` limits, then call `Run`. `History` pages the ordered
+Construct a `Loop` with `NewLoop`, that database, the gateway, an injected model
+and explicit `LoopConfig` limits, then call `Run`. `History` pages the ordered
 transcript and `Status` reports the latest run state and outcome. A new
 conversation has idle status; a missing conversation returns
 `ErrConversationNotFound`. The caller starts each run, or the
@@ -213,7 +213,8 @@ messages and context bytes, and the same call made `LoopThreshold` times within 
 effective tool-call IDs, including synthesized IDs for legacy turns. Both the
 assistant call and its tool response count their ID bytes.
 Arguments are limited to 32 KiB and answers and most serialized gateway outputs
-to 64 KiB. `read_result` permits up to 448 KiB of serialized JSON so a 64 KiB
+to 64 KiB. `read_result`, `read_library`, `read_chat`, `load_skill`, `read_help`
+and `web_read` permit up to 448 KiB of serialized JSON so a 64 KiB
 chunk and its metadata still fit after worst-case escaping. The configured
 context must have enough space for the serialized page, user instructions and
 existing history. Reaching a bound returns `ErrLoopLimit` (model, tool and time limits also match `ErrRunSpent`, which [autopilot](autopilot.md) uses to restart); malformed responses
@@ -317,16 +318,18 @@ after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
 - `spawn` with `attachments` (attachment IDs from the user's message) gives the worker those files. Each ID must belong to the conversation; pictures need a profile whose inputs include `image`, and PDFs need a worker that is not one-shot. See [attachments](attachments.md).
 - `spawn` with `library_files` (Library file IDs) gives the worker those files by reference; it reads them with `read_result` and a `library:<id>` result id. The files must be ready and the profile not one-shot. See [library](library.md).
 - The ownership and readiness checks above run on every spawn, even when no worker-model catalog is configured; only the profile-capability checks (image input, one-shot) need the catalog.
-- `worker_profiles` lists the available worker models (name, what each makes
-  and takes in, default, one-shot, notes), ending with the built-in `general`
-  worker that uses the main agent's model. The agent picks one by name and cannot change its
+- `worker_profiles` lists the configured worker-model presets (name, what each
+  makes and takes in, one-shot, notes); no built-in preset is appended. The
+  agent picks one by name and cannot change its
   model, capabilities or limits.
 - `spawn` needs only `goal`. Limits always come from the runtime settings
   (20 calls and 10 minutes at first); a settings change applies to the next
   spawn.
-- `profile` is a worker model **name**. If omitted the default is used. An
-  unknown name, a model without the `text` capability, or a one-shot profile
-  given `tools` is refused with a clear error and nothing is stored. The
+- `profile` is a worker model **name**. If omitted, no preset is looked up and
+  the worker role model (Settings > Models, "Background task model") is used at
+  run time. An unknown name, a preset with no text/image/audio output, an
+  image/audio preset that is not one-shot, or a one-shot profile given `tools`
+  is refused with a clear error and nothing is stored. The
   resolved name is saved in the worker definition.
 - A refused spawn is a plain failure, not an "uncertain" outcome.
 
@@ -342,7 +345,7 @@ tool calls, tool errors, model errors and reasoning. Each entry is cut to
 1 KiB and, when `WithLogRedactor` is set, redacted again with the current
 secrets. Redaction only catches known values, so logs are still untrusted
 data and may hold sensitive text. The worker ID is the task ID. Use
-`next_after_id` from a page as `after_id` for the next one.
+`NextAfterID` from a page as `after_id` for the next one.
 
 ## Skills
 

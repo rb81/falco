@@ -6,7 +6,8 @@ answers, so it needs no tools. Any model that replies with text works.
 
 ## Use
 
-`Judge(material, policy)` returns a verdict. A policy has:
+`Judge(ctx, material, policy)` returns a verdict and never an error: any
+failure becomes a quarantined `unchecked` verdict. A policy has:
 
 - `scale`: verdicts, most severe first, for example `malicious`, `undetermined`,
   `benign`.
@@ -14,7 +15,7 @@ answers, so it needs no tools. Any model that replies with text works.
 - `threshold`: the verdict at which to quarantine, or `all`.
 
 The verdict has a `level`, up to five short `reasons` and `quarantine`
-(true when the level is at or above the threshold). Only the core applies the
+(true when the level is at or more severe than the threshold). Only the core applies the
 threshold; a plugin cannot override it.
 
 ## Who decides the threshold

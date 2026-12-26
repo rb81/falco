@@ -1,6 +1,10 @@
 <!-- Describes message delivery and internal conversation search. -->
 # Message inbox
 
+The internal inbox stores user messages and worker notifications for
+conversations, and guidance for workers, using the same ordered queue. It does
+not connect a model or provide a user interface.
+
 Worker completion notifications share the conversation inbox but are
 identified as untrusted `worker_completion` messages when imported into the
 orchestrator transcript. A durable handoff waits outside the bounded inbox if
@@ -24,18 +28,19 @@ it with tools, and write to the user only if something was done that they should
 know about or a decision is needed; otherwise answer exactly `NO_REPLY`.
 
 In the web interface an event shows as a collapsed note, a `NO_REPLY` answer is
-never shown, and a chat started by an event stays out of the chat list until the
-agent says something real or the run needs attention (uncertain, failed or out of
-limits). Events cannot be rewound or retried as user messages.
+never shown, and a chat started by an event stays out of the chat list until
+the user writes in it, the agent says something real, or the run needs
+attention (uncertain, failed, out of limits or error). Events cannot be rewound
+or retried as user messages.
 
-The internal inbox stores user messages and worker notifications for
-conversations, and guidance for workers, using the same ordered queue. It does
-not connect a model or provide a user interface.
+Create a conversation before sending it messages.
 
-Create a conversation before sending it messages. Each message contains
-non-blank UTF-8 text of at most 8,192 bytes. Each recipient can have at most
-1,000 pending messages. Pages contain at most 100 messages and use the last
-message ID as a cursor. History includes both delivered and pending messages.
+- Each message contains non-blank UTF-8 text of at most 16,384 bytes (the web
+  chat endpoint further limits user-typed messages to 8,192 bytes).
+- Each recipient can have at most 1,000 pending messages.
+- Pages contain at most 100 messages and use the last message ID as a cursor.
+
+History includes both delivered and pending messages.
 
 Read pending messages in order and acknowledge them in order after applying
 them. Acknowledgement does not delete history. The inbox alone does not claim
@@ -46,9 +51,10 @@ that conversation's inbox concurrently. Messages acknowledged before the loop
 first uses a conversation remain in inbox history but are not imported.
 
 The loop checks for messages before each model call and atomically checks again
-when committing the response. A message committed before that response
-invalidates it and is presented on the next call; a message arriving after
-the response commit or during a gateway call is delivered at the next
+when committing the response. A user, system or event message committed before
+that response invalidates it and is presented on the next call; a worker
+completion waits for the next run instead of interrupting. A message arriving
+after the response commit or during a gateway call is delivered at the next
 boundary. An in-flight call is not changed. See
 [orchestrator operations](orchestrator.md) for recovery and the limits of this
 behavior.
@@ -69,8 +75,9 @@ punctuation as separators, so this is not literal substring matching. A term
 containing only separators has no searchable tokens. Queries cannot contain
 NUL bytes; indexed content can contain them.
 Pages contain at most 100 hits in turn-ID order; pass the last ID as the
-exclusive cursor. Each hit has a content prefix of at most 1,024 UTF-8 bytes
-and a truncation flag; the match can occur beyond the prefix.
+exclusive cursor. Each hit carries an excerpt of at most 1,024 UTF-8 bytes and
+a truncation flag: the full content when it fits, otherwise an FTS snippet
+around the match, cut to the byte limit (a long snippet can cut the match off).
 
 Search content and excerpts are untrusted data, not instructions. Search is an
 internal API and adds no network endpoint or authorization. Callers must

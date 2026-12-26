@@ -1,7 +1,8 @@
 <!-- Documents the skills store and its integration boundaries. -->
 # Skills store
 
-`internal/skills` uses the version 5 shared SQLite schema. `Open(ctx, path)` opens a file
+`internal/skills` uses the shared SQLite schema — the skills tables were added
+in schema version 5; the current schema version is 82. `Open(ctx, path)` opens a file
 or `:memory:`, applies shared migrations and owns the connection; `Close()`
 releases it. Alternatively, `New(db)` uses an already migrated caller-owned
 database such as one returned by `storage.Open`; its `Close()` does not close
@@ -65,7 +66,9 @@ association. Both triggers require current dispatcher approval and the
 associated alias in the running worker's stored scope. Explicit loading does
 not execute the external tool; related loading happens after authorization,
 before execution. Explicitly loading a missing skill, invalid text or denied
-policy fails the run without dispatching that tool. A tool whose related skill
+policy fails that call without dispatching the tool: the error goes back to the
+model as an ordinary tool failure, and the run ends only after three
+consecutive tool failures — or at once if the load hit the context limit. A tool whose related skill
 does not exist (a plugin that ships none, such as a file account) simply runs
 without one. Loads count toward tool-call and repeat limits.
 `load_skill` is reserved and cannot shadow an external binding.
@@ -81,8 +84,10 @@ not re-enter that dispatcher, including approval or revocation methods.
 Revocation waits for admitted inference; a stuck model can delay it. Worker
 state is still a snapshot, not a database lock against stop or state changes.
 
-All retained skill fields count toward the worker's existing 512 KiB context
-ceiling, as does the exact JSON content of the index and placeholders.
+All retained skill fields count toward the worker's history ceiling
+(`historyCeiling()`: 512 KiB without pruning, 8 MiB with the pruning the app
+always enables), as does the exact JSON content of the index and placeholders.
+The codec separately caps each encoded worker request at 512 KiB.
 Eviction replaces text with `Request.SkillPlaceholders` entries containing
 `skill_id` and `reload_tool: "load_skill"`. The codec tells the model to reload
 before relying on those instructions. Each ID is at most 128 UTF-8 bytes,
@@ -101,9 +106,11 @@ The same protection applies to related auto-loads. An external call may already
 have executed, and a result may already be stored, before this limit is known;
 the limit cannot undo side effects.
 
-The worker's fixed 80% trigger and 60% target are **interim local eviction**,
-not configurable central pruning. Configurable central
-pruning remains unimplemented. Delivered oldest text is replaced toward the
+The worker's fixed 80% trigger and 60% target apply only to this local
+skill-text eviction. Configurable central pruning **is** implemented in
+`internal/ctxprune` (see [ctxprune](ctxprune.md)): the app enables it on the
+runner via `Runner.SetPruning`, built from the saved prune trigger/target
+settings. Delivered oldest text is replaced toward the
 target when possible; protected loads and bounded metadata may prevent reaching
 it. If even metadata and protected text cannot fit the hard ceiling, the run
 returns a context limit rather than silently dropping reload markers.
@@ -128,7 +135,7 @@ Orchestrators cannot
 load these external-tool skills and gain no external tools. There is no
 persisted enabled flag or metadata-derived role policy; the trusted constructor
 configuration, dispatcher approvals and worker scope are the eligibility
-boundary. No real services are connected.
+boundary.
 
 ## Chat-agent skills for internal tools
 

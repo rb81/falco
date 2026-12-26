@@ -40,14 +40,16 @@ the chosen account's capabilities and approvals are checked by `Prepare`.
 ## Connection test
 
 In Settings → Channels, each service (for example Email (SMTP)) has its own section and "Send a test" asks for an address and sends one short
-message to it (`POST channels/{id}/test`). The user typing the address is the
+message to it (a receive-only account such as Email (IMAP) only checks the login) (`POST /api/channels/{id}/test`). The user typing the address is the
 approval, so no contact is created and the message is only logged. It works at
 every access level, remembers the result for the status light, and reports
 failures in plain words without secrets. Only the user can reach it.
 
+## Message log
+
 A message written by a worker remembers the chat the worker was started from
 (`conversation_id`), so the chat and Review page can relate it to that conversation. Timer
-sends have none. `GET channel-messages` accepts `conversation_id` to filter.
+sends have none. `GET /api/channel-messages` accepts `conversation_id` to filter.
 Messages made by a timer instead record its id and the claimed occurrence's
 original run time. The Review page links held scheduled messages to Timers.
 For repeating sends, prior messages remain visible without preventing
@@ -59,10 +61,12 @@ Message history and its file snapshots remain if the timer or account is deleted
 The contact book is described in [contacts](contacts.md). Every recipient
 becomes a contact detail that records the plugin. A new contact is
 `pending` unless the user added it. Sending to anyone not `approved` holds the
-whole message; the user approves the people and releases or discards it in
-the Contacts page. Blocked contacts always refuse. Agents never see pending or
-blocked contacts and cannot change a status. `is_approver` marks people who may
-approve things for the user (used by later features).
+whole message; the user approves the people on the Contacts page and releases
+or discards the message on the Review page (or the chat's approval dialog).
+Blocked contacts always refuse. Agents never see pending or
+blocked contacts and cannot change a status. `is_approver` marks people whose
+incoming requests the agent may carry out (the `approver` sender role under
+Receiving).
 
 This also applies to messages sent by a timer, so a scheduled message cannot
 reach someone the user has not approved.
@@ -83,7 +87,8 @@ adapter resolves the original and computes its digest itself. Processed-only
 or unavailable historical originals cannot be sent.
 Models sometimes send `recipients` or `attachments` as a string holding JSON
 text. The adapter unwraps such a string into the array, then validates it as usual.
-Workers cannot read or list Library files, but they can attach a Library
+Workers have no tool to list the Library and can read only files handed to
+them at spawn, but they can attach a Library
 original by ID when the chat agent provides that ID. The file contents do not
 need to be copied into the worker brief or message body.
 
@@ -235,7 +240,7 @@ Optional; install it in Settings → Plugins. It sends email with a plain-text b
 with implicit TLS (port 465) or STARTTLS (587) and AUTH PLAIN. Plain connections
 are impossible. The password is written into the AUTH command by the core and is
 never visible to plugin code. Non-ASCII subjects and display names use RFC 2047
-encoded words of at most 75 characters, split at UTF-8 character boundaries and
+encoded words of at most 72 characters (RFC 2047 allows 75), split at UTF-8 character boundaries and
 folded across header lines. Subjects cannot contain line breaks, and all bytes
 of the body are base64 encoded. It declares `replies` and
 sets `In-Reply-To` and `References` from the reference (only well-formed message
@@ -251,8 +256,7 @@ RFC 2046 boundaries and RFC 2231 UTF-8 filenames. Bytes are streamed in bounded
 host-side chunks under unchanged runtime memory and socket limits. Bcc addresses
 appear only in the SMTP envelope, never message headers. Failure while writing
 the final marker or awaiting an acknowledgement is treated conservatively;
-uncertain sends must be checked, not automatically retried. Incoming IMAP file
-ingestion is not supported.
+uncertain sends must be checked, not automatically retried.
 
 ## Calendar invitation mail
 
@@ -277,8 +281,9 @@ References chain plus its own id as `reply_ref`, keeping the newest ids. The fir
 mailbox ends and only fetches newer mail; a change of the server's UIDVALIDITY
 starts over from there. It decodes common encodings, names attachments without
 including their content, and reads at most 256 KiB of each message. The password
-is written into the LOGIN command by the core. The setting *How strict to be*
-lets the user choose what is quarantined (see [guardian](guardian.md)). Message
+is written into the LOGIN command by the core. The setting *How strict to be with new mail*
+lets the user choose what is quarantined (see [guardian](guardian.md)). Incoming file
+ingestion is not supported. Message
 text is read byte for byte, so raw 8-bit bodies decode correctly for UTF-8, ASCII,
 ISO-8859-1/15 and Windows-1252; other charsets are read as UTF-8 and may show
 replacement characters. It pairs with `smtp` (`pair_group: email`).

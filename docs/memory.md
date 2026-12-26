@@ -2,11 +2,13 @@
 
 The memory bank holds what the agent was told to keep, or decided to keep.
 It is separate from search, which already lets the agent find past chats and
-other content. Package: `internal/memory`. Tool: `memory`
-(`internal/orchestrator/memory_tool.go`). Page: Memory (main navigation, `#/memory`), a searchable table of memories,
-25 per page, with a detail view (`#/memory/<id>`), add and edit form pages
-(`#/memory/new`, `#/memory/<id>/edit`) and a row menu. The suggestion switch and count are
-in Settings > Memory.
+other content.
+
+- Package: `internal/memory`. Tool: `memory` (`internal/orchestrator/memory_tool.go`).
+- Page: Memory (main navigation, `#/memory`) — a searchable table, 25 per page,
+  with a detail view (`#/memory/<id>`), add and edit forms (`#/memory/new`,
+  `#/memory/<id>/edit`) and a row menu.
+- The suggestion switch and count are in Settings > Memory.
 
 **Only the agent sees memories.** Workers never get the tool or the notes. The
 agent decides what to pass on in its instructions to a worker.
@@ -46,11 +48,15 @@ on/off switch controls suggestions only; the tool stays available.
 A write is saved as `pending` and marked `external` when, since the owner's last
 message, the conversation has seen a worker result, an event, or any tool result
 other than the agent's own safe tools (`memory`, `load_skill`,
-`worker_profiles`, timers, `presentation_card`). Timer and autopilot notes are system notes
+`worker_profiles`, timers, `presentation_card`).
+
+Timer and autopilot notes are system notes
 (`inbox_messages.system = 1`). They are not owner messages, so they never reset
 this check, and they count as outside content themselves: a timer's text may
 have been written while the agent was handling outside content. Outside content could be
-trying to plant an instruction. Pending memories are never suggested; the owner
+trying to plant an instruction.
+
+Pending memories are never suggested; the owner
 approves or rejects them on the Memory page, in the central approval carousel
 that pops up over any screen, or on the Review page. Memories reach the model
 as labelled, quoted notes in the user role, never as instructions. Weights can
@@ -61,7 +67,8 @@ only be changed by the owner.
 With each new owner message, Falco searches the bank by meaning and tells the
 agent about up to `n` memories (default 3, 1 to 5) that may matter. The message
 and the start of the agent's last reply form the query; messages with fewer
-than two distinctive words are skipped. Suggested memories go into a small
+than two meaningful words (stopwords and very short words don't count) are
+skipped. Suggested memories go into a small
 per-conversation cache (10 entries, 32 KB) so the agent can read them without
 searching. A memory already in the cache is not suggested again. Weight shifts
 ranking by two places per step. The owner can turn suggestions off; the agent
@@ -69,12 +76,14 @@ can still search.
 
 **Threshold.** Scores from the local models are compressed: unrelated text
 still scores 0.4 to 0.7. So a suggestion needs a score of at least 0.60 and
-must stand out from the mean score of the other memories by 0.065 (the lift
-rule applies from four memories). With fewer, only the floor applies. This
+must stand out from the mean score of the other memories by 0.065 (this lift
+check applies only when at least four memories were searched). With fewer, only
+the floor applies. This
 was measured on invented fixtures (`internal/memory/calibrate_test.go`, run with
-`FALCO_TEST_LLAMA` and `FALCO_TEST_MODEL`): the two larger models (Qwen3,
-EmbeddingGemma) made no mistakes on 5 relevant and 5 unrelated messages; the
-default (Granite) missed 1 relevant and gave 2 wrong suggestions. A wrong
+`FALCO_TEST_LLAMA` and `FALCO_TEST_MODEL`): the test embeds 5 relevant and 5
+unrelated probe messages against the default model (Granite) and fails if it
+misses more than 1 relevant message or gives more than 3 wrong suggestions. Run
+it with your own model file to see the scores for your setup. A wrong
 suggestion costs little, because the agent is told the notes may not apply.
 The sample is small, so treat the numbers as a guide.
 

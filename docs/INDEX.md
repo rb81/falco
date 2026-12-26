@@ -88,8 +88,8 @@ Names only; each file starts with a comment saying what it is for.
 | --- | --- |
 | [Adapters and plugins](adapters.md) | The rules between an adapter and its plugins, and how settings pages follow them. |
 | [Application and model configuration](appconfig.md) | `internal/appconfig` stores model-role bindings, named worker model presets, cached model catalog suggestions… |
-| [Approval receipts](approvals.md) | Every approval decision leaves an immutable receipt, so past decisions can be audited later. |
-| [Architecture rules](architecture-rules.md) | `internal/arch` holds a test that enforces one rule: the core never names a plugin or a vendor. |
+| [Approval receipts](approvals.md) | Every approval decision made at a decision chokepoint leaves an immutable receipt, so past decisions can be a… |
+| [Architecture rules](architecture-rules.md) | `internal/arch` holds tests that enforce the plugin architecture rules: the core never names a plugin or a ve… |
 | [Artifacts (generated images and audio)](artifacts.md) | A worker whose preset makes images or audio can return files. |
 | [Attachments](attachments.md) | Users can attach images and PDFs to a chat message (paperclip, drag and drop). |
 | [Administrator authentication core](auth.md) | Describes administrator authentication and its storage requirements. |
@@ -108,7 +108,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Documents](documents.md) | `internal/documents` creates simple documents from bounded, typed input: the chat agent turns a narrative (Ma… |
 | [Embeddings](embeddings.md) | Describes the local embedding layer: what runs, what is checked, how the queue works and how to set it up. |
 | [Files adapter](files.md) | Describes the fixed files-adapter contract and its current integration status. |
-| [WebDAV backend](filesdav.md) | `internal/filesdav` provides a standalone host-side WebDAV backend and a one-call wrapper for the generic `fi… |
+| [WebDAV backend](filesdav.md) | `internal/filesdav` provides a standalone host-side WebDAV backend and a one-call wrapper for the generic [`f… |
 | [SFTP transport foundation](filesftp.md) | `internal/filesftp` establishes one approved SSH connection and opens only SFTP subsystems on it. |
 | [Guardian](guardian.md) | The guardian is a core service that checks material against a policy using a model the user chooses in Settin… |
 | [Help center](help-center.md) | The internal help center: bundled micro help files the agent searches on demand. |
@@ -142,7 +142,7 @@ Names only; each file starts with a comment saying what it is for.
 | [To-dos](todos.md) | Describes the To-do store (internal/todos). |
 | [Tool-call IDs](tool-call-ids.md) | `internal/toolcallid` checks the IDs a provider gives to tool calls and makes local ones for old records that… |
 | [Worker tool dispatcher](tool-dispatch.md) | `internal/tooldispatch` is an internal foundation implementing `runner.Tools`. |
-| [External tool authorization](tool-policy.md) | `internal/toolpolicy` is a deterministic, in-memory core for authorizing external tools. |
+| [External tool authorization](tool-policy.md) | The `Policy` type in `internal/toolpolicy` is a deterministic, in-memory core for authorizing external tools,… |
 | [Usage](usage.md) | `internal/usage` is a small ledger of the tokens each model call used. |
 | [Writing a voice plugin](voice-plugins.md) | A short guide to writing a voice plugin (adapter: voice). |
 | [Voice mode](voice.md) | Describes voice mode: design, protocol, security and limits (internal/voice, internal/web, internal/web/stati… |

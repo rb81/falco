@@ -5,7 +5,9 @@ It has no network or plugin integration. Construct it with a worker store, a
 trusted executor and trusted bindings from each model-visible name to one exact
 `toolpolicy.Tool`. Duplicate model names and multiple aliases for the same
 server and tool name are rejected, even when the versions differ. The
-configuration is copied and immutable; construct a new dispatcher to change it.
+configuration is copied at construction. `Bind` adds or replaces one binding
+later (for example a new tool version); it grants no approval and waits for
+in-flight calls, like `Approve` and `Revoke`.
 
 Bindings and discovery do not grant permission. The trusted application must
 explicitly call `Approve` with the exact server instance ID, tool name, version
@@ -17,7 +19,7 @@ unknown names, invalid identities and absent approvals never invoke the executor
 The executor receives copies of the bound tool and arguments, not an identity
 chosen by the model.
 
-`Matches` checks an exact construction-time binding without granting access.
+`Matches` checks an exact current binding without granting access.
 `CallWith` runs trusted preparation after approval and worker scope checks,
 under the invocation guard; a preparation error prevents execution.
 `WithAuthorized` and `WithAuthorizedNames` apply those same checks and guard to
@@ -31,10 +33,14 @@ limitations of worker state.
 
 Arguments must be a nonempty, valid UTF-8 JSON object, including any surrounding
 JSON whitespace, of at most 32 KiB. Invalid or oversized arguments return
-`ErrInvalidArgs` without invoking the executor. The dispatcher preserves the
-input bytes, with one repair: a top-level argument that the tool's schema
-declares as an array or object but the model sent as a string holding that JSON
-is unwrapped before execution. Tool-specific schema validation remains the
+`ErrInvalidArgs` without invoking the executor. Construction also rejects more
+than 4096 bindings and names over 256 bytes; `WithAuthorizedNames` accepts at
+most 4096 names. The dispatcher passes the input bytes through unchanged unless
+the repair applies: a top-level argument that the tool's schema declares as an
+array or object but the model sent as a string holding that JSON is unwrapped
+before execution, and the whole arguments object is then re-serialized (key
+order and whitespace may change; if the result would exceed 32 KiB, the
+original bytes are kept). Tool-specific schema validation remains the
 executor's responsibility.
 
 The dispatcher holds a shared guard throughout each executor invocation.
@@ -43,8 +49,8 @@ for earlier calls to return, and later calls are denied until explicitly
 reapproved. Once a policy change is waiting, new calls cannot overtake it.
 Calls waiting for admission return when their contexts are cancelled or expire;
 this does not cancel the policy change or an earlier invocation. Different
-admitted calls may run concurrently. All dispatch and revocation for an
-authority must use the same dispatcher instance; separate instances have
+admitted calls may run concurrently. All dispatch and revocation for a
+server must use the same dispatcher instance; separate instances have
 separate approvals and guards. Retire and drain an old instance when replacing
 it. An executor must not re-enter its own dispatcher; this can deadlock. A
 stuck executor also delays revocation indefinitely, even if its context is

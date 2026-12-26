@@ -2,13 +2,16 @@
 # Administrator authentication core
 
 `internal/auth` is a SQLite-backed core for one administrator. Open the database
-with `storage.Open(ctx, path)` before calling `auth.New(db)`. Shared migrations
-create the auth tables and preserve recognized standalone auth records.
-`auth.InitSchema(ctx, db)` remains available for an existing caller-owned
-connection; it now applies all shared migrations, including `user_version` 5,
-and does not configure connection settings. The caller owns and closes the
-database. Lock or database errors are returned; a failed setup can be retried.
-See [storage](storage.md) for schema compatibility and rollback limits.
+with `storage.Open(ctx, path)` before calling `auth.New(db)`. The caller owns
+and closes the database. Lock or database errors are returned; a failed setup
+can be retried.
+
+Shared migrations create the auth tables and preserve recognized standalone
+auth records. `auth.InitSchema(ctx, db)` remains available for an existing
+caller-owned connection; it now applies all shared migrations (currently up to
+schema version 82; the auth tables are created by the version 5 migration) and
+does not configure connection settings. See [storage](storage.md) for schema
+compatibility and rollback limits.
 
 The package requires `golang.org/x/crypto` v0.61.0, including its Argon2
 implementation; integrating that version also requires `golang.org/x/sys`
@@ -43,9 +46,13 @@ an attacker who can modify the database or control the host.
 
 ## HTTP handler
 
+### Endpoints and request checks
+
 After schema initialization, create `auth.NewHTTPHandler(auth.New(db), origin)`.
 The origin is an explicit scheme and authority, such as
-`http://127.0.0.1:8080` or `https://example.com`. The handler serves `/setup`,
+`http://127.0.0.1:8080` or `https://example.com`. HTTP origins must use
+`localhost` or a loopback IP; the constructor rejects any other HTTP origin.
+The handler serves `/setup`,
 `/login`, `/logout` and `/session`; mounting it under a prefix requires
 `http.StripPrefix`. It checks the request Host, whether the connection uses
 TLS, and the configured origin. It does not trust forwarded headers or support
@@ -62,6 +69,8 @@ by the core cannot be used through this JSON interface. An already initialized
 setup returns 409. Errors do not expose storage details. Request bodies for
 setup and login are limited to 8,192 bytes.
 
+### Sessions and CSRF
+
 `GET /session` returns `{"csrf_token":"..."}` for a valid cookie, or 401.
 The response is not cacheable. Send this session-specific token as
 `X-Falco-CSRF` with `POST /logout`; logout checks and revokes that session before
@@ -74,9 +83,13 @@ enforcement for every mutation.
 The application embedding this handler can use `CSRFToken(sessionToken)` and
 `CookieName(secure)` to check a session and CSRF header on its own endpoints,
 and `HasAdministrator` to tell the UI whether first-run setup is needed.
-`internal/web` does this for every `/api` route except setup, login and the
-setup-state check. Concurrent setup attempts yield one success; the others get
-409 (or 503 if they collide with the one in progress).
+`internal/web` does this for every `/api` route except the auth handler's own
+endpoints (setup, login, logout, session) and the setup-state check; logout and
+session enforce their own session and CSRF checks. Concurrent setup attempts
+yield one success; the others get 409, or 503 when two password operations are
+already in progress.
+
+### Cookies and deployment
 
 Cookies are host-only, HttpOnly, SameSite=Strict and scoped to `/`. HTTPS uses
 the Secure `__Host-falco_session` cookie; loopback HTTP uses a non-Secure
@@ -88,6 +101,8 @@ trust or whether a proxy forwards external requests. Direct non-browser clients
 can forge browser headers; same-origin and CSRF checks are not authentication.
 Initialize the first admin before allowing untrusted clients to reach setup,
 since the first successful setup wins.
+
+### Rate limits
 
 Each handler instance allows at most 10 setup and login requests per fixed
 one-minute window, including malformed and successful attempts, and at most

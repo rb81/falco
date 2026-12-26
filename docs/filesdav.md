@@ -1,7 +1,7 @@
 # WebDAV backend
 
 `internal/filesdav` provides a standalone host-side WebDAV backend and a
-one-call wrapper for the generic `files.Backend` contract. The app also
+one-call wrapper for the generic [`files.Backend`](files.md) contract. The app also
 registers it as the `webdav` files backend. The bundled integration uses the
 account settings and connection flow, then creates the transport from
 the persisted host grant and host-held credentials. Trusted Go code may also
@@ -30,30 +30,32 @@ checked against the configured origin and root before becoming locators.
 
 A listing leaves out any entry whose name this client cannot use (for example a
 control character, a bidi override or a zero-width format mark), so one odd
-entry does not hide the folder; search skips the same entries. The skip applies
-only to entries that stay inside the configured root by their decoded path,
-with no whole `.` or `..` path segment and no encoded separator: a name that
-merely contains two dots inside one segment is still skipped, even under a
-root or folder whose own name contains two dots, while real dot-segment
-traversal, encoded separators and entries outside the root fail the whole
-listing. Mutation or credential inputs with such names are refused. When a file
+entry does not hide the folder; search skips the same entries. Whole `.` or
+`..` segments, encoded separators and paths outside the root fail the entire
+listing; a name that merely contains two dots inside one segment (for example
+`report..final.txt`) is listed normally. Mutation or credential inputs with such names are refused. When a file
 operation fails because of the server (login refused, folder missing, unusable
 answer), the fixed reason is kept in the error shown to the agent.
 
 Some providers open on a read-only top level and give another address for your
-own files; FastMail's `webdav.fastmail.com` lists every folder, while
-`myfiles.fastmail.com` starts inside My Files, so use that to read and write.
+own files; for FastMail, use `myfiles.fastmail.com` (the bundled plugin's help
+says so).
 
-In the app the single setting is the server address. A bare host such as
+## In the app
+
+In the app the account settings are the server address (`root_url`), an
+optional username and a password secret; only the address shapes the approved
+target. A bare host such as
 `webdav.example.com` is accepted (the web layer adds `https://`; the address
 box is a plain text input so the browser does not refuse it). The connection
 test is one light `Depth: 0` request to the root (`FilesBackend.Check`), so it
-does not depend on how big or how formatted the folder listing is, a folder may follow it,
-and plain `http://` is refused with a reason. The app's target policy canonicalizes the HTTPS origin and collection path
-before review. The owner must explicitly choose whether this grant may reach
-private-network addresses; the choice is stored with the instance, backend,
-plugin digest and exact endpoint/root. A changed target requires a new
-approval. WebDAV has no separate host-key pin or server-jail confirmation:
+does not depend on how big or how formatted the folder listing is; a folder
+path may follow the host in the address, and plain `http://` is refused with a
+reason. The app's target policy canonicalizes the HTTPS origin and collection path
+before review. Saving the account records the grant; because the owner typed
+the address, private-network addresses are allowed for it. The grant is stored
+bound to the instance, backend, plugin digest and exact endpoint/root, and a
+changed target requires a new approval. WebDAV has no separate host-key pin or server-jail confirmation:
 TLS verification applies, but the collection path is only a lexical boundary
 enforced by this client and does not prove that the server hides other data.
 The app exposes the full fixed files operation set for WebDAV, still subject
@@ -85,24 +87,27 @@ checks.
   one collection and does not recurse.
 
 ETags and sizes are server-provided metadata, not proof of content integrity.
-Mutations are never retried. If a mutation request has an ambiguous transport
-failure—such as a timeout, cancellation after sending begins, rejected
-redirect, or connection loss before a response arrives—the backend returns
-`ErrUncertainOutcome`: the server may have applied the operation. Do not retry
-blindly; inspect the remote state first. Failures known to occur before a send,
-such as invalid paths, a closed backend, an oversized upload, an already
-canceled context or an egress approval denial, retain their specific errors.
-Unexpected success or redirect statuses, request timeout, failed dependency,
-and server errors including insufficient storage also produce an uncertain
-mutation outcome: receiving one does not prove that no change occurred.
-Explicit rejections such as a failed precondition or access denial retain
-their specific errors. Read-only requests retain their normal status mapping.
-The transport does not expose send-phase certainty for every network error,
-so connection failures whose phase cannot be proven are treated as uncertain.
-The files wrapper maps `ErrUncertainOutcome` to the backend-neutral
-`files.ErrMutationUncertain` warning, preserving it through worker execution
-without exposing server details. Known precondition rejections remain ordinary
-failures, not ambiguous outcomes.
+Mutations are never retried.
+
+- An ambiguous transport failure — a timeout, cancellation after sending
+  begins, a rejected redirect, or connection loss before a response arrives —
+  returns `ErrUncertainOutcome`: the server may have applied the operation. Do
+  not retry blindly; inspect the remote state first.
+- Unexpected success or redirect statuses, request timeout, failed dependency,
+  and server errors including insufficient storage also produce an uncertain
+  outcome: receiving one does not prove that no change occurred.
+- Failures known to occur before a send (invalid paths, a closed backend, an
+  oversized upload, an already canceled context, an egress approval denial)
+  and explicit rejections (a failed precondition, access denial) retain their
+  specific errors. Read-only requests keep their normal status mapping.
+- The transport does not expose send-phase certainty for every network error,
+  so connection failures whose phase cannot be proven are treated as
+  uncertain.
+- The files wrapper maps `ErrUncertainOutcome` to the backend-neutral
+  `files.ErrMutationUncertain` warning, preserving it through worker execution
+  without exposing server details. Known precondition rejections remain
+  ordinary failures, not ambiguous outcomes.
+
 Response bodies and authentication headers are not returned to callers.
 Unmapped HTTP statuses expose only their numeric code.
 

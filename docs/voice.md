@@ -49,14 +49,16 @@ Voice mode is UI state of the open chat. Each message carries a `voice` flag.
 ## Two-layer reply
 
 While the flag is set, the chat agent (never a worker) gets one more fixed
-instruction, `voice.Instruction`, appended after all other layers (it is counted
-in the instruction byte budget). It asks the model to start its reply with
+instruction, `voice.Instruction`, appended after the personality, general,
+workspace and Library layers (autopilot, memory suggestions and notices come
+after it; it is counted in the instruction byte budget). It asks the model to start its reply with
 `<spoken>one to three short sentences</spoken>` and then do all its normal work
 and write the full answer. It cannot widen permissions; fixed policy wins.
 
 - **Format**: a tagged prefix is recognisable while text streams, needs no JSON
-  escaping and costs few tokens. `voice.Observe` is a pure function of the text
-  so far; a half-written tag is hidden, never shown.
+  escaping and costs few tokens. `voice.Parse` is a pure function of the text
+  so far (a `Tracker` wraps it so only the first complete block emits speech);
+  a half-written tag is hidden, never shown.
 - **Hidden from the message**: the markers and the spoken text are removed from
   the displayed and stored answer. The written answer that follows normally says
   the same, so a visible spoken line would repeat it. A reply that is only the
@@ -67,8 +69,9 @@ and write the full answer. It cannot widen permissions; fixed policy wins.
   and code; split by sentence; at most 220 characters and 12 chunks).
 - **Missing block**: a final answer without one is spoken from its first two
   sentences. Narration before a tool call is never spoken.
-- **Bad block**: longer than 1 KiB, empty, repeated or unclosed means ordinary
-  text; only the first block counts.
+- **Bad block**: a first block longer than 1 KiB, empty or unclosed means
+  ordinary text. Extra copies of the block are removed from the shown answer;
+  only the first block is spoken.
 
 ## Reply depth and the voice mode switch
 
@@ -90,25 +93,31 @@ the default only **before the first save**: once any choice is saved, a saved
 
 ## Plugins and the adapter
 
-The `voice` adapter owns the fixed operations (`prepare`), input and output
+The `voice` adapter owns the fixed operations (`prepare`; for remote voices
+also `speak` and `voices`), input and output
 checks, limits and errors. It finds plugins by `adapter: voice`, never by id.
 Core, web and adapter code name no plugin or model (`internal/arch`). The
 metadata fields are in [plugin metadata](plugin-metadata.md); how to write a
 plugin is in [voice plugins](voice-plugins.md).
 
-`runtime: browser` is the only runtime today. **Planned, not implemented:** a
+`runtime: browser` (model in the sandboxed frame) and `runtime: remote` (an
+online text-to-speech service, see *Online voices*) are implemented today.
+**Planned, not implemented:** a
 server-side local runtime (`runtime: server`) for models that need more than a
 browser offers, also useful later for embeddings. It would use the same
 metadata, download manager and adapter operations.
 
 ## Bundled models and the speed test
 
-| Plugin | Role | Size | Notes |
+| Plugin | Role | Model files | Notes |
 |---|---|---|---|
 | Whisper tiny (English) | speech to text | about 40 MB | Pads every clip to 30 s. |
 | Moonshine tiny (English) | speech to text | about 32 MB | Made for live speech; no padding, so short clips are much faster. |
 | Kokoro 82M | text to speech | about 95 MB | Natural; slow on one WebAssembly thread. |
 | Heart | text to speech | about 5 MB (two voices) | Tiny distilled model; streams audio within milliseconds. A word missing from its dictionary is spelled out. |
+
+The shared runtime adds about 22 MB (Whisper, Moonshine) or 24 MB (Kokoro) to
+the download; Heart totals about 10 MB.
 
 Choose the engines in Settings, Voice, then press **Speed test**. It loads
 the chosen models fresh and reports load time, time to first audio, speed

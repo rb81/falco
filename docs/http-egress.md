@@ -9,15 +9,16 @@ an exact hostname and explicit nonzero port for each approval. No approvals
 means no access. `NewWithOptions` accepts explicit `Options` for opt-in
 exceptions: `AllowPrivate` allows IP literals, single-label hostnames, and
 private/loopback addresses for approved destinations (still rejecting invalid,
-unspecified, and multicast addresses), and `AllowInsecureHTTP` permits plain
-HTTP alongside HTTPS for approved destinations. `MaxStreamBytes` overrides the
+unspecified, and multicast addresses), `AllowInsecureHTTP` permits plain
+HTTP alongside HTTPS for approved destinations, and `RequestTimeout` raises the
+per-request bound above the 15-second default, up to `MaxRequestTimeout`
+(10 minutes). `MaxStreamBytes` overrides the
 16 MiB default stream body ceiling used by `DoStream` and authorized upload
 streams. The client copies the approvals and has no mutation or revocation
 API; create a new client to change them. `Do` takes a context and a `Request`
 containing a method, URL, headers and body, and returns a buffered `Response`.
 `DoStream` returns a `StreamResponse` whose `Body` enforces `MaxStreamBytes`
-and must be closed by
-the caller. Callers must coordinate replacement with in-flight calls if
+and must be closed by the caller. Callers must coordinate replacement with in-flight calls if
 revocation must be immediate.
 
 `NewAuthorization(baseURL, rules)` creates an immutable, exact-origin grant
@@ -31,27 +32,29 @@ the specific operation and do not share a broader grant across less-trusted
 calls. This additional check does not replace the client's exact host-and-port
 approval or DNS and TLS checks.
 
-The existing unscoped method allow-list is unchanged. Scoped grants permit
+Unscoped `Do`/`DoStream` allow only the methods listed below. Scoped grants permit
 only `PROPFIND`, `GET`, `PUT`, `MOVE`, `DELETE` and `MKCOL`; `MKCOL` and `MOVE`
-remain unavailable to unscoped `Do` or `DoStream` callers. Scoped responses
+require a scoped grant. Scoped responses
 include only protocol metadata headers (`Content-Type`, `Content-Length`,
 `ETag`, `DAV` and related transfer metadata); cookie and authentication
-response headers are withheld. Request headers are still supplied by trusted
+response headers are withheld. Request headers are supplied by trusted
 callers, and this package does not fetch or inject credentials.
 
 `DoStreamRequestAuthorized` reads a `StreamRequest.Body` directly rather than
-buffering it. Its declared `ContentLength` must be nonnegative and no larger
-than `MaxStreamBytes`; the transport sends no more than that length and reports
+buffering it. Its declared `ContentLength` must be nonnegative, no larger
+than `MaxStreamBytes`, and agree with `Body`: zero means no body; a positive
+length requires one; the transport sends no more than that length and reports
 an early end as a request failure. The request source is closed after
 authorization when it implements `io.Closer`. Its response is also a bounded
 `StreamResponse`, whose body the caller must close. Neither direction is
 unlimited; callers must close streams on cancellation or when they stop early.
 
-By default (`New`), only HTTPS URLs without userinfo or fragments are accepted. Hostnames are
-case-insensitive ASCII DNS names with at least two labels; trailing dots,
-single-label names, IP literals, numeric final labels and Unicode names are
-rejected. Internationalized names must be supplied as ASCII A-labels. A missing
-URL port means 443; the hostname and port must exactly match an approval.
+By default (`New`), only HTTPS URLs without userinfo or fragments are accepted.
+Hostnames are case-insensitive ASCII DNS names with at least two labels;
+trailing dots, single-label names, IP literals, numeric final labels and
+Unicode names are rejected. Internationalized names must be supplied as ASCII
+A-labels. A missing URL port means 443; the hostname and port must exactly
+match an approval.
 For unscoped requests, paths and queries are not destination-approval
 boundaries; scoped authorization separately checks an exact path and rejects
 query strings.
@@ -64,26 +67,31 @@ unicast space and additionally excludes special and transition ranges.
 The adapter dials only the vetted IP addresses and authenticates TLS against
 the original hostname with the system trust store. It does not use HTTP
 proxies or proxy environment variables, reuse connections, or follow redirects;
-all 3xx responses return `ErrRedirect`.
+all 3xx responses return a `*RedirectError` (matching `ErrRedirect` via
+`errors.Is`) carrying the `Location` header; the client never follows it.
+`DialTCP` opens a plain TCP connection to an approved host and port under the
+same approval and address-vetting rules, returning the canonical hostname so
+the caller can add TLS itself.
 
-Unscoped methods are limited to GET, HEAD, POST, PUT, PATCH, DELETE, PROPFIND
-and REPORT (the last two are read-only CalDAV queries). Scoped grants use only
-the initial file-management method set above. URLs are limited to 8 KiB;
-request and buffered response bodies to 1 MiB each (`DoStream` defaults to
-16 MiB); caller-provided request headers and wire response headers
-to 32 KiB each. Transport-added request headers are extra. Each caller-provided
-value is counted as a separate header line, including its name and framing.
-Request headers cannot set routing, framing, hop-by-hop or proxy headers. For
-`Do`, the complete operation has a 15-second maximum; for stream calls, response
-headers have a 15-second maximum after the request body is sent, while the
-caller context governs upload and response-stream lifetime. An earlier caller
-context deadline applies. An oversized streamed request or response body
-returns `ErrTooLarge`. Automatic decompression is disabled; callers must bound
-any decompression they perform themselves. DNS answers are limited to 64
-addresses, and approvals to 256 destinations. Errors can include network and
-hostname details; callers
-should avoid logging sensitive request data. Callers can supply ordinary
-headers themselves, but this package does not retrieve or inject credentials.
+- **Methods:** unscoped `Do`/`DoStream` allow GET, HEAD, POST, PUT, PATCH,
+  DELETE, PROPFIND and REPORT (the last two are read-only CalDAV queries).
+  Scoped grants use only the file-management methods listed above.
+- **Size limits:** URLs are limited to 8 KiB; request and buffered response
+  bodies to 1 MiB each (`DoStream` defaults to 16 MiB); caller-provided request
+  headers and wire response headers to 32 KiB each. Transport-added request
+  headers are extra. Each caller-provided value is counted as a separate header
+  line, including its name and framing. Request headers cannot set routing,
+  framing, hop-by-hop or proxy headers.
+- **Timeouts:** by default, `Do` bounds the complete operation to 15 seconds
+  and stream calls bound response headers to 15 seconds after the request body
+  is sent (`Options.RequestTimeout` raises both, up to 10 minutes); the caller
+  context governs upload and response-stream lifetime, and an earlier caller
+  deadline applies. An oversized streamed request or response body returns
+  `ErrTooLarge`.
+- **Other limits:** automatic decompression is disabled; callers must bound any
+  decompression they perform themselves. DNS answers are limited to 64
+  addresses, and approvals to 256 destinations. Errors can include network and
+  hostname details; callers should avoid logging sensitive request data.
 
 ## Limits and residual risks
 

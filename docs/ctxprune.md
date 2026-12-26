@@ -7,15 +7,25 @@ form as its in-memory history, so a long run never hits a fixed size ceiling.
 
 ## Use
 
+### Package API
+
 Convert messages to `ctxprune.Message`, call `Prune(ctx, messages, Config)`,
 convert back. `Policy` has the window (tokens) and the trigger and target
 percentages. `PolicyFor(appconfig.RuntimeSettings, window)` builds it from the
 saved `prune_trigger_percent` (default 80) and `prune_target_percent` (default
-60). `ResolveWindow(modelOptionsJSON, catalogContextLength)` clamps a known size and
-falls back to a conservative 8192. Stored result chunks are also limited to an eighth of the smallest model window,
-so a few reads never fill a small window. The size itself is found per provider and
-model by `inference.ResolveWindow` (see [inference.md](inference.md)): the
-user's saved value, the provider's list, then the public list.
+60).
+
+### Window size
+
+`ctxprune.ResolveWindow(optionsJSON, catalogLength)` takes the size from the
+model's options JSON or the catalog, ignoring values above 10M tokens, and
+falls back to 8192. The per-model size is resolved by `inference.ResolveWindow`
+(see [inference.md](inference.md)): the user's saved value, the options JSON,
+the provider's list, then the public list. Stored result chunks are also
+limited to an eighth of the smallest model window, so a few reads never fill a
+small window.
+
+### The steps
 
 Nothing happens until the estimate passes the trigger. Then steps run, oldest
 message first, until the estimate reaches the target:
@@ -33,8 +43,9 @@ message first, until the estimate reaches the target:
    the chat protocol has no neutral role and callers map a summary to their
    named user-role kind (worker `guidance`, chat `review`); the marker, not the
    role, carries the trust boundary.
-5. Final resort, when it still does not fit: the largest tool, assistant or
-   summary text is cut (even in the protected tail) to at least 2 KiB, with a
+5. Final resort, when it still does not fit: the largest non-system text other
+   than the latest user message (tool, assistant, summary or older user text)
+   is cut (even in the protected tail) to at least 2 KiB, with a
    marker saying text was cut. The stored original is unchanged. The latest user
    message and tool calls are never cut.
 
@@ -44,8 +55,9 @@ runner may raise this floor dynamically when a worker nears its tool-call
 budget, to reserve context room for the wrap-up turn; it never lowers an
 explicitly configured value. Everything
 between them can be pruned, so one long run of tool calls after a single user
-message can still be shortened. Summaries are placed after the latest user
-message. Every
+message can still be shortened. Summaries take the place of the messages they
+replace, so they usually land before the latest user message; messages after it
+are summarized only when little precedes it. Every
 call keeps its result, so the chat-completions codec still accepts the list.
 The input is copied. Output is deterministic and pruning it again changes
 nothing. Placeholders are recognized by their prefix.
@@ -54,7 +66,9 @@ nothing. Placeholders are recognized by their prefix.
 
 A summary is saved before use (`SQLStore`: `context_summaries` plus
 `context_summary_sources`, created on demand) with the `Ref` of each source
-message, for example `turn:42`. Originals stay in the database, so they can be
+message, for example `turn:42`. The store is caller-supplied: the app saves
+worker summaries in SQLite but keeps chat-loop summaries in memory, because the
+loop prunes inside a transaction on the single database connection. Originals stay in the database, so they can be
 found by reference (`FindByRef`) or by searching the conversation. The key is a
 hash of the sources, so the same input reuses the stored summary instead of
 calling the model again. A summary of a summary lists the earlier summary as a
@@ -80,9 +94,11 @@ returned with it. It occurs only when the latest user message, tool calls and mi
 ## Limits
 
 Estimates are not exact. The summarizer is caller-supplied. The app has a
-model-backed one, but the chat loop uses the extractive one, because a model
+model-backed one, but the chat loop uses the extractive one (it keeps the
+opening of each message instead of calling a model), because a model
 call inside a database transaction would block the single connection.
-Oversized single messages are not split or truncated.
+A message is never split into several; oversized text is cut only by the final
+step (5), never below 2 KiB.
 
 ## Very long chats
 

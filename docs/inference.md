@@ -83,11 +83,16 @@ The worker and conversation wrappers also refuse `tool_choice` or
 the plugin capabilities `image_output` / `audio_output` and cannot be combined
 with tools. The output message may carry `media`: up to 4 items of `{kind, data
 or chunks, format?, sample_rate?, description?}` (base64). The adapter decodes
-strictly, wraps `pcm16` into WAV, sniffs the bytes and returns `Message.Media`;
+strictly, wraps `pcm16` into WAV, sniffs the bytes (checks their magic numbers)
+and returns `Message.Media`;
 see [artifacts](artifacts.md) for the limits and why media calls use a separate,
-larger engine (`WithMediaEngine`). The bundled plugin (1.9.1) sets `modalities`,
+larger engine (`WithMediaEngine`). Remote media links are refused.
+
+### In the bundled plugin
+
+The bundled plugin (1.9.2) sets `modalities`,
 and for audio `audio: {voice, format: pcm16}` with streaming (option
-`audio_voice`, set per worker preset). Remote media links are refused.
+`audio_voice`, set per worker preset).
 
 Speech (TTS) models are a special case: gateways such as OpenRouter serve them
 only through their audio endpoint (`POST {base_url}/audio/speech`), and the chat
@@ -108,8 +113,15 @@ preset's `options.audio_voice`.
 `"speech"` is stored as `"audio"`). For OpenRouter, `list_models` and
 `reference_models` merge in the speech list (`/models?output_modalities=speech`),
 because the provider's default list omits those models. The field is optional,
-so facts cached before 1.6.1 still work. It reaches the preset dialog through
+so lists cached before it existed still work. It reaches the preset dialog through
 `model-info`.
+
+**Error detail.** When a provider returns an error body, the plugin (1.9.2)
+adds `(provider detail: code …; provider …; reason …)` from the error's `code`
+and `metadata.provider_name` / `metadata.raw` (string or object), stripped of
+control characters and cut to about 480 characters. The same text reaches the
+worker call log, so an upstream rejection can be diagnosed from the database.
+Error frames inside a stream are handled the same way.
 
 Wire modalities: a media preset sends what is ticked, plus `text` when the
 model's known facts list text as an output (providers refuse image-only for a
@@ -124,13 +136,6 @@ goal, instructions and context are plain messages without a `name` field
 (labelled in the text: `Goal:`, `Instructions:`), and empty messages are left
 out. `max_tokens`, `modalities` and `stream` are unchanged. Ordinary text calls
 are not affected. This is a deliberate precaution, not a confirmed fix.
-
-**Error detail.** When a provider returns an error body, the plugin (1.9.1)
-adds `(provider detail: code …; provider …; reason …)` from the error's `code`
-and `metadata.provider_name` / `metadata.raw` (string or object), stripped of
-control characters and cut to about 480 characters. The same text reaches the
-worker call log, so an upstream rejection can be diagnosed from the database.
-Error frames inside a stream are handled the same way.
 
 A media call that fails with HTTP 502/503 is retried once after a short pause.
 Any failed media call's error lists the output types sent, so the worker call
@@ -153,7 +158,9 @@ same way either way.
 
 `base_url` is the plugin's allowed destination. The user must approve the
 instance. `http://` URLs and private, local or loopback addresses need
-separate explicit approval; without it `Chat` returns `plugins.ErrUnapproved`.
+separate explicit approval; without it the provider cannot be saved, and
+`Chat` fails — with `plugins.ErrUnapproved` for plain `http://`, with an egress
+denial for private or loopback addresses.
 
 ## Test and model list
 
@@ -193,11 +200,11 @@ beat `:free` or `:batch` variants on a tie. A match is a guess; screens say so.
 
 ## Limits to know
 
-- Non-streaming requests time out after 15 s (egress limit), so use streaming
-  for slow models.
-- Media calls (image/audio output) are the only exception: see [artifacts](artifacts.md).
+- One plugin call, streaming or not, may take up to the call timeout
+  (5 minutes by default, `DefaultTimeout`).
 - Request and non-stream response bodies are limited to 1 MiB, so
   `list_models` fails on very large lists. Streams are capped at 16 MiB.
+  Media calls (image/audio output) are the only exception: see [artifacts](artifacts.md).
 - `developer` messages are passed to the provider as-is.
 
 ## Structured output policy
@@ -237,7 +244,8 @@ addresses live in plugin `presets`, never here.
 `ResolveWindow` (`window.go`) decides the context size that pruning and result
 reads depend on. Order: the size the user saved for that provider and model
 (`model_context_windows`, set on Settings > Models; it never changes the
-provider or model in use), then the provider's list, then the reference list
+provider or model in use), then a `context_window`/`context_length` number in
+the role's or preset's options JSON, then the provider's list, then the reference list
 (both on a full-word match). If neither has an exact entry, near matches are
 used only when they all report the same size. Otherwise the source is
 `unknown`: Falco assumes 8,192 tokens, warns once, and the Models page lists the

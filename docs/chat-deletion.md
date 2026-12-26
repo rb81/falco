@@ -6,7 +6,8 @@ transaction per chat, so it can safely run again if it was cut short.
 
 ## Several chats at once
 
-Deleting more than one chat starts a background job (`internal/deletion`). The
+Deleting chats from the sidebar — one or many — starts a background job
+(`internal/deletion`). The
 chats to delete are stored first, then removed one by one; a crash or restart
 resumes the job where it stopped. Chats waiting to be removed are hidden from
 the list. The sidebar shows a progress bar with Cancel; chats already removed
@@ -15,8 +16,8 @@ stop) is marked failed, and the rest carry on.
 
 API: `POST /api/conversations/bulk/delete` (answers 202 with the job),
 `GET /api/deletions`, `GET /api/deletions/{id}`, `POST /api/deletions/{id}/cancel`.
-Finished jobs are forgotten after a day. Deleting one chat from its menu is
-immediate.
+Finished jobs are forgotten a day after the job was created. Deleting the open
+chat from the chat screen's own Delete button or menu is immediate.
 
 **Removed**
 - Messages, run state, pending messages, thoughts, cards, files uploaded to
@@ -42,15 +43,17 @@ free pages. Compacting blocks other writes for a moment on a large database.
 
 ## Data from chats deleted by older versions
 
-Older versions removed only the chat and left its background tasks, context
-summaries, thoughts, markers, local reminders and links from plugin records.
-Those tasks lost their link to the chat, so they appear as finished tasks that
-belong to no chat (the task list shows them as "Untitled chat"). A task made
-without any chat looks the same, which is why the removal is a button you press,
-not automatic. Clean-up deletes thoughts, conversation summaries and local
-reminders; plugin-owned records such as sent mail, contact changes and plugin
-timers stay and are unlinked, just as in a normal delete. Rows of deletion jobs
-are not counted as leftovers and are left to expire.
+Older versions removed only the chat row, leaving its background tasks,
+context summaries, thoughts, markers, local reminders and plugin-record links
+behind. Those tasks lost their chat link, so the task list shows them as
+finished tasks belonging to no chat ("Untitled chat"). A task made without any
+chat looks the same, which is why clean-up is a button you press, not
+automatic.
+
+Clean-up deletes thoughts, conversation summaries and local reminders;
+plugin-owned records (sent mail, contact changes, plugin timers) stay,
+unlinked, just as in a normal delete. Deletion-job rows are not counted as
+leftovers and expire on their own.
 
 **Settings → Advanced → Data from deleted chats** shows how many leftover
 items remain (finished tasks that belong to no chat, plus deleted chats that
@@ -63,7 +66,8 @@ Retry instead of reporting success.
 - Memories the agent saved keep a short text reference like `chat 1a2b3c4d`; they
   are user data, managed on the memory page.
 - Backups and copies of the database file that you made yourself.
-- The finished job list keeps only chat ids, for a day.
+- The finished job list keeps the chat ids and a short failure reason, and is
+  forgotten a day after the job was created.
 
 `TestDeleteChatLeavesNothing` (`internal/app`) scans the whole database for the
 deleted chat's ids and text, so a new table that stores chat data must be added

@@ -17,7 +17,16 @@ Pure Go, in memory. It never runs, opens or fetches anything: no macros, no link
 
 The type is decided by the bytes, never by the name. Legacy `.doc`, `.xls`, `.ppt`, password-protected files and scans without a text layer (there is no OCR) are refused with a reason. Headers, footers, comments, notes and images are not read.
 
-Safety caps (fixed, not set by the file): 50 MiB input, 2 MiB of text out, 500 pages, sheets or slides, 10,000 ZIP entries, 64 MiB per expanded part and 256 MiB per file (sizes a ZIP claims are not trusted), 2 GiB total claimed, XML depth 128, 40 million XML tokens, 1,000,000 shared-string entries per spreadsheet, 30 seconds. XML entities are never expanded. A panic in a parser becomes an error. Cell repeat counts in OpenDocument sheets are not expanded. At most 4 files are parsed at once: a parser stuck inside the third-party PDF reader cannot be interrupted mid-call and keeps its slot past the 30-second limit, so a few hostile files can delay later conversions until they finish or Falco restarts, but such parsers cannot accumulate without bound.
+Safety caps (fixed, not set by the file):
+
+- 50 MiB input, 2 MiB of text out, 500 pages, sheets or slides.
+- 10,000 ZIP entries, 64 MiB per expanded part and 256 MiB per file (sizes a
+  ZIP claims are not trusted), 2 GiB total claimed.
+- XML depth 128, 40 million XML tokens, 1,000,000 shared-string entries and
+  16 MiB of shared strings per spreadsheet.
+- 30 seconds.
+
+XML entities are never expanded. A panic in a parser becomes an error. Cell repeat counts in OpenDocument sheets are not expanded. At most 4 files are parsed at once: a parser stuck inside the third-party PDF reader cannot be interrupted mid-call and keeps its slot past the 30-second limit, so a few hostile files can delay later conversions until they finish or Falco restarts, but such parsers cannot accumulate without bound.
 
 Errors: `ErrUnsupported`, `ErrLegacy`, `ErrEncrypted`, `ErrNoText`, `ErrBad`, `ErrTooComplex`. Their text is safe to show.
 
@@ -27,7 +36,8 @@ Chat attachments use the same PDF reader (`attachments.ExtractPDF`).
 
 Table `library_files` (migration 42) keeps the original bytes, so a file can be re-indexed, viewed or downloaded without uploading it again.
 
-- **Limits:** 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per file. Usage against the quota is shown to the user. Names are labels only (folders and control characters are removed); they are never used as paths.
+- **Limits:** 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per
+  file, 10,000 files, 200 workspace tags per file. Usage against the quota is shown to the user. Names are labels only (folders and control characters are removed); they are never used as paths.
 - Stored originals are checked against their recorded size and SHA-256 digest before download, conversion or duplicate reuse. A mismatch fails rather than serving or indexing the damaged bytes.
 - **Type** is decided by the bytes. Unsupported and legacy files are refused on upload.
 - **Duplicates:** the same bytes (SHA-256) are stored once. A second upload returns the existing file and uses no extra quota. It adds the asked-for workspace to the file's tags (a global file stays global; a global request makes the file global). The reply has `duplicate: true` and `tags_changed`. When a workspace upload finds an existing global file, the UI says it remains global and no workspace link or context mode was added.
@@ -74,7 +84,27 @@ Library search is the `library` area of the chat agent's `search` tool ([search]
 
 ### Writing, editing and deleting (agent)
 
-The chat agent can also change the Library, with three more internal tools (offered whenever there is a Library; workers do not have them). It changes files it added freely; for a file the user added, it can only file a request that waits for the user's approval. Generated documents (`document_create`, see [documents](documents.md)) are saved through the same agent-authored path in any converter-supported format: the bytes decide the type, a duplicate keeps the author it already has, and a narrative converted to PDF keeps its original source as a name-paired sidecar file. Two line tools work on text files (text, Markdown, CSV): `read_file_lines` returns a 1-based line range of the original content, and `edit_file_lines` applies targeted line rewrites and deletions with the same ownership rules (agent-added files change at once; other files wait for approval; edits apply one after another, each on the result of the previous one). Workers get the same document and line capabilities as reserved core tools, gated to files handed to them or files they created themselves — a duplicate (the same bytes already in the Library) keeps the author it already has and is not handed to the worker — but no delete tool (see [runner](runner.md)).
+The chat agent can also change the Library, with three more internal tools
+(offered whenever there is a Library; workers do not have them). It changes
+files it added freely; for a file the user added, it can only file a request
+that waits for the user's approval.
+
+Generated documents (`document_create`, see [documents](documents.md)) are
+saved through the same agent-authored path in any converter-supported format:
+the bytes decide the type, a duplicate keeps the author it already has, and a
+narrative converted to PDF keeps its original source as a name-paired sidecar
+file.
+
+Two line tools work on text files (text, Markdown, CSV): `read_file_lines`
+returns a 1-based line range of the original content, and `edit_file_lines`
+applies targeted line rewrites and deletions with the same ownership rules
+(agent-added files change at once; other files wait for approval; edits in one
+call all refer to the file as it is before the call; separate calls are
+serialized, each on the result of the previous one). Workers get the same
+document and line capabilities as reserved core tools, gated to files handed to
+them or files they created themselves — a duplicate (the same bytes already in
+the Library) keeps the author it already has and is not handed to the worker —
+but no delete tool (see [runner](runner.md)).
 
 - `write_library` (`name`, `content`) adds a text or Markdown file (up to 30,000 characters per call; a name with no extension gets `.md`). It is global and marked **Added by agent** in the table. If the same bytes already exist, nothing is added and the existing file keeps its author. A file the user uploads with the same bytes as an agent file becomes the user's.
 - `edit_library` (`file_id`, `content`, optional `name`) replaces the whole text of a file, then indexes it again; the old text stays searchable until the new text is ready. For a file the agent added this happens at once. For any other file it files an **edit request** and the file stays unchanged; a newer edit request for the same file replaces the waiting one.
@@ -93,7 +123,7 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 | `GET /api/library?offset&limit&workspace` | files (newest first, at most 500), `files_total`, `files_matching`, `bytes`, `quota`, `max_file_bytes`. `workspace` is a workspace id (only its files) or `global` (only global files); without it every file is listed |
 | `GET /api/library-deletions?status` | requests the agent made (`requests`: `id`, `kind` (`delete` or `edit`), `file_id`, `file_name`, `new_name` and `preview` for an edit, `summary`, `status`, `created_at`); `POST …/{id}/approve` deletes the file or applies the edit, `…/{id}/reject` leaves the file as it is. `/api/status` `review.library_deletes` counts the pending ones |
 | `POST /api/library?name&workspace` | 201 with the file, or 200 with `duplicate: true`; `tags_changed` says whether a duplicate gained a tag |
-| `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword or meaning |
+| `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword, meaning or hybrid |
 | `GET /api/library/{id}/content` | downloads the original; `?view=1` previews PDF and text files, and downloads other formats |
 | `PUT /api/library/{id}` | body is exactly one of `{"workspaces":["id",...]}` (replace the tags), `{"global":true}`, or `{"remove_workspace":"id","when_last":"delete"}` (or `"global"`). Answers `{"file":...,"deleted":bool}`. Removing a file's only tag without `when_last` is 409 |
 | `POST /api/library/{id}/reindex` | queues the file again |
@@ -101,8 +131,13 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 
 Files in lists carry `global` and `workspaces` (ids). Errors: 413 too large, 415 unsupported or legacy type, 507 over quota, 404 unknown file or workspace, 409 too many files.
 
-The Library page (sidebar, below Contacts) is laid out like Tasks and Contacts: a page head with Add files, a drop zone with the workspace to add to, a Search card (exact words, meaning or automatic), and a Files section whose heading shows the file count and space used against the quota. Each table row shows the name, status (Queued, Processing, Ready, Failed; Indexing while search by meaning is still being prepared; hover for what each means), type, size, **Used in** (one button whose text is the value, Global or the workspace names; it opens a checkbox group where Global clears and disables the workspace boxes) and actions: Delete, plus **Try again** on failed files only. Failed, cut-short and orphaned files get a notice above the table. The page refreshes while files are being processed.
+The Library page (sidebar, below Contacts) is laid out like Tasks and Contacts: a page head with Add files, a drop zone with the workspace to add to, a Search card (exact words, meaning or automatic), and a Files section whose heading shows the file count and space used against the quota. Each table row shows the name, status (Queued, Processing, Ready, Failed; Indexing while search by meaning is still being prepared; hover for what each means), type, size, **Used in** (read-only chips: Global or the workspace names) and an
+actions menu: View (PDF and text files only), Download, Change where used…
+(opens the checkbox group where Global clears and disables the workspace
+boxes), Try again (failed files only) and Delete. Cut-short and orphaned files
+get a notice above the table; a failed file shows its reason under its name.
+The page refreshes while files are being processed.
 
 The Library table and a `ref:file/ID` chat card offer the original for download; PDF and text files can also be viewed. Downloads use `nosniff` and a restrictive content security policy.
 
-The workspace settings dialog also has a **Library files** section. It pages through all of that workspace's linked files (200 per page) with their status, chips and context-mode controls. It adds files tagged with the workspace, moves a global file in, makes a file global, removes the file from this workspace (a last tag asks: make it global, or delete), and deletes files. Chats can access all Library files.
+The workspace settings page also has a **Library files** section. It pages through all of that workspace's linked files (200 per page) with their status, chips and context-mode controls. It adds files tagged with the workspace, moves a global file in, makes a file global, removes the file from this workspace (a last tag asks: make it global, or delete), and deletes files. Chats can access all Library files.

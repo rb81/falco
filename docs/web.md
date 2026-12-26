@@ -19,6 +19,7 @@ go run ./cmd/falco -data ~/falco-data   # choose the data directory
 | `-listen` | `host:port` (default `127.0.0.1:8484`). A malformed address or port stops the start with a clear message. |
 | `-origin` | Public origin, e.g. `https://falco.example`. Required when not on loopback. |
 | `-tls-cert`, `-tls-key` | TLS files. Required when not on loopback. |
+| `-embed-server`, `-embed-server-sha256` | Serve a pre-built embedded web UI instead of the built-in one; the SHA-256 pin must match. |
 
 On first visit the page asks for an administrator password (15 characters or
 more). Setup works once; later visits show the login form.
@@ -41,11 +42,12 @@ the page tells the owner to start Falco the way they usually do.
 
 - Loopback by default. A non-loopback address is refused without TLS and an
   explicit origin.
-- Every `/api/*` endpoint except setup, login and the session check needs a
-  valid session cookie. Changing requests also need the `X-Falco-CSRF` header,
-  the marker header `X-Falco-Request: 1`, a matching `Origin`, and a
-  `Sec-Fetch-Site` that is not cross-site. The `Host` header must match the
-  configured origin.
+- Every `/api/*` request needs the marker header `X-Falco-Request: 1` (or the
+  file-link allowlist below), a matching `Origin` and a non-cross-site
+  `Sec-Fetch-Site`. Changing requests additionally need the `X-Falco-CSRF`
+  header. Endpoints except `auth/setup`, `auth/login`, `auth/logout`,
+  `auth/session` and `auth/state` also need a valid session cookie. The `Host`
+  header must match the configured origin.
 - Plain same-origin GET file links cannot carry the marker header, so a fixed
   allowlist serves them without it — artifacts, attachments, Library content,
   card frames and backup downloads. Each still needs the session cookie and a
@@ -55,7 +57,7 @@ the page tells the owner to start Falco the way they usually do.
   under the size limit (413 otherwise). Endpoints that legitimately carry
   large payloads use fixed per-path limits that override the configured
   global `MaxBodyBytes`: the plugin upload, conversation attachments, library
-  files, owner file transfers, and the timer replacement preview and confirm
+  files, owner file transfers, backup restore upload, and the timer replacement preview and confirm
   (30 KiB for the preview, the 64 KiB argument limit plus 4 KiB for the
   confirmed replacement; see [timers](timers.md)).
 - Responses carry a strict CSP (`default-src 'none'`, scripts, styles, images
@@ -90,24 +92,15 @@ that a particular mutation is supported. Downloads contain a `Name` and complete
 
 The corresponding authenticated endpoints are `GET
 /api/owner-files/{id}/browse`, `POST /api/owner-files/{id}/upload` (raw binary),
-`GET /api/owner-files/{id}/download/{file}`, `GET
-/api/managed-files/retained`, and `POST
-/api/managed-files/retained/{root}/recover` or `/cleanup`. Cleanup requires
-`{"confirm":true}` and returns 202 only after durable queuing; it does not
-claim the bytes have already been deleted. Errors do not expose backend details.
+`GET /api/owner-files/{id}/download/{file}`.
+Errors do not expose backend details.
 Uploads and downloads are limited to 50 MiB and two concurrent transfers; the
 backend must also enforce the download limit before allocation. Downloads are
 attachments with no-store, `nosniff` and a restrictive CSP.
 
-The web gate checks current account state, approval and operation class; the
-backend must recheck these at execution and mutation commit, validate
-instance-bound references, isolate roots, and make recovery atomic. Cleanup must
-exclude active roots and concurrent recovery, be bounded, and preserve failed
-jobs for retry. A mutation that may have
-completed must return `ErrOwnerUncertain`, not be retried automatically.
-Without an injected implementation these endpoints return 501; app/backend
-wiring, lifecycle retention, recovery and cleanup are not supplied by the web
-layer.
+The app injects `fileOwnerManager` (WebDAV and SFTP backends), so these
+endpoints are live; they return 501 only in builds where `Deps.OwnerFiles` or
+`Deps.OwnerFileMutations` is nil.
 
 Optional `Deps.OwnerFileMutations` (`web.OwnerFileMutations`) is separate from
 `OwnerFiles`:
@@ -133,7 +126,7 @@ confinement and operation limits. An uncertain outcome must return
 require app/backend wiring; the web interface does not implement storage or
 guarantee those properties.
 
-Settings > File accounts (the `storage` adapter page) is a collection table
+Settings > File accounts (the `files` adapter page) is a collection table
 whose rows open the account's own page (`#/settings/file-accounts/new` to add,
 `#/settings/file-accounts/<id>` to edit): choose a type, fill that plugin's
 settings, **Test connection**, then Save. The edit page also carries the
@@ -371,21 +364,19 @@ are woken.
 
 ## The page
 
-Plain scripts in `internal/web/static`, loaded in this order:
-the component kit `ui.js` (element builder, icons, toasts, API client),
-`ui-components.js` (cards, rows, tables, fields, switches, status lights, help tooltips, sub-tabs),
-`pagerBar` in `ui-components.js` is the shared Previous/Next bar. Lists never grow in place: the Tasks list pages by offset (`GET workers` returns `workers`, `more` and `total`), and the activity and call logs page by cursor (`next_after`), keeping the cursors already seen so Previous works.
-`ui-records.js` (`recordCard` and `recordList`: one card per record, with a pager, for records a table row cannot hold),
-`ui-listbox.js` (drop-downs and the floating popup helper), `ui-format.js` (token, cost and byte-size text), `ui-dialogs.js`
-and `ui-markdown.js` (the safe renderer); the chat files `workspaces.js` (the workspace groups at the top of the sidebar, alphabetical, and their dialogs), `chat-list.js` (sidebar
-list), `chat-steps.js` (small pure helpers) and `chat.js` (the chat screen); one
-file per Settings tab, `settings-common.js` (shared helpers), `settings-agent.js`,
-`settings-models.js`, `settings-providers.js`, `settings-workers.js`, `settings-tools.js`, `settings-accounts.js` (the generic account list that
-every "accounts" page uses), `settings-plugins.js`,
-`settings-skills.js` and `settings-advanced.js`, then `settings.js` (the tab
-shell: the full-screen two-pane workspace whose rail is built from the core tabs and `GET adapters`, see [adapters](adapters.md); last because it refers to the tab builders); then `tasks.js`, `pages.js` (the Review, Contacts and Timers pages, and the approval card shared with the chat), `notes.js` (the bell, its panel and the grouped three-second pop-up card; pop-up choices are kept in the browser) and `app.js` (login, shell, routing, the
-background-activity badge). Styles
-are in `app.css` (tokens first; toasts, notices and the feedback rules are described in the design language); the rules they follow are in [design-language](design-language.md). Dialogs keep their head fixed and scroll their content, so a long form never pushes the foot buttons out of reach. A message waiting for approval (a send to someone not yet approved) opens an **Approval needed** dialog over whatever page is showing, with **Approve and send**, **Discard** and **Decide later**. The same dialog carries edits and deletes of contacts and deletes of Library files that the agent asked for. The app checks `review` in `GET status` every few seconds and, when a message is held, fetches `GET channel-messages?status=held` (plus the pending contact changes and Library deletions) and offers each request once; it never stacks on another open dialog. Anything not decided stays on the Review page, and the Review link in the sidebar shows a count of waiting messages. Below the waiting list the Review page shows a **Decided** section: the immutable receipts of past approval decisions, newest first, from `GET /api/approval-receipts` (receipt `summary` and `note` are redacted like timer detail before serving; see [approvals](approvals.md)). Everything is built with `textContent`; Markdown is rendered
+Plain scripts in `internal/web/static`, loaded in the order declared in
+`index.html`: the component kit (`ui.js`, `ui-components.js`, `ui-records.js`,
+`ui-listbox.js`, `ui-format.js`, `ui-dialogs.js`, `ui-markdown.js`), media,
+card and ref helpers, the chat files, the voice frame scripts, one file per
+Settings tab, then `settings.js` (the tab shell), `tasks.js`, `pages.js`,
+`notes.js`, `library.js`, `todos.js` and `app.js` (login, shell, routing).
+`pagerBar` in `ui-components.js` is the shared Previous/Next bar. Lists never
+grow in place: the Tasks list pages by offset (`GET workers` returns `workers`,
+`more` and `total`), and the activity and call logs page by cursor
+(`next_after`), keeping the cursors already seen so Previous works. Styles are in
+`app.css` (tokens first; toasts, notices and the feedback rules are described
+in the design language); the rules they follow are in
+[design-language](design-language.md). Dialogs keep their head fixed and scroll their content, so a long form never pushes the foot buttons out of reach. A message waiting for approval (a send to someone not yet approved) opens an **Approval needed** dialog over whatever page is showing, with **Approve and send**, **Discard** and **Decide later**. The same dialog carries edits and deletes of contacts and deletes of Library files that the agent asked for. The app checks `review` in `GET status` every few seconds and, when a message is held, fetches `GET channel-messages?status=held` (plus the pending contact changes and Library deletions) and offers each request once; it never stacks on another open dialog. Anything not decided stays on the Review page, and the Review link in the sidebar shows a count of waiting messages. Below the waiting list the Review page shows a **Decided** section: the immutable receipts of past approval decisions, newest first, from `GET /api/approval-receipts` (receipt `summary` and `note` are redacted like timer detail before serving; see [approvals](approvals.md)). Everything is built with `textContent`; Markdown is rendered
 by our own small renderer that never produces raw HTML. It is used for both
 your messages and the agent's. Tool requests, results, worker logs and task
 results that are valid JSON are shown indented. Markdown supports tables.

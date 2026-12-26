@@ -8,8 +8,10 @@ for media and reading it), `internal/web/artifacts.go` (serving).
 ## Design in short
 
 - **Ask:** a worker preset lists output types in its capabilities: `text`,
-  `image`, `audio`. The core sends them as neutral `output_modalities`; the
-  chat-completions codec turns them into the wire `modalities` field. Image or
+  `image`, `audio`. The core sends them as neutral `output_modalities`
+  (attached by `internal/inference` from the preset's capabilities); the
+  provider plugin turns them into the wire `modalities` field (bundled:
+  `internal/bundled/openai-compatible.js`). Image or
   audio presets must be **one-shot** (no tools), and the capability test is skipped
   for them because it would create (and bill for) a file.
 - **Read:** the bundled provider plugin reads `message.images` (data URLs) and
@@ -27,13 +29,14 @@ for media and reading it), `internal/web/artifacts.go` (serving).
 - **Show:** the chat draws that marker as an `<img>` or `<audio controls>` only
   when the ID is in `GET /api/conversations/{id}/artifacts`. Unknown IDs stay
   plain text. The Tasks page and the chat's task note show a worker's files too.
-  Images carry two icon buttons over their top-right corner: *View larger*
-  opens the image in a modal, and *Download* saves it (same-origin `download`
-  link). Audio's caption line under the player ends in a *Download* text link,
-  so no control sits on its own row below the player. Saved files are named `falco-<short id>.<ext>`, with
-  the extension from the sniffed type (mpeg becomes mp3, jpeg becomes jpg);
-  the server sends the same name in Content-Disposition for browsers that save
-  the header's name over the link's `download` attribute.
+- **Controls:** images carry two icon buttons over their top-right corner:
+  *View larger* opens the image in a modal, and *Download* saves it
+  (same-origin `download` link). Audio's caption line under the player ends in
+  a *Download* text link, so no control sits on its own row below the player.
+- **Saved file names:** `falco-<short id>.<ext>`, with the extension from the
+  sniffed type (mpeg becomes mp3, jpeg becomes jpg); the server sends the same
+  name in Content-Disposition for browsers that save the header's name over the
+  link's `download` attribute.
 
 ## Limits
 
@@ -66,7 +69,7 @@ Requires a session. Sends the stored type, `X-Content-Type-Options: nosniff`,
 and `Content-Security-Policy: default-src 'none'; sandbox`. Responses are not
 cached; the stored bytes are checked against the type again when served. Unknown,
 malformed or unlisted IDs return 404. `<img>`/`<audio>` cannot add the page's marker
-header, so this one read-only path accepts `Sec-Fetch-Site: same-origin` instead.
+header, so this read-only path (like the other media GET paths) accepts `Sec-Fetch-Site: same-origin` instead.
 The page policy gains `media-src 'self'`.
 
 ## Setting up a preset

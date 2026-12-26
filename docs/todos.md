@@ -39,7 +39,8 @@ the web API — the chat agent's tools can archive, never delete.
   Completed and cancelled take precedence.
 - Completing sets `completed_at` and clears `cancelled_at`; cancelling does
   the reverse; reopening clears both. Every accepted write updates
-  `updated_at`. A caller may pass the expected `updated_at`; a stale version
+  `updated_at` — except reorder swaps (`move_group`/`move_task`), which only
+  exchange `sort_order`. A caller may pass the expected `updated_at`; a stale version
   fails with a conflict and changes nothing.
 - Prerequisites are informational, never block completion. Self-links,
   duplicates, unknown IDs, cross-group links, more than 20 and any cycle are
@@ -89,8 +90,8 @@ the web API — the chat agent's tools can archive, never delete.
   wildcards escaped, applied before paging. Task lists also filter by status,
   by exact owner label (ASCII case-insensitive) and by priority. Invalid
   filters are errors, not ignored. The due zone is validated as an IANA name
-  ("Local" refused); wall-clock resolution and gap/ambiguity handling live
-  with the callers that accept local times. A due time without its own zone is
+  ("Local" refused); wall-clock resolution and gap/ambiguity handling are done
+  by `ResolveLocal` in this package (`duetime.go`), which the web API calls. A due time without its own zone is
   displayed in the owner's saved zone (UTC when none is saved); a saved task
   keeps its captured zone.
 
@@ -153,7 +154,7 @@ result carries a fixed generic `card_note` (for example "the task card could
 not be made"); the detailed error is written to the server log only, so
 backend detail never reaches the model.
 
-## Web UI and API
+## Web UI
 
 An accessible To-dos page at `#/todos` (own sidebar item; the Tasks page and
 `/api/workers` keep their worker meaning) lists groups with search, an
@@ -171,11 +172,14 @@ description, owner, priority, status, group — changing it moves the task —,
 due as a local wall time plus an IANA zone prefilled with the owner's saved
 zone and a live preview of the resolved instant, repeat rule, reminder,
 an archived switch that un-archives on save, and a same-group prerequisite
-picker capped at 20, the "x of y done" prerequisite readout (with an
-"out of order" note when a completed task has unmet ones), and a 60-second
+picker capped at 20, and, on the task list rows, the "x of y done"
+prerequisite readout (with an "Unmet" pill when a completed task has unmet
+ones), and a 60-second
 overdue-label refresh that stops on route cleanup. Empty states distinguish no
 groups, an empty group, no matches and no archived items; errors stay inline
 with Retry. Follows `docs/design-language.md` and WCAG 2.2 AA.
+
+## HTTP API
 
 The API is under `/api/todos` behind the session, CSRF and origin checks with
 strict JSON and bounded query parameters: `GET|POST /api/todos/groups`,
@@ -184,8 +188,9 @@ strict JSON and bounded query parameters: `GET|POST /api/todos/groups`,
 `POST /api/todos/tasks/{id}/archive|restore|move`, `POST /api/todos/tasks/bulk`.
 The DELETE routes answer 204 and remove the row for good (a group takes its
 tasks with it); archiving stays the reversible option.
-Status codes: 400 invalid input, 404 unknown ID, 409 stale `updated_at` or
-restore over the active-group cap, 413 body too large, 500 otherwise. Due times
+Status codes: 400 invalid input, 404 unknown ID, 409 stale `updated_at`,
+restore over the active-group cap or any cap reached, 413 body too large, 415
+non-JSON body, 500 otherwise. Due times
 accept `due_at` (RFC3339 with offset) or `due_local` + `due_zone` + optional
 `fold`, resolved server-side: gaps are rejected, ambiguous times need
 `first`/`second`. Web edits carry `updated_at`; a stale version returns 409 and
@@ -206,5 +211,6 @@ To-dos do not reuse the worker, timer, contact or workspace stores, badges or
 approval flows, and the existing Tasks page and `/api/workers` keep their
 behaviour and names. A task-native reminder is not a timer row: it is stored
 on the task and delivered once through the notification bell, so it is not
-bound to a conversation. See [storage](storage.md) for the schema (version 77)
+bound to a conversation. See [storage](storage.md) for the schema (To-do tables
+added in version 76, recurrence and reminders in version 77)
 and [content](content.md) for the index.

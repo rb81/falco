@@ -13,12 +13,16 @@
 
 The worker store records definitions, state changes and guidance in SQLite.
 It does not itself run workers, enforce permissions or provide an interface.
-The separate [worker executor](runner.md) currently uses test doubles only.
+The separate [worker executor](runner.md) is wired into the application with
+the real model resolver, tool dispatcher and redactor (`internal/app`); its
+injected interfaces still allow test doubles.
 
-Each definition has a goal, instructions, model, selected tools, tool-call
-limit and time limit. Callers must supply the limits: the planned defaults
-are 20 tool calls and 600 seconds. The store rejects values above 1,000 calls
-or 86,400 seconds. The store does not measure usage; the executor enforces
+Each definition has a goal, instructions, model, selected tools, up to 8
+handed files (attachments), a tool-call limit and a time limit. Callers must
+supply the limits; the application defaults are 20 tool calls and 600 seconds
+(`appconfig.DefaultRuntimeSettings`), applied by the orchestrator gateway
+when a spawn omits them. The store rejects values above 1,000 calls or
+86,400 seconds. The store does not measure usage; the executor enforces
 the configured limits when its injected calls honor cancellation.
 
 Workers start queued. `ClaimNext` atomically claims the oldest queued worker;
@@ -49,8 +53,9 @@ At startup, `Recover` requeues workers that were running, plus workers that
 failed as `interrupted` in the last 24 hours (a graceful shutdown ends the
 running worker that way). Each gets a progress note built from its last tool
 calls and results, plus the worker's latest context summary (its own notes on
-older work), so the next run knows what was already done, and a handoff
-so the conversation's agent is told. Queued workers and unacknowledged
+older work), so the next run knows what was already done, and a handoff — a
+JSON notification delivered to the origin conversation's inbox — so the
+conversation's agent is told. Queued workers and unacknowledged
 guidance remain stored.
 Call it only after establishing exclusive ownership of the application:
 calling it while another executor is active would incorrectly fail its work.
@@ -101,5 +106,7 @@ redacts the entries. The stored model name is the worker preset name chosen at
 spawn, or empty when the worker role applies.
 
 Goals, instructions, guidance, summaries and outputs are stored as plain text.
-There is no access-control layer or automatic secret redaction yet. Do not
-use this component to store credentials.
+The store itself applies no access control or redaction. In the wired
+application the runner redacts known secrets from outputs and summaries
+before they are stored (see [runner](runner.md)); goals, instructions and
+guidance are not redacted. Do not use this component to store credentials.

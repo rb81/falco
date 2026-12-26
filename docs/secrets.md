@@ -8,6 +8,8 @@ nonces make collisions unlikely, not impossible. Limit a key to fewer than
 2^32 encryptions across its lifetime, including failed writes and the key
 check; the package does not enforce this limit.
 
+## Key file and initialization
+
 On Linux, create a service-owned `0700` directory for the key. Call
 `Initialize(ctx, db, keyPath)` once for a new secrets schema, and call
 `Open(ctx, db, keyPath)` thereafter. The caller owns the database connection.
@@ -21,6 +23,8 @@ must be trusted. Key operations on non-Linux platforms fail with
 `ErrUnsupportedPlatform` rather than using weaker checks. Linux deployment
 volumes have not been validated.
 
+## Backup and recovery
+
 Initialization never overwrites a key or existing secrets schema. Concurrent
 creators do not all succeed; callers must handle errors and reopen only after
 the successful initialization completes. An interrupted or failed
@@ -33,11 +37,16 @@ The backup and restore workflow that satisfies this lives in
 `internal/backup` (see [backup](backup.md)); this package supplies the strict
 key reading (`ReadKeyFile`) it uses, and stores no backup itself.
 
+## API
+
 `Set` adds or replaces a credential, `Delete` removes it, and `Get` returns
 plaintext to trusted application code. `ListRefs` lists stored `(scope, name)`
-identifiers without decrypting values, and `AllValues` decrypts all stored
+identifiers without decrypting values; pass a scope to filter, or an empty
+string for all scopes. `AllValues` decrypts all stored
 values for trusted core redaction snapshot assembly (failing closed if any
-record fails authentication). Scopes are namespaces, **not access
+record fails authentication). `WithTx` returns a view of the store that runs
+inside a caller-managed transaction, so secret changes commit or roll back
+together with related rows. Scopes are namespaces, **not access
 control**: the caller must authorize each operation and ensure credentials are
 only supplied to the intended request. UI fields must be write-only when
 integrated; this package provides no UI, redaction, request injection or
@@ -46,12 +55,18 @@ is not. SQLite, its journals, backups and storage media can retain older
 encrypted records after deletion or replacement; secure erasure is not
 provided.
 
-Secret values are limited to 1 MiB. SQLite queries return ciphertext to Go
+## Limits
+
+Secret values are limited to 1 MiB. Scope and name are each limited to 256
+bytes of valid UTF-8 with no leading or trailing whitespace and no NUL bytes;
+violations are rejected with `ErrInvalid`. SQLite queries return ciphertext to Go
 only when it is a blob no larger than 1 MiB plus the 28-byte nonce and tag.
 The key-check blob must have its exact expected length. Invalid types and
 sizes are rejected before those columns are returned to Go; authentication
 still checks the contents. These checks do not bound SQLite's own memory,
 database size, or other resource use when opening an untrusted database.
+
+## Threat model
 
 Encryption limits exposure from disclosure of the database without the key.
 It does not protect against access to both, a compromised service, privileged

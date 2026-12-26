@@ -16,8 +16,8 @@ the model file itself. An optional inference provider can be used instead (see
 
 1. Saving content creates chunks with state `pending`.
 2. One worker (`Service.Run`) takes the newest pending chunks, eight at a time,
-   builds the model's input (title and text for a passage, a search prefix for a
-   question) and asks the engine for vectors. The built-in engine reads about
+   builds the model's input (title and text for a passage, the bare question
+   for a search) and asks the engine for vectors. The built-in engine reads about
    1,800 bytes at a time, so a longer chunk is cut at natural breaks into
    pieces. Every piece is embedded and keeps its own vector, so meaning search
    sees all of a chunk and matches the one passage that is relevant (a chunk
@@ -34,14 +34,42 @@ the model file itself. An optional inference provider can be used instead (see
 Vectors live in `content_vectors` (one row per chunk and piece) and are deleted with their chunk. They are a
 cache: clearing them loses nothing.
 
-Search ranks all matching keyword and meaning chunk IDs before paging, so
-hybrid pages use the same candidate set and ranking while the index and search
-mode and query embeddings stay unchanged. Ties use chunk ID. Only the selected
-page's text is loaded. Ranking needs memory proportional to the number of
+Search ranks all matching keyword and meaning chunk IDs once, before paging, so
+every page slices the same ranking. Ties use chunk ID; only the selected page's
+text is loaded. Ranking needs memory proportional to the number of
 matching chunks. Agent search can group meaning-backed hits by item before
 paging; keyword search and the chunk-level search API keep their existing
 behavior. Meaning excerpts use the best-scoring piece, which can still contain
 unrelated text.
+
+## Search
+
+`embed.Service.Search` is the one search entry point. It always runs the keyword
+search. If embeddings are on, the model file is present and the engine answers,
+it also embeds the question and compares it with the stored vectors (a plain
+scan, fine up to about 100,000 pieces). The two ranked lists are merged by
+reciprocal rank, so a piece that ranks well in either list, and best in both,
+comes first. Each hit says how it was found: `keyword`, `meaning` or `both`.
+
+If embeddings are off, no vectors exist yet, or the engine fails, the answer is
+the keyword result alone, `Mode` is `keyword`, and a short `Note` says why when
+it is a fault (never raw engine output). Vectors obey the same scope rules as
+keywords: both build their filter with `content.ScopeFilter`.
+
+The agent's `search` tool uses it for indexed areas, including chats ([search](search.md)), and
+reports the `Mode` of each area. `SearchMode` takes a mode: `auto` (the default: meaning only when it is
+ready, else keywords), `keyword` (never runs the engine; best for exact names
+and codes), `meaning`, or `hybrid` (both, merged by reciprocal rank; what
+`Search` does). Embedding runs on this machine and costs no model tokens; the
+token cost is the excerpts returned. The settings page and the changes that start a re-index are described
+below.
+
+### Meaning status
+
+`Service.MeaningStatus` answers "can search use meaning right now?" with one
+summary: `off`, `unavailable` (including a status read failure), `building` (pending, failed, skipped or
+truncated sources or chunks, or a re-index), or `ready`. The agent's `search` tool shows it as
+`meaning_search` and uses it to explain `not_covered` ([search](search.md)).
 
 ## Settings (stored in `embed_settings`)
 
@@ -49,7 +77,7 @@ unrelated text.
 | --- | --- | --- |
 | Enabled | on | Off stops the queue and unloads the engine; vectors stay. |
 | Paused | off | **Pause** stops indexing at once (the batch in flight is cancelled, its chunks stay queued) and unloads the engine. Search keeps using the vectors already stored. **Resume** carries on. |
-| Model | Granite Embedding 97M Multilingual R2 (Q8) | The catalogue is in `model.go`; all three are Apache-2.0 and small: the 97M multilingual (52 languages, default), Granite Small English R2 (47M, fastest) and Granite English R2 (149M, more accurate in English). They take no query or document prefix and use CLS pooling. |
+| Model | Granite Embedding 97M Multilingual R2 (Q8) | The catalogue is in `model.go`; all three are Apache-2.0 and small: the 97M multilingual (52 languages, default), Granite Embedding Small English R2 (Q8) (47M, fastest) and Granite Embedding English R2 (Q8) (149M, more accurate in English). They take no query or document prefix and use CLS pooling. |
 | Vector size | 384 | The model's own size (384; 768 for Granite English R2). None of these models lists shorter cuts, so there is no choice. |
 | Threads | 2 | CPU cores for day-to-day indexing. |
 | Re-index threads | 4 | Used while a full rebuild runs. |
@@ -142,8 +170,8 @@ stays responsive while it works. What is enforced:
 - a failed start is retried with a growing delay (5 seconds up to 5 minutes).
 
 What is not enforced: a memory ceiling or a network ban for the child. Both
-depend on the container Falco runs in. Expect 450 to 700 MB of memory while
-loaded, depending on the model.
+depend on the container Falco runs in. Expect roughly 150 to 300 MB of memory
+while loaded, depending on the model (see Cost).
 
 ### Setting up
 
@@ -194,8 +222,8 @@ live rate and time left are on the Search index page.
 | Memory while the engine is loaded | about 150 to 300 MB; unloaded after five idle minutes | rough, by model size |
 | Model on disk | 50 to 160 MB | pinned file sizes |
 | Storage per vector | 4 bytes times the size: 1,536 bytes at 384, 3,072 at 768. A chunk has one vector per 1,800 bytes of text, so an 8,000-byte chunk holds about five | by construction |
-| Database growth per chunk with a vector, text excluded | about 4.2 KB at 768 and 1.5 KB at 256 (includes the chunk row and indexes) | `BenchmarkVectorStorage`, 5,000 chunks, one run |
-| Meaning-search scan over 10,000 vectors | about 46 ms at 768 and 20 ms at 256 (read, unpack, compare) | `BenchmarkScan`, 12th Gen Intel i7-12700, one search at a time |
+| Database growth per chunk with a vector, text excluded | about 4.2 KB at 768 and 1.5 KB at 256 (benchmark only, not a selectable size; includes the chunk row and indexes) | `BenchmarkVectorStorage`, 5,000 chunks, one run |
+| Meaning-search scan over 10,000 vectors | about 46 ms at 768 and 20 ms at 256 (benchmark only, not a selectable size; read, unpack, compare) | `BenchmarkScan`, 12th Gen Intel i7-12700, one search at a time |
 | Inference provider | latency, vector size and a time estimate for the current chunks | the Test button, measured live against your provider |
 
 Run the benchmarks with
@@ -206,8 +234,8 @@ the engine. The live speed, time left and counts are on the Search index page
 
 Backups: vectors live in the same SQLite database as everything else, so they
 enlarge it and any backup of it. At 768 numbers, 100,000 chunks add roughly
-420 MB to the database; 256 numbers add roughly 150 MB. They are a cache. To
-shrink a backup, choose a smaller vector size or press **Clear** and back up
+420 MB to the database. They are a cache. To
+shrink a backup, press **Clear** and back up
 while the index is empty (search then uses keywords until it is rebuilt, which
 takes the time above). Restoring a backup that includes vectors works at once;
 one without them only needs the rebuild. Provider vectors are stored the
@@ -236,35 +264,6 @@ on the settings page if you want indexing faster.
 needs no model. To run against the real engine and model:
 `FALCO_TEST_LLAMA=/path/to/llama-server FALCO_TEST_MODEL=/path/to/model.gguf go test ./internal/embed -run TestRealEngine`.
 
-## Search
-
-`embed.Service.Search` is the one search entry point. It always runs the keyword
-search. If embeddings are on, the model file is present and the engine answers,
-it also embeds the question and compares it with the stored vectors (a plain
-scan, fine up to about 100,000 pieces). The two ranked lists are merged by
-reciprocal rank, so a piece that ranks well in either list, and best in both,
-comes first. Each hit says how it was found: `keyword`, `meaning` or `both`.
-
-If embeddings are off, no vectors exist yet, or the engine fails, the answer is
-the keyword result alone, `Mode` is `keyword`, and a short `Note` says why when
-it is a fault (never raw engine output). Vectors obey the same scope rules as
-keywords: both build their filter with `content.ScopeFilter`.
-
-The agent's `search` tool uses it for indexed areas, including chats ([search](search.md)), and
-reports the `Mode` of each area. `SearchMode` takes a mode: `auto` (the default: meaning only when it is
-ready, else keywords), `keyword` (never runs the engine; best for exact names
-and codes), `meaning`, or `hybrid` (both, merged by reciprocal rank; what
-`Search` does). Embedding runs on this machine and costs no model tokens; the
-token cost is the excerpts returned. The settings page and the changes that start a re-index are described
-below.
-
-### Meaning status
-
-`Service.MeaningStatus` answers "can search use meaning right now?" with one
-summary: `off`, `unavailable` (including a status read failure), `building` (pending, failed, skipped or
-truncated sources or chunks, or a re-index), or `ready`. The agent's `search` tool shows it as
-`meaning_search` and uses it to explain `not_covered` ([search](search.md)).
-
 ## The settings page
 
 Settings > System > Search index (`GET/PUT /api/embeddings`) shows the on/off
@@ -288,7 +287,8 @@ those as `pieces_by_kind`, one entry per content kind, sorted by kind.
 
 ## Upgrading
 
-Schema v44 moves existing installs to the new engine at 2 threads, drops the old remote-provider and hardware settings, clears all
+Schema v44 moves existing installs to the new engine (installs still at the old
+default of 4 threads move to 2), drops the old remote-provider and hardware settings, clears all
 vectors and queues every chunk again, so the index is rebuilt once. The old
 remote API key is deleted at start-up. Keyword search works meanwhile. Schema v45 then replaces any retired model with
 the default and re-indexes once more (a setup that uses an inference provider

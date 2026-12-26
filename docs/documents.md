@@ -25,40 +25,47 @@ only in `internal/documents/theme.go`, enforced by a test.
 (narrative, workbook or presentation) with exactly one matching input, an
 `output` (markdown, text, csv, pdf, docx, xlsx or pptx), and optional `title`,
 `description`, `sheet` and `theme` (`default` or `plain`; the look every format
-shares). It decodes strictly (unknown fields are refused),
-generates the file and saves it to the Library as an agent-added entry through
-the Library's writer; the bytes decide the stored type. When a source is
-converted to a non-text format, the editable source is also saved alongside as
-a **sidecar** file paired by name, so it stays editable next to the derived
-file: the original Markdown/text for narratives (`report.pdf` with
-`report.md`), a native XLSX for workbooks, a native PPTX for presentations.
-The sidecar is generated in the same theme as the output, before the main file
-is saved, so a sidecar failure cannot leave a half-written pair; if it ever
-fails after the main file was stored, the result reports a partial
-(mutating) write, never "nothing was written". Text-format outputs need no
-sidecar, and an output in the input's native format (workbook to XLSX,
-presentation to PPTX) is the source itself. The
-result returns the file ID, name, status, fidelity, projection rule, warnings,
-the sidecar's ID and name when one was saved, and a `ref:file/ID` marker the
-agent puts alone on a line in its reply, with one short sentence naming the
-format and any loss. Refusals — invalid input, a no-op request, an unsupported
-format, formula cells outside XLSX — come back as feedback the model can fix,
-and nothing is written.
+shares). It decodes strictly (unknown fields are refused), generates the file
+and saves it to the Library as an agent-added entry through the Library's
+writer; the bytes decide the stored type.
+
+When a source is converted to a non-text format, the editable source is also
+saved alongside as a **sidecar** file paired by name, so it stays editable next
+to the derived file: the original Markdown/text for narratives (`report.pdf`
+with `report.md`), a native XLSX for workbooks, a native PPTX for presentations.
+A generated sidecar (XLSX for workbooks, PPTX for presentations) is rendered in
+the same theme as the output; a narrative's sidecar is its original
+Markdown/text bytes. The sidecar is saved before the main file, so a sidecar
+failure cannot leave a half-written pair; if it ever fails after the main file
+was stored, the result reports a partial (mutating) write, never "nothing was
+written". Text-format outputs (Markdown, text and CSV) need no sidecar, and an
+output in the input's native format (workbook to XLSX, presentation to PPTX) is
+the source itself.
+
+The result returns the file ID, name, status, fidelity, projection rule,
+warnings, the sidecar's ID and name when one was saved, and a `ref:file/ID`
+marker the agent puts alone on a line in its reply, with one short sentence
+naming the format and any loss.
+
+Refusals — invalid input, a no-op request, an unsupported format, formula cells
+outside XLSX — come back as feedback the model can fix, and nothing is written.
 
 ## Line tools
 
 `read_file_lines` returns a 1-based line range of a text file's original
 content (text, Markdown and CSV files only; other formats are refused), with
-line numbers and the total count. `edit_file_lines` applies targeted changes:
+line numbers and the total count. One read returns at most 200 lines
+(defaults: start 1, count 50); a range whose text exceeds 24 KiB is refused,
+never cut short. `edit_file_lines` applies targeted changes:
 each edit is `{"line":N,"text":"..."}` to rewrite line N or
 `{"delete_from":N,"delete_to":M}` to delete lines N to M, at most 100 edits,
-with line numbers referring to the file as it is now. A line may not be
+with line numbers referring to the file as it is now. One rewritten line may
+hold at most 4 KiB of text. A line may not be
 rewritten twice or both rewritten and deleted, delete ranges may not overlap,
 and the result must keep at least one line. Edits follow the Library's
 ownership rules: a file the agent added changes at once and is indexed again;
 any other file files an approval request holding the proposed text, and
-nothing changes until the owner approves. A range whose text exceeds 24 KiB
-is refused, never cut short.
+nothing changes until the owner approves.
 
 ## Worker file tools
 
@@ -107,8 +114,9 @@ top-left to bottom-right) and nested expressions. Nesting is capped at 8
 deep and 16 operands per formula. There are no external references, no
 volatile functions, no defined names and no macros. Formula cells are valid
 input, but only the XLSX generator can hold them (rendered as formula strings
-at generation time, after validation); CSV, Markdown, text, PDF, DOCX and PPTX
-output refuse them with the cell path named. Falco never computes or caches
+at generation time, after validation); CSV, Markdown, text and PDF output
+refuse them with the cell path named; DOCX and PPTX do not accept workbook
+input at all — that refusal names the supported outputs. Falco never computes or caches
 formula results.
 
 ## Format rules and fidelity
@@ -223,8 +231,7 @@ projection was used and the result names the rule.
 
 Generated files have real text layers: the Library's converter extracts them,
 so generated PDF, DOCX, XLSX and PPTX files are searchable like uploaded ones
-(covered by round-trip tests). Opening generated files in real applications
-(Word, Excel, PowerPoint, LibreOffice) remains an owner-run quality gate.
+(covered by round-trip tests).
 
 ## CSV safety
 

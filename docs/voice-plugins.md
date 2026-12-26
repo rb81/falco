@@ -2,8 +2,10 @@
 # Writing a voice plugin
 
 A voice plugin is a script with metadata (like any plugin, see
-[plugin metadata](plugin-metadata.md)) plus a **browser module** that runs in the
-sandboxed frame (see [voice](voice.md)). Models run in the browser.
+[plugin metadata](plugin-metadata.md)) plus, for `runtime: browser`, a
+**browser module** that runs in the sandboxed frame (see [voice](voice.md)).
+For `runtime: browser` the model runs in the browser; `runtime: remote` (an
+online service) is covered at the end.
 
 ## Metadata (`voice:` block)
 
@@ -11,9 +13,9 @@ sandboxed frame (see [voice](voice.md)). Models run in the browser.
 adapter: voice
 voice:
   kind: tts            # tts or stt
-  runtime: browser     # the only runtime today
+  runtime: browser     # browser (this section) or remote (see below)
   version: 1.0.0
-  prepare: true        # tts only: the script has a "prepare" operation
+  prepare: true        # the script has a "prepare" operation (used for tts)
   recommended: true    # optional: the choice until the user picks another (installed plugins only)
   voices:              # tts: id, label, gender (optional), language
     - { id: v1, label: One, gender: female, language: en-US }
@@ -31,15 +33,17 @@ voice:
 
 Validation rejects bad hashes, missing or duplicate paths and ids, non-https
 URLs, sizes above 2 GiB per source and unknown fields. Every file must be
-pinned; pin exact versions, never "latest". Use open licences that allow
-commercial use.
+pinned (declared with an exact SHA-256 and size); pin exact versions, never
+"latest". Use open licences that allow commercial use.
 
 ## Files
 
-All files of all sources are cached in one folder per plugin, at `path`, and
-served from `/voice/model/<plugin>/<path>`. Paths must therefore be unique
-across sources. Runtime libraries (`.js`, `.mjs`, `.wasm`) are pinned the same
-way as model files and are fetched by the module from that route.
+All files of all sources are cached in the app data directory at
+`<plugin>/<version>/<path>` (older versions are pruned after a successful
+download), and served from `/voice/model/<plugin>/<path>`. Paths must
+therefore be unique across sources. Runtime libraries (`.js`, `.mjs`, `.wasm`)
+are pinned the same way as model files and are fetched by the module from
+that route.
 
 ## The browser module
 
@@ -99,30 +103,36 @@ Metadata, on top of the usual `voice:` fields (`kind: tts`, `voices`):
 | --- | --- |
 | `runtime: remote` | No `module`, `sources` or `requirements`. |
 | `sample_rate` | 16000, 22050, 24000 or 44100. The audio is 16-bit mono. |
-| `tags` | Up to 24 expression tags such as `[laughs]`, offered to the model. |
+| `tags` | Up to 24 expression tags such as `[laughs]`, offered to the agent. |
 | `disclosure.sends` / `not_sent` | Plain text (600 bytes each) shown on the card. |
 | `account_voices` | Optional. The service has voices of its own to browse. The plugin adds a `voices` operation, and any voice id of 6 to 64 letters, digits, `-` or `_` is accepted besides the listed ones. |
 
 The plugin must use the `http` helper with a fixed `url` (not `from_setting`),
-declare `secret_bindings` for the key, and have the settings `api_key` (secret)
-and `consent` (boolean). Falco never calls it until the key is saved and the
-user ticks the agreement (`consent`).
+declare `secret_bindings` for the key, declare the key as a secret setting
+(any name) and a boolean setting named `consent`. Falco never calls the plugin
+until every secret setting is saved and `consent` is true.
 
 Operations: `prepare` (text to speakable chunks, as for browser voices) and
-`speak`, which takes `{text, voice, speed}` and emits
-`{type: "audio", pcm_b64}` events (at most 8 MiB in total, 45 s, 1000
-characters of text). Errors use the codes `unauthorized`, `not_found`,
-`invalid_request`, `rate_limited` and `upstream`.
+`speak`, which takes `{text, voice, speed, settings, configured_secrets}` and
+emits `{type: "audio", pcm_b64}` events (at most 8 MiB in total, 45 s, 1000
+characters of text). Errors carry a short code (at most 40 characters) and a
+user-safe message; the bundled plugin uses `unauthorized`, `not_found`,
+`invalid_request`, `rate_limited` and `upstream` (plus `plan_required`
+below); the web layer maps `rate_limited` to HTTP 429.
 
-`voices` takes `{search}` and returns `{voices: [{id, label, gender, language}]}` (at
+`voices` takes `{search, settings, configured_secrets}` and returns
+`{voices: [{id, label, gender, language}]}` (at
 most 100; the core drops entries whose id has the wrong shape and cleans the
 texts). It runs only once the key and agreement are in place. Use the error
 code `plan_required` when the service says the user's plan does not allow a
 model or voice, so the page can say so plainly.
 
-Core code only knows `POST /api/voice/speak` (text, optional voice and speed;
-it re-redacts the text, allows two at a time and streams the audio) and
-`PUT /api/voice/plugins/{id}/remote` (settings, keys to clear, agreement) and
-`GET /api/voice/plugins/{id}/voices?search=` (the account's voices). The
-key is stored encrypted like other secrets and never sent to the browser. To
-add a provider, copy `internal/bundled/tts-elevenlabs.js` and its test.
+Core code only knows these endpoints:
+
+- `POST /api/voice/speak` — text, optional voice, speed and plugin; it
+  re-redacts the text, allows two at a time and streams the audio.
+- `PUT /api/voice/plugins/{id}/remote` — settings, keys to clear, agreement.
+- `GET /api/voice/plugins/{id}/voices?search=` — the account's voices.
+
+The key is stored encrypted like other secrets and never sent to the browser.
+To add a provider, copy `internal/bundled/tts-elevenlabs.js` and its test.

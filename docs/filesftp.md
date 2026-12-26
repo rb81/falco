@@ -7,10 +7,15 @@ configured remote path, SHA-256 host-key fingerprint and password credential
 through `ApproveEndpoint` and `Connect`. The app registers the bounded files
 wrapper with fixed SFTP operations: list, read and search; replace, move and
 delete after explicit acceptance of non-atomic mutation risk; and text-file
-creation after a separate exclusive-create confirmation. The owner Files view
+creation after a separate exclusive-create confirmation. The bundled
+`sftp-files` plugin exports only `list_files`, `read_file` and `search_files`;
+agent mutation calls additionally require a plugin that exports them (the
+wrapper and app registry support the full set). The owner Files view
 supports approved browsing and binary downloads. The backend also provides
 host-only owner upload and move-to-root hooks; they require the grants and
 version checks described below.
+
+## Connection and host-key pinning
 
 The host-key callback checks the endpoint and fingerprint during SSH key
 exchange, before password authentication. A mismatch fails closed with
@@ -31,10 +36,13 @@ the server actually enforces that boundary. The account jail is the security
 boundary. `Connect` checks that the account-root and configured paths are
 canonical directories, but this does not prove a jail exists.
 
+## Account settings and trust on first use
+
 In the app, SFTP account settings are server host, port (blank means 22), a
 starting folder (blank means `/`), username and password. There is no separate
-account-root or host-key field. A pasted `sftp://` prefix or trailing path in
-the host is dropped; a username or port in the host is refused with a reason.
+account-root or host-key field. A pasted `sftp://` or `ssh://` prefix or
+trailing path in the host is dropped; a username or port in the host is refused
+with a reason.
 The owner's typed address is treated as approved for private networks, and
 saving an account connects it (see [File accounts](files.md)).
 
@@ -61,6 +69,8 @@ account's configured access level. Text-file creation has its own optional
 confirmation and access-level check. Owner binary upload requires the
 mutation-risk grant, a separate create-only confirmation and the independently
 verified exclusive-create capability.
+
+## Path scope and session operations
 
 The configured remote path is only a starting path and a lexical scope for
 requests; it is **not** an app-enforced security boundary. Relative paths

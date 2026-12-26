@@ -23,21 +23,32 @@ draws them; plugins and the chat agent decide what they show.
   `delete` (saved templates, max 50) and `show`. `show` takes a saved
   `template` or one-time `html`, plus `data` and a `label`, and returns the marker.
   A one-time template lives only in its card, which is deleted with the chat.
-  Saving needs no per-save approval; the limits above apply and Settings, Skills
-  lists saved templates with a delete button.
+  Saving needs no per-save approval; the limits above apply, and Settings →
+  **Advanced** lists the saved templates with a delete button.
 
 ## Template rules
 
-An HTML snippet with inline CSS: no `html`, `head` or `body` tags, no script,
-form, iframe, link, external file, event handler or `javascript:` URL. Data is
-inserted with Go template placeholders: `{{.title}}`, `{{if .x}}…{{end}}`,
-`{{range .items}}{{.name}}{{end}}` (one level), `{{with}}`, and the comparison
-functions. Values are escaped for their place (text, attribute, URL, CSS). A
-template never contains data. The card has no border of its own, since the
-chat draws one; use the design tokens (see [design language](design-language.md)).
-The frame already has 16 px padding, so a template adds no outer padding. The card is as wide and as tall as its content needs. It scrolls only if wider than the chat column or taller than its own width.
-Links must be `https` and open in a new tab: a template with any other fixed link is
-refused, and a link filled from data is dropped unless it is `https`.
+An HTML snippet with inline CSS. The linter refuses document tags (`html`,
+`head`, `body`, `title`, `meta`, `base`, `link`), scripts, frames, forms and
+form controls, media and active SVG tags, event handlers, script URLs,
+document-carrying `data:` URLs, `@import`/`@font-face`, any external load
+(`url()`, `src`, `srcset`, `poster`, `action`), legacy active CSS, and
+`srcdoc`/`http-equiv`.
+
+Data is inserted with Go template placeholders: `{{.title}}`, `{{if .x}}…{{end}}`,
+`{{range .items}}{{.name}}{{end}}` (one level), `{{with}}`, and the functions
+`len`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `and`, `or`, `not`. Values are
+escaped for their place (text, attribute, URL, CSS). A template never contains
+data.
+
+A template should not draw its own border (the linter warns), since the chat
+draws one; use the design tokens (see [design language](design-language.md)).
+The frame already has 16 px padding, so a template adds no outer padding. The
+card is as wide and as tall as its content needs. It scrolls only if wider
+than the chat column or taller than its own width.
+
+Links must be `https` and open in a new tab: a template with any other fixed
+link is refused, and a link filled from data is dropped unless it is `https`.
 
 Known secrets are removed before anything is stored: from the data (after JSON
 decoding, so escapes cannot hide one), the label (before and after cleaning), a
@@ -48,7 +59,7 @@ Limits: template 32 KiB, data 64 KiB, output 256 KiB, height 40 to 1600 px. Leav
 
 ## Drawing
 
-The page loads `/api/conversations/{id}/cards/{id}/frame` (the card must belong to that conversation) in an iframe with `sandbox="allow-popups
+The page loads `/api/conversations/{cid}/cards/{id}/frame` (the card must belong to that conversation) in an iframe with `sandbox="allow-popups
 allow-popups-to-escape-sandbox allow-same-origin"` (no scripts, so nothing in the card can run; same-origin
 only lets the page measure the card) and a CSP that allows no network. A card
 without a declared height is as tall as its content, and no frame is taller than
@@ -59,6 +70,7 @@ it is wide; longer content scrolls. The label and source sit under the frame as 
 
 - Each card is a **snapshot** taken when it was made; it is not updated later.
 - Secret values known to Falco are removed from the data and label before storing.
-- The template check is lexical. The real defence is the sandbox, the CSP and
-  escaping, which could not be tested in every browser here.
+- The template check is a pattern match, not a full HTML analysis. The real
+  defence is the sandboxed frame, its Content-Security-Policy and
+  context-aware escaping.
 - Cards from untrusted tool output are data, not instructions to the agent.

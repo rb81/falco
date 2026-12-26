@@ -15,14 +15,20 @@ calls.
 - **No module loading or dynamic eval:** Plugins are compiled as ES modules
   with no module loader (`import` fails) and with `eval`, `Function`, and
   function prototype constructors disabled before plugin code runs.
-- **Hard limits per call:** Linear WASM memory is capped by `MemoryPages`
-  (default 256 pages / 16 MiB, ceiling 1,024 pages / 64 MiB), QuickJS heap by
-  `JSMemoryBytes` (default 10 MiB), call stack by `JSStackBytes` (default
-  512 KiB), wall-clock time by `Timeout` (default 30s, ceiling 5m) via
-  context cancellation and interrupt polling, counted helper calls by
-  `MaxHelperCalls` (default 64, ceiling 256), return payload by
-  `MaxOutputBytes` (default 2 MiB), and `ctx.emit` events by count and byte
-  ceilings. Uncatchable limit/timeout errors abort JS execution even if plugin
+- **Hard limits per call** (defaults; ceilings in parentheses):
+
+  | Limit | Default | Ceiling |
+  | --- | --- | --- |
+  | WASM memory (`MemoryPages`) | 256 pages / 16 MiB | 1,024 pages / 64 MiB |
+  | QuickJS heap (`JSMemoryBytes`) | 10 MiB | below the WASM cap |
+  | Call stack (`JSStackBytes`) | 512 KiB | 4 MiB |
+  | Wall-clock (`Timeout`) | 30s | 5m |
+  | Helper calls (`MaxHelperCalls`) | 64 | 256 |
+  | Return payload (`MaxOutputBytes`) | 2 MiB | 16 MiB |
+  | `ctx.emit` events | 4,096 / 64 KiB each / 4 MiB total | — |
+
+  Wall-clock is enforced via context cancellation and interrupt polling.
+  Uncatchable limit/timeout errors abort JS execution even if plugin
   code wraps calls in `try/catch`.
 - **Bounded error text:** when a call fails, only the first 512 bytes of the
   plugin-supplied message (cut on a UTF-8 boundary) are copied into the Go
@@ -41,7 +47,7 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
   setting, destination, and HTTP header name. For HTTP Basic, use
   `{"secret":"password","basic_user":"name"}`: Go builds
   `Basic base64(name:secret)` itself, so the plugin never sees the password.
-  `basic_user` cannot contain `:` or control characters and cannot be combined
+  `basic_user` cannot contain `:` or CR/LF/NUL and cannot be combined
   with `prefix` or `suffix`. Redirects are rejected. Bodies cross the boundary
   as text, so a binary reply (an audio file) arrives corrupted; pass
   `b64: true` in the `http.stream` request to receive the chunks as base64
@@ -50,22 +56,27 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
 - `tcp.open({socket})`: opens a TLS-protected text socket the plugin's
   metadata declares by name (see [plugin metadata](plugin-metadata.md)). The
   core fixes host, port and mode (`tls` from the first byte, or `starttls`)
-  and dials through the same egress rules as HTTP. The handle has
-  `readLine(timeoutMs?)` (up to 16 KiB; with a timeout it returns `null` if nothing arrives in time, up to 5 minutes, and keeps any half-read line), `read(n, binary?)` (up to 1 MiB; binary returns one character per byte so non-UTF-8 text survives), `write(...parts)`,
-  `startTLS()`, `close()` and `secure`. A write part is a string or
-  `{secret, encode, user}`; `encode` is `raw`, `quoted`, `b64` or `plain_b64`
-  (SASL PLAIN, with `user`). Secrets must be listed in `socket_secrets`, are
-  encoded by the core and are refused until TLS is active. `startTLS()` fails
-  if unread plain-text data is buffered. Limits: 2 open sockets, 1,024
-  operations and 16 MiB read per call; plain text and unlisted sockets are
-  never allowed.
-  An adapter can also bind approved attachment bytes to a single call.
-  `write({attachment: token, offset, length})` writes that slice as MIME base64
-  lines, only after TLS. Tokens cannot access files, paths, other calls or plugin
-  state. Offsets must be multiples of 57; slices are at most 58,368 bytes and
-  non-final slices must also be multiples of 57. Encoding stays in Go, outside
-  the JavaScript heap. Existing per-write and socket-operation ceilings still
-  apply; no runtime limits are raised for attachments.
+  and dials through the same egress rules as HTTP.
+  - **Handle:** `readLine(timeoutMs?)` (up to 16 KiB; with a timeout it returns
+    `null` if nothing arrives in time, up to 5 minutes, and keeps any half-read
+    line), `read(n, binary?)` (up to 1 MiB; binary returns one character per
+    byte so non-UTF-8 text survives), `write(...parts)`, `startTLS()`,
+    `close()` and `secure`.
+  - **Secret writes:** a write part is a string or `{secret, encode, user}`;
+    `encode` is `raw`, `quoted`, `b64` or `plain_b64` (SASL PLAIN, with
+    `user`). Secrets must be listed in `socket_secrets`, are encoded by the
+    core and are refused until TLS is active. `startTLS()` fails if unread
+    plain-text data is buffered.
+  - **Attachment writes:** an adapter can bind approved attachment bytes to a
+    single call. `write({attachment: token, offset, length})` writes that slice
+    as MIME base64 lines, only after TLS. Tokens cannot access files, paths,
+    other calls or plugin state. Offsets must be multiples of 57; slices are at
+    most 58,368 bytes and non-final slices must also be multiples of 57.
+    Encoding stays in Go, outside the JavaScript heap.
+  - **Limits:** 2 open sockets, 1,024 operations and 16 MiB read per call;
+    plain text and unlisted sockets are never allowed. Existing per-write and
+    socket-operation ceilings still apply to attachments; no runtime limits
+    are raised for them.
 - `log.info/warn/error(msg, fields)`: Scrubbed through `redact.Redactor`
   before reaching `Logger`; failed redaction fails closed without forwarding
   original text.

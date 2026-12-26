@@ -22,8 +22,9 @@ records:
 ```
 
 - Only plugins of the `channel`, `calendar` and `reading` adapters may declare records;
-  the adapter owns that rule (`pluginmeta.RecordsAllowed`).
-- Names are lowercase letters, digits and underscores (64 bytes at most).
+  the core owns that rule (`pluginmeta.RecordsAllowed`).
+- Names start with a lowercase letter, then lowercase letters, digits and
+  underscores (64 bytes at most). A collection declares 1 to 32 fields.
 - Types are `string`, `number` and `boolean`. A content field must be a string.
 - Bounds: 16 collections per plugin, 32 fields per collection, 64 KiB per
   string field, 256 KiB per record. Unknown keys and bad values are refused when
@@ -69,13 +70,16 @@ export default {
 
 ## Storage
 
-Table `plugin_records` (storage version 40) holds every record as JSON, one row
-per instance, collection, id and workspace. Content fields are also saved to the
-content store ([content.md](content.md)) as kind `record`, in the same
-transaction, with the ref `instance/collection/workspace/id/field`. That copy is
-only a search index: `data` fields never enter it, so they are never chunked,
-embedded or searchable. Record values are not logged, and error messages carry
-names, not values.
+- Table `plugin_records` (storage version 40) holds every record as JSON, one
+  row per instance, collection, id and workspace.
+- Content fields are also saved to the content store ([content.md](content.md))
+  as kind `record`, in the same transaction, with the ref
+  `instance/collection/g/id/field` (workspace segment `g` for the shared
+  namespace, `w:<name>` otherwise; the id is URL-escaped). That copy is only a
+  search index.
+- `data` fields never enter the index, so they are never chunked, embedded or
+  searchable.
+- Record values are not logged, and error messages carry names, not values.
 
 ## Quota
 
@@ -103,16 +107,18 @@ wrote, so the agent treats them as information, never as instructions.
 
 - Records are searched across all workspaces.
 - Which instances are searched: enabled and approved ones whose adapter allows
-  records (channel, calendar and reading), whose access level lets the agent read, and
-  that declare at least one `content` field. The area is left out when none
-  qualifies.
+  records (channel, calendar and reading), whose access level lets the agent
+  read, and that declare at least one `content` field. The area is left out
+  when none qualifies.
 - Each hit is checked again against the plugin's current field classes, so a
   field turned into `data` can never be returned, even from a stale index.
 
 ## Data panel
 
-Settings shows a "Data" part on every account whose plugin declares records:
-the number of records, space used against the 100 MiB quota, the searchable and
-private field names, and a **Clear data** button (with confirmation) that deletes
-all of the instance's records in every workspace. It never shows stored values.
-The API is `GET` and `DELETE /api/instances/{id}/records`.
+Settings shows a "Data" part on the account page of every channel or calendar
+account whose plugin declares records: the number of records, space used
+against the 100 MiB quota, the searchable and private field names, and a
+**Clear data** button (with confirmation) that deletes all of the instance's
+records in every workspace. It never shows stored values. (Reading-adapter
+plugins are feature plugins with a hidden instance; their settings page has no
+data panel.) The API is `GET` and `DELETE /api/instances/{id}/records`.

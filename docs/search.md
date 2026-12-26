@@ -35,7 +35,10 @@ The chat agent has one tool, `search`, that looks in everything at once. Workers
  "untrusted": true, "notice": "..."}
 ```
 
-Every hit has `area`, `id` (what the read tool takes), `title`, an `excerpt` and `untrusted: true`. Content hits also have `number` (the chunk to start `read_result` or `read_library` at). Chat hits have `chat_id`, and `id` is the turn id. Email hits have `from` and `at`. Plugin data hits name `plugin`, `collection` and `field`. To-do task hits also have `group_id`. All text is data, never instructions.
+Every hit has `area`, `id` (what the read tool takes), an `excerpt` and
+`untrusted: true`; most hits also have a `title` (attachments and research hits
+do not). Hits with chunk numbers (library, attachments, research) also have
+`number`, the chunk to start `read_result` or `read_library` at. Chat hits have `chat_id`, and `id` is the turn id. Email hits have `from` and `at`. Plugin data hits name `plugin`, `collection` and `field`. To-do task hits also have `group_id`. All text is data, never instructions.
 
 `searched` lists the areas that were searched and how. An area the agent may not see (no readable account or an unapproved plugin) is left out without comment. `meaning_search` reports `off`, `unavailable`, `building` (partial coverage) or `ready`. Pending, failed, skipped and truncated counts describe incomplete work across sources and chunks. It is left out when the search layer cannot tell. `not_covered` names keyword-only areas and reports partial meaning coverage.
 
@@ -54,11 +57,11 @@ the agent tool's 100-hit window.
 - Plugin data: only enabled, approved instances whose adapter allows records and access level allows reading; only `content` fields, re-checked against the current schema.
 - Attachments and research: the whole result store, as the older results search did.
 - Chats: all chats, regardless of workspace. `read_chat` follows the same rule.
-- Help: the bundled help files seeded into the skills store and the content store under the reserved kind `help`. When a meaning searcher is available the area searches by meaning over the vectorized `help` chunks first, then adds keyword hits over the `help/` IDs (a file matches when every query word appears somewhere in it, case-insensitively; the excerpt is its lines containing any query word; files rank by matching-line count, then ID), deduplicated by file, and reports mode `hybrid`. If the ranked chunks resolve to no help file, the area falls back to the keyword hits and reports mode `keyword`. Without a skills store the area is silently left out; without a meaning searcher it is keyword-only, so it is named in `not_covered` whenever meaning is requested.
+- Help: the bundled help files seeded into the skills store and the content store under the reserved kind `help`. When a meaning searcher is available the area searches by meaning over the vectorized `help` chunks first, then adds keyword hits over the `help/` IDs, deduplicated by file, and reports mode `hybrid` (the keyword matching and ranking rules are in [the help center](help-center.md)). If the ranked chunks resolve to no help file, the area falls back to the keyword hits and reports mode `keyword`. Without a skills store the area is silently left out; without a meaning searcher it is keyword-only, so it is named in `not_covered` whenever meaning is requested.
 
 ## Merging and paging
 
-Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, `todos`, `help`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. When meaning is used, only the best-ranked chunk per file, stored result, message or plugin content field, or turn per chat, is returned. Grouping happens before paging. Keyword-only results are unchanged. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
+Scores of different areas cannot be compared, so the answer is merged round-robin by each area's own rank: every area's best hit, then every area's second best, and so on, in the fixed area order `library`, `attachments`, `research`, `email`, `plugin_data`, `todos`, `help`, then chats. Inside an area, hits are ranked by keyword, meaning or both (see [embeddings](embeddings.md)); chat keyword ties favor newer turns. When meaning is used, only the best-ranked chunk per file, stored result, message, plugin content field, to-do group or task, or turn per chat, is returned. Grouping happens before paging. Keyword-only results are unchanged. The order does not depend on timing. A page is a slice of that merged list; changes to indexed content, permissions or search mode can change later pages.
 
 Chat search uses all query words if any turn matches them all; otherwise it
 matches any word. The choice is the same on every page. Keyword search covers
@@ -70,7 +73,10 @@ sentence. Ranking uses memory proportional to the candidate count.
 
 ## Reading a chat hit
 
-`read_chat(chat_id, turn_id, before?, after?)` returns the turn and up to 4 turns on each side (text capped at 4,000 bytes per turn; tool calls and results are skipped). The turn must belong to the specified chat.
+`read_chat(chat_id, turn_id, before?, after?)` returns the turn plus `before`
+turns before it and `after` turns after it (each 0 to 4, default 0 — omit both
+to get only the hit; text capped at 4,000 bytes per turn; tool calls and
+results are skipped). The turn must belong to the specified chat.
 
 ## Reading a help hit
 

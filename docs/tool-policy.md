@@ -1,9 +1,11 @@
 # External tool authorization
 
-`internal/toolpolicy` is a deterministic, in-memory core for authorizing external
-tools. It is independent of discovery, networking and UI. A newly discovered
+The `Policy` type in `internal/toolpolicy` is a deterministic, in-memory core
+for authorizing external tools, independent of discovery, networking and UI.
+The package also provides a SQLite-backed `Store` (see
+[Persistent approvals](#persistent-approvals)). A newly discovered
 tool is denied unless code explicitly calls `Policy.Approve` for it. Server
-filters or search results—including Exa results—do not grant approval.
+filters or search results—including Exa results (see [MCP adapter](mcp.md))—do not grant approval.
 
 An approval binds to all of the following:
 
@@ -58,21 +60,23 @@ allowed := policy.Authorize(tool)
 `Authorize` denies invalid references and anything not explicitly approved.
 Its result is a point-in-time decision: a concurrent revocation may happen
 immediately after it returns. To prevent a dispatch from racing with
-revocation, integrations must coordinate authorization plus dispatch as one
-operation and require revocations to use the same synchronization mechanism.
-For example, hold an application-level guard from the authorization check
-through dispatch, and require revocation to take that guard too; do not treat a
-prior `true` result as a lasting grant.
+revocation, the integration must coordinate authorization plus dispatch as one
+operation, and revocations must use the same synchronization mechanism — for
+example, hold an application-level guard from the authorization check through
+dispatch and require revocation to take that guard too. Do not treat a prior
+`true` result as a lasting grant.
 `Revoke` removes one exact approval; `RevokeTool` removes every version and
 definition for a server tool; `RevokeServer` removes all approvals for one
 server. Policy operations are safe to make concurrently, and the zero value
-denies by default. Policy state is in memory only, so applications that need
-approvals to survive restarts must persist and restore them through a
-separately designed integration.
+denies by default. Policy state is in memory only; applications that need
+approvals to survive restarts can persist and restore them with the
+SQLite-backed `Store` described under
+[Persistent approvals](#persistent-approvals).
 
-This package makes the decision only. It does not discover tools, authenticate
+`Policy` makes the decision only: it does not discover tools, authenticate
 server identity, persist approvals, execute tools, or coordinate with an
-orchestrator or UI. Integrations must use the same validated definition for
+orchestrator or UI. The package's `Store` records discovery and persists
+approvals. Integrations must use the same validated definition for
 approval and authorization checks, and must not treat a discovery or filtering
 result as approval.
 
@@ -98,6 +102,7 @@ approvals in the `mcp_tools` SQLite table:
   longer advertised by the server are removed.
 - `Approve`, `Revoke`, `RevokeTool`, and `RevokeServer` update durable approval
   flags for exact identities and definitions.
-- `LoadApproved` and `LoadPolicy` return only tools whose `approved = 1`,
-  parent `plugin_instances.enabled = 1`, and `approved_digest` matches the
-  installed plugin digest.
+- `LoadApproved` returns only tools whose `approved = 1`, parent
+  `plugin_instances.enabled = 1`, and `approved_digest` matches the installed
+  plugin digest; `LoadPolicy` builds an in-memory `Policy` from exactly those
+  tools.

@@ -1,8 +1,9 @@
 # Worker executor
 
 The runner executes one queued worker at a time per `RunNext` call. Its model
-and tool dispatcher are injected interfaces; tests use doubles. No real model,
-MCP server or plugin is connected yet.
+and tool dispatcher are injected interfaces; tests use doubles. In the wired
+application (`internal/app`) the real model resolver, tool dispatcher and
+redactor are connected.
 The separate [worker tool dispatcher](tool-dispatch.md) can be injected, but
 its executor, bindings and approvals require trusted application setup.
 
@@ -138,8 +139,8 @@ output is saved, and only the start is shown inline. The worker calls
 at most 5 parts, 24 KiB) to read the rest in parts. Each reply says which
 parts it holds and where to continue. A worker can read only results saved by
 its own task; anything else is refused. The name is reserved: a worker scope
-that already holds a tool called `read_result` fails. Workers without tools
-get no `read_result`. When context pruning drops an old result, the
+that already holds a tool called `read_result` fails. Workers with neither
+tools nor handed files get no `read_result`. When context pruning drops an old result, the
 placeholder tells the worker to use `read_result` to bring it back. If the
 stored result metadata and its chunks ever disagree, the read fails with an
 error instead of crashing the runner on an empty page.
@@ -174,14 +175,15 @@ the backing the tools are not offered. See
 
 Each request tells the model how many tool calls are left, and asks it to
 finish soon when few remain. When the budget is spent the runner makes one last
-call with no tools and asks for the completion JSON, unless a trailing batch
+call offering only `read_result` (while wrap-up reads remain) and the built-in
+`finish`, and asks for the completion JSON, unless a trailing batch
 completion is already available. Unexecuted tools in an oversized batch are
 discarded when the budget is spent. A valid answer completes
 the worker normally; otherwise the worker ends as `limit_reached` with its
 progress text, so a worker that used all its calls still returns what it found.
 The same wrap-up happens when less than 45 seconds of the time budget remain
-(a third of the budget if it is under two minutes), and the outcome is then
-`time_limit`.
+(a third of the budget when that is less than 45 seconds — budgets under 2
+minutes 15 seconds), and the outcome is then `time_limit`.
 
 During wrap-up the worker can still call `read_result` (up to 10 times) to
 re-read stored results without spending tool-call budget, and receives a
@@ -193,7 +195,9 @@ explicitly configured `KeepRecent`.
 
 A call cut short by a stop, the time limit or a shutdown is not logged as a
 model error. After a shutdown the worker is `failed` with reason
-`interrupted`; at the next start it is requeued and carries on. Token usage is
+`interrupted`; at the next start it is requeued and carries on if it was
+interrupted within the last 24 hours; older interrupted workers are left for
+the agent to resume. Token usage is
 recorded against the worker.
 
 ## Known-secret output protection
@@ -256,8 +260,8 @@ resolves it to a provider and model. Limits come from the definition, which the
 orchestrator gateway has already capped to the configured maximums.
 
 There is still no authentication, retry policy or plugin isolation wired into
-the runner itself. When `runner` runs with `WithRedactor`, it records redacted,
-bounded `worker_call_logs` entries (`tool_call`, `tool_result`, `tool_error`,
-`model_error`, and optional `reasoning`) and fails closed with `ErrRedaction` if
-redacting a log entry fails. Do not connect real services or untrusted code until
-application wiring and domain adapters are reviewed.
+the runner itself. `runner` always records bounded `worker_call_logs` entries
+(`tool_call`, `tool_result`, `tool_error`, `model_error`, and optional
+`reasoning`); with `WithRedactor` they are redacted and it fails closed with
+`ErrRedaction` if redacting a log entry fails. Do not connect real services or
+untrusted code until application wiring and domain adapters are reviewed.

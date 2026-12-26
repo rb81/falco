@@ -14,7 +14,7 @@ the restore flow build on it.
 | `falco.db` | `VACUUM INTO` snapshot of the live database | consistent copy while the app keeps running; holds chats, content, Library originals, attachments, artifacts, plugin records and the encrypted secrets |
 | `keys/master.key` | read through `secrets.ReadKeyFile` | without it a restored database cannot decrypt any credential; the strict key checks apply, so a bad key file fails the backup |
 
-Downloaded models, voice data and script runtimes (`models/`, `voice/`,
+Downloaded models, voice data and the embedding engine (`models/`, `voice/`,
 `runtime/`) are not included: they are re-downloadable. A backup never contains
 other backups.
 
@@ -22,8 +22,8 @@ other backups.
 
 - **Header (plaintext, 67 bytes):** magic `FALCO-BACKUP`, format version,
   Argon2id parameters (iterations, memory, threads), a random 16-byte salt, a
-  random 12-byte base nonce, and a 16-byte key check (HMAC-SHA256 of a fixed
-  message under the derived key). A wrong passphrase fails at open against the
+  random 12-byte base nonce, and a 16-byte key check (the first 16 bytes of an
+  HMAC-SHA256 of a fixed message under the derived key). A wrong passphrase fails at open against the
   key check, with a clear error, instead of surfacing later as a decryption
   failure. The header is the associated data of every record, so altering it
   breaks authentication.
@@ -53,8 +53,9 @@ iterations. Archives larger than 8 GiB of plaintext are refused.
   entry other than the two known ones, duplicates, non-regular files and
   existing destination files; extracted files are 0600 and the keys directory
   0700.
-- `Verify` decrypts the whole archive into a temporary directory and runs
-  SQLite's `integrity_check` on the snapshot, without applying migrations.
+- `Verify` decrypts the whole archive into a temporary directory, checks the
+  master key's size and runs SQLite's `integrity_check` on the snapshot,
+  without applying migrations.
 - `List` returns the archives newest first; a missing directory is an empty
   list.
 - `Purge` removes the oldest *scheduled* archives beyond a keep count (refusing
@@ -83,27 +84,33 @@ ones need the CSRF token like the rest of `/api`.
 | `POST /api/backups` | body `{"passphrase": "…"}`; creates a one-time archive, 201 with its row. A passphrase under 12 characters is 400 |
 | `GET /api/backups/{name}/download` | the archive bytes as an attachment; the name is validated, so the path cannot traverse; unknown names are 404 |
 | `DELETE /api/backups/{name}` | removes the archive, 204; unknown names are 404 |
-| `GET /api/backups/schedule` | the saved schedule: `enabled`, `interval`, `retention`, `passphrase_set`, `last_run` |
+| `GET /api/backups/schedule` | the saved schedule: `enabled`, `interval`, `retention`, `passphrase_set`, and `last_run` once a scheduled backup has run |
 | `PUT /api/backups/schedule` | body `{enabled, interval, retention, passphrase?}`; saves the schedule. An empty passphrase keeps the one on file; enabling without any is 400 |
 | `GET /api/backups/restore` | whether a restore is staged and waiting (`staged`, `name`) |
 | `POST /api/backups/{name}/restore` | body `{"passphrase": "…"}`; verifies and stages the stored archive. Wrong passphrase or an unverifiable archive is 400, an unknown name 404 |
 | `POST /api/backups/restore` | multipart upload (`file` + `passphrase` parts only) of an archive to recover onto a fresh installation; same staging and error mapping. The body limit matches the format's own bound |
 
-Without the dependency wired, every endpoint answers 501. The page itself
-follows the design language: two tabs above the archives table — **Back up
-now** (the default; passphrase, repeated, one primary action, inline errors,
-and an inline success notice that points at the list) and **Schedule a backup**
-(switch, interval, retention, a passphrase asked only when switching on, one
-save, and a status line naming the last run). The table sits directly under
-the tabs, with kind pills, size and an honest expiry label ('in 6 d', or an
-Expired pill once a one-time archive has lapsed but not yet been swept). Each
-row downloads through a plain link — allowlisted in the same-origin gate like
-attachments, so it works without JavaScript routing — and its row menu offers
-Restore (a dialog that asks only for that archive's passphrase, explains the
-rollback copy and stays open on a wrong passphrase) and Delete, last and
-confirmed. A Restore from a file… button in the list head stages an uploaded
-archive for fresh installations, and a staged restore shows a notice above the
-tabs.
+Without the dependency wired, every endpoint answers 501.
+
+### The Settings page
+
+The page follows the design language:
+
+- Two tabs above the archives table: **Back up now** (the default; passphrase,
+  repeated, one primary action, inline errors, and an inline success notice
+  that points at the list) and **Schedule a backup** (switch, interval,
+  retention, a passphrase asked only when switching on, one save, and a status
+  line naming the last run).
+- The table sits directly under the tabs, with kind pills, size and an honest
+  expiry label ('in 6 d', or an Expired pill once a one-time archive has
+  lapsed but not yet been swept).
+- Each row downloads through a plain link — allowlisted in the same-origin
+  gate like attachments, so it works without JavaScript routing — and its row
+  menu offers Restore (a dialog that asks only for that archive's passphrase,
+  explains the rollback copy and stays open on a wrong passphrase) and Delete,
+  last and confirmed.
+- A Restore from a file… button in the list head stages an uploaded archive
+  for fresh installations, and a staged restore shows a notice above the tabs.
 
 ## Scheduled backups
 

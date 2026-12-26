@@ -32,16 +32,16 @@ Every address needs the owner's approval, per installation, before it can be rea
 - **Whole site** — any page on one scheme://host:port.
 
 Grants live in `reading_grants` (schema v82) and reference the hidden instance
-`ON DELETE CASCADE`, so uninstalling removes them. The agent
-asks by calling `web_fetch`; an unapproved address records a pending request
-in `reading_requests` (one per address, never duplicated) and the call
-waits for the owner's decision, like a held action: the Review popup and
-page offer Reject, Approve this page or Approve whole site, and the
-decision writes the grant and an immutable [receipt](approvals.md) in one
-transaction, then wakes the waiting call — on approval it fetches and
-returns the page, on rejection it returns plain feedback. A call whose
-request stays undecided for five minutes returns the approval-needed
-feedback so the agent can tell the user. Approved
+`ON DELETE CASCADE`, so uninstalling removes them. The agent asks by calling
+`web_fetch`; an unapproved address records a pending request in
+`reading_requests` (one per address, never duplicated) and the call waits for
+the owner's decision, like a held message waiting for release. The Review popup
+and page offer Reject, Approve this page or Approve whole site. The decision
+writes the grant and an immutable [receipt](approvals.md) in one transaction,
+then wakes the waiting call — on approval it fetches and returns the page, on
+rejection it returns plain feedback. A call whose request stays undecided for
+five minutes returns the approval-needed feedback so the agent can tell the
+user. Approved
 addresses are listed on the Web reading page as a collection table whose
 row menu holds the confirmed Revoke; revoking stops the next fetch at once.
 
@@ -102,7 +102,9 @@ in `GET /api/status`. See [web](web.md).
 `go test ./internal/reading` runs the adapter and both the inline test plugin
 and the real bundled scraper through the real plugin runtime: normalization,
 grant checks, idempotent requests, decisions with receipts, the fetch and
-read flow, byte budgets, error paths, instance resolution, and one fetch
-through the real egress layer against a loopback server (redirects refused).
-`internal/web` covers the API; `jstest/reading-approval.test.js` covers the
-Review row and the decision card.
+read flow, byte budgets, error paths, instance resolution, and fetches through the real egress layer
+against loopback servers: a plain fetch, a same-host redirect that follows
+within the host grant, and a cross-host redirect that waits for the target's
+approval.
+`internal/web` covers the API; `internal/web/jstest/reading-approval.test.js`
+covers the Review row and the decision card.

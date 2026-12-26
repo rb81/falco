@@ -21,7 +21,7 @@ Read these first; the sections below give the detail.
 9. **Popups** (`select`, `combo`, `menuButton`, `helpTip`) use the shared popover, never an inline layout. Dialogs scroll their content; a form that needs most of a screen is a page.
 10. **Accessibility (WCAG 2.2 AA):** text 4.5:1, controls and focus 3:1, full keyboard use with a visible focus ring, targets at least 24 px, reflow at 320 px.
 11. **Navigation icons are never repeated** across main navigation, core settings tabs and adapter settings tabs; a new tab needs a new icon in `ICONS` (`ui.js`).
-12. **Human words, not machine values:** enums, IDs, raw timestamps and hashes stay out of user-facing copy; facts go in `settingsFacts`, never dot-joined lines.
+12. **Human words, not machine values:** enums, IDs, raw timestamps and hashes stay out of user-facing copy; labelled facts go in `settingsFacts` (a quiet `metaLine` is only for transient who/when/where, never labelled facts).
 13. **Refreshing pages update in place** — open tabs, focus and scroll survive; a failed poll shows a notice with Retry.
 14. **Create and edit forms and multi-table reviews are pages, not modals.** A collection is one neat table under a section head or encapsulated toolbar; creating opens `#/path/new`, clicking a row opens `#/path/<id>` with inline editing, and multi-table reviews are pages too. Modals are only for confirmations, tiny one-field prompts and small choices.
 15. **One search per page.** Scope is chosen with checkboxes or filters inside the toolbar, never with a second search box.
@@ -46,7 +46,8 @@ uses the same roles. No decorative colour, gradients or glow.
 
 ## Type
 
-System font stack (the content security policy allows no external fonts).
+Font stack: Inter when installed locally, then the system UI fonts (the
+content security policy allows no external fonts).
 Six sizes, one job each. Nothing else.
 
 | Token | Size | Job |
@@ -75,7 +76,7 @@ Radii: `--r-1` 4 (tiny chips), `--r-2` 6 (buttons, inputs, menus), `--r-3` 10
 | Between sections on a page | 24 (`.stack-lg`) |
 | Between cards in a list | 16 (`.stack`) |
 | Inside a card: header, body items | 16 between every direct child (`.card-body` gap) |
-| Card padding | 20 on all sides, head, body and foot alike |
+| Card padding | 24 horizontal on head, body and foot; vertical: head 24 top, body 16 top / 24 bottom, foot 12 |
 | Label, control, hint in a field | 8 |
 | Buttons side by side | 8 |
 | Table cell | 12 vertical, 16 horizontal |
@@ -200,7 +201,7 @@ In select mode checkboxes appear on the chats and, one per group, on each
 workspace heading and the "No workspace" heading; a group checkbox picks that
 group only and is half-ticked for a partial pick. A panel at the top of the list
 has a header row with a short count ("Select chats" / "3 selected") and a
-bordered **Done** button, a **Select all** / **Clear selection** toggle for the
+bordered **Done** button, a **Select all shown** / **Clear selection** toggle for the
 chats on screen, and a full-width row with **Move** and **Delete n** (danger,
 count included). Picked rows get the accent tint plus an accent edge. Move
 opens a dialog with a radio list of places (`.dest` rows, never a dropdown).
@@ -257,7 +258,7 @@ parts are always in this order:
 
 1. **Head**: title (`--t-md` 600), optional `helpTip`, and hint (`--t-sm` muted)
    at the left; at the right, either a status pill or header actions.
-   `.card-head:last-child` keeps full `20 px` bottom padding so a head-only card
+   `.card-head:last-child` keeps full `24 px` bottom padding so a head-only card
    never collapses against its bottom border.
 2. **Body**: fields, setting rows, notices, tables. 16 between children.
 3. **Foot** (only if the card has a save or main action): a tinted band with a
@@ -265,19 +266,22 @@ parts are always in this order:
    action sits alone at the far left as a ghost danger button.
 
 When a single save transaction spans several subjects, they do **not** become
-separate cards with a save bar floating under them. The form is **one card**:
-each subject is a bordered subgroup inside the card body — a `fieldset.group`
-with its `legend` naming the subject (the pattern the voice model page uses for
-its Sources) — and the shared `Save changes` sits in the card's own foot, so it
-is unmistakable which groups the button saves. Subgroups never become cards of
-their own. A read-only facts table inside a `fieldset.group` sits **flush**
-with it: the group is the box, so the table keeps no border of its own and its
-edge cells line up with the group's padding (the Search index page's Pieces by
-source subgroup is the example). The same subgroup pattern also holds read-only
-breakdowns that belong to a status, not only form subjects. A foot whose buttons change with state (a download's actions) is a
-`.foot-slot` inside the card foot (`display: contents`, so its buttons take
-part in the foot's layout); the whole foot hides while it has no buttons, so an
-empty foot never shows as a bare grey band.
+separate cards with a save bar floating under them:
+
+- The form is **one card**: each subject is a bordered subgroup inside the card
+  body — a `fieldset.group` with its `legend` naming the subject (the pattern
+  the voice model page uses for its Sources) — and the shared `Save changes`
+  sits in the card's own foot, so it is unmistakable which groups the button
+  saves. Subgroups never become cards of their own.
+- A read-only facts table inside a `fieldset.group` sits **flush** with it: the
+  group is the box, so the table keeps no border of its own and its edge cells
+  line up with the group's padding (the Search index page's Pieces by source
+  subgroup is the example). The same subgroup pattern also holds read-only
+  breakdowns that belong to a status, not only form subjects.
+- A foot whose buttons change with state (a download's actions) is a
+  `.foot-slot` inside the card foot (`display: contents`, so its buttons take
+  part in the foot's layout); the whole foot hides while it has no buttons, so
+  an empty foot never shows as a bare grey band.
 
 A card holds one subject. Do not put a toggle, a result and a button in one
 loose row; give each its own row in the body and put the buttons in the foot.
@@ -434,7 +438,8 @@ reason, several facts or more than two actions, if a cell would wrap or be cut,
 or if the user needs the hidden part to decide, use a card per record (a
 status area, actions) — `recordCard`/`recordList` in `ui-records.js` build
 exactly this. Labelled facts (size, version, licence) go in a two-column facts
-table (`settingsFacts`), never in a line separated by dots or in a sentence.
+table (`settingsFacts`); a short quiet `metaLine` is only for transient
+who/when/where, not labelled facts.
 Never squeeze data into a table and hide the rest behind a details button.
 The table-to-blocks breakpoint is viewport-based, so a wide table inside a
 dialog still overflows on a desktop screen: dialogs hold cards or stacked
@@ -580,7 +585,7 @@ Below 860 px the sidebar is a drawer and settings navigation becomes a row of
 tabs. Below 680 px tables become labelled blocks and card feet stack their
 buttons full-width.
 
-Navigation icons are never repeated: main navigation (`NAV`), core settings tabs
+Navigation icons are never repeated: main navigation (`NAV_GROUPS` in `app.js`), core settings tabs
 and adapter settings tabs all use distinct icons.
 `TestSettingsTabIconsAreDistinct` checks this, so give a new tab a new shape in
 `ICONS` (`ui.js`).
