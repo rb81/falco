@@ -1,0 +1,74 @@
+# Release pipeline: on a version tag (v*), test the code, build one static
+# binary per supported platform with the version stamped in, and publish
+# everything as a GitHub Release with sha256 checksums and generated notes.
+# The install script (install.sh) downloads from these releases. Only
+# first-party actions are used; the release itself is created with the gh CLI
+# and the automatic GITHUB_TOKEN.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./... -count=1
+
+      - name: Build binaries
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            out="dist/falco-${goos}-${goarch}"
+            if [ "$goos" = "windows" ]; then
+              out="${out}.exe"
+            fi
+            echo "Building ${out} for ${GITHUB_REF_NAME}"
+            GOOS="$goos" GOARCH="$goarch" go build \
+              -ldflags "-X main.version=${GITHUB_REF_NAME}" \
+              -o "$out" ./cmd/falco
+          done
+
+      - name: Smoke test the linux binary
+        run: |
+          set -euo pipefail
+          # The binary runs and refuses a malformed listen address (the
+          # command is expected to fail, so its output is captured first).
+          out="$(./dist/falco-linux-amd64 -listen not-an-address 2>&1 || true)"
+          echo "$out" | grep -q "must look like host:port"
+          # The version stamp landed in the binary.
+          grep -q "${GITHUB_REF_NAME}" dist/falco-linux-amd64
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum falco-* > checksums.txt
+          cat checksums.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
