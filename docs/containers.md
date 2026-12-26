@@ -13,7 +13,9 @@ verified on the owner's machine.
 
 ## The image
 
-- Tags: `vX.Y.Z` for each release and `latest`; linux/amd64.
+- Tags: `vX.Y.Z` for each release and `latest`; linux/amd64 and linux/arm64
+  (the workflow builds each on a native runner and merges them into one
+  multi-arch manifest, so a plain pull picks the right architecture).
 - Safe defaults: Falco keeps its own loopback-only listen address
   (`127.0.0.1:8484`), runs as an unprivileged user (uid 1000, not root), and
   keeps every byte of data in the `/data` volume. Nothing is reachable from

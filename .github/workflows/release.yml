@@ -1,9 +1,12 @@
 # Release pipeline: on a version tag (v*), test the code, build one static
-# binary per supported platform with the version stamped in, and publish
-# everything as a GitHub Release with sha256 checksums and generated notes.
-# The install script (install.sh) downloads from these releases. Only
-# first-party actions are used; the release itself is created with the gh CLI
-# and the automatic GITHUB_TOKEN.
+# binary per supported platform with the version stamped in, publish
+# everything as a GitHub Release with sha256 checksums and generated notes,
+# and publish a multi-arch container image (linux/amd64 + linux/arm64) to
+# ghcr.io. The install script (install.sh) downloads from these releases.
+# Only first-party actions are used; releases and images are created with
+# the gh/docker CLIs and the automatic GITHUB_TOKEN. The arm64 image builds
+# on GitHub's native ARM runner (free for public repositories), and a final
+# job merges both architectures into one manifest per tag.
 name: Release
 
 on:
@@ -77,16 +80,59 @@ jobs:
       - name: Log in to the container registry
         run: echo "${{ github.token }}" | docker login ghcr.io --username ${{ github.actor }} --password-stdin
 
-      - name: Build and push the container image
+      - name: Build and push the amd64 image
         run: |
           set -euo pipefail
           image="ghcr.io/${{ github.repository }}"
           docker build -f Containerfile \
             --build-arg VERSION="${GITHUB_REF_NAME}" \
-            -t "${image}:${GITHUB_REF_NAME}" \
-            -t "${image}:latest" .
-          docker push "${image}:${GITHUB_REF_NAME}"
-          docker push "${image}:latest"
+            -t "${image}:${GITHUB_REF_NAME}-amd64" \
+            -t "${image}:latest-amd64" .
+          docker push "${image}:${GITHUB_REF_NAME}-amd64"
+          docker push "${image}:latest-amd64"
+
+  # The arm64 image builds on GitHub's native ARM runner — no emulation.
+  # It waits for the release job so a failing test suite publishes nothing.
+  image-arm64:
+    needs: release
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Log in to the container registry
+        run: echo "${{ github.token }}" | docker login ghcr.io --username ${{ github.actor }} --password-stdin
+
+      - name: Build and push the arm64 image
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${{ github.repository }}"
+          docker build -f Containerfile \
+            --build-arg VERSION="${GITHUB_REF_NAME}" \
+            -t "${image}:${GITHUB_REF_NAME}-arm64" \
+            -t "${image}:latest-arm64" .
+          docker push "${image}:${GITHUB_REF_NAME}-arm64"
+          docker push "${image}:latest-arm64"
+
+  # Merge both architectures into one manifest per tag, so a plain
+  # `podman pull ghcr.io/OWNER/falco:latest` picks the right one.
+  image-manifest:
+    needs: [release, image-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to the container registry
+        run: echo "${{ github.token }}" | docker login ghcr.io --username ${{ github.actor }} --password-stdin
+
+      - name: Merge the multi-arch manifests
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${{ github.repository }}"
+          docker buildx imagetools create -t "${image}:${GITHUB_REF_NAME}" \
+            "${image}:${GITHUB_REF_NAME}-amd64" \
+            "${image}:${GITHUB_REF_NAME}-arm64"
+          docker buildx imagetools create -t "${image}:latest" \
+            "${image}:latest-amd64" \
+            "${image}:latest-arm64"
           # NOTE: packages published by Actions start PRIVATE. Flip the
           # package to public once in the repo's Packages settings so
           # anonymous pulls (podman pull ghcr.io/...) work — see
