@@ -8,9 +8,8 @@ through `ApproveEndpoint` and `Connect`. The app registers the bounded files
 wrapper with fixed SFTP operations: list, read and search; replace, move and
 delete after explicit acceptance of non-atomic mutation risk; and text-file
 creation after a separate exclusive-create confirmation. The bundled
-`sftp-files` plugin exports only `list_files`, `read_file` and `search_files`;
-agent mutation calls additionally require a plugin that exports them (the
-wrapper and app registry support the full set). The owner Files view
+`sftp-files` plugin exports all seven operations; the app gates the mutation
+tools behind the risk acceptances described below. The owner Files view
 supports approved browsing and binary downloads. The backend also provides
 host-only owner upload and move-to-root hooks; they require the grants and
 version checks described below.

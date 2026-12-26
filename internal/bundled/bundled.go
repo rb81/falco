@@ -75,15 +75,15 @@ export default {
 };
 `
 
-// SFTPFiles is the bundled read-only wrapper for an approved, jail-confirmed SFTP account root.
+// SFTPFiles is the bundled read/write wrapper for an approved, jail-confirmed SFTP account root.
 var SFTPFiles = `/*
 ---
 id: sftp-files
 name: SFTP files
-version: 1.3.0
+version: 1.4.0
 adapter: files
 backend: sftp
-purpose: Read files from one host-approved SFTP account root.
+purpose: Provide fixed file operations in one host-approved SFTP account root.
 author: Rakan Brahedni
 author_url: https://github.com/rb81
 published: "2026-12-20"
@@ -124,6 +124,10 @@ export default {
   list_files: execute,
   read_file: execute,
   search_files: execute,
+  write_file: execute,
+  replace_file: execute,
+  move_file: execute,
+  delete_file: execute,
 };
 `
 
