@@ -16,6 +16,10 @@ verified on the owner's machine.
 - Tags: `vX.Y.Z` for each release and `latest`; linux/amd64 and linux/arm64
   (the workflow builds each on a native runner and merges them into one
   multi-arch manifest, so a plain pull picks the right architecture).
+- The runtime is Debian (glibc), not Alpine: the local embedding engine Falco
+  downloads is a glibc program needing libgomp, libstdc++, OpenSSL and zlib,
+  and musl-based images cannot run it — local embeddings would fail inside a
+  musl image (see [embeddings](embeddings.md)).
 - Safe defaults: Falco keeps its own loopback-only listen address
   (`127.0.0.1:8484`), runs as an unprivileged user (uid 1000, not root), and
   keeps every byte of data in the `/data` volume. Nothing is reachable from
@@ -151,4 +155,17 @@ hop on the pod's private network, as docs/web.md requires.
 `Network=host` in `falco.container` (no pod, no proxy): Falco listens on the
 host's loopback directly, exactly like the plain binary install. Same
 inbound exposure as running the binary; less network isolation for the
-container itself.
+container itself. Host networking also means a model provider running on the
+host's localhost is reachable as `127.0.0.1` from inside the container.
+
+### Migrating from an ad-hoc `podman run`
+
+If you ran Falco in a container before this guide (your own image, `--rm`, a
+named volume): keep the volume — it holds your data. The published image runs
+as uid 1000, so a volume written by an image running as a different uid may
+not be writable by it. The clean path is Falco's own backup and restore:
+take a backup in the old setup (Settings → Backup), deploy fresh, restore it.
+Alternatively `podman unshare chown -R 1000:1000` on the volume's `_data`
+directory. Drop `--userns=keep-id` (it is for bind-mounting host files, not
+named volumes) and `--rm`/`-it` (Quadlet manages the lifecycle with
+`Restart=always`).
