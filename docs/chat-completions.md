@@ -68,8 +68,8 @@ it can be replayed.
 
 The protocol mapping follows the
 [OpenAI Chat Completions API reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/)
-and [Structured Outputs guidance](https://developers.openai.com/api/docs/guides/structured-outputs/),
-checked 2026-12-12. The API reference describes developer messages as
+and [Structured Outputs guidance](https://developers.openai.com/api/docs/guides/structured-outputs/).
+The API reference describes developer messages as
 instructions applied regardless of user messages and recommends developer
 messages instead of system messages for newer models; it does not promise a
 hard priority distinction between multiple developer messages.

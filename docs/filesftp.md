@@ -344,21 +344,9 @@ exclusive-create consent; they remain bounded to 16 MiB.
 ## Dependency review
 
 The SFTP client uses `github.com/pkg/sftp` v1.13.13, the current stable tagged
-release checked on 2026-12-20. Its release includes the fix for
-[GO-2026-7077 / GHSA-2cq8-f6vp-3rjq](https://github.com/pkg/sftp/security/advisories/GHSA-2cq8-f6vp-3rjq),
-a client race fixed in v1.13.13. Earlier server-side SFTP advisories were
-fixed by v1.13.12; this transport does not instantiate an SFTP server in
-production or use `RemoveAll`.
-
-SSH uses the repository's existing `golang.org/x/crypto` v0.61.0. It is newer
-than v0.56.0, the fixed version for
-[GO-2026-6354](https://pkg.go.dev/vuln/GO-2026-6354) and
-[GO-2026-6355](https://pkg.go.dev/vuln/GO-2026-6355), which address SSH channel
-deadlocks. The dependency review used the
-[pkg/sftp API documentation](https://pkg.go.dev/github.com/pkg/sftp),
-[x/crypto/ssh API documentation](https://pkg.go.dev/golang.org/x/crypto/ssh),
-the [pkg/sftp v1.13.13 release](https://github.com/pkg/sftp/releases/tag/v1.13.13),
-the [SFTP v3 draft's rename semantics](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02#section-6.5),
-[pkg/sftp's v1.13.13 client rename implementation](https://github.com/pkg/sftp/blob/v1.13.13/client.go#L1015-L1045),
-[OpenSSH's standard rename handler and racy fallback](https://github.com/openssh/openssh-portable/blob/master/sftp-server.c#L1356-L1393),
-and the [Go vulnerability database](https://pkg.go.dev/vuln/GO-2026-7077).
+release at the time of writing. SSH uses the repository's existing
+`golang.org/x/crypto` v0.61.0. Dependency versions and known advisories change
+over time; check the Go vulnerability database and each library's release
+notes before relying on a specific version's security posture. The API
+behaviour described in this document was checked against the libraries'
+public documentation and source at the pinned versions.

@@ -213,8 +213,8 @@ projection was used and the result names the rule.
   shaping is limited, and this coverage range is part of the format
   contract. Text is flowed word by word (links, strikethrough lines, hanging
   indents); table cells render as plain text.
-- **XLSX** uses `github.com/xuri/excelize/v2` pinned at v2.11.1 (BSD-3-Clause;
-  v2.11.1 or later is required for the CVE-2026-107214 fix). Due diligence for
+- **XLSX** uses `github.com/xuri/excelize/v2` pinned at v2.11.1 (BSD-3-Clause).
+  Due diligence for
   all dependencies, including transitive licences, is in the plan notes.
 - **DOCX and PPTX** use bounded fixed-profile writers on `archive/zip` and
   `encoding/xml` — no dependency. DOCX writes a styles part (document

@@ -258,13 +258,19 @@ func WithLibrary(r LibraryReader) LoopOption {
 	return func(l *Loop) { l.library = r }
 }
 
-// MailSearcher searches received mail for the agent. The channel adapter is
-// the implementation; it decides which accounts the agent may read.
+// MailSearcher searches and reads received mail for the agent. The channel
+// adapter is the implementation; it decides which accounts the agent may read.
 type MailSearcher interface {
 	// MailSearchAvailable reports whether any account's mail can be searched.
 	MailSearchAvailable(ctx context.Context) bool
 	SearchMail(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error)
 	SearchMailItems(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error)
+	// ListMessages returns recent received messages across every account the
+	// agent may read, newest first.
+	ListMessages(ctx context.Context, limit int) (mailindex.MessageList, error)
+	// GetMessage returns one received message by id, but only when its account
+	// is one the agent may read.
+	GetMessage(ctx context.Context, id int64) (mailindex.MessageDetail, error)
 }
 
 // WithMailSearch adds the email area to the chat agent's search tool.

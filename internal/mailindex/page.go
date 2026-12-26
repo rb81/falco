@@ -34,3 +34,40 @@ type Page struct {
 	Untrusted  bool   `json:"untrusted"`
 	Notice     string `json:"notice"`
 }
+
+// MessageSummary is one row of the list_messages tool: enough to identify a
+// message without its body.
+type MessageSummary struct {
+	ID         int64  `json:"id"`
+	Account    string `json:"account"`
+	From       string `json:"from"`
+	Name       string `json:"name,omitempty"`
+	Subject    string `json:"subject"`
+	ReceivedAt string `json:"received_at"`
+	Role       string `json:"sender_role"`
+}
+
+// MessageList is the answer of the list_messages tool.
+type MessageList struct {
+	Messages  []MessageSummary `json:"messages"`
+	Untrusted bool             `json:"untrusted"`
+	Notice    string           `json:"notice"`
+}
+
+// MessageDetail is the answer of the get_message tool: one full message.
+type MessageDetail struct {
+	ID           int64  `json:"id"`
+	Account      string `json:"account"`
+	From         string `json:"from"`
+	Name         string `json:"name,omitempty"`
+	Subject      string `json:"subject"`
+	Body         string `json:"body"`
+	ThreadID     string `json:"thread_id,omitempty"`
+	CanReply     bool   `json:"can_reply"`
+	ReceivedAt   string `json:"received_at"`
+	SenderChecks string `json:"sender_checks"`
+	Role         string `json:"sender_role"`
+	RoleNote     string `json:"sender_rule"`
+	Untrusted    bool   `json:"untrusted"`
+	Notice       string `json:"notice"`
+}

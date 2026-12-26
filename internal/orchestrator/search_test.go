@@ -6,6 +6,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -53,6 +54,21 @@ func (f *fakeMailSearch) SearchMail(context.Context, string, int, int, string) (
 // SearchMailItems returns the same keyword-only fixture results.
 func (f *fakeMailSearch) SearchMailItems(ctx context.Context, query string, offset, limit int, mode string) (mailindex.Page, error) {
 	return f.SearchMail(ctx, query, offset, limit, mode)
+}
+
+// ListMessages returns a fixed two-message fixture.
+func (f *fakeMailSearch) ListMessages(context.Context, int) (mailindex.MessageList, error) {
+	return mailindex.MessageList{Messages: []mailindex.MessageSummary{
+		{ID: 7, Account: "test", From: "a@example.org", Subject: "Hello", ReceivedAt: "2026-01-01T00:00:00Z", Role: "unknown"},
+	}, Untrusted: true}, nil
+}
+
+// GetMessage returns a fixed message fixture.
+func (f *fakeMailSearch) GetMessage(_ context.Context, id int64) (mailindex.MessageDetail, error) {
+	if id != 7 {
+		return mailindex.MessageDetail{}, errors.New("there is no received message with that id")
+	}
+	return mailindex.MessageDetail{ID: 7, Account: "test", From: "a@example.org", Subject: "Hello", Body: "needle mail", ReceivedAt: "2026-01-01T00:00:00Z", Role: "unknown", Untrusted: true}, nil
 }
 
 // indexedResultSearch exercises the indexed gateway path without a model.

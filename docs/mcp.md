@@ -4,29 +4,25 @@ Code: `internal/mcpclient` (adapter) and `internal/bundled/mcp.js` (plugin).
 The plugin talks to a remote MCP server over Streamable HTTP. The adapter
 validates everything and connects it to the tool policy.
 
-## Verified facts
+## External observations
 
-Checked against live sources in December 2026; these external observations can
-change.
+The following were observed against live sources at the time of writing and
+can change without notice. Treat them as point-in-time notes, not guarantees;
+the plugin handles protocol negotiation and error mapping defensively
+regardless.
 
-- Latest MCP spec: **2026-07-28**
-  (<https://modelcontextprotocol.io/specification/latest>). Streamable HTTP is
-  stateless: no `initialize`, no session id. Each call is one POST with
-  `Accept: application/json, text/event-stream`, headers `MCP-Protocol-Version`
-  and `Mcp-Method` (plus `Mcp-Name` for `tools/call`), and protocol info in
-  `params._meta`. Replies are JSON or SSE.
-- Exa (<https://mcp.exa.ai/mcp>) does **not** support 2026-07-28. It answers
-  HTTP 400 "Unsupported protocol version" and supports 2025-11-25 and older.
-  Sources: <https://exa.ai/docs/get-started/exa-mcp>,
-  <https://github.com/exa-labs/exa-mcp-server>.
-- Exa works without an API key at a free rate limit (exact numbers not
-  published on the pages checked). Without a key it lists `web_search_exa` and
-  `web_fetch_exa` (both read-only). With a key header it also lists `agent_run`
-  and `agent_run_status`, which are billable. `web_search_advanced_exa` is
-  opt-in on Exa's side and was not tested.
-- The key goes in the `x-api-key` header. A bad key on `tools/call` returns
-  HTTP 200 with an `isError` result whose text contains `error (401)` or
-  `error (403)`; the plugin maps that to an auth error.
+- The plugin tries the newest MCP protocol version first and falls back to
+  older session-based protocols when a server rejects it (see *Version
+  handling* below).
+- Some MCP servers (for example Exa) may not support the newest protocol
+  version and answer with an "unsupported version" error; the fallback path
+  handles this.
+- Some servers work without an API key at a limited rate and list only
+  read-only tools; providing a key may unlock additional billable tools. The
+  exact behaviour depends on the server.
+- Authentication errors from a server may arrive as a JSON-RPC error result
+  inside an HTTP 200 response rather than as an HTTP error status; the plugin
+  maps these to an auth error.
 
 ## Version handling
 

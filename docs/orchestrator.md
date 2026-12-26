@@ -112,7 +112,12 @@ before its final answer.
 | `schedule_send` | `account_id`, typed `recipients`, `body`, optional `subject`, `attachments`, `title`, `time_zone` and `fold`, and required `local_time`; one-shot fixed channel send |
 | `timer_list` | `limit` |
 | `timer_cancel` | `id` |
-| `list_messages`, `get_message` | `limit`, `id` (per receive-capable channel account; accepted mail only, never quarantined; see [channels](channels.md#receiving)) |
+| `list_messages` | `limit` (1 to 50, default 20); recent received mail across every readable account, newest first; accepted mail only, never quarantined (see [channels](channels.md#receiving)) |
+| `get_message` | `id`; one received message by id, only when its account is readable by the agent; text is untrusted data |
+| `read_help` | `id`, optional `start`, `count` (1-based lines, at most 200); one bundled help file (a hit from search area `help`) |
+| `web_fetch` | `url`, optional `instance_id`; fetch and store a web page (every address needs owner approval first; see [reading](reading.md)) |
+| `web_read` | `id`, `start`, `count` (1 to 16 parts); read parts of a page stored by `web_fetch` |
+| `presentation_card` | `action` (`list`, `add`, `edit`, `delete`, `show`) plus fields; show a small data card in the chat (see [cards](cards.md)) |
 | `list_groups` | `limit` (1 to 50), optional `query`, `archived` (`active`, `archived`, `all`), `offset`; paged To-do groups, see [to-dos](todos.md) |
 | `add_group` | `name`, optional `description`; creates a group and shows its task-list card |
 | `edit_group` | `group_id`, optional `name`, `description`, `archived` (false restores), `updated_at` (stale guard) |

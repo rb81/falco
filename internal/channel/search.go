@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -149,8 +150,84 @@ func (c *Client) searchMail(ctx context.Context, query string, offset, limit int
 		hit.Excerpt = strings.ToValidUTF8(text, "")
 		page.Hits = append(page.Hits, hit)
 	}
-	if page.More {
-		page.NextOffset = offset + len(found.Hits)
+		if page.More {
+			page.NextOffset = offset + len(found.Hits)
+		}
+		return page, nil
+}
+
+// ListMessages returns recent received messages across every account the agent
+// may read, newest first. It applies the same account gate as mail search:
+// only accounts whose get_message tool is approved at the current access level.
+func (c *Client) ListMessages(ctx context.Context, limit int) (mailindex.MessageList, error) {
+	out := mailindex.MessageList{Messages: []mailindex.MessageSummary{}, Untrusted: true, Notice: mailindex.Notice}
+	if limit < 1 || limit > 50 {
+		limit = 20
 	}
-	return page, nil
+	accounts, err := c.searchableAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return out, err
+	}
+	type ranked struct {
+		summary mailindex.MessageSummary
+		id      int64
+	}
+	var all []ranked
+	for instanceID, name := range accounts {
+		msgs, err := c.store.ListReceived(ctx, instanceID, limit)
+		if err != nil {
+			continue
+		}
+		for _, m := range msgs {
+			s := mailindex.MessageSummary{ID: m.ID, Account: name, Subject: m.Subject, ReceivedAt: m.CreatedAt, Role: c.senderRole(ctx, m)}
+			if len(m.Recipients) > 0 {
+				s.From, s.Name = m.Recipients[0].Identifier, m.Recipients[0].Name
+			}
+			all = append(all, ranked{summary: s, id: m.ID})
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].id > all[j].id })
+	for i := 0; i < len(all) && i < limit; i++ {
+		out.Messages = append(out.Messages, all[i].summary)
+	}
+	return out, nil
+}
+
+// GetMessage returns one received message by id, but only when its account is
+// one the agent may read (the same gate as mail search). The message must also
+// pass the received-mail visibility rule (not held, sender not blocked).
+func (c *Client) GetMessage(ctx context.Context, id int64) (mailindex.MessageDetail, error) {
+	out := mailindex.MessageDetail{Untrusted: true, Notice: mailindex.Notice}
+	if id < 1 {
+		return out, errors.New("id must be a message number")
+	}
+	accounts, err := c.searchableAccounts(ctx)
+	if err != nil {
+		return out, err
+	}
+	m, err := c.store.GetReceivedMessage(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return out, errors.New("there is no received message with that id")
+	}
+	if err != nil {
+		return out, err
+	}
+	name, ok := accounts[m.InstanceID]
+	if !ok {
+		return out, errors.New("there is no received message with that id")
+	}
+	out.ID = m.ID
+	out.Account = name
+	out.Subject = m.Subject
+	out.Body = m.Body
+	out.ThreadID = m.ThreadID
+	out.CanReply = m.ProviderRef != ""
+	out.ReceivedAt = m.CreatedAt
+	out.SenderChecks = orUnknown(m.Auth)
+	out.Role = c.senderRole(ctx, m)
+	out.RoleNote = roleNote(out.Role)
+	if len(m.Recipients) > 0 {
+		out.From, out.Name = m.Recipients[0].Identifier, m.Recipients[0].Name
+	}
+	return out, nil
 }
