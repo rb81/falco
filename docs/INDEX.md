@@ -101,6 +101,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Chat Completions codec](chat-completions.md) | `internal/chatcompletions` is a pure JSON codec for the non-streaming OpenAI Chat Completions protocol. |
 | [Deleting a chat](chat-deletion.md) | Deleting a chat removes the chat and everything made in it. |
 | [Contacts](contacts.md) | The contact book is shared by every plugin that has been given access. |
+| [Running Falco in a container](containers.md) | `Containerfile` (repository root) builds a minimal image that the release workflow (`.github/workflows/releas… |
 | [Content](content.md) | Describes the content store: how searchable text is saved, chunked, searched and read. |
 | [Context pruning (`internal/ctxprune`)](ctxprune.md) | One shared strategy keeps model context inside the model's window for both the orchestrator and workers. |
 | [Design language](design-language.md) | The rules every screen of the web interface follows. |

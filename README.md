@@ -73,7 +73,9 @@ go run ./cmd/falco
 
 Then open <http://127.0.0.1:8484> in your browser.
 
-A Docker image is planned.
+A container image is published with each release (`ghcr.io/rb81/falco`,
+Podman and Docker) — see [docs/containers.md](docs/containers.md) for the
+registry facts and a reference Podman deployment.
 
 ### First-time setup
 

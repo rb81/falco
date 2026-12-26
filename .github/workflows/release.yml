@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
@@ -72,3 +73,21 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes
+
+      - name: Log in to the container registry
+        run: echo "${{ github.token }}" | docker login ghcr.io --username ${{ github.actor }} --password-stdin
+
+      - name: Build and push the container image
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${{ github.repository }}"
+          docker build -f Containerfile \
+            --build-arg VERSION="${GITHUB_REF_NAME}" \
+            -t "${image}:${GITHUB_REF_NAME}" \
+            -t "${image}:latest" .
+          docker push "${image}:${GITHUB_REF_NAME}"
+          docker push "${image}:latest"
+          # NOTE: packages published by Actions start PRIVATE. Flip the
+          # package to public once in the repo's Packages settings so
+          # anonymous pulls (podman pull ghcr.io/...) work — see
+          # docs/containers.md.

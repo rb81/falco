@@ -1,0 +1,11 @@
+# Files that must never enter a container build context: private local
+# notes, VCS data, build output and local databases. Both docker build and
+# podman build honor this file.
+.git
+.local
+.opencode
+/dist
+/falco
+*.db
+*.db-shm
+*.db-wal
