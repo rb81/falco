@@ -44,9 +44,9 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/instructions` | Package instructions stores editable agent text as data, separate from policy. | [instructions](instructions.md) |
 | `internal/library` | Package library is Falco's reference library: files the user adds once and the agent can later search and rea… | [library](library.md) |
 | `internal/mailindex` | Package mailindex keeps received mail in the content store so it can be searched by keyword and by meaning. | [mail-search](mail-search.md) |
-| `internal/mcpclient` | Package mcpclient is Falco's MCP adapter. | [cards](cards.md) |
+| `internal/mcpclient` | Package mcpclient is Falco's MCP adapter. | [cards](cards.md), [mcp](mcp.md) |
 | `internal/memory` | Package memory is the agent's deliberate memory bank: short notes the owner asked it to keep, or that it chos… | [memory](memory.md) |
-| `internal/nowctx` | Package nowctx builds the short "current date, time and place" note that is sent to the model with every requ… |  |
+| `internal/nowctx` | Package nowctx builds the short "current date, time and place" note that is sent to the model with every requ… | [now-context](now-context.md) |
 | `internal/orchestrator` | Package orchestrator exposes internal worker and result operations. | [orchestrator](orchestrator.md), [cards](cards.md), [help-center](help-center.md) |
 | `internal/pluginmeta` | Package pluginmeta parses and validates plugin metadata without running JavaScript. | [cards](cards.md) |
 | `internal/pluginpkg` | Package pluginpkg reads, checks and stages plugin packages that users add through the web page. | [cards](cards.md) |
@@ -55,7 +55,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/reading` | Package reading is Falco's web-reading adapter. | [reading](reading.md) |
 | `internal/records` | Package records is the plugin record store. |  |
 | `internal/recordsearch` | Package recordsearch lets the agent search the content fields of plugin records. |  |
-| `internal/redact` | Package redact replaces explicitly supplied secret values in bounded text. |  |
+| `internal/redact` | Package redact replaces explicitly supplied secret values in bounded text. | [redaction](redaction.md) |
 | `internal/refs` | Package refs lets the agent point at a stored item (a message, a file, a contact) instead of copying it into … | [refs](refs.md) |
 | `internal/results` | Package results stores bounded worker output. | [results](results.md) |
 | `internal/runner` | Package runner executes claimed workers using injected model and tool interfaces. | [runner](runner.md) |
@@ -65,8 +65,8 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/storage` | Package storage opens Falco's SQLite database and applies its schema migrations. | [storage](storage.md), [artifacts](artifacts.md), [cards](cards.md) |
 | `internal/timers` | Package timers is Falco's scheduling service. | [timers](timers.md) |
 | `internal/todos` | Package todos is Falco's personal to-do store: named groups of tasks with an owner label, status, priority, a… | [todos](todos.md) |
-| `internal/toolcallid` | Package toolcallid validates provider IDs and creates stable local IDs for legacy calls. |  |
-| `internal/tooldispatch` | Package tooldispatch authorizes worker tool calls against trusted bindings. |  |
+| `internal/toolcallid` | Package toolcallid validates provider IDs and creates stable local IDs for legacy calls. | [tool-call-ids](tool-call-ids.md) |
+| `internal/tooldispatch` | Package tooldispatch authorizes worker tool calls against trusted bindings. | [tool-dispatch](tool-dispatch.md) |
 | `internal/toolpolicy` | Package toolpolicy stores explicit approvals for exact external tool definitions. |  |
 | `internal/usage` | Package usage keeps a small ledger of the tokens each model call used, so the chat screen can show how full t… | [usage](usage.md) |
 | `internal/voice` | Package voice is Falco's voice adapter. | [voice](voice.md) |

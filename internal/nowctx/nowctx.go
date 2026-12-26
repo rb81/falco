@@ -1,6 +1,7 @@
 // Package nowctx builds the short "current date, time and place" note that is
 // sent to the model with every request. A model has no clock, so without this
 // it guesses the date and asks tools for the wrong period.
+// See docs/now-context.md.
 package nowctx
 
 import (

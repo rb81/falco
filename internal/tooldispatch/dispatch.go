@@ -1,4 +1,5 @@
 // Package tooldispatch authorizes worker tool calls against trusted bindings.
+// See docs/tool-dispatch.md.
 package tooldispatch
 
 import (

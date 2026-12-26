@@ -4,6 +4,7 @@
 //
 // Server data is untrusted. Nothing here approves a tool: only an explicit user
 // action through toolpolicy.Store does that.
+// See docs/mcp.md.
 package mcpclient
 
 import (

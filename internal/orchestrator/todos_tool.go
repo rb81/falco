@@ -1,4 +1,4 @@
-// This file runs the chat agent's eight To-dos tools (see docs/todos.md). To-dos
+// This file runs the chat agent's ten To-dos tools (see docs/todos.md). To-dos
 // are personal plans, not workers or timers, and a status is not proof that
 // external work happened. Only the chat orchestrator has these tools; workers
 // never see To-dos. Writes are direct and marked mutating. Delete means archive,

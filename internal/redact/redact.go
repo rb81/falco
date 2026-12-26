@@ -1,4 +1,5 @@
 // Package redact replaces explicitly supplied secret values in bounded text.
+// See docs/redaction.md.
 package redact
 
 import (

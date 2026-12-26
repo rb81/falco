@@ -1,4 +1,5 @@
 // Package toolcallid validates provider IDs and creates stable local IDs for legacy calls.
+// See docs/tool-call-ids.md.
 package toolcallid
 
 import (
