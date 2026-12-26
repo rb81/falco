@@ -40,6 +40,29 @@ capabilities within those rules. This keeps third-party code contained.
 
 ## Install
 
+### One command (macOS and Linux)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rb81/falco/main/install.sh | sh
+```
+
+This downloads the latest release for your computer, verifies its checksum,
+and installs `falco` to `~/.local/bin`. To update an existing installation,
+re-run it with `--upgrade`; on Linux, `--systemd` also enables auto-start:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rb81/falco/main/install.sh | sh -s -- --upgrade
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://github.com/rb81/falco/releases/latest/download/falco-windows-amd64.exe -OutFile "$env:USERPROFILE\falco.exe"
+```
+
+(On an ARM64 Windows device, use `falco-windows-arm64.exe` in the address.)
+Then run `falco.exe` from your user folder.
+
 ### From source (requires Go 1.26+)
 
 ```sh
@@ -50,8 +73,7 @@ go run ./cmd/falco
 
 Then open <http://127.0.0.1:8484> in your browser.
 
-Pre-built binaries, a one-command install script, Docker image and one-click
-cloud deploy are planned — see the project board for status.
+A Docker image is planned.
 
 ### First-time setup
 
