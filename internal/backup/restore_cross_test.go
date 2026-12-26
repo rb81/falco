@@ -39,7 +39,7 @@ func TestApplyStagedCrossDevice(t *testing.T) {
 	osRename = func(src, dst string) error { return syscall.EXDEV }
 	t.Cleanup(func() { osRename = real })
 
-	applied, err := ApplyStaged(dataDir, now)
+	applied, rollback, err := ApplyStaged(dataDir, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,17 +56,9 @@ func TestApplyStagedCrossDevice(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dataDir, "keys", "master.key")); err != nil {
 		t.Errorf("restored master key missing: %v", err)
 	}
-	// The rollback copy holds the previous data, copied across the boundary.
-	parent := filepath.Dir(dataDir)
-	entries, _ := os.ReadDir(parent)
-	var rollback string
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), filepath.Base(dataDir)+".pre-restore-") {
-			rollback = filepath.Join(parent, e.Name())
-		}
-	}
-	if rollback == "" {
-		t.Fatal("no rollback copy left behind")
+	// The rollback copy holds the previous data, inside the data directory.
+	if filepath.Dir(rollback) != filepath.Join(dataDir, rollbackDirName) {
+		t.Fatalf("rollback copy at %s, want inside %s", rollback, filepath.Join(dataDir, rollbackDirName))
 	}
 	old, err := os.ReadFile(filepath.Join(rollback, "falco.db"))
 	if err != nil {

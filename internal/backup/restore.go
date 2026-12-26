@@ -19,6 +19,12 @@ import (
 // staged restore.
 const stagingDirName = "restore-staging"
 
+// rollbackDirName is the directory inside the data directory that holds
+// rollback copies of previous data. It lives inside the data directory so the
+// swap never needs to write outside it: the parent of a mount-point data
+// directory is often not writable, and cross-filesystem moves are slow.
+const rollbackDirName = "restore-rollback"
+
 // applyingMarker is the file the swap writes into the staging area while it
 // runs, naming the rollback copy, the phase and the staged directory, so an
 // interrupted swap can be undone deterministically at the next start.
@@ -99,41 +105,44 @@ func (s *Service) StagedRestore() (string, bool) {
 }
 
 // ApplyStaged swaps a staged restore into place at startup, before the app
-// opens the data directory, and reports whether one was applied. The previous
-// data is kept as a sibling "<data>.pre-restore-<time>" rollback copy.
+// opens the data directory. It reports whether one was applied and, when it
+// was, the rollback copy holding the previous data.
 //
 // The swap moves the CONTENTS of the data directory, never the directory
-// itself: a data directory that is a mount point (a volume or an external
-// disk) cannot be renamed, and moving files across its boundary fails with a
-// cross-device error. Moves rename when both sides share a filesystem and
-// copy-then-delete when they do not.
+// itself, and the rollback copy lives inside the data directory
+// (restore-rollback/), so the swap never writes outside it: a data directory
+// that is a mount point cannot be renamed, its parent is often not writable,
+// and every move then stays on one filesystem. Moves rename within one
+// filesystem and copy-then-delete across boundaries (a nested mount inside
+// the data directory).
 //
 // A marker in the staging area names the rollback copy and the phase while
 // the swap runs, so an interrupted swap is undone deterministically at the
 // next start and the staged restore is put back whole for a deliberate retry.
-func ApplyStaged(dataDir string, now time.Time) (bool, error) {
+// Earlier rollback copies are left in place for the owner to delete by hand.
+func ApplyStaged(dataDir string, now time.Time) (bool, string, error) {
 	if dataDir == "" {
-		return false, fmt.Errorf("%w: data directory required", ErrInvalid)
+		return false, "", fmt.Errorf("%w: data directory required", ErrInvalid)
 	}
 	if _, err := os.Stat(dataDir); errors.Is(err, os.ErrNotExist) {
-		return false, restoreRollback(dataDir)
+		return false, "", restoreRollback(dataDir)
 	}
 	recovered, err := recoverInterrupted(dataDir)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if recovered {
 		// Start normally on the previous data; the staged restore waits for a
 		// deliberate retry rather than looping on every boot.
-		return false, nil
+		return false, "", nil
 	}
 	root := filepath.Join(dataDir, stagingDirName)
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return false, "", nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("backup: read staging area: %w", err)
+		return false, "", fmt.Errorf("backup: read staging area: %w", err)
 	}
 	var staged []string
 	for _, e := range entries {
@@ -142,65 +151,70 @@ func ApplyStaged(dataDir string, now time.Time) (bool, error) {
 		}
 	}
 	if len(staged) == 0 {
-		return false, nil
+		return false, "", nil
 	}
 	if len(staged) > 1 {
-		return false, fmt.Errorf("backup: %d staged restores in %s; remove all but one", len(staged), root)
+		return false, "", fmt.Errorf("backup: %d staged restores in %s; remove all but one", len(staged), root)
 	}
 	stagedPath := filepath.Join(root, staged[0])
 	if err := checkExtracted(stagedPath); err != nil {
-		return false, fmt.Errorf("backup: staged restore failed verification: %w", err)
+		return false, "", fmt.Errorf("backup: staged restore failed verification: %w", err)
 	}
-	if err := swapIn(dataDir, stagedPath, now); err != nil {
+	rollback, err := swapIn(dataDir, stagedPath, now)
+	if err != nil {
 		// Undo the half-done swap so this start and the next find the previous
 		// data whole; the marker drives the undo.
 		recovered, rerr := recoverInterrupted(dataDir)
 		if rerr != nil {
-			return false, fmt.Errorf("backup: %v (and the undo failed: %v)", err, rerr)
+			return false, "", fmt.Errorf("backup: %v (and the undo failed: %v)", err, rerr)
 		}
 		if recovered {
-			return false, fmt.Errorf("backup: %w: %v", ErrRestoreRecovered, err)
+			return false, "", fmt.Errorf("backup: %w: %v", ErrRestoreRecovered, err)
 		}
 		// The swap failed before anything moved; nothing to undo.
-		return false, fmt.Errorf("backup: %w", err)
+		return false, "", fmt.Errorf("backup: %w", err)
 	}
-	return true, nil
+	return true, rollback, nil
 }
 
 // swapIn moves the staged content into the data directory, keeping the
-// previous content in a sibling rollback copy. The marker lets
-// recoverInterrupted undo any interruption.
-func swapIn(dataDir, stagedPath string, now time.Time) error {
+// previous content in a rollback copy inside the data directory, and returns
+// that copy's path. The marker lets recoverInterrupted undo any interruption.
+func swapIn(dataDir, stagedPath string, now time.Time) (string, error) {
 	root := filepath.Join(dataDir, stagingDirName)
-	parent := filepath.Dir(dataDir)
-	rollback := uniqueSibling(parent, filepath.Base(dataDir)+".pre-restore-"+now.UTC().Format("20060102-150405"))
+	rollbackRoot := filepath.Join(dataDir, rollbackDirName)
+	if err := os.MkdirAll(rollbackRoot, 0o700); err != nil {
+		return "", fmt.Errorf("create rollback area: %w", err)
+	}
+	rollback := uniqueSibling(rollbackRoot, now.UTC().Format("20060102-150405"))
 	if err := os.Mkdir(rollback, 0o700); err != nil {
-		return fmt.Errorf("create rollback copy: %w", err)
+		return "", fmt.Errorf("create rollback copy: %w", err)
 	}
 	marker := filepath.Join(root, applyingMarker)
-	rollbackName := filepath.Base(rollback)
+	rollbackRel := filepath.Join(rollbackDirName, filepath.Base(rollback))
 	stagedName := filepath.Base(stagedPath)
-	// Phase 1: set the current data aside into the rollback copy.
-	if err := writeMarker(marker, rollbackName, phaseSettingAside, stagedName); err != nil {
-		return fmt.Errorf("write apply marker: %w", err)
+	// Phase 1: set the current data aside into the rollback copy, leaving the
+	// staging area and earlier rollback copies where they are.
+	if err := writeMarker(marker, rollbackRel, phaseSettingAside, stagedName); err != nil {
+		return "", fmt.Errorf("write apply marker: %w", err)
 	}
-	if err := moveChildren(dataDir, rollback, stagingDirName); err != nil {
-		return fmt.Errorf("set aside current data: %w", err)
+	if err := moveChildren(dataDir, rollback, stagingDirName, rollbackDirName); err != nil {
+		return "", fmt.Errorf("set aside current data: %w", err)
 	}
 	// Phase 2: move the staged content in. Both sides are inside the data
 	// directory, so these are renames on one filesystem.
-	if err := writeMarker(marker, rollbackName, phaseApplying, stagedName); err != nil {
-		return fmt.Errorf("write apply marker: %w", err)
+	if err := writeMarker(marker, rollbackRel, phaseApplying, stagedName); err != nil {
+		return "", fmt.Errorf("write apply marker: %w", err)
 	}
-	if err := moveChildren(stagedPath, dataDir, ""); err != nil {
-		return fmt.Errorf("apply staged restore: %w", err)
+	if err := moveChildren(stagedPath, dataDir); err != nil {
+		return "", fmt.Errorf("apply staged restore: %w", err)
 	}
 	_ = os.RemoveAll(stagedPath)
 	_ = os.Remove(marker)
 	if entries, err := os.ReadDir(root); err == nil && len(entries) == 0 {
 		_ = os.Remove(root)
 	}
-	return nil
+	return rollback, nil
 }
 
 // recoverInterrupted undoes a swap that was interrupted mid-way, using the
@@ -220,7 +234,7 @@ func recoverInterrupted(dataDir string) (bool, error) {
 	if len(parts) != 3 {
 		return false, fmt.Errorf("backup: apply marker %s is unreadable; resolve the swap by hand", marker)
 	}
-	rollback := filepath.Join(filepath.Dir(dataDir), parts[0])
+	rollback := filepath.Join(dataDir, parts[0])
 	stagedPath := filepath.Join(root, parts[2])
 	if _, err := os.Stat(rollback); err != nil {
 		return false, fmt.Errorf("backup: interrupted restore: rollback copy %s is missing; resolve by hand", rollback)
@@ -234,16 +248,16 @@ func recoverInterrupted(dataDir string) (bool, error) {
 			return false, fmt.Errorf("backup: undo set-aside: %w", err)
 		}
 	case phaseApplying:
-		// New content was moving in. Move it back into the staged directory
-		// (same filesystem, so these are renames), then move the old content
-		// back from the rollback copy.
+		// New content was moving in. Move it back into the staged directory,
+		// then move the old content back from the rollback copy. The staging
+		// area and the rollback area itself stay where they are.
 		if _, err := os.Stat(stagedPath); err != nil {
 			return false, fmt.Errorf("backup: interrupted restore: staged directory %s is missing; resolve by hand", stagedPath)
 		}
-		if err := moveChildren(dataDir, stagedPath, stagingDirName); err != nil {
+		if err := moveChildren(dataDir, stagedPath, stagingDirName, rollbackDirName); err != nil {
 			return false, fmt.Errorf("backup: undo apply: %w", err)
 		}
-		if err := moveChildren(rollback, dataDir, ""); err != nil {
+		if err := moveChildren(rollback, dataDir); err != nil {
 			return false, fmt.Errorf("backup: undo set-aside: %w", err)
 		}
 	default:
@@ -263,8 +277,8 @@ func recoverInterrupted(dataDir string) (bool, error) {
 var osRename = os.Rename
 
 // movePath moves src to dst, renaming when both share a filesystem and
-// copying then deleting when the rename crosses one (a data directory on its
-// own filesystem, such as a mounted volume).
+// copying then deleting when the rename crosses one (a nested mount inside
+// the data directory).
 func movePath(src, dst string) error {
 	if err := osRename(src, dst); err == nil {
 		return nil
@@ -274,15 +288,22 @@ func movePath(src, dst string) error {
 	return copyThenRemove(src, dst)
 }
 
-// moveChildren moves every child of src into dst, skipping the named child
-// (the staging area stays put while the rest of the data directory moves).
-func moveChildren(src, dst, skip string) error {
+// moveChildren moves every child of src into dst, skipping the named children
+// (the staging and rollback areas stay put while the data directory moves).
+func moveChildren(src, dst string, skip ...string) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if e.Name() == skip {
+		skipped := false
+		for _, s := range skip {
+			if e.Name() == s {
+				skipped = true
+				break
+			}
+		}
+		if skipped {
 			continue
 		}
 		if err := movePath(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
@@ -371,9 +392,9 @@ func copyFile(src, dst string, mode os.FileMode) error {
 
 // writeMarker records the rollback copy, phase and staged directory so an
 // interrupted swap can be undone; the rename makes the write atomic.
-func writeMarker(path, rollbackName, phase, stagedName string) error {
+func writeMarker(path, rollbackRel, phase, stagedName string) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(rollbackName+" "+phase+" "+stagedName), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte(rollbackRel+" "+phase+" "+stagedName), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -394,10 +415,10 @@ func uniqueSibling(parent, name string) string {
 	}
 }
 
-// restoreRollback moves the single rollback copy back into place when the data
-// directory is missing (an interrupted swap of an older version that renamed
-// the whole directory). Zero or several copies are left for the owner to
-// resolve by hand.
+// restoreRollback moves the single sibling rollback copy back into place when
+// the data directory is missing (an interrupted swap of an older version that
+// kept rollback copies next to the data directory). Zero or several copies are
+// left for the owner to resolve by hand.
 func restoreRollback(dataDir string) error {
 	parent := filepath.Dir(dataDir)
 	base := filepath.Base(dataDir)

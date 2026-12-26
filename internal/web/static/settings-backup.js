@@ -108,7 +108,7 @@ function stagedNotice(name) {
   return h("div", { class: "notice info", role: "status" },
     h("strong", {}, "A restore is staged."),
     h("p", {}, "Restart Falco to apply it" + (name ? " (" + name + ")" : "") +
-      ". Your current data is kept as a rollback copy next to the data directory, so nothing is lost either way."),
+      ". Your current data is kept as a rollback copy in the restore-rollback folder inside the data directory, so nothing is lost either way."),
     h("div", { class: "row" }, button("Restart now", () => restartFalco("The staged restore is applied when Falco restarts."), "primary")));
 }
 
@@ -122,7 +122,7 @@ function restoreDialog(b) {
     const pass = input("password", "", { autocomplete: "off" });
     const stage = h("button", { type: "submit", class: "btn primary" }, "Stage restore");
     const form = h("form", { class: "dialog-body" },
-      h("p", {}, "Archive from " + new Date(b.created).toLocaleString() + ". The restore is applied when Falco restarts; your current data is kept as a rollback copy next to the data directory, so nothing is lost either way."),
+      h("p", {}, "Archive from " + new Date(b.created).toLocaleString() + ". The restore is applied when Falco restarts; your current data is kept as a rollback copy in the restore-rollback folder inside the data directory, so nothing is lost either way."),
       out,
       field("Passphrase", pass, { help: "The passphrase this archive was created with." }),
       dialogFoot(button("Cancel", () => done(false), "ghost"), stage));
@@ -148,7 +148,7 @@ function uploadDialog() {
     const pass = input("password", "", { autocomplete: "off" });
     const stage = h("button", { type: "submit", class: "btn primary" }, "Stage restore");
     const form = h("form", { class: "dialog-body" },
-      h("p", {}, "Upload an archive to recover this installation from it. The restore is applied when Falco restarts; your current data is kept as a rollback copy next to the data directory."),
+      h("p", {}, "Upload an archive to recover this installation from it. The restore is applied when Falco restarts; your current data is kept as a rollback copy in the restore-rollback folder inside the data directory."),
       out,
       field("Archive file", file),
       field("Passphrase", pass, { help: "The passphrase the archive was created with." }),

@@ -2,12 +2,15 @@ package backup
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"falco/internal/storage"
 )
 
 // stageArchive creates a one-time archive and stages it, returning the
@@ -45,7 +48,7 @@ func TestStageAndApply(t *testing.T) {
 		t.Fatalf("StagedRestore = %q, %v", got, ok)
 	}
 	dataDir := filepath.Dir(svc.Dir())
-	applied, err := ApplyStaged(dataDir, now)
+	applied, rollback, err := ApplyStaged(dataDir, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,20 +72,10 @@ func TestStageAndApply(t *testing.T) {
 		t.Error("restored database contains the post-archive marker table")
 	}
 
-	// The previous data directory survives as a rollback copy with the marker.
-	parent := filepath.Dir(dataDir)
-	entries, err := os.ReadDir(parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rollback string
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), filepath.Base(dataDir)+".pre-restore-") {
-			rollback = filepath.Join(parent, e.Name())
-		}
-	}
-	if rollback == "" {
-		t.Fatal("no rollback copy left behind")
+	// The previous data survives as a rollback copy inside the data directory,
+	// at the path ApplyStaged returned.
+	if filepath.Dir(rollback) != filepath.Join(dataDir, rollbackDirName) {
+		t.Errorf("rollback copy at %s, want inside %s", rollback, filepath.Join(dataDir, rollbackDirName))
 	}
 	old, err := os.ReadFile(filepath.Join(rollback, "falco.db"))
 	if err != nil {
@@ -152,7 +145,7 @@ func TestStageBadArchiveKeepsPrevious(t *testing.T) {
 func TestApplyStagedNone(t *testing.T) {
 	svc := testService(t)
 	dataDir := filepath.Dir(svc.Dir())
-	applied, err := ApplyStaged(dataDir, time.Now())
+	applied, _, err := ApplyStaged(dataDir, time.Now())
 	if err != nil || applied {
 		t.Errorf("ApplyStaged with nothing staged = %v, %v", applied, err)
 	}
@@ -172,7 +165,7 @@ func TestApplyStagedRefusesInvalid(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bogus, "keys", "master.key"), make([]byte, masterKeyLen), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplyStaged(dataDir, time.Now()); err == nil {
+	if _, _, err := ApplyStaged(dataDir, time.Now()); err == nil {
 		t.Fatal("ApplyStaged accepted an invalid staged restore")
 	}
 	// The live data directory is untouched.
@@ -190,7 +183,7 @@ func TestApplyStagedRefusesMultiple(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := ApplyStaged(dataDir, time.Now()); err == nil {
+	if _, _, err := ApplyStaged(dataDir, time.Now()); err == nil {
 		t.Fatal("ApplyStaged accepted two staged restores")
 	}
 }
@@ -207,7 +200,7 @@ func TestApplyStagedRecoversRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rollback, "falco.db"), []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := ApplyStaged(dataDir, time.Now())
+	applied, _, err := ApplyStaged(dataDir, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,13 +216,13 @@ func TestApplyStagedRecoversRollback(t *testing.T) {
 }
 
 // writeApplyMarker writes the marker file an interrupted swap leaves behind.
-func writeApplyMarker(t *testing.T, dataDir, rollbackName, phase, stagedName string) {
+func writeApplyMarker(t *testing.T, dataDir, rollbackRel, phase, stagedName string) {
 	t.Helper()
 	root := filepath.Join(dataDir, stagingDirName)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, applyingMarker), []byte(rollbackName+" "+phase+" "+stagedName), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, applyingMarker), []byte(rollbackRel+" "+phase+" "+stagedName), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -239,17 +232,18 @@ func writeApplyMarker(t *testing.T, dataDir, rollbackName, phase, stagedName str
 // interrupted (partial in the rollback, original still in place), the rest
 // untouched. Recovery must restore the originals and drop the partial.
 func TestApplyStagedRecoversSettingAside(t *testing.T) {
-	parent := t.TempDir()
-	dataDir := filepath.Join(parent, "falco")
-	rollback := filepath.Join(parent, "falco.pre-restore-20261226-090600")
+	dataDir := t.TempDir()
 	stagedName := "20261226-090557"
+	tsName := "20261226-090600"
+	rollback := filepath.Join(dataDir, rollbackDirName, tsName)
 	stagedPath := filepath.Join(dataDir, stagingDirName, stagedName)
-	for _, dir := range []string{dataDir, rollback, filepath.Join(stagedPath, "keys"), filepath.Join(rollback, "keys")} {
+	for _, dir := range []string{rollback, filepath.Join(rollback, "keys"), filepath.Join(stagedPath, "keys")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// The original still in place; its interrupted partial copy in rollback.
+	// Note dataDir/keys does not exist: it already moved out cleanly.
 	if err := os.WriteFile(filepath.Join(dataDir, "falco.db"), []byte("old-full"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -270,9 +264,9 @@ func TestApplyStagedRecoversSettingAside(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stagedPath, "keys", "master.key"), make([]byte, masterKeyLen), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeApplyMarker(t, dataDir, filepath.Base(rollback), phaseSettingAside, stagedName)
+	writeApplyMarker(t, dataDir, filepath.Join(rollbackDirName, tsName), phaseSettingAside, stagedName)
 
-	applied, err := ApplyStaged(dataDir, time.Now())
+	applied, _, err := ApplyStaged(dataDir, time.Now())
 	if err != nil || applied {
 		t.Fatalf("ApplyStaged after interruption = %v, %v; want nil, false", applied, err)
 	}
@@ -300,14 +294,15 @@ func TestApplyStagedRecoversSettingAside(t *testing.T) {
 // TestApplyStagedRecoversApplying covers an interruption while the staged
 // content was moving in: the old data fully set aside, one new child already
 // moved into the data directory, the rest still staged. Recovery must put the
-// new child back into the staged directory and the old data back in place.
+// new child back into the staged directory and the old data back in place,
+// without disturbing the rollback area itself.
 func TestApplyStagedRecoversApplying(t *testing.T) {
-	parent := t.TempDir()
-	dataDir := filepath.Join(parent, "falco")
-	rollback := filepath.Join(parent, "falco.pre-restore-20261226-090600")
+	dataDir := t.TempDir()
 	stagedName := "20261226-090557"
+	tsName := "20261226-090600"
+	rollback := filepath.Join(dataDir, rollbackDirName, tsName)
 	stagedPath := filepath.Join(dataDir, stagingDirName, stagedName)
-	for _, dir := range []string{dataDir, rollback, filepath.Join(stagedPath, "keys"), filepath.Join(rollback, "keys")} {
+	for _, dir := range []string{rollback, filepath.Join(rollback, "keys"), filepath.Join(stagedPath, "keys")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -326,9 +321,9 @@ func TestApplyStagedRecoversApplying(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stagedPath, "keys", "master.key"), make([]byte, masterKeyLen), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeApplyMarker(t, dataDir, filepath.Base(rollback), phaseApplying, stagedName)
+	writeApplyMarker(t, dataDir, filepath.Join(rollbackDirName, tsName), phaseApplying, stagedName)
 
-	applied, err := ApplyStaged(dataDir, time.Now())
+	applied, _, err := ApplyStaged(dataDir, time.Now())
 	if err != nil || applied {
 		t.Fatalf("ApplyStaged after interruption = %v, %v; want nil, false", applied, err)
 	}
@@ -365,7 +360,7 @@ func TestApplyStagedFailureUndoesSwap(t *testing.T) {
 	osRename = func(src, dst string) error { return errors.New("simulated disk failure") }
 	t.Cleanup(func() { osRename = real })
 
-	applied, err := ApplyStaged(dataDir, now)
+	applied, _, err := ApplyStaged(dataDir, now)
 	if !errors.Is(err, ErrRestoreRecovered) {
 		t.Fatalf("ApplyStaged error = %v, want ErrRestoreRecovered", err)
 	}
@@ -378,13 +373,7 @@ func TestApplyStagedFailureUndoesSwap(t *testing.T) {
 	if _, ok := svc.StagedRestore(); !ok {
 		t.Error("staged restore lost after the failed swap")
 	}
-	parent := filepath.Dir(dataDir)
-	entries, _ := os.ReadDir(parent)
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), filepath.Base(dataDir)+".pre-restore-") {
-			t.Errorf("rollback copy left behind: %s", e.Name())
-		}
-	}
+	assertNoRollbackLeftovers(t, dataDir)
 	if _, err := os.Stat(filepath.Join(dataDir, stagingDirName, applyingMarker)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("marker left behind: %v", err)
 	}
@@ -413,7 +402,7 @@ func TestApplyStagedFailureMidApply(t *testing.T) {
 	}
 	t.Cleanup(func() { osRename = real })
 
-	applied, err := ApplyStaged(dataDir, now)
+	applied, _, err := ApplyStaged(dataDir, now)
 	if !errors.Is(err, ErrRestoreRecovered) {
 		t.Fatalf("ApplyStaged error = %v, want ErrRestoreRecovered", err)
 	}
@@ -429,11 +418,111 @@ func TestApplyStagedFailureMidApply(t *testing.T) {
 	if _, ok := svc.StagedRestore(); !ok {
 		t.Error("staged restore lost after the failed swap")
 	}
-	parent := filepath.Dir(dataDir)
-	entries, _ := os.ReadDir(parent)
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), filepath.Base(dataDir)+".pre-restore-") {
+	assertNoRollbackLeftovers(t, dataDir)
+}
+
+// assertNoRollbackLeftovers checks no rollback copy or marker survived.
+func assertNoRollbackLeftovers(t *testing.T, dataDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(dataDir, rollbackDirName))
+	if err == nil {
+		for _, e := range entries {
 			t.Errorf("rollback copy left behind: %s", e.Name())
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("read rollback area: %v", err)
+	}
+}
+
+// TestApplyStagedParentNotWritable: the data directory's parent is not
+// writable (a mount point at a root-owned path), and the swap must still
+// succeed because it never writes outside the data directory.
+func TestApplyStagedParentNotWritable(t *testing.T) {
+	parent := t.TempDir()
+	dataDir := filepath.Join(parent, "falco")
+	keys := filepath.Join(dataDir, "keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, masterKeyLen)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keys, "master.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.Open(context.Background(), filepath.Join(dataDir, "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(db, dataDir)
+	svc.Options = fastOptions
+	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	const pass = "correct horse battery staple"
+	stageArchive(t, svc, pass, now)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(parent, 0o700) }()
+
+	applied, rollback, err := ApplyStaged(dataDir, now)
+	if err != nil {
+		t.Fatalf("ApplyStaged with read-only parent: %v", err)
+	}
+	if !applied {
+		t.Fatal("restore did not apply with a read-only parent")
+	}
+	if filepath.Dir(rollback) != filepath.Join(dataDir, rollbackDirName) {
+		t.Errorf("rollback at %s, want inside the data directory", rollback)
+	}
+	if _, err := os.Stat(filepath.Join(rollback, "falco.db")); err != nil {
+		t.Errorf("rollback copy missing its database: %v", err)
+	}
+}
+
+// TestApplyStagedKeepsEarlierRollbacks: a second restore must leave the first
+// rollback copy in place (the rollback area is skipped when setting data
+// aside), not nest or delete it.
+func TestApplyStagedKeepsEarlierRollbacks(t *testing.T) {
+	svc := testService(t)
+	now := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+	const pass = "correct horse battery staple"
+	dataDir := filepath.Dir(svc.Dir())
+
+	stageArchive(t, svc, pass, now)
+	applied, first, err := ApplyStaged(dataDir, now)
+	if err != nil || !applied {
+		t.Fatalf("first apply = %v, %v", applied, err)
+	}
+	// New live data appears, then a second restore is staged and applied.
+	if err := os.WriteFile(filepath.Join(dataDir, "gen2.txt"), []byte("gen2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.Create(context.Background(), true, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Stage(filepath.Join(svc.Dir(), info.Name), pass, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	applied, second, err := ApplyStaged(dataDir, now.Add(time.Minute))
+	if err != nil || !applied {
+		t.Fatalf("second apply = %v, %v", applied, err)
+	}
+	if first == second {
+		t.Fatal("two applies produced the same rollback copy")
+	}
+	// The first rollback copy is still there, untouched.
+	if data, err := os.ReadFile(filepath.Join(first, "falco.db")); err != nil {
+		t.Errorf("first rollback copy lost: %v", err)
+	} else if len(data) == 0 {
+		t.Error("first rollback copy is empty")
+	}
+	// The second holds the data that was live between the two restores.
+	if data, err := os.ReadFile(filepath.Join(second, "gen2.txt")); err != nil || string(data) != "gen2" {
+		t.Errorf("second rollback copy = %q, %v; want gen2.txt", data, err)
 	}
 }

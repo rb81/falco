@@ -144,18 +144,21 @@ above stage a stored archive or an uploaded one; the Backup page shows a
 notice while a restore waits.
 
 `ApplyStaged` runs in `cmd/falco` before the data directory is opened. It
-re-checks the staged copy, moves the current data into a sibling
-`<data>.pre-restore-<time>` rollback copy, and moves the staged content into
-the data directory. The swap moves the data directory's *contents*, never the
-directory itself, so it works when the data directory is a mount point (a
-volume or an external disk): moves rename within one filesystem and
-copy-then-delete across filesystem boundaries. A marker file in the staging
-area names the rollback copy and the swap phase while the swap runs, so an
-interrupted swap is undone deterministically at the next start and the staged
-restore is put back whole; a swap that fails is undone immediately and
-reported, and startup continues on the previous data with the staged restore
-still waiting. A staged copy that fails verification is refused and left for
-the owner. Restoring an older archive into a newer binary is safe — migrations
-run forward; the existing schema check refuses the reverse. The staged notice
-on the Backup page offers a **Restart now** button that restarts the process
+re-checks the staged copy, moves the current data into a rollback copy at
+`<data>/restore-rollback/<time>`, and moves the staged content into the data
+directory. The swap moves the data directory's *contents*, never the directory
+itself, and never writes outside the data directory: the rollback copy lives
+inside it, so a mount-point data directory works even when its parent is not
+writable. All moves stay on the data directory's filesystem (renames; the
+copy-then-delete fallback only covers a nested mount inside it). A marker file
+in the staging area names the rollback copy and the swap phase while the swap
+runs, so an interrupted swap is undone deterministically at the next start and
+the staged restore is put back whole; a swap that fails is undone immediately
+and reported, and startup continues on the previous data with the staged
+restore still waiting. Earlier rollback copies are preserved untouched and
+skipped by later swaps — delete them by hand when you no longer need them. A
+staged copy that fails verification is refused and left for the owner.
+Restoring an older archive into a newer binary is safe — migrations run
+forward; the existing schema check refuses the reverse. The staged notice on
+the Backup page offers a **Restart now** button that restarts the process
 from the UI (see [web](web.md)), so applying a restore needs no terminal.
