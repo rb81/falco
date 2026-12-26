@@ -35,6 +35,7 @@ async function advancedTab(box) {
   else settingsLoadError("the safety limits", errMsg(limits));
   parts.push(cardTemplatesSection(templates));
   parts.push(await leftoverCard());
+  parts.push(restartCard());
   fill(box, h("div", { class: "stack-lg" }, parts));
 }
 
@@ -189,4 +190,14 @@ async function leftoverCard() {
   return card({ title: "Data from deleted chats",
     help: "Older versions kept a chat's background tasks, summaries, thoughts and markers when the chat was deleted. This clean-up removes what is left; plugin records stay, unlinked.",
     body: out, foot: [btn, h("span", { class: "spacer" })] });
+}
+
+// restartCard builds the card that restarts Falco from the UI — the same flow
+// the staged-restore notice uses — for owners who want a fresh start (for
+// example after replacing the binary) without a terminal.
+function restartCard() {
+  return card({ title: "Restart Falco",
+    help: "Restarts the Falco process from here. Running work gets a short grace period; a staged restore, if one waits, is applied during startup, and this page reloads when Falco is back.",
+    body: h("p", { class: "hint" }, "If the process cannot restart itself, the page says how to start it again."),
+    foot: [button("Restart Falco", () => restartFalco("Falco stops and starts itself again; a staged restore, if one waits, is applied at startup."), "ghost")] });
 }

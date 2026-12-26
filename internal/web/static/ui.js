@@ -181,6 +181,46 @@ function relTime(iso) {
   return new Date(t).toLocaleDateString();
 }
 
+// reloadPage reloads the app; kept as its own name so tests can stub it.
+function reloadPage() { location.reload(); }
+
+// restartFalco asks the owner to confirm, posts the restart request and then
+// watches /api/status until a NEW process answers — its "started" time changes
+// — or the session is gone (an applied restore invalidates it), then reloads.
+// The old process keeps answering while it drains, so only a changed started
+// time (or a 401) means the restart actually happened. If no new process
+// answers within the deadline, the page says how to start Falco again.
+// opts carries pollMs and deadlineMs; tests shrink them.
+async function restartFalco(reason, opts) {
+  opts = opts || {};
+  const pollMs = opts.pollMs || 400, deadlineMs = opts.deadlineMs || 45000;
+  if (!await confirmDialog("Restart Falco", (reason ? reason + " " : "") + "Running work gets a short grace period; then Falco stops and starts itself again.", "Restart now", false)) return;
+  const before = await api("GET", "/api/status");
+  const seen = before.ok ? before.data.started : "";
+  if (!seen) { toast(before.ok ? "Could not read the server state." : errMsg(before), "bad"); return; }
+  const r = await api("POST", "/api/restart", {});
+  if (!r.ok) { toast(errMsg(r), "bad"); return; }
+  fill(document.body, emptyState("retry", "Falco is restarting…", "This page reloads when Falco is back."));
+  const deadline = Date.now() + deadlineMs;
+  for (;;) {
+    await new Promise((res) => setTimeout(res, pollMs));
+    if (Date.now() > deadline) {
+      fill(document.body, emptyState("alert", "Falco did not come back", "Start it the way you usually do — the same command or icon as today — then reload this page."));
+      return;
+    }
+    let res = null;
+    try { res = await fetch("/api/status", { headers: { "X-Falco-Request": "1" }, credentials: "same-origin" }); } catch (e) { continue; }
+    // A 401 means the new process is up but the session did not survive (an
+    // applied restore brings an older database); the reload sends the owner
+    // to log in.
+    if (res.status === 401) { reloadPage(); return; }
+    if (!res.ok) continue;
+    let data = {};
+    try { data = await res.json(); } catch (e) { continue; }
+    if (data.started && data.started !== seen) { reloadPage(); return; }
+  }
+}
+
 // slugify turns a display name into a provider or server id.
 function slugify(name) {
   const s = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);

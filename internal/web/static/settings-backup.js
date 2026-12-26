@@ -102,12 +102,14 @@ async function uploadRestore(fd) {
   }
 }
 
-// stagedNotice tells the owner a restore is waiting for the next start.
+// stagedNotice tells the owner a restore is waiting for the next start, with
+// a one-click restart that applies it.
 function stagedNotice(name) {
   return h("div", { class: "notice info", role: "status" },
     h("strong", {}, "A restore is staged."),
     h("p", {}, "Restart Falco to apply it" + (name ? " (" + name + ")" : "") +
-      ". Your current data is kept as a rollback copy next to the data directory, so nothing is lost either way."));
+      ". Your current data is kept as a rollback copy next to the data directory, so nothing is lost either way."),
+    h("div", { class: "row" }, button("Restart now", () => restartFalco("The staged restore is applied when Falco restarts."), "primary")));
 }
 
 // restoreDialog asks for one stored archive's passphrase and stages its

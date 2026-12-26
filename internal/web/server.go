@@ -126,6 +126,9 @@ type Deps struct {
 	Usage *usage.Store
 	// Backups is optional; without it the backup endpoints return 501.
 	Backups *backup.Service
+	// Restart is optional; without it the restart endpoint returns 501. It
+	// asks the process to shut down gracefully and start itself again.
+	Restart func()
 	// Autopilot is optional; without it the chat has no autopilot switch.
 	Autopilot *autopilot.Store
 	// Embed is the search index (optional; without it its settings page is empty).
@@ -189,6 +192,9 @@ type Server struct {
 	tests         chan struct{}
 	fileTransfers chan struct{}
 	reviewKey     [32]byte
+	// started is when this process began serving; the UI compares it across a
+	// restart to know the new process is the one answering.
+	started time.Time
 	// staging holds reviewed plugin uploads until the user decides.
 	staging *pluginpkg.Staging
 }
@@ -213,6 +219,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 		hosts: map[string]bool{}, authHandler: ah,
 		streams: make(chan struct{}, maxStreams), tests: make(chan struct{}, maxConcurrentTests),
 		fileTransfers: make(chan struct{}, 2),
+		started:       time.Now(),
 		staging:       pluginpkg.NewStaging(uploadTTL, uploadMax),
 	}
 	if _, err := rand.Read(s.reviewKey[:]); err != nil {
@@ -280,6 +287,7 @@ func (s *Server) routes() http.Handler {
 	s.refRoutes(api)
 	s.usageRoutes(api)
 	s.backupRoutes(api)
+	s.restartRoutes(api)
 	s.notifyRoutes(api)
 	s.voiceRoutes(api)
 	api.HandleFunc("GET /api/status", s.status)

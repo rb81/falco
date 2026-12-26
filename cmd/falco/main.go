@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,6 +24,13 @@ import (
 // main parses flags and exits with a non-zero status on failure.
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, errRestartExit) {
+			// A restart was requested from the UI but this process could not
+			// re-exec itself; the restart exit code lets a supervisor start it
+			// again, and the web UI tells the owner to start it manually.
+			fmt.Fprintln(os.Stderr, "falco: restart requested; exiting with the restart code so it can be started again")
+			os.Exit(restartExitCode)
+		}
 		fmt.Fprintln(os.Stderr, "falco:", err)
 		os.Exit(1)
 	}
@@ -68,6 +76,10 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// restartRequested is set by the web layer's restart endpoint; once the
+	// graceful shutdown finishes, the process re-execs itself so a staged
+	// restore (or a newer binary) takes effect without a terminal.
+	var restartRequested atomic.Bool
 	// A staged restore is swapped in before the data directory is opened; the
 	// previous data is kept as a rollback copy next to it.
 	applied, err := backup.ApplyStaged(*data, time.Now())
@@ -77,7 +89,8 @@ func run(args []string) error {
 	if applied {
 		fmt.Fprintf(os.Stderr, "falco: staged restore applied; previous data kept as a rollback copy\n")
 	}
-	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA})
+	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA,
+		Restart: func() { restartRequested.Store(true); stop() }})
 	if err != nil {
 		return err
 	}
@@ -87,5 +100,14 @@ func run(args []string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "falco: listening on %s\n", *origin)
-	return a.Run(ctx, ln, *cert, *key)
+	runErr := a.Run(ctx, ln, *cert, *key)
+	if restartRequested.Load() {
+		// The UI asked for a restart. Close explicitly — a re-exec skips
+		// deferred calls, and the new image must not inherit open files or
+		// locks. Close is idempotent, so the deferred call above is a no-op
+		// when restartSelf returns an error.
+		_ = a.Close()
+		return restartSelf()
+	}
+	return runErr
 }

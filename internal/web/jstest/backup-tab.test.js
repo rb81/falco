@@ -206,6 +206,7 @@ const menuItem = (re) => [...w.document.querySelectorAll("[role=menuitem]")].fin
   must(restores.length === 1 && restores[0].includes("correct horse battery staple"), "restore was not posted once with the passphrase: " + sent.join(" | "));
   must(!w.document.querySelector("dialog"), "restore dialog did not close after staging");
   must(box.textContent.includes("A restore is staged"), "the staged notice did not appear: " + box.textContent);
+  must([...box.querySelectorAll("button")].some((b) => b.textContent === "Restart now"), "the staged notice has no Restart now button: " + box.textContent);
 
   // The upload dialog refuses a missing file, then stages an upload.
   restoreState = { staged: false, name: "" };

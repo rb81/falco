@@ -24,6 +24,16 @@ On first visit the page asks for an administrator password (15 characters or
 more). Setup works once; later visits show the login form.
 Stop with Ctrl+C: new requests stop, running work gets a short grace period.
 
+The UI can also restart the process itself (`POST /api/restart`, session and
+CSRF like every mutation; buttons on the staged-restore notice and in
+Settings > Advanced). After the graceful shutdown the process re-execs itself
+on Linux — same pid, same arguments — so startup runs again and applies any
+staged restore; `GET /api/status` carries a `started` timestamp the page
+watches to know the new process is up. Off-Linux, or if the re-exec fails, the
+process exits with status 75 so a supervisor (a systemd user unit or wrapper
+script) can start it again, and the page tells the owner to start Falco the
+way they usually do.
+
 ## Security model
 
 - Loopback by default. A non-loopback address is refused without TLS and an

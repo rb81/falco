@@ -484,6 +484,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, map[string]any{
 		"workers": counts, "active_tasks": active, "active_by_chat": byChat, "review": map[string]int{"held": held, "quarantined": quarantined, "contact_changes": contactChanges, "library_deletes": libraryDeletes, "calendar_invites": calendarInvites, "memory_pending": memoryPending, "reading_requests": readingRequests}, "results": map[string]int64{"count": resCount, "bytes": resBytes},
 		"orchestrator_configured": orchErr == nil, "worker_configured": workerErr == nil,
+		// started identifies this process; the UI watches it across a restart.
+		"started": s.started.UTC().Format(time.RFC3339),
 	})
 }
 

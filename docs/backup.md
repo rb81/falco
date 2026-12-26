@@ -150,4 +150,6 @@ content into place. If the swap is interrupted (the data directory missing
 with exactly one rollback copy beside it), the next start moves the rollback
 copy back. A staged copy that fails verification is refused and left for the
 owner. Restoring an older archive into a newer binary is safe — migrations run
-forward; the existing schema check refuses the reverse.
+forward; the existing schema check refuses the reverse. The staged notice on
+the Backup page offers a **Restart now** button that restarts the process from
+the UI (see [web](web.md)), so applying a restore needs no terminal.
