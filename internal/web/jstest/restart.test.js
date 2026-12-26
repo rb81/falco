@@ -2,7 +2,8 @@
 // restarting view, the poll that reloads only when a NEW process answers
 // (changed "started" time, or a 401 when an applied restore invalidated the
 // session), the did-not-come-back fallback, and the Restart buttons on the
-// staged-restore notice and the Advanced page. It needs the jsdom package;
+// staged-restore notice and the Advanced page, which also shows the running
+// binary's version from GET /api/version. It needs the jsdom package;
 // without it the test prints "skipped" and passes.
 "use strict";
 const fs = require("fs"), path = require("path"), vm = require("vm");
@@ -33,6 +34,7 @@ w.api = async (m, p, b) => {
   if (m === "GET" && p === "/api/status") return { ok: true, status: 200, data: { started: OLD } };
   if (m === "POST" && p === "/api/restart") return { ok: true, status: 200, data: { restarting: true } };
   if (p === "/api/card-templates") return { ok: true, status: 200, data: { templates: [] } };
+  if (p === "/api/version") return { ok: true, status: 200, data: { version: "1.2.3" } };
   if (p === "/api/settings/runtime") return { ok: false, status: 500, data: { error: "limits down" } };
   if (p === "/api/deletions/leftover") return { ok: true, status: 200, data: { chats: 0 } };
   return { ok: false, status: 404, data: { error: "not found" } };
@@ -61,10 +63,12 @@ const posts = () => sent.filter((s) => s === "POST /api/restart").length;
   must(w.document.body.textContent.includes("Falco is restarting"), "the restarting view did not show: " + w.document.body.textContent);
   must(reloads === 1, "the page did not reload when the new process answered, reloads = " + reloads);
 
-  // The Advanced page carries the same flow in its own card.
+  // The Advanced page carries the same flow in its own card, next to the
+  // running binary's version from GET /api/version.
   fetchMode = "changed"; fetches = 0; reloads = 0; sent.length = 0;
   const box2 = freshBox();
   await w.advancedTab(box2);
+  must(/Version\s*1\.2\.3/.test(box2.textContent), "the Advanced page does not show the version: " + box2.textContent);
   const advBtn = [...box2.querySelectorAll("button")].find((b) => b.textContent === "Restart Falco");
   must(advBtn, "the Advanced page has no Restart Falco button: " + box2.textContent);
   advBtn.click();

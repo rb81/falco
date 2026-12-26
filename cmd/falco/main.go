@@ -21,6 +21,11 @@ import (
 	"falco/internal/web"
 )
 
+// version is the release version of the binary, stamped at build time with
+// -ldflags "-X main.version=vX.Y.Z"; development builds report "dev". The web
+// layer reports it through GET /api/version and the Settings page shows it.
+var version = "dev"
+
 // main parses flags and exits with a non-zero status on failure.
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -92,7 +97,7 @@ func run(args []string) error {
 	} else if applied {
 		fmt.Fprintf(os.Stderr, "falco: staged restore applied; previous data kept at %s\n", rollback)
 	}
-	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA,
+	a, err := app.New(ctx, app.Options{DataDir: *data, Origin: *origin, EmbedServer: *embedServer, EmbedServerSHA256: *embedSHA, Version: version,
 		Restart: func() { restartRequested.Store(true); stop() }})
 	if err != nil {
 		return err

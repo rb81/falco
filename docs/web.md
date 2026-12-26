@@ -21,6 +21,12 @@ go run ./cmd/falco -data ~/falco-data   # choose the data directory
 | `-tls-cert`, `-tls-key` | TLS files. Required when not on loopback. |
 | `-embed-server`, `-embed-server-sha256` | Serve a pre-built embedded web UI instead of the built-in one; the SHA-256 pin must match. |
 
+The binary carries a release version stamped at build time
+(`go build -ldflags "-X main.version=vX.Y.Z"`); development builds report
+`dev`. `GET /api/version` reports it and Settings > Advanced shows it in the
+Restart card, where a later update check will compare it against the newest
+release.
+
 On first visit the page asks for an administrator password (15 characters or
 more). Setup works once; later visits show the login form.
 Stop with Ctrl+C: new requests stop, running work gets a short grace period.
@@ -200,6 +206,9 @@ interface alone does not establish or enforce an endpoint grant.
   live as `thoughts` SSE events during the run. See
   [orchestrator](orchestrator.md#agent-thoughts).
 - Auth: `auth/setup`, `auth/login`, `auth/logout`, `auth/session`, `auth/state`.
+- Version: `GET version` returns `{"version": ...}`, the release version
+  stamped into the binary at build time (`dev` for development builds);
+  Settings > Advanced shows it in the Restart card.
 - Model info: `GET model-info?model=` (context size and price per million
   tokens, matched by name from the reference model list, plus `features` — tools,
   structured output, reasoning, images — when the list states them, and

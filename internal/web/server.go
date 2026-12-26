@@ -77,6 +77,9 @@ type Config struct {
 	// HTTP is accepted only for loopback; anything else needs HTTPS served by
 	// this process (see internal/auth).
 	Origin string
+	// Version is the release version of the running binary, stamped at build
+	// time ("dev" for development builds); GET /api/version reports it.
+	Version string
 	// MaxBodyBytes bounds request bodies; zero means DefaultMaxBodyBytes.
 	MaxBodyBytes int64
 }
@@ -288,6 +291,7 @@ func (s *Server) routes() http.Handler {
 	s.usageRoutes(api)
 	s.backupRoutes(api)
 	s.restartRoutes(api)
+	s.versionRoutes(api)
 	s.notifyRoutes(api)
 	s.voiceRoutes(api)
 	api.HandleFunc("GET /api/status", s.status)

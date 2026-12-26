@@ -78,6 +78,10 @@ type Options struct {
 	// binary, embeddings stay idle and search uses keywords only.
 	EmbedServer       string
 	EmbedServerSHA256 string
+	// Version is the release version of the running binary, stamped at build
+	// time by cmd/falco ("dev" for development builds). The web layer reports
+	// it through GET /api/version.
+	Version string
 	// HTTPClient overrides the MCP egress transport (tests only).
 	HTTPClient pluginrt.HTTPTransport
 	// ProviderOptions are extra inference client options (tests only).
@@ -588,7 +592,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	a.deletions = deletion.New(db, a.Loop, a.Hub.ClearError)
 	a.Backups = backup.New(db, o.DataDir)
-	srv, err := web.New(web.Config{Origin: o.Origin}, web.Deps{
+	srv, err := web.New(web.Config{Origin: o.Origin, Version: o.Version}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway, Reading: a.reading,
 		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups, Restart: o.Restart,

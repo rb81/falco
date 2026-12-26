@@ -21,13 +21,14 @@ const LIMIT_GROUPS = [
 ];
 
 // advancedTab edits the numeric runtime limits, grouped by purpose inside one
-// card whose foot holds the single save, lists the saved card templates and
-// offers the clean-up of data from deleted chats. The limits share one form
+// card whose foot holds the single save, lists the saved card templates,
+// offers the clean-up of data from deleted chats, and shows the running
+// binary's version next to the restart action. The limits share one form
 // (the server saves all limits in one transaction and accepts no partial
 // update). Each section loads on its own, so one failed request never blanks
 // the others.
 async function advancedTab(box) {
-  const [limits, templates] = await Promise.all([api("GET", "/api/settings/runtime"), api("GET", "/api/card-templates")]);
+  const [limits, templates, version] = await Promise.all([api("GET", "/api/settings/runtime"), api("GET", "/api/card-templates"), api("GET", "/api/version")]);
   // Each failed load reports into the page's single error slot; the sections
   // that loaded still render (docs/design-language.md, "Load failures").
   const parts = [];
@@ -35,7 +36,7 @@ async function advancedTab(box) {
   else settingsLoadError("the safety limits", errMsg(limits));
   parts.push(cardTemplatesSection(templates));
   parts.push(await leftoverCard());
-  parts.push(restartCard());
+  parts.push(restartCard(version));
   fill(box, h("div", { class: "stack-lg" }, parts));
 }
 
@@ -194,10 +195,16 @@ async function leftoverCard() {
 
 // restartCard builds the card that restarts Falco from the UI — the same flow
 // the staged-restore notice uses — for owners who want a fresh start (for
-// example after replacing the binary) without a terminal.
-function restartCard() {
+// example after replacing the binary) without a terminal. It also shows the
+// running binary's version, stamped at build time and reported by
+// GET /api/version; a failed fetch reports into the page's single error slot
+// and leaves the fact out, like the other sections.
+function restartCard(v) {
+  const facts = [];
+  if (v.ok && v.data && v.data.version) facts.push(settingsFacts([["Version", v.data.version]]));
+  else if (!v.ok) settingsLoadError("the version", errMsg(v));
   return card({ title: "Restart Falco",
     help: "Restarts the Falco process from here. Running work gets a short grace period; a staged restore, if one waits, is applied during startup, and this page reloads when Falco is back.",
-    body: h("p", { class: "hint" }, "If the process cannot restart itself, the page says how to start it again."),
+    body: [...facts, h("p", { class: "hint" }, "If the process cannot restart itself, the page says how to start it again.")],
     foot: [button("Restart Falco", () => restartFalco("Falco stops and starts itself again; a staged restore, if one waits, is applied at startup."), "ghost")] });
 }
