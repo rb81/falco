@@ -83,6 +83,9 @@ Volume=falco-data.volume:/data
 
 [Service]
 Restart=always
+
+[Install]
+WantedBy=default.target
 ```
 
 `falco-data.volume`:
@@ -104,6 +107,9 @@ Volume=%h/.config/falco/Caddyfile:/etc/caddy/Caddyfile:ro,Z
 
 [Service]
 Restart=always
+
+[Install]
+WantedBy=default.target
 ```
 
 `~/.config/falco/Caddyfile` — forwards to Falco on pod loopback:
@@ -122,8 +128,13 @@ systemctl --user start falco-pod.service falco.service proxy.service
 # open http://127.0.0.1:8484 in your browser
 ```
 
-(Check generated unit names with `systemctl --user list-unit-files | grep
-falco`; enable the units instead of starting them to auto-start at boot.)
+Do **not** run `systemctl --user enable` on these units: Quadlet generates
+them in a transient directory, and enable refuses with "transient or
+generated". Auto-start at login comes from the `[Install] WantedBy=
+default.target` sections above — the generator links the units into
+`default.target` at every `daemon-reload`. Re-run `daemon-reload` after any
+edit to a Quadlet file, and check generated unit names with
+`systemctl --user list-unit-files | grep falco`.
 
 ### Why this is secure
 
