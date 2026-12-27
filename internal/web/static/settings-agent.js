@@ -51,7 +51,36 @@ async function agentTab(box) {
     agentName = name.value.trim() || "Falco";
     toast("Saved. New chats and replies use it now.");
   });
-  box.replaceChildren(form, await thoughtsCard());
+  box.replaceChildren(form, await thoughtsCard(), await backOfficeCard());
+}
+
+// backOfficeCard is the switch for showing the Back Office workspace in the
+// chat list. It saves as soon as the switch moves, like the thinking switch.
+async function backOfficeCard() {
+  const wrap = h("div", {});
+  // draw fetches the setting and rebuilds the card; a failure clears the card
+  // and reports into the page's single error slot.
+  const draw = async () => {
+    const r0 = await api("GET", "/api/settings/back-office");
+    if (!r0.ok) { wrap.replaceChildren(); settingsLoadError("the Back Office setting", errMsg(r0)); return; }
+    const out = slotEl();
+    const sw = switchEl("Show the Back Office workspace", !!r0.data.show, async (next) => {
+      const r = await api("PUT", "/api/settings/back-office", { show: next });
+      if (!r.ok) { failIn(out, errMsg(r)); return false; }
+      setSlot(out);
+      toast(next ? "The Back Office workspace is shown in the sidebar." : "The Back Office workspace is hidden from the sidebar.");
+      await Convs.load();
+      return true;
+    }, ["Hidden", "Shown"]);
+    wrap.replaceChildren(card({ title: "Back Office",
+      body: [out,
+        settingRow("Show the Back Office workspace", null, sw.el,
+          "Back Office is the agent's own workspace: inbound messages, timers and other triggers each open a fresh chat there. Hidden, those chats stay out of the sidebar; the agent keeps working in them."),
+        h("p", { class: "hint" }, "The workspace cannot be renamed or deleted. Writing in one of its chats moves that chat to the global list, where it is kept.")],
+    }));
+  };
+  await draw();
+  return wrap;
 }
 
 // thoughtsCard is the switch for showing the agent's thoughts in the chat and

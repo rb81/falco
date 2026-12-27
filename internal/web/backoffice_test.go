@@ -1,0 +1,197 @@
+// Tests for the Back Office web handlers: the conversation listing shows
+// event-only working chats inside the Back Office workspace and hides them
+// elsewhere and while the workspace is hidden, the visibility setting reads
+// and saves, and the system-owned workspace refuses user edits.
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"falco/internal/inbox"
+	"falco/internal/redact"
+	"falco/internal/storage"
+	"falco/internal/workspaces"
+)
+
+// backOfficeServer builds a server over a fresh database with the stores the
+// Back Office handlers need. The conversation_seen table is created here,
+// like the running web server creates it, because the listing joins it.
+func backOfficeServer(t *testing.T) (*Server, context.Context) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := storage.Open(ctx, t.TempDir()+"/web.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS conversation_seen (
+		conversation_id TEXT PRIMARY KEY,
+		turn_id INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	red, err := redact.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Server{d: Deps{DB: db, Workspaces: workspaces.New(db), Redactor: func() *redact.Redactor { return red }}}, ctx
+}
+
+// systemWorkspaceID returns the id of the seeded Back Office workspace.
+func systemWorkspaceID(t *testing.T, s *Server) string {
+	t.Helper()
+	var id string
+	if err := s.d.DB.QueryRow(`SELECT id FROM workspaces WHERE system = 1`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// eventChat creates a conversation holding one event message in the given
+// workspace ("" for none).
+func eventChat(t *testing.T, s *Server, ctx context.Context, workspaceID string) string {
+	t.Helper()
+	id, err := inbox.CreateConversation(ctx, s.d.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspaceID != "" {
+		if _, err := s.d.DB.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, workspaceID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := inbox.SendEvent(ctx, s.d.DB, id, "[Channel] something happened"); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// listConversationIDs runs the listing handler and returns the listed ids.
+func listConversationIDs(t *testing.T, s *Server) map[string]bool {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.listConversations(rec, httptest.NewRequest("GET", "/api/conversations", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Conversations []struct {
+			ID string `json:"id"`
+		} `json:"conversations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, c := range out.Conversations {
+		ids[c.ID] = true
+	}
+	return ids
+}
+
+// TestListConversationsBackOffice checks the listing rules for event-only
+// working chats: shown in the Back Office workspace, hidden elsewhere, and
+// hidden while the workspace is hidden.
+func TestListConversationsBackOffice(t *testing.T) {
+	s, ctx := backOfficeServer(t)
+	boID := systemWorkspaceID(t, s)
+	inBO := eventChat(t, s, ctx, boID)
+	loose := eventChat(t, s, ctx, "")
+	userWS, err := s.d.Workspaces.Create(ctx, "Mine", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inUser := eventChat(t, s, ctx, userWS.ID)
+
+	ids := listConversationIDs(t, s)
+	if !ids[inBO] {
+		t.Error("Back Office working chat is not listed")
+	}
+	if ids[loose] || ids[inUser] {
+		t.Error("event-only chat outside the Back Office is listed")
+	}
+
+	if err := s.d.Workspaces.SetHidden(ctx, boID, true); err != nil {
+		t.Fatal(err)
+	}
+	if ids := listConversationIDs(t, s); ids[inBO] {
+		t.Error("chat of a hidden workspace is listed")
+	}
+}
+
+// TestBackOfficeVisibilitySetting checks the setting reads and saves, and
+// answers 404 when the database has no system workspace.
+func TestBackOfficeVisibilitySetting(t *testing.T) {
+	s, ctx := backOfficeServer(t)
+	boID := systemWorkspaceID(t, s)
+
+	rec := httptest.NewRecorder()
+	s.getBackOffice(rec, httptest.NewRequest("GET", "/api/settings/back-office", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"show":true`) {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	put := httptest.NewRequest("PUT", "/api/settings/back-office", strings.NewReader(`{"show":false}`))
+	put.Header.Set("Content-Type", "application/json")
+	s.putBackOffice(rec, put)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	if bo, err := s.d.Workspaces.Get(ctx, boID); err != nil || !bo.Hidden {
+		t.Fatalf("hidden flag: %+v %v", bo, err)
+	}
+	rec = httptest.NewRecorder()
+	s.getBackOffice(rec, httptest.NewRequest("GET", "/api/settings/back-office", nil))
+	if !strings.Contains(rec.Body.String(), `"show":false`) {
+		t.Fatalf("get after put: %s", rec.Body.String())
+	}
+
+	// Without a system workspace the setting has nothing to describe.
+	if _, err := s.d.DB.Exec(`DELETE FROM workspaces WHERE system = 1`); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	s.getBackOffice(rec, httptest.NewRequest("GET", "/api/settings/back-office", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("get without system workspace: %d", rec.Code)
+	}
+}
+
+// TestSystemWorkspaceGuards checks the workspace handlers refuse to rename,
+// edit or delete the system-owned workspace and say so in the list.
+func TestSystemWorkspaceGuards(t *testing.T) {
+	s, ctx := backOfficeServer(t)
+	boID := systemWorkspaceID(t, s)
+
+	rec := httptest.NewRecorder()
+	rename := httptest.NewRequest("PUT", "/api/workspaces/"+boID, strings.NewReader(`{"name":"Renamed"}`))
+	rename.Header.Set("Content-Type", "application/json")
+	rename.SetPathValue("id", boID)
+	s.updateWorkspace(rec, rename)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("rename: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	del := httptest.NewRequest("DELETE", "/api/workspaces/"+boID, nil)
+	del.SetPathValue("id", boID)
+	s.deleteWorkspace(rec, del)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	// The workspace is unchanged and flagged in the list.
+	bo, err := s.d.Workspaces.Get(ctx, boID)
+	if err != nil || bo.Name == "Renamed" || !bo.System {
+		t.Fatalf("workspace after refused edits: %+v %v", bo, err)
+	}
+	rec = httptest.NewRecorder()
+	s.listWorkspaces(rec, httptest.NewRequest("GET", "/api/workspaces", nil))
+	if !strings.Contains(rec.Body.String(), `"system":true`) {
+		t.Fatalf("list does not flag the system workspace: %s", rec.Body.String())
+	}
+}

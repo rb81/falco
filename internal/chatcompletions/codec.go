@@ -54,6 +54,10 @@ const (
 	maxToolSchemaBytes           = 16 << 10
 )
 
+// maxWorkspaceIdentity bounds the core-written note naming the chat's
+// workspace; it is one short line by construction.
+const maxWorkspaceIdentity = 512
+
 var (
 	// ErrInvalidRequest reports a request that does not match the internal contracts.
 	ErrInvalidRequest = errors.New("invalid chat-completions request")
@@ -271,6 +275,10 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		strings.ContainsRune(request.WorkspaceInstructions, '\x00') {
 		return nil, requestError(ErrInvalidRequest, "workspace instructions exceed their text limits")
 	}
+	if !validText(request.WorkspaceIdentity, maxWorkspaceIdentity) ||
+		strings.ContainsRune(request.WorkspaceIdentity, '\x00') {
+		return nil, requestError(ErrInvalidRequest, "workspace identity exceeds its text limit")
+	}
 	if !validText(request.WorkspaceLibraryContext, maxConversationContextBytes) ||
 		strings.ContainsRune(request.WorkspaceLibraryContext, '\x00') {
 		return nil, requestError(ErrInvalidRequest, "workspace Library context exceeds its text limit")
@@ -306,6 +314,11 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.WorkspaceInstructions != "" {
 		body.Messages = append(body.Messages, textMessage("user", "workspace_instructions", request.WorkspaceInstructions))
 	}
+	// The workspace identity is written by the core, so it keeps the
+	// developer role like the other core notes.
+	if request.WorkspaceIdentity != "" {
+		body.Messages = append(body.Messages, textMessage("developer", "workspace", request.WorkspaceIdentity))
+	}
 	if request.WorkspaceLibraryContext != "" {
 		body.Messages = append(body.Messages, textMessage("user", "workspace_library_context", request.WorkspaceLibraryContext))
 	}
@@ -327,7 +340,7 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		body.Messages = append(body.Messages, textMessage("developer", "notice", request.Notice))
 	}
 	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
-		len(request.WorkspaceInstructions) + len(request.WorkspaceLibraryContext) +
+		len(request.WorkspaceInstructions) + len(request.WorkspaceIdentity) + len(request.WorkspaceLibraryContext) +
 		len(request.VoiceInstructions) + len(request.AutopilotInstructions) + len(request.MemorySuggestions)
 	if request.WorkspaceLibraryContext != "" {
 		totalBytes += len("workspace_library_context")

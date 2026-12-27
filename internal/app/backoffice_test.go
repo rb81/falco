@@ -1,0 +1,337 @@
+// Tests for the Back Office pathway through the running app: a trigger opens
+// a fresh chat in the system-owned workspace, an accepted inbound message is
+// linked to its chat, the workspace refuses user edits, the listing shows
+// Back Office working chats (unless hidden), a user reply promotes the chat
+// to the global list, and the prune sweeper deletes only old unpublished
+// unconnected Back Office chats.
+package app
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"falco/internal/inbox"
+)
+
+// backOfficeID returns the id of the seeded system-owned workspace.
+func backOfficeID(t *testing.T, s *started) string {
+	t.Helper()
+	var id string
+	if err := s.app.DB.QueryRow(`SELECT id FROM workspaces WHERE system = 1`).Scan(&id); err != nil {
+		t.Fatalf("back office workspace: %v", err)
+	}
+	return id
+}
+
+// newEventChat creates a conversation holding one event message, in the given
+// workspace ("" for none), without waking the agent.
+func newEventChat(t *testing.T, s *started, workspaceID, text string) string {
+	t.Helper()
+	ctx := context.Background()
+	id, err := inbox.CreateConversation(ctx, s.app.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspaceID != "" {
+		if _, err := s.app.DB.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, workspaceID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := inbox.SendEvent(ctx, s.app.DB, id, text); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// conversationWorkspace returns the workspace id of a chat, "" for none.
+func conversationWorkspace(t *testing.T, s *started, id string) string {
+	t.Helper()
+	var workspace string
+	if err := s.app.DB.QueryRow(`SELECT COALESCE(workspace_id, '') FROM conversations WHERE id = ?`, id).Scan(&workspace); err != nil {
+		t.Fatalf("read chat workspace: %v", err)
+	}
+	return workspace
+}
+
+// listedChats returns the ids GET /api/conversations lists.
+func listedChats(t *testing.T, c *client) map[string]bool {
+	t.Helper()
+	var list struct {
+		Conversations []struct {
+			ID string `json:"id"`
+		} `json:"conversations"`
+	}
+	decode(t, c.must(http.StatusOK, "GET", "/api/conversations", nil), &list)
+	out := map[string]bool{}
+	for _, conv := range list.Conversations {
+		out[conv.ID] = true
+	}
+	return out
+}
+
+// TestBackOfficeTrigger checks a trigger opens a fresh chat in the Back Office
+// workspace with its event, and that an accepted inbound message is linked to
+// its chat through channel_messages.conversation_id.
+func TestBackOfficeTrigger(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	ctx := context.Background()
+	boID := backOfficeID(t, s)
+
+	// An accepted inbound message waits in the log, not yet linked to a chat.
+	res, err := s.app.DB.Exec(`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
+		VALUES ('p', 'i', 'in', 'received', '[]', '', 'body', '[]', '', '', 'in-key-1', '', '', '', 0, '', 'now', 'now')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgID, _ := res.LastInsertId()
+
+	if err := s.app.notifyInbound(ctx, "Message from eve@example.com", "[Channel] A new message arrived.", msgID); err != nil {
+		t.Fatalf("notifyInbound: %v", err)
+	}
+	// The chat exists in the Back Office workspace with the given title, and
+	// the message points at it.
+	var chatID, title, workspace string
+	if err := s.app.DB.QueryRow(`SELECT id, title, COALESCE(workspace_id, '') FROM conversations WHERE id = (
+		SELECT conversation_id FROM channel_messages WHERE id = ?)`, msgID).Scan(&chatID, &title, &workspace); err != nil {
+		t.Fatalf("linked chat: %v", err)
+	}
+	if workspace != boID || title != "Message from eve@example.com" {
+		t.Fatalf("linked chat workspace %q title %q", workspace, title)
+	}
+	var events int
+	if err := s.app.DB.QueryRow(`SELECT count(*) FROM inbox_messages WHERE conversation_id = ? AND event = 1 AND content LIKE '%A new message arrived%'`, chatID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("event message: %d %v", events, err)
+	}
+
+	// A second trigger (no message) opens its own fresh chat, not a shared one.
+	otherID, err := s.app.trigger(ctx, "Timer fired", "[Timer] Stand up.", 0)
+	if err != nil {
+		t.Fatalf("trigger: %v", err)
+	}
+	if otherID == chatID {
+		t.Fatal("two triggers shared one chat")
+	}
+	if got := conversationWorkspace(t, s, otherID); got != boID {
+		t.Fatalf("trigger chat workspace: %q", got)
+	}
+}
+
+// TestBackOfficeListing checks the listing rules: an event-only working chat
+// shows inside the Back Office workspace, stays hidden anywhere else, and
+// disappears when the workspace is hidden.
+func TestBackOfficeListing(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	boID := backOfficeID(t, s)
+
+	inBO := newEventChat(t, s, boID, "[Channel] working chat")
+	loose := newEventChat(t, s, "", "[Channel] loose event chat")
+	var userWS struct {
+		ID string `json:"id"`
+	}
+	decode(t, c.must(http.StatusCreated, "POST", "/api/workspaces", map[string]string{"name": "Mine"}), &userWS)
+	inUser := newEventChat(t, s, userWS.ID, "[Channel] user workspace event chat")
+
+	listed := listedChats(t, c)
+	if !listed[inBO] {
+		t.Fatal("Back Office working chat is not listed")
+	}
+	if listed[loose] || listed[inUser] {
+		t.Fatal("event-only chat outside the Back Office is listed")
+	}
+
+	// The hide toggle removes the workspace's chats from the listing but
+	// keeps the workspace itself, flagged, in the workspace list.
+	c.must(http.StatusOK, "PUT", "/api/settings/back-office", map[string]bool{"show": false})
+	var setting struct {
+		Show bool `json:"show"`
+	}
+	decode(t, c.must(http.StatusOK, "GET", "/api/settings/back-office", nil), &setting)
+	if setting.Show {
+		t.Fatal("back office setting did not save")
+	}
+	if listedChats(t, c)[inBO] {
+		t.Fatal("hidden Back Office chat is still listed")
+	}
+	var wsList struct {
+		Workspaces []struct {
+			ID     string `json:"id"`
+			System bool   `json:"system"`
+			Hidden bool   `json:"hidden"`
+		} `json:"workspaces"`
+	}
+	decode(t, c.must(http.StatusOK, "GET", "/api/workspaces", nil), &wsList)
+	var found bool
+	for _, w := range wsList.Workspaces {
+		if w.ID == boID {
+			found = true
+			if !w.System || !w.Hidden {
+				t.Fatalf("back office flags: %+v", w)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("hidden Back Office workspace missing from the workspace list")
+	}
+
+	// Showing it again brings the working chats back.
+	c.must(http.StatusOK, "PUT", "/api/settings/back-office", map[string]bool{"show": true})
+	if !listedChats(t, c)[inBO] {
+		t.Fatal("shown Back Office chat is not listed")
+	}
+}
+
+// TestBackOfficePromotion checks a user message in a Back Office chat moves
+// the chat to the global list, and leaves other chats where they are.
+func TestBackOfficePromotion(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	boID := backOfficeID(t, s)
+
+	inBO := newEventChat(t, s, boID, "[Channel] working chat")
+	c.must(http.StatusAccepted, "POST", "/api/conversations/"+inBO+"/messages", map[string]string{"content": "tell me more"})
+	if got := conversationWorkspace(t, s, inBO); got != "" {
+		t.Fatalf("replied chat still in workspace %q", got)
+	}
+
+	// A chat in a user's own workspace is not promoted anywhere.
+	var userWS struct {
+		ID string `json:"id"`
+	}
+	decode(t, c.must(http.StatusCreated, "POST", "/api/workspaces", map[string]string{"name": "Mine"}), &userWS)
+	inUser := newEventChat(t, s, userWS.ID, "[Channel] user workspace event chat")
+	c.must(http.StatusAccepted, "POST", "/api/conversations/"+inUser+"/messages", map[string]string{"content": "hello"})
+	if got := conversationWorkspace(t, s, inUser); got != userWS.ID {
+		t.Fatalf("user workspace chat moved to %q", got)
+	}
+}
+
+// TestBackOfficeWorkspaceProtected checks the system-owned workspace refuses
+// renames, edits, deletion and chats moved into it by hand, while still being
+// readable.
+func TestBackOfficeWorkspaceProtected(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	boID := backOfficeID(t, s)
+
+	// It reads normally, with its notice text and the system flag.
+	var bo struct {
+		ID           string  `json:"id"`
+		Name         string  `json:"name"`
+		Instructions *string `json:"instructions"`
+		System       bool    `json:"system"`
+	}
+	decode(t, c.must(http.StatusOK, "GET", "/api/workspaces/"+boID, nil), &bo)
+	if !bo.System || bo.Instructions == nil || !strings.Contains(*bo.Instructions, "owned by Falco") {
+		t.Fatalf("back office read: %+v", bo)
+	}
+
+	// Renaming, editing and deleting are refused.
+	c.must(http.StatusForbidden, "PUT", "/api/workspaces/"+boID, map[string]string{"name": "Renamed"})
+	c.must(http.StatusForbidden, "PUT", "/api/workspaces/"+boID, map[string]string{"instructions": "edited"})
+	c.must(http.StatusForbidden, "DELETE", "/api/workspaces/"+boID, nil)
+
+	// Chats cannot be moved into it by hand, one or many, nor started in it.
+	plain := newEventChat(t, s, "", "[Channel] loose event chat")
+	c.must(http.StatusForbidden, "PUT", "/api/conversations/"+plain+"/workspace", map[string]any{"workspace_id": boID})
+	c.must(http.StatusForbidden, "POST", "/api/conversations/bulk/move", map[string]any{"ids": []string{plain}, "workspace_id": boID})
+	c.must(http.StatusForbidden, "POST", "/api/conversations", map[string]string{"workspace_id": boID})
+	var n int
+	if err := s.app.DB.QueryRow(`SELECT count(*) FROM conversations`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("refused creates left strays: %d %v", n, err)
+	}
+	if got := conversationWorkspace(t, s, plain); got != "" {
+		t.Fatalf("refused move changed the chat: %q", got)
+	}
+}
+
+// TestBackOfficePrune checks the sweeper deletes only old unpublished Back
+// Office chats that no surviving object connects to.
+func TestBackOfficePrune(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	ctx := context.Background()
+	boID := backOfficeID(t, s)
+	db := s.app.DB
+
+	// old backdates a chat beyond the cutoff; the cutoff itself is a day ago.
+	old := func(id string) {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE conversations SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cutoff := time.Now().UTC().Add(-24 * time.Hour)
+
+	plain := newEventChat(t, s, boID, "[Channel] old working chat")
+	old(plain)
+	withUser := newEventChat(t, s, boID, "[Channel] chat the user replied to")
+	old(withUser)
+	if _, err := db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, content, name, created_at) VALUES (?, 'user', 'hi', '', 'now')`, withUser); err != nil {
+		t.Fatal(err)
+	}
+	withMessage := newEventChat(t, s, boID, "[Channel] chat linked to a message")
+	old(withMessage)
+	if _, err := db.Exec(`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
+		VALUES ('p', 'i', 'in', 'received', '[]', '', 'b', '[]', '', '', 'in-key-prune', '', '', ?, 0, '', 'now', 'now')`, withMessage); err != nil {
+		t.Fatal(err)
+	}
+	withTimer := newEventChat(t, s, boID, "[Channel] chat with a timer")
+	old(withTimer)
+	if _, err := db.Exec(`INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, created_at, updated_at, local_time, time_zone)
+		VALUES (NULL, ?, 'reminder', '{"text":"x"}', 'T', '2030-01-01T12:00:00Z', 0, 'pending', 0, '', 'agent', 'now', 'now', '', '')`, withTimer); err != nil {
+		t.Fatal(err)
+	}
+	withWorker := newEventChat(t, s, boID, "[Channel] chat with a worker")
+	old(withWorker)
+	if _, err := db.Exec(`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at)
+		VALUES ('w-prune', '', '', '', '', 1, 1, 'completed', 'now', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO worker_origins(worker_id, conversation_id) VALUES ('w-prune', ?)`, withWorker); err != nil {
+		t.Fatal(err)
+	}
+	running := newEventChat(t, s, boID, "[Channel] chat mid-run")
+	old(running)
+	if _, err := db.Exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', '', 'test')`, running); err != nil {
+		t.Fatal(err)
+	}
+	recent := newEventChat(t, s, boID, "[Channel] fresh working chat")
+	outside := newEventChat(t, s, "", "[Channel] old chat outside the Back Office")
+	old(outside)
+
+	deleted, err := s.app.pruneBackOffice(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("deleted %d chats, want 1", deleted)
+	}
+	exists := func(id string) bool {
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM conversations WHERE id = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	if exists(plain) {
+		t.Error("old unconnected Back Office chat was not pruned")
+	}
+	for name, id := range map[string]string{"user turn": withUser, "message": withMessage, "timer": withTimer, "worker": withWorker, "running": running, "recent": recent, "outside": outside} {
+		if !exists(id) {
+			t.Errorf("chat connected by %s was pruned", name)
+		}
+	}
+}

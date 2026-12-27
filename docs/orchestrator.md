@@ -37,8 +37,11 @@ Instructions reach the chat agent in a fixed order: fixed policy, core,
 personality, general instructions, then the instructions of the conversation's
 [workspace](workspaces.md), if it has one. They are re-read on every model call,
 so moving a chat takes effect on its next call. Workspace text is a separate
-labelled message and counts in the context byte budget like the rest. Workers
-never get any of it (see the hard requirement above).
+labelled message and counts in the context byte budget like the rest. The loop
+also adds a core-written developer note naming the workspace the chat operates
+in (name and id), or saying the chat is in no workspace and appears in the
+global list, so the agent knows where it works; it counts in the byte budget
+too. Workers never get any of it (see the hard requirement above).
 
 For each model call, the loop also loads the current workspace's linked Library
 files. Reference mode adds a compact reference that resolves through the

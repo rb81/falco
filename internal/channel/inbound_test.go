@@ -79,6 +79,7 @@ type inboxFixture struct {
 	judge   *fakeJudge
 	batches []string
 	notes   []string
+	noteIDs []int64
 	cursors []string
 }
 
@@ -86,8 +87,9 @@ type inboxFixture struct {
 func newInboxFixture(t *testing.T, batches ...string) *inboxFixture {
 	t.Helper()
 	jf := &inboxFixture{judge: &fakeJudge{}, batches: batches}
-	opts := Options{Judge: jf.judge, Notify: func(_ context.Context, _, text string) error {
+	opts := Options{Judge: jf.judge, Notify: func(_ context.Context, _, text string, messageID int64) error {
 		jf.notes = append(jf.notes, text)
+		jf.noteIDs = append(jf.noteIDs, messageID)
 		return nil
 	}}
 	jf.fixture = newFixtureWith(t, "read", inboundPlugin, opts)
@@ -133,6 +135,14 @@ func TestInboundFlow(t *testing.T) {
 	if len(f.notes) != 1 || strings.Contains(f.notes[0], "Sub") || !strings.Contains(f.notes[0], "eve@example.com") ||
 		!strings.Contains(f.notes[0], "](ref:message/") {
 		t.Fatalf("notes: %q", f.notes)
+	}
+	// The notice carries the stored message id, so the app can link the chat
+	// it opens back to the message.
+	if len(f.noteIDs) != 1 || f.noteIDs[0] <= 0 {
+		t.Fatalf("note message ids: %v", f.noteIDs)
+	}
+	if m, err := f.client.store.GetMessage(ctx, f.noteIDs[0]); err != nil || m.Status != MsgReceived {
+		t.Fatalf("noted message: %+v %v", m, err)
 	}
 	msgs, _ := f.client.store.ListMessages(ctx, "", "", 10)
 	status := map[string]string{}

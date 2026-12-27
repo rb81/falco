@@ -60,6 +60,21 @@ func CreateConversation(ctx context.Context, db *sql.DB) (string, error) {
 	return value, nil
 }
 
+// CreateConversationTx creates an empty conversation inside the caller's
+// transaction, so a feature can create the chat and its own state atomically.
+func CreateConversationTx(ctx context.Context, tx *sql.Tx) (string, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return "", fmt.Errorf("generate conversation ID: %w", err)
+	}
+	value := hex.EncodeToString(id)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversations(id, created_at) VALUES (?, ?)`,
+		value, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return "", fmt.Errorf("create conversation: %w", err)
+	}
+	return value, nil
+}
+
 // values validates a recipient and returns nullable IDs for database queries.
 func (r Recipient) values() (any, any, error) {
 	if (r.worker == "") == (r.conversation == "") {
@@ -107,6 +122,26 @@ func SendSystemTx(ctx context.Context, tx *sql.Tx, conversation, content string)
 // handles it quietly and speaks up only when there is a reason to.
 func SendEvent(ctx context.Context, db *sql.DB, conversation, content string) (int64, error) {
 	return send(ctx, db, Conversation(conversation), content, true, false)
+}
+
+// SendEventTx queues an event inside the caller's transaction, mirroring
+// SendSystemTx for features that write their state and the event atomically.
+func SendEventTx(ctx context.Context, tx *sql.Tx, conversation, content string) (int64, error) {
+	if conversation == "" || !utf8.ValidString(content) || len(content) > maxMessageBytes || strings.TrimSpace(content) == "" {
+		return 0, errors.New("invalid inbox message")
+	}
+	var id int64
+	err := tx.QueryRowContext(ctx, `INSERT INTO inbox_messages(conversation_id, content, created_at, event, system)
+		SELECT ?, ?, ?, 1, 0 WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)
+		AND (SELECT count(*) FROM inbox_messages WHERE delivered = 0 AND conversation_id = ?) < ?
+		RETURNING id`, conversation, content, time.Now().UTC().Format(time.RFC3339Nano), conversation, conversation, MaxPending).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrConflict
+	}
+	if err != nil {
+		return 0, fmt.Errorf("queue inbox event: %w", err)
+	}
+	return id, nil
 }
 
 // send queues a message; event marks it as an event and system as a note

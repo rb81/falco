@@ -76,7 +76,8 @@ func TestUniqueNames(t *testing.T) {
 		t.Fatalf("unknown id: %v", err)
 	}
 	list, _ := s.List(ctx)
-	if len(list) != 2 || list[0].Name != "Other" || list[1].Name != "ÉTUDE" {
+	// The seeded Back Office workspace sorts first by name.
+	if len(list) != 3 || list[0].Name != "Back Office" || !list[0].System || list[1].Name != "Other" || list[2].Name != "ÉTUDE" {
 		t.Fatalf("list: %+v", list)
 	}
 }
@@ -124,10 +125,11 @@ func TestMoveAndDelete(t *testing.T) {
 	}
 }
 
-// TestLimit stops at the maximum number of workspaces.
+// TestLimit stops at the maximum number of workspaces. The seeded Back Office
+// workspace counts towards the limit, so the user can create one fewer.
 func TestLimit(t *testing.T) {
 	s, ctx, _ := open(t)
-	for i := 0; i < MaxWorkspaces; i++ {
+	for i := 0; i < MaxWorkspaces-1; i++ {
 		if _, err := s.Create(ctx, fmt.Sprintf("w%d", i), ""); err != nil {
 			t.Fatalf("%d: %v", i, err)
 		}
@@ -263,5 +265,111 @@ func TestDeleteSharedLibraryFile(t *testing.T) {
 	}
 	if got, err := lib.Get(ctx, shared.ID); err != nil || len(got.Workspaces) != 0 {
 		t.Fatalf("file remains unlinked: %+v %v", got, err)
+	}
+}
+
+// TestSystemWorkspace checks the seeded Back Office workspace: it is found
+// through System, refuses rename, edit and delete, and refuses chats moved
+// into it by hand, while chats move out of it freely.
+func TestSystemWorkspace(t *testing.T) {
+	s, ctx, newChat := open(t)
+	bo, err := s.System(ctx)
+	if err != nil {
+		t.Fatalf("system workspace: %v", err)
+	}
+	if !bo.System || bo.Name == "" || bo.Instructions == "" {
+		t.Fatalf("system workspace: %+v", bo)
+	}
+	if _, err := s.Update(ctx, bo.ID, "Renamed", ""); !errors.Is(err, ErrSystem) {
+		t.Fatalf("rename system workspace: %v", err)
+	}
+	if _, err := s.Update(ctx, bo.ID, bo.Name, "edited"); !errors.Is(err, ErrSystem) {
+		t.Fatalf("edit system workspace: %v", err)
+	}
+	if err := s.Delete(ctx, bo.ID, LibraryUnset); !errors.Is(err, ErrSystem) {
+		t.Fatalf("delete system workspace: %v", err)
+	}
+	in, out := newChat(), newChat()
+	if err := s.SetConversation(ctx, in, bo.ID); !errors.Is(err, ErrSystem) {
+		t.Fatalf("move into system workspace: %v", err)
+	}
+	if err := s.SetConversations(ctx, []string{in, out}, bo.ID); !errors.Is(err, ErrSystem) {
+		t.Fatalf("bulk move into system workspace: %v", err)
+	}
+	// A trigger puts a chat there directly (the app writes the column), and
+	// the user can still move it out by hand.
+	if _, err := s.db.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, bo.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.WorkspaceOf(ctx, in); got != bo.ID {
+		t.Fatalf("workspace of trigger chat: %q", got)
+	}
+	w, _ := s.Create(ctx, "Mine", "")
+	if err := s.SetConversation(ctx, in, w.ID); err != nil {
+		t.Fatalf("move out of system workspace: %v", err)
+	}
+	if err := s.SetConversation(ctx, in, ""); err != nil {
+		t.Fatalf("move out to none: %v", err)
+	}
+}
+
+// TestSetHidden checks the hide toggle saves and reads back, and refuses an
+// unknown workspace.
+func TestSetHidden(t *testing.T) {
+	s, ctx, _ := open(t)
+	bo, err := s.System(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bo.Hidden {
+		t.Fatal("Back Office starts visible")
+	}
+	if err := s.SetHidden(ctx, bo.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.System(ctx); !got.Hidden {
+		t.Fatal("hidden flag did not save")
+	}
+	if err := s.SetHidden(ctx, bo.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.System(ctx); got.Hidden {
+		t.Fatal("hidden flag did not clear")
+	}
+	if err := s.SetHidden(ctx, "nope", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown workspace: %v", err)
+	}
+}
+
+// TestPromote checks a chat in the system workspace moves to the global list,
+// while chats elsewhere are left alone.
+func TestPromote(t *testing.T) {
+	s, ctx, newChat := open(t)
+	bo, err := s.System(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inBO, elsewhere, loose := newChat(), newChat(), newChat()
+	w, _ := s.Create(ctx, "Mine", "")
+	if _, err := s.db.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, bo.ID, inBO); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetConversation(ctx, elsewhere, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := s.Promote(ctx, inBO)
+	if err != nil || !moved {
+		t.Fatalf("promote Back Office chat: %v %v", moved, err)
+	}
+	if got, _ := s.WorkspaceOf(ctx, inBO); got != "" {
+		t.Fatalf("promoted chat workspace: %q", got)
+	}
+	for _, id := range []string{elsewhere, loose} {
+		if moved, err := s.Promote(ctx, id); err != nil || moved {
+			t.Fatalf("promote untouched chat %s: %v %v", id, moved, err)
+		}
+	}
+	if got, _ := s.WorkspaceOf(ctx, elsewhere); got != w.ID {
+		t.Fatalf("user workspace chat moved: %q", got)
 	}
 }

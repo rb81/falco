@@ -164,7 +164,13 @@ off up to five minutes.
 
 - When a message arrives the core opens a new chat with an *event*
   ([inbox](inbox.md#events)) named after the sender's address; the agent
-  handles it and tells the user only when needed.
+  handles it and tells the user only when needed. The chat is a fresh working
+  chat in the system-owned [Back Office](workspaces.md#the-back-office-workspace)
+  workspace, and the adapter passes the stored message id with the notice so
+  the app links the chat back to the message through
+  `channel_messages.conversation_id` (outbound messages keep the chat their
+  agent wrote them from). Deleting the chat unlinks the message; the message
+  log can find the chat through the link.
 - `fetch` receives `{cursor, max, settings}` and returns
   `{cursor, messages: [{id, from: {name, identifier}, subject, body, thread_id,
   reply_ref, date}], more}`. The cursor is stored only after the batch is saved.

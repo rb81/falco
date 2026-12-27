@@ -100,11 +100,18 @@ type workspaceJSON struct {
 	LibraryFiles *int   `json:"library_files,omitempty"`
 	Created      string `json:"created_at"`
 	Updated      string `json:"updated_at"`
+	// System marks the workspace Falco itself owns (the Back Office): the
+	// user cannot rename, edit or delete it, and chats cannot be moved into
+	// it by hand.
+	System bool `json:"system,omitempty"`
+	// Hidden is the user's choice to keep the workspace out of the chat list.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // toWorkspace converts a stored workspace; withText includes its instructions.
 func toWorkspace(w workspaces.Workspace, withText bool) workspaceJSON {
-	out := workspaceJSON{ID: w.ID, Name: w.Name, Bytes: len(w.Instructions), Created: w.CreatedAt, Updated: w.UpdatedAt}
+	out := workspaceJSON{ID: w.ID, Name: w.Name, Bytes: len(w.Instructions), Created: w.CreatedAt, Updated: w.UpdatedAt,
+		System: w.System, Hidden: w.Hidden}
 	if withText {
 		out.Instructions = &w.Instructions
 	}
@@ -124,6 +131,8 @@ func (s *Server) workspaceFailure(w http.ResponseWriter, err error) {
 		s.fail(w, http.StatusConflict, "this workspace has library files; choose to delete them or keep them as global files")
 	case errors.Is(err, workspaces.ErrLimit):
 		s.fail(w, http.StatusConflict, "too many workspaces; delete one first")
+	case errors.Is(err, workspaces.ErrSystem):
+		s.fail(w, http.StatusForbidden, "this workspace is owned by Falco: it cannot be renamed, edited or deleted, and chats cannot be moved into it")
 	default:
 		s.fail(w, http.StatusInternalServerError, "could not save the workspace")
 	}
@@ -335,4 +344,56 @@ func (s *Server) moveConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"moved": len(ids), "workspace_id": nilIfEmpty(target)})
+}
+
+// backOfficeJSON is the wire form of the Back Office visibility setting.
+type backOfficeJSON struct {
+	Show bool `json:"show"`
+}
+
+// systemWorkspace loads the system-owned Back Office workspace, answering the
+// request itself and returning false when it cannot.
+func (s *Server) systemWorkspace(w http.ResponseWriter, r *http.Request) (workspaces.Workspace, bool) {
+	if s.d.Workspaces == nil {
+		s.fail(w, http.StatusServiceUnavailable, "workspaces are not available")
+		return workspaces.Workspace{}, false
+	}
+	bo, err := s.d.Workspaces.System(r.Context())
+	if errors.Is(err, workspaces.ErrNotFound) {
+		s.fail(w, http.StatusNotFound, "not found")
+		return workspaces.Workspace{}, false
+	}
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load the Back Office workspace")
+		return workspaces.Workspace{}, false
+	}
+	return bo, true
+}
+
+// getBackOffice returns whether the Back Office workspace is shown in the
+// chat list. It is shown unless the user hid it.
+func (s *Server) getBackOffice(w http.ResponseWriter, r *http.Request) {
+	bo, ok := s.systemWorkspace(w, r)
+	if !ok {
+		return
+	}
+	s.json(w, http.StatusOK, backOfficeJSON{Show: !bo.Hidden})
+}
+
+// putBackOffice saves whether the Back Office workspace is shown in the chat
+// list. Hiding it changes only the listing: its chats keep running.
+func (s *Server) putBackOffice(w http.ResponseWriter, r *http.Request) {
+	bo, ok := s.systemWorkspace(w, r)
+	if !ok {
+		return
+	}
+	var in backOfficeJSON
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if err := s.d.Workspaces.SetHidden(r.Context(), bo.ID, !in.Show); err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not save the setting")
+		return
+	}
+	s.json(w, http.StatusOK, in)
 }

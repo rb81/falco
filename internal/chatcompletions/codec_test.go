@@ -953,6 +953,41 @@ func TestEncodeConversationLayersWorkspaceInstructions(t *testing.T) {
 	}
 }
 
+// TestEncodeConversationAddsWorkspaceIdentity checks the core-written note
+// naming the chat's workspace goes out as its own developer message after the
+// workspace instructions, and that oversized text is refused.
+func TestEncodeConversationAddsWorkspaceIdentity(t *testing.T) {
+	request := orchestrator.ConversationRequest{
+		WorkspaceInstructions: "use the project glossary",
+		WorkspaceIdentity:     `This chat is in the workspace "Back Office" (id abc).`,
+	}
+	encoded, err := EncodeConversation("example-model", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Messages []struct{ Role, Name, Content string } `json:"messages"`
+	}
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, m := range body.Messages {
+		labels = append(labels, m.Role+":"+m.Name)
+	}
+	want := []string{"developer:", "user:workspace_instructions", "developer:workspace"}
+	if strings.Join(labels, ",") != strings.Join(want, ",") {
+		t.Fatalf("layering: %v", labels)
+	}
+	if body.Messages[2].Content != request.WorkspaceIdentity {
+		t.Fatalf("identity content: %q", body.Messages[2].Content)
+	}
+	request.WorkspaceIdentity = strings.Repeat("i", 513)
+	if _, err := EncodeConversation("example-model", request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("oversized workspace identity: %v", err)
+	}
+}
+
 // TestEncodeConversationMarksWorkspaceLibraryContextAsUntrusted keeps selected
 // file context separate from instructions and preserves its full text.
 func TestEncodeConversationMarksWorkspaceLibraryContextAsUntrusted(t *testing.T) {

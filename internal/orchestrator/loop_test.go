@@ -18,6 +18,7 @@ import (
 	"falco/internal/runner"
 	"falco/internal/storage"
 	"falco/internal/toolcallid"
+	"falco/internal/workspaces"
 )
 
 // conversationModelFunc adapts a function to the conversation model.
@@ -568,7 +569,9 @@ func TestLoopContextLimitKeepsInboxPending(t *testing.T) {
 // TestLoopStoresOutcomeAtContextLimit keeps the result of an already-run call.
 func TestLoopStoresOutcomeAtContextLimit(t *testing.T) {
 	config := loopConfig()
-	config.MaxContextBytes = len("list") + len(`{"limit":1}`) + len("falco-turn-1")
+	// The budget fits the call, its arguments and the turn id, plus the fixed
+	// instruction text the run always carries (here the no-workspace note).
+	config.MaxContextBytes = len("list") + len(`{"limit":1}`) + len("falco-turn-1") + len(noWorkspaceIdentity)
 	loop, _, id := loopFixture(t, conversationModelFunc(func(context.Context, ConversationRequest) (ConversationTurn, error) {
 		return ConversationTurn{Call: &ConversationCall{Name: "list", Arguments: []byte(`{"limit":1}`)}}, nil
 	}), config)
@@ -840,5 +843,45 @@ func TestSearchNeedsOnlyQueryAndLimit(t *testing.T) {
 	}
 	if err := decodeArgs("search", []byte(`{"query":"x","limit":3}`), &a); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestLoopTellsTheWorkspaceIdentity checks the agent is told where the chat
+// operates: a chat in no workspace hears the global-list note, and a chat in
+// a workspace hears its name and id.
+func TestLoopTellsTheWorkspaceIdentity(t *testing.T) {
+	ctx := context.Background()
+	var identities []string
+	loop, db, id := loopFixture(t, conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		identities = append(identities, req.WorkspaceIdentity)
+		return ConversationTurn{Answer: "done"}, nil
+	}), loopConfig())
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if len(identities) == 0 || identities[0] != noWorkspaceIdentity {
+		t.Fatalf("identity without workspace: %q", identities)
+	}
+
+	// Move the chat into a workspace and run again: the note names it.
+	ws, err := workspaces.New(db).Create(ctx, "Project X", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, ws.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "again"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	last := identities[len(identities)-1]
+	if !strings.Contains(last, "Project X") || !strings.Contains(last, ws.ID) {
+		t.Fatalf("identity with workspace: %q", last)
 	}
 }

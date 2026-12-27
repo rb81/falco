@@ -30,8 +30,13 @@ know about or a decision is needed; otherwise answer exactly `NO_REPLY`.
 In the web interface an event shows as a collapsed note, a `NO_REPLY` answer is
 never shown, and a chat started by an event stays out of the chat list until
 the user writes in it, the agent says something real, or the run needs
-attention (uncertain, failed, out of limits or error). Events cannot be rewound
-or retried as user messages.
+attention (uncertain, failed, out of limits or error) — except inside the
+system-owned [Back Office](workspaces.md#the-back-office-workspace) workspace,
+which lists its event-only working chats. Events cannot be rewound
+or retried as user messages. `inbox.CreateConversationTx` and
+`inbox.SendEventTx` are the transaction-scoped variants the trigger pathway
+uses to create a Back Office chat and its event atomically with the feature's
+own state.
 
 Create a conversation before sending it messages.
 

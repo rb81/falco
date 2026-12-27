@@ -1,0 +1,157 @@
+// This file holds the Back Office pathway. Every trigger — an inbound message
+// accepted by a channel, a timer, a plugin call — is answered with a fresh
+// chat in the system-owned Back Office workspace, holding an event message
+// that says what happened, and a wake for the agent. A fresh chat per trigger
+// bounds the context at what the task needs, because context builds up per
+// reply. The file also holds the sweeper that prunes old Back Office chats
+// nobody connected to anything. See docs/workspaces.md.
+package app
+
+import (
+	"context"
+	"errors"
+	"log"
+	"time"
+
+	"falco/internal/inbox"
+	"falco/internal/orchestrator"
+	"falco/internal/workspaces"
+)
+
+const (
+	// backOfficePruneAfter is how long an unpublished Back Office chat is
+	// kept before the sweeper may delete it.
+	backOfficePruneAfter = 30 * 24 * time.Hour
+	// backOfficePruneInterval is how often the sweeper runs.
+	backOfficePruneInterval = 30 * 24 * time.Hour
+)
+
+// trigger opens a fresh chat in the Back Office workspace for one trigger,
+// holding the event text, links the arrived channel message to the chat when
+// messageID names one, and wakes the agent. Chat, event and link commit in one
+// transaction, so a trigger never leaves a half-made chat behind. It returns
+// the new chat id. The waker is read at call time because it is created after
+// the components that call this.
+func (a *App) trigger(ctx context.Context, title, text string, messageID int64) (string, error) {
+	bo, err := a.workspaces.System(ctx)
+	if err != nil {
+		return "", err
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	id, err := inbox.CreateConversationTx(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ?, workspace_id = ? WHERE id = ?`, title, bo.ID, id); err != nil {
+		return "", err
+	}
+	if _, err := inbox.SendEventTx(ctx, tx, id, text); err != nil {
+		return "", err
+	}
+	if messageID > 0 {
+		// The message log keeps the reference to its chat: the prune sweeper
+		// reads it to see the chat is connected to a surviving object, and a
+		// deletion of the message can find the chat through it. Only an
+		// inbound message that is not linked yet takes the reference; an
+		// outbound message keeps the chat its agent wrote it from.
+		if _, err := tx.ExecContext(ctx, `UPDATE channel_messages SET conversation_id = ?
+			WHERE id = ? AND direction = 'in' AND conversation_id = ''`, id, messageID); err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	if a.Waker != nil {
+		a.Waker.Wake(id)
+	}
+	return id, nil
+}
+
+// notifyInbound is the channel adapter's Notify hook: each accepted inbound
+// message gets a fresh Back Office chat, linked to the message through
+// channel_messages.conversation_id.
+func (a *App) notifyInbound(ctx context.Context, title, text string, messageID int64) error {
+	_, err := a.trigger(ctx, title, text, messageID)
+	return err
+}
+
+// runBackOfficePrune is the background sweeper: it prunes old unpublished Back
+// Office chats once at start-up and then every backOfficePruneInterval, until
+// the app stops.
+func (a *App) runBackOfficePrune(ctx context.Context) {
+	prune := func() {
+		if _, err := a.pruneBackOffice(ctx, time.Now().UTC().Add(-backOfficePruneAfter)); err != nil {
+			log.Printf("back office prune: %v", err)
+		}
+	}
+	prune()
+	ticker := time.NewTicker(backOfficePruneInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			prune()
+		}
+	}
+}
+
+// pruneBackOffice deletes Back Office chats created before the cutoff that are
+// unpublished (no user message in them) and connected to no surviving object:
+// no linked timer, channel message or worker, and no run waiting for review.
+// Connected chats and chats the user replied to (which promotion moved out of
+// the Back Office) are never pruned. It returns how many chats were deleted.
+func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error) {
+	bo, err := a.workspaces.System(ctx)
+	if errors.Is(err, workspaces.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	// The ids are collected and the rows closed before any delete: the
+	// database has one connection, so no write may run while rows are open.
+	rows, err := a.db.QueryContext(ctx, `SELECT c.id FROM conversations c
+		WHERE c.workspace_id = ? AND c.created_at < ?
+		AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
+		AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id AND r.state IN ('running', 'uncertain'))
+		AND NOT EXISTS (SELECT 1 FROM timers t WHERE t.conversation_id = c.id)
+		AND NOT EXISTS (SELECT 1 FROM channel_messages m WHERE m.conversation_id = c.id)
+		AND NOT EXISTS (SELECT 1 FROM worker_origins o WHERE o.conversation_id = c.id)`,
+		bo.ID, cutoff.Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, id := range ids {
+		// Delete goes through the loop, the same path as a user deletion, so
+		// everything the chat owns is removed with it. A chat that became
+		// busy since the query is skipped, not forced.
+		if err := a.Loop.Delete(ctx, id); err != nil {
+			if !errors.Is(err, orchestrator.ErrBusy) && !errors.Is(err, orchestrator.ErrConversationNotFound) {
+				log.Printf("back office prune: chat %s: %v", id, err)
+			}
+			continue
+		}
+		deleted++
+	}
+	return deleted, nil
+}

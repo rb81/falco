@@ -229,11 +229,21 @@ interface alone does not establish or enforce an endpoint grant.
   `{"mode":"full_text"}`), `PUT conversations/{id}/workspace`
   (`{"workspace_id": id|null}`). Chat list
   rows carry `workspace_id`; `POST conversations` takes an optional
-  `workspace_id`. Bulk, all or nothing, at most 200 distinct chat ids per
+  `workspace_id`. Workspace rows carry `system` (owned by Falco: the Back
+  Office — it refuses renames, edits, deletion and chats moved into it, 403)
+  and `hidden`. Bulk, all or nothing, at most 200 distinct chat ids per
   request: `POST conversations/bulk/move` (`{"ids": [...], "workspace_id":
   id|null}`) and `POST conversations/bulk/delete` (`{"ids": [...]}`; running
   replies are stopped first, 409 if a chat stays busy, 404 if any id is
   unknown, and then nothing is deleted). See [workspaces](workspaces.md).
+- Back Office visibility: `GET|PUT settings/back-office` (`{"show": bool}`,
+  default shown) hides or shows the system-owned Back Office workspace in the
+  chat list. Hiding changes only the listing; the workspace and its chats keep
+  running. A user message sent to a Back Office chat (`POST
+  conversations/{id}/messages`, and resend via `…/rewind`) promotes the chat
+  to the global list. The chat list shows event-only working chats inside the
+  Back Office workspace and hides them everywhere else; chats of a hidden
+  workspace are not listed at all.
 - Agent thinking: `GET|PUT settings/thoughts` (`{"show": bool}`, default off)
   and `DELETE settings/thoughts` (removes every stored thought). While `show`
   is off the message list carries no `thoughts` and the stream sends no

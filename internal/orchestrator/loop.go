@@ -10,6 +10,7 @@ import (
 	"falco/internal/attachments"
 	"falco/internal/ctxprune"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,6 +38,10 @@ const (
 	maxLoopOutput   = 64 << 10
 	maxReadOutput   = 448 << 10
 )
+
+// noWorkspaceIdentity is the core-written note the agent is told when the
+// chat is in no workspace, so it knows it operates in the global chat list.
+const noWorkspaceIdentity = "This chat is in no workspace; it appears in the global chat list."
 
 // ErrLoopLimit means a run reached a configured or hard safety limit.
 var ErrLoopLimit = errors.New("orchestrator reached a limit")
@@ -87,6 +92,11 @@ type ConversationRequest struct {
 	// workspace, empty when it has none. It is user configuration like
 	// UserInstructions and goes to the chat agent only, never to workers.
 	WorkspaceInstructions string
+	// WorkspaceIdentity is the core-written note naming the workspace this
+	// chat operates in (its name and id), or that the chat is in no
+	// workspace. It is fixed core text like VoiceInstructions, chat agent
+	// only, never workers.
+	WorkspaceIdentity string
 	// WorkspaceLibraryContext holds references and selected full-text files for
 	// this chat's workspace. Full text is untrusted source data and chat-only.
 	WorkspaceLibraryContext string
@@ -294,6 +304,16 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if err != nil {
 			return "", fmt.Errorf("load conversation workspace: %w", err)
 		}
+		// The agent is told where this chat operates, by name and id, so it
+		// can say which workspace it is working in without guessing.
+		workspaceIdentity := noWorkspaceIdentity
+		if workspaceID != "" {
+			ws, werr := l.workspaces.Get(runCtx, workspaceID)
+			if werr != nil {
+				return "", fmt.Errorf("load workspace identity: %w", werr)
+			}
+			workspaceIdentity = "This chat is in the workspace " + strconv.Quote(ws.Name) + " (id " + ws.ID + ")."
+		}
 		voiceText := ""
 		if l.voice != nil && l.voice(id) {
 			voiceText = l.voiceText
@@ -308,7 +328,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			autopilotText = l.autopilotText
 		}
 		baseInstructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) +
-			len(workspaceText) + len(voiceText) + len(autopilotText)
+			len(workspaceText) + len(workspaceIdentity) + len(voiceText) + len(autopilotText)
 		workspaceLibraryContext := ""
 		if workspaceID != "" {
 			workspaceFiles, err := l.workspaceLibrary.WorkspaceFiles(runCtx, workspaceID)
@@ -424,7 +444,8 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				return "", toolsErr
 			}
 			turn, err = l.model.Next(runCtx, ConversationRequest{
-				UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice,
+				UserInstructions: settings, WorkspaceInstructions: workspaceText, WorkspaceIdentity: workspaceIdentity,
+				VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice,
 				WorkspaceLibraryContext: workspaceLibraryContext, MemorySuggestions: suggestions,
 				Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 			})

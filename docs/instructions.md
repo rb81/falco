@@ -70,4 +70,9 @@ last user-editable text; core-written voice, autopilot and notice messages and
 memory suggestions can follow it. It follows the same rules (16 KiB, valid
 UTF-8, no NUL, never truncated) and is user configuration: it cannot approve
 tools or widen permissions. It is sent as its own labelled message and counted
-in the context budget like the other instruction text.
+in the context budget like the other instruction text. Alongside it the loop
+sends a core-written developer note naming the workspace the chat operates in
+(name and id), or that the chat is in no workspace; that note is fixed core
+text, not user configuration, and is bounded to one short line. The system-owned
+Back Office workspace carries a seeded notice text as its instructions (see
+[workspaces](workspaces.md#the-back-office-workspace)).

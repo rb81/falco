@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 84. This page describes selected migrations, not
+The current schema version is 86. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -200,6 +200,14 @@ all of them.
   added in v84; `timers.review_decision` is kept for the timer review flow (see
   [timers](timers.md)). Each is dropped only when present, so re-running the
   migration on a rewound database is safe.
+- **v86** — adds `workspaces.system` (a workspace Falco itself owns) and
+  `workspaces.hidden` (the user's choice to keep it out of the chat list), and
+  seeds the system-owned **Back Office** workspace with its notice text when no
+  system workspace exists. Each column is added only when missing and the seed
+  runs only when absent, so re-running the migration on a rewound database is
+  safe and never duplicates the workspace; a name the user already used gets a
+  numbered suffix rather than failing the upgrade. See
+  [workspaces](workspaces.md).
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

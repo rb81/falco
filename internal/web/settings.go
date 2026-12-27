@@ -24,6 +24,8 @@ func (s *Server) settingsRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/settings/thoughts", s.getThoughts)
 	m.HandleFunc("PUT /api/settings/thoughts", s.putThoughts)
 	m.HandleFunc("DELETE /api/settings/thoughts", s.deleteThoughts)
+	m.HandleFunc("GET /api/settings/back-office", s.getBackOffice)
+	m.HandleFunc("PUT /api/settings/back-office", s.putBackOffice)
 	m.HandleFunc("GET /api/instructions", s.getInstructions)
 	m.HandleFunc("PUT /api/instructions", s.putInstructions)
 	m.HandleFunc("GET /api/skills", s.getSkills)

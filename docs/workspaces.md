@@ -12,12 +12,48 @@ A workspace groups chats and gives the chat agent extra instructions in them.
   16 KiB of valid UTF-8 without NUL bytes; empty is allowed; never truncated.
   At most 200 workspaces.
 
+## The Back Office workspace
+
+One workspace is owned by Falco itself, not by the user: the **Back Office**.
+Schema v86 seeds it automatically (with a numbered suffix if the name is
+already taken) and flags it `system`; the flag, not the name, is what the code
+checks.
+
+- It cannot be renamed, edited or deleted, and chats cannot be moved into it
+  by hand (the API answers 403). Its seeded instructions are the notice text
+  the agent reads in every Back Office chat: this is the agent's working space
+  for inbound requests, timers and other triggers.
+- Every trigger — an accepted inbound message, a timer, a plugin call — opens
+  a **fresh chat** in the Back Office holding an event message and wakes the
+  agent (see [channels](channels.md)). A fresh chat per trigger bounds the
+  context at what the task needs. An accepted inbound message is linked to its
+  chat through `channel_messages.conversation_id`, so the message log can find
+  the chat and the prune sweeper below sees the connection.
+- The chat list shows Back Office working chats (event-only chats) inside the
+  workspace; everywhere else event-only chats stay hidden until the agent or
+  the user said something in them.
+- **Promotion**: a user message in a Back Office chat moves the chat to the
+  global list (no workspace). Promoted chats are kept and never pruned.
+- **Hiding**: Settings, Agent tab, has a switch that hides the workspace from
+  the sidebar (default: shown). Hiding changes only the listing — the workspace
+  and its chats keep existing and running, and the switch stays reachable in
+  Settings.
+- **Pruning**: a background sweeper in `internal/app` runs at start-up and then
+  every 30 days. It deletes Back Office chats older than 30 days that are
+  unpublished (no user message) and connected to no surviving object: no
+  linked timer, channel message or worker, and no run in progress or awaiting
+  review. Connected and promoted chats are never pruned. Deletion goes through
+  the same path as a user deletion, so everything the chat owns goes with it.
+
 ## What the agent sees
 
 Order: fixed policy, core (the current date/time/place note), personality,
 general instructions, then the
 workspace instructions and selected Library context as separate labelled
-messages. Workspace instructions are user configuration: they cannot approve
+messages. The agent also gets a core-written developer note naming the
+workspace the chat operates in (name and id), or saying the chat is in no
+workspace and appears in the global list, so it knows where it works. Workspace
+instructions are user configuration: they cannot approve
 tools or widen permissions. Library references identify files that the chat
 agent can access through its existing authenticated Library tools; Full text
 adds the complete extracted text as untrusted source data, never as instructions.
@@ -56,9 +92,11 @@ preferences for a skill a worker loads are a separate, older path.
 ## Code and API
 
 `internal/workspaces` holds the store and validation (table `workspaces`, column
-`conversations.workspace_id`, schema 23). The routes are listed in
-[web](web.md). Tests: `internal/workspaces`, `internal/storage`,
-`internal/orchestrator`, `internal/app`.
+`conversations.workspace_id`, schema 23; the `system` and `hidden` flags,
+schema 86). The store refuses to update, delete or move chats into a
+system-owned workspace (`ErrSystem`), and `Promote` moves a chat out of one.
+The routes are listed in [web](web.md). Tests: `internal/workspaces`,
+`internal/storage`, `internal/orchestrator`, `internal/app`, `internal/web`.
 
 ## Managing many chats
 
@@ -82,13 +120,17 @@ the chat header.
 The workspace settings page (`#/workspaces/<id>`, opened from the sidebar
 gear) renames the workspace, edits its instructions and deletes it (confirmed;
 chats and Library files are kept), and has a Library files section to add,
-remove and re-tag the workspace's files; see [library](library.md).
-Links organize files and choose what chats in that workspace receive; all
-chats can still read every Library file through the existing tools.
+remove and re-tag the workspace's files; see [library](library.md). The Back
+Office workspace's page is read-only instead: it shows the notice text and
+explains the rules above. Links organize files and choose what chats in that
+workspace receive; all chats can still read every Library file through the
+existing tools.
 
 The sidebar lists workspaces first, alphabetically
 (ignoring case), each a collapsible group with buttons for a new chat and
-settings; its chats are newest activity first. Below them are the chats in no
-workspace, under a visible **No workspace** heading, also newest activity
+settings; its chats are newest activity first. A hidden workspace is not
+drawn, and a system-owned workspace gets no new-chat button (its chats come
+from triggers). Below them are the chats in no workspace, under a visible **No
+workspace** heading, also newest activity
 first. A chat with new activity moves to the top of its list within a couple
 of seconds.

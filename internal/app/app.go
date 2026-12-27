@@ -160,8 +160,11 @@ type App struct {
 	engine    *pluginrt.WazeroEngine
 	files     *files.Client
 	fileOwner *fileOwnerManager
-	closers   []func() error
-	once      sync.Once
+	// workspaces stores the named groups of conversations, including the
+	// system-owned Back Office workspace the trigger pathway writes to.
+	workspaces *workspaces.Store
+	closers    []func() error
+	once       sync.Once
 }
 
 // New opens all stores, installs the bundled plugins and builds the server.
@@ -329,6 +332,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	guardSrc := &guardianSource{config: cfg}
 	a.guardSrc = guardSrc
 	a.db = db
+	a.workspaces = workspaces.New(db)
 	chn := channel.New(engine, pluginStore, policy, chanRecords, channel.Options{
 		Judge:  guardian.New(guardSrc),
 		Notify: a.notifyInbound,
@@ -600,7 +604,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	srv, err := web.New(web.Config{Origin: o.Origin, Version: o.Version, BehindProxy: o.BehindProxy, ProxyIP: o.ProxyIP}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway, Reading: a.reading,
-		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: workspaces.New(db), Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups, Restart: o.Restart,
+		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: a.workspaces, Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups, Restart: o.Restart,
 		Redactor: func() *redact.Redactor { return redactor() }, FileConnector: a.FileConnector, FileAccountStatus: a.FileAccountStatus,
 		OwnerFiles: a.OwnerFiles, OwnerFileMutations: a.OwnerFileMutations,
 	})
@@ -628,10 +632,11 @@ var ErrLoopsStuck = errors.New("app: background loops did not stop within the dr
 // bounded by loopDrainTimeout.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(12)
+	wg.Add(13)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	go func() { defer wg.Done(); a.todos.Run(ctx) }()
+	go func() { defer wg.Done(); a.runBackOfficePrune(ctx) }()
 	go func() {
 		defer wg.Done()
 		inbox.RunChatIndex(ctx, a.DB, func(error) {

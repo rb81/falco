@@ -192,9 +192,22 @@ func (s *Server) toPending(ctx context.Context, in []inbox.Message) []pendingJSO
 //	attention  there is something new the user has not seen (outcome "failed"
 //	           means the last run ended in an error)
 //	idle       nothing to do
+//
+// A chat that only holds an event (a trigger's working chat) is listed only
+// inside the Back Office workspace; anywhere else it stays hidden until the
+// agent or the user said something in it. Chats of a hidden workspace are
+// never listed.
 func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	// Looked up first: the database has one connection, so no other query may run while rows are open.
 	_, byChat := s.activeTasks(r.Context())
+	// The Back Office workspace shows its working chats (event-only chats the
+	// hide rule below would otherwise drop); everywhere else they stay hidden.
+	backOfficeID := ""
+	if s.d.Workspaces != nil {
+		if bo, err := s.d.Workspaces.System(r.Context()); err == nil {
+			backOfficeID = bo.ID
+		}
+	}
 	// The title is the one the user chose, or else the start of the first message.
 	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT c.id, c.created_at, c.title,
 		COALESCE((SELECT substr(t.content, 1, 80) FROM conversation_turns t WHERE t.conversation_id = c.id
@@ -205,12 +218,15 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 		COALESCE(sn.turn_id, 0), c.workspace_id
 		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
 		LEFT JOIN conversation_seen sn ON sn.conversation_id = c.id
-		WHERE NOT EXISTS (SELECT 1 FROM deletion_items d WHERE d.conversation_id = c.id AND d.state = 'pending') AND NOT (
+		WHERE NOT EXISTS (SELECT 1 FROM deletion_items d WHERE d.conversation_id = c.id AND d.state = 'pending')
+		AND NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = c.workspace_id AND w.hidden = 1)
+		AND NOT (
 			EXISTS (SELECT 1 FROM inbox_messages e WHERE e.conversation_id = c.id AND e.event = 1)
 			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
 			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY')
-			AND COALESCE(r.state, 'idle') <> 'uncertain' AND COALESCE(r.outcome, '') NOT IN ('failed', 'limit_reached', 'error'))
-		ORDER BY 7 DESC, c.id LIMIT ?`, maxConversations)
+			AND COALESCE(r.state, 'idle') <> 'uncertain' AND COALESCE(r.outcome, '') NOT IN ('failed', 'limit_reached', 'error')
+			AND (c.workspace_id IS NULL OR c.workspace_id <> ?))
+		ORDER BY 7 DESC, c.id LIMIT ?`, backOfficeID, maxConversations)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list conversations")
 		return
@@ -371,6 +387,16 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	sent := text + attachments.Note(files)
 	if s.d.Voice != nil {
 		s.d.Voice.Modes.Set(id, in.Voice)
+	}
+	// A user message in a Back Office chat promotes it: the chat moves to the
+	// global list, where it is kept and never pruned. Promotion comes first so
+	// a failed promote never leaves a queued message in a chat that stays
+	// behind; a refused send can simply be retried.
+	if s.d.Workspaces != nil {
+		if _, err := s.d.Workspaces.Promote(r.Context(), id); err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not move the chat out of the Back Office")
+			return
+		}
 	}
 	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), sent)
 	if err != nil {
@@ -750,6 +776,13 @@ func (s *Server) rewind(w http.ResponseWriter, r *http.Request) {
 	}
 	if text == "" {
 		text = original
+	}
+	// Resending a user message promotes a Back Office chat like a new one.
+	if s.d.Workspaces != nil {
+		if _, err := s.d.Workspaces.Promote(r.Context(), id); err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not move the chat out of the Back Office")
+			return
+		}
 	}
 	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), text)
 	if err != nil {

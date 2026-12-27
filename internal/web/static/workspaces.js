@@ -43,7 +43,7 @@ const Workspaces = {
   nameOf(id) { const w = this.list.find((x) => x.id === id); return w ? w.name : ""; },
 
   // sig is a short fingerprint so the sidebar redraws only when something changed.
-  sig() { return JSON.stringify([this.list.map((w) => [w.id, w.name]), [...this.shut]]); },
+  sig() { return JSON.stringify([this.list.map((w) => [w.id, w.name, w.hidden]), [...this.shut]]); },
 
   // toggle opens or closes one group and keeps focus on its button.
   toggle(id) {
@@ -57,17 +57,22 @@ const Workspaces = {
   },
 
   // groups draws the "Workspaces" heading with its new button, then one
-  // collapsible group per workspace holding that workspace's chats. pick(w, chats)
-  // may return a checkbox for the group's heading (select mode).
+  // collapsible group per visible workspace holding that workspace's chats.
+  // A hidden workspace (the user's choice, offered for the Back Office) is
+  // not drawn; the server already leaves its chats out of the list. pick(w,
+  // chats) may return a checkbox for the group's heading (select mode).
   groups(chats, link, pick) {
     const head = h("div", { class: "side-head-row" }, h("h2", { class: "side-label" }, "Workspaces"),
       iconButton("plus", "New workspace", () => this.create(), "mini"));
-    if (!this.list.length) return [head, h("p", { class: "conv-empty" }, "Group chats and give them shared instructions.")];
-    return [head, this.list.map((w) => this.group(w, chats.filter((c) => c.workspace_id === w.id), link, pick))];
+    const shown = this.list.filter((w) => !w.hidden);
+    if (!shown.length) return [head, h("p", { class: "conv-empty" }, "Group chats and give them shared instructions.")];
+    return [head, shown.map((w) => this.group(w, chats.filter((c) => c.workspace_id === w.id), link, pick))];
   },
 
   // group draws one workspace: a toggle button (aria-expanded), a button for a
-  // new chat inside it, a settings button, and its chats.
+  // new chat inside it, a settings button, and its chats. A system-owned
+  // workspace (the Back Office) fills only through triggers, so it gets no
+  // new-chat button.
   group(w, chats, link, pick) {
     const open = !this.shut.has(w.id);
     const listId = "grp-" + w.id;
@@ -80,7 +85,7 @@ const Workspaces = {
     body.hidden = !open;
     return h("div", { class: "grp", "data-ws": w.id },
       h("div", { class: "grp-head" }, pick ? pick(w, chats) : null, toggle,
-        iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
+        w.system ? null : iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
         iconButton("gear", "Settings for " + w.name, () => { location.hash = "#/workspaces/" + w.id; }, "mini")),
       body);
   },
@@ -331,7 +336,9 @@ const Workspaces = {
   async move(convId) {
     let current = (Convs.list.find((c) => c.id === convId) || {}).workspace_id || "";
     if (!this.list.some((w) => w.id === current)) current = ""; // a deleted workspace counts as none
-    const dests = [{ value: "", label: "No workspace", icon: "chat" }].concat(this.list.map((w) => ({ value: w.id, label: w.name, icon: "folder" })));
+    // System-owned workspaces are not offered: the server refuses chats moved
+    // into them by hand.
+    const dests = [{ value: "", label: "No workspace", icon: "chat" }].concat(this.list.filter((w) => !w.system).map((w) => ({ value: w.id, label: w.name, icon: "folder" })));
     const picked = await openDialog("Move chat", (done) => {
       const slot = h("div", {});
       const go = h("button", { type: "submit", class: "btn primary" }, "Move");
@@ -370,7 +377,7 @@ const Workspaces = {
   // true when they moved.
   async moveMany(ids) {
     const noun = ids.length === 1 ? "1 chat" : ids.length + " chats";
-    const dests = [{ value: "", label: "No workspace", icon: "chat" }].concat(this.list.map((w) => ({ value: w.id, label: w.name, icon: "folder" })));
+    const dests = [{ value: "", label: "No workspace", icon: "chat" }].concat(this.list.filter((w) => !w.system).map((w) => ({ value: w.id, label: w.name, icon: "folder" })));
     const picked = await openDialog("Move " + noun, (done) => {
       const slot = h("div", {});
       const go = h("button", { type: "submit", class: "btn primary" }, "Move");
@@ -425,6 +432,18 @@ async function workspacePage(root, id) {
   }
   const w = r.data;
   document.title = w.name + " · Falco";
+  // A system-owned workspace (the Back Office) is read-only: Falco owns its
+  // name and notice text, and the server refuses edits and deletion.
+  if (w.system) {
+    page.replaceChildren(back,
+      pageHead(w.name, "Falco's own workspace: inbound messages, timers and other triggers each open a fresh chat here.", null),
+      card({ title: "Managed by Falco",
+        body: [
+          h("p", {}, w.instructions || ""),
+          h("p", { class: "hint" }, "This workspace cannot be renamed, edited or deleted, and chats cannot be moved into it by hand. Writing in one of its chats moves that chat to the global list, where it is kept. You can hide the workspace in Settings, on the Agent tab."),
+        ] }));
+    return () => {};
+  }
   const name = input("text", w.name, { maxlength: MAX_WS_NAME, required: true });
   const text = textarea(w.instructions, 8, { maxlength: MAX_WS_TEXT, placeholder: "Rules and background for chats in this workspace" });
   const count = h("span", {});

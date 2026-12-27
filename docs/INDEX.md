@@ -11,7 +11,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | --- | --- | --- |
 | `cmd/falco` | Command falco runs the Falco application: it opens the data directory, assembles all components and serves th… |  |
 | `cmd/mkindex` | Command mkindex writes docs/INDEX.md, a short map of the repository: every Go package with a one-line purpose… | [project-index](project-index.md) |
-| `internal/app` | Package app wires Falco together: storage, secrets, plugins, model resolver, worker runner, orchestrator, sch… | [refs](refs.md) |
+| `internal/app` | Package app wires Falco together: storage, secrets, plugins, model resolver, worker runner, orchestrator, sch… | [refs](refs.md), [workspaces](workspaces.md) |
 | `internal/appconfig` | Package appconfig stores role models, worker models, model catalog cache and runtime limits. | [appconfig](appconfig.md) |
 | `internal/approvals` | Package approvals keeps the immutable receipts of approval decisions: every time the owner decides an approva… | [approvals](approvals.md) |
 | `internal/arch` | Package arch holds the test that enforces the plugin architecture rule (see docs/architecture-rules.md): the … |  |
