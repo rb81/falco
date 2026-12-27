@@ -176,6 +176,39 @@ func Reference(m Meta) string {
 	return fmt.Sprintf("artifact:%s (%s, %s, %d bytes)", m.ID, m.Kind, m.MIME, m.Size)
 }
 
+// FileName builds the download name of an artifact: a short ID plus an
+// extension from the MIME type, so a saved audio or image opens in the right
+// app. The MIME comes from the sniff allow-list, and the name is sanitized
+// anyway so it can never inject header characters.
+func FileName(id, mime string) string {
+	ext := ""
+	if i := strings.IndexByte(mime, '/'); i >= 0 {
+		ext = mime[i+1:]
+	}
+	switch strings.ToLower(ext) {
+	case "mpeg":
+		ext = "mp3"
+	case "jpeg":
+		ext = "jpg"
+	default:
+		var b strings.Builder
+		for _, r := range strings.ToLower(ext) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				b.WriteRune(r)
+			}
+		}
+		ext = b.String()
+	}
+	if ext == "" || len(ext) > 8 {
+		ext = "bin"
+	}
+	short := id
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	return "falco-" + short + "." + ext
+}
+
 // WAVFromPCM16 wraps raw 16-bit little-endian mono PCM in a WAV header, so a
 // provider that streams bare samples yields a file a browser can play.
 func WAVFromPCM16(pcm []byte, sampleRate int) ([]byte, error) {

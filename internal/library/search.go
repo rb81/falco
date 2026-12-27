@@ -247,6 +247,9 @@ func (s *Store) Read(ctx context.Context, v Visible, id string, start, count int
 	if f.Status != StatusReady {
 		return ReadPage{}, fmt.Errorf("%w (status %s)", ErrNotReady, f.Status)
 	}
+	if IsMedia(f.Format) {
+		return ReadPage{}, ErrNoText
+	}
 	info, err := s.content.Find(ctx, Kind, id)
 	if err != nil {
 		return ReadPage{}, err

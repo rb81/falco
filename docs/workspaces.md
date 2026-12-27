@@ -37,6 +37,15 @@ checks.
   the user said something in them.
 - **Promotion**: a user message in a Back Office chat moves the chat to the
   global list (no workspace). Promoted chats are kept and never pruned.
+- **One message to the user**: the agent's `message_user` tool (see
+  [orchestrator](orchestrator.md)) opens a fresh chat in the **global** list
+  holding its one message to the user per run, and records the working chat it
+  ran in as the new chat's origin in `conversations.origin_chat_id` (schema
+  v87, cleared when the origin chat is deleted). The origin is data, not
+  message text; when the user replies in the opened chat, the agent's context
+  there carries a core-written note naming the working chat with a `read_chat`
+  hint. While the user chat exists, the origin reference keeps the working chat
+  connected for the prune sweeper below.
 - **Hiding**: Settings, Agent tab, has a switch that hides the workspace from
   the sidebar (default: shown). Hiding changes only the listing — the workspace
   and its chats keep existing and running, and the switch stays reachable in
@@ -44,9 +53,12 @@ checks.
 - **Pruning**: a background sweeper in `internal/app` runs at start-up and then
   every 30 days. It deletes Back Office chats older than 30 days that are
   unpublished (no user message) and connected to no surviving object: no
-  linked timer, channel message or worker, and no run in progress or awaiting
-  review. Connected and promoted chats are never pruned. Deletion goes through
-  the same path as a user deletion, so everything the chat owns goes with it.
+  linked timer, channel message or worker, no run in progress or awaiting
+  review, and no user chat that names the chat as its origin (a chat the agent
+  opened with its one message to the user keeps its working chat alive while
+  it exists). Connected and promoted chats are never pruned. Deletion goes
+  through the same path as a user deletion, so everything the chat owns goes
+  with it.
 
 ## What the agent sees
 
@@ -55,7 +67,11 @@ general instructions, then the
 workspace instructions and selected Library context as separate labelled
 messages. The agent also gets a core-written developer note naming the
 workspace the chat operates in (name and id), or saying the chat is in no
-workspace and appears in the global list, so it knows where it works. Workspace
+workspace and appears in the global list, so it knows where it works. A chat
+that holds a message the agent sent to the user from a Back Office working
+chat gets a second core-written note naming that origin chat (with a hint to
+read it via search and `read_chat`); the note disappears when the origin chat
+is deleted. Workspace
 instructions are user configuration: they cannot approve
 tools or widen permissions. Library references identify files that the chat
 agent can access through its existing authenticated Library tools; Full text

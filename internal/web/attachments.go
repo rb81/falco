@@ -23,6 +23,7 @@ func (s *Server) attachmentRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/conversations/{id}/attachments/{aid}", s.deleteAttachment)
 	m.HandleFunc("GET /api/attachments/{id}", s.getAttachment)
 	m.HandleFunc("GET /api/attachments/{id}/content", s.getAttachmentOriginal)
+	m.HandleFunc("POST /api/attachments/{id}/library", s.saveAttachmentToLibrary)
 }
 
 // attachmentJSON is the public description of one attachment (no bytes).
@@ -128,6 +129,39 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)
 	}
+}
+
+// saveAttachmentToLibrary copies an attachment's retained original bytes into
+// the Library, marked as added by the user. Nothing is preserved automatically:
+// a file enters the Library only when the user asks for it here, in the chat
+// view. An attachment whose original was not retained cannot be saved.
+func (s *Server) saveAttachmentToLibrary(w http.ResponseWriter, r *http.Request) {
+	if s.d.Attachments == nil || s.d.Library == nil {
+		http.NotFound(w, r)
+		return
+	}
+	a, data, err := s.d.Attachments.Original(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, attachments.ErrNotFound):
+		http.NotFound(w, r)
+		return
+	case errors.Is(err, attachments.ErrUnavailable):
+		s.fail(w, http.StatusConflict, "this file's original is not retained, so it cannot be saved to the Library")
+		return
+	case err != nil:
+		s.fail(w, http.StatusInternalServerError, "could not read the file")
+		return
+	}
+	up, err := s.d.Library.Upload(r.Context(), a.Name, data, "")
+	if err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if up.Duplicate {
+		status = http.StatusOK
+	}
+	s.json(w, status, map[string]any{"file": s.toLibraryJSON(up.File), "duplicate": up.Duplicate})
 }
 
 // getAttachmentOriginal serves retained bytes as a download or a sandboxed PDF preview.

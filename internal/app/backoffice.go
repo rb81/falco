@@ -12,7 +12,9 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"falco/internal/inbox"
 	"falco/internal/orchestrator"
@@ -93,6 +95,53 @@ func (a *App) notifyInbound(ctx context.Context, title, text string, messageID i
 	return err
 }
 
+// messageUserChat is the handler of the orchestrator's message_user tool: it
+// opens a fresh chat in the global chat list (no workspace) holding the
+// agent's one message to the user, and records the Back Office working chat
+// the agent runs in as the new chat's origin — as data (conversations.
+// origin_chat_id), not as text the model must remember. The message is stored
+// as an assistant turn, so the chat is listed in the global list at once and
+// the agent sees its own message in the history when the user replies there.
+// Chat and message commit in one transaction. No wake: the message is
+// complete, and the user answers when they want.
+func (a *App) messageUserChat(ctx context.Context, originID, text string) (string, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	id, err := inbox.CreateConversationTx(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ?, origin_chat_id = ? WHERE id = ?`,
+		messageTitle(text), originID, id); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
+		VALUES (?, 'assistant', '', ?, ?)`, id, text, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// messageTitle builds the title of a chat opened by a message to the user:
+// the first line of the message, bounded like any conversation title.
+func messageTitle(text string) string {
+	title := strings.TrimSpace(text)
+	if i := strings.IndexByte(title, '\n'); i >= 0 {
+		title = title[:i]
+	}
+	for len(title) > orchestrator.MaxTitleBytes {
+		_, n := utf8.DecodeLastRuneInString(title)
+		title = title[:len(title)-n]
+	}
+	return title
+}
+
 // runBackOfficePrune is the background sweeper: it prunes old unpublished Back
 // Office chats once at start-up and then every backOfficePruneInterval, until
 // the app stops.
@@ -117,7 +166,9 @@ func (a *App) runBackOfficePrune(ctx context.Context) {
 
 // pruneBackOffice deletes Back Office chats created before the cutoff that are
 // unpublished (no user message in them) and connected to no surviving object:
-// no linked timer, channel message or worker, and no run waiting for review.
+// no linked timer, channel message or worker, no run waiting for review, and
+// no user chat that names them as its origin (a chat the agent opened with its
+// one message to the user keeps its working chat alive while it exists).
 // Connected chats and chats the user replied to (which promotion moved out of
 // the Back Office) are never pruned. It returns how many chats were deleted.
 func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error) {
@@ -136,7 +187,8 @@ func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error
 		AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id AND r.state IN ('running', 'uncertain'))
 		AND NOT EXISTS (SELECT 1 FROM timers t WHERE t.conversation_id = c.id)
 		AND NOT EXISTS (SELECT 1 FROM channel_messages m WHERE m.conversation_id = c.id)
-		AND NOT EXISTS (SELECT 1 FROM worker_origins o WHERE o.conversation_id = c.id)`,
+		AND NOT EXISTS (SELECT 1 FROM worker_origins o WHERE o.conversation_id = c.id)
+		AND NOT EXISTS (SELECT 1 FROM conversations o WHERE o.origin_chat_id = c.id)`,
 		bo.ID, cutoff.Format(time.RFC3339Nano))
 	if err != nil {
 		return 0, err

@@ -17,22 +17,37 @@ function artifactLabel(a, alt) {
 // artifactEl draws one artifact as a figure with an image or an audio player.
 // alt is the description the reply gave; the stored one is the fallback.
 // Images carry their controls over the top-right corner; audio's caption
-// line ends in a plain Download text link, so nothing sits on its own row
-// below the player.
+// line ends in plain Download and Save to Library actions, so nothing sits on
+// its own row below the player. Saving copies the bytes into the Library and
+// happens only when the user asks: nothing is preserved automatically.
 function artifactEl(a, alt) {
   const label = artifactLabel(a, alt);
   const src = "/api/artifacts/" + a.id;
+  const save = () => saveToLibrary("/api/artifacts/" + a.id + "/library", label);
   const cap = () => h("figcaption", { class: "artifact-cap" }, h("span", { class: "artifact-text" }, label), h("span", { class: "hint artifact-meta" }, artifactMeta(a)));
   if (a.kind === "audio") {
     const caption = cap();
     caption.append(artifactDownloadLink(a, label));
+    caption.append(h("button", { class: "btn small ghost", type: "button", onclick: save, "aria-label": "Save to Library " + label }, "Save to Library"));
     return h("figure", { class: "artifact" }, h("audio", { class: "artifact-audio", controls: true, preload: "none", src, "aria-label": label }), caption);
   }
   const img = h("img", { class: "artifact-img", src, alt: label, loading: "lazy" });
   // The controls sit over the top-right corner of the image.
   const bar = h("div", { class: "artifact-bar" },
-    iconButton("expand", "View larger", () => artifactViewer(a, label), "artifact-btn"), artifactDownload(a, label));
+    iconButton("expand", "View larger", () => artifactViewer(a, label), "artifact-btn"),
+    iconButton("bookmark", "Save to Library", save, "artifact-btn"),
+    artifactDownload(a, label));
   return h("figure", { class: "artifact" }, h("div", { class: "artifact-frame" }, img, bar), cap());
+}
+
+// saveToLibrary asks the server to copy an object's bytes (an attachment or a
+// generated image or audio file) into the Library, then says what happened.
+// Nothing is preserved automatically: this only runs when the user presses the
+// Save to Library control in the chat view.
+async function saveToLibrary(url, label) {
+  const r = await api("POST", url);
+  if (!r.ok) { toast(errMsg(r), "bad"); return; }
+  toast(r.data && r.data.duplicate ? "Already in the Library." : "Saved " + label + " to the Library.");
 }
 
 // artifactMeta is the small "type, size" text under a caption.

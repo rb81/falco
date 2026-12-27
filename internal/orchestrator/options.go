@@ -4,6 +4,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"falco/internal/artifacts"
 	"falco/internal/attachments"
 	"falco/internal/cards"
 	"falco/internal/content"
@@ -257,6 +258,35 @@ type LibraryReader interface {
 // workspace context is loaded separately by the loop.
 func WithLibrary(r LibraryReader) LoopOption {
 	return func(l *Loop) { l.library = r }
+}
+
+// MessageUserFunc opens the user chat for the agent's one message to the user
+// in a run (the message_user tool): it stores the message in a fresh chat of
+// the global chat list, records conversationID as that chat's origin and
+// returns the new chat id. The application implements it; the loop only frames
+// the tool, its once-per-run rule and its Back Office gate.
+type MessageUserFunc func(ctx context.Context, conversationID, text string) (string, error)
+
+// WithMessageUser enables the message_user tool. It is listed only in chats of
+// the system-owned Back Office workspace and refuses a second call in the same
+// run, so it takes effect only together with a working MessageUserFunc.
+func WithMessageUser(send MessageUserFunc) LoopOption {
+	return func(l *Loop) { l.messageUser = send }
+}
+
+// ArtifactSource reads one generated artifact for the save_artifact tool,
+// scoped to the conversation the agent runs in: an artifact of a worker that
+// was not started from that conversation is not found. artifacts.Store
+// implements it.
+type ArtifactSource interface {
+	GetForConversation(ctx context.Context, conversationID, id string) (artifacts.Meta, []byte, error)
+}
+
+// WithArtifacts enables the save_artifact tool, which copies a generated image
+// or audio file into the Library so it survives the chat. It takes effect only
+// together with a Library writer.
+func WithArtifacts(source ArtifactSource) LoopOption {
+	return func(l *Loop) { l.artifacts = source }
 }
 
 // MailSearcher searches and reads received mail for the agent. The channel

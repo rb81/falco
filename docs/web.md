@@ -362,14 +362,16 @@ interface alone does not establish or enforce an endpoint grant.
 - Refs: `GET refs/{type}/{id}` returns a card for a message, file or contact (uniform 404; see `refs.md`).
 - Artifacts: `GET artifacts/{id}` (bytes with the stored type, nosniff and a strict
   CSP; 404 if unknown), `GET conversations/{id}/artifacts` (metadata of media made
-  by that chat's workers); `workers/{id}` adds `artifacts`. A worker preset may
+  by that chat's workers), `POST artifacts/{id}/library` (copy the bytes into the
+  Library as the user's file — the chat view's Save to Library control; 200 with
+  `duplicate: true` when the bytes already exist); `workers/{id}` adds `artifacts`. A worker preset may
   list `image` and `audio` capabilities when it is one-shot. See [artifacts](artifacts.md).
 - Places: `GET places` returns `{places: [...]}`, the bundled "City, Country"
   suggestions for the Agent tab's location box. It works offline; typed text is
   still accepted and validated by the normal location rules.
 - Library: `library` (GET list with usage, POST raw file body with `name` and `workspace` in the query), `library/search`, `library/{id}` (PUT tags: `workspaces`, `global` or `remove_workspace` with `when_last`; DELETE), `library/{id}/content` (download or preview), `library/{id}/reindex`; see [library](library.md).
 - To-dos: `GET|POST todos/groups`, `GET|PUT|DELETE todos/groups/{id}`, `POST todos/groups/{id}/archive|restore|move`, `GET|POST todos/groups/{id}/tasks`, `GET|PUT|DELETE todos/tasks/{id}`, `POST todos/tasks/{id}/archive|restore|move` (400 invalid, 404 unknown id, 409 stale version or cap conflict, 413 too large; DELETE answers 204 and removes the row for good, a group taking its tasks with it; due times take `due_at` or `due_local`+`due_zone`+`fold`); the `#/todos` page is in `todos.js`; see [to-dos](todos.md). Workspace deletion keeps Library files.
-- Attachments: `attachments/{id}` previews model images; `attachments/{id}/content` downloads retained originals or previews a PDF with `?view=1`. Historical originals may be unavailable; see [attachments](attachments.md).
+- Attachments: `attachments/{id}` previews model images; `attachments/{id}/content` downloads retained originals or previews a PDF with `?view=1`; `POST attachments/{id}/library` copies a retained original into the Library as the user's file (the chat view's Save to Library control; 409 when no original is retained, 200 with `duplicate: true` when the bytes already exist). Historical originals may be unavailable; see [attachments](attachments.md).
 - Tasks: `workers/{id}/resume` (continue a limit-hit or interrupted task), `workers` (newest first, at most 50; each row has `number`, `chat_id`,
   `chat_title`, `status`, `created_at` and `brief`, the first 140 characters of the goal with secrets removed; `q` searches the goal and chat name, or a task number such as `#12`, up to 100 characters; `status` is `active`, `done` or `problem`; bad input is a 400), `workers/{id}`
   (adds `instructions` and the same chat fields), `…/logs`, `…/stop`,

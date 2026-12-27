@@ -78,8 +78,8 @@ func TestArtifactFileName(t *testing.T) {
 		{"a4012bfd55227c30d1dce5d285ef7eff", "audio/x-weird;evil=\"x", "falco-a4012bfd.bin"},
 		{"short", "audio/ogg", "falco-short.ogg"},
 	} {
-		if got := artifactFileName(tc.id, tc.mime); got != tc.want {
-			t.Errorf("artifactFileName(%q, %q) = %q, want %q", tc.id, tc.mime, got, tc.want)
+		if got := artifacts.FileName(tc.id, tc.mime); got != tc.want {
+			t.Errorf("FileName(%q, %q) = %q, want %q", tc.id, tc.mime, got, tc.want)
 		}
 	}
 }

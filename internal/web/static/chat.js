@@ -730,7 +730,10 @@ async function chatView(root, convId) {
 
   // ---- attachments ---------------------------------------------------------
   // fileChip draws one attached file: a small preview for an image, or the
-  // page count for a PDF. Sent files have no remove button.
+  // page count for a PDF. Sent files have no remove button; a sent file whose
+  // original is retained also gets a Save to Library control, which copies its
+  // bytes into the Library only when the user asks (nothing is kept
+  // automatically).
   function fileChip(f, onRemove) {
     const label = f.kind === "pdf" ? f.name + (f.pages ? " · " + f.pages + (f.pages === 1 ? " page" : " pages") : "") : f.name;
     return h("span", { class: "file-chip" },
@@ -742,6 +745,7 @@ async function chatView(root, convId) {
       f.kind === "pdf" && f.text_available === false ? h("span", { class: "hint" }, "Extracted text unavailable") : null,
       f.provenance === "original" && f.kind === "pdf" ? h("a", { class: "btn small", href: "/api/attachments/" + f.id + "/content?view=1", target: "_blank", rel: "noopener noreferrer" }, "View") : null,
       f.provenance === "original" ? h("a", { class: "btn small", href: "/api/attachments/" + f.id + "/content", download: f.name, "aria-label": "Download " + f.name }, "Download") : null,
+      !onRemove && f.provenance === "original" ? iconButton("bookmark", "Save to Library", () => saveToLibrary("/api/attachments/" + f.id + "/library", f.name), "mini") : null,
       onRemove ? iconButton("x", "Remove " + f.name, onRemove, "mini") : null);
   }
 

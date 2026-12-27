@@ -74,7 +74,9 @@ w.api = async (method, p) => {
   const chips = [...root.querySelectorAll(".file-chip")];
   check(chips.length === 3, "attachment chips appear");
   check(chips[0].querySelector('a[href$="/content?view=1"]') && chips[0].querySelector('a[download]'), "PDF original has view and download controls");
+  check(chips[0].querySelector("button[aria-label='Save to Library']"), "sent original chip has a Save to Library control");
   check(chips[1].textContent.includes("Processed image; original not retained") && chips[1].querySelector('a[href$="?download=1"]').textContent.includes("processed image"), "historical image labels its processed download");
+  check(!chips[1].querySelector("button[aria-label='Save to Library']") && !chips[2].querySelector("button[aria-label='Save to Library']"), "chips without a retained original have no Save to Library control");
   check(chips[2].textContent.includes("Original not retained") && !chips[2].querySelector("a"), "historical PDF explains missing original");
   check(chips[2].textContent.includes("Extracted text unavailable"), "missing PDF text is reported separately");
   check(replies.length === 2, "both replies are drawn, got " + replies.length);

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"falco/internal/artifacts"
 	"falco/internal/docconv"
 	"falco/internal/library"
 )
@@ -92,6 +93,14 @@ func (s *Server) getLibraryOriginal(w http.ResponseWriter, r *http.Request) {
 			}
 		case "text":
 			contentType, disposition = "text/plain; charset=utf-8", "inline"
+		default:
+			// Media is shown inline only when its bytes sniff as the stored
+			// type, the same check the artifact endpoint makes.
+			if inlineMIME[f.Format] {
+				if mime, _, serr := artifacts.Sniff(data); serr == nil && mime == f.Format {
+					contentType, disposition = f.Format, "inline"
+				}
+			}
 		}
 	}
 	h := w.Header()

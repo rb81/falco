@@ -104,6 +104,8 @@ before its final answer.
 | `read_library` | `file_id`, `start`, `count` (one-based chunks, 1 to 16; all Library files, regardless of workspace; only when the Library has a ready file; see [library](library.md)) |
 | `list_library` | `offset`, `limit` (1 to 50; same visibility) |
 | `write_library` | `name`, `content` (text or Markdown, up to 30,000 characters); adds a file marked as the agent's |
+| `save_artifact` | `artifact_id`, optional `name`; copies a generated image or audio file of a worker started from this chat into the Library, marked as the agent's, so the media survives the chat (see [library](library.md)) |
+| `message_user` | `text` (up to 16,000 bytes); the agent's one message to the user per run — listed only in Back Office working chats, a second call in the same run is refused as feedback; opens a fresh global chat that records this working chat as its origin (see [workspaces](workspaces.md)) |
 | `edit_library` | `file_id`, `content`, optional `name`; only for files the agent added |
 | `delete_library` | `file_id`; at once for the agent's own files, otherwise an owner approval request (see [library](library.md)) |
 | `document_create` | `kind` plus exactly one input (`narrative`, `workbook` or `presentation`), `output` (`markdown`, `text`, `csv`, `pdf`, `docx`, `xlsx`, `pptx`), optional `title`, `description`, `sheet`; generates a document and saves it to the Library as the agent's, with a name-paired source sidecar when a source is converted to a non-text format (see [documents](documents.md)) |
@@ -160,6 +162,29 @@ only the user's exact payload. If the agent composed or materially changed the
 recipients or content, it must present the exact account, time, zone,
 recipients, subject, body and attachments and obtain explicit confirmation
 before dispatch. This is model guidance, not an enforced approval system.
+
+### One message to the user per run (`message_user`)
+
+In a Back Office working chat the agent does not answer the user directly, so
+`message_user` lets it send exactly **one** message per run. The tool is listed
+only in chats of the system-owned Back Office workspace (the loop checks the
+chat's workspace against the workspaces store's system lookup on every model
+call); in a normal user chat the agent answers directly and never sees it. The
+description tells the agent upfront to prepare a complete, self-contained and
+conclusive answer before sending, because once sent no second message is
+possible in that run.
+
+The first call mutates: the application handler opens a fresh chat in the
+global chat list holding the message as an assistant turn, and records the
+working chat as the new chat's `origin_chat_id` (schema v87) — as data, not as
+text the model must remember. A second call in the same run fails **without
+mutating anything**, with an error that starts with `invalid `, so the loop's
+`recoverableOperationError` feeds it back to the model as feedback and the run
+goes on instead of aborting as an uncertain mutation. The per-run state travels
+in the run context, not on the shared loop. When the user later replies in the
+opened chat, the agent's context there carries a core-written origin note
+naming the working chat and hinting at `read_chat`, rendered by the codec like
+the workspace identity note and counted in the byte budget.
 
 Unknown names and fields are rejected. A bad call, or a rejected spawn or
 resume, is reported back to the model as an error so it can correct itself. The core binds each model-created

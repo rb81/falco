@@ -58,6 +58,10 @@ const (
 // workspace; it is one short line by construction.
 const maxWorkspaceIdentity = 512
 
+// maxOriginReference bounds the core-written note naming the working chat a
+// user chat was opened from; it is one short paragraph by construction.
+const maxOriginReference = 512
+
 var (
 	// ErrInvalidRequest reports a request that does not match the internal contracts.
 	ErrInvalidRequest = errors.New("invalid chat-completions request")
@@ -279,6 +283,10 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		strings.ContainsRune(request.WorkspaceIdentity, '\x00') {
 		return nil, requestError(ErrInvalidRequest, "workspace identity exceeds its text limit")
 	}
+	if !validText(request.OriginReference, maxOriginReference) ||
+		strings.ContainsRune(request.OriginReference, '\x00') {
+		return nil, requestError(ErrInvalidRequest, "origin reference exceeds its text limit")
+	}
 	if !validText(request.WorkspaceLibraryContext, maxConversationContextBytes) ||
 		strings.ContainsRune(request.WorkspaceLibraryContext, '\x00') {
 		return nil, requestError(ErrInvalidRequest, "workspace Library context exceeds its text limit")
@@ -319,6 +327,11 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.WorkspaceIdentity != "" {
 		body.Messages = append(body.Messages, textMessage("developer", "workspace", request.WorkspaceIdentity))
 	}
+	// The origin reference is written by the core too: it names the working
+	// chat a user chat was opened from, not anything the model wrote.
+	if request.OriginReference != "" {
+		body.Messages = append(body.Messages, textMessage("developer", "origin", request.OriginReference))
+	}
 	if request.WorkspaceLibraryContext != "" {
 		body.Messages = append(body.Messages, textMessage("user", "workspace_library_context", request.WorkspaceLibraryContext))
 	}
@@ -340,7 +353,7 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		body.Messages = append(body.Messages, textMessage("developer", "notice", request.Notice))
 	}
 	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
-		len(request.WorkspaceInstructions) + len(request.WorkspaceIdentity) + len(request.WorkspaceLibraryContext) +
+		len(request.WorkspaceInstructions) + len(request.WorkspaceIdentity) + len(request.OriginReference) + len(request.WorkspaceLibraryContext) +
 		len(request.VoiceInstructions) + len(request.AutopilotInstructions) + len(request.MemorySuggestions)
 	if request.WorkspaceLibraryContext != "" {
 		totalBytes += len("workspace_library_context")

@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 86. This page describes selected migrations, not
+The current schema version is 87. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -208,6 +208,13 @@ all of them.
   safe and never duplicates the workspace; a name the user already used gets a
   numbered suffix rather than failing the upgrade. See
   [workspaces](workspaces.md).
+- **v87** — adds `conversations.origin_chat_id`, the working chat a user chat
+  was opened from when the agent sent its one message to the user with
+  `message_user` (see [workspaces](workspaces.md) and
+  [orchestrator](orchestrator.md)). The column references `conversations` itself
+  with `ON DELETE SET NULL`, so deleting the origin chat clears the reference
+  instead of leaving it dangling; it is added only when missing, so re-running
+  the migration on a rewound database is safe.
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

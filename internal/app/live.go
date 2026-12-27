@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"falco/internal/appconfig"
+	"falco/internal/artifacts"
 	"falco/internal/autopilot"
 	"falco/internal/channel"
 	"falco/internal/ctxprune"
@@ -198,6 +199,11 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		orchestrator.WithMemory(a.memory),
 		orchestrator.WithTodos(a.todos),
 		orchestrator.WithReading(a.reading),
+		// The one message to the user per run opens a global chat that records
+		// the working chat it came from; save_artifact copies a worker's
+		// generated media into the Library.
+		orchestrator.WithMessageUser(a.messageUserChat),
+		orchestrator.WithArtifacts(artifacts.NewStore(a.db)),
 		orchestrator.WithContextSummaries(extractiveSummarizer{}, &a.loopSummaries),
 		orchestrator.WithVoiceMode(a.voice.Modes.Active, voice.Instruction),
 		orchestrator.WithVoiceTextFunc(a.voiceInstruction),

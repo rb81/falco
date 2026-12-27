@@ -67,6 +67,30 @@ func (s *Store) Get(ctx context.Context, id string) (Meta, []byte, error) {
 	return m, data, nil
 }
 
+// GetForConversation returns one artifact's metadata and bytes, but only when
+// the artifact belongs to a worker started from the conversation — the same
+// rule the chat view uses to decide which media markers it may show. Anything
+// else is ErrNotFound, so a chat cannot read another chat's media by id.
+func (s *Store) GetForConversation(ctx context.Context, conversationID, id string) (Meta, []byte, error) {
+	if !ValidID(id) || conversationID == "" {
+		return Meta{}, nil, ErrNotFound
+	}
+	var data []byte
+	var m Meta
+	var kind string
+	err := s.db.QueryRowContext(ctx, `SELECT `+metaColumns+`, data FROM artifacts
+		WHERE id = ? AND worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`, id, conversationID).
+		Scan(&m.ID, &m.WorkerID, &m.ResultID, &kind, &m.MIME, &m.Size, &m.SHA256, &m.Alt, &m.CreatedAt, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Meta{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return Meta{}, nil, fmt.Errorf("read artifact: %w", err)
+	}
+	m.Kind = Kind(kind)
+	return m, data, nil
+}
+
 // ForWorker lists the artifacts a worker produced, oldest first.
 func (s *Store) ForWorker(ctx context.Context, workerID string) ([]Meta, error) {
 	return s.list(ctx, `WHERE worker_id = ?`, workerID)

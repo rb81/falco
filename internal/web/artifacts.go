@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"falco/internal/artifacts"
 )
@@ -21,6 +20,7 @@ const artifactCSP = "default-src 'none'; sandbox"
 func (s *Server) artifactRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/artifacts/{id}", s.getArtifact)
 	m.HandleFunc("GET /api/conversations/{id}/artifacts", s.listConversationArtifacts)
+	m.HandleFunc("POST /api/artifacts/{id}/library", s.saveArtifactToLibrary)
 }
 
 // artifactJSON is the public description of one artifact (no bytes).
@@ -45,39 +45,6 @@ func (s *Server) toArtifactJSON(m artifacts.Meta) artifactJSON {
 var inlineMIME = map[string]bool{
 	"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true,
 	"audio/mpeg": true, "audio/wav": true, "audio/ogg": true, "audio/flac": true, "audio/aac": true, "audio/mp4": true,
-}
-
-// artifactFileName builds the download name of an artifact: a short ID plus
-// an extension from the MIME type, so a saved audio or image opens in the right
-// app. The MIME comes from the sniff allow-list, and the name is sanitized
-// anyway so it can never inject header characters.
-func artifactFileName(id, mime string) string {
-	ext := ""
-	if i := strings.IndexByte(mime, '/'); i >= 0 {
-		ext = mime[i+1:]
-	}
-	switch strings.ToLower(ext) {
-	case "mpeg":
-		ext = "mp3"
-	case "jpeg":
-		ext = "jpg"
-	default:
-		var b strings.Builder
-		for _, r := range strings.ToLower(ext) {
-			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-				b.WriteRune(r)
-			}
-		}
-		ext = b.String()
-	}
-	if ext == "" || len(ext) > 8 {
-		ext = "bin"
-	}
-	short := id
-	if len(short) > 8 {
-		short = short[:8]
-	}
-	return "falco-" + short + "." + ext
 }
 
 // getArtifact sends one artifact's bytes. An unknown, malformed or
@@ -109,12 +76,46 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	// Inline, so the page can play or show the file; the name still carries an
 	// extension because some browsers save the header's name over the link's
 	// download attribute.
-	h.Set("Content-Disposition", "inline; filename=\""+artifactFileName(meta.ID, meta.MIME)+"\"")
+	h.Set("Content-Disposition", "inline; filename=\""+artifacts.FileName(meta.ID, meta.MIME)+"\"")
 	h.Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)
 	}
+}
+
+// saveArtifactToLibrary copies a generated image or audio file into the
+// Library, marked as added by the user, when the user asks for it in the chat
+// view. Nothing is preserved automatically: media shown in a chat dies with
+// the chat unless the user saves it here or the agent saves it with its tool.
+func (s *Server) saveArtifactToLibrary(w http.ResponseWriter, r *http.Request) {
+	if s.d.Artifacts == nil || s.d.Library == nil {
+		http.NotFound(w, r)
+		return
+	}
+	meta, data, err := s.d.Artifacts.Get(r.Context(), r.PathValue("id"))
+	if errors.Is(err, artifacts.ErrNotFound) || (err == nil && !inlineMIME[meta.MIME]) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "could not read the artifact", http.StatusInternalServerError)
+		return
+	}
+	name := meta.Alt
+	if name == "" {
+		name = artifacts.FileName(meta.ID, meta.MIME)
+	}
+	up, err := s.d.Library.Upload(r.Context(), name, data, "")
+	if err != nil {
+		s.libraryFailure(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if up.Duplicate {
+		status = http.StatusOK
+	}
+	s.json(w, status, map[string]any{"file": s.toLibraryJSON(up.File), "duplicate": up.Duplicate})
 }
 
 // listConversationArtifacts lists the artifacts made by workers that were

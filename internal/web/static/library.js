@@ -18,15 +18,25 @@ const LIB_STATUS = {
   ready: ["ok", "Ready", "The agent can search and read this file."],
   failed: ["bad", "Failed", "The text could not be extracted."],
 };
-// LIB_TYPES names each format the converter reports.
+// LIB_TYPES names each format the converter reports, and each media type the
+// Library keeps for its bytes (images and audio have no text to extract).
 const LIB_TYPES = {
   pdf: "PDF", text: "Text, Markdown or CSV", docx: "Word", xlsx: "Excel", pptx: "PowerPoint",
   odt: "OpenDocument text", ods: "OpenDocument spreadsheet", odp: "OpenDocument presentation",
+  "image/png": "PNG image", "image/jpeg": "JPEG image", "image/gif": "GIF image", "image/webp": "WebP image",
+  "audio/mpeg": "MP3 audio", "audio/wav": "WAV audio", "audio/ogg": "OGG audio", "audio/flac": "FLAC audio",
+  "audio/aac": "AAC audio", "audio/mp4": "MP4 audio",
 };
 // LIB_PAGE is how many files one page of the list holds.
 const LIB_PAGE = 100;
 // LIB_ACCEPT lists the file types the picker offers; the server decides by content.
-const LIB_ACCEPT = ".pdf,.txt,.md,.csv,.docx,.xlsx,.pptx,.odt,.ods,.odp";
+const LIB_ACCEPT = ".pdf,.txt,.md,.csv,.docx,.xlsx,.pptx,.odt,.ods,.odp,.png,.jpg,.jpeg,.gif,.webp,.wav,.ogg,.flac,.mp3,.m4a,.aac";
+
+// libViewable reports whether the file can be opened inline (View): documents
+// with text and media, whose bytes the server checks before serving them.
+function libViewable(f) {
+  return f.format === "pdf" || f.format === "text" || f.format.startsWith("image/") || f.format.startsWith("audio/");
+}
 
 // libSize writes a byte count in plain words.
 function libSize(n) {
@@ -129,7 +139,7 @@ function libTable(files, opts) {
   // file's content, the rest act on the file itself; Delete is the danger item.
   const menuOf = (f) => {
     const items = [];
-    if (f.format === "pdf" || f.format === "text") {
+    if (libViewable(f)) {
       items.push({ label: "View", onclick: () => window.open("/api/library/" + f.id + "/content?view=1", "_blank", "noopener,noreferrer") });
     }
     items.push({ label: "Download", onclick: () => {

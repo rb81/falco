@@ -29,14 +29,33 @@ for media and reading it), `internal/web/artifacts.go` (serving).
 - **Show:** the chat draws that marker as an `<img>` or `<audio controls>` only
   when the ID is in `GET /api/conversations/{id}/artifacts`. Unknown IDs stay
   plain text. The Tasks page and the chat's task note show a worker's files too.
-- **Controls:** images carry two icon buttons over their top-right corner:
-  *View larger* opens the image in a modal, and *Download* saves it
+- **Controls:** images carry three icon buttons over their top-right corner:
+  *View larger* opens the image in a modal, *Save to Library* copies the bytes
+  into the Library (below), and *Download* saves the file
   (same-origin `download` link). Audio's caption line under the player ends in
-  a *Download* text link, so no control sits on its own row below the player.
+  *Download* and *Save to Library* actions, so no control sits on its own row
+  below the player.
 - **Saved file names:** `falco-<short id>.<ext>`, with the extension from the
   sniffed type (mpeg becomes mp3, jpeg becomes jpg); the server sends the same
   name in Content-Disposition for browsers that save the header's name over the
   link's `download` attribute.
+
+## Saving to the Library
+
+Nothing is preserved automatically: an artifact dies with the chat that made
+it (deleting the conversation deletes its workers' artifacts). It survives
+only when someone deliberately saves it to the [Library](library.md):
+
+- The chat agent's `save_artifact` tool (`artifact_id`, optional `name`) copies
+  an artifact of a worker started from the same chat into the Library, marked
+  as the agent's file.
+- The user's **Save to Library** control on a media figure in the chat view
+  posts to `POST /api/artifacts/{id}/library`, which copies the bytes into the
+  Library marked as the user's file. A duplicate (the same bytes already in
+  the Library) adds nothing and says so.
+
+Saved media is kept for its bytes: it has no text, is not searchable, and can
+be viewed inline or downloaded from the Library page like any other original.
 
 ## Limits
 

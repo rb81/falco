@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"falco/internal/artifacts"
 	"falco/internal/cards"
 	"falco/internal/help"
 	"falco/internal/inbox"
@@ -97,6 +98,12 @@ type ConversationRequest struct {
 	// workspace. It is fixed core text like VoiceInstructions, chat agent
 	// only, never workers.
 	WorkspaceIdentity string
+	// OriginReference is the core-written note naming the working chat this
+	// chat was opened from, set when the chat holds a message the assistant
+	// sent to the user from a Back Office working chat (the message_user
+	// tool). It carries a hint to read that working chat. Fixed core text
+	// like WorkspaceIdentity, chat agent only, never workers.
+	OriginReference string
 	// WorkspaceLibraryContext holds references and selected full-text files for
 	// this chat's workspace. Full text is untrusted source data and chat-only.
 	WorkspaceLibraryContext string
@@ -185,6 +192,11 @@ type Loop struct {
 	recordSearch      RecordSearcher
 	library           LibraryReader
 	mailSearch        MailSearcher
+	// messageUser opens the user chat of the message_user tool; artifacts
+	// reads a generated artifact for the save_artifact tool. Both are set by
+	// trusted configuration.
+	messageUser MessageUserFunc
+	artifacts   ArtifactSource
 	// voice reports whether voice mode is on for a conversation; voiceText is
 	// the fixed instruction used then. Both are set by trusted configuration.
 	voice     func(conversationID string) bool
@@ -259,6 +271,10 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(l.config.MaxSeconds)*time.Second)
 	defer cancel()
+	// The run state travels with the run context, so a tool call can see what
+	// this run already did (message_user allows exactly one message per run)
+	// without shared mutable state on the loop, which serves many runs.
+	runCtx = context.WithValue(runCtx, runStateKey{}, &runState{})
 	defer func() {
 		if runErr != nil && !errors.Is(runErr, ErrUncertain) &&
 			errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
@@ -314,6 +330,22 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 			workspaceIdentity = "This chat is in the workspace " + strconv.Quote(ws.Name) + " (id " + ws.ID + ")."
 		}
+		// A chat that holds a message the assistant sent to the user from a
+		// Back Office working chat names that working chat as its origin. The
+		// join drops the note when the origin chat is gone (the reference is
+		// cleared on delete as well), so the agent is never pointed at a chat
+		// that no longer exists.
+		originReference := ""
+		var originID string
+		err = l.db.QueryRowContext(runCtx, `SELECT o.id FROM conversations c
+			JOIN conversations o ON o.id = c.origin_chat_id WHERE c.id = ?`, id).Scan(&originID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("load conversation origin: %w", err)
+		}
+		if err == nil {
+			originReference = "This chat holds a message the assistant sent to the user from its working chat " +
+				originID + " in the Back Office. To read that working chat, search area \"all_chats\" for it and use read_chat with the hit's chat_id and turn_id."
+		}
 		voiceText := ""
 		if l.voice != nil && l.voice(id) {
 			voiceText = l.voiceText
@@ -328,7 +360,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			autopilotText = l.autopilotText
 		}
 		baseInstructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) +
-			len(workspaceText) + len(workspaceIdentity) + len(voiceText) + len(autopilotText)
+			len(workspaceText) + len(workspaceIdentity) + len(originReference) + len(voiceText) + len(autopilotText)
 		workspaceLibraryContext := ""
 		if workspaceID != "" {
 			workspaceFiles, err := l.workspaceLibrary.WorkspaceFiles(runCtx, workspaceID)
@@ -439,12 +471,13 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				return "", spentError("model calls")
 			}
 			modelCalls++
-			tools, toolsErr := l.tools(runCtx)
+			tools, toolsErr := l.toolsForConversation(runCtx, id)
 			if toolsErr != nil {
 				return "", toolsErr
 			}
 			turn, err = l.model.Next(runCtx, ConversationRequest{
 				UserInstructions: settings, WorkspaceInstructions: workspaceText, WorkspaceIdentity: workspaceIdentity,
+				OriginReference:   originReference,
 				VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice,
 				WorkspaceLibraryContext: workspaceLibraryContext, MemorySuggestions: suggestions,
 				Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
@@ -675,6 +708,10 @@ func recoverableOperationError(err error) (string, bool) {
 		msg = "no worker with that worker_id exists; call list to see valid ids"
 	case errors.Is(err, results.ErrNotFound):
 		msg = "no stored result with that result_id exists"
+	case errors.Is(err, artifacts.ErrNotFound):
+		msg = "no artifact with that id exists among this chat's workers; use the artifact id from a worker's result"
+	case errors.Is(err, library.ErrNoText):
+		msg = err.Error()
 	case errors.Is(err, help.ErrNotFound), errors.Is(err, help.ErrInvalidPage):
 		// read_help with an unknown id or a page outside the file: plain
 		// feedback naming the problem, so the model can correct itself.

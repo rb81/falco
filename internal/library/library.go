@@ -72,6 +72,9 @@ var (
 	// the caller did not say whether to delete the file or make it global.
 	ErrLastTag  = errors.New("library: that is the file's last workspace; choose to delete the file or make it global")
 	ErrNotReady = errors.New("library: file is not ready yet")
+	// ErrNoText means the file is media (an image or audio file) and has no
+	// text to read or search.
+	ErrNoText = errors.New("library: this file is an image or audio file; it has no text to read")
 )
 
 // File describes one library file. The original bytes are never part of it.
@@ -195,6 +198,9 @@ func (s *Store) Upload(ctx context.Context, name string, data []byte, workspace 
 
 // upload is Upload with the author to record on a new file. A duplicate keeps
 // the author it already has, so the agent can never claim a user's file.
+// Media (images and audio on the artifact allow-list) is accepted too: it has
+// no text to extract, so it is stored ready at once and never queued for
+// conversion.
 func (s *Store) upload(ctx context.Context, name string, data []byte, workspace, author string) (Upload, error) {
 	if len(data) == 0 || len(workspace) > 128 || !utf8.ValidString(workspace) {
 		return Upload{}, ErrInvalid
@@ -203,8 +209,15 @@ func (s *Store) upload(ctx context.Context, name string, data []byte, workspace,
 		return Upload{}, ErrTooLarge
 	}
 	format, err := docconv.Detect(data)
+	media := false
 	if err != nil {
-		return Upload{}, err
+		// Not a document: allowed media is kept for its bytes, anything else
+		// is refused with the converter's reason.
+		if mime := mediaFormat(data); mime != "" {
+			format, media = docconv.Format(mime), true
+		} else {
+			return Upload{}, err
+		}
 	}
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
@@ -263,8 +276,13 @@ func (s *Store) upload(ctx context.Context, name string, data []byte, workspace,
 		return Upload{}, ErrQuota
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// Media has no text to extract: it is ready at once and never queued.
+	status := StatusQueued
+	if media {
+		status = StatusReady
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO library_files(id, name, format, size, hash, status, data, created_at, updated_at, author)
-		VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`, id, CleanName(name), string(format), len(data), hash, data, now, now, author); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, CleanName(name), string(format), len(data), hash, status, data, now, now, author); err != nil {
 		return Upload{}, fmt.Errorf("add library file: %w", err)
 	}
 	if workspace != "" {
@@ -275,7 +293,9 @@ func (s *Store) upload(ctx context.Context, name string, data []byte, workspace,
 	if err := tx.Commit(); err != nil {
 		return Upload{}, fmt.Errorf("add library file: %w", err)
 	}
-	s.wakeUp()
+	if !media {
+		s.wakeUp()
+	}
 	f, err := s.Get(ctx, id)
 	return Upload{File: f}, err
 }
@@ -572,15 +592,25 @@ func deleteTx(ctx context.Context, tx *sql.Tx, cond string, args ...any) (int64,
 }
 
 // Reindex queues a file for conversion again. Its current text stays
-// searchable until the new text replaces it.
+// searchable until the new text replaces it. A media file has no text to
+// convert, so re-indexing it changes nothing and succeeds.
 func (s *Store) Reindex(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE library_files SET status = 'queued', reason = '', updated_at = ? WHERE id = ?`,
+	res, err := s.db.ExecContext(ctx, `UPDATE library_files SET status = 'queued', reason = '', updated_at = ?
+		WHERE id = ? AND format NOT LIKE 'image/%' AND format NOT LIKE 'audio/%'`,
 		time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return fmt.Errorf("reindex library file: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		// Either the file is gone, or it is media and needs no conversion.
+		var media int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM library_files WHERE id = ? AND (format LIKE 'image/%' OR format LIKE 'audio/%')`, id).Scan(&media); err != nil {
+			return fmt.Errorf("reindex library file: %w", err)
+		}
+		if media == 0 {
+			return ErrNotFound
+		}
+		return nil
 	}
 	s.wakeUp()
 	return nil

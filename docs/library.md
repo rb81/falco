@@ -1,6 +1,6 @@
 # Library
 
-The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument). Each file is turned into text, split into chunks and made searchable by keyword and by meaning. Files are not sent to an agent or worker by default: chats can find and read them through tools, and a workspace can explicitly select references or full text for its chats. Workspace file text is untrusted data; workers never receive it automatically.
+The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument) and media kept for its bytes (images and audio on the artifact allow-list). Document files are turned into text, split into chunks and made searchable by keyword and by meaning; media has no text, is stored ready at once and is kept for viewing and download. Files are not sent to an agent or worker by default: chats can find and read them through tools, and a workspace can explicitly select references or full text for its chats. Workspace file text is untrusted data; workers never receive it automatically. Nothing enters the Library automatically: a file arrives only when the user uploads or saves it, or the agent saves it with its tools.
 
 ## Converter (`internal/docconv`)
 
@@ -39,7 +39,7 @@ Table `library_files` (migration 42) keeps the original bytes, so a file can be 
 - **Limits:** 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per
   file, 10,000 files, 200 workspace tags per file. Usage against the quota is shown to the user. Names are labels only (folders and control characters are removed); they are never used as paths.
 - Stored originals are checked against their recorded size and SHA-256 digest before download, conversion or duplicate reuse. A mismatch fails rather than serving or indexing the damaged bytes.
-- **Type** is decided by the bytes. Unsupported and legacy files are refused on upload.
+- **Type** is decided by the bytes. Unsupported and legacy files are refused on upload. Images and audio on the artifact allow-list (see [artifacts](artifacts.md)) are accepted as **media**: they have no text to extract, so they are stored `ready` at once with their sniffed MIME type as the format, are never queued for conversion, are not searchable, and `read_library` answers that they have no text. Re-indexing a media file changes nothing. Their original bytes can be viewed inline (`?view=1`, checked against the bytes again) or downloaded like any other file.
 - **Duplicates:** the same bytes (SHA-256) are stored once. A second upload returns the existing file and uses no extra quota. It adds the asked-for workspace to the file's tags (a global file stays global; a global request makes the file global). The reply has `duplicate: true` and `tags_changed`. When a workspace upload finds an existing global file, the UI says it remains global and no workspace link or context mode was added.
 - **Statuses:** `queued` → `converting` → `ready`, or `failed` with a readable reason. A background loop converts one file at a time; a file left `converting` by a restart is queued again. Once `ready`, the text is saved as a content item (kind `library`), and the existing embedding queue makes it searchable by meaning; keyword search works at once. The page shows meaning coverage (embedded chunks of all chunks) instead of a separate status.
 - **Re-index** queues the file again and replaces its text, chunks and vectors.
@@ -84,7 +84,7 @@ Library search is the `library` area of the chat agent's `search` tool ([search]
 
 ### Writing, editing and deleting (agent)
 
-The chat agent can also change the Library, with three more internal tools
+The chat agent can also change the Library, with four more internal tools
 (offered whenever there is a Library; workers do not have them). It changes
 files it added freely; for a file the user added, it can only file a request
 that waits for the user's approval.
@@ -107,6 +107,7 @@ the Library) keeps the author it already has and is not handed to the worker —
 but no delete tool (see [runner](runner.md)).
 
 - `write_library` (`name`, `content`) adds a text or Markdown file (up to 30,000 characters per call; a name with no extension gets `.md`). It is global and marked **Added by agent** in the table. If the same bytes already exist, nothing is added and the existing file keeps its author. A file the user uploads with the same bytes as an agent file becomes the user's.
+- `save_artifact` (`artifact_id`, optional `name`) copies a generated image or audio file into the Library, marked as the agent's, so the media survives the chat it was made in. Only an artifact of a worker started from the same chat can be saved (the rule the chat view uses to show media markers); any other id is refused as feedback. The name defaults to the artifact's description, then to its download name. Nothing is saved automatically — media shown in a chat dies with the chat unless the agent saves it here or the user saves it from the chat view (below).
 - `edit_library` (`file_id`, `content`, optional `name`) replaces the whole text of a file, then indexes it again; the old text stays searchable until the new text is ready. For a file the agent added this happens at once. For any other file it files an **edit request** and the file stays unchanged; a newer edit request for the same file replaces the waiting one.
 - `delete_library` (`file_id`) deletes a file the agent added at once. For any other file it files a **deletion request** and the file stays.
 
@@ -124,7 +125,9 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 | `GET /api/library-deletions?status` | requests the agent made (`requests`: `id`, `kind` (`delete` or `edit`), `file_id`, `file_name`, `new_name` and `preview` for an edit, `summary`, `status`, `created_at`); `POST …/{id}/approve` deletes the file or applies the edit, `…/{id}/reject` leaves the file as it is. `/api/status` `review.library_deletes` counts the pending ones |
 | `POST /api/library?name&workspace` | 201 with the file, or 200 with `duplicate: true`; `tags_changed` says whether a duplicate gained a tag |
 | `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword, meaning or hybrid |
-| `GET /api/library/{id}/content` | downloads the original; `?view=1` previews PDF and text files, and downloads other formats |
+| `GET /api/library/{id}/content` | downloads the original; `?view=1` previews PDF, text and media files inline (media only when its bytes sniff as the stored type), and downloads other formats |
+| `POST /api/attachments/{id}/library` | copies a chat attachment's retained original into the Library, marked as the user's (the chat view's **Save to Library** control); 409 when the original was not retained, 200 with `duplicate: true` when the bytes already exist |
+| `POST /api/artifacts/{id}/library` | copies a generated image or audio file into the Library, marked as the user's (the chat view's **Save to Library** control on the media figure); 404 for unknown ids, 200 with `duplicate: true` when the bytes already exist |
 | `PUT /api/library/{id}` | body is exactly one of `{"workspaces":["id",...]}` (replace the tags), `{"global":true}`, or `{"remove_workspace":"id","when_last":"delete"}` (or `"global"`). Answers `{"file":...,"deleted":bool}`. Removing a file's only tag without `when_last` is 409 |
 | `POST /api/library/{id}/reindex` | queues the file again |
 | `DELETE /api/library/{id}` | removes the file |
