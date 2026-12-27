@@ -191,11 +191,15 @@ all of them.
   list already includes `review`, including ones with columns added by later
   migrations, and the rebuild copies back only the columns the new table
   defines.
-- **v84** — the `notices` table of the
-  [system notification service](notices.md), plus `timers.review_decision` and
-  `channel_messages.notice_decision`, the columns that record what the agent
-  decided on the owner objects. The columns are added only when missing, so
-  re-running the migration on a rewound database is safe.
+- **v84** — added `timers.review_decision` and `channel_messages.notice_decision`,
+  the columns that record what the agent decided on the owner objects, plus a
+  `notices` table. The columns are added only when missing, so re-running the
+  migration on a rewound database is safe. Version 85 removed the table and the
+  message column again; `timers.review_decision` stays.
+- **v85** — drops the `notices` table and `channel_messages.notice_decision`
+  added in v84; `timers.review_decision` is kept for the timer review flow (see
+  [timers](timers.md)). Each is dropped only when present, so re-running the
+  migration on a rewound database is safe.
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

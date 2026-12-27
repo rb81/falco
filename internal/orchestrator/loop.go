@@ -20,7 +20,6 @@ import (
 	"falco/internal/instructions"
 	"falco/internal/library"
 	"falco/internal/memory"
-	"falco/internal/notices"
 	"falco/internal/results"
 	"falco/internal/skills"
 	"falco/internal/storage"
@@ -103,9 +102,6 @@ type ConversationRequest struct {
 	// Notice is a one-off note from the core to the model, such as guidance
 	// after a reply was cut off. Empty on most requests.
 	Notice string
-	// SystemNotice is the floating note about unseen system notices, set while
-	// any wait for review and empty otherwise. Core-written, never user text.
-	SystemNotice string
 	// MemorySuggestions lists memories that may be relevant to the user's latest
 	// message (see internal/memory). It is data for the chat agent only and is
 	// empty when nothing matched or the memory bank is off.
@@ -169,8 +165,6 @@ type Loop struct {
 	summarizer        ctxprune.Summarizer
 	summaries         ctxprune.SummaryStore
 	timers            *timers.Service
-	notices           *notices.Service
-	decideNotice      func(ctx context.Context, id int64, decision string) error
 	scheduleAccounts  func(context.Context) ([]ScheduleAccount, error)
 	scheduleSchema    json.RawMessage
 	scheduleOwnerZone func(context.Context) (string, error)
@@ -429,16 +423,8 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			if toolsErr != nil {
 				return "", toolsErr
 			}
-			// The floating notice: while unseen system notices wait, every prompt
-			// says how many, so the agent always knows something needs review.
-			systemNotice := ""
-			if l.notices != nil {
-				if n, err := l.notices.CountUnseen(runCtx); err == nil && n > 0 {
-					systemNotice = fmt.Sprintf("System Notice: There are %d issues pending your review. View them with the notices tool and act on each.", n)
-				}
-			}
 			turn, err = l.model.Next(runCtx, ConversationRequest{
-				UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice, SystemNotice: systemNotice,
+				UserInstructions: settings, WorkspaceInstructions: workspaceText, VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice,
 				WorkspaceLibraryContext: workspaceLibraryContext, MemorySuggestions: suggestions,
 				Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 			})
@@ -661,8 +647,6 @@ func recoverableOperationError(err error) (string, bool) {
 		errors.Is(err, timers.ErrLocalTimeRange), errors.Is(err, timers.ErrInvalid):
 		msg = err.Error()
 	case errors.Is(err, errRejected):
-		msg = err.Error()
-	case errors.Is(err, ErrNoticeUsage):
 		msg = err.Error()
 	case errors.Is(err, workers.ErrConflict):
 		msg = "that worker is not in a state that allows this; use inspect to see its status"

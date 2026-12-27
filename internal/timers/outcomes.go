@@ -41,9 +41,6 @@ func (s *Service) finishMissed(ctx context.Context, t Timer, now time.Time) bool
 	}
 	if tx.Commit() == nil {
 		_ = s.deliverOutcomes(ctx)
-		if status != StatusPending {
-			s.notifyTerminal(ctx, t)
-		}
 		return true
 	}
 	return false

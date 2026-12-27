@@ -1,7 +1,7 @@
-// This migration adds the system notification service: the notices table any
-// core feature or plugin adapter can insert rows into, and the decision
-// columns that record what the agent decided on the owner objects (see
-// docs/notices.md).
+// This migration added the system notification service: the notices table any
+// core feature or plugin adapter could insert rows into, and the decision
+// columns that record what the agent decided on the owner objects. Version 85
+// removes the table and the message column again (see docs/storage.md).
 package storage
 
 import (

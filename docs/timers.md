@@ -32,9 +32,10 @@ timers retain empty local-time metadata and their existing time tolerance.
   repeats at least every 5 minutes.
 - A timer runs only after an atomic claim, so it never runs twice at once.
 - A timer late by more than the grace period is never run late at a surprising
-  time: within 30 days it waits in `review` for the agent's decision (see
-  below); beyond that it is discarded as before — a one-shot is `missed`, a
-  repeat skips to its next occurrence.
+  time: within 30 days it waits in `review` for the agent's decision when its
+  chat still exists (see below); beyond that window, or when its chat is gone,
+  it is discarded as before — a one-shot is `missed`, a repeat skips to its
+  next occurrence.
 - The idempotency key is `timer-<id>-<run time>`, so a retry cannot send twice.
 - A timer left `running` by a stopped process becomes `uncertain` and is not
   retried.
@@ -50,15 +51,13 @@ timers retain empty local-time metadata and their existing time tolerance.
 
 When the machine was asleep or Falco was stopped, timers come due unrun. The
 sweep never runs them late: within 30 days it moves each to `review` and offers
-it to the agent — the status change, the note and the notice row commit in one
-transaction, so a restart never leaves one without the others. When the timer's
-own conversation still exists, the note goes into that chat as a system note.
-When it is gone, a new **hidden chat** is created, the timer is re-linked to
-it, and the note is posted there as an event (see
-[notices](notices.md#hidden-chats)); the waker then runs that chat and the
-agent decides. The note names the timer and its due time and tells the agent
-to use `timer_run` or `timer_discard`. A notice row records the pending review
-either way, so the floating prompt notice tells the agent something waits.
+it to the agent in the timer's own chat — the status change and the note commit
+in one transaction, so a restart never leaves one without the other. The note
+goes into that chat as a system note and the waker runs it; it names the timer
+and its due time and tells the agent to use `timer_run` or `timer_discard`.
+When the timer's conversation is gone, the timer is not offered anywhere: it is
+discarded as before — a one-shot is `missed`, a repeat skips to its next
+occurrence.
 
 - `timer_run` executes the timer now, with the normal claim, idempotency key
   and outcome recording. A repeating timer runs its most recent elapsed
@@ -76,12 +75,8 @@ is discarded as before with no note. If the inbox is full the offer waits for
 the next sweep. A timer in `review` survives restarts, is listed by
 `timer_list` and shows on the Timers page as Waiting for review. The agent
 resolves it with `timer_run` or `timer_discard`; the owner can also cancel it
-there. Once the timer leaves pending/review — run, discarded, cancelled or
-deleted — its notice rows go and their hidden chats are deleted, but only
-while still hidden: a chat the owner or agent has written in is a user chat
-and is never auto-deleted. The owner can hard-delete any timer that is not
-running from the Timers page; the agent and workers only ever cancel (archive)
-them.
+there. The owner can hard-delete any timer that is not running from the Timers
+page; the agent and workers only ever cancel (archive) them.
 
 ## Scheduled channel sends
 
@@ -105,8 +100,7 @@ separately from its latest recorded outcome. A pending repeat can be cancelled
 even after earlier occurrences were recorded; running timers and pending
 occurrences already linked to a message cannot be cancelled. A timer waiting
 for review can be cancelled too. Any timer that is not running can be
-hard-deleted with its history — the page asks first, and the delete cascades
-to its notices and hidden chats (see [notices](notices.md)); the agent and
+hard-deleted with its history — the page asks first; the agent and
 workers only ever cancel, never hard-delete. Only one-shot
 pending sends can be edited. A one-shot pending send can be replaced only
 after review: the edit form is its own page (`#/timers/<id>/edit`, opened from

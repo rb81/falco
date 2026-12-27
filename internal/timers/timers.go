@@ -14,8 +14,9 @@
 //   - If the outcome is unknown (a crash, or the adapter says "uncertain"), the
 //     timer stops and the user is told. It is never retried automatically.
 //   - A timer that is late by more than the grace period is not run at a
-//     surprising time: within 30 days it is offered to the chat agent, which
-//     runs it or discards it; beyond that it is marked missed.
+//     surprising time: within 30 days it is offered for review in its own
+//     chat when that chat still exists, and the agent runs it or discards it;
+//     otherwise it is discarded as missed.
 //   - The number of pending timers and the shortest repeat interval are capped.
 package timers
 
@@ -26,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +35,6 @@ import (
 	_ "time/tzdata"
 
 	"falco/internal/inbox"
-	"falco/internal/notices"
 )
 
 // Limits.
@@ -184,13 +183,6 @@ type Options struct {
 	Wake func(conversationID string)
 	// IsUncertain reports whether an error means "outcome unknown".
 	IsUncertain func(err error) bool
-	// Notices inserts the review offer into the system notification service,
-	// so the agent sees pending reviews from any conversation. It may be nil.
-	Notices *notices.Service
-	// OnTerminal is called after a timer leaves pending/review for a terminal
-	// state (done, failed, uncertain, missed, cancelled) or is deleted. The
-	// application cascades to the timer's notices and hidden chat. It may be nil.
-	OnTerminal func(ctx context.Context, t Timer)
 	// Now and Grace exist for tests.
 	Now   func() time.Time
 	Grace time.Duration
@@ -528,14 +520,9 @@ func (s *Service) List(ctx context.Context, pendingOnly bool, limit int) ([]Time
 	return out, rows.Err()
 }
 
-// Cancel stops a pending timer.
 // Cancel archives a pending or in-review timer. Archiving is the strongest
 // action the agent may take; only the owner hard-deletes (Delete).
 func (s *Service) Cancel(ctx context.Context, id int64) error {
-	t, err := s.Get(ctx, id)
-	if err != nil {
-		return err
-	}
 	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('pending', 'review')
 		AND NOT EXISTS (SELECT 1 FROM channel_messages WHERE timer_id = timers.id AND timer_run_at = timers.run_at)`, stamp(s.opts.Now()), id)
 	if err != nil {
@@ -544,13 +531,11 @@ func (s *Service) Cancel(ctx context.Context, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("%w: only pending or in-review timers can be cancelled", ErrNotFound)
 	}
-	s.notifyTerminal(ctx, t)
 	return nil
 }
 
 // Delete hard-deletes a timer that is not running, with its outcome history.
 // Only the owner may do this; the agent archives instead (Cancel). The
-// timer's notices and hidden chat cascade through the terminal hook, and the
 // database foreign keys clear or remove the dependent message rows.
 func (s *Service) Delete(ctx context.Context, id int64) error {
 	t, err := s.Get(ctx, id)
@@ -578,7 +563,6 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.notifyTerminal(ctx, t)
 	return nil
 }
 
@@ -621,9 +605,6 @@ func (s *Service) Recover(ctx context.Context) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
-	}
-	for _, t := range running {
-		s.notifyTerminal(ctx, t)
 	}
 	return s.deliverOutcomes(ctx)
 }
@@ -706,10 +687,11 @@ func (s *Service) fire(ctx context.Context, t Timer) bool {
 	return true
 }
 
-// late handles a timer past the grace period. Within MaxLate and with a
-// conversation to notify, the timer is offered to the agent for review instead
-// of running at a surprising time. Otherwise it is discarded as before: a
-// one-shot is marked missed, a repeat skips to its next occurrence.
+// late handles a timer past the grace period. Within MaxLate and with its
+// conversation still existing, the timer is offered to the agent for review
+// in that chat instead of running at a surprising time. Otherwise it is
+// discarded as before: a one-shot is marked missed, a repeat skips to its
+// next occurrence.
 func (s *Service) late(ctx context.Context, t Timer, now time.Time) bool {
 	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
 	// A repeat offers its most recent elapsed occurrence, and the lateness
@@ -724,12 +706,12 @@ func (s *Service) late(ctx context.Context, t Timer, now time.Time) bool {
 	if t.ConversationID != "" && s.conversationExists(ctx, t.ConversationID) {
 		return s.offerInChat(ctx, t, now, occurrence)
 	}
-	return s.offerHiddenChat(ctx, t, now, occurrence)
+	return s.discardLate(ctx, t, now)
 }
 
-// discardLate discards a timer beyond the lateness window, as before the
-// review flow existed: a one-shot is marked missed, a repeat skips to its
-// next occurrence.
+// discardLate discards a late timer that is beyond the lateness window or
+// whose conversation is gone, as before the review flow existed: a one-shot
+// is marked missed, a repeat skips to its next occurrence.
 func (s *Service) discardLate(ctx context.Context, t Timer, now time.Time) bool {
 	const detail = FailureMissed
 	if s.tracksOutcome(t) {
@@ -743,14 +725,12 @@ func (s *Service) discardLate(ctx context.Context, t Timer, now time.Time) bool 
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'missed', detail = ?, updated_at = ?
 		WHERE id = ? AND status = 'pending' AND run_at = ?`, detail, stamp(now), t.ID, t.RunAt)
-	if err == nil {
-		s.notifyTerminal(ctx, t)
-	}
 	return err == nil
 }
 
 // offerInChat offers a late timer whose conversation still exists: the review
-// note goes into that chat and a notice row records the pending review.
+// note goes into that chat as a system note, and the status change and the
+// note commit in one transaction.
 func (s *Service) offerInChat(ctx context.Context, t Timer, now time.Time, occurrence time.Time) bool {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -777,9 +757,6 @@ func (s *Service) offerInChat(ctx context.Context, t Timer, now time.Time, occur
 		// timer pending; the next sweep offers it again.
 		return false
 	}
-	if err = s.insertNoticeTx(ctx, tx, t, "", note); err != nil {
-		return false
-	}
 	if err = tx.Commit(); err != nil {
 		return false
 	}
@@ -789,77 +766,8 @@ func (s *Service) offerInChat(ctx context.Context, t Timer, now time.Time, occur
 	return true
 }
 
-// offerHiddenChat offers a late timer whose conversation is gone: a new
-// hidden chat is created and the timer re-linked to it, the review note is
-// posted there as an event, and a notice row records the pending review. All
-// of it commits in one transaction, so a restart never leaves a timer in
-// review without its chat and note.
-func (s *Service) offerHiddenChat(ctx context.Context, t Timer, now time.Time, occurrence time.Time) bool {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false
-	}
-	defer tx.Rollback()
-	chatID, err := inbox.CreateConversationTx(ctx, tx)
-	if err != nil {
-		return false
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, t.Title, chatID); err != nil {
-		return false
-	}
-	var res sql.Result
-	if t.EverySeconds > 0 {
-		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'review', conversation_id = ?, run_at = ?, updated_at = ?
-			WHERE id = ? AND status = 'pending' AND run_at = ?`, chatID, stamp(occurrence), stamp(now), t.ID, t.RunAt)
-	} else {
-		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'review', conversation_id = ?, updated_at = ?
-			WHERE id = ? AND status = 'pending' AND run_at = ?`, chatID, stamp(now), t.ID, t.RunAt)
-	}
-	if err != nil {
-		return false
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return true // claimed, cancelled or replaced meanwhile; the chat rolls back
-	}
-	note := reviewNote(t, occurrence)
-	if _, err = inbox.SendEventTx(ctx, tx, chatID, note); err != nil {
-		return false
-	}
-	if err = s.insertNoticeTx(ctx, tx, t, chatID, note); err != nil {
-		return false
-	}
-	if err = tx.Commit(); err != nil {
-		return false
-	}
-	if s.opts.Wake != nil {
-		s.opts.Wake(chatID)
-	}
-	return true
-}
-
-// insertNoticeTx records the pending review in the notification service,
-// owned by the timer, with the hidden chat created for it (empty when the
-// timer keeps its own conversation).
-func (s *Service) insertNoticeTx(ctx context.Context, tx *sql.Tx, t Timer, chatID, note string) error {
-	if s.opts.Notices == nil {
-		return nil
-	}
-	_, err := s.opts.Notices.InsertTx(ctx, tx, notices.Input{
-		OwnerType: "timer", OwnerID: strconv.FormatInt(t.ID, 10), ChatID: chatID, Title: t.Title, Body: note,
-	})
-	return err
-}
-
-// notifyTerminal runs the application's terminal cascade (notices and hidden
-// chat cleanup) after a timer leaves pending/review or is deleted.
-func (s *Service) notifyTerminal(ctx context.Context, t Timer) {
-	if s.opts.OnTerminal != nil {
-		s.opts.OnTerminal(ctx, t)
-	}
-}
-
 // conversationExists reports whether the conversation still exists, choosing
-// between offering the review in that chat or in a new hidden chat.
+// between offering the review in that chat or discarding the timer.
 func (s *Service) conversationExists(ctx context.Context, id string) bool {
 	var exists int
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, id).Scan(&exists)
@@ -1025,11 +933,6 @@ func (s *Service) DiscardReview(ctx context.Context, id int64) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if t.EverySeconds == 0 {
-		// A one-shot left review for a terminal state; a repeat returns to
-		// pending and keeps its chat.
-		s.notifyTerminal(ctx, t)
-	}
 	return s.deliverOutcomes(ctx)
 }
 
@@ -1092,9 +995,7 @@ func (s *Service) finish(ctx context.Context, t Timer, status, detail string, ou
 			_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'pending', run_at = ?, detail = ?, updated_at = ? WHERE id = ?`, stamp(next), detail, stamp(now), t.ID)
 			return
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE timers SET status = ?, detail = ?, updated_at = ? WHERE id = ?`, status, detail, stamp(now), t.ID); err == nil {
-			s.notifyTerminal(ctx, t)
-		}
+		_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = ?, detail = ?, updated_at = ? WHERE id = ?`, status, detail, stamp(now), t.ID)
 		return
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1119,8 +1020,5 @@ func (s *Service) finish(ctx context.Context, t Timer, status, detail string, ou
 	}
 	if tx.Commit() == nil {
 		_ = s.deliverOutcomes(ctx)
-		if status != StatusPending {
-			s.notifyTerminal(ctx, t)
-		}
 	}
 }

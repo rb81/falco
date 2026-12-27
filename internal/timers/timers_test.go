@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"falco/internal/inbox"
-	"falco/internal/notices"
 	"falco/internal/plugins"
 	"falco/internal/secrets"
 	"falco/internal/skills"
@@ -88,13 +87,10 @@ func (p *advancingPreparer) Prepare(_ context.Context, _, _ string, args []byte)
 }
 
 type fixture struct {
-	svc       *Service
-	perf      *fakePerf
-	now       time.Time
-	notes     []string
-	notices   *notices.Service
-	terminals []int64
-	wokes     []string
+	svc   *Service
+	perf  *fakePerf
+	now   time.Time
+	notes []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -123,7 +119,6 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{perf: &fakePerf{}, now: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
-	f.notices = notices.New(db, notices.Options{Now: func() time.Time { return f.now }})
 	f.svc = New(db, f.perf, Options{
 		Now: func() time.Time { return f.now },
 		Notify: func(_ context.Context, conv, text string) error {
@@ -131,13 +126,6 @@ func newFixture(t *testing.T) *fixture {
 			return nil
 		},
 		IsUncertain: func(err error) bool { return strings.Contains(err.Error(), "uncertain") },
-		Notices:     f.notices,
-		OnTerminal: func(_ context.Context, tm Timer) {
-			f.terminals = append(f.terminals, tm.ID)
-		},
-		Wake: func(conversationID string) {
-			f.wokes = append(f.wokes, conversationID)
-		},
 	})
 	return f
 }
@@ -298,11 +286,10 @@ func TestReplaceAtPendingLimit(t *testing.T) {
 	}
 }
 
-// TestRepeatAndMissed checks repeats skip missed occurrences and late one-shots are missed.
-// TestLateNoConversationOffersHiddenChat checks a late timer whose
-// conversation is gone is offered in a new hidden chat it is re-linked to,
-// with a notice row, instead of being discarded.
-func TestLateNoConversationOffersHiddenChat(t *testing.T) {
+// TestRepeatAndMissed checks a late timer whose conversation is gone is
+// discarded as before the review flow existed: a one-shot is missed, a
+// repeat skips to its next occurrence and runs there.
+func TestRepeatAndMissed(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	rep := f.sendTimer(t, time.Minute, 3600) // conversation "c1" does not exist
@@ -314,105 +301,23 @@ func TestLateNoConversationOffersHiddenChat(t *testing.T) {
 	if len(f.perf.calls) != 0 || len(f.notes) != 0 {
 		t.Fatalf("late timers ran: %v %v", f.perf.calls, f.notes)
 	}
-	chats := map[int64]string{}
-	for _, id := range []int64{one.ID, rep.ID} {
-		got, _ := f.svc.Get(ctx, id)
-		if got.Status != StatusReview {
-			t.Fatalf("timer %d not offered: %+v", id, got)
-		}
-		if got.ConversationID == "" || got.ConversationID == "c1" {
-			t.Fatalf("timer %d not re-linked: %+v", id, got)
-		}
-		chats[id] = got.ConversationID
-		messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(got.ConversationID), 0, 10)
-		if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "timer_run") {
-			t.Fatalf("timer %d note: %v %v", id, messages, err)
-		}
+	if got, _ := f.svc.Get(ctx, one.ID); got.Status != StatusMissed {
+		t.Fatalf("one-shot %s", got.Status)
 	}
-	if chats[one.ID] == chats[rep.ID] {
-		t.Fatal("both timers share one hidden chat")
-	}
-	if len(f.wokes) != 2 {
-		t.Fatalf("wokes = %v", f.wokes)
-	}
-	// Each offer recorded a notice row owned by the timer, pointing at its chat.
-	rows, err := f.svc.db.QueryContext(ctx, `SELECT owner_id, chat_id, state FROM notices ORDER BY id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	seen := map[string]string{}
-	for rows.Next() {
-		var owner, chat, state string
-		if err := rows.Scan(&owner, &chat, &state); err != nil {
-			t.Fatal(err)
-		}
-		seen[owner] = chat + "/" + state
-	}
-	if seen[fmt.Sprint(one.ID)] != chats[one.ID]+"/unseen" || seen[fmt.Sprint(rep.ID)] != chats[rep.ID]+"/unseen" {
-		t.Fatalf("notices = %v", seen)
-	}
-}
-
-// TestTerminalHookFires checks the terminal cascade hook fires when a timer
-// leaves pending/review: on cancel, on a one-shot review decision, and not
-// when a repeat returns to pending.
-func TestTerminalHookFires(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	conv, err := inbox.CreateConversation(ctx, f.svc.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mk := func() Timer {
-		tm := f.sendTimer(t, 0, 0)
-		if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
-			t.Fatal(err)
-		}
-		return tm
-	}
-	// Cancel fires the hook.
-	c := mk()
-	if err := f.svc.Cancel(ctx, c.ID); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.terminals) != 1 || f.terminals[0] != c.ID {
-		t.Fatalf("terminals after cancel = %v", f.terminals)
-	}
-	// A one-shot review decision fires it; a repeat returning to pending does not.
-	one := mk()
-	rep := f.sendTimer(t, 0, 3600)
-	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, rep.ID); err != nil {
-		t.Fatal(err)
-	}
-	f.now = f.now.Add(DefaultGrace + time.Second) // both are now late
-	f.svc.fireDue(ctx)
-	if got, _ := f.svc.Get(ctx, one.ID); got.Status != StatusReview {
-		t.Fatalf("one-shot not offered: %+v", got)
-	}
-	if got, _ := f.svc.Get(ctx, rep.ID); got.Status != StatusReview {
-		t.Fatalf("repeat not offered: %+v", got)
-	}
-	if _, err := f.svc.RunReview(ctx, one.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.svc.DiscardReview(ctx, rep.ID); err != nil {
-		t.Fatal(err)
-	}
-	// one-shot ran to done (terminal), repeat discarded back to pending (not).
-	if len(f.terminals) != 2 || f.terminals[1] != one.ID {
-		t.Fatalf("terminals = %v", f.terminals)
-	}
-	if got, _ := f.svc.Get(ctx, one.ID); got.ReviewDecision != "run" {
-		t.Fatalf("decision = %q", got.ReviewDecision)
-	}
-	if got, _ := f.svc.Get(ctx, rep.ID); got.Status != StatusPending || got.ReviewDecision != "discard" {
+	got, _ := f.svc.Get(ctx, rep.ID)
+	next, _ := time.Parse(time.RFC3339, got.RunAt)
+	if got.Status != StatusPending || !next.After(f.now) {
 		t.Fatalf("repeat: %+v", got)
 	}
+	f.now = next
+	f.svc.fireDue(ctx)
+	if len(f.perf.calls) != 1 {
+		t.Fatalf("repeat did not run: %v", f.perf.calls)
+	}
 }
 
-// TestHardDelete checks the owner hard delete: guards, row removal with its
-// outcome history, and the terminal cascade.
+// TestHardDelete checks the owner hard delete: guards and row removal with
+// its outcome history.
 func TestHardDelete(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -422,9 +327,6 @@ func TestHardDelete(t *testing.T) {
 	}
 	if _, err := f.svc.Get(ctx, tm.ID); err != ErrNotFound {
 		t.Fatalf("get after delete = %v", err)
-	}
-	if len(f.terminals) != 1 || f.terminals[0] != tm.ID {
-		t.Fatalf("terminals = %v", f.terminals)
 	}
 	if err := f.svc.Delete(ctx, tm.ID); err != ErrNotFound {
 		t.Fatalf("second delete = %v", err)

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"falco/internal/inbox"
-	"falco/internal/notices"
 	"falco/internal/nowctx"
 	"falco/internal/plugins"
 	"falco/internal/results"
@@ -147,7 +146,7 @@ func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
-		if len(req.Tools) != len(internalTools)-34 || req.Tools[0].Name != "spawn" ||
+		if len(req.Tools) != len(internalTools)-32 || req.Tools[0].Name != "spawn" ||
 			!json.Valid(req.Tools[0].InputSchema) || req.Tools[0].Description == "" {
 			t.Fatalf("model tools: %#v", req.Tools)
 		}
@@ -340,94 +339,6 @@ func TestModelReviewsLateTimer(t *testing.T) {
 	}
 	if got, _ := loop.timers.Get(ctx, dropID); got.Status != timers.StatusMissed {
 		t.Fatalf("dropped timer: %+v", got)
-	}
-}
-
-// TestModelViewsNotices checks the notices tool views unseen notices and marks
-// them seen, and that the floating prompt notice shows only while any are
-// unseen.
-func TestModelViewsNotices(t *testing.T) {
-	ctx := context.Background()
-	calls := 0
-	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
-		calls++
-		last := ""
-		if n := len(req.Messages); n > 0 {
-			last = req.Messages[n-1].Content
-		}
-		switch calls {
-		case 1:
-			if req.SystemNotice == "" {
-				t.Fatal("no floating notice while a notice is unseen")
-			}
-			return ConversationTurn{Call: &ConversationCall{Name: "notices", Arguments: []byte(`{"limit":10}`)}}, nil
-		case 2:
-			if !strings.Contains(last, "Timer one") {
-				t.Fatalf("view result: %s", last)
-			}
-			if req.SystemNotice != "" {
-				t.Fatal("floating notice still shown after the notice was seen")
-			}
-			return ConversationTurn{Answer: "Done."}, nil
-		}
-		return ConversationTurn{Answer: "Done."}, nil
-	})
-	loop, db, id := loopFixture(t, model, loopConfig())
-	ns := notices.New(db, notices.Options{})
-	loop.notices = ns
-	if _, err := ns.Insert(ctx, notices.Input{OwnerType: "timer", OwnerID: "1", Title: "Timer one", Body: "b"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "check notices"); err != nil {
-		t.Fatal(err)
-	}
-	if answer, err := loop.Run(ctx, id); err != nil || answer != "Done." {
-		t.Fatalf("run: %q, %v", answer, err)
-	}
-	if n, err := ns.CountUnseen(ctx); err != nil || n != 0 {
-		t.Fatalf("unseen after view = %d, %v", n, err)
-	}
-}
-
-// TestModelDecidesNotice checks the notice_decide tool records the decision
-// through the injected handler and refuses bad decisions.
-func TestModelDecidesNotice(t *testing.T) {
-	ctx := context.Background()
-	calls := 0
-	var gotID int64
-	var gotDecision string
-	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
-		calls++
-		last := ""
-		if n := len(req.Messages); n > 0 {
-			last = req.Messages[n-1].Content
-		}
-		switch calls {
-		case 1:
-			return ConversationTurn{Call: &ConversationCall{Name: "notice_decide", Arguments: []byte(`{"id":7,"decision":"ignore"}`)}}, nil
-		case 2:
-			return ConversationTurn{Call: &ConversationCall{Name: "notice_decide", Arguments: []byte(`{"id":7,"decision":"maybe"}`)}}, nil
-		case 3:
-			if !strings.Contains(last, "action or ignore") {
-				t.Fatalf("bad decision not refused: %s", last)
-			}
-			return ConversationTurn{Answer: "Done."}, nil
-		}
-		return ConversationTurn{Answer: "Done."}, nil
-	})
-	loop, db, id := loopFixture(t, model, loopConfig())
-	loop.decideNotice = func(_ context.Context, noticeID int64, decision string) error {
-		gotID, gotDecision = noticeID, decision
-		return nil
-	}
-	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "decide"); err != nil {
-		t.Fatal(err)
-	}
-	if answer, err := loop.Run(ctx, id); err != nil || answer != "Done." {
-		t.Fatalf("run: %q, %v", answer, err)
-	}
-	if gotID != 7 || gotDecision != "ignore" {
-		t.Fatalf("decided %d %q", gotID, gotDecision)
 	}
 }
 

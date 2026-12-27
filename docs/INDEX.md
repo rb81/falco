@@ -46,7 +46,6 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/mailindex` | Package mailindex keeps received mail in the content store so it can be searched by keyword and by meaning. | [mail-search](mail-search.md) |
 | `internal/mcpclient` | Package mcpclient is Falco's MCP adapter. | [cards](cards.md), [mcp](mcp.md) |
 | `internal/memory` | Package memory is the agent's deliberate memory bank: short notes the owner asked it to keep, or that it chos… | [memory](memory.md) |
-| `internal/notices` | Package notices is Falco's system notification service: one table any core feature or plugin adapter can inse… | [notices](notices.md) |
 | `internal/nowctx` | Package nowctx builds the short "current date, time and place" note that is sent to the model with every requ… | [now-context](now-context.md) |
 | `internal/orchestrator` | Package orchestrator exposes internal worker and result operations. | [orchestrator](orchestrator.md), [cards](cards.md), [help-center](help-center.md) |
 | `internal/pluginmeta` | Package pluginmeta parses and validates plugin metadata without running JavaScript. | [cards](cards.md) |
@@ -122,7 +121,6 @@ Names only; each file starts with a comment saying what it is for.
 | [Mail search](mail-search.md) | Accepted mail is searchable by keyword and meaning, like other stored text. |
 | [MCP adapter](mcp.md) | Code: `internal/mcpclient` (adapter) and `internal/bundled/mcp.js` (plugin). |
 | [Memory](memory.md) | The memory bank holds what the agent was told to keep, or decided to keep. |
-| [System notices](notices.md) | Describes the system notification service: the notices table, the agent's notice tools and the hidden-chat li… |
 | [Now context](now-context.md) | `internal/nowctx` builds the short note with the current date, time and place that goes to the model with eve… |
 | [Orchestrator operations](orchestrator.md) | The internal gateway gives the orchestrator access to worker and result operations. |
 | [Plugin metadata](plugin-metadata.md) | `internal/pluginmeta` reads metadata without executing JavaScript. |

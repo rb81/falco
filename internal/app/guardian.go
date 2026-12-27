@@ -8,13 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"falco/internal/appconfig"
 	"falco/internal/guardian"
 	"falco/internal/inbox"
 	"falco/internal/inference"
-	"falco/internal/notices"
 )
 
 // guardianSource looks up the guardian model each time it is asked, so a
@@ -45,36 +43,18 @@ func (g *guardianSource) Guardian(ctx context.Context) (guardian.Model, appconfi
 	return client, role, nil
 }
 
-// notifyInbound opens a new hidden chat holding the notice as an event,
-// records a notice row owned by the arrived message, and wakes the agent to
-// handle it — all in one transaction. The user sees the chat only if the
-// agent has something to say (see web/chat.go); the notice row is what the
-// floating prompt notice counts and what the agent's notices tool lists. The
-// waker is read at call time because it is created later.
-func (a *App) notifyInbound(ctx context.Context, title, text string, messageID int64) error {
-	tx, err := a.db.BeginTx(ctx, nil)
+// notifyInbound opens a new chat holding the notice as an event and wakes the
+// agent to handle it. The user sees the chat only if the agent has something
+// to say (see web/chat.go). The waker is read at call time because it is created later.
+func (a *App) notifyInbound(ctx context.Context, title, text string) error {
+	id, err := inbox.CreateConversation(ctx, a.db)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	id, err := inbox.CreateConversationTx(ctx, tx)
-	if err != nil {
+	if _, err := a.db.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, title, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, title, id); err != nil {
-		return err
-	}
-	if _, err := inbox.SendEventTx(ctx, tx, id, text); err != nil {
-		return err
-	}
-	if a.notices != nil && messageID > 0 {
-		if _, err := a.notices.InsertTx(ctx, tx, notices.Input{
-			OwnerType: "channel_message", OwnerID: strconv.FormatInt(messageID, 10), ChatID: id, Title: title, Body: text,
-		}); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+	if _, err := inbox.SendEvent(ctx, a.db, id, text); err != nil {
 		return err
 	}
 	if a.Waker != nil {

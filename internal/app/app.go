@@ -45,7 +45,6 @@ import (
 	"falco/internal/instructions"
 	"falco/internal/mcpclient"
 	"falco/internal/memory"
-	"falco/internal/notices"
 	"falco/internal/nowctx"
 	"falco/internal/orchestrator"
 	"falco/internal/pluginrt"
@@ -127,9 +126,6 @@ type App struct {
 	Hub                *web.Hub
 
 	timers *timers.Service
-	// notices is the system notification service: pending reviews the agent
-	// sees through its tool and the floating prompt notice.
-	notices *notices.Service
 	// todos is the personal To-do store the chat agent plans with.
 	todos *todos.Service
 	// recordSearch lets the agent search plugin record text.
@@ -369,13 +365,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	// Timers tell conversations through the inbox. The waker is created later
 	// in this function, so the closure reads it when a timer fires.
-	noticeSvc := notices.New(db, notices.Options{})
-	a.notices = noticeSvc
 	timerSvc := timers.New(db, chn, timers.Options{
-		Notices: noticeSvc,
-		OnTerminal: func(c context.Context, t timers.Timer) {
-			a.timerTerminal(c, t)
-		},
 		Notify: func(c context.Context, conversationID, text string) error {
 			if _, err := inbox.SendSystem(c, db, conversationID, text); err != nil {
 				return err
@@ -638,7 +628,7 @@ var ErrLoopsStuck = errors.New("app: background loops did not stop within the dr
 // bounded by loopDrainTimeout.
 func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string) error {
 	var wg sync.WaitGroup
-	wg.Add(13)
+	wg.Add(12)
 	go func() { defer wg.Done(); a.Embed.Run(ctx) }()
 	go func() { defer wg.Done(); a.Library.Run(ctx) }()
 	go func() { defer wg.Done(); a.todos.Run(ctx) }()
@@ -661,7 +651,6 @@ func (a *App) Run(ctx context.Context, ln net.Listener, certFile, keyFile string
 	}()
 	go func() { defer wg.Done(); a.deletions.Run(ctx) }()
 	go func() { defer wg.Done(); a.timers.Run(ctx) }()
-	go func() { defer wg.Done(); a.runJanitor(ctx) }()
 	go func() { defer wg.Done(); a.receiver.Run(ctx) }()
 	go func() { defer wg.Done(); a.calendar.RunRefresh(ctx) }()
 	go func() { defer wg.Done(); _ = a.Scheduler.Run(ctx) }()

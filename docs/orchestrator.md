@@ -40,13 +40,6 @@ so moving a chat takes effect on its next call. Workspace text is a separate
 labelled message and counts in the context byte budget like the rest. Workers
 never get any of it (see the hard requirement above).
 
-While any [system notice](notices.md) is unseen, each model call also carries
-a floating developer message — "System Notice: There are n issues pending your
-review." — computed per call from the unseen count, so it appears and
-disappears as notices arrive and are viewed. It counts in the context byte
-budget like the other instruction text, goes to the chat agent only (workers
-never get it), and is not written into the transcript.
-
 For each model call, the loop also loads the current workspace's linked Library
 files. Reference mode adds a compact reference that resolves through the
 existing Library tools and file-card IDs. Full-text mode adds the exact
@@ -121,8 +114,6 @@ before its final answer.
 | `timer_cancel` | `id` |
 | `timer_run` | `id`; runs a timer waiting for review (it came due while Falco could not run it) now — a repeat runs its most recent missed occurrence and continues with its next future occurrence (see [timers](timers.md)) |
 | `timer_discard` | `id`; discards a timer waiting for review instead of running it — a one-shot is marked missed, a repeat drops its missed occurrences and continues |
-| `notices` | optional `limit` (1 to 100); views the unseen system notices, oldest first, and marks exactly those seen — returns nothing when none are unseen (see [notices](notices.md)) |
-| `notice_decide` | `id`, `decision` (`action` or `ignore`); records the decision on the notice's owner and runs its lifecycle — timer notices are decided with `timer_run`/`timer_discard` instead |
 | `list_messages` | `limit` (1 to 50, default 20); recent received mail across every readable account, newest first; accepted mail only, never quarantined (see [channels](channels.md#receiving)) |
 | `get_message` | `id`; one received message by id, only when its account is readable by the agent; text is untrusted data |
 | `read_help` | `id`, optional `start`, `count` (1-based lines, at most 200); one bundled help file (a hit from search area `help`) |

@@ -303,7 +303,7 @@ interface alone does not establish or enforce an endpoint grant.
   Block a sender with `PUT details/{id}` and `status: blocked`
   and `timers` (`GET ?pending=1`, `DELETE timers/{id}` cancels,
   `POST timers/{id}/delete` hard-deletes a timer that is not running, with its
-  history, notices and hidden chats). Timer rows include
+  history). Timer rows include
   `local_time` and `time_zone` for schedules created with the local-time
   contract; legacy timers leave both empty. A reminder row also carries its
   text as `reminder`, redacted like `detail`, and omits its raw `args`; plugin

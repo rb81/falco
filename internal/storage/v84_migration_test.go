@@ -1,6 +1,7 @@
-// These tests cover the version 84 notices table and decision columns: a
-// fresh database has them, and a database made before them is upgraded
-// without losing timer or message rows.
+// These tests cover the version 84 migration path: a database rewound to
+// before the decision columns is upgraded without losing timer rows. Version
+// 85 later removes the notices table and the notice_decision column again, so
+// the end state keeps only timers.review_decision (see v85_migration_test.go).
 package storage
 
 import (
@@ -9,9 +10,11 @@ import (
 	"testing"
 )
 
-// TestV84Notices checks the notices table and decision columns exist after a
-// fresh open and after an upgrade from version 83, with rows preserved.
-func TestV84Notices(t *testing.T) {
+// TestV84UpgradeFromRewind checks a database made before version 84 upgrades
+// cleanly: the timer row survives, review_decision accepts a decision, and the
+// notices table and notice_decision column that version 84 briefly added are
+// gone again at the current version.
+func TestV84UpgradeFromRewind(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "falco.db")
 	db, err := Open(ctx, path)
@@ -25,11 +28,11 @@ func TestV84Notices(t *testing.T) {
 		VALUES (NULL, 'c', 'reminder', '{"text":"x"}', 'T', '2030-01-01T12:00:00Z', 0, 'pending', 0, '', 'agent', 'now', 'now', '', '')`); err != nil {
 		t.Fatal(err)
 	}
-	// Rewind to version 83 without the notices table and decision columns.
+	// Rewind to the version 83 state: drop the review decision column. The
+	// notices table and the notice_decision column are already absent at the
+	// current version, exactly as a database made before version 84 has them.
 	for _, stmt := range []string{
-		`DROP TABLE notices`,
 		`ALTER TABLE timers DROP COLUMN review_decision`,
-		`ALTER TABLE channel_messages DROP COLUMN notice_decision`,
 		`PRAGMA user_version = 83`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
@@ -56,12 +59,6 @@ func TestV84Notices(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM timers`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("timers rows = %d, %v", n, err)
 	}
-	// The notices table accepts a row and the message decision column exists.
-	if _, err := db.Exec(`INSERT INTO notices(owner_type, owner_id, chat_id, title, body, state, expires_at, created_at, seen_at)
-		VALUES ('timer', '1', '', 'T', 'b', 'unseen', '', 'now', '')`); err != nil {
-		t.Errorf("notice insert rejected: %v", err)
-	}
-	if _, err := db.Exec(`UPDATE channel_messages SET notice_decision = 'ignore' WHERE id = -1`); err != nil {
-		t.Errorf("notice_decision column missing: %v", err)
-	}
+	// Version 85 removed what version 84 added, so both are absent now.
+	assertV85Schema(t, db)
 }

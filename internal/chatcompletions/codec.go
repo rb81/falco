@@ -326,15 +326,9 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 		}
 		body.Messages = append(body.Messages, textMessage("developer", "notice", request.Notice))
 	}
-	if request.SystemNotice != "" {
-		if !validText(request.SystemNotice, maxVoiceInstructions) || strings.ContainsRune(request.SystemNotice, '\x00') {
-			return nil, requestError(ErrInvalidRequest, "system notice exceeds its text limit")
-		}
-		body.Messages = append(body.Messages, textMessage("developer", "system_notice", request.SystemNotice))
-	}
 	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
 		len(request.WorkspaceInstructions) + len(request.WorkspaceLibraryContext) +
-		len(request.VoiceInstructions) + len(request.AutopilotInstructions) + len(request.MemorySuggestions) + len(request.SystemNotice)
+		len(request.VoiceInstructions) + len(request.AutopilotInstructions) + len(request.MemorySuggestions)
 	if request.WorkspaceLibraryContext != "" {
 		totalBytes += len("workspace_library_context")
 	}
