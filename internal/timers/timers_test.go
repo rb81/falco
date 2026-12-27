@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"falco/internal/inbox"
+	"falco/internal/notices"
 	"falco/internal/plugins"
 	"falco/internal/secrets"
 	"falco/internal/skills"
@@ -86,10 +88,13 @@ func (p *advancingPreparer) Prepare(_ context.Context, _, _ string, args []byte)
 }
 
 type fixture struct {
-	svc   *Service
-	perf  *fakePerf
-	now   time.Time
-	notes []string
+	svc       *Service
+	perf      *fakePerf
+	now       time.Time
+	notes     []string
+	notices   *notices.Service
+	terminals []int64
+	wokes     []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -118,6 +123,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{perf: &fakePerf{}, now: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
+	f.notices = notices.New(db, notices.Options{Now: func() time.Time { return f.now }})
 	f.svc = New(db, f.perf, Options{
 		Now: func() time.Time { return f.now },
 		Notify: func(_ context.Context, conv, text string) error {
@@ -125,6 +131,13 @@ func newFixture(t *testing.T) *fixture {
 			return nil
 		},
 		IsUncertain: func(err error) bool { return strings.Contains(err.Error(), "uncertain") },
+		Notices:     f.notices,
+		OnTerminal: func(_ context.Context, tm Timer) {
+			f.terminals = append(f.terminals, tm.ID)
+		},
+		Wake: func(conversationID string) {
+			f.wokes = append(f.wokes, conversationID)
+		},
 	})
 	return f
 }
@@ -286,28 +299,445 @@ func TestReplaceAtPendingLimit(t *testing.T) {
 }
 
 // TestRepeatAndMissed checks repeats skip missed occurrences and late one-shots are missed.
-func TestRepeatAndMissed(t *testing.T) {
+// TestLateNoConversationOffersHiddenChat checks a late timer whose
+// conversation is gone is offered in a new hidden chat it is re-linked to,
+// with a notice row, instead of being discarded.
+func TestLateNoConversationOffersHiddenChat(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	rep := f.sendTimer(t, time.Minute, 3600)
+	rep := f.sendTimer(t, time.Minute, 3600) // conversation "c1" does not exist
 	one := f.sendTimer(t, time.Minute, 0)
 	f.now = f.now.Add(5 * time.Hour) // Falco was off
+	if !f.svc.fireDue(ctx) {
+		t.Fatal("sweep failed")
+	}
+	if len(f.perf.calls) != 0 || len(f.notes) != 0 {
+		t.Fatalf("late timers ran: %v %v", f.perf.calls, f.notes)
+	}
+	chats := map[int64]string{}
+	for _, id := range []int64{one.ID, rep.ID} {
+		got, _ := f.svc.Get(ctx, id)
+		if got.Status != StatusReview {
+			t.Fatalf("timer %d not offered: %+v", id, got)
+		}
+		if got.ConversationID == "" || got.ConversationID == "c1" {
+			t.Fatalf("timer %d not re-linked: %+v", id, got)
+		}
+		chats[id] = got.ConversationID
+		messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(got.ConversationID), 0, 10)
+		if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "timer_run") {
+			t.Fatalf("timer %d note: %v %v", id, messages, err)
+		}
+	}
+	if chats[one.ID] == chats[rep.ID] {
+		t.Fatal("both timers share one hidden chat")
+	}
+	if len(f.wokes) != 2 {
+		t.Fatalf("wokes = %v", f.wokes)
+	}
+	// Each offer recorded a notice row owned by the timer, pointing at its chat.
+	rows, err := f.svc.db.QueryContext(ctx, `SELECT owner_id, chat_id, state FROM notices ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := map[string]string{}
+	for rows.Next() {
+		var owner, chat, state string
+		if err := rows.Scan(&owner, &chat, &state); err != nil {
+			t.Fatal(err)
+		}
+		seen[owner] = chat + "/" + state
+	}
+	if seen[fmt.Sprint(one.ID)] != chats[one.ID]+"/unseen" || seen[fmt.Sprint(rep.ID)] != chats[rep.ID]+"/unseen" {
+		t.Fatalf("notices = %v", seen)
+	}
+}
+
+// TestTerminalHookFires checks the terminal cascade hook fires when a timer
+// leaves pending/review: on cancel, on a one-shot review decision, and not
+// when a repeat returns to pending.
+func TestTerminalHookFires(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func() Timer {
+		tm := f.sendTimer(t, 0, 0)
+		if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+			t.Fatal(err)
+		}
+		return tm
+	}
+	// Cancel fires the hook.
+	c := mk()
+	if err := f.svc.Cancel(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.terminals) != 1 || f.terminals[0] != c.ID {
+		t.Fatalf("terminals after cancel = %v", f.terminals)
+	}
+	// A one-shot review decision fires it; a repeat returning to pending does not.
+	one := mk()
+	rep := f.sendTimer(t, 0, 3600)
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, rep.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(DefaultGrace + time.Second) // both are now late
 	f.svc.fireDue(ctx)
-	if len(f.perf.calls) != 0 {
-		t.Fatalf("late timers ran: %v", f.perf.calls)
+	if got, _ := f.svc.Get(ctx, one.ID); got.Status != StatusReview {
+		t.Fatalf("one-shot not offered: %+v", got)
+	}
+	if got, _ := f.svc.Get(ctx, rep.ID); got.Status != StatusReview {
+		t.Fatalf("repeat not offered: %+v", got)
+	}
+	if _, err := f.svc.RunReview(ctx, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.DiscardReview(ctx, rep.ID); err != nil {
+		t.Fatal(err)
+	}
+	// one-shot ran to done (terminal), repeat discarded back to pending (not).
+	if len(f.terminals) != 2 || f.terminals[1] != one.ID {
+		t.Fatalf("terminals = %v", f.terminals)
+	}
+	if got, _ := f.svc.Get(ctx, one.ID); got.ReviewDecision != "run" {
+		t.Fatalf("decision = %q", got.ReviewDecision)
+	}
+	if got, _ := f.svc.Get(ctx, rep.ID); got.Status != StatusPending || got.ReviewDecision != "discard" {
+		t.Fatalf("repeat: %+v", got)
+	}
+}
+
+// TestHardDelete checks the owner hard delete: guards, row removal with its
+// outcome history, and the terminal cascade.
+func TestHardDelete(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	tm := f.sendTimer(t, time.Hour, 0)
+	if err := f.svc.Delete(ctx, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Get(ctx, tm.ID); err != ErrNotFound {
+		t.Fatalf("get after delete = %v", err)
+	}
+	if len(f.terminals) != 1 || f.terminals[0] != tm.ID {
+		t.Fatalf("terminals = %v", f.terminals)
+	}
+	if err := f.svc.Delete(ctx, tm.ID); err != ErrNotFound {
+		t.Fatalf("second delete = %v", err)
+	}
+	// A running timer cannot be deleted.
+	run := f.sendTimer(t, 0, 0)
+	f.now = f.now.Add(time.Minute)
+	f.svc.fireDue(ctx) // claims and runs it to done; force it back to running
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET status='running' WHERE id=?`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Delete(ctx, run.ID); err == nil {
+		t.Fatal("deleted a running timer")
+	}
+	// Outcome history goes with the timer.
+	f.svc.perf = &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: OutcomeSent, MessageID: 1}}
+	tracked := f.sendTimer(t, 0, 0)
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tracked.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.svc.fireDue(ctx)
+	var outcomes int
+	if err := f.svc.db.QueryRow(`SELECT count(*) FROM timer_outcomes WHERE timer_id=?`, tracked.ID).Scan(&outcomes); err != nil || outcomes != 1 {
+		t.Fatalf("outcomes = %d, %v", outcomes, err)
+	}
+	if err := f.svc.Delete(ctx, tracked.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.db.QueryRow(`SELECT count(*) FROM timer_outcomes WHERE timer_id=?`, tracked.ID).Scan(&outcomes); err != nil || outcomes != 0 {
+		t.Fatalf("outcomes after delete = %d, %v", outcomes, err)
+	}
+}
+
+// TestLateTimerReview checks a timer that came due while Falco could not run
+// it is offered to the agent, not run late and not dropped, and that the
+// agent's decision executes it exactly once.
+func TestLateTimerReview(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm, err := f.svc.Create(ctx, CreateInput{ConversationID: conv, Text: "stand up", Title: "Standup", RunAt: f.now.Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(3 * time.Hour) // Falco was off
+	if !f.svc.fireDue(ctx) {
+		t.Fatal("sweep failed")
+	}
+	got, _ := f.svc.Get(ctx, tm.ID)
+	if got.Status != StatusReview {
+		t.Fatalf("late reminder was not offered: %+v", got)
+	}
+	if len(f.notes) != 0 {
+		t.Fatalf("late reminder ran: %v", f.notes)
+	}
+	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
+	if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "timer_run") ||
+		!strings.Contains(messages[0].Content, "Standup") || !strings.Contains(messages[0].Content, "timer_discard") {
+		t.Fatalf("offer note: %+v %v", messages, err)
+	}
+	// A restart leaves the offer in place.
+	if err := f.svc.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusReview {
+		t.Fatalf("offer did not survive recovery: %+v", got)
+	}
+	// The agent runs it: the reminder is delivered late, exactly once.
+	if _, err := f.svc.RunReview(ctx, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "stand up") {
+		t.Fatalf("reviewed reminder did not run: %v", f.notes)
+	}
+	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusDone {
+		t.Fatalf("status %s", got.Status)
+	}
+	// A second decision finds nothing left to review.
+	if _, err := f.svc.RunReview(ctx, tm.ID); !errors.Is(err, ErrNotInReview) {
+		t.Fatalf("second run: %v", err)
+	}
+	if err := f.svc.DiscardReview(ctx, tm.ID); !errors.Is(err, ErrNotInReview) {
+		t.Fatalf("discard after run: %v", err)
+	}
+}
+
+// TestLateTimerDiscard checks the agent can drop a late one-shot instead of
+// running it; it is recorded as missed and never performed.
+func TestLateTimerDiscard(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := f.sendTimer(t, 0, 0)
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(DefaultGrace + time.Second)
+	f.svc.fireDue(ctx)
+	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusReview {
+		t.Fatalf("not offered: %+v", got)
+	}
+	if err := f.svc.DiscardReview(ctx, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusMissed || got.Detail != string(FailureMissed) {
+		t.Fatalf("discarded one-shot: %+v", got)
+	}
+	if f.perf.count() != 0 {
+		t.Fatal("discarded timer ran")
+	}
+}
+
+// TestLateRepeatReview checks a late repeat offers only its most recent
+// elapsed occurrence, the agent's decision applies to the most recent elapsed
+// occurrence at decision time, and the repeat continues either way.
+func TestLateRepeatReview(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := f.now
+	rep := f.sendTimer(t, time.Hour, 24*3600) // daily, first occurrence start+1h
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, rep.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = start.Add(3 * 24 * time.Hour) // Falco was off for three days
+	f.svc.fireDue(ctx)
+	got, _ := f.svc.Get(ctx, rep.ID)
+	if got.Status != StatusReview {
+		t.Fatalf("repeat was not offered: %+v", got)
+	}
+	// The offered occurrence is the last elapsed one (start+49h); the earlier
+	// two (start+1h, start+25h) are discarded with it.
+	if got.RunAt != stamp(start.Add(49*time.Hour)) {
+		t.Fatalf("offered occurrence %s", got.RunAt)
+	}
+	// The agent waits a day; a fourth occurrence elapses while it decides.
+	f.now = start.Add(4 * 24 * time.Hour)
+	if _, err := f.svc.RunReview(ctx, rep.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The run applies to the most recent elapsed occurrence at decision time
+	// (start+73h), with the stable idempotency key, and the repeat continues at
+	// its next future occurrence (start+97h).
+	wantKey := fmt.Sprintf("mail/send/timer-%d-%s", rep.ID, stamp(start.Add(73*time.Hour)))
+	if f.perf.count() != 1 || f.perf.calls[0] != wantKey {
+		t.Fatalf("ran %v, want %s", f.perf.calls, wantKey)
+	}
+	got, _ = f.svc.Get(ctx, rep.ID)
+	if got.Status != StatusPending || got.RunAt != stamp(start.Add(97*time.Hour)) {
+		t.Fatalf("repeat did not continue: %+v", got)
+	}
+	// Discarding a offered repeat also continues at the next future occurrence.
+	rep2 := f.sendTimer(t, time.Hour, 24*3600)
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, rep2.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(2 * 24 * time.Hour)
+	f.svc.fireDue(ctx)
+	if got, _ := f.svc.Get(ctx, rep2.ID); got.Status != StatusReview {
+		t.Fatalf("second repeat not offered: %+v", got)
+	}
+	if err := f.svc.DiscardReview(ctx, rep2.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = f.svc.Get(ctx, rep2.ID)
+	next, _ := time.Parse(time.RFC3339, got.RunAt)
+	if got.Status != StatusPending || !next.After(f.now) || got.Detail != string(FailureMissed) {
+		t.Fatalf("discarded repeat: %+v", got)
+	}
+	if f.perf.count() != 1 {
+		t.Fatalf("discarded repeat ran: %v", f.perf.calls)
+	}
+}
+
+// TestLateTrackedReview checks a reviewed scheduled send records its outcome
+// when the agent runs it or discards it.
+func TestLateTrackedReview(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.perf = &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: OutcomeSent, MessageID: 42}}
+	run := f.sendTimer(t, 0, 0)
+	drop := f.sendTimer(t, 0, 0)
+	for _, id := range []int64{run.ID, drop.ID} {
+		if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.now = f.now.Add(DefaultGrace + time.Second)
+	f.svc.fireDue(ctx)
+	for _, id := range []int64{run.ID, drop.ID} {
+		if got, _ := f.svc.Get(ctx, id); got.Status != StatusReview {
+			t.Fatalf("timer %d not offered: %+v", id, got)
+		}
+	}
+	// The agent runs the first: the send goes out late and records its outcome.
+	if _, err := f.svc.RunReview(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, run.ID); got.Status != StatusDone {
+		t.Fatalf("run timer: %+v", got)
+	}
+	if f.perf.count() != 1 {
+		t.Fatalf("ran %v", f.perf.calls)
+	}
+	// The agent discards the second: it is missed, with its outcome recorded.
+	if err := f.svc.DiscardReview(ctx, drop.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.Get(ctx, drop.ID); got.Status != StatusMissed {
+		t.Fatalf("dropped timer: %+v", got)
+	}
+	for _, tc := range []struct {
+		id      int64
+		outcome string
+	}{{run.ID, "sent"}, {drop.ID, "missed"}} {
+		var state string
+		var delivered int
+		if err := f.svc.db.QueryRowContext(ctx, `SELECT outcome,delivered FROM timer_outcomes WHERE timer_id=?`, tc.id).Scan(&state, &delivered); err != nil ||
+			state != tc.outcome || delivered != 1 {
+			t.Fatalf("timer %d handoff: %s %d %v", tc.id, state, delivered, err)
+		}
+	}
+	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
+	if err != nil || len(messages) != 4 {
+		t.Fatalf("notes: %+v %v", messages, err)
+	}
+}
+
+// TestLateBeyondWindow checks timers too late to bring back are discarded as
+// before, with no offer note.
+func TestLateBeyondWindow(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := f.sendTimer(t, 0, 0)
+	// A repeat whose most recent elapsed occurrence is also beyond the window:
+	// its interval is longer than the window itself.
+	rep := f.sendTimer(t, 0, int((MaxLate+time.Hour)/time.Second))
+	for _, id := range []int64{one.ID, rep.ID} {
+		if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.now = f.now.Add(MaxLate + time.Second)
+	if !f.svc.fireDue(ctx) {
+		t.Fatal("sweep failed")
 	}
 	if got, _ := f.svc.Get(ctx, one.ID); got.Status != StatusMissed {
-		t.Fatalf("one-shot %s", got.Status)
+		t.Fatalf("one-shot: %+v", got)
 	}
 	got, _ := f.svc.Get(ctx, rep.ID)
 	next, _ := time.Parse(time.RFC3339, got.RunAt)
 	if got.Status != StatusPending || !next.After(f.now) {
 		t.Fatalf("repeat: %+v", got)
 	}
-	f.now = next
-	f.svc.fireDue(ctx)
-	if len(f.perf.calls) != 1 {
-		t.Fatalf("repeat did not run: %v", f.perf.calls)
+	if f.perf.count() != 0 {
+		t.Fatal("discarded timers ran")
+	}
+	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("unexpected notes: %+v %v", messages, err)
+	}
+}
+
+// TestLateRepeatWindowUsesLastOccurrence checks the lateness window of a
+// repeat is measured against the occurrence it offers, not the first elapsed
+// one: a daily timer offline for 40 days still offers its latest occurrence,
+// which is only a day late.
+func TestLateRepeatWindowUsesLastOccurrence(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	conv, err := inbox.CreateConversation(ctx, f.svc.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := f.now
+	rep := f.sendTimer(t, time.Hour, 24*3600) // daily, first occurrence start+1h
+	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, rep.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = start.Add(40 * 24 * time.Hour)
+	if !f.svc.fireDue(ctx) {
+		t.Fatal("sweep failed")
+	}
+	got, _ := f.svc.Get(ctx, rep.ID)
+	if got.Status != StatusReview {
+		t.Fatalf("repeat was discarded instead of offered: %+v", got)
+	}
+	// The offered occurrence is the most recent elapsed one: start+937h, which
+	// is 23 hours late, while the first elapsed one is 40 days late.
+	if got.RunAt != stamp(start.Add(937*time.Hour)) {
+		t.Fatalf("offered occurrence %s", got.RunAt)
 	}
 }
 
@@ -350,14 +780,15 @@ func TestOutcomeHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name, outcome, status string
 		runErr                error
-		late, recover         bool
+		lateBy                time.Duration
+		recover               bool
 	}{
-		{"sent", "sent", StatusDone, nil, false, false},
-		{"held", "held", StatusDone, nil, false, false},
-		{"failed", "failed", StatusFailed, errors.New("secret failure"), false, false},
-		{"uncertain", "uncertain", StatusUncertain, errors.New("secret uncertain"), false, false},
-		{"missed", "missed", StatusMissed, nil, true, false},
-		{"recovered", "uncertain", StatusUncertain, nil, false, true},
+		{"sent", "sent", StatusDone, nil, 0, false},
+		{"held", "held", StatusDone, nil, 0, false},
+		{"failed", "failed", StatusFailed, errors.New("secret failure"), 0, false},
+		{"uncertain", "uncertain", StatusUncertain, errors.New("secret uncertain"), 0, false},
+		{"missed", "missed", StatusMissed, nil, MaxLate + time.Second, false},
+		{"recovered", "uncertain", StatusUncertain, nil, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -381,8 +812,8 @@ func TestOutcomeHandoff(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if tc.late {
-					f.now = f.now.Add(DefaultGrace + time.Second)
+				if tc.lateBy > 0 {
+					f.now = f.now.Add(tc.lateBy)
 				}
 				f.svc.fireDue(ctx)
 			}
@@ -394,7 +825,7 @@ func TestOutcomeHandoff(t *testing.T) {
 			if err != nil || got.Status != tc.status {
 				t.Fatalf("timer=%+v err=%v", got, err)
 			}
-			if tc.late || tc.recover {
+			if tc.lateBy > 0 || tc.recover {
 				if f.perf.count() != 0 {
 					t.Fatal("late or recovered occurrence was sent")
 				}
@@ -511,39 +942,42 @@ func TestOutcomeHandoffRollback(t *testing.T) {
 	}
 }
 
-// TestMissedHandoffWriteFailure stops the sweep until storage works again.
-func TestMissedHandoffWriteFailure(t *testing.T) {
+// TestReviewOfferWriteFailure stops the sweep until storage works again.
+func TestReviewOfferWriteFailure(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	conv, err := inbox.CreateConversation(ctx, f.svc.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc.perf = &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: OutcomeSent}}
 	tm := f.sendTimer(t, 0, 0)
 	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.db.ExecContext(ctx, `CREATE TRIGGER reject_outcome BEFORE INSERT ON timer_outcomes BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
+	if _, err := f.svc.db.ExecContext(ctx, `CREATE TRIGGER reject_note BEFORE INSERT ON inbox_messages BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
 		t.Fatal(err)
 	}
 	f.now = f.now.Add(DefaultGrace + time.Second)
 	if f.svc.fireDue(ctx) {
-		t.Fatal("sweep did not report the failed handoff")
+		t.Fatal("sweep did not report the failed offer")
 	}
 	got, err := f.svc.Get(ctx, tm.ID)
 	if err != nil || got.Status != StatusPending || f.perf.count() != 0 {
-		t.Fatalf("missed transition was not rolled back: %+v %v", got, err)
+		t.Fatalf("review offer was not rolled back: %+v %v", got, err)
 	}
-	if _, err := f.svc.db.ExecContext(ctx, `DROP TRIGGER reject_outcome`); err != nil {
+	if _, err := f.svc.db.ExecContext(ctx, `DROP TRIGGER reject_note`); err != nil {
 		t.Fatal(err)
 	}
 	if !f.svc.fireDue(ctx) {
 		t.Fatal("sweep did not recover")
 	}
 	got, err = f.svc.Get(ctx, tm.ID)
-	if err != nil || got.Status != StatusMissed || f.perf.count() != 0 {
-		t.Fatalf("late occurrence was sent: %+v %v", got, err)
+	if err != nil || got.Status != StatusReview || f.perf.count() != 0 {
+		t.Fatalf("late occurrence was sent or not offered: %+v %v", got, err)
+	}
+	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
+	if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "timer_run") {
+		t.Fatalf("offer note missing: %+v %v", messages, err)
 	}
 }
 

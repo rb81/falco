@@ -86,7 +86,7 @@ type inboxFixture struct {
 func newInboxFixture(t *testing.T, batches ...string) *inboxFixture {
 	t.Helper()
 	jf := &inboxFixture{judge: &fakeJudge{}, batches: batches}
-	opts := Options{Judge: jf.judge, Notify: func(_ context.Context, _, text string) error {
+	opts := Options{Judge: jf.judge, Notify: func(_ context.Context, _, text string, _ int64) error {
 		jf.notes = append(jf.notes, text)
 		return nil
 	}}

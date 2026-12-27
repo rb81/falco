@@ -186,8 +186,9 @@ func (c *Client) ProjectTimer(ctx context.Context, timer timers.Timer) (Schedule
 	if err == nil && (view.Message == nil || latest.ID != view.Message.ID) {
 		view.Latest = &ScheduledMessage{ID: latest.ID, RunAt: latest.TimerRunAt, Status: latest.Status}
 	}
-	view.CanCancel = timer.Status == timers.StatusPending && view.Message == nil
-	view.CanEdit = view.CanCancel && timer.EverySeconds == 0
+	view.CanCancel = (timer.Status == timers.StatusPending || timer.Status == timers.StatusReview) && view.Message == nil
+	// Editing replaces the timer, which the service only allows while pending.
+	view.CanEdit = timer.Status == timers.StatusPending && view.CanCancel && timer.EverySeconds == 0
 	if timer.Status == timers.StatusRunning && view.Message == nil {
 		view.State = "sending"
 	}
@@ -200,6 +201,8 @@ func (c *Client) ProjectTimer(ctx context.Context, timer timers.Timer) (Schedule
 		view.Reason = "Delivery may have happened. Check before creating another send."
 	case timers.StatusMissed:
 		view.Reason = "The scheduled time was missed; the message was not sent."
+	case timers.StatusReview:
+		view.Reason = "It came due while Falco could not run it; the agent decides whether to send it or discard it."
 	case MsgSending:
 		view.Reason = "The send is in progress and cannot be cancelled."
 	}

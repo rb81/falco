@@ -301,7 +301,9 @@ interface alone does not establish or enforce an endpoint grant.
   `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`). Message `detail` is redacted like timer detail before the listing serves it.
   A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.
   Block a sender with `PUT details/{id}` and `status: blocked`
-  and `timers` (`GET ?pending=1`, `DELETE timers/{id}`). Timer rows include
+  and `timers` (`GET ?pending=1`, `DELETE timers/{id}` cancels,
+  `POST timers/{id}/delete` hard-deletes a timer that is not running, with its
+  history, notices and hidden chats). Timer rows include
   `local_time` and `time_zone` for schedules created with the local-time
   contract; legacy timers leave both empty. A reminder row also carries its
   text as `reminder`, redacted like `detail`, and omits its raw `args`; plugin

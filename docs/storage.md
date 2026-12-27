@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 82. This page describes selected migrations, not
+The current schema version is 84. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -182,6 +182,20 @@ all of them.
 - **v82** — `reading_grants` and `reading_requests` (per-instance web-reading
   grants and pending requests; see [reading](reading.md)) and widens
   `plugins.adapter` to accept `reading`.
+- **v83** — widens `timers.status` to accept `review`, the state of a timer
+  that came due while Falco could not run it and waits for the agent's decision
+  (see [timers](timers.md)). The table is dropped and recreated, so the rows of
+  the tables that reference it (`channel_timer_files`, `channel_messages`) are
+  snapshotted first and restored after, because the drop fires their
+  `ON DELETE` actions. Later opens accept any timers definition whose status
+  list already includes `review`, including ones with columns added by later
+  migrations, and the rebuild copies back only the columns the new table
+  defines.
+- **v84** — the `notices` table of the
+  [system notification service](notices.md), plus `timers.review_decision` and
+  `channel_messages.notice_decision`, the columns that record what the agent
+  decided on the owner objects. The columns are added only when missing, so
+  re-running the migration on a rewound database is safe.
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

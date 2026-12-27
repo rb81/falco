@@ -12,6 +12,7 @@ import (
 	"falco/internal/library"
 	"falco/internal/mailindex"
 	"falco/internal/memory"
+	"falco/internal/notices"
 	"falco/internal/reading"
 	"falco/internal/recordsearch"
 	"falco/internal/timers"
@@ -154,9 +155,23 @@ func WithCards(service *cards.Service) LoopOption {
 	return func(l *Loop) { l.cards = service }
 }
 
-// WithTimers enables the timer_create, timer_list and timer_cancel tools.
+// WithTimers enables the timer_create, timer_list, timer_cancel, timer_run and
+// timer_discard tools.
 func WithTimers(service *timers.Service) LoopOption {
 	return func(l *Loop) { l.timers = service }
+}
+
+// WithNotices enables the notices tool: the agent views unseen system notices
+// and viewing marks them seen.
+func WithNotices(service *notices.Service) LoopOption {
+	return func(l *Loop) { l.notices = service }
+}
+
+// WithNoticeDecider provides the handler behind the notice_decide tool: it
+// records the agent's action/ignore decision on the notice's owner object and
+// runs the owner's lifecycle. Nil disables the tool.
+func WithNoticeDecider(fn func(ctx context.Context, id int64, decision string) error) LoopOption {
+	return func(l *Loop) { l.decideNotice = fn }
 }
 
 // ScheduleAccount is the bounded identity summary the chat agent may use to

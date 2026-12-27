@@ -41,6 +41,7 @@ func (s *Server) channelRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/channel-messages/{id}/discard", s.discardMessage)
 	m.HandleFunc("GET /api/timers", s.getTimers)
 	m.HandleFunc("DELETE /api/timers/{id}", s.cancelTimer)
+	m.HandleFunc("POST /api/timers/{id}/delete", s.deleteTimer)
 	m.HandleFunc("POST /api/timers/{id}/replacement-preview", s.previewTimerReplacement)
 	m.HandleFunc("POST /api/timers/{id}/replace", s.replaceTimer)
 }
@@ -738,10 +739,33 @@ func (s *Server) cancelTimer(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, http.StatusNotFound, "not found")
 				return
 			}
-			s.fail(w, http.StatusConflict, "only pending timers can be cancelled")
+			s.fail(w, http.StatusConflict, "this timer cannot be cancelled in its current state")
 			return
 		}
 		s.fail(w, http.StatusInternalServerError, "could not cancel the timer")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteTimer hard-deletes a timer that is not running, with its history.
+// Only the owner may do this; the agent archives instead (cancel).
+func (s *Server) deleteTimer(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Timers.Delete(r.Context(), id); err != nil {
+		if errors.Is(err, timers.ErrNotFound) {
+			s.fail(w, http.StatusNotFound, "not found")
+			return
+		}
+		if errors.Is(err, timers.ErrInvalid) {
+			s.fail(w, http.StatusConflict, "a running timer cannot be deleted")
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "could not delete the timer")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

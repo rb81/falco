@@ -174,6 +174,8 @@ func (a *App) buildLoop(ctx context.Context, ls loopSettings) (*orchestrator.Loo
 		PruneTriggerPercent: ls.trigger, PruneTargetPercent: ls.target, ContextWindowTokens: ls.window,
 	},
 		orchestrator.WithTimers(a.timers),
+		orchestrator.WithNotices(a.notices),
+		orchestrator.WithNoticeDecider(a.decideNotice),
 		orchestrator.WithScheduleSend(func(ctx context.Context) ([]orchestrator.ScheduleAccount, error) {
 			accounts, err := a.channel.ScheduleAccounts(ctx)
 			if err != nil {

@@ -82,8 +82,9 @@ type Options struct {
 	// quarantined, because nothing could vouch for it.
 	Judge Judge
 	// Notify tells the agent side that a message arrived, with a short title
-	// for the chat. Neither may carry sender-chosen text. It may be nil.
-	Notify func(ctx context.Context, title, text string) error
+	// for the chat and the stored message id as the notice's owner. Neither
+	// title nor text may carry sender-chosen text. It may be nil.
+	Notify func(ctx context.Context, title, text string, messageID int64) error
 	// Search finds indexed mail for SearchMail. Without it mail search is off.
 	Search MailSearcher
 	// Files resolves typed references to original bytes; nil refuses attachments.

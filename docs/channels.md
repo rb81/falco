@@ -162,7 +162,13 @@ If the plugin has `watch`, the loop calls it between fetches so it can wait for
 news (for example IMAP IDLE); otherwise it polls every few minutes. Errors back
 off up to five minutes.
 
-- When a message arrives the core opens a chat with an *event* ([inbox](inbox.md#events)) named after the sender's address; the agent handles it and tells the user only when needed.
+- When a message arrives the core opens a hidden chat with an *event*
+  ([inbox](inbox.md#events)) named after the sender's address and records a
+  [system notice](notices.md) owned by the message; the agent handles it and
+  tells the user only when needed. It records its decision on the message with
+  `notice_decide`: `action` deletes the notice and the hidden chat, `ignore`
+  archives them for 24 hours before the janitor deletes them. Deleting the
+  message removes its notice and hidden chat on the janitor's next pass.
 - `fetch` receives `{cursor, max, settings}` and returns
   `{cursor, messages: [{id, from: {name, identifier}, subject, body, thread_id,
   reply_ref, date}], more}`. The cursor is stored only after the batch is saved.

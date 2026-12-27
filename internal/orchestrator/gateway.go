@@ -40,6 +40,13 @@ const (
 // can treat it as a plain validation failure rather than an uncertain outcome.
 var errRejected = errors.New("worker request rejected")
 
+// ErrNoticeUsage marks a notice_decide call that asked for something the
+// notice's owner does not allow (for example deciding a timer notice, which
+// uses timer_run and timer_discard). Handlers return it wrapped before
+// mutating anything; the loop feeds it back to the model as plain feedback
+// instead of treating the run as an uncertain mutation.
+var ErrNoticeUsage = errors.New("notice usage")
+
 // Limits bounds the per-worker limits an orchestrator may select.
 // Default values apply when the orchestrator omits a limit; zero means "use the maximum".
 type Limits struct {

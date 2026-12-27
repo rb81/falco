@@ -13,8 +13,9 @@
 //     it runs, so two loops cannot both run it.
 //   - If the outcome is unknown (a crash, or the adapter says "uncertain"), the
 //     timer stops and the user is told. It is never retried automatically.
-//   - A timer that is late by more than the grace period is marked missed
-//     instead of running at a surprising time.
+//   - A timer that is late by more than the grace period is not run at a
+//     surprising time: within 30 days it is offered to the chat agent, which
+//     runs it or discards it; beyond that it is marked missed.
 //   - The number of pending timers and the shortest repeat interval are capped.
 package timers
 
@@ -25,12 +26,16 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	_ "time/tzdata"
+
+	"falco/internal/inbox"
+	"falco/internal/notices"
 )
 
 // Limits.
@@ -41,10 +46,13 @@ const (
 	MaxArgsBytes = 64 << 10
 	MaxTitle     = 200
 	MaxText      = 2000
-	// DefaultGrace is how late a timer may run before it counts as missed.
+	// DefaultGrace is how late a timer may run before it counts as late.
 	DefaultGrace = 10 * time.Minute
-	sweepEvery   = 30 * time.Second
-	dueBatch     = 20
+	// MaxLate is how late a timer may be and still be offered to the agent for
+	// review; older ones are discarded as missed.
+	MaxLate    = 30 * 24 * time.Hour
+	sweepEvery = 30 * time.Second
+	dueBatch   = 20
 )
 
 // Statuses.
@@ -56,6 +64,9 @@ const (
 	StatusUncertain = "uncertain"
 	StatusMissed    = "missed"
 	StatusCancelled = "cancelled"
+	// StatusReview marks a timer that came due while Falco could not run it and
+	// is waiting for the agent to run it (RunReview) or discard it (DiscardReview).
+	StatusReview = "review"
 )
 
 // Errors.
@@ -66,6 +77,7 @@ var (
 	ErrLocalTimeGap       = errors.New("timers: local time does not exist")
 	ErrLocalTimeAmbiguous = errors.New("timers: local time is ambiguous")
 	ErrLocalTimeRange     = errors.New("timers: local time must be in the future and within 366 days")
+	ErrNotInReview        = errors.New("timers: timer is not waiting for review")
 )
 
 // Performer runs a plugin operation for a timer. The adapter implements it and
@@ -172,6 +184,13 @@ type Options struct {
 	Wake func(conversationID string)
 	// IsUncertain reports whether an error means "outcome unknown".
 	IsUncertain func(err error) bool
+	// Notices inserts the review offer into the system notification service,
+	// so the agent sees pending reviews from any conversation. It may be nil.
+	Notices *notices.Service
+	// OnTerminal is called after a timer leaves pending/review for a terminal
+	// state (done, failed, uncertain, missed, cancelled) or is deleted. The
+	// application cascades to the timer's notices and hidden chat. It may be nil.
+	OnTerminal func(ctx context.Context, t Timer)
 	// Now and Grace exist for tests.
 	Now   func() time.Time
 	Grace time.Duration
@@ -192,6 +211,7 @@ type Timer struct {
 	Status         string          `json:"status"`
 	Attempts       int             `json:"attempts"`
 	Detail         string          `json:"detail,omitempty"`
+	ReviewDecision string          `json:"review_decision,omitempty"`
 	CreatedBy      string          `json:"created_by"`
 }
 
@@ -460,12 +480,12 @@ func (s *Service) create(ctx context.Context, in CreateInput, replaceID int64) (
 	return s.Get(ctx, id)
 }
 
-const cols = `id, COALESCE(instance_id, ''), conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, local_time, time_zone`
+const cols = `id, COALESCE(instance_id, ''), conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, local_time, time_zone, review_decision`
 
 func scan(sc interface{ Scan(...any) error }) (Timer, error) {
 	var t Timer
 	var args string
-	err := sc.Scan(&t.ID, &t.InstanceID, &t.ConversationID, &t.Operation, &args, &t.Title, &t.RunAt, &t.EverySeconds, &t.Status, &t.Attempts, &t.Detail, &t.CreatedBy, &t.LocalTime, &t.TimeZone)
+	err := sc.Scan(&t.ID, &t.InstanceID, &t.ConversationID, &t.Operation, &args, &t.Title, &t.RunAt, &t.EverySeconds, &t.Status, &t.Attempts, &t.Detail, &t.CreatedBy, &t.LocalTime, &t.TimeZone, &t.ReviewDecision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -481,8 +501,8 @@ func (s *Service) Get(ctx context.Context, id int64) (Timer, error) {
 	return scan(s.db.QueryRowContext(ctx, `SELECT `+cols+` FROM timers WHERE id = ?`, id))
 }
 
-// List returns timers, soonest pending first and then recent history. When
-// pendingOnly is set only pending timers are returned.
+// List returns timers, soonest pending or awaiting review first and then
+// recent history. When pendingOnly is set only pending timers are returned.
 func (s *Service) List(ctx context.Context, pendingOnly bool, limit int) ([]Timer, error) {
 	if limit < 1 || limit > 200 {
 		limit = 50
@@ -491,7 +511,7 @@ func (s *Service) List(ctx context.Context, pendingOnly bool, limit int) ([]Time
 	if pendingOnly {
 		q += ` WHERE status = 'pending'`
 	}
-	q += ` ORDER BY (status = 'pending') DESC, CASE WHEN status = 'pending' THEN run_at END ASC, id DESC LIMIT ?`
+	q += ` ORDER BY (status IN ('pending','review')) DESC, CASE WHEN status IN ('pending','review') THEN run_at END ASC, id DESC LIMIT ?`
 	rows, err := s.db.QueryContext(ctx, q, limit)
 	if err != nil {
 		return nil, err
@@ -509,15 +529,56 @@ func (s *Service) List(ctx context.Context, pendingOnly bool, limit int) ([]Time
 }
 
 // Cancel stops a pending timer.
+// Cancel archives a pending or in-review timer. Archiving is the strongest
+// action the agent may take; only the owner hard-deletes (Delete).
 func (s *Service) Cancel(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'
+	t, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('pending', 'review')
 		AND NOT EXISTS (SELECT 1 FROM channel_messages WHERE timer_id = timers.id AND timer_run_at = timers.run_at)`, stamp(s.opts.Now()), id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: only pending timers can be cancelled", ErrNotFound)
+		return fmt.Errorf("%w: only pending or in-review timers can be cancelled", ErrNotFound)
 	}
+	s.notifyTerminal(ctx, t)
+	return nil
+}
+
+// Delete hard-deletes a timer that is not running, with its outcome history.
+// Only the owner may do this; the agent archives instead (Cancel). The
+// timer's notices and hidden chat cascade through the terminal hook, and the
+// database foreign keys clear or remove the dependent message rows.
+func (s *Service) Delete(ctx context.Context, id int64) error {
+	t, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if t.Status == StatusRunning {
+		return fmt.Errorf("%w: a running timer cannot be deleted", ErrInvalid)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM timer_outcomes WHERE timer_id = ?`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM timers WHERE id = ? AND status <> 'running'`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notifyTerminal(ctx, t)
 	return nil
 }
 
@@ -560,6 +621,9 @@ func (s *Service) Recover(ctx context.Context) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	for _, t := range running {
+		s.notifyTerminal(ctx, t)
 	}
 	return s.deliverOutcomes(ctx)
 }
@@ -623,26 +687,13 @@ func (s *Service) fireDue(ctx context.Context) bool {
 	return true
 }
 
-// fire runs one due timer: claims it, checks lateness, runs it and records the
-// outcome, then schedules the next occurrence of a repeating timer.
+// fire runs one due timer: checks lateness, then claims it, runs it and records
+// the outcome, then schedules the next occurrence of a repeating timer.
 func (s *Service) fire(ctx context.Context, t Timer) bool {
 	now := s.opts.Now()
 	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
 	if now.Sub(runAt) > s.opts.Grace {
-		const detail = FailureMissed
-		if s.tracksOutcome(t) {
-			return s.finishMissed(ctx, t, now)
-		}
-		if t.EverySeconds > 0 {
-			next := nextOccurrence(t, now)
-			_, err := s.db.ExecContext(ctx, `UPDATE timers SET run_at = ?, detail = ?, updated_at = ?
-				WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(next), detail, stamp(now), t.ID, t.RunAt)
-			return err == nil
-		} else {
-			_, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'missed', detail = ?, updated_at = ?
-				WHERE id = ? AND status = 'pending' AND run_at = ?`, detail, stamp(now), t.ID, t.RunAt)
-			return err == nil
-		}
+		return s.late(ctx, t, now)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(now), t.ID, t.RunAt)
 	if err != nil {
@@ -651,7 +702,184 @@ func (s *Service) fire(ctx context.Context, t Timer) bool {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return true
 	}
-	// The outcome is recorded even if shutdown cancels ctx meanwhile.
+	s.runClaimed(ctx, t)
+	return true
+}
+
+// late handles a timer past the grace period. Within MaxLate and with a
+// conversation to notify, the timer is offered to the agent for review instead
+// of running at a surprising time. Otherwise it is discarded as before: a
+// one-shot is marked missed, a repeat skips to its next occurrence.
+func (s *Service) late(ctx context.Context, t Timer, now time.Time) bool {
+	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
+	// A repeat offers its most recent elapsed occurrence, and the lateness
+	// window is measured against that occurrence, not the first elapsed one.
+	occurrence := runAt
+	if t.EverySeconds > 0 {
+		occurrence = lastOccurrence(t, now)
+	}
+	if now.Sub(occurrence) > MaxLate {
+		return s.discardLate(ctx, t, now)
+	}
+	if t.ConversationID != "" && s.conversationExists(ctx, t.ConversationID) {
+		return s.offerInChat(ctx, t, now, occurrence)
+	}
+	return s.offerHiddenChat(ctx, t, now, occurrence)
+}
+
+// discardLate discards a timer beyond the lateness window, as before the
+// review flow existed: a one-shot is marked missed, a repeat skips to its
+// next occurrence.
+func (s *Service) discardLate(ctx context.Context, t Timer, now time.Time) bool {
+	const detail = FailureMissed
+	if s.tracksOutcome(t) {
+		return s.finishMissed(ctx, t, now)
+	}
+	if t.EverySeconds > 0 {
+		next := nextOccurrence(t, now)
+		_, err := s.db.ExecContext(ctx, `UPDATE timers SET run_at = ?, detail = ?, updated_at = ?
+			WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(next), detail, stamp(now), t.ID, t.RunAt)
+		return err == nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'missed', detail = ?, updated_at = ?
+		WHERE id = ? AND status = 'pending' AND run_at = ?`, detail, stamp(now), t.ID, t.RunAt)
+	if err == nil {
+		s.notifyTerminal(ctx, t)
+	}
+	return err == nil
+}
+
+// offerInChat offers a late timer whose conversation still exists: the review
+// note goes into that chat and a notice row records the pending review.
+func (s *Service) offerInChat(ctx context.Context, t Timer, now time.Time, occurrence time.Time) bool {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	var res sql.Result
+	if t.EverySeconds > 0 {
+		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'review', run_at = ?, updated_at = ?
+			WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(occurrence), stamp(now), t.ID, t.RunAt)
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'review', updated_at = ?
+			WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(now), t.ID, t.RunAt)
+	}
+	if err != nil {
+		return false
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return true // claimed, cancelled or replaced meanwhile
+	}
+	note := reviewNote(t, occurrence)
+	if _, err = inbox.SendSystemTx(ctx, tx, t.ConversationID, note); err != nil {
+		// A full inbox (or a conversation deleted in the meantime) keeps the
+		// timer pending; the next sweep offers it again.
+		return false
+	}
+	if err = s.insertNoticeTx(ctx, tx, t, "", note); err != nil {
+		return false
+	}
+	if err = tx.Commit(); err != nil {
+		return false
+	}
+	if s.opts.Wake != nil {
+		s.opts.Wake(t.ConversationID)
+	}
+	return true
+}
+
+// offerHiddenChat offers a late timer whose conversation is gone: a new
+// hidden chat is created and the timer re-linked to it, the review note is
+// posted there as an event, and a notice row records the pending review. All
+// of it commits in one transaction, so a restart never leaves a timer in
+// review without its chat and note.
+func (s *Service) offerHiddenChat(ctx context.Context, t Timer, now time.Time, occurrence time.Time) bool {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	chatID, err := inbox.CreateConversationTx(ctx, tx)
+	if err != nil {
+		return false
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, t.Title, chatID); err != nil {
+		return false
+	}
+	var res sql.Result
+	if t.EverySeconds > 0 {
+		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'review', conversation_id = ?, run_at = ?, updated_at = ?
+			WHERE id = ? AND status = 'pending' AND run_at = ?`, chatID, stamp(occurrence), stamp(now), t.ID, t.RunAt)
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'review', conversation_id = ?, updated_at = ?
+			WHERE id = ? AND status = 'pending' AND run_at = ?`, chatID, stamp(now), t.ID, t.RunAt)
+	}
+	if err != nil {
+		return false
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return true // claimed, cancelled or replaced meanwhile; the chat rolls back
+	}
+	note := reviewNote(t, occurrence)
+	if _, err = inbox.SendEventTx(ctx, tx, chatID, note); err != nil {
+		return false
+	}
+	if err = s.insertNoticeTx(ctx, tx, t, chatID, note); err != nil {
+		return false
+	}
+	if err = tx.Commit(); err != nil {
+		return false
+	}
+	if s.opts.Wake != nil {
+		s.opts.Wake(chatID)
+	}
+	return true
+}
+
+// insertNoticeTx records the pending review in the notification service,
+// owned by the timer, with the hidden chat created for it (empty when the
+// timer keeps its own conversation).
+func (s *Service) insertNoticeTx(ctx context.Context, tx *sql.Tx, t Timer, chatID, note string) error {
+	if s.opts.Notices == nil {
+		return nil
+	}
+	_, err := s.opts.Notices.InsertTx(ctx, tx, notices.Input{
+		OwnerType: "timer", OwnerID: strconv.FormatInt(t.ID, 10), ChatID: chatID, Title: t.Title, Body: note,
+	})
+	return err
+}
+
+// notifyTerminal runs the application's terminal cascade (notices and hidden
+// chat cleanup) after a timer leaves pending/review or is deleted.
+func (s *Service) notifyTerminal(ctx context.Context, t Timer) {
+	if s.opts.OnTerminal != nil {
+		s.opts.OnTerminal(ctx, t)
+	}
+}
+
+// conversationExists reports whether the conversation still exists, choosing
+// between offering the review in that chat or in a new hidden chat.
+func (s *Service) conversationExists(ctx context.Context, id string) bool {
+	var exists int
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, id).Scan(&exists)
+	return err == nil && exists == 1
+}
+
+// reviewNote builds the fixed note that offers a late timer to the agent. The
+// title was validated at creation; no adapter or provider text is included.
+func reviewNote(t Timer, occurrence time.Time) string {
+	due := occurrence.UTC().Format(time.RFC3339)
+	if t.EverySeconds > 0 {
+		return fmt.Sprintf("[Timer] %q (timer %d) came due while Falco could not run it and repeats; earlier missed occurrences were discarded. Its most recent missed occurrence was due at %s. Use timer_run to run the most recent missed occurrence now, or timer_discard to drop it; the next occurrence stays scheduled either way. See Timers.", t.Title, t.ID, due)
+	}
+	return fmt.Sprintf("[Timer] %q (timer %d) came due at %s while Falco could not run it. It is waiting for review: use timer_run to run it now, or timer_discard to drop it. See Timers.", t.Title, t.ID, due)
+}
+
+// runClaimed runs a timer already claimed as running: it performs the reminder
+// or plugin operation, records the outcome and schedules the next occurrence of
+// a repeating timer. The outcome is recorded even if shutdown cancels ctx.
+func (s *Service) runClaimed(ctx context.Context, t Timer) {
 	rec := context.WithoutCancel(ctx)
 	var runErr error
 	if t.InstanceID == "" {
@@ -665,6 +893,7 @@ func (s *Service) fire(ctx context.Context, t Timer) bool {
 	outcome := Outcome{}
 	if s.tracksOutcome(t) {
 		reporter := s.perf.(OutcomeReporter)
+		var err error
 		outcome, err = reporter.TimerOutcome(rec, t.InstanceID, Occurrence{ID: t.ID, RunAt: t.RunAt})
 		valid := outcome.State == "sent" || outcome.State == "held" ||
 			outcome.State == "failed" || outcome.State == "uncertain"
@@ -708,7 +937,100 @@ func (s *Service) fire(ctx context.Context, t Timer) bool {
 			s.tell(rec, t, "A scheduled action failed. Check Timers before creating a new schedule.")
 		}
 	}
-	return true
+}
+
+// RunReview runs a timer that is waiting for review: the agent decided to
+// execute it. A repeating timer runs its most recent elapsed occurrence as of
+// now, whenever the agent decides, and then continues with its next future
+// occurrence. It returns the timer after the run.
+func (s *Service) RunReview(ctx context.Context, id int64) (Timer, error) {
+	now := s.opts.Now()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Timer{}, err
+	}
+	defer tx.Rollback()
+	t, err := scan(tx.QueryRowContext(ctx, `SELECT `+cols+` FROM timers WHERE id = ?`, id))
+	if err != nil {
+		return Timer{}, err
+	}
+	if t.Status != StatusReview {
+		return Timer{}, ErrNotInReview
+	}
+	occurrence := t.RunAt
+	if t.EverySeconds > 0 {
+		occurrence = stamp(lastOccurrence(t, now))
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE timers SET status = 'running', attempts = attempts + 1, run_at = ?, review_decision = 'run', updated_at = ?
+		WHERE id = ? AND status = 'review' AND run_at = ?`, occurrence, stamp(now), t.ID, t.RunAt)
+	if err != nil {
+		return Timer{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Timer{}, ErrNotInReview
+	}
+	if err = tx.Commit(); err != nil {
+		return Timer{}, err
+	}
+	t.RunAt = occurrence
+	t.Status = StatusRunning
+	s.runClaimed(ctx, t)
+	return s.Get(ctx, id)
+}
+
+// DiscardReview discards a timer that is waiting for review: the agent decided
+// not to execute it. A one-shot is marked missed; a repeat drops its elapsed
+// occurrences and continues with its next future occurrence. A tracked
+// occurrence records its missed outcome like any other missed occurrence.
+func (s *Service) DiscardReview(ctx context.Context, id int64) error {
+	now := s.opts.Now()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t, err := scan(tx.QueryRowContext(ctx, `SELECT `+cols+` FROM timers WHERE id = ?`, id))
+	if err != nil {
+		return err
+	}
+	if t.Status != StatusReview {
+		return ErrNotInReview
+	}
+	var res sql.Result
+	if t.EverySeconds > 0 {
+		next := nextOccurrence(t, now)
+		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'pending', run_at = ?, detail = ?, review_decision = 'discard', updated_at = ?
+			WHERE id = ? AND status = 'review' AND run_at = ?`, stamp(next), FailureMissed, stamp(now), t.ID, t.RunAt)
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'missed', detail = ?, review_decision = 'discard', updated_at = ?
+			WHERE id = ? AND status = 'review' AND run_at = ?`, FailureMissed, stamp(now), t.ID, t.RunAt)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotInReview
+	}
+	if s.tracksOutcome(t) {
+		// The discarded occurrence records its missed outcome; for a repeat it
+		// is the most recent elapsed one, matching what RunReview would run.
+		discarded := t
+		if t.EverySeconds > 0 {
+			discarded.RunAt = stamp(lastOccurrence(t, now))
+		}
+		if err = queueOutcomeTx(ctx, tx, discarded, Outcome{State: "missed"}); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if t.EverySeconds == 0 {
+		// A one-shot left review for a terminal state; a repeat returns to
+		// pending and keeps its chat.
+		s.notifyTerminal(ctx, t)
+	}
+	return s.deliverOutcomes(ctx)
 }
 
 // remind delivers a reminder to its conversation.
@@ -742,6 +1064,20 @@ func nextOccurrence(t Timer, now time.Time) time.Time {
 	return next
 }
 
+// lastOccurrence returns the most recent occurrence of a repeating timer at or
+// before now: the one a late repeat offers to the agent, all earlier elapsed
+// occurrences being discarded.
+func lastOccurrence(t Timer, now time.Time) time.Time {
+	every := time.Duration(t.EverySeconds) * time.Second
+	next, _ := time.Parse(time.RFC3339, t.RunAt)
+	last := next
+	for !next.After(now) {
+		last = next
+		next = next.Add(every)
+	}
+	return last
+}
+
 // finish records an outcome. A repeating timer that did not end uncertain goes
 // back to pending at its next future occurrence; missed occurrences are
 // skipped, never run late.
@@ -756,7 +1092,9 @@ func (s *Service) finish(ctx context.Context, t Timer, status, detail string, ou
 			_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = 'pending', run_at = ?, detail = ?, updated_at = ? WHERE id = ?`, stamp(next), detail, stamp(now), t.ID)
 			return
 		}
-		_, _ = s.db.ExecContext(ctx, `UPDATE timers SET status = ?, detail = ?, updated_at = ? WHERE id = ?`, status, detail, stamp(now), t.ID)
+		if _, err := s.db.ExecContext(ctx, `UPDATE timers SET status = ?, detail = ?, updated_at = ? WHERE id = ?`, status, detail, stamp(now), t.ID); err == nil {
+			s.notifyTerminal(ctx, t)
+		}
 		return
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -781,5 +1119,8 @@ func (s *Service) finish(ctx context.Context, t Timer, status, detail string, ou
 	}
 	if tx.Commit() == nil {
 		_ = s.deliverOutcomes(ctx)
+		if status != StatusPending {
+			s.notifyTerminal(ctx, t)
+		}
 	}
 }

@@ -303,13 +303,13 @@ function libraryDeleteCard(r, onChange, onLater) {
 // plain words; a value outside the maps gets a human fallback, never the raw
 // value. They sit at the top level so the timers list and the timer details
 // page say the same thing.
-const statusKind = { pending: "info", running: "info", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
-const statusLabel = { pending: "Scheduled", running: "Running", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
+const statusKind = { pending: "info", running: "info", review: "warn", done: "ok", failed: "bad", uncertain: "warn", missed: "warn", cancelled: "" };
+const statusLabel = { pending: "Scheduled", running: "Running", review: "Waiting for review", done: "Done", failed: "Failed", uncertain: "Outcome unknown", missed: "Missed", cancelled: "Cancelled" };
 // The delivery states of a scheduled send, in the same words the list, the
 // details page and the review cards use.
-const sendLabel = { pending: "Scheduled", running: "Sending", sending: "Sending", sent: "Sent", held: "Held — contact approval needed",
+const sendLabel = { pending: "Scheduled", running: "Sending", sending: "Sending", review: "Waiting for review", sent: "Sent", held: "Held — contact approval needed",
   failed: "Failed", uncertain: "Outcome uncertain", missed: "Missed", cancelled: "Cancelled", discarded: "Discarded", done: "Done" };
-const sendKind = { pending: "info", sending: "info", sent: "ok", held: "warn", failed: "bad", uncertain: "warn", missed: "warn" };
+const sendKind = { pending: "info", sending: "info", review: "warn", sent: "ok", held: "warn", failed: "bad", uncertain: "warn", missed: "warn" };
 
 // timerStateOf returns the status word and pill kind of one timer, scheduled
 // sends included, so the list and the details page never disagree.
@@ -326,7 +326,7 @@ function timerStateOf(t) {
 function timerPhase(t) {
   const st = t.scheduled_send ? t.scheduled_send.state : t.status;
   if (st === "pending" || st === "running" || st === "sending") return "upcoming";
-  if (st === "failed" || st === "uncertain" || st === "missed" || st === "held") return "problems";
+  if (st === "review" || st === "failed" || st === "uncertain" || st === "missed" || st === "held") return "problems";
   if (st === "cancelled" || st === "discarded") return "cancelled";
   return "finished";
 }
@@ -1018,8 +1018,8 @@ async function scheduleEditPage(root, id) {
 // timerDetailPage shows one timer on its own page (#/timers/<id>): a back
 // link, the timer's title as the heading, its status and schedule facts, the
 // full reminder text (the list cuts it to one line) and, for a scheduled
-// send, the whole message with its delivery state. Cancel sits far left in
-// the card foot as a ghost danger button and is confirmed; Edit or
+// send, the whole message with its delivery state. Cancel and Delete sit far
+// left in the card foot as ghost danger buttons, each confirmed; Edit or
 // reschedule sits right for a send that allows it; a failed action stays as
 // an inline notice.
 async function timerDetailPage(root, id) {
@@ -1051,10 +1051,22 @@ async function timerDetailPage(root, id) {
     toast("Timer cancelled.");
     location.hash = "#/timers";
   };
-  const canCancel = t.scheduled_send ? !!t.scheduled_send.can_cancel : t.status === "pending";
+  const canCancel = t.scheduled_send ? !!t.scheduled_send.can_cancel : (t.status === "pending" || t.status === "review");
   const canEdit = !!(t.scheduled_send && t.scheduled_send.can_edit);
+  const canDelete = t.status !== "running";
   // showErr keeps a failed action visible next to the button that caused it.
   const showErr = (msg) => { errBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, msg)); errBox.hidden = false; };
+  // delete hard-deletes the timer with its history; it asks first and, like
+  // cancel, returns to the list on success and keeps the notice on failure.
+  const remove = async () => {
+    const ok = await confirmDialog("Delete " + (t.title || "this timer") + "?",
+      "The timer and its history are deleted. This cannot be undone.", "Delete timer", true);
+    if (!ok) return;
+    const res = await api("POST", "/api/timers/" + t.id + "/delete");
+    if (!res.ok) { showErr(errMsg(res)); return; }
+    toast("Timer deleted.");
+    location.hash = "#/timers";
+  };
   const when = t.status === "pending" ? "Next run" : t.status === "cancelled" ? "Was scheduled for" : "Last run";
   const facts = [
     ["Schedule", repeatText(t.every_seconds)],
@@ -1081,8 +1093,9 @@ async function timerDetailPage(root, id) {
       ] : null,
       t.reminder ? h("pre", { class: "msg-text" }, t.reminder) : null,
     ],
-    foot: (canCancel || canEdit) ? [
+    foot: (canCancel || canEdit || canDelete) ? [
       canCancel ? button("Cancel timer", cancel, "ghost danger") : null,
+      canDelete ? button("Delete timer", remove, "ghost danger") : null,
       h("span", { class: "spacer" }),
       canEdit ? button("Edit or reschedule", () => { location.hash = "#/timers/" + t.id + "/edit"; }, "primary") : null,
     ].filter(Boolean) : null,

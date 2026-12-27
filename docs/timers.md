@@ -9,7 +9,8 @@ with no knowledge of any provider.
   the instance, access level and contact approvals again, so a timer can never do
   more than the agent could do at that moment.
 
-The agent uses `timer_create`, `timer_list` and `timer_cancel`. The legacy
+The agent uses `timer_create`, `timer_list`, `timer_cancel`, `timer_run` and
+`timer_discard`. The legacy
 `timer_create` operation keeps its RFC3339 `run_at` field and can still create
 reminders, schedulable plugin actions and repeating timers. The separate
 `schedule_send` operation creates only one-shot channel sends from a local
@@ -18,8 +19,8 @@ that setting is empty. An explicit zone overrides the saved zone. IANA zones are
 clock-change gaps are rejected, and a repeated clock time requires an explicit
 `first` or `second` choice. If it is ambiguous, both offset-qualified
 candidates are returned so the caller can choose. The selected instant must
-be strictly in the future and no more than 366 days away. The user lists and
-cancels timers on the Timers page; a reminder row shows a bounded preview of
+be strictly in the future and no more than 366 days away. The user lists, cancels and deletes timers on the Timers page; a reminder row
+shows a bounded preview of
 its text there (redacted, cut at 120 characters with a marked ellipsis).
 The timer stores the UTC instant and the original local date/time and resolved
 zone. Creation checks again that this instant is still in the future. Legacy
@@ -30,8 +31,10 @@ timers retain empty local-time metadata and their existing time tolerance.
 - At most 100 pending timers; at most 366 days ahead; arguments up to 64 KiB;
   repeats at least every 5 minutes.
 - A timer runs only after an atomic claim, so it never runs twice at once.
-- A one-shot timer more than 10 minutes late is `missed`, not run. A repeating
-  timer skips missed occurrences and waits for the next.
+- A timer late by more than the grace period is never run late at a surprising
+  time: within 30 days it waits in `review` for the agent's decision (see
+  below); beyond that it is discarded as before — a one-shot is `missed`, a
+  repeat skips to its next occurrence.
 - The idempotency key is `timer-<id>-<run time>`, so a retry cannot send twice.
 - A timer left `running` by a stopped process becomes `uncertain` and is not
   retried.
@@ -42,6 +45,43 @@ timers retain empty local-time metadata and their existing time tolerance.
   plugin timer whose conversation was deleted keeps its schedule but notifies
   no one: its conversation link is cleared, and both the outcome queue and the
   inbox accept a system note only for an existing conversation.
+
+## Late timers and review
+
+When the machine was asleep or Falco was stopped, timers come due unrun. The
+sweep never runs them late: within 30 days it moves each to `review` and offers
+it to the agent — the status change, the note and the notice row commit in one
+transaction, so a restart never leaves one without the others. When the timer's
+own conversation still exists, the note goes into that chat as a system note.
+When it is gone, a new **hidden chat** is created, the timer is re-linked to
+it, and the note is posted there as an event (see
+[notices](notices.md#hidden-chats)); the waker then runs that chat and the
+agent decides. The note names the timer and its due time and tells the agent
+to use `timer_run` or `timer_discard`. A notice row records the pending review
+either way, so the floating prompt notice tells the agent something waits.
+
+- `timer_run` executes the timer now, with the normal claim, idempotency key
+  and outcome recording. A repeating timer runs its most recent elapsed
+  occurrence as of the decision — so occurrences that elapsed while the timer
+  waited are covered by that one decision — and then continues with its next
+  future occurrence.
+- `timer_discard` drops it: a one-shot becomes `missed`, a repeat returns to
+  `pending` at its next future occurrence. A tracked occurrence records its
+  `missed` outcome like any other.
+
+Only the most recent elapsed occurrence of a repeat is ever offered; earlier
+ones are discarded when the timer is offered, and the 30-day window is
+measured against the offered occurrence. An occurrence more than 30 days late
+is discarded as before with no note. If the inbox is full the offer waits for
+the next sweep. A timer in `review` survives restarts, is listed by
+`timer_list` and shows on the Timers page as Waiting for review. The agent
+resolves it with `timer_run` or `timer_discard`; the owner can also cancel it
+there. Once the timer leaves pending/review — run, discarded, cancelled or
+deleted — its notice rows go and their hidden chats are deleted, but only
+while still hidden: a chat the owner or agent has written in is a user chat
+and is never auto-deleted. The owner can hard-delete any timer that is not
+running from the Timers page; the agent and workers only ever cancel (archive)
+them.
 
 ## Scheduled channel sends
 
@@ -63,7 +103,11 @@ Scheduled sends on the Timers page show their saved payload, current contact
 states and the linked message's outcome. A repeat shows its next occurrence
 separately from its latest recorded outcome. A pending repeat can be cancelled
 even after earlier occurrences were recorded; running timers and pending
-occurrences already linked to a message cannot be cancelled. Only one-shot
+occurrences already linked to a message cannot be cancelled. A timer waiting
+for review can be cancelled too. Any timer that is not running can be
+hard-deleted with its history — the page asks first, and the delete cascades
+to its notices and hidden chats (see [notices](notices.md)); the agent and
+workers only ever cancel, never hard-delete. Only one-shot
 pending sends can be edited. A one-shot pending send can be replaced only
 after review: the edit form is its own page (`#/timers/<id>/edit`, opened from
 the timer's details page) and a transaction cancels the old version and
