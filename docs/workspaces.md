@@ -23,12 +23,15 @@ checks.
   by hand (the API answers 403). Its seeded instructions are the notice text
   the agent reads in every Back Office chat: this is the agent's working space
   for inbound requests, timers and other triggers.
-- Every trigger — an accepted inbound message, a timer, a plugin call — opens
-  a **fresh chat** in the Back Office holding an event message and wakes the
-  agent (see [channels](channels.md)). A fresh chat per trigger bounds the
-  context at what the task needs. An accepted inbound message is linked to its
-  chat through `channel_messages.conversation_id`, so the message log can find
-  the chat and the prune sweeper below sees the connection.
+- Every trigger — an accepted inbound message, a timer fire, a plugin call —
+  opens a **fresh chat** in the Back Office holding an event message and wakes
+  the agent (see [channels](channels.md) and [timers](timers.md)). A fresh chat
+  per trigger bounds the context at what the task needs. A reminder fire carries
+  its text, a late timer's review offer gets its own chat (the timer links to
+  that chat, keeping it connected while the timer lives), and a scheduled
+  action's outcome is recorded in its own chat. An accepted inbound message is
+  linked to its chat through `channel_messages.conversation_id`, so the message
+  log can find the chat and the prune sweeper below sees the connection.
 - The chat list shows Back Office working chats (event-only chats) inside the
   workspace; everywhere else event-only chats stay hidden until the agent or
   the user said something in them.

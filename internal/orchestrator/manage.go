@@ -71,11 +71,11 @@ const workersOf = `SELECT worker_id FROM worker_origins WHERE conversation_id = 
 
 // deleteRows removes everything a chat owns inside tx: its messages and
 // state, its workers with their logs, results, files and summaries, and
-// anything searchable made from them. Records that plugins created (sent or
-// received messages, contact changes, plugin timers) are only unlinked from
-// the chat. It returns ErrBusy while one of the chat's workers is still queued
-// or running. It can be repeated safely, so a deletion that was cut short can
-// simply run again.
+// anything searchable made from them. Records with their own home outside the
+// chat — sent or received messages, contact changes and timers — are only
+// unlinked from the chat and keep their data. It returns ErrBusy while one of
+// the chat's workers is still queued or running. It can be repeated safely, so
+// a deletion that was cut short can simply run again.
 func deleteRows(ctx context.Context, tx *sql.Tx, id string) error {
 	var active int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workers WHERE status IN ('queued', 'running')
@@ -112,8 +112,7 @@ func deleteRows(ctx context.Context, tx *sql.Tx, id string) error {
 		`DELETE FROM conversation_seen WHERE conversation_id = ?1`,
 		`DELETE FROM conversation_autopilot WHERE conversation_id = ?1`,
 		`DELETE FROM notifications WHERE conversation_id = ?1`,
-		// Reminders belong to the chat; timers a plugin set up stay and lose the link.
-		`DELETE FROM timers WHERE conversation_id = ?1 AND COALESCE(instance_id, '') = ''`,
+		// Timers survive the chat: they lose the link and keep their schedule.
 		`UPDATE timers SET conversation_id = '' WHERE conversation_id = ?1`,
 		`UPDATE channel_messages SET conversation_id = '' WHERE conversation_id = ?1`,
 		`UPDATE contact_changes SET conversation_id = '' WHERE conversation_id = ?1`,

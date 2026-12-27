@@ -50,9 +50,11 @@ message, the conversation has seen a worker result, an event, or any tool result
 other than the agent's own safe tools (`memory`, `load_skill`,
 `worker_profiles`, timers, `presentation_card`).
 
-Timer and autopilot notes are system notes
-(`inbox_messages.system = 1`). They are not owner messages, so they never reset
-this check, and they count as outside content themselves: a timer's text may
+Autopilot notes are system notes
+(`inbox_messages.system = 1`), and a trigger's event message (a timer fire, an
+accepted inbound message) is an event (`inbox_messages.event = 1`). Neither is
+an owner message, so neither resets this check, and both count as outside
+content themselves: a timer's text may
 have been written while the agent was handling outside content. Outside content could be
 trying to plant an instruction.
 

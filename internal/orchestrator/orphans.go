@@ -1,8 +1,9 @@
 // This file finds and removes data left behind by chats that were deleted
 // before deletion removed everything a chat owns (workers, summaries, thoughts,
-// seen markers, local reminders and links from plugin records). Such rows
-// point at a chat that no longer exists. Deletion job rows are left out: they
-// are the jobs' own record of what to remove and are pruned after a day.
+// seen markers and links from records that survive a chat). Such rows point at
+// a chat that no longer exists; records that survive a chat, like timers, are
+// unlinked rather than removed. Deletion job rows are left out: they are the
+// jobs' own record of what to remove and are pruned after a day.
 package orchestrator
 
 import (

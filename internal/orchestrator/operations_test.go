@@ -3,6 +3,7 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -307,10 +308,10 @@ func TestModelReviewsLateTimer(t *testing.T) {
 		}
 	})
 	loop, db, id := loopFixture(t, model, loopConfig())
-	var notified []string
-	loop.timers = timers.New(db, nil, timers.Options{Notify: func(_ context.Context, _, text string) error {
-		notified = append(notified, text)
-		return nil
+	var opened []string
+	loop.timers = timers.New(db, nil, timers.Options{Trigger: func(_ context.Context, _ *sql.Tx, _, text string) (string, error) {
+		opened = append(opened, text)
+		return "review-chat", nil
 	}})
 	for _, target := range []*int64{&runID, &dropID} {
 		tm, err := loop.timers.Create(ctx, timers.CreateInput{ConversationID: id, Text: "stand up",
@@ -331,8 +332,8 @@ func TestModelReviewsLateTimer(t *testing.T) {
 	if answer, err := loop.Run(ctx, id); err != nil || answer != "Done." {
 		t.Fatalf("run: %q, %v", answer, err)
 	}
-	if len(notified) != 1 || !strings.Contains(notified[0], "stand up") {
-		t.Fatalf("notified: %v", notified)
+	if len(opened) != 1 || !strings.Contains(opened[0], "stand up") {
+		t.Fatalf("opened: %v", opened)
 	}
 	if got, _ := loop.timers.Get(ctx, runID); got.Status != timers.StatusDone {
 		t.Fatalf("run timer: %+v", got)

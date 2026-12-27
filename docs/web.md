@@ -462,7 +462,10 @@ log). Every collection page follows the same standard (design language:
 search, one neat table, and a details page per record — `#/tasks/<id>`,
 `#/timers/<id>` (and `.../<id>/edit`), `#/memory/<id>` (and `.../new`, `.../<id>/edit`), `#/todos/<group>/<task>` (and `.../new`),
 `#/settings/workers/<name>`, `#/settings/tools/<id>`,
-`#/settings/<adapter>/<account>` and `#/settings/file-accounts/<id>`. Row
+`#/settings/<adapter>/<account>` and `#/settings/file-accounts/<id>`. The Timers
+page splits its list into two tabs — **Reminders** and **Scheduled actions** —
+each with its own encapsulated toolbar and one table under the shared `subTabs`
+strip. Row
 actions follow one order: common safe actions in the row, everything else in
 the row's `...` menu, safest first, Delete last and confirmed. A task page
 that refreshes itself keeps the reader's open tab and

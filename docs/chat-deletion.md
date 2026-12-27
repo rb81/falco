@@ -22,18 +22,19 @@ chat from the chat screen's own Delete button or menu is immediate.
 **Removed**
 - Messages, run state, pending messages, thoughts, cards, files uploaded to
   the chat (and their extracted text), the "seen" marker, notifications, autopilot
-  settings, usage rows, local reminders and the chat's context summaries.
+  settings, usage rows and the chat's context summaries.
 - Every worker the chat started: its events, call logs, results (and their search
   text and vectors), artifacts, summaries, cards and usage rows.
 - Queued or running workers are stopped first. If one does not stop in time the
   delete answers "busy" and nothing is removed.
 
 **Kept, but unlinked from the chat**
-- Records that plugins own: sent or received messages, contact changes and timers
-  set up by a plugin. They keep their data, lose their chat link and the plugin
-  manages them from there; an unlinked timer cannot notify the deleted chat, and
-  a reminder that fires after the deletion queues nothing (the inbox accepts a
-  system note only for an existing conversation).
+- Records with their own home outside the chat: sent or received messages,
+  contact changes and timers — reminders and plugin timers alike. They keep
+  their data, lose their chat link and are managed from there; a timer keeps its
+  schedule and its text, and a fire after the deletion still opens a fresh Back
+  Office chat (see [timers](timers.md)). Outcome rows tied to the deleted chat
+  go with it.
 
 ## Leaving no trace in the file
 
@@ -44,14 +45,14 @@ free pages. Compacting blocks other writes for a moment on a large database.
 ## Data from chats deleted by older versions
 
 Older versions removed only the chat row, leaving its background tasks,
-context summaries, thoughts, markers, local reminders and plugin-record links
+context summaries, thoughts, markers, reminders and plugin-record links
 behind. Those tasks lost their chat link, so the task list shows them as
 finished tasks belonging to no chat ("Untitled chat"). A task made without any
 chat looks the same, which is why clean-up is a button you press, not
 automatic.
 
-Clean-up deletes thoughts, conversation summaries and local reminders;
-plugin-owned records (sent mail, contact changes, plugin timers) stay,
+Clean-up deletes thoughts and conversation summaries; records that survive a
+chat — timers and plugin-owned records (sent mail, contact changes) — stay,
 unlinked, just as in a normal delete. Deletion-job rows are not counted as
 leftovers and expire on their own.
 

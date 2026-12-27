@@ -45,10 +45,16 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   w.coreSections(w.document.querySelector("main"), ["timers"]);
   await wait();
   const main = w.document.querySelector("main");
+  // Two tabs split the list by kind: Reminders first, Scheduled actions
+  // second, each one table under its own search toolbar with a status filter.
+  // Row actions live on the details page, not in the list.
+  check(button("Reminders", main) && button("Scheduled actions", main), "both tabs are offered");
+  check(main.textContent.includes("Standup") && !main.textContent.includes("Later"), "the Reminders tab lists the reminder");
+  button("Scheduled actions", main).click();
+  check(main.textContent.includes("Later") && !main.textContent.includes("Standup"), "the Scheduled actions tab lists the scheduled send");
+  button("Reminders", main).click();
   // The list is one table: the name with its preview line, the schedule, the
-  // run time under one neutral header and the status word. Row actions live on
-  // the details page, not in the list.
-  check(main.textContent.includes("Later") && main.textContent.includes("Standup"), "both timers are listed");
+  // run time under one neutral header and the status word.
   const sub = main.querySelector(".col-main .sub");
   check(sub && sub.textContent.includes("Bring the report <img"), "the reminder preview sits under the timer name as text");
   check(!main.querySelector("img"), "untrusted reminder text is text, not markup");

@@ -3,7 +3,8 @@
 `internal/timers` stores things to do later and runs them. It is a core service
 with no knowledge of any provider.
 
-- **Reminder:** text that comes back to the conversation at the due time.
+- **Reminder:** text that comes back at the due time in a fresh Back Office
+  chat that carries it.
 - **Plugin action:** an instance, an operation and arguments. Only operations the
   plugin marks `schedulable` are accepted. When the timer fires the adapter checks
   the instance, access level and contact approvals again, so a timer can never do
@@ -32,32 +33,43 @@ timers retain empty local-time metadata and their existing time tolerance.
   repeats at least every 5 minutes.
 - A timer runs only after an atomic claim, so it never runs twice at once.
 - A timer late by more than the grace period is never run late at a surprising
-  time: within 30 days it waits in `review` for the agent's decision when its
-  chat still exists (see below); beyond that window, or when its chat is gone,
-  it is discarded as before — a one-shot is `missed`, a repeat skips to its
-  next occurrence.
+  time: within 30 days it waits in `review` for the agent's decision, offered
+  in a fresh Back Office chat whether or not its originating chat still exists
+  (see below); beyond that window it is discarded as before — a one-shot is
+  `missed`, a repeat skips to its next occurrence.
 - The idempotency key is `timer-<id>-<run time>`, so a retry cannot send twice.
 - A timer left `running` by a stopped process becomes `uncertain` and is not
   retried.
 - Timer diagnostics expose only bounded reason codes. Historical free-text
   details are treated as unknown, not shown to the user or agent.
 - Timers belong to their instance: uninstalling the plugin deletes them.
-- Deleting a conversation removes its reminders in the same transaction. A
-  plugin timer whose conversation was deleted keeps its schedule but notifies
-  no one: its conversation link is cleared, and both the outcome queue and the
-  inbox accept a system note only for an existing conversation.
+- Deleting a conversation unlinks its timers in the same transaction: they keep
+  their schedule and their text, and a fire after the deletion still opens a
+  fresh Back Office chat. Outcome rows tied to the deleted chat go with it; the
+  timers themselves survive.
+
+## What a fire opens
+
+Every fire opens a fresh chat in the Back Office workspace through the trigger
+pathway (see [workspaces](workspaces.md)) and wakes the agent there: a reminder
+carries its text, a late timer its review offer, a scheduled action its outcome,
+a timer problem its report. A fresh chat per fire bounds the context at what the
+task needs. Scheduled actions are a standing order — they still execute directly
+at fire time with all the adapter's checks; only the record of what happened
+moves into the chat, so the agent can react, for example to report a failure.
 
 ## Late timers and review
 
 When the machine was asleep or Falco was stopped, timers come due unrun. The
 sweep never runs them late: within 30 days it moves each to `review` and offers
-it to the agent in the timer's own chat — the status change and the note commit
-in one transaction, so a restart never leaves one without the other. The note
-goes into that chat as a system note and the waker runs it; it names the timer
-and its due time and tells the agent to use `timer_run` or `timer_discard`.
-When the timer's conversation is gone, the timer is not offered anywhere: it is
-discarded as before — a one-shot is `missed`, a repeat skips to its next
-occurrence.
+it in a fresh Back Office chat — the status change and the chat commit in one
+transaction, so a restart never leaves one without the other. The chat's event
+names the timer and its due time and tells the agent to use `timer_run` or
+`timer_discard`, and the waker runs the agent there. The offer no longer depends
+on the originating chat: the timer is linked to the offer chat instead, which
+keeps that chat connected to a surviving object while the timer lives. Beyond
+the 30-day window the timer is discarded as before — a one-shot is `missed`, a
+repeat skips to its next occurrence.
 
 - `timer_run` executes the timer now, with the normal claim, idempotency key
   and outcome recording. A repeating timer runs its most recent elapsed
@@ -71,12 +83,12 @@ occurrence.
 Only the most recent elapsed occurrence of a repeat is ever offered; earlier
 ones are discarded when the timer is offered, and the 30-day window is
 measured against the offered occurrence. An occurrence more than 30 days late
-is discarded as before with no note. If the inbox is full the offer waits for
-the next sweep. A timer in `review` survives restarts, is listed by
-`timer_list` and shows on the Timers page as Waiting for review. The agent
-resolves it with `timer_run` or `timer_discard`; the owner can also cancel it
-there. The owner can hard-delete any timer that is not running from the Timers
-page; the agent and workers only ever cancel (archive) them.
+is discarded as before with no offer chat. If the offer chat cannot be created
+the offer waits for the next sweep. A timer in `review` survives restarts, is
+listed by `timer_list` and shows on the Timers page as Waiting for review. The
+agent resolves it with `timer_run` or `timer_discard`; the owner can also cancel
+it there. The owner can hard-delete any timer that is not running from the
+Timers page; the agent and workers only ever cancel (archive) them.
 
 ## Scheduled channel sends
 
@@ -94,7 +106,10 @@ sending a replacement.
 
 ## The Timers page
 
-Scheduled sends on the Timers page show their saved payload, current contact
+The page splits the list into two tabs — **Reminders** (text reminders) and
+**Scheduled actions** (instance-backed timers, including scheduled sends) —
+each with its own search box and status filter above one table. Scheduled sends
+on the Timers page show their saved payload, current contact
 states and the linked message's outcome. A repeat shows its next occurrence
 separately from its latest recorded outcome. A pending repeat can be cancelled
 even after earlier occurrences were recorded; running timers and pending
@@ -113,7 +128,7 @@ replacement accepts up to the 64 KiB argument limit plus 4 KiB for prepared
 file metadata and the review token. The session gate and the handler enforce
 the same limits, and the prepared arguments themselves must still fit the
 argument limit. Failed and uncertain sends are not retried.
-## Failure guidance and outcome notes
+## Failure guidance and outcome chats
 
 For failed scheduled sends, the channel adapter maps known account, approval,
 recipient, attachment and rejection errors to safe guidance without displaying
@@ -121,8 +136,10 @@ provider or plugin error text. Disabled accounts are distinct from revoked
 access or plugin approval, including changes rechecked at runtime handoff and
 during attachment transport. Unknown failures use a generic explanation.
 Each sent, held, failed, uncertain or missed scheduled-send occurrence queues
-one bounded system note for its originating chat. The timer state and the
-handoff are saved together, and the handoff enters the inbox atomically. If the
-inbox is full it waits for space; a restart retries the handoff, not the send.
-The notes link to Timers, and held notes also link to Review. An occurrence
-recovered while running is reported as uncertain.
+one bounded outcome, delivered as a fresh Back Office chat that records it and
+wakes the agent there. The timer state and the handoff are saved together, and
+the outcome chat and its delivered mark commit atomically. If the chat cannot be
+opened the handoff waits for the next sweep; a restart retries the handoff, not
+the send, and never leaves a duplicate chat behind. The outcome text links to
+Timers, and held outcomes also link to Review. An occurrence recovered while
+running is reported as uncertain.

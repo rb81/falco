@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"falco/internal/inbox"
+	"falco/internal/timers"
 )
 
 // backOfficeID returns the id of the seeded system-owned workspace.
@@ -333,5 +334,91 @@ func TestBackOfficePrune(t *testing.T) {
 		if !exists(id) {
 			t.Errorf("chat connected by %s was pruned", name)
 		}
+	}
+}
+
+// TestTimerFireOpensBackOfficeChat checks a reminder fire opens a fresh chat
+// in the Back Office carrying the reminder text, through the app's wiring of
+// the timer service to the trigger pathway.
+func TestTimerFireOpensBackOfficeChat(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	ctx := context.Background()
+	boID := backOfficeID(t, s)
+
+	tm, err := s.app.timers.Create(ctx, timers.CreateInput{ConversationID: "origin", Text: "stand up", Title: "Standup",
+		RunAt: time.Now().Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put the timer in review as a late sweep would have offered it, then run
+	// it through the review decision, which fires the reminder.
+	if _, err := s.app.DB.Exec(`UPDATE timers SET status='review', run_at=? WHERE id=?`,
+		time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.app.timers.RunReview(ctx, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.app.timers.Get(ctx, tm.ID); err != nil || got.Status != timers.StatusDone {
+		t.Fatalf("timer: %+v %v", got, err)
+	}
+	// The fire opened a fresh Back Office chat carrying the reminder text.
+	var id, workspace string
+	if err := s.app.DB.QueryRow(`SELECT id, COALESCE(workspace_id, '') FROM conversations WHERE title = 'Reminder: Standup'`).Scan(&id, &workspace); err != nil {
+		t.Fatalf("reminder chat: %v", err)
+	}
+	if workspace != boID {
+		t.Fatalf("reminder chat workspace: %q", workspace)
+	}
+	var events int
+	if err := s.app.DB.QueryRow(`SELECT count(*) FROM inbox_messages WHERE conversation_id = ? AND event = 1 AND content LIKE '%stand up%'`, id).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("reminder event: %d %v", events, err)
+	}
+}
+
+// TestLateTimerOfferOpensBackOfficeChat checks a timer that came due while
+// Falco could not run it is offered for review in a fresh Back Office chat —
+// even when its originating chat is gone — and that the timer links to that
+// chat, keeping it connected while the timer lives.
+func TestLateTimerOfferOpensBackOfficeChat(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	ctx := context.Background()
+	boID := backOfficeID(t, s)
+
+	tm, err := s.app.timers.Create(ctx, timers.CreateInput{ConversationID: "gone-chat", Text: "stand up", Title: "Standup",
+		RunAt: time.Now().Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make it due an hour ago, as if Falco was off, and ask the running loop
+	// to look at the table again.
+	if _, err := s.app.DB.Exec(`UPDATE timers SET run_at=? WHERE id=?`,
+		time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.app.timers.Kick()
+	eventually(t, "the late offer", func() bool {
+		got, err := s.app.timers.Get(ctx, tm.ID)
+		return err == nil && got.Status == timers.StatusReview
+	})
+	got, err := s.app.timers.Get(ctx, tm.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The timer is linked to a fresh Back Office chat holding the offer.
+	var workspace, title string
+	if err := s.app.DB.QueryRow(`SELECT COALESCE(workspace_id, ''), title FROM conversations WHERE id = ?`, got.ConversationID).Scan(&workspace, &title); err != nil {
+		t.Fatalf("offer chat: %v", err)
+	}
+	if workspace != boID || title != "Timer review: Standup" {
+		t.Fatalf("offer chat workspace %q title %q", workspace, title)
+	}
+	var events int
+	if err := s.app.DB.QueryRow(`SELECT count(*) FROM inbox_messages WHERE conversation_id = ? AND event = 1 AND content LIKE '%timer_run%'`, got.ConversationID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("offer event: %d %v", events, err)
 	}
 }

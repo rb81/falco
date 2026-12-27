@@ -90,7 +90,11 @@ type fixture struct {
 	svc   *Service
 	perf  *fakePerf
 	now   time.Time
-	notes []string
+	notes []string // every chat the trigger opened, as "title: text"
+	chats []string // the ids of the chats the trigger opened
+	// triggerErr makes the trigger fail while set, as a missing Back Office
+	// workspace would in the running app.
+	triggerErr error
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -120,14 +124,52 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f := &fixture{perf: &fakePerf{}, now: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
 	f.svc = New(db, f.perf, Options{
-		Now: func() time.Time { return f.now },
-		Notify: func(_ context.Context, conv, text string) error {
-			f.notes = append(f.notes, conv+": "+text)
-			return nil
-		},
+		Now:         func() time.Time { return f.now },
+		Trigger:     f.openChat,
 		IsUncertain: func(err error) bool { return strings.Contains(err.Error(), "uncertain") },
 	})
 	return f
+}
+
+// openChat is the fixture's trigger: it opens a chat inside tx like the
+// running app does — the chat, its title and its event message — unless
+// triggerErr is set.
+func (f *fixture) openChat(ctx context.Context, tx *sql.Tx, title, text string) (string, error) {
+	if f.triggerErr != nil {
+		return "", f.triggerErr
+	}
+	id, err := inbox.CreateConversationTx(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, title, id); err != nil {
+		return "", err
+	}
+	if _, err := inbox.SendEventTx(ctx, tx, id, text); err != nil {
+		return "", err
+	}
+	f.chats = append(f.chats, id)
+	f.notes = append(f.notes, title+": "+text)
+	return id, nil
+}
+
+// chatText returns the single event message of one opened chat.
+func (f *fixture) chatText(t *testing.T, id string) string {
+	t.Helper()
+	messages, err := inbox.History(context.Background(), f.svc.db, inbox.Conversation(id), 0, 10)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("chat history: %+v %v", messages, err)
+	}
+	return messages[0].Content
+}
+
+// lastChatText returns the event message of the most recently opened chat.
+func (f *fixture) lastChatText(t *testing.T) string {
+	t.Helper()
+	if len(f.chats) == 0 {
+		t.Fatal("no chat was opened")
+	}
+	return f.chatText(t, f.chats[len(f.chats)-1])
 }
 
 func (f *fixture) sendTimer(t *testing.T, at time.Duration, every int) Timer {
@@ -140,7 +182,8 @@ func (f *fixture) sendTimer(t *testing.T, at time.Duration, every int) Timer {
 	return tm
 }
 
-// TestReminderFires checks a reminder is delivered once, on time.
+// TestReminderFires checks a reminder is delivered once, on time, in a fresh
+// chat that carries its text.
 func TestReminderFires(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -149,14 +192,14 @@ func TestReminderFires(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.svc.fireDue(ctx)
-	if len(f.notes) != 0 {
+	if len(f.chats) != 0 {
 		t.Fatal("fired early")
 	}
 	f.now = f.now.Add(time.Hour)
 	f.svc.fireDue(ctx)
 	f.svc.fireDue(ctx)
-	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "stand up") {
-		t.Fatalf("notes: %v", f.notes)
+	if len(f.chats) != 1 || !strings.Contains(f.lastChatText(t), "stand up") {
+		t.Fatalf("chats: %v", f.notes)
 	}
 	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusDone {
 		t.Fatalf("status %s", got.Status)
@@ -286,10 +329,10 @@ func TestReplaceAtPendingLimit(t *testing.T) {
 	}
 }
 
-// TestRepeatAndMissed checks a late timer whose conversation is gone is
-// discarded as before the review flow existed: a one-shot is missed, a
-// repeat skips to its next occurrence and runs there.
-func TestRepeatAndMissed(t *testing.T) {
+// TestLateOfferWithoutConversation checks a late timer is offered for review
+// in a fresh chat even when its originating conversation is gone: within the
+// window the offer no longer depends on that chat existing.
+func TestLateOfferWithoutConversation(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	rep := f.sendTimer(t, time.Minute, 3600) // conversation "c1" does not exist
@@ -298,21 +341,25 @@ func TestRepeatAndMissed(t *testing.T) {
 	if !f.svc.fireDue(ctx) {
 		t.Fatal("sweep failed")
 	}
-	if len(f.perf.calls) != 0 || len(f.notes) != 0 {
-		t.Fatalf("late timers ran: %v %v", f.perf.calls, f.notes)
+	if len(f.perf.calls) != 0 {
+		t.Fatalf("late timers ran: %v", f.perf.calls)
 	}
-	if got, _ := f.svc.Get(ctx, one.ID); got.Status != StatusMissed {
-		t.Fatalf("one-shot %s", got.Status)
+	if len(f.chats) != 2 {
+		t.Fatalf("offer chats: %v", f.notes)
 	}
-	got, _ := f.svc.Get(ctx, rep.ID)
-	next, _ := time.Parse(time.RFC3339, got.RunAt)
-	if got.Status != StatusPending || !next.After(f.now) {
-		t.Fatalf("repeat: %+v", got)
+	for _, id := range []int64{one.ID, rep.ID} {
+		got, _ := f.svc.Get(ctx, id)
+		if got.Status != StatusReview {
+			t.Fatalf("timer %d not offered: %+v", id, got)
+		}
+		// The timer is linked to its offer chat, which stays connected while
+		// the timer lives.
+		if got.ConversationID == "" || got.ConversationID == "c1" {
+			t.Fatalf("timer %d not linked to its offer chat: %+v", id, got)
+		}
 	}
-	f.now = next
-	f.svc.fireDue(ctx)
-	if len(f.perf.calls) != 1 {
-		t.Fatalf("repeat did not run: %v", f.perf.calls)
+	if text := f.chatText(t, f.chats[0]); !strings.Contains(text, "timer_run") || !strings.Contains(text, "timer_discard") {
+		t.Fatalf("offer text: %q", text)
 	}
 }
 
@@ -366,8 +413,8 @@ func TestHardDelete(t *testing.T) {
 }
 
 // TestLateTimerReview checks a timer that came due while Falco could not run
-// it is offered to the agent, not run late and not dropped, and that the
-// agent's decision executes it exactly once.
+// it is offered to the agent in a fresh chat, not run late and not dropped,
+// and that the agent's decision executes it exactly once.
 func TestLateTimerReview(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -387,13 +434,21 @@ func TestLateTimerReview(t *testing.T) {
 	if got.Status != StatusReview {
 		t.Fatalf("late reminder was not offered: %+v", got)
 	}
-	if len(f.notes) != 0 {
-		t.Fatalf("late reminder ran: %v", f.notes)
+	if len(f.chats) != 1 {
+		t.Fatalf("offer chats: %v", f.notes)
 	}
-	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
-	if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "timer_run") ||
-		!strings.Contains(messages[0].Content, "Standup") || !strings.Contains(messages[0].Content, "timer_discard") {
-		t.Fatalf("offer note: %+v %v", messages, err)
+	// The offer is a fresh chat holding the review note, not a note in the
+	// originating conversation.
+	if text := f.lastChatText(t); !strings.Contains(text, "timer_run") ||
+		!strings.Contains(text, "Standup") || !strings.Contains(text, "timer_discard") {
+		t.Fatalf("offer text: %q", text)
+	}
+	if messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10); err != nil || len(messages) != 0 {
+		t.Fatalf("originating chat received a note: %+v %v", messages, err)
+	}
+	// The timer is linked to its offer chat.
+	if got.ConversationID != f.chats[0] {
+		t.Fatalf("timer not linked to the offer chat: %+v", got)
 	}
 	// A restart leaves the offer in place.
 	if err := f.svc.Recover(ctx); err != nil {
@@ -402,11 +457,12 @@ func TestLateTimerReview(t *testing.T) {
 	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusReview {
 		t.Fatalf("offer did not survive recovery: %+v", got)
 	}
-	// The agent runs it: the reminder is delivered late, exactly once.
+	// The agent runs it: the reminder is delivered late, exactly once, in
+	// another fresh chat.
 	if _, err := f.svc.RunReview(ctx, tm.ID); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "stand up") {
+	if len(f.chats) != 2 || !strings.Contains(f.lastChatText(t), "stand up") {
 		t.Fatalf("reviewed reminder did not run: %v", f.notes)
 	}
 	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusDone {
@@ -567,14 +623,20 @@ func TestLateTrackedReview(t *testing.T) {
 			t.Fatalf("timer %d handoff: %s %d %v", tc.id, state, delivered, err)
 		}
 	}
+	// Every offer and every outcome opened its own fresh chat; the
+	// originating conversation received nothing.
+	if len(f.chats) != 4 {
+		t.Fatalf("chats: %v", f.notes)
+	}
 	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
-	if err != nil || len(messages) != 4 {
-		t.Fatalf("notes: %+v %v", messages, err)
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("originating chat received notes: %+v %v", messages, err)
 	}
 }
 
 // TestLateBeyondWindow checks timers too late to bring back are discarded as
-// before, with no offer note.
+// before, with no offer chat: a one-shot is missed, a repeat skips to its next
+// occurrence and runs there.
 func TestLateBeyondWindow(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -606,9 +668,14 @@ func TestLateBeyondWindow(t *testing.T) {
 	if f.perf.count() != 0 {
 		t.Fatal("discarded timers ran")
 	}
-	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
-	if err != nil || len(messages) != 0 {
-		t.Fatalf("unexpected notes: %+v %v", messages, err)
+	if len(f.chats) != 0 {
+		t.Fatalf("unexpected offer chats: %v", f.notes)
+	}
+	// The repeat runs at its next occurrence, on time.
+	f.now = next
+	f.svc.fireDue(ctx)
+	if f.perf.count() != 1 {
+		t.Fatalf("repeat did not run at its next occurrence: %v", f.perf.calls)
 	}
 }
 
@@ -734,13 +801,21 @@ func TestOutcomeHandoff(t *testing.T) {
 			} else if f.perf.count() != 1 {
 				t.Fatal("occurrence was not performed exactly once")
 			}
-			messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
-			if err != nil || len(messages) != 1 || strings.Contains(messages[0].Content, "secret") {
-				t.Fatalf("unsafe or duplicated notification: %+v, %v", messages, err)
+			// The outcome is recorded in a fresh chat, not in the originating
+			// conversation.
+			if len(f.chats) != 1 {
+				t.Fatalf("outcome chats: %v", f.notes)
 			}
-			if !strings.Contains(messages[0].Content, "[Timers](#/timers)") ||
-				strings.Contains(messages[0].Content, "[Review](#/review)") != (tc.outcome == "held") {
-				t.Fatalf("missing outcome navigation: %q", messages[0].Content)
+			text := f.lastChatText(t)
+			if strings.Contains(text, "secret") {
+				t.Fatalf("unsafe notification: %q", text)
+			}
+			if !strings.Contains(text, "[Timers](#/timers)") ||
+				strings.Contains(text, "[Review](#/review)") != (tc.outcome == "held") {
+				t.Fatalf("missing outcome navigation: %q", text)
+			}
+			if messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10); err != nil || len(messages) != 0 {
+				t.Fatalf("originating chat received a note: %+v, %v", messages, err)
 			}
 			var state, runAt string
 			var delivered int
@@ -752,16 +827,12 @@ func TestOutcomeHandoff(t *testing.T) {
 	}
 }
 
-// TestOutcomeHandoffFullInbox preserves a handoff until the inbox has room.
-func TestOutcomeHandoffFullInbox(t *testing.T) {
+// TestOutcomeHandoffWaitsForTrigger preserves a handoff until the trigger can
+// open its chat, across a restart, and delivers it exactly once then.
+func TestOutcomeHandoffWaitsForTrigger(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	conv, err := inbox.CreateConversation(ctx, f.svc.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = f.svc.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
-			INSERT INTO inbox_messages(conversation_id,content,created_at) SELECT ?, 'waiting', '2030-01-01T00:00:00Z' FROM n`, conv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,11 +841,19 @@ func TestOutcomeHandoffFullInbox(t *testing.T) {
 	if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The trigger fails: the occurrence runs, but its outcome chat cannot be
+	// opened, so the handoff waits.
+	f.triggerErr = errors.New("no Back Office workspace")
 	f.svc.fireDue(ctx)
 	var delivered int
 	if err := f.svc.db.QueryRowContext(ctx, `SELECT delivered FROM timer_outcomes WHERE timer_id=?`, tm.ID).Scan(&delivered); err != nil || delivered != 0 {
-		t.Fatalf("full inbox handoff: %d %v", delivered, err)
+		t.Fatalf("failed trigger handoff: %d %v", delivered, err)
 	}
+	if len(f.chats) != 0 {
+		t.Fatalf("chats opened while the trigger failed: %v", f.notes)
+	}
+	// A restart with the trigger still failing retries the handoff, not the
+	// send.
 	var seq int
 	var name, path string
 	if err := f.svc.db.QueryRowContext(ctx, `PRAGMA database_list`).Scan(&seq, &name, &path); err != nil {
@@ -788,22 +867,29 @@ func TestOutcomeHandoffFullInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	svc := New(db, f.svc.perf, Options{Now: func() time.Time { return f.now }})
+	svc := New(db, f.svc.perf, Options{Now: func() time.Time { return f.now }, Trigger: f.openChat})
 	if err := svc.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE inbox_messages SET delivered=1 WHERE id=(SELECT min(id) FROM inbox_messages WHERE conversation_id=?)`, conv); err != nil {
-		t.Fatal(err)
+	if err := db.QueryRowContext(ctx, `SELECT delivered FROM timer_outcomes WHERE timer_id=?`, tm.ID).Scan(&delivered); err != nil || delivered != 0 {
+		t.Fatalf("restart handoff: %d %v", delivered, err)
 	}
+	if f.perf.count() != 1 {
+		t.Fatalf("restart resent the send: %v", f.perf.calls)
+	}
+	// The trigger works again: one chat opens, exactly once.
+	f.triggerErr = nil
 	if err := svc.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var count int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_messages WHERE conversation_id=? AND system=1`, conv).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("notification count: %d %v", count, err)
+	if len(f.chats) != 1 {
+		t.Fatalf("chats after recovery: %v", f.notes)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT delivered FROM timer_outcomes WHERE timer_id=?`, tm.ID).Scan(&delivered); err != nil || delivered != 1 {
+		t.Fatalf("delivered after recovery: %d %v", delivered, err)
 	}
 }
 
@@ -838,9 +924,8 @@ func TestOutcomeHandoffRollback(t *testing.T) {
 	if err != nil || got.Status != StatusUncertain || f.perf.count() != 1 {
 		t.Fatalf("recovery resent or lost state: %+v %v", got, err)
 	}
-	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
-	if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "uncertain") {
-		t.Fatalf("recovery notification: %+v %v", messages, err)
+	if len(f.chats) != 1 || !strings.Contains(f.lastChatText(t), "uncertain") {
+		t.Fatalf("recovery notification: %v", f.notes)
 	}
 }
 
@@ -877,9 +962,8 @@ func TestReviewOfferWriteFailure(t *testing.T) {
 	if err != nil || got.Status != StatusReview || f.perf.count() != 0 {
 		t.Fatalf("late occurrence was sent or not offered: %+v %v", got, err)
 	}
-	messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10)
-	if err != nil || len(messages) != 1 || !strings.Contains(messages[0].Content, "timer_run") {
-		t.Fatalf("offer note missing: %+v %v", messages, err)
+	if len(f.chats) != 1 || !strings.Contains(f.lastChatText(t), "timer_run") {
+		t.Fatalf("offer chat missing: %v", f.notes)
 	}
 }
 
@@ -909,7 +993,7 @@ func TestPendingOutcomeAfterRestart(t *testing.T) {
 	}
 	defer db.Close()
 	p := &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: "sent", MessageID: 42}}
-	svc := New(db, p, Options{Now: func() time.Time { return f.now }})
+	svc := New(db, p, Options{Now: func() time.Time { return f.now }, Trigger: f.openChat})
 	got, err := svc.Get(ctx, tm.ID)
 	if err != nil || got.RunAt != tm.RunAt || got.Status != StatusPending {
 		t.Fatalf("pending timer changed across restart: %+v %v", got, err)
@@ -917,9 +1001,8 @@ func TestPendingOutcomeAfterRestart(t *testing.T) {
 	f.now = f.now.Add(time.Minute)
 	svc.fireDue(ctx)
 	svc.fireDue(ctx)
-	messages, err := inbox.History(ctx, db, inbox.Conversation(conv), 0, 10)
-	if err != nil || len(messages) != 1 || p.count() != 1 {
-		t.Fatalf("restart delivery: calls=%d messages=%+v err=%v", p.count(), messages, err)
+	if len(f.chats) != 1 || p.count() != 1 {
+		t.Fatalf("restart delivery: calls=%d chats=%v", p.count(), f.notes)
 	}
 }
 

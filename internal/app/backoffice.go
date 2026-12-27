@@ -9,6 +9,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"time"
@@ -30,18 +31,36 @@ const (
 // holding the event text, links the arrived channel message to the chat when
 // messageID names one, and wakes the agent. Chat, event and link commit in one
 // transaction, so a trigger never leaves a half-made chat behind. It returns
-// the new chat id. The waker is read at call time because it is created after
-// the components that call this.
+// the new chat id.
 func (a *App) trigger(ctx context.Context, title, text string, messageID int64) (string, error) {
-	bo, err := a.workspaces.System(ctx)
-	if err != nil {
-		return "", err
-	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	id, err := a.triggerTx(ctx, tx, title, text, messageID)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	if a.Waker != nil {
+		a.Waker.Wake(id)
+	}
+	return id, nil
+}
+
+// triggerTx creates the Back Office chat for one trigger inside tx — the chat,
+// its event message and the optional channel-message link — and returns the
+// new chat id. The caller commits tx and wakes the chat, so the chat and what
+// caused it commit or fail together. The workspace is read inside tx because
+// the database has one connection.
+func (a *App) triggerTx(ctx context.Context, tx *sql.Tx, title, text string, messageID int64) (string, error) {
+	bo, err := a.workspaces.SystemTx(ctx, tx)
+	if err != nil {
+		return "", err
+	}
 	id, err := inbox.CreateConversationTx(ctx, tx)
 	if err != nil {
 		return "", err
@@ -62,12 +81,6 @@ func (a *App) trigger(ctx context.Context, title, text string, messageID int64) 
 			WHERE id = ? AND direction = 'in' AND conversation_id = ''`, id, messageID); err != nil {
 			return "", err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	if a.Waker != nil {
-		a.Waker.Wake(id)
 	}
 	return id, nil
 }

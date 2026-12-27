@@ -66,8 +66,8 @@ const memorySuggestionHeader = "These saved memories may be relevant to the user
 
 // memoryTainted reports whether the conversation, since the owner's last
 // message, has handled content that did not come from the owner. A system note
-// (a timer or autopilot message) counts too: its text may have been written by
-// the agent while it was handling outside content.
+// (an autopilot message) or an event message (a trigger's) counts too: its text
+// may have been written while the agent was handling outside content.
 func (l *Loop) memoryTainted(ctx context.Context, conversationID string) (bool, error) {
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(memorySafeTools)), ",")
 	args := []any{conversationID, conversationID}

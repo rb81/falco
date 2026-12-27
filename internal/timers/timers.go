@@ -1,6 +1,6 @@
 // Package timers is Falco's scheduling service. It stores things to do later
-// and does them on time: a free-text reminder that wakes the conversation, or
-// an operation of a plugin instance (for example sending a message).
+// and does them on time: a free-text reminder that opens a fresh Back Office
+// chat, or an operation of a plugin instance (for example sending a message).
 //
 // Plugins never write to the timer table. A plugin only marks an action as
 // "schedulable" in its metadata; the adapter answers whether an operation may
@@ -8,15 +8,20 @@
 // re-checks everything (instance enabled, access level, contacts), so a timer
 // can never do more than the plugin could do right then.
 //
+// Every fire opens a fresh chat through the Trigger hook — in the running app
+// a chat in the Back Office workspace — holding what happened, and wakes the
+// agent there. Scheduled actions still execute directly at fire time; the chat
+// records their outcome.
+//
 // Safety rules:
 //   - A timer runs at most once per occurrence. It is claimed atomically before
 //     it runs, so two loops cannot both run it.
 //   - If the outcome is unknown (a crash, or the adapter says "uncertain"), the
 //     timer stops and the user is told. It is never retried automatically.
 //   - A timer that is late by more than the grace period is not run at a
-//     surprising time: within 30 days it is offered for review in its own
-//     chat when that chat still exists, and the agent runs it or discards it;
-//     otherwise it is discarded as missed.
+//     surprising time: within 30 days it is offered for review in a fresh Back
+//     Office chat, whether or not its originating chat still exists, and the
+//     agent runs it or discards it; otherwise it is discarded as missed.
 //   - The number of pending timers and the shortest repeat interval are capped.
 package timers
 
@@ -33,8 +38,6 @@ import (
 	"unicode/utf8"
 
 	_ "time/tzdata"
-
-	"falco/internal/inbox"
 )
 
 // Limits.
@@ -176,9 +179,13 @@ func TimerOccurrence(ctx context.Context) Occurrence {
 
 // Options configure a Service.
 type Options struct {
-	// Notify tells a conversation something (a reminder, or a timer problem).
-	// It may be nil, in which case reminders only appear in the timer list.
-	Notify func(ctx context.Context, conversationID, text string) error
+	// Trigger opens a fresh chat for one fire — in the running app a chat in
+	// the Back Office workspace — holding text as its event message, inside
+	// tx, and returns the new chat id. The caller commits tx and then wakes
+	// the chat through Wake, so the chat and the timer state that caused it
+	// commit or fail together. It may be nil, in which case fires are only
+	// visible in the timer list.
+	Trigger func(ctx context.Context, tx *sql.Tx, title, text string) (string, error)
 	// Wake starts an idle conversation after a durable outcome reaches its inbox.
 	Wake func(conversationID string)
 	// IsUncertain reports whether an error means "outcome unknown".
@@ -687,11 +694,11 @@ func (s *Service) fire(ctx context.Context, t Timer) bool {
 	return true
 }
 
-// late handles a timer past the grace period. Within MaxLate and with its
-// conversation still existing, the timer is offered to the agent for review
-// in that chat instead of running at a surprising time. Otherwise it is
-// discarded as before: a one-shot is marked missed, a repeat skips to its
-// next occurrence.
+// late handles a timer past the grace period. Within MaxLate the timer is
+// offered for review in a fresh Back Office chat instead of running at a
+// surprising time, whether or not its originating chat still exists.
+// Otherwise it is discarded as before: a one-shot is marked missed, a repeat
+// skips to its next occurrence.
 func (s *Service) late(ctx context.Context, t Timer, now time.Time) bool {
 	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
 	// A repeat offers its most recent elapsed occurrence, and the lateness
@@ -703,15 +710,12 @@ func (s *Service) late(ctx context.Context, t Timer, now time.Time) bool {
 	if now.Sub(occurrence) > MaxLate {
 		return s.discardLate(ctx, t, now)
 	}
-	if t.ConversationID != "" && s.conversationExists(ctx, t.ConversationID) {
-		return s.offerInChat(ctx, t, now, occurrence)
-	}
-	return s.discardLate(ctx, t, now)
+	return s.offerLate(ctx, t, now, occurrence)
 }
 
-// discardLate discards a late timer that is beyond the lateness window or
-// whose conversation is gone, as before the review flow existed: a one-shot
-// is marked missed, a repeat skips to its next occurrence.
+// discardLate discards a late timer that is beyond the lateness window, as
+// before the review flow existed: a one-shot is marked missed, a repeat skips
+// to its next occurrence.
 func (s *Service) discardLate(ctx context.Context, t Timer, now time.Time) bool {
 	const detail = FailureMissed
 	if s.tracksOutcome(t) {
@@ -728,10 +732,16 @@ func (s *Service) discardLate(ctx context.Context, t Timer, now time.Time) bool 
 	return err == nil
 }
 
-// offerInChat offers a late timer whose conversation still exists: the review
-// note goes into that chat as a system note, and the status change and the
-// note commit in one transaction.
-func (s *Service) offerInChat(ctx context.Context, t Timer, now time.Time, occurrence time.Time) bool {
+// offerLate offers a late timer for review: the status change and the fresh
+// Back Office chat holding the offer commit in one transaction, so a restart
+// never leaves one without the other. The timer is linked to the offer chat,
+// which keeps that chat connected to a surviving object while the timer lives.
+// If the chat cannot be created the timer stays pending and the next sweep
+// offers it again.
+func (s *Service) offerLate(ctx context.Context, t Timer, now time.Time, occurrence time.Time) bool {
+	if s.opts.Trigger == nil {
+		return false
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false
@@ -751,30 +761,23 @@ func (s *Service) offerInChat(ctx context.Context, t Timer, now time.Time, occur
 	if n, _ := res.RowsAffected(); n == 0 {
 		return true // claimed, cancelled or replaced meanwhile
 	}
-	note := reviewNote(t, occurrence)
-	if _, err = inbox.SendSystemTx(ctx, tx, t.ConversationID, note); err != nil {
-		// A full inbox (or a conversation deleted in the meantime) keeps the
-		// timer pending; the next sweep offers it again.
+	chat, err := s.opts.Trigger(ctx, tx, reviewTitle(t), reviewNote(t, occurrence))
+	if err != nil {
+		return false
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE timers SET conversation_id = ? WHERE id = ?`, chat, t.ID); err != nil {
 		return false
 	}
 	if err = tx.Commit(); err != nil {
 		return false
 	}
 	if s.opts.Wake != nil {
-		s.opts.Wake(t.ConversationID)
+		s.opts.Wake(chat)
 	}
 	return true
 }
 
-// conversationExists reports whether the conversation still exists, choosing
-// between offering the review in that chat or discarding the timer.
-func (s *Service) conversationExists(ctx context.Context, id string) bool {
-	var exists int
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?)`, id).Scan(&exists)
-	return err == nil && exists == 1
-}
-
-// reviewNote builds the fixed note that offers a late timer to the agent. The
+// reviewNote builds the fixed text that offers a late timer to the agent. The
 // title was validated at creation; no adapter or provider text is included.
 func reviewNote(t Timer, occurrence time.Time) string {
 	due := occurrence.UTC().Format(time.RFC3339)
@@ -936,7 +939,8 @@ func (s *Service) DiscardReview(ctx context.Context, id int64) error {
 	return s.deliverOutcomes(ctx)
 }
 
-// remind delivers a reminder to its conversation.
+// remind delivers a reminder by opening a fresh Back Office chat that carries
+// its text, and waking the agent there.
 func (s *Service) remind(ctx context.Context, t Timer) error {
 	var a struct {
 		Text string `json:"text"`
@@ -944,17 +948,66 @@ func (s *Service) remind(ctx context.Context, t Timer) error {
 	if err := json.Unmarshal(t.Args, &a); err != nil {
 		return err
 	}
-	if s.opts.Notify == nil {
-		return errors.New("reminders are not connected to a conversation")
+	if s.opts.Trigger == nil {
+		return errors.New("reminders are not connected to a chat")
 	}
-	return s.opts.Notify(ctx, t.ConversationID, fmt.Sprintf("[Reminder] %s: %s", t.Title, a.Text))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	chat, err := s.opts.Trigger(ctx, tx, reminderTitle(t), fmt.Sprintf("[Reminder] %s: %s", t.Title, a.Text))
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.opts.Wake != nil {
+		s.opts.Wake(chat)
+	}
+	return nil
 }
 
-// tell reports a timer problem to its conversation, if it has one.
+// tell reports a timer problem by opening a fresh Back Office chat, if
+// triggers are wired.
 func (s *Service) tell(ctx context.Context, t Timer, text string) {
-	if s.opts.Notify != nil && t.ConversationID != "" {
-		_ = s.opts.Notify(ctx, t.ConversationID, "[Timer] "+text)
+	if s.opts.Trigger == nil {
+		return
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	chat, err := s.opts.Trigger(ctx, tx, problemTitle(t), "[Timer] "+text)
+	if err != nil {
+		return
+	}
+	if tx.Commit() != nil {
+		return
+	}
+	if s.opts.Wake != nil {
+		s.opts.Wake(chat)
+	}
+}
+
+// reminderTitle builds the title of the chat a reminder fire opens.
+func reminderTitle(t Timer) string { return "Reminder: " + t.Title }
+
+// reviewTitle builds the title of the chat a late timer's offer opens.
+func reviewTitle(t Timer) string { return "Timer review: " + t.Title }
+
+// problemTitle builds the title of the chat a timer problem report opens.
+func problemTitle(t Timer) string { return "Timer problem: " + t.Title }
+
+// outcomeTitle builds the title of the chat an occurrence outcome opens; the
+// timer may be gone, in which case the title stays generic.
+func outcomeTitle(timerTitle string) string {
+	if timerTitle == "" {
+		return "Timer outcome"
+	}
+	return "Timer outcome: " + timerTitle
 }
 
 // nextOccurrence skips every elapsed repeat without running it late.

@@ -5,10 +5,10 @@
 // saved after reading outside content. A row opens a dialog with the whole
 // item and the decision buttons. Contacts is the user's contact book:
 // people, each with their contact details, a "This is me" mark and the edits
-// the agent asked for. Timers lists scheduled reminders and actions as one
-// table under a search toolbar with a status filter; a row opens the timer's
-// own details page (#/timers/<id>) with the full reminder, every fact and the
-// cancel and edit actions.
+// the agent asked for. Timers lists reminders and scheduled actions under two
+// tabs, each a table under a search toolbar with a status filter; a row opens
+// the timer's own details page (#/timers/<id>) with the full reminder, every
+// fact and the cancel and edit actions.
 // Each page works for every plugin and fetches only the data its shown
 // sections need, and each section loads and fails on its own. Components and
 // spacing follow docs/design-language.md.
@@ -688,9 +688,11 @@ function coreSections(box, which, actions) {
   // The contact search and group filter survive a redraw.
   let contactQuery = "";
   let contactGroup = "";
-  // The timer search words, status filter and latest list survive a redraw.
+  // The timer search words, status filter, open tab and latest list survive a
+  // redraw.
   let timerQuery = "";
   let timerStatus = "";
+  let timerTab = "reminders";
   let timerList = [];
 
   // personName is a person's name for button labels.
@@ -824,14 +826,31 @@ function coreSections(box, which, actions) {
     return chars.length > 120 ? chars.slice(0, 120).join("") + "…" : s;
   }
 
-  // timerSection lists every timer — reminders and scheduled sends alike — as
-  // one table under one encapsulated toolbar with a search box and a status
-  // filter, so the page scales to many timers. A row opens the timer's details
-  // page (#/timers/<id>) with the full text, every fact and the cancel and
-  // edit actions; the list itself stays one line per timer. The search words
-  // and the filter survive a redraw, as the contact search does.
+  // timerSection lists the timers under two tabs — Reminders and Scheduled
+  // actions — each with its own encapsulated toolbar (a search box and a
+  // status filter) above one table, so the page scales to many timers. A row
+  // opens the timer's details page (#/timers/<id>) with the full text, every
+  // fact and the cancel and edit actions; the list itself stays one line per
+  // timer. The search words, the filter and the open tab survive a redraw, as
+  // the contact search does.
   function timerSection(list) {
     timerList = list;
+    const kinds = [
+      { id: "reminders", label: "Reminders", of: (t) => !t.instance_id,
+        empty: ["timers", "No reminders", "When the agent sets a reminder, it appears here."] },
+      { id: "actions", label: "Scheduled actions", of: (t) => !!t.instance_id,
+        empty: ["timers", "No scheduled actions", "When the agent schedules an action, such as sending a message later, it appears here."] },
+    ];
+    return subTabs(kinds.map((k) => ({
+      id: k.id,
+      label: k.label,
+      build: (box) => box.replaceChildren(timerKindPanel(k)),
+    })), "Timer kinds", { initial: timerTab, onPick: (id) => { timerTab = id; } });
+  }
+
+  // timerKindPanel builds one tab's content: the search box and status filter
+  // in an encapsulated toolbar, then the tab's table.
+  function timerKindPanel(kind) {
     const q = input("search", timerQuery, { maxlength: 100, placeholder: "Search timers", "aria-label": "Search timers" });
     q.addEventListener("input", () => { timerQuery = q.value; drawTimerList(); });
     const st = select([
@@ -840,7 +859,7 @@ function coreSections(box, which, actions) {
       { value: "cancelled", label: "Cancelled" },
     ], timerStatus, (v) => { timerStatus = v; drawTimerList(); }, "Show");
     const listBox = h("div", {});
-    const drawTimerList = () => { listBox.replaceChildren(timerTable()); };
+    const drawTimerList = () => { listBox.replaceChildren(timerTable(kind)); };
     drawTimerList();
     return h("div", { class: "stack" },
       h("div", { class: "toolbar", role: "search" },
@@ -849,13 +868,13 @@ function coreSections(box, which, actions) {
       listBox);
   }
 
-  // timerTable draws the filtered, sorted timers as one table, or the empty
-  // state when nothing matches.
-  function timerTable() {
-    const list = timerList;
-    if (!list.length) return emptyBox("timers", "No timers", "When the agent sets a reminder or schedules an action, it appears here.");
+  // timerTable draws one tab's filtered, sorted timers as one table, or the
+  // empty state when the tab has no timers or nothing matches.
+  function timerTable(kind) {
+    const mine = timerList.filter(kind.of);
+    if (!mine.length) return emptyBox(...kind.empty);
     const words = timerQuery.trim().toLowerCase();
-    const shown = list.filter((t) => {
+    const shown = mine.filter((t) => {
       if (timerStatus && timerPhase(t) !== timerStatus) return false;
       if (!words) return true;
       const hay = [t.title, t.reminder, t.scheduled_send ? t.scheduled_send.subject : ""].join(" ").toLowerCase();
@@ -879,7 +898,7 @@ function coreSections(box, which, actions) {
       { label: "Status", cell: (t) => { const s = timerStateOf(t); return pill(s[0], s[1]); } },
     ];
     if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => detailText[t.detail] || "Check the timer outcome before taking further action." });
-    return dataTable(columns, sorted, { caption: "Timers", onOpen: (t) => { location.hash = "#/timers/" + t.id; } });
+    return dataTable(columns, sorted, { caption: kind.label, onOpen: (t) => { location.hash = "#/timers/" + t.id; } });
   }
 
   if (actions && which.includes("contacts")) fill(actions, button("Add a person", () => { location.hash = "#/contacts/new"; }, "primary"));

@@ -367,17 +367,12 @@ func New(ctx context.Context, o Options) (*App, error) {
 	if _, err := chanRecords.RecoverSending(ctx); err != nil {
 		return nil, fmt.Errorf("recover channel messages: %w", err)
 	}
-	// Timers tell conversations through the inbox. The waker is created later
-	// in this function, so the closure reads it when a timer fires.
+	// Every timer fire opens a fresh Back Office chat through the trigger
+	// pathway and wakes the agent there. The waker is created later in this
+	// function, so the closure reads it when a timer fires.
 	timerSvc := timers.New(db, chn, timers.Options{
-		Notify: func(c context.Context, conversationID, text string) error {
-			if _, err := inbox.SendSystem(c, db, conversationID, text); err != nil {
-				return err
-			}
-			if a.Waker != nil {
-				a.Waker.Wake(conversationID)
-			}
-			return nil
+		Trigger: func(c context.Context, tx *sql.Tx, title, text string) (string, error) {
+			return a.triggerTx(c, tx, title, text, 0)
 		},
 		IsUncertain: func(err error) bool {
 			return errors.Is(err, channel.ErrUncertain) || errors.Is(err, channel.ErrTimeout)

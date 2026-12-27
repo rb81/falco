@@ -12,6 +12,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -173,7 +174,8 @@ func TestScheduledSendSMTP(t *testing.T) {
 	}
 }
 
-// runScheduledSMTP creates one timer and checks transport, records and its note.
+// runScheduledSMTP creates one timer and checks transport, records and its
+// outcome chat.
 func runScheduledSMTP(t *testing.T, cert tls.Certificate, recipientReply, finalReply, timerStatus, messageStatus, reason string, attachment bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -231,7 +233,24 @@ func runScheduledSMTP(t *testing.T, cert tls.Certificate, recipientReply, finalR
 		t.Fatal(err)
 	}
 	clock := time.Now().UTC().Truncate(time.Second)
+	// The trigger opens the outcome's fresh chat like the running app does and
+	// records the chat ids, so the test can read the outcome note there.
+	var opened []string
 	svc := timers.New(db, client, timers.Options{Now: func() time.Time { return clock },
+		Trigger: func(ctx context.Context, tx *sql.Tx, title, text string) (string, error) {
+			id, err := inbox.CreateConversationTx(ctx, tx)
+			if err != nil {
+				return "", err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, title, id); err != nil {
+				return "", err
+			}
+			if _, err := inbox.SendEventTx(ctx, tx, id, text); err != nil {
+				return "", err
+			}
+			opened = append(opened, id)
+			return id, nil
+		},
 		IsUncertain: func(err error) bool { return errors.Is(err, ErrUncertain) || errors.Is(err, ErrTimeout) }})
 	args := map[string]any{"recipients": []map[string]string{{"identifier": "recipient@example.org"}}, "subject": "Test", "body": "Hello"}
 	if attachment {
@@ -266,16 +285,23 @@ func runScheduledSMTP(t *testing.T, cert tls.Certificate, recipientReply, finalR
 	if err != nil || m.Status != messageStatus {
 		t.Fatalf("message outcome = %s; %v", m.Status, err)
 	}
+	// The outcome is recorded in a fresh chat, not in the originating
+	// conversation, and its text carries no provider error.
 	var notes []inbox.Message
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		notes, err = inbox.History(ctx, db, inbox.Conversation(conversation), 0, 10)
-		if err != nil || len(notes) > 0 {
-			break
+		if len(opened) > 0 {
+			notes, err = inbox.History(ctx, db, inbox.Conversation(opened[0]), 0, 10)
+			if err != nil || len(notes) > 0 {
+				break
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if err != nil || len(notes) != 1 || strings.Contains(notes[0].Content, "credential-looking-data") {
 		t.Fatalf("unsafe or duplicated outcome note: %v", err)
+	}
+	if origin, err := inbox.History(ctx, db, inbox.Conversation(conversation), 0, 10); err != nil || len(origin) != 0 {
+		t.Fatalf("originating conversation received a note: %v", err)
 	}
 	var outcome, runAt string
 	var messageID int64
@@ -300,9 +326,8 @@ func runScheduledSMTP(t *testing.T, cert tls.Certificate, recipientReply, finalR
 	if err := svc.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	notes, err = inbox.History(ctx, db, inbox.Conversation(conversation), 0, 10)
-	if err != nil || len(notes) != 1 || dialer.calls.Load() != 1 {
-		t.Fatalf("recovery duplicated delivery or notification")
+	if len(opened) != 1 || dialer.calls.Load() != 1 {
+		t.Fatalf("recovery duplicated delivery or notification: %d chats, %d calls", len(opened), dialer.calls.Load())
 	}
 }
 

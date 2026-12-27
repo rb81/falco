@@ -2,7 +2,8 @@
 // every place a chat can write to (messages, workers and their logs and
 // results, summaries, files, usage, notifications, reminders), deletes the chat
 // through the API and then scans the whole database for the chat's ids and text.
-// Records that plugins own (sent mail, contact changes) must survive, unlinked.
+// Records with their own home outside the chat (sent mail, contact changes,
+// timers) must survive, unlinked.
 package app
 
 import (
@@ -96,8 +97,10 @@ func TestDeleteChatLeavesNothing(t *testing.T) {
 	exec(`INSERT INTO notifications(kind, title, body, link, conversation_id, created_at) VALUES ('reply', 't', ?, '', ?, ?)`, marker, chat, now)
 	exec(`INSERT INTO conversation_seen(conversation_id, turn_id) VALUES (?, 1)`, chat)
 	exec(`INSERT INTO conversation_autopilot(conversation_id, enabled, max_tokens, max_seconds, started_at) VALUES (?, 1, 1, 1, ?)`, chat, now)
+	// The timer's run_at is far future so the running timer loop never fires
+	// it during the test.
 	exec(`INSERT INTO timers(conversation_id, operation, args_json, title, run_at, status, detail, created_by, created_at, updated_at)
-		VALUES (?, 'remind', '{}', ?, ?, 'pending', '', 'agent', ?, ?)`, chat, marker, now, now, now)
+		VALUES (?, 'remind', '{}', 'kept reminder', '2099-01-01T00:00:00Z', 'pending', '', 'agent', ?, ?)`, chat, now, now)
 	exec(`INSERT INTO attachments(id, conversation_id, name, kind, mime, size, sha256, result_id, created_at) VALUES ('up1', ?, ?, 'pdf', 'application/pdf', 1, ?, 'ur1', ?)`,
 		chat, marker, strings.Repeat("0", 64), now)
 	exec(`INSERT INTO results(id, task_id, tool, created_at, bytes, chunk_count, incomplete, truncated) VALUES ('ur1', 'upload:up1', 'pdf', ?, 1, 1, 0, 0)`, now)
@@ -123,6 +126,11 @@ func TestDeleteChatLeavesNothing(t *testing.T) {
 	if kept != 1 || linked != 1 {
 		t.Fatalf("plugin records were not kept and unlinked: %d, %d", kept, linked)
 	}
+	// The chat's timer survives the deletion, unlinked, with its schedule.
+	exec2(`SELECT count(*) FROM timers WHERE title = 'kept reminder' AND conversation_id = ''`, &kept)
+	if kept != 1 {
+		t.Fatalf("the chat's timer did not survive unlinked: %d", kept)
+	}
 	// Another chat is untouched.
 	exec2(`SELECT count(*) FROM conversations WHERE id = '`+keep+`'`, &kept)
 	if kept != 1 {
@@ -133,8 +141,8 @@ func TestDeleteChatLeavesNothing(t *testing.T) {
 // TestCleanLeftoverData removes the data an older delete left behind: a chat
 // row is dropped by hand while its workers, summaries, thoughts, markers and
 // reminders stay, then the clean-up job must remove all of it and leave other
-// chats alone. Local reminders are deleted; plugin-owned records stay and are
-// unlinked. Deletion job rows are not counted as leftovers.
+// chats alone. Records that survive a chat — timers and plugin-owned records —
+// stay, unlinked. Deletion job rows are not counted as leftovers.
 func TestCleanLeftoverData(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
@@ -171,10 +179,12 @@ func TestCleanLeftoverData(t *testing.T) {
 		VALUES ('leftover-inst', 'leftover-plugin', '1', 'Leftover', 1, 1, '{}', zeroblob(32), ?, ?)`, now, now)
 	exec(`INSERT INTO agent_thoughts(conversation_id, turn_id, text, created_at) VALUES (?, 1, ?, ?)`, thoughtOnly, marker, now)
 	exec(`INSERT INTO context_summaries(key, scope, text, created_at) VALUES ('k2', ?, ?, ?)`, "conversation:"+summaryOnly, marker, now)
+	// Both timers' run_at is far future so the running timer loop never fires
+	// them during the test.
 	exec(`INSERT INTO timers(conversation_id, operation, args_json, title, run_at, status, detail, created_by, created_at, updated_at)
-		VALUES (?, 'reminder', '{}', ?, ?, 'pending', '', 'agent', ?, ?)`, timerOnly, marker, now, now, now)
+		VALUES (?, 'reminder', '{}', 'leftover reminder', '2099-01-01T00:00:00Z', 'pending', '', 'agent', ?, ?)`, timerOnly, now, now)
 	exec(`INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, status, detail, created_by, created_at, updated_at)
-		VALUES ('leftover-inst', ?, 'send', '{}', 'plugin timer', ?, 'pending', '', 'agent', ?, ?)`, pluginTimerOnly, now, now, now)
+		VALUES ('leftover-inst', ?, 'send', '{}', 'plugin timer', '2099-01-01T00:00:00Z', 'pending', '', 'agent', ?, ?)`, pluginTimerOnly, now, now)
 	exec(`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref,
 		idempotency_key, detail, created_at, updated_at, conversation_id) VALUES ('leftover-plugin', 'leftover-inst', 'out', 'sent', '[]', 's', 'mail body', '[]', '', '', 'leftover-idem', '', ?, ?, ?)`, now, now, channelOnly)
 	exec(`INSERT INTO contact_changes(action, person_id, summary, changes_json, status, plugin_id, created_at, conversation_id) VALUES ('edit', 1, 'contact change', '{}', 'pending', 'leftover-plugin', ?, ?)`, now, contactOnly)
@@ -207,7 +217,7 @@ func TestCleanLeftoverData(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("leftover data remains: %v", got)
 	}
-	// Local reminders are deleted; plugin records stay, unlinked.
+	// Timers survive, unlinked; plugin records stay, unlinked.
 	var kept, linked int
 	exec2 := func(q string, dst *int, args ...any) {
 		t.Helper()
@@ -215,9 +225,9 @@ func TestCleanLeftoverData(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	exec2(`SELECT count(*) FROM timers WHERE conversation_id = ?`, &kept, timerOnly)
+	exec2(`SELECT count(*) FROM timers WHERE title = 'leftover reminder' AND conversation_id = ''`, &kept)
 	exec2(`SELECT count(*) FROM timers WHERE title = 'plugin timer' AND conversation_id = ''`, &linked)
-	if kept != 0 || linked != 1 {
+	if kept != 1 || linked != 1 {
 		t.Fatalf("timers after clean-up: local %d, plugin %d", kept, linked)
 	}
 	exec2(`SELECT count(*) FROM channel_messages WHERE body = 'mail body' AND conversation_id = ''`, &linked)

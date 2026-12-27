@@ -144,13 +144,15 @@ func (s *Store) Get(ctx context.Context, id string) (Workspace, error) {
 	return w, nil
 }
 
-// System returns the system-owned workspace (the Back Office), or ErrNotFound
-// when the database has none (a database opened before schema version 86).
-func (s *Store) System(ctx context.Context) (Workspace, error) {
+// systemQuery reads the system-owned workspace (the Back Office).
+const systemQuery = `SELECT id, name, instructions, created_at, updated_at, system, hidden
+	FROM workspaces WHERE system = 1 ORDER BY created_at, id LIMIT 1`
+
+// scanSystem reads one system-workspace row, mapping an empty result to
+// ErrNotFound.
+func scanSystem(row *sql.Row) (Workspace, error) {
 	var w Workspace
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, instructions, created_at, updated_at, system, hidden
-		FROM workspaces WHERE system = 1 ORDER BY created_at, id LIMIT 1`).
-		Scan(&w.ID, &w.Name, &w.Instructions, &w.CreatedAt, &w.UpdatedAt, &w.System, &w.Hidden)
+	err := row.Scan(&w.ID, &w.Name, &w.Instructions, &w.CreatedAt, &w.UpdatedAt, &w.System, &w.Hidden)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
 	}
@@ -158,6 +160,18 @@ func (s *Store) System(ctx context.Context) (Workspace, error) {
 		return Workspace{}, fmt.Errorf("read system workspace: %w", err)
 	}
 	return w, nil
+}
+
+// System returns the system-owned workspace (the Back Office), or ErrNotFound
+// when the database has none (a database opened before schema version 86).
+func (s *Store) System(ctx context.Context) (Workspace, error) {
+	return scanSystem(s.db.QueryRowContext(ctx, systemQuery))
+}
+
+// SystemTx returns the system-owned workspace read inside tx, for a caller
+// that already holds a write transaction on the single database connection.
+func (s *Store) SystemTx(ctx context.Context, tx *sql.Tx) (Workspace, error) {
+	return scanSystem(tx.QueryRowContext(ctx, systemQuery))
 }
 
 // Create adds a workspace. The name must be unique ignoring case.

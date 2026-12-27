@@ -91,7 +91,8 @@ func Send(ctx context.Context, db *sql.DB, recipient Recipient, content string) 
 	return send(ctx, db, recipient, content, false, false)
 }
 
-// SendSystem queues a note Falco wrote itself, such as a timer reminder. It is
+// SendSystem queues a note Falco wrote itself, such as an autopilot continue
+// note. It is
 // shown to the agent like a user message but is marked so that it is never
 // taken for the owner speaking.
 func SendSystem(ctx context.Context, db *sql.DB, conversation, content string) (int64, error) {

@@ -150,9 +150,10 @@ payload.
 Each resulting channel message is linked to the claimed timer occurrence;
 the Timers page shows the delivery outcome without changing the tool contract.
 The user can review and replace a pending one-shot send on that page.
-The originating chat receives a bounded system note for each scheduled-send
-outcome, including a missed or recovered uncertain occurrence. The note links
-to Timers or Review and contains no message body or provider error.
+Each scheduled-send outcome — including a missed or recovered uncertain
+occurrence — is recorded in a fresh Back Office chat that wakes the agent
+there (see [timers](timers.md)). The outcome text links to Timers or Review and
+contains no message body or provider error.
 
 The `schedule_send` description tells the agent that a direct request authorizes
 only the user's exact payload. If the agent composed or materially changed the
