@@ -77,7 +77,7 @@ checks.
   the origin reference keeps the working chat connected for the prune sweeper.
   Artifact markers in the delivered message can display media from that direct
   origin as long as the original artifact still exists.
-- **Hiding**: the Back Office gear in the sidebar opens **Hide the Back Office
+- **Hiding**: the crossed-out eye beside Back Office opens **Hide the Back Office
   workspace**. Hiding only removes it from the list; its chats keep running.
   Use **Settings > Agent > Show the Back Office workspace** to show it again.
 - **Pruning**: a background sweeper in `internal/app` runs at start-up and then
@@ -122,7 +122,7 @@ Every workspace/file link has an independent **Reference** or **Full text**
 mode in the workspace settings. Reference is the default, including for links
 that existed before this setting. Reference mode adds a compact file reference;
 Full text adds all of the extracted text. A shared file can use different modes
-in different workspaces. Media files (images and audio) have no text to
+in different workspaces. Media files (images, audio and video) have no text to
 extract, so their links are reference-only: the settings page never offers
 Full text for them, the API refuses it with a clear error, and a link saved as
 Full text before that rule fails the reply with a no-text error rather than
@@ -137,9 +137,10 @@ that link's mode; deleting the file removes all its links and modes. A chat with
 workspace Library context; moving a chat changes its context on its next model
 call. Workers never receive workspace files automatically.
 
-The Library files section explains both modes and provides a labelled,
-keyboard-operable choice for each linked file. A successful change is saved
-immediately; failures stay visible beside the choice.
+The **Library files** card groups linked files and the controls for moving
+global files. Each file appears once, with its status, actions and a labelled
+**Include in chats** choice (or **Reference only** for media). A help tooltip
+explains both modes. Changes save immediately; failures stay beside the file.
 
 ## Workers never see them
 

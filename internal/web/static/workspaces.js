@@ -93,7 +93,7 @@ const Workspaces = {
     return h("div", { class: "grp", "data-ws": w.id },
       h("div", { class: "grp-head" }, pick ? pick(w, chats) : null, toggle,
         w.system ? null : iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
-        w.system ? iconButton("gear", "Hide the Back Office workspace", () => this.hideBackOffice(), "mini")
+        w.system ? iconButton("eyeOff", "Hide the Back Office workspace", () => this.hideBackOffice(), "mini")
           : iconButton("gear", "Settings for " + w.name, () => { location.hash = "#/workspaces/" + w.id; }, "mini")),
       body);
   },
@@ -141,12 +141,11 @@ const Workspaces = {
   // panel refreshes itself while files are being read and stops once it leaves
   // the page.
   libraryPanel(id) {
-    const notes = h("div", { class: "stack" });
-    const box = h("div", {});
-    const modesBox = h("div", { class: "stack" });
+    const notes = h("div", { class: "stack update-slot" });
+    const box = h("div", { class: "stack" });
     const pages = pagerBar((n) => { page = Math.max(0, n); load(page); });
     const picker = h("input", { type: "file", multiple: true, hidden: true, accept: LIB_ACCEPT, "aria-label": "Files to add to this workspace" });
-    const moveBox = h("div", { class: "lib-move" });
+    const moveBox = h("div", { class: "lib-move update-slot" });
     let max = 0, files = [], modeFiles = [], matching = 0, page = 0, shown = "", pick = "";
     let latestLoad = 0, modeSaves = 0, deferredPage = null;
     const failed = (text) => notes.append(h("p", { class: "notice bad", role: "alert" }, text));
@@ -164,8 +163,8 @@ const Workspaces = {
       if (requestID !== latestLoad || modeSaves) return;
       if (!r.ok) {
         shown = "";
-        box.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(r)));
-        modesBox.replaceChildren();
+        box.replaceChildren(loadErrorNotice("workspace files", errMsg(r), reload));
+        pages.set(0, "", false);
         return;
       }
       matching = r.data.files_matching;
@@ -179,9 +178,10 @@ const Workspaces = {
       if (!modes.ok) {
         shown = "";
         files = r.data.files;
+        modeFiles = [];
         max = r.data.max_file_bytes;
-        draw();
-        modesBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, errMsg(modes)));
+        draw(loadErrorNotice("file settings", errMsg(modes), reload));
+        drawMove();
         return;
       }
       files = r.data.files;
@@ -191,7 +191,6 @@ const Workspaces = {
       if (sig === shown) return;
       shown = sig;
       draw();
-      drawModes();
       drawMove();
     };
     const reload = () => { shown = ""; return load(); };
@@ -210,71 +209,31 @@ const Workspaces = {
       reload();
     };
 
-    // draw shows the files, or a short line when there are none.
-    const draw = () => {
+    // draw joins each file with its own saved mode, not a second list.
+    const draw = (loadNotice) => {
       if (!files.length) {
-        box.replaceChildren(h("p", { class: "hint" }, "No files yet. Add files here, or move a global file in."));
-        modesBox.replaceChildren();
+        box.replaceChildren(emptyState("folder", "No files yet", "Add files or move a global file into this workspace."));
         return;
       }
-      const extra = (f) => [
-        button("Remove from workspace", () => removeTag(f), "small ghost", { "aria-label": "Remove " + f.name + " from this workspace" }),
-        button("Make global", async () => {
+      const actions = (f) => [
+        { label: "Remove from workspace", onclick: () => removeTag(f) },
+        { label: "Make global", onclick: async () => {
           const r = await api("PUT", "/api/library/" + f.id, { global: true });
           if (!r.ok) { toast(errMsg(r), "bad"); return; }
           toast(f.name + " is now global.");
           reload();
-        }, "small ghost", { "aria-label": "Make " + f.name + " global" }),
+        } },
       ];
-      box.replaceChildren(...libNotices(files), libTable(files, { reload, fixed: true, extra }));
-    };
-
-    // drawModes shows a saved, accessible choice for each linked file.
-    const drawModes = () => {
-      if (!files.length) { modesBox.replaceChildren(); return; }
       const modesByID = new Map(modeFiles.map((f) => [f.id, f]));
-      const missing = files.filter((f) => !modesByID.has(f.id));
-      if (missing.length) {
-        modesBox.replaceChildren(h("p", { class: "notice bad", role: "alert" }, "Could not load a saved chat-context mode for every file. Reload this section before changing a mode."));
-        return;
-      }
       const rows = files.map((f) => {
         const saved = modesByID.get(f.id);
-        let savedMode = saved.mode;
-        const status = h("span", { class: "hint", "aria-live": "polite" });
-        const error = h("div", { role: "alert" });
-        // Media (images and audio) has no text to extract, so Full text is
-        // never offered for it: the link is reference-only here, and the
-        // server refuses a full-text save for it as well (docs/library.md).
-        if (isMediaFormat(saved.format)) {
-          const row = h("div", { class: "stack" },
-            settingRow("Chat context: " + f.name,
-              "Images and audio have no text to extract, so this file is always linked as a reference.",
-              h("span", { class: "hint" }, "Reference")),
-            error, status);
-          if (savedMode === "full_text") {
-            // A link saved as Full text before media became reference-only:
-            // name the problem and offer the way back, never the broken mode.
-            const fix = button("Use Reference", async () => {
-              fix.disabled = true;
-              const r = await api("PUT", "/api/workspaces/" + encodeURIComponent(id) + "/library-context/" + encodeURIComponent(f.id), { mode: "reference" });
-              fix.disabled = false;
-              if (!r.ok) { error.replaceChildren(h("p", { class: "notice bad" }, errMsg(r))); return; }
-              savedMode = "reference";
-              saved.mode = "reference";
-              shown = JSON.stringify([files, modeFiles]);
-              status.textContent = "Saved. New replies use this mode.";
-              toast("Chat context mode saved for " + f.name + ".");
-              drawModes();
-            }, "small ghost");
-            row.append(h("p", { class: "notice bad", role: "alert" }, "This link was saved as Full text, but images and audio have no text, so replies in this workspace stop with an error."), fix);
-          }
-          return row;
-        }
-        const control = select(WORKSPACE_CONTEXT_MODES, savedMode, async (mode) => {
-          if (mode === savedMode) return;
-          control.btn.disabled = true;
-          status.textContent = "";
+        const [tone, state, detail] = libStatus(f);
+        const error = h("div", { class: "update-slot", role: "alert" });
+        const repair = h("div", { class: "stack update-slot" });
+        const menu = libFileMenu(f, reload, actions(f));
+        const saveMode = async (mode, trigger, onFailure, onSuccess) => {
+          if (mode === saved.mode) return;
+          trigger.disabled = true;
           error.replaceChildren();
           modeSaves++;
           latestLoad++;
@@ -284,16 +243,15 @@ const Workspaces = {
           } catch {
             result = { ok: false, data: { error: "Could not save the mode." } };
           }
-          control.btn.disabled = false;
+          trigger.disabled = false;
           if (!result.ok) {
-            control.value = savedMode;
+            onFailure?.();
             error.replaceChildren(h("p", { class: "notice bad" }, errMsg(result)));
           } else {
-            savedMode = mode;
-            modesByID.get(f.id).mode = mode;
-            shown = JSON.stringify([files, modeFiles]);
-            status.textContent = "Saved. New replies use this mode.";
-            toast("Chat context mode saved for " + f.name + ".");
+            saved.mode = mode;
+            if (shown) shown = JSON.stringify([files, modeFiles]);
+            onSuccess?.();
+            toast("Saved. New replies use this mode.");
           }
           modeSaves--;
           if (!modeSaves && deferredPage !== null) {
@@ -301,18 +259,47 @@ const Workspaces = {
             deferredPage = null;
             load(nextPage);
           }
-        }, "Chat context for " + f.name);
-        const row = h("div", { class: "stack" },
-          settingRow("Chat context: " + f.name,
-            "Reference adds a file reference. Full text adds the complete extracted text to chats in this workspace.",
-            control.el),
-          error, status);
-        return row;
+        };
+        let mode;
+        if (!saved) {
+          mode = h("span", { class: "hint" }, "Mode unavailable");
+        } else if (isMediaFormat(saved.format)) {
+          mode = h("span", { class: "hint" }, "Reference only");
+          if (saved.mode === "full_text") {
+            mode.textContent = "Full text unavailable";
+            const fix = button("Use Reference", () => saveMode("reference", fix, null, () => {
+              mode.textContent = "Reference only";
+              menu.querySelector("button")?.focus();
+              repair.replaceChildren();
+            }), "small ghost");
+            repair.append(h("p", { class: "notice bad" }, "This file is set to Full text but has no text to include. Switch to Reference to resume replies."), h("div", { class: "row" }, fix));
+          }
+        } else {
+          const control = select(WORKSPACE_CONTEXT_MODES, saved.mode,
+            (value) => saveMode(value, control.btn, () => { control.value = saved.mode; }),
+            "Include in chats: " + f.name);
+          mode = control.el;
+        }
+        return h("li", { class: "workspace-file" },
+          h("div", { class: "workspace-file-line" },
+            h("div", { class: "workspace-file-main" },
+              h("div", { class: "record-name" }, f.name),
+              h("div", { class: "row" },
+                h("span", { class: "hint" }, (LIB_TYPES[f.format] || "File") + " · " + libSize(f.size)),
+                h("span", { title: detail || null }, pill(state, tone), detail ? h("span", { class: "sr-only" }, ". " + detail) : null),
+                f.author === "agent" ? pill("Added by agent", "") : null),
+              libTags(f)),
+            h("div", { class: "row workspace-file-actions" }, mode, menu)),
+          f.status === "failed" ? h("p", { class: "notice bad" }, f.reason || "The file could not be read.") : null,
+          repair, error);
       });
-      modesBox.replaceChildren(
-        h("h4", {}, "Chat context"),
-        h("p", { class: "hint" }, "Existing links use Reference by default. Full text is treated as untrusted data. If extraction is unavailable, incomplete, or over the chat context budget, the reply stops instead of shortening the text or switching to a reference. Images and audio have no text to extract, so they are always linked as a reference. Workers never receive workspace files automatically."),
-        ...rows);
+      const missing = files.some((f) => !modesByID.has(f.id));
+      const notice = loadNotice || (missing ? loadErrorNotice("file settings", "Some files have no saved mode.", reload) : null);
+      box.replaceChildren(...(notice ? [notice] : []),
+        ...libNotices(files),
+        h("div", { class: "title-row" }, h("span", { class: "setting-label" }, "Include in chats"),
+          helpTip("Reference adds a pointer to the file. Full text includes all extracted text on every model call as untrusted data. Replies stop if the text is unavailable, incomplete or too large. Media is reference-only. Workers never receive workspace files automatically.", "About including files in chats")),
+        h("ul", { class: "workspace-files", role: "list" }, rows));
     };
 
     // drawMove offers the global files that can be moved into this workspace.
@@ -332,7 +319,8 @@ const Workspaces = {
         reload();
       }, "");
       go.disabled = !pick;
-      moveBox.replaceChildren(h("div", { class: "field" }, h("span", { class: "label" }, "Move a global file here"), h("div", { class: "row" }, choice.el, go)));
+      moveBox.replaceChildren(h("fieldset", { class: "group" }, h("legend", {}, "Move a global file here"),
+        h("div", { class: "row" }, choice.el, go)));
     };
 
     // upload sends the chosen files one after another, tagged with this workspace.
@@ -349,11 +337,13 @@ const Workspaces = {
     };
     picker.addEventListener("change", () => { const picked = Array.from(picker.files); picker.value = ""; upload(picked); });
 
-    const el = h("section", { class: "lib-panel" },
-      h("div", { class: "section-head" },
-        h("div", {}, h("h3", {}, "Library files"), h("p", { class: "hint" }, "Link files here to organize them. All chats can read every Library file, regardless of workspace links.")),
-        button("Add files", () => picker.click(), "small")),
-      notes, box, modesBox, pages.el, moveBox, picker);
+    const el = card({
+      title: "Library files",
+      hint: "Linked files are included in this workspace’s chats. All chats can still read Library files.",
+      actions: button("Add files", () => picker.click(), "primary"),
+      body: [notes, h("fieldset", { class: "group" }, h("legend", {}, "Files in this workspace"), box, pages.el),
+        moveBox, picker],
+    });
     load();
     // Refresh quickly while files are being read, and stop when the page is left.
     const tick = async () => {

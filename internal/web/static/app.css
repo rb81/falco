@@ -799,7 +799,13 @@ progress { width: 100%; accent-color: var(--accent); }
 /* Library: the drop area above the file list and one search hit. */
 .dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); padding: var(--s4) var(--s5); border: 1px dashed var(--control); border-radius: var(--r-3); background: var(--surface); }
 .dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
-.lib-panel, .lib-move { display: flex; flex-direction: column; gap: var(--s3); }
+.workspace-files { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
+.workspace-file { display: grid; gap: var(--s2); min-width: 0; overflow-wrap: anywhere; }
+.workspace-file + .workspace-file { border-top: 1px solid var(--line); padding-top: var(--s3); }
+.workspace-file-line { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s2) var(--s4); }
+.workspace-file-main { display: grid; gap: var(--s1); flex: 1 1 50%; min-width: 0; }
+.workspace-file-actions { min-width: 0; max-width: 100%; }
+.lib-move .select, .lib-move .select-btn { max-width: 100%; min-width: 0; }
 .dropzone-side { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); }
 .dropzone-text { flex: 1 1 240px; display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
 .dropzone-text p { margin: 0; }

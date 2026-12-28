@@ -38,7 +38,7 @@ const global = { id: "g1", name: "handbook.txt", format: "text", status: "ready"
 let inWs = [mine], inGlobal = [global];
 let dup = null;
 const contextModes = new Map([["m1", "reference"], ["s1", "reference"]]);
-let failNextModeSave = false;
+let failNextModeSave = false, failNextModeLoad = false;
 let deferPageOne = false, releasePageOne = null, pageOneStarted = () => {};
 let deferModes = false, releaseModes = null, modesStarted = () => {};
 const calls = [];
@@ -50,6 +50,7 @@ w.api = async (method, url, body) => {
   calls.push([method, url, body]);
   if (method === "GET") {
     if (url === "/api/workspaces/w1/library-context") {
+      if (failNextModeLoad) { failNextModeLoad = false; return { ok: false, data: { error: "Could not read the saved modes." } }; }
       const response = { ok: true, data: { files: inWs.map((f) => ({ id: f.id, name: f.name, format: f.format, status: f.status, mode: contextModes.get(f.id) || "reference" })) } };
       if (deferModes) {
         deferModes = false;
@@ -97,9 +98,11 @@ w.confirmDialog = async () => true;
   const el = ev("Workspaces").libraryPanel("w1");
   w.document.getElementById("root").append(el);
   await tick();
+  const fileRows = (panel) => [...panel.querySelectorAll(".workspace-files > li")];
+  const modeButton = (panel, file) => panel.querySelector('button[role="combobox"][aria-label="Include in chats: ' + file + '"]');
   // rowMenu opens the actions menu of the row holding `name` and returns its items.
   const rowMenu = (name) => {
-    const row = [...el.querySelectorAll("tbody tr")].find((r) => r.textContent.includes(name));
+    const row = fileRows(el).find((r) => r.querySelector(".record-name").textContent === name);
     const btn = row.querySelector('button[aria-haspopup="menu"]');
     if (btn.getAttribute("aria-expanded") !== "true") btn.click();
     return [...row.querySelectorAll('[role="menuitem"]')];
@@ -107,20 +110,25 @@ w.confirmDialog = async () => true;
   const menuItem = (name, label) => rowMenu(name).find((b) => b.textContent.trim() === label);
   check(el.querySelector("h3").textContent === "Library files", "section is titled");
   check(calls[0][1] === "/api/library?limit=200&offset=0&workspace=w1", "lists the first page of this workspace: " + calls[0][1]);
-  const rows = el.querySelectorAll("tbody tr");
+  const rows = fileRows(el);
   check(rows.length === 2 && rows[0].textContent.includes("brief.pdf") && rows[0].textContent.includes("Ready"), "file rows with status");
+  check(el.matches(".card") && [...el.querySelectorAll(".card-body > .group > legend, .lib-move > .group > legend")]
+    .map((legend) => legend.textContent).join("|") === "Files in this workspace|Move a global file here",
+    "one Library card contains both bordered groups");
+  check(el.textContent.split("brief.pdf").length === 2 && rows[0].contains(modeButton(el, "brief.pdf")),
+    "the file name appears once and its mode is in the same row");
   const chipText = (row) => [...row.querySelectorAll(".tag-chip")].map((c) => c.textContent).join("|");
   check(chipText(rows[0]) === "Work" && chipText(rows[1]) === "Work|Home", "tags are shown as chips: " + chipText(rows[1]));
   check(!el.querySelector('button[role="combobox"][aria-label^="Available to"]'), "no workspace picker per row");
   check(el.querySelector('input[type="file"]') && [...el.querySelectorAll("button")].some((b) => b.textContent === "Add files"), "add files control");
-  check(el.querySelector('button[role="combobox"][aria-label="Chat context for brief.pdf"]').textContent.includes("Reference"),
+  check(modeButton(el, "brief.pdf").textContent.includes("Reference"),
     "saved default mode is a labelled, accessible choice");
   check(el.textContent.includes("untrusted data") && el.textContent.includes("Workers never receive workspace files"),
     "mode explanation describes untrusted text and worker isolation");
 
   // Changing a mode saves it and announces the new saved state.
   const chooseMode = (file, label) => {
-    const btn = el.querySelector('button[role="combobox"][aria-label="Chat context for ' + file + '"]');
+    const btn = modeButton(el, file);
     btn.click();
     const opt = [...el.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === label);
     opt.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
@@ -130,15 +138,16 @@ w.confirmDialog = async () => true;
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/workspaces/w1/library-context/m1" && c[2].mode === "full_text"),
     "mode choice is persisted for its workspace link");
-  check(el.querySelector('button[role="combobox"][aria-label="Chat context for brief.pdf"]').textContent.includes("Full text") &&
-    el.textContent.includes("Saved. New replies use this mode."), "saved mode remains visible and announced");
+  check(modeButton(el, "brief.pdf").textContent.includes("Full text") &&
+    w.document.getElementById("toasts-polite").textContent.includes("Saved. New replies use this mode."), "saved mode remains visible and announced");
 
   // A failed mode save restores the last saved value and shows an inline error.
   failNextModeSave = true;
   chooseMode("brief.pdf", "Reference");
   await tick();
-  check(el.querySelector('button[role="combobox"][aria-label="Chat context for brief.pdf"]').textContent.includes("Full text") &&
-    el.querySelector('[role="alert"]').textContent.includes("Could not save the mode."), "failed mode save reverts with an inline error");
+  check(modeButton(el, "brief.pdf").textContent.includes("Full text") &&
+    rows[0].querySelector('[role="alert"]').textContent.includes("Could not save the mode.") &&
+    !rows[1].querySelector('[role="alert"]').textContent, "failed mode save reverts with an error on the affected file");
 
   // Upload is tagged with this workspace.
   const input = el.querySelector('input[type="file"]');
@@ -158,7 +167,7 @@ w.confirmDialog = async () => true;
   [...el.querySelectorAll(".lib-move button")].find((b) => b.textContent === "Move here").click();
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/library/g1" && JSON.stringify(c[2].workspaces) === '["w1"]'), "move here tags the file with the workspace");
-  check(el.querySelectorAll("tbody tr").length === 3, "moved file now listed");
+  check(fileRows(el).length === 3, "moved file now listed");
 
   // Make a file global again.
   menuItem("brief.pdf", "Make global").click();
@@ -242,8 +251,11 @@ w.confirmDialog = async () => true;
   w.confirmDialog = async (title, body) => { hideCopy = title + " " + body; return confirmedHide; };
   w.api = async (method, url, body) => { calls.push([method, url, body]); return { ok: true, data: {} }; };
   const backOffice = ev('Workspaces.group({ id: "back-office", name: "Back Office", system: true }, [], null, null)');
+  const regular = ev('Workspaces.group({ id: "w1", name: "Work" }, [], null, null)');
   const hide = backOffice.querySelector('button[aria-label="Hide the Back Office workspace"]');
-  check(hide, "the Back Office gear names its hide action");
+  check(hide?.querySelector("path").getAttribute("d") === ev("ICONS.eyeOff") &&
+    regular.querySelector('button[aria-label="Settings for Work"] path').getAttribute("d") === ev("ICONS.gear"),
+    "Back Office shows a crossed-out eye for Hide and ordinary workspaces keep their settings gear");
   const hiding = () => calls.some(([method, url, body]) => method === "PUT" && url === "/api/settings/back-office" && body.show === false);
   hide.click();
   await tick();
@@ -265,14 +277,23 @@ w.confirmDialog = async () => true;
   contextModes.set("img1", "reference");
   contextModes.set("txt1", "reference");
   const mediaPanel = ev("Workspaces").libraryPanel("w1");
+  failNextModeLoad = true;
+  const unavailablePanel = ev("Workspaces").libraryPanel("w1");
   w.document.getElementById("root").append(mediaPanel);
+  w.document.getElementById("root").append(unavailablePanel);
   await tick();
-  check(!mediaPanel.querySelector('button[role="combobox"][aria-label="Chat context for photo.png"]'),
+  check(fileRows(unavailablePanel).length === 2 && !modeButton(unavailablePanel, "notes.txt") &&
+    unavailablePanel.querySelector('[role="alert"]').textContent.includes("Could not read the saved modes."),
+    "failed mode load leaves the file list usable without guessing saved modes");
+  unavailablePanel.querySelector('[role="alert"] button').click();
+  await tick();
+  check(modeButton(unavailablePanel, "notes.txt") && !unavailablePanel.querySelector(".notice.bad"),
+    "retry restores the modes in their file rows");
+  check(!modeButton(mediaPanel, "photo.png"),
     "a media file is offered no chat-context choice at all");
-  check(mediaPanel.querySelector('button[role="combobox"][aria-label="Chat context for notes.txt"]'),
+  check(modeButton(mediaPanel, "notes.txt"),
     "a text file keeps its chat-context choice");
-  check(mediaPanel.textContent.includes("always linked as a reference"),
-    "the media row says why it is reference-only");
+  check(fileRows(mediaPanel)[0].textContent.includes("Reference only"), "the media row shows Reference only");
 
   // A link saved as Full text before media became reference-only names the
   // problem and offers the way back, never the broken option itself.
@@ -280,10 +301,10 @@ w.confirmDialog = async () => true;
   const legacyPanel = ev("Workspaces").libraryPanel("w1");
   w.document.getElementById("root").append(legacyPanel);
   await tick();
-  check(!legacyPanel.querySelector('button[role="combobox"][aria-label="Chat context for photo.png"]'),
+  check(!modeButton(legacyPanel, "photo.png"),
     "a broken media link still offers no mode choice");
   const fix = [...legacyPanel.querySelectorAll("button")].find((b) => b.textContent === "Use Reference");
-  check(fix && legacyPanel.textContent.includes("stop with an error"),
+  check(fix && fileRows(legacyPanel)[0].textContent.includes("Switch to Reference to resume replies."),
     "a broken media link explains the problem and offers the way back");
   fix.click();
   await tick(); await tick();
@@ -309,14 +330,14 @@ w.confirmDialog = async () => true;
   const paged = ev("Workspaces").libraryPanel("w1");
   w.document.getElementById("root").append(paged);
   await tick();
-  check(paged.querySelectorAll("tbody tr").length === 200 &&
+  check(fileRows(paged).length === 200 &&
     paged.querySelector(".pager-status").textContent === "1–200 of 401",
   "first page shows its range and does not hide linked files");
   paged.querySelector('.pager button[aria-label="Next page"]').click();
   await tick();
-  check(paged.querySelectorAll("tbody tr").length === 200 &&
+  check(fileRows(paged).length === 200 &&
     paged.querySelector(".pager-status").textContent === "201–400 of 401" &&
-    paged.querySelector('button[role="combobox"][aria-label="Chat context for page-201.txt"]'),
+    modeButton(paged, "page-201.txt"),
   "next page exposes linked files and their context modes");
 
   // A delayed poll for page two must not replace the later page-three view.
@@ -329,14 +350,14 @@ w.confirmDialog = async () => true;
   await pagePollStarted;
   paged.querySelector('.pager button[aria-label="Next page"]').click();
   await tick();
-  check(paged.querySelectorAll("tbody tr").length === 1 &&
+  check(fileRows(paged).length === 1 &&
     paged.textContent.includes("page-401.txt") &&
     paged.querySelector(".pager-status").textContent === "401–401 of 401",
   "later page request updates the list first");
   releasePageOne();
   await pollPageTwo;
   await tick();
-  check(paged.querySelectorAll("tbody tr").length === 1 &&
+  check(fileRows(paged).length === 1 &&
     paged.textContent.includes("page-401.txt") &&
     paged.querySelector(".pager-status").textContent === "401–401 of 401",
   "older poll response cannot overwrite the user's later page");
@@ -348,7 +369,7 @@ w.confirmDialog = async () => true;
   deferModes = true;
   const pollOldModes = scheduledTicks.shift()();
   await modePollStarted;
-  const lastMode = paged.querySelector('button[role="combobox"][aria-label="Chat context for page-401.txt"]');
+  const lastMode = modeButton(paged, "page-401.txt");
   lastMode.click();
   const fullText = [...paged.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === "Full text");
   fullText.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
@@ -360,9 +381,8 @@ w.confirmDialog = async () => true;
   releaseModes();
   await pollOldModes;
   await tick();
-  check(paged.querySelector('button[role="combobox"][aria-label="Chat context for page-401.txt"]').textContent.includes("Full text") &&
-    paged.textContent.includes("Saved. New replies use this mode."),
-  "pre-save poll cannot repaint the saved mode or clear its feedback");
+  check(modeButton(paged, "page-401.txt") === lastMode && lastMode.textContent.includes("Full text"),
+    "pre-save poll cannot repaint the saved mode or replace its control");
 
   console.log("workspace-library.test.js: " + n + " checks passed");
   process.exit(0);

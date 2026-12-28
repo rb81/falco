@@ -155,55 +155,46 @@ function libUploaded(file, data, workspace) {
   toast("Already in your Library \u2013 " + where, "info");
 }
 
-// libTable draws files as a table: name (with the type and, for a failed file,
-// the reason, on small lines underneath), status, size, where the file is used
-// as read-only chips, and one actions menu per row. opts.reload redraws after a
-// change; opts.fixed marks the workspace settings list, which manages a file's
-// tags itself, so its menu omits "Change where used…"; opts.extra(f) returns
-// extra action buttons for a row, which join the same menu.
-function libTable(files, opts) {
-  // menuOf separates previewing the content from downloading the original.
-  const menuOf = (f) => {
-    const items = [];
-    const url = "/api/library/" + encodeURIComponent(f.id) + "/content";
-    const tag = libMediaTag(f.format);
-    if (tag) {
-      items.push({ label: tag === "img" ? "View" : "Play", onclick: () => libPreviewMedia(f, tag, url) });
-    } else if (f.format === "pdf" || f.format === "text") {
-      items.push({ label: "View", onclick: () => window.open(url + "?view=1", "_blank", "noopener,noreferrer") });
-    }
-    items.push({ label: "Download", onclick: () => {
-      const a = h("a", { href: url, download: f.name });
-      document.body.append(a);
-      a.click();
-      a.remove();
-    } });
-    if (!opts.fixed) {
-      items.push({ label: "Change where used…", onclick: async () => { if (await libTagsDialog(f)) opts.reload(); } });
-    }
-    // Extra actions arrive as buttons (the workspace settings build them); each
-    // becomes a menu item that presses its button.
-    for (const b of (opts.extra ? opts.extra(f) : [])) {
-      if (b) items.push({ label: b.textContent, danger: b.classList.contains("danger"), onclick: () => b.click() });
-    }
-    // Only a file that failed can be read again; a ready file never needs it.
-    if (f.status === "failed") {
-      items.push({ label: "Try again", onclick: async () => {
-        const r = await api("POST", "/api/library/" + f.id + "/reindex");
-        if (!r.ok) { toast(errMsg(r), "bad"); return; }
-        toast("Processing " + f.name + " again.");
-        opts.reload();
-      } });
-    }
-    items.push({ label: "Delete", danger: true, onclick: async () => {
-      if (!await confirmDialog("Delete " + f.name + "?", "The file and its text are removed for good. Chats that already used it keep what they quoted.", "Delete", true)) return;
-      const r = await api("DELETE", "/api/library/" + f.id);
+// libFileMenu keeps preview, download and file management consistent across
+// the Library and workspace settings. Workspaces supply their own tag actions.
+function libFileMenu(f, reload, tagActions = null) {
+  const items = [];
+  const url = "/api/library/" + encodeURIComponent(f.id) + "/content";
+  const tag = libMediaTag(f.format);
+  if (tag) {
+    items.push({ label: tag === "img" ? "View" : "Play", onclick: () => libPreviewMedia(f, tag, url) });
+  } else if (f.format === "pdf" || f.format === "text") {
+    items.push({ label: "View", onclick: () => window.open(url + "?view=1", "_blank", "noopener,noreferrer") });
+  }
+  items.push({ label: "Download", onclick: () => {
+    const a = h("a", { href: url, download: f.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  } });
+  if (tagActions) items.push(...tagActions);
+  else items.push({ label: "Change where used…", onclick: async () => { if (await libTagsDialog(f)) reload(); } });
+  // Only a file that failed can be read again; a ready file never needs it.
+  if (f.status === "failed") {
+    items.push({ label: "Try again", onclick: async () => {
+      const r = await api("POST", "/api/library/" + f.id + "/reindex");
       if (!r.ok) { toast(errMsg(r), "bad"); return; }
-      toast("Deleted " + f.name + ".");
-      opts.reload();
+      toast("Processing " + f.name + " again.");
+      reload();
     } });
-    return menuButton("more", "Actions for " + f.name, items);
-  };
+  }
+  items.push({ label: "Delete", danger: true, onclick: async () => {
+    if (!await confirmDialog("Delete " + f.name + "?", "The file and its text are removed for good. Chats that already used it keep what they quoted.", "Delete", true)) return;
+    const r = await api("DELETE", "/api/library/" + f.id);
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    toast("Deleted " + f.name + ".");
+    reload();
+  } });
+  return menuButton("more", "Actions for " + f.name, items);
+}
+
+// libTable draws the Library's file metadata and actions in a collection table.
+function libTable(files, opts) {
   const cols = [
     { label: "Name", cls: "main", cell: (f) => [
       f.author === "agent" ? [f.name + " ", pill("Added by agent", "")] : f.name,
@@ -213,7 +204,7 @@ function libTable(files, opts) {
     { label: "Status", cell: (f) => { const st = libStatus(f); return h("span", { title: st[2] || null }, pill(st[1], st[0]), st[2] ? h("span", { class: "sr-only" }, ". " + st[2]) : null); } },
     { label: "Size", cls: "num", cell: (f) => libSize(f.size) },
     { label: "Used in", cell: (f) => libTags(f) },
-    { label: "Actions", cls: "actions", cell: (f) => menuOf(f) },
+    { label: "Actions", cls: "actions", cell: (f) => libFileMenu(f, opts.reload) },
   ];
   return dataTable(cols, files, { caption: "Library files" });
 }
