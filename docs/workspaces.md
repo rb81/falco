@@ -37,10 +37,10 @@ checks.
   timer fire — opens a **fresh chat** in the Back Office holding an event
   message and wakes the agent (see [channels](channels.md) and
   [timers](timers.md)); new trigger sources wire in through the same pathway. A fresh chat
-  per trigger bounds the context at what the task needs. A reminder fire carries
-  its text, a late timer's review offer gets its own chat (the timer links to
-  that chat, keeping it connected while the timer lives), and a scheduled
-  action's outcome is recorded in its own chat. An accepted inbound message is
+  per trigger bounds the context at what the task needs. A reminder carries
+  its text and, if delayed, a note asking the agent whether to act. A missed
+  scheduled action has its own review chat, linked from the timer, and an
+  executed action can have an outcome chat. An accepted inbound message is
   linked to its chat through `channel_messages.conversation_id`, so the message
   log can find the chat and the prune sweeper below sees the connection.
 - The chat list shows Back Office working chats (event-only chats) inside the

@@ -296,9 +296,9 @@ func TestModelManagesTimers(t *testing.T) {
 	}
 }
 
-// TestModelReviewsLateTimer checks the model can run or discard a timer that
-// is waiting for review through the timer_run and timer_discard tools.
-func TestModelReviewsLateTimer(t *testing.T) {
+// TestModelReviewsLegacyReminder checks that existing reminder offers still
+// work with timer_run and timer_discard without opening another chat.
+func TestModelReviewsLegacyReminder(t *testing.T) {
 	ctx := context.Background()
 	calls := 0
 	var runID, dropID int64
@@ -337,7 +337,7 @@ func TestModelReviewsLateTimer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Put the timer in review as a late sweep would have offered it.
+		// Simulate a reminder offer saved before direct delivery.
 		if _, err := db.ExecContext(ctx, `UPDATE timers SET status='review', run_at=? WHERE id=?`,
 			time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), tm.ID); err != nil {
 			t.Fatal(err)

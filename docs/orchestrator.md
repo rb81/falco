@@ -117,7 +117,7 @@ before its final answer.
 | `schedule_send` | `account_id`, typed `recipients`, `body`, optional `subject`, `attachments`, `title`, `time_zone` and `fold`, and required `local_time`; one-shot fixed channel send |
 | `timer_list` | `limit` |
 | `timer_cancel` | `id` |
-| `timer_run` | `id`; runs a timer waiting for review (it came due while Falco could not run it) now — a repeat runs its most recent missed occurrence and continues with its next future occurrence (see [timers](timers.md)) |
+| `timer_run` | `id`; runs a scheduled action waiting for review now. A repeat runs its most recent missed occurrence and keeps its next future occurrence. Only legacy reminder review offers use this tool to fetch their text (see [timers](timers.md)). |
 | `timer_discard` | `id`; discards a timer waiting for review instead of running it — a one-shot is marked missed, a repeat drops its missed occurrences and continues |
 | `list_messages` | `limit` (1 to 50, default 20); recent received mail across every readable account, newest first; accepted mail only, never quarantined (see [channels](channels.md#receiving)) |
 | `get_message` | `id`; one received message by id, only when its account is readable by the agent; text is untrusted data |

@@ -32,11 +32,9 @@ timers retain empty local-time metadata and their existing time tolerance.
 - At most 100 pending timers; at most 366 days ahead; arguments up to 64 KiB;
   repeats at least every 5 minutes.
 - A timer runs only after an atomic claim, so it never runs twice at once.
-- A timer late by more than the grace period is never run late at a surprising
-  time: within 30 days it waits in `review` for the agent's decision, offered
-  in a fresh Back Office chat whether or not its originating chat still exists
-  (see below); beyond that window it is discarded as before — a one-shot is
-  `missed`, a repeat skips to its next occurrence.
+- After the grace period, a reminder still arrives with its text and a delay
+  notice; a scheduled action waits in `review` instead of executing late.
+  Beyond 30 days a one-shot is `missed` and a repeat skips to its next occurrence.
 - The idempotency key is `timer-<id>-<run time>`, so a retry cannot send twice.
 - A timer left `running` by a stopped process becomes `uncertain` and is not
   retried.
@@ -51,28 +49,27 @@ timers retain empty local-time metadata and their existing time tolerance.
 ## What a fire opens
 
 The trigger pathway (see [workspaces](workspaces.md)) opens a fresh Back Office
-chat and wakes the agent for an on-time reminder, a late review offer, a
-scheduled action outcome or a timer problem. Reviewing a reminder does not
-open another chat. Scheduled actions are a standing order — they still execute directly
-at fire time with all the adapter's checks; only the record of what happened
-moves into the chat, so the agent can react, for example to report a failure.
+chat and wakes the agent for a reminder, a missed scheduled action's review
+offer, a scheduled action outcome or a timer problem. A scheduled action is a
+standing order: at its due time it executes directly with the adapter's checks,
+without an approval chat. An outcome chat records what happened so the agent
+can react, for example to report a failure.
 
 ## Late timers and review
 
-When the machine was asleep or Falco was stopped, timers come due unrun. The
-sweep never runs them late: within 30 days it moves each to `review` and offers
-it in a fresh Back Office chat — the status change and the chat commit in one
-transaction, so a restart never leaves one without the other. The chat's event
-names the timer and its due time and tells the agent to use `timer_run` or
-`timer_discard`, and the waker runs the agent there. The offer no longer depends
-on the originating chat: the timer is linked to the offer chat instead, which
-keeps that chat connected to a surviving object while the timer lives. Beyond
-the 30-day window the timer is discarded as before — a one-shot is `missed`, a
-repeat skips to its next occurrence.
+If Falco could not process a reminder on time, the Back Office receives one
+event with the reminder text, its missed due time and a note asking the agent
+to decide whether it still needs action. The agent can decide and act in that
+chat, with no `timer_run` call. The event and the timer's completion or next
+due time commit together. If the chat cannot be created, a later sweep retries.
 
-- `timer_run` returns a reminder's text in the reviewing chat, without starting
-  a second working chat. For scheduled actions it executes the timer now, with
-  the normal claim, idempotency key and outcome recording. A repeating timer
+A missed scheduled action instead moves to `review` and opens a fresh Back
+Office chat in the same transaction. The event names the action and its due
+time and gives the agent two choices. The timer links to that chat rather
+than depending on its originating chat.
+
+- `timer_run` executes the action now, with the normal claim, idempotency key
+  and outcome recording. A repeating timer
   handles its most recent elapsed
   occurrence as of the decision — so occurrences that elapsed while the timer
   waited are covered by that one decision — and then continues with its next
@@ -81,17 +78,20 @@ repeat skips to its next occurrence.
   `pending` at its next future occurrence. A tracked occurrence records its
   `missed` outcome like any other.
 
-Only the most recent elapsed occurrence of a repeat is ever offered; earlier
-ones are discarded when the timer is offered, and the 30-day window is
-measured against the offered occurrence. An occurrence more than 30 days late
-is discarded as before with no offer chat. If the offer chat cannot be created
-the offer waits for the next sweep. A timer in `review` survives restarts. If
-its offer chat is deleted, a later sweep opens a replacement without running
-the timer or changing its offered occurrence. The timer is listed by
+Only the most recent elapsed occurrence of a repeat is delivered or offered;
+the 30-day window is measured against that occurrence. If the offer chat
+cannot be created, the offer waits for the next sweep. A scheduled action in
+`review` survives restarts. If its offer chat is deleted, a later sweep opens
+a replacement without executing the action or changing its offered occurrence.
+The timer is listed by
 `timer_list` and shows on the Timers page as Waiting for review. The agent
 resolves it with `timer_run` or `timer_discard`; the owner can also cancel it
 there. The owner can hard-delete any timer that is not running from the Timers
 page; the agent and workers only ever cancel (archive) them.
+
+Reminder offers saved by older versions still work: `timer_run` returns their
+text in the existing chat. If that chat is gone, Falco delivers the reminder
+as a single delayed event instead of opening another review offer.
 
 ## Scheduled channel sends
 

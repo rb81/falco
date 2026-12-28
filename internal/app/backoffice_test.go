@@ -456,11 +456,9 @@ func TestTimerFireOpensBackOfficeChat(t *testing.T) {
 	}
 }
 
-// TestLateTimerOfferOpensBackOfficeChat checks a timer that came due while
-// Falco could not run it is offered for review in a fresh Back Office chat —
-// even when its originating chat is gone — and that the timer links to that
-// chat, keeping it connected while the timer lives.
-func TestLateTimerOfferOpensBackOfficeChat(t *testing.T) {
+// TestLateReminderOpensBackOfficeChat checks that a delayed reminder arrives
+// in one event without a review offer, even when its originating chat is gone.
+func TestLateReminderOpensBackOfficeChat(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
 	s.c.login(true)
@@ -479,32 +477,22 @@ func TestLateTimerOfferOpensBackOfficeChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.app.timers.Kick()
-	eventually(t, "the late offer", func() bool {
+	eventually(t, "the delayed reminder", func() bool {
 		got, err := s.app.timers.Get(ctx, tm.ID)
-		return err == nil && got.Status == timers.StatusReview
+		return err == nil && got.Status == timers.StatusDone
 	})
-	got, err := s.app.timers.Get(ctx, tm.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The timer is linked to a fresh Back Office chat holding the offer.
-	var workspace, title string
-	if err := s.app.DB.QueryRow(`SELECT COALESCE(workspace_id, ''), title FROM conversations WHERE id = ?`, got.ConversationID).Scan(&workspace, &title); err != nil {
-		t.Fatalf("offer chat: %v", err)
-	}
-	if workspace != boID || title != "Timer review: Standup" {
-		t.Fatalf("offer chat workspace %q title %q", workspace, title)
+	var chat, title string
+	if err := s.app.DB.QueryRow(`SELECT id, title FROM conversations WHERE workspace_id = ?`, boID).Scan(&chat, &title); err != nil || title != "Reminder: Standup" {
+		t.Fatalf("delayed reminder chat title = %q, %v", title, err)
 	}
 	var events int
-	if err := s.app.DB.QueryRow(`SELECT count(*) FROM inbox_messages WHERE conversation_id = ? AND event = 1 AND content LIKE '%timer_run%'`, got.ConversationID).Scan(&events); err != nil || events != 1 {
-		t.Fatalf("offer event: %d %v", events, err)
-	}
-	result, err := s.app.timers.RunReview(ctx, tm.ID)
-	if err != nil || result.Status != timers.StatusDone || !strings.Contains(string(result.Args), "stand up") {
-		t.Fatalf("reviewed reminder: %+v, %v", result, err)
+	var text string
+	if err := s.app.DB.QueryRow(`SELECT count(*), COALESCE(MAX(content), '') FROM inbox_messages WHERE conversation_id = ? AND event = 1`, chat).Scan(&events, &text); err != nil ||
+		events != 1 || !strings.Contains(text, "was delayed") || !strings.Contains(text, "Standup: stand up") || strings.Contains(text, "timer_run") {
+		t.Fatalf("delayed reminder events = %d, text = %q, %v", events, text, err)
 	}
 	var chats int
 	if err := s.app.DB.QueryRow(`SELECT count(*) FROM conversations WHERE workspace_id = ?`, boID).Scan(&chats); err != nil || chats != 1 {
-		t.Fatalf("review opened another working chat: %d, %v", chats, err)
+		t.Fatalf("Back Office chats = %d, %v", chats, err)
 	}
 }

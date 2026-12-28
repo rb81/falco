@@ -668,16 +668,22 @@ func (s *Service) fireDue(ctx context.Context) bool {
 		if len(due) == 0 {
 			return true
 		}
+		ready := true
+		// Try the whole batch, but wait before retrying failed triggers.
 		for _, t := range due {
 			if !s.fire(ctx, t) {
-				return false
+				ready = false
 			}
+		}
+		if !ready {
+			return false
 		}
 	}
 	return true
 }
 
-// recoverReviews reopens offers whose chats are gone, keeping them in review.
+// recoverReviews reopens offers whose chats are gone. A detached reminder
+// from an older version is delivered with its text instead of another offer.
 // A failed offer waits for another sweep without blocking due timers.
 func (s *Service) recoverReviews(ctx context.Context) {
 	if s.opts.Trigger == nil {
@@ -706,7 +712,12 @@ func (s *Service) recoverReviews(ctx context.Context) {
 	now := s.opts.Now()
 	for _, t := range detached {
 		occurrence, err := time.Parse(time.RFC3339, t.RunAt)
-		if err == nil {
+		if err == nil && t.InstanceID == "" {
+			if t.EverySeconds > 0 {
+				occurrence = lastOccurrence(t, now)
+			}
+			s.deliverReminder(ctx, t, now, occurrence)
+		} else if err == nil {
 			s.offerLate(ctx, t, now, occurrence)
 		}
 	}
@@ -720,6 +731,9 @@ func (s *Service) fire(ctx context.Context, t Timer) bool {
 	if now.Sub(runAt) > s.opts.Grace {
 		return s.late(ctx, t, now)
 	}
+	if t.InstanceID == "" {
+		return s.deliverReminder(ctx, t, now, time.Time{})
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE timers SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(now), t.ID, t.RunAt)
 	if err != nil {
 		return false
@@ -731,11 +745,10 @@ func (s *Service) fire(ctx context.Context, t Timer) bool {
 	return true
 }
 
-// late handles a timer past the grace period. Within MaxLate the timer is
-// offered for review in a fresh Back Office chat instead of running at a
-// surprising time, whether or not its originating chat still exists.
-// Otherwise it is discarded as before: a one-shot is marked missed, a repeat
-// skips to its next occurrence.
+// late delivers a delayed reminder or offers a scheduled action for review
+// instead of executing that action at a surprising time.
+// Beyond MaxLate a one-shot is marked missed and a repeat skips to its next
+// occurrence.
 func (s *Service) late(ctx context.Context, t Timer, now time.Time) bool {
 	runAt, _ := time.Parse(time.RFC3339, t.RunAt)
 	// A repeat offers its most recent elapsed occurrence, and the lateness
@@ -746,6 +759,9 @@ func (s *Service) late(ctx context.Context, t Timer, now time.Time) bool {
 	}
 	if now.Sub(occurrence) > MaxLate {
 		return s.discardLate(ctx, t, now)
+	}
+	if t.InstanceID == "" {
+		return s.deliverReminder(ctx, t, now, occurrence)
 	}
 	return s.offerLate(ctx, t, now, occurrence)
 }
@@ -824,25 +840,19 @@ func (s *Service) offerLate(ctx context.Context, t Timer, now time.Time, occurre
 // title was validated at creation; no adapter or provider text is included.
 func reviewNote(t Timer, occurrence time.Time) string {
 	due := occurrence.UTC().Format(time.RFC3339)
-	reminder := ""
-	if t.InstanceID == "" {
-		reminder = " For a reminder, timer_run returns the reminder text in this chat; use that text for any message to the user, not a separate review report."
-	}
 	if t.EverySeconds > 0 {
-		return fmt.Sprintf("[Timer] %q (timer %d) came due while Falco could not run it and repeats; earlier missed occurrences were discarded. The occurrence offered for review was due at %s. Use timer_run to run the most recent missed occurrence now, or timer_discard to drop it; the next occurrence stays scheduled either way. See Timers.%s", t.Title, t.ID, due, reminder)
+		return fmt.Sprintf("[Timer] %q (timer %d) came due while Falco could not run it and repeats; earlier missed occurrences were discarded. The occurrence offered for review was due at %s. Use timer_run to run the most recent missed occurrence now, or timer_discard to drop it; the next occurrence stays scheduled either way. See Timers.", t.Title, t.ID, due)
 	}
-	return fmt.Sprintf("[Timer] %q (timer %d) came due at %s while Falco could not run it. It is waiting for review: use timer_run to run it now, or timer_discard to drop it. See Timers.%s", t.Title, t.ID, due, reminder)
+	return fmt.Sprintf("[Timer] %q (timer %d) came due at %s while Falco could not run it. It is waiting for review: use timer_run to run it now, or timer_discard to drop it. See Timers.", t.Title, t.ID, due)
 }
 
-// runClaimed runs a timer already claimed as running: it performs the reminder
-// or plugin operation, records the outcome and schedules the next occurrence of
-// a repeating timer. The outcome is recorded even if shutdown cancels ctx.
+// runClaimed performs an adapter operation already claimed as running,
+// records the outcome and schedules the next occurrence of a repeating timer.
+// The outcome is recorded even if shutdown cancels ctx.
 func (s *Service) runClaimed(ctx context.Context, t Timer) {
 	rec := context.WithoutCancel(ctx)
 	var runErr error
-	if t.InstanceID == "" {
-		runErr = s.remind(ctx, t)
-	} else if s.perf == nil {
+	if s.perf == nil {
 		runErr = errors.New("no adapter can run scheduled operations")
 	} else {
 		runCtx := context.WithValue(ctx, occurrenceKey{}, Occurrence{ID: t.ID, RunAt: t.RunAt})
@@ -900,9 +910,9 @@ func (s *Service) runClaimed(ctx context.Context, t Timer) {
 // RunReview runs a timer that is waiting for review: the agent decided to
 // execute it. A repeating timer runs its most recent elapsed occurrence as of
 // now, whenever the agent decides, and then continues with its next future
-// occurrence. Reminders return their text in Args to the caller instead of
-// opening another chat. It returns the timer after the run. ErrNotFound and
-// ErrNotInReview only describe a timer that was not claimed.
+// occurrence. Legacy reminders already offered for review return their text in
+// Args without opening another chat. It returns the timer after the run.
+// ErrNotFound and ErrNotInReview only describe a timer that was not claimed.
 func (s *Service) RunReview(ctx context.Context, id int64) (Timer, error) {
 	now := s.opts.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1022,34 +1032,46 @@ func (s *Service) DiscardReview(ctx context.Context, id int64) error {
 	return s.deliverOutcomes(ctx)
 }
 
-// remind delivers a reminder by opening a fresh Back Office chat that carries
-// its text, and waking the agent there.
-func (s *Service) remind(ctx context.Context, t Timer) error {
+// deliverReminder commits the reminder event and timer state together. A late
+// reminder carries the delay and its text in one event, with no second step.
+func (s *Service) deliverReminder(ctx context.Context, t Timer, now, delayedAt time.Time) bool {
 	var a struct {
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal(t.Args, &a); err != nil {
-		return err
+	if err := json.Unmarshal(t.Args, &a); err != nil || s.opts.Trigger == nil {
+		return false
 	}
-	if s.opts.Trigger == nil {
-		return errors.New("reminders are not connected to a chat")
+	status, next := StatusDone, t.RunAt
+	if t.EverySeconds > 0 {
+		status, next = StatusPending, stamp(nextOccurrence(t, now))
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false
 	}
 	defer tx.Rollback()
-	chat, err := s.opts.Trigger(ctx, tx, reminderTitle(t), fmt.Sprintf("[Reminder] %s: %s", t.Title, a.Text))
+	res, err := tx.ExecContext(ctx, `UPDATE timers SET status=?, run_at=?, attempts=attempts+1, detail='', updated_at=?
+		WHERE id=? AND status=? AND run_at=? AND (status <> 'review' OR
+		NOT EXISTS (SELECT 1 FROM conversations WHERE id = timers.conversation_id))`,
+		status, next, stamp(now), t.ID, t.Status, t.RunAt)
 	if err != nil {
-		return err
+		return false
 	}
-	if err := tx.Commit(); err != nil {
-		return err
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return err == nil
+	}
+	text := fmt.Sprintf("[Reminder] %s: %s", t.Title, a.Text)
+	if !delayedAt.IsZero() {
+		text = fmt.Sprintf("[Reminder] This reminder was delayed because Falco could not process it at %s. Decide whether it still needs action before proceeding.\n%s: %s", stamp(delayedAt), t.Title, a.Text)
+	}
+	chat, err := s.opts.Trigger(ctx, tx, reminderTitle(t), text)
+	if err != nil || tx.Commit() != nil {
+		return false
 	}
 	if s.opts.Wake != nil {
 		s.opts.Wake(chat)
 	}
-	return nil
+	return true
 }
 
 // tell reports a timer problem by opening a fresh Back Office chat, if
