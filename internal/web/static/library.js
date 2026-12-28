@@ -32,10 +32,11 @@ const LIB_PAGE = 100;
 // LIB_ACCEPT lists the file types the picker offers; the server decides by content.
 const LIB_ACCEPT = ".pdf,.txt,.md,.csv,.docx,.xlsx,.pptx,.odt,.ods,.odp,.png,.jpg,.jpeg,.gif,.webp,.wav,.ogg,.flac,.mp3,.m4a,.aac";
 
-// libViewable reports whether the file can be opened inline (View): documents
-// with text and media, whose bytes the server checks before serving them.
-function libViewable(f) {
-  return f.format === "pdf" || f.format === "text" || f.format.startsWith("image/") || f.format.startsWith("audio/");
+// libPreviewAction names what a user can do with an inline file.
+function libPreviewAction(f) {
+  if (f.format.startsWith("audio/")) return "Play";
+  if (f.format === "pdf" || f.format === "text" || f.format.startsWith("image/")) return "View";
+  return "";
 }
 
 // libSize writes a byte count in plain words.
@@ -139,8 +140,9 @@ function libTable(files, opts) {
   // file's content, the rest act on the file itself; Delete is the danger item.
   const menuOf = (f) => {
     const items = [];
-    if (libViewable(f)) {
-      items.push({ label: "View", onclick: () => window.open("/api/library/" + f.id + "/content?view=1", "_blank", "noopener,noreferrer") });
+    const preview = libPreviewAction(f);
+    if (preview) {
+      items.push({ label: preview, onclick: () => window.open("/api/library/" + f.id + "/content?view=1", "_blank", "noopener,noreferrer") });
     }
     items.push({ label: "Download", onclick: () => {
       const a = h("a", { href: "/api/library/" + f.id + "/content", download: f.name });

@@ -118,16 +118,15 @@ func (s *Server) saveArtifactToLibrary(w http.ResponseWriter, r *http.Request) {
 	s.json(w, status, map[string]any{"file": s.toLibraryJSON(up.File), "duplicate": up.Duplicate})
 }
 
-// listConversationArtifacts lists the artifacts made by workers that were
-// started from a conversation. The chat view shows a media marker in a reply
-// only when its ID is in this list.
+// listConversationArtifacts lists the chat's displayable artifacts, including
+// those made in the direct origin of a delivered Back Office message.
 func (s *Server) listConversationArtifacts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if s.d.Artifacts == nil || !idPattern.MatchString(id) {
 		s.json(w, http.StatusOK, map[string]any{"artifacts": []artifactJSON{}})
 		return
 	}
-	list, err := s.d.Artifacts.ForConversation(r.Context(), id)
+	list, err := s.d.Artifacts.ForConversationDisplay(r.Context(), id)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list artifacts")
 		return

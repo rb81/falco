@@ -360,10 +360,14 @@ interface alone does not establish or enforce an endpoint grant.
   `turn_end`, `error`). The stream is read with `fetch` so the headers can be sent.
   Sending while the agent is busy queues the message (interruption). Worker
   completions wait for the current reply to finish and arrive on the next run.
+  `POST conversations/{id}/continue` queues a continuation event after a failed
+  or limit-hit run, without sending a user message or moving a Back Office chat.
+  It returns 202 on acceptance or 409 if the chat is no longer waiting or
+  already has a message queued.
 - Notifications: `GET notifications` (newest 200 and `unread`), `POST
   notifications/{id}/read`, `POST notifications/read-all`, `DELETE
   notifications/{id}`, `DELETE notifications`, `POST conversations/{id}/seen`.
-  Triggers in the database write one when a task finishes, fails or hits a
+  Outside Back Office, triggers in the database write one when a task finishes, fails or hits a
   limit, and when the agent finishes a reply — but a run that ended with the
   quiet NO_REPLY sentinel said nothing visible, so it rings no bell (a run
   that failed or needs review still does); the app writes one directly when

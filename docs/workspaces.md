@@ -51,6 +51,9 @@ checks.
   global list (no workspace) — the only sanctioned way out of the workspace,
   since hand moves are refused in both directions. Promoted chats are kept
   and never pruned. The reply, attachment links and promotion commit together.
+  **Continue** records a run event instead of sending a user message, so it
+  leaves the chat in Back Office. Automatic run and worker updates in Back
+  Office stay out of the bell; check the working chat or Tasks for their status.
 - **Mail trash cascade**: moving an inbound message to the Trash from the
   Mailbox (see [channels](channels.md)) deletes its linked Back Office chat
   when that chat is unpublished — still in this workspace, no user message,
@@ -72,6 +75,8 @@ checks.
   data, not message text; follow-ups can read it using the stored origin
   reference rather than searching by guesswork. While the user chat exists,
   the origin reference keeps the working chat connected for the prune sweeper.
+  Artifact markers in the delivered message can display media from that direct
+  origin as long as the original artifact still exists.
 - **Hiding**: the Back Office gear in the sidebar opens **Hide the Back Office
   workspace**. Hiding only removes it from the list; its chats keep running.
   Use **Settings > Agent > Show the Back Office workspace** to show it again.

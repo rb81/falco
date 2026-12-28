@@ -26,7 +26,7 @@ import (
 const SQLTrimSpaceChars = `char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)`
 
 // NotifyAgentRepliedTrigger is the bell's reply trigger: one notification when
-// a run leaves the running state and either needs attention (it did not end
+// a run outside Back Office leaves the running state and either needs attention (it did not end
 // idle with outcome completed) or produced a visible reply — its newest
 // assistant turn is neither blank nor the NO_REPLY sentinel after trimming.
 // The definition lives here so the database migrations and the web
@@ -34,6 +34,10 @@ const SQLTrimSpaceChars = `char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,819
 // creates the notifications table it writes to.
 const NotifyAgentRepliedTrigger = `CREATE TRIGGER IF NOT EXISTS notify_agent_replied AFTER UPDATE OF state ON conversation_runs
 WHEN old.state = 'running' AND new.state <> 'running'
+AND NOT EXISTS (
+	SELECT 1 FROM conversations c JOIN workspaces w ON w.id = c.workspace_id
+	WHERE c.id = new.conversation_id AND w.system = 1
+)
 AND (
 	new.state <> 'idle' OR new.outcome <> 'completed'
 	OR COALESCE((SELECT trim(t.content, ` + SQLTrimSpaceChars + `) FROM conversation_turns t

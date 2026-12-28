@@ -4,6 +4,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -45,8 +46,47 @@ func artifactServer(t *testing.T) (*Server, string, []byte) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{d: Deps{Artifacts: artifacts.NewStore(db)}}
+	s := &Server{d: Deps{DB: db, Artifacts: artifacts.NewStore(db)}}
 	return s, prep[0].Meta.ID, png
+}
+
+// TestDeliveredBackOfficeArtifacts checks that a message can show its direct
+// origin's media without opening up unrelated or indirectly linked chats.
+func TestDeliveredBackOfficeArtifacts(t *testing.T) {
+	s, artifactID, _ := artifactServer(t)
+	origin := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	delivered := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	other := "cccccccccccccccccccccccccccccccc"
+	indirect := "dddddddddddddddddddddddddddddddd"
+	for _, args := range [][]any{{origin, nil, ""}, {delivered, origin, "back_office"}, {other, nil, ""}, {indirect, delivered, "back_office"}} {
+		if _, err := s.d.DB.Exec(`INSERT INTO conversations(id, created_at, origin_chat_id, automated_source) VALUES (?, 'now', ?, ?)`, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := s.d.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys = OFF`); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	_, err = conn.ExecContext(context.Background(), `INSERT INTO worker_origins(worker_id, conversation_id) VALUES ('w1', ?)`, origin)
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for chat, want := range map[string]int{origin: 1, delivered: 1, other: 0, indirect: 0} {
+		r := httptest.NewRequest("GET", "/api/conversations/"+chat+"/artifacts", nil)
+		r.SetPathValue("id", chat)
+		w := httptest.NewRecorder()
+		s.listConversationArtifacts(w, r)
+		var got struct{ Artifacts []artifactJSON }
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || len(got.Artifacts) != want ||
+			(want == 1 && got.Artifacts[0].ID != artifactID) {
+			t.Errorf("list for %s: %d %s (wanted %d artifacts)", chat, w.Code, w.Body, want)
+		}
+	}
 }
 
 // TestGetArtifactHeaders checks the stored type, nosniff, the strict policy and the body.

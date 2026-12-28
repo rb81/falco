@@ -49,6 +49,7 @@ function setRailGroup(head, list, open) {
 // setTop fills the top bar: a title, optional action buttons and an optional status.
 function setTop(title, actions, state) {
   $("view-title").textContent = title;
+  $("view-title").title = title;
   fill($("top-actions"), actions || []);
   fill($("top-state"), state || null);
   if (title) document.title = title + " · Falco";
@@ -393,7 +394,10 @@ const Activity = {
     this.byChat = r.data.active_by_chat || {};
     const pill = $("bg-pill");
     pill.hidden = this.total === 0;
-    pill.replaceChildren(statusLight("busy", this.total === 1 ? "1 task working" : this.total + " tasks working"));
+    const activityLabel = this.total === 1 ? "1 task working" : this.total + " tasks working";
+    pill.title = activityLabel;
+    pill.setAttribute("aria-label", activityLabel + ". Open Tasks");
+    pill.replaceChildren(icon("tasks"), h("span", { "aria-hidden": "true" }, String(this.total)));
     const link = document.querySelector('#rail-links a[data-id="tasks"]');
     if (link) {
       link.querySelector(".nav-count")?.remove();

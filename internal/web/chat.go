@@ -44,6 +44,7 @@ func (s *Server) chatRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/conversations", s.newConversation)
 	m.HandleFunc("GET /api/conversations/{id}/messages", s.getMessages)
 	m.HandleFunc("POST /api/conversations/{id}/messages", s.postMessage)
+	m.HandleFunc("POST /api/conversations/{id}/continue", s.continueRun)
 	m.HandleFunc("POST /api/conversations/{id}/resolve", s.resolve)
 	m.HandleFunc("GET /api/conversations/{id}/stream", s.stream)
 	m.HandleFunc("POST /api/conversations/{id}/stop", s.stopRun)
@@ -451,6 +452,50 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		s.d.Waker.Wake(id)
 	}
 	s.json(w, http.StatusAccepted, map[string]int64{"id": msgID})
+}
+
+// continueRun queues an event rather than a user reply, so retrying does
+// not promote a working chat or send anything from the composer's draft.
+func (s *Server) continueRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.convID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.d.DB.BeginTx(ctx, nil)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not continue the conversation")
+		return
+	}
+	defer tx.Rollback()
+	// Take the write lock before checking state, so two requests cannot both
+	// enqueue a note or race the waker claiming the conversation.
+	res, err := tx.ExecContext(ctx, `UPDATE conversation_runs SET owner = owner
+		WHERE conversation_id = ? AND state = 'idle' AND outcome IN ('failed', 'limit_reached')
+		AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE conversation_id = ? AND delivered = 0)`, id, id)
+	if err == nil {
+		var count int64
+		count, err = res.RowsAffected()
+		if err == nil && count == 0 {
+			s.fail(w, http.StatusConflict, "the conversation is no longer waiting to continue")
+			return
+		}
+	}
+	if err == nil {
+		_, err = inbox.SendEventTx(ctx, tx, id, "The user chose to continue the current task from where the previous run stopped.")
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not continue the conversation")
+		return
+	}
+	s.d.Hub.ClearError(id)
+	if s.d.Waker != nil {
+		s.d.Waker.Wake(id)
+	}
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // autoTitle asks for an automatic title when the chat has none yet.

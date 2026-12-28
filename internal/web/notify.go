@@ -5,9 +5,8 @@
 // which part of Falco finished the work and in the same transaction as the
 // change itself — except the message_user delivery, which the app writes
 // directly because no run ends there. The browser only reads, marks and
-// deletes them. The reply trigger's definition lives in internal/storage
-// (NotifyAgentRepliedTrigger) so the schema v89 migration and this start-up
-// schema install exactly the same trigger on old and new databases.
+// deletes them. The trigger definitions live in internal/storage so upgrades
+// and this start-up schema install the same triggers.
 package web
 
 import (
@@ -22,10 +21,7 @@ import (
 // maxNotifications is how many notifications are kept; older ones are removed.
 const maxNotifications = 200
 
-// uiStateSchema creates the tables and the worker trigger on first start.
-// Everything is "IF NOT EXISTS", so running it again is harmless. The reply
-// trigger is appended from storage.NotifyAgentRepliedTrigger, the definition
-// the schema v89 migration installs on existing databases.
+// uiStateSchema creates the tables and shared triggers on first start.
 const uiStateSchema = `
 CREATE TABLE IF NOT EXISTS notifications (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,20 +37,7 @@ CREATE TABLE IF NOT EXISTS conversation_seen (
 	conversation_id TEXT PRIMARY KEY,
 	turn_id INTEGER NOT NULL DEFAULT 0
 );
-CREATE TRIGGER IF NOT EXISTS notify_worker_done AFTER UPDATE OF status ON workers
-WHEN new.status IN ('completed', 'failed', 'limit_reached') AND old.status <> new.status
-BEGIN
-	INSERT INTO notifications(kind, title, body, link, conversation_id, created_at)
-	VALUES (
-		CASE new.status WHEN 'completed' THEN 'task_done' WHEN 'limit_reached' THEN 'task_limit' ELSE 'task_failed' END,
-		CASE new.status WHEN 'completed' THEN 'A worker is back with results'
-			WHEN 'limit_reached' THEN 'A worker ran out of room' ELSE 'A worker hit a snag' END,
-		substr(new.goal, 1, 120),
-		'#/tasks/' || new.id,
-		COALESCE((SELECT conversation_id FROM worker_origins WHERE worker_id = new.id), ''),
-		strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
-END;
-` + storage.NotifyAgentRepliedTrigger
+` + storage.NotifyWorkerDoneTrigger + "\n" + storage.NotifyAgentRepliedTrigger
 
 // initUIState creates the notification and seen-marker storage. When the seen
 // table is new, existing conversations are marked as seen so an upgrade does

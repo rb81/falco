@@ -87,6 +87,17 @@ w.api = async (method, url, body) => {
   check(!item(rows[1], "View") && item(rows[1], "Download"), "Office files download without an inline preview");
   check(item(rows[0], "Delete") && !item(rows[0], "Try again"), "a ready file has Delete but no retry");
   check(item(rows[1], "Try again"), "a failed file has Try again");
+  const media = new vm.Script(`libTable([
+    { id: "audio", name: "Voice note", format: "audio/wav", status: "ready", size: 1024, workspaces: [] },
+    { id: "image", name: "Photo", format: "image/png", status: "ready", size: 1024, workspaces: [] }
+  ], {fixed: true})`).runInContext(ctx);
+  root.append(media);
+  const mediaRows = media.querySelectorAll("tbody tr");
+  check(!item(mediaRows[0], "View") && item(mediaRows[0], "Play"), "voice notes offer Play, not View");
+  item(mediaRows[0], "Play").click();
+  check(opened.at(-1) === "/api/library/audio/content?view=1", "Play opens the inline audio player");
+  check(item(mediaRows[1], "View") && !item(mediaRows[1], "Play"), "images still offer View");
+  media.remove();
   check(root.querySelector(".dropzone") && root.querySelector('input[type="file"]'), "drop zone and file picker exist");
   check(root.textContent.includes("or use Add files above"), "the drop zone points at the Add files button");
   check(root.querySelector('[role="search"]'), "search form exists");

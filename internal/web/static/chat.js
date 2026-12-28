@@ -86,8 +86,11 @@ async function chatView(root, convId) {
     heading.textContent = title;
     setTop(title, S.id ? chatActions(pilotOn) : [],
       h("div", { class: "top-state-row" },
-        ws ? pill(ws) : null,
-        S.run.state === "running" ? statusLight("busy", "Working") : S.run.state === "uncertain" ? statusLight("warn", "Needs your review") : null,
+        ws ? h("span", { class: "pill top-workspace", title: ws }, ws) : null,
+        S.run.state === "running" ? h("span", { class: "top-busy", title: "Working", role: "img", "aria-label": "Working" },
+          ...Array.from({ length: 3 }, () => h("span", { class: "dot", "aria-hidden": "true" }))) :
+          S.run.state === "uncertain" ? h("span", { class: "top-review", title: "Needs your review", role: "img", "aria-label": "Needs your review" },
+            icon("alert")) : null,
         meter ? usageMeter(meter) : null));
   }
 
@@ -159,10 +162,12 @@ async function chatView(root, convId) {
   // full" is added at 90% so the warning never depends on colour.
   function usageMeter(m) {
     const bar = h("span", {});
+    const label = m.label + (m.level === "bad" ? " (nearly full)" : "");
     bar.style.width = (m.pct || 0) + "%"; // set through the style API; the CSP forbids style attributes
-    return h("button", { type: "button", class: "meter meter-" + m.level, onclick: showUsage, "aria-label": "Usage: " + m.label + ". Open details" },
+    return h("button", { type: "button", class: "meter meter-" + m.level, onclick: showUsage, title: label, "aria-label": "Usage: " + label + ". Open details" },
+      h("span", { class: "meter-symbol", "aria-hidden": "true" }, icon(m.level === "bad" ? "alert" : "chart")),
       m.pct === null ? null : h("span", { class: "meter-bar", "aria-hidden": "true" }, bar),
-      h("span", { class: "meter-text" }, m.label + (m.level === "bad" ? " (nearly full)" : "")));
+      h("span", { class: "meter-text" }, label));
   }
 
   // showUsage explains the figures: one table row per model, then what each
@@ -598,9 +603,11 @@ async function chatView(root, convId) {
   // forward. Its buttons are small and right-aligned inside the notice.
   function problemNotice(text) {
     const e = explain(text);
+    const canContinue = S.run.outcome === "limit_reached" || e.limit ||
+      (S.run.outcome === "failed" && Workspaces.inSystem(S.id));
     const actions = h("div", { class: "row end" },
       lastUserId() ? button("Try again", () => retryLast(), "small") : null,
-      e.limit ? button("Continue", () => sendText("Please continue."), "small primary") : null);
+      canContinue ? button("Continue", continueRun, "small primary") : null);
     return h("div", { class: "notice bad", role: "alert" }, h("div", {}, h("strong", {}, e.title), h("p", {}, e.body),
       text ? h("details", { class: "hint" }, h("summary", {}, "Technical detail"), h("pre", {}, text)) : null), actions);
   }
@@ -836,6 +843,14 @@ async function chatView(root, convId) {
   async function send() {
     const text = box.value;
     if (await sendText(text)) { box.value = ""; autosize(); box.focus(); }
+  }
+
+  // continueRun restarts this chat without sending its draft as a user message.
+  async function continueRun(e) {
+    const trigger = e.currentTarget;
+    trigger.disabled = true;
+    const r = await api("POST", "/api/conversations/" + S.id + "/continue");
+    if (!r.ok) { trigger.disabled = false; problem(errMsg(r)); }
   }
 
   // stop asks the server to end the reply in progress.

@@ -216,6 +216,39 @@ func TestBackOfficePromotion(t *testing.T) {
 	}
 }
 
+// TestBackOfficeContinue keeps the workspace, adds an event, and rejects duplicate
+// and unsafe continuation requests.
+func TestBackOfficeContinue(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	c := s.c
+	c.login(true)
+	boID := backOfficeID(t, s)
+	id := newEventChat(t, s, boID, "[Timer] working chat")
+	db := s.app.DB
+	if _, err := db.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner)
+		VALUES (?, 'idle', 'limit_reached', '')`, id); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/conversations/" + id + "/continue"
+	c.must(http.StatusAccepted, "POST", path, nil)
+	if got := conversationWorkspace(t, s, id); got != boID {
+		t.Fatalf("Continue moved chat to %q, want Back Office", got)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM inbox_messages WHERE conversation_id = ? AND event = 1 AND content LIKE 'The user chose to continue%'`, id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("continuation events = %d, err = %v", count, err)
+	}
+	c.must(http.StatusConflict, "POST", path, nil)
+	if _, err := db.Exec(`UPDATE conversation_runs SET state = 'uncertain' WHERE conversation_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	c.must(http.StatusConflict, "POST", path, nil)
+}
+
 // TestBackOfficeWorkspaceProtected checks the system-owned workspace refuses
 // renames, edits, deletion and chats moved into it by hand, while still being
 // readable.

@@ -68,9 +68,8 @@ func (s *Store) Get(ctx context.Context, id string) (Meta, []byte, error) {
 }
 
 // GetForConversation returns one artifact's metadata and bytes, but only when
-// the artifact belongs to a worker started from the conversation — the same
-// rule the chat view uses to decide which media markers it may show. Anything
-// else is ErrNotFound, so a chat cannot read another chat's media by id.
+// the artifact belongs to a worker started from the conversation. Anything
+// else is ErrNotFound, so an agent cannot read another chat's media by id.
 func (s *Store) GetForConversation(ctx context.Context, conversationID, id string) (Meta, []byte, error) {
 	if !ValidID(id) || conversationID == "" {
 		return Meta{}, nil, ErrNotFound
@@ -96,11 +95,15 @@ func (s *Store) ForWorker(ctx context.Context, workerID string) ([]Meta, error) 
 	return s.list(ctx, `WHERE worker_id = ?`, workerID)
 }
 
-// ForConversation lists the artifacts of every worker started from a
-// conversation, oldest first. The chat view uses it to know which markers it
-// may turn into media.
-func (s *Store) ForConversation(ctx context.Context, conversationID string) ([]Meta, error) {
-	return s.list(ctx, `WHERE worker_id IN (SELECT worker_id FROM worker_origins WHERE conversation_id = ?)`, conversationID)
+// ForConversationDisplay lists artifacts from the chat and its direct Back
+// Office origin, if it was delivered with message_user.
+func (s *Store) ForConversationDisplay(ctx context.Context, conversationID string) ([]Meta, error) {
+	return s.list(ctx, `WHERE worker_id IN (
+		SELECT worker_id FROM worker_origins WHERE conversation_id IN (
+			SELECT id FROM conversations WHERE id = ?1
+			UNION ALL
+			SELECT origin_chat_id FROM conversations WHERE id = ?1 AND automated_source = 'back_office'
+		))`, conversationID)
 }
 
 // list runs one bounded metadata query.

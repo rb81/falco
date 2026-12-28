@@ -178,12 +178,15 @@ card's own "Decide later" covers dismissal.
 
 ## Top bar
 
-The top bar is one non-wrapping row: title, then page state (workspace tag,
-status light, usage meter), then actions. At 680 px and below the chat's actions
-collapse into one "Chat options" menu and the workspace tag and meter text are
-hidden; below 480 px the status light keeps only its dot (its text stays for
-screen readers). Per-chat autopilot is an icon button whose dot is hollow when
-off and green when on, so it never needs a text label.
+The top bar puts the title first (up to two lines), then the workspace tag,
+run status, usage meter and actions. Working is shown by three animated dots;
+review uses a warning icon. Both have accessible labels, and reduced motion
+keeps the dots still. The Tasks shortcut shows a pulsing icon and a count
+instead of a sentence. When the bar itself is 680 px wide or less, actions
+collapse into one "Chat options" menu and the workspace tag and meter text
+are hidden when the meter has a bar. Below 480 px the usage button becomes
+an icon, with a warning symbol when nearly full. Per-chat autopilot is an
+icon button whose dot is hollow when off and green when on.
 
 ## Chat actions and select mode (sidebar)
 
@@ -573,8 +576,8 @@ user can create something.
 - Stacked dialogs get unique heading IDs, `field()` targets the focusable
   control inside `select()` and `combo()` wrappers, and the mobile sidebar
   drawer traps Tab focus until closed.
-- Focus rings keep the control's own border radius instead of clipping pills or
-  circles.
+- Focus rings keep the control's own border radius. Text fields and custom
+  selectors draw the ring inside the border so scroll containers cannot clip it.
 - Motion stops when the system asks for less.
 - Not yet verified by people or tools: screen readers, browser rendering, 200%
   zoom and text-spacing overrides.

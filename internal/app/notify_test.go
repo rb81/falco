@@ -136,6 +136,37 @@ func TestBellTriggerMatchesMigration(t *testing.T) {
 	}
 }
 
+// TestBackOfficeActivityDoesNotRing checks both sources of automatic bell
+// entries, including failures, without suppressing a global worker outcome.
+func TestBackOfficeActivityDoesNotRing(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	working := newEventChat(t, s, backOfficeID(t, s), "[Timer] working chat")
+	db := s.app.DB
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', 'running', 'test')`, working)
+	exec(`UPDATE conversation_runs SET state = 'idle', outcome = 'failed' WHERE conversation_id = ?`, working)
+	for _, worker := range []string{"back-office-worker", "global-worker"} {
+		exec(`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at)
+			VALUES (?, 'Work', '', 'm', '[]', 1, 1, 'running', 'now', 'now')`, worker)
+	}
+	exec(`INSERT INTO worker_origins(worker_id, conversation_id) VALUES ('back-office-worker', ?)`, working)
+	exec(`UPDATE workers SET status = 'limit_reached' WHERE id = 'back-office-worker'`)
+	exec(`UPDATE workers SET status = 'completed' WHERE id = 'global-worker'`)
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE conversation_id = ?`, working).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("Back Office bell entries = %d, err = %v", count, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE kind = 'task_done' AND link = '#/tasks/global-worker'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("global worker bell entries = %d, err = %v", count, err)
+	}
+}
+
 // TestBellQuietRunsStaySilent checks the reply trigger: a run that answered
 // the NO_REPLY sentinel rings no bell — not even when an older real reply
 // exists in the same chat — while a real reply and a failed run do ring it.
@@ -152,6 +183,7 @@ func TestBellQuietRunsStaySilent(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `INSERT INTO conversations(id, title, created_at) VALUES (?, 'Chat', 'now')`, id); err != nil {
 			t.Fatal(err)
 		}
+
 		if _, err := db.ExecContext(ctx, `INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', 'running', 'test')`, id); err != nil {
 			t.Fatal(err)
 		}

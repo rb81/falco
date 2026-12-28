@@ -29,6 +29,8 @@ for media and reading it), `internal/web/artifacts.go` (serving).
 - **Show:** the chat draws that marker as an `<img>` or `<audio controls>` only
   when the ID is in `GET /api/conversations/{id}/artifacts`. Unknown IDs stay
   plain text. The Tasks page and the chat's task note show a worker's files too.
+  A chat opened by Back Office via `message_user` can also display artifacts
+  from its direct origin. The agent's `save_artifact` access does not change.
 - **Controls:** images carry three icon buttons over their top-right corner:
   *View larger* opens the image in a modal, *Save to Library* copies the bytes
   into the Library (below), and *Download* saves the file

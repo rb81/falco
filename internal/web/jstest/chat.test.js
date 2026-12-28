@@ -17,13 +17,13 @@ try {
 const dir = path.join(__dirname, "..", "static");
 const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
 const scripts = [...html.matchAll(/<script src="\/([^"]+)"><\/script>/g)].map((m) => m[1]).filter((f, i, all) => i <= all.indexOf("chat.js"));
-const dom = new JSDOM('<!doctype html><body><div id="box"></div><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { url: "http://localhost/", runScripts: "outside-only", pretendToBeVisual: true });
+const dom = new JSDOM('<!doctype html><body><div id="top"></div><div id="box"></div><div id="toasts-polite"></div><div id="toasts-urgent"></div></body>', { url: "http://localhost/", runScripts: "outside-only", pretendToBeVisual: true });
 const w = dom.window;
 const ctx = dom.getInternalVMContext();
 for (const f of scripts) new vm.Script(fs.readFileSync(path.join(dir, f), "utf8"), { filename: f }).runInContext(ctx);
 
 // app.js owns these; the chat screen only needs their shape.
-new vm.Script("const Activity = { byChat: {}, listeners: new Set() }; function setTop() {} const Notes = { refresh() {} };", { filename: "stub" }).runInContext(ctx);
+new vm.Script("const Activity = { byChat: {}, listeners: new Set() }; function setTop(title, actions, state) { $('top').replaceChildren(state); } const Notes = { refresh() {} };", { filename: "stub" }).runInContext(ctx);
 
 let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
@@ -43,6 +43,11 @@ function sse(events) {
   } }) } };
 }
 
+const imageID = "e".repeat(32);
+const audioID = "f".repeat(32);
+const unlistedID = "0".repeat(32);
+const media = { artifacts: [{ id: imageID, kind: "image", mime: "image/png", size: 10 },
+  { id: audioID, kind: "audio", mime: "audio/wav", size: 20 }] };
 const messages = [
   { id: 1, kind: "user", content: "Hello", attachments: [
     { id: "a".repeat(32), name: "notes.pdf", kind: "pdf", pages: 1, provenance: "original" },
@@ -52,7 +57,7 @@ const messages = [
   { id: 2, kind: "assistant", content: "Let me check." },
   { id: 3, kind: "call", content: "{}" },
   { id: 4, kind: "tool", content: "{}" },
-  { id: 5, kind: "assistant", content: "All done." },
+  { id: 5, kind: "assistant", content: `All done.\n\n![Picture](artifact:${imageID})\n\n![Voice note](artifact:${audioID})\n\n![Unlisted](artifact:${unlistedID})` },
   { id: 6, kind: "user", content: "[Timer 1] Scheduled message sent. See [Timers](#/timers)." },
   { id: 7, kind: "user", content: "[Timer 2] Scheduled message held for approval. See [Review](#/review) and [Timers](#/timers)." },
   { id: 8, kind: "user", content: "[Timer 3] Scheduled message failed. See [Timers](#/timers) before creating another schedule." },
@@ -63,7 +68,7 @@ const messages = [
 w.fetch = async () => sse([["title", "Reviewed reminder"], ["messages", messages], ["status", { state: "idle", outcome: "done" }]]);
 w.api = async (method, p) => {
   if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: {}, plugins: [] } };
-  return { ok: true, status: 200, data: p.includes("/artifacts") ? [] : {} };
+  return { ok: true, status: 200, data: p.includes("/artifacts") ? media : {} };
 };
 
 (async () => {
@@ -86,6 +91,10 @@ w.api = async (method, p) => {
   check(!replies[0].querySelector(".actions"), "a reply before a tool step has no buttons");
   const labels = [...replies[1].querySelectorAll(".actions button")].map((b) => b.getAttribute("aria-label"));
   check(labels.join("|") === "Copy|Read aloud|Try again", "closing reply buttons: " + labels.join("|"));
+  check(replies[1].querySelector(`img[src="/api/artifacts/${imageID}"]`) &&
+    replies[1].querySelector(`audio[src="/api/artifacts/${audioID}"]`), "listed image and audio markers render as media");
+  check(!replies[1].querySelector(`[src="/api/artifacts/${unlistedID}"]`) &&
+    replies[1].textContent.includes(unlistedID), "an unlisted artifact marker remains text");
   for (const [id, state] of [[6, "sent"], [7, "held"], [8, "failed"], [9, "missed"], [10, "uncertain"]]) {
     const notice = root.querySelector('.msg-user[data-id="' + id + '"]');
     const links = [...notice.querySelectorAll("a")];
@@ -111,15 +120,34 @@ w.api = async (method, p) => {
   const userWithFilesEl = root.querySelector(".msg-user");
   pushEvent("status", { state: "running", outcome: "" });
   await tick(100);
+  const busy = w.document.querySelector('#top [role="img"][aria-label="Working"]');
+  check(busy && !busy.textContent && busy.querySelectorAll(".dot").length === 3, "the compact Working indicator has an accessible label");
   check(root.querySelector(".msg-assistant:not(.live)") === firstReplyEl, "assistant message node is preserved across redraws");
   check(root.querySelector(".msg-user") === userWithFilesEl, "user attachment message node is preserved across redraws");
+  const draft = root.querySelector(".composer-input");
+  draft.value = "Keep this draft";
+  const continuationCalls = [];
+  const api = w.api;
+  w.api = async (method, p, body) => {
+    if (method === "POST") continuationCalls.push([method, p, body]);
+    return api(method, p, body);
+  };
+  pushEvent("status", { state: "idle", outcome: "limit_reached" });
+  await tick(100);
+  const resume = [...root.querySelectorAll(".notice button")].find((b) => b.textContent === "Continue");
+  check(resume, "a persisted run limit offers Continue even without live error text");
+  resume.click();
+  await tick();
+  check(continuationCalls.some(([, p, body]) => p === "/api/conversations/c1/continue" && !body) &&
+    !continuationCalls.some(([, p]) => p.endsWith("/messages")), "Continue uses the dedicated action, not the composer");
+  check(draft.value === "Keep this draft", "Continue does not consume the composer draft");
   // The microphone button shows while voice mode is not off, and hides when
   // Settings, Voice turns it off; read-aloud stays either way.
   const mic0 = root.querySelector(".voice-toggle");
   check(mic0 && !mic0.hidden, "microphone shows while voice mode is not off");
   w.api = async (method, p) => {
     if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: { enabled: false }, plugins: [] } };
-    return { ok: true, status: 200, data: p.includes("/artifacts") ? [] : {} };
+    return { ok: true, status: 200, data: p.includes("/artifacts") ? media : {} };
   };
   const root2 = w.document.createElement("div");
   w.document.body.append(root2);

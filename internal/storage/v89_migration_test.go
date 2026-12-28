@@ -44,6 +44,53 @@ const notificationsTableV89 = `CREATE TABLE IF NOT EXISTS notifications (
 	is_read INTEGER NOT NULL DEFAULT 0 CHECK(is_read IN (0, 1))
 )`
 
+// TestV94BackOfficeBellUpgrade clears old Back Office notifications and installs
+// both shared triggers without touching the delivered message's notification.
+func TestV94BackOfficeBellUpgrade(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "falco.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		notificationsTableV89,
+		oldNotifyAgentRepliedTrigger,
+		`CREATE TRIGGER notify_worker_done AFTER UPDATE OF status ON workers BEGIN SELECT 1; END`,
+		`INSERT INTO conversations (id, created_at, workspace_id) SELECT 'working', 'now', id FROM workspaces WHERE system = 1`,
+		`INSERT INTO conversations (id, created_at, origin_chat_id, automated_source) VALUES ('delivered', 'now', 'working', 'back_office')`,
+		`INSERT INTO notifications (kind, title, created_at, conversation_id) VALUES
+			('reply_problem','Working chat','now','working'), ('task_done','Worker','now','working'), ('reply','Delivered','now','delivered')`,
+		`PRAGMA user_version = 93`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for name, want := range map[string]string{
+		"notify_agent_replied": NotifyAgentRepliedTrigger,
+		"notify_worker_done":   NotifyWorkerDoneTrigger,
+	} {
+		if got := triggerSQL(t, db, name); got != strings.TrimSuffix(strings.Replace(want, "IF NOT EXISTS ", "", 1), ";") {
+			t.Errorf("%s not replaced: %s", name, got)
+		}
+	}
+	var count int
+	var remaining string
+	if err := db.QueryRow(`SELECT count(*), COALESCE(max(conversation_id), '') FROM notifications`).Scan(&count, &remaining); err != nil || count != 1 || remaining != "delivered" {
+		t.Fatalf("remaining notifications: %d, chat = %q, err = %v", count, remaining, err)
+	}
+}
+
 // triggerSQL reads the stored definition of the reply trigger, "" when absent.
 func triggerSQL(t *testing.T, db *sql.DB, name string) string {
 	t.Helper()

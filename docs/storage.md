@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 93. This page describes selected migrations, not
+The current schema version is 94. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -264,6 +264,9 @@ all of them.
 - **v93** — records Back Office provenance in `conversations.automated_source`
   independently of the origin chat. Existing conversations with a non-null
   `origin_chat_id` get `back_office`; other rows keep the empty default.
+- **v94** — replaces the bell's reply and worker triggers so activity in Back
+  Office stays quiet. Removes old bell entries for chats still in that
+  workspace. Explicit messages delivered to the global list are unchanged.
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;
