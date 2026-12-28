@@ -200,7 +200,7 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: var(--r-2); background: none; color: var(--muted); cursor: pointer; flex: none; }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
 .icon-btn.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.icon-btn.mini { width: 28px; height: 28px; }
+.icon-btn.mini, .grp-head > .help-tip-wrap > .help-tip-btn { width: 28px; height: 28px; }
 
 /* ---- controls: fields ---- */
 .field { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }

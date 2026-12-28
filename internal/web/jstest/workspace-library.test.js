@@ -254,7 +254,14 @@ w.confirmDialog = async () => true;
     !backOffice.querySelector('button[aria-label^="New chat"]') &&
     regular.querySelector('button[aria-label="New chat in Work"]'),
     "Back Office help occupies the normal New chat slot without replacing Hide");
-  wsRoot.append(backOffice);
+  const styles = w.document.createElement("style");
+  styles.textContent = fs.readFileSync(path.join(dir, "app.css"), "utf8");
+  w.document.head.append(styles);
+  wsRoot.append(backOffice, regular);
+  const helpStyle = w.getComputedStyle(help);
+  const plusStyle = w.getComputedStyle(regular.querySelector('button[aria-label="New chat in Work"]'));
+  check(helpStyle.width === plusStyle.width && helpStyle.height === plusStyle.height,
+    "sidebar help uses the same slot size as the plus button");
   help.focus();
   const tip = w.document.getElementById(help.getAttribute("aria-controls"));
   check(!tip.hidden && tip.getAttribute("role") === "tooltip" && tip.textContent.includes("incoming messages, timers"),
@@ -262,6 +269,8 @@ w.confirmDialog = async () => true;
   help.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   check(tip.hidden && w.document.activeElement === help, "Escape dismisses help without moving focus");
   backOffice.remove();
+  regular.remove();
+  styles.remove();
   check(hide?.querySelector("path").getAttribute("d") === ev("ICONS.eyeOff") &&
     regular.querySelector('button[aria-label="Settings for Work"] path').getAttribute("d") === ev("ICONS.gear"),
     "Back Office shows a crossed-out eye for Hide and ordinary workspaces keep their settings gear");
