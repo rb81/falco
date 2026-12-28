@@ -15,11 +15,11 @@ const WORKSPACE_CONTEXT_MODES = [
   { value: "full_text", label: "Full text" },
 ];
 
-// isMediaFormat reports whether a Library format name is an image or audio
-// type, which has no text to extract (the same rule the server applies, see
+// isMediaFormat reports whether a Library format name is a media type,
+// which has no text to extract (the same rule the server applies, see
 // docs/library.md). Such a file's workspace link is reference-only.
 function isMediaFormat(format) {
-  return typeof format === "string" && (format.startsWith("image/") || format.startsWith("audio/"));
+  return typeof format === "string" && (format.startsWith("image/") || format.startsWith("audio/") || format.startsWith("video/"));
 }
 
 const Workspaces = {

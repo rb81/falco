@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"time"
 
-	"falco/internal/artifacts"
 	"falco/internal/docconv"
 	"falco/internal/library"
 )
@@ -76,8 +75,8 @@ func (s *Server) rejectLibraryDeletion(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// getLibraryOriginal sends the original as a download, or safely previews text
-// and PDF files when explicitly requested.
+// getLibraryOriginal sends the original as a download, or previews supported
+// files inline. Byte ranges let media players seek without fetching the whole file.
 func (s *Server) getLibraryOriginal(w http.ResponseWriter, r *http.Request) {
 	f, data, err := s.d.Library.Original(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -94,26 +93,22 @@ func (s *Server) getLibraryOriginal(w http.ResponseWriter, r *http.Request) {
 		case "text":
 			contentType, disposition = "text/plain; charset=utf-8", "inline"
 		default:
-			// Media is shown inline only when its bytes sniff as the stored
-			// type, the same check the artifact endpoint makes.
-			if inlineMIME[f.Format] {
-				if mime, _, serr := artifacts.Sniff(data); serr == nil && mime == f.Format {
-					contentType, disposition = f.Format, "inline"
+			if library.IsMedia(f.Format) {
+				if library.MediaFormat(data) != f.Format {
+					http.Error(w, "could not preview this file", http.StatusUnsupportedMediaType)
+					return
 				}
+				contentType, disposition = f.Format, "inline"
 			}
 		}
 	}
 	h := w.Header()
 	h.Set("Content-Type", contentType)
-	h.Set("Content-Length", strconv.Itoa(len(data)))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", artifactCSP)
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
 	h.Set("Cache-Control", "private, no-store")
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(data)
-	}
+	http.ServeContent(w, r, f.Name, time.Time{}, bytes.NewReader(data))
 }
 
 // libraryFileJSON is the public description of one file (no bytes, no text).

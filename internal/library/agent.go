@@ -133,7 +133,7 @@ func (s *Store) AddForAgent(ctx context.Context, name, text string) (File, bool,
 
 // AddFileForAgent adds a file the agent generated, in any format the converter
 // supports (PDF, text, Markdown, CSV, docx, xlsx, pptx, OpenDocument) or an
-// allowed media type (image or audio, kept for its bytes with no text),
+// allowed media type (kept for its bytes with no text),
 // recorded as the agent's. The bytes decide the type; the name is a label
 // cleaned by the Library's rules. If a file with the same bytes exists, it is
 // returned unchanged (duplicate true) and keeps its author, so the agent can
@@ -146,7 +146,7 @@ func (s *Store) AddFileForAgent(ctx context.Context, name string, data []byte) (
 		return File{}, false, ErrTooLarge
 	}
 	if _, err := docconv.Detect(data); err != nil {
-		if mediaFormat(data) == "" {
+		if MediaFormat(data) == "" {
 			return File{}, false, err
 		}
 	}

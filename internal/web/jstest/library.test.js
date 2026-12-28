@@ -73,7 +73,7 @@ w.api = async (method, url, body) => {
   check(JSON.stringify(openMenu(rows[1]).map((b) => b.textContent.trim())) === JSON.stringify(["Download", "Change where used…", "Try again", "Delete"]),
     "a failed Office row menu lists its actions in plain words");
 
-  // View and Download open the file's content URLs.
+  // Document View still opens its native browser preview, not a download.
   const opened = [];
   w.open = (url) => { opened.push(url); };
   const saved = [];
@@ -81,7 +81,6 @@ w.api = async (method, url, body) => {
   w.HTMLAnchorElement.prototype.click = function () { saved.push([this.getAttribute("href"), this.getAttribute("download")]); };
   item(rows[0], "View").click();
   item(rows[0], "Download").click();
-  w.HTMLAnchorElement.prototype.click = anchorClick;
   check(opened[0] === "/api/library/f1/content?view=1", "View opens the inline preview: " + opened[0]);
   check(saved.some(([href, name]) => href === "/api/library/f1/content" && name === "report.pdf"), "Download fetches the original file: " + JSON.stringify(saved));
   check(!item(rows[1], "View") && item(rows[1], "Download"), "Office files download without an inline preview");
@@ -89,14 +88,39 @@ w.api = async (method, url, body) => {
   check(item(rows[1], "Try again"), "a failed file has Try again");
   const media = new vm.Script(`libTable([
     { id: "audio", name: "Voice note", format: "audio/wav", status: "ready", size: 1024, workspaces: [] },
-    { id: "image", name: "Photo", format: "image/png", status: "ready", size: 1024, workspaces: [] }
+    { id: "image", name: "Photo", format: "image/png", status: "ready", size: 1024, workspaces: [] },
+    { id: "video", name: "Clip", format: "video/mp4", status: "ready", size: 1024, workspaces: [] }
   ], {fixed: true})`).runInContext(ctx);
   root.append(media);
   const mediaRows = media.querySelectorAll("tbody tr");
-  check(!item(mediaRows[0], "View") && item(mediaRows[0], "Play"), "voice notes offer Play, not View");
-  item(mediaRows[0], "Play").click();
-  check(opened.at(-1) === "/api/library/audio/content?view=1", "Play opens the inline audio player");
-  check(item(mediaRows[1], "View") && !item(mediaRows[1], "Play"), "images still offer View");
+  const stopped = [];
+  w.HTMLMediaElement.prototype.pause = function () { stopped.push(this.tagName); };
+  w.HTMLMediaElement.prototype.load = function () {};
+  for (const [i, id, label, name, tag] of [
+    [0, "audio", "Play", "Voice note", "audio"],
+    [1, "image", "View", "Photo", "img"],
+    [2, "video", "Play", "Clip", "video"],
+  ]) {
+    const url = "/api/library/" + id + "/content";
+    const row = mediaRows[i];
+    check(!item(row, label === "View" ? "Play" : "View"), "only the right preview action appears for " + id);
+    item(row, label).click();
+    const dialog = w.document.querySelector("dialog[open]");
+    const preview = dialog && dialog.querySelector(`${tag}[src="${url}?view=1"]`);
+    check(preview && (tag === "img" ? preview.alt === name : preview.controls && preview.autoplay), label + " opens an accessible " + id + " preview in the app");
+    check(opened.length === 1 && !saved.some(([href]) => href === url), "opening the media preview does not open a tab or download");
+    preview.dispatchEvent(new w.Event("error"));
+    check(!dialog.querySelector(".notice").hidden && preview.hidden, "a failed preview shows an inline error");
+    check(dialog.querySelector(`a[download][href="${url}"]`), "the dialog has a separate download link");
+    dialog.querySelector("button.primary").click();
+    await Promise.resolve();
+    check(!w.document.querySelector("dialog[open]") && (tag === "img" || stopped.includes(tag.toUpperCase()) && !preview.hasAttribute("src")),
+      "closing the dialog stops playback and removes the preview");
+    item(row, "Download").click();
+    check(saved.some(([href, filename]) => href === url && filename === name) && !w.document.querySelector("dialog[open]"),
+      "the Download action saves the original file without opening a preview");
+  }
+  w.HTMLAnchorElement.prototype.click = anchorClick;
   media.remove();
   check(root.querySelector(".dropzone") && root.querySelector('input[type="file"]'), "drop zone and file picker exist");
   check(root.textContent.includes("or use Add files above"), "the drop zone points at the Add files button");

@@ -30,9 +30,9 @@ var (
 	ErrContextMissing = errors.New("library: extracted text is missing")
 	// ErrContextBudget means selected full text cannot fit the caller's byte limit.
 	ErrContextBudget = errors.New("library: selected full text exceeds the context budget")
-	// ErrContextMedia means the file is media (an image or audio file) and has
+	// ErrContextMedia means the file is media and has
 	// no text to extract, so its workspace link can only be a reference.
-	ErrContextMedia = errors.New("library: an image or audio file has no text, so its link can only be a reference")
+	ErrContextMedia = errors.New("library: media has no text, so its link can only be a reference")
 )
 
 // MaxWorkspaceContextBytes bounds the full-text data loaded for one workspace.
@@ -97,7 +97,7 @@ func (s *Store) WorkspaceFiles(ctx context.Context, workspaceID string) ([]Works
 }
 
 // SetWorkspaceFileMode changes one existing workspace/file link's context
-// mode. A media file (an image or audio file) has no text to extract, so full
+// mode. A media file has no text to extract, so full
 // text is refused with ErrContextMedia and the link stays a reference; the
 // mode could only fail later at reply time otherwise.
 func (s *Store) SetWorkspaceFileMode(ctx context.Context, workspaceID, fileID string, mode ContextMode) error {

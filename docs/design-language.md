@@ -369,7 +369,7 @@ they are quick, scoped inputs or looks rather than forms a person works through:
 renames and one-field prompts (chat, workspace, key entry, test recipient),
 move destinations, a contact's address or label, the chat-scoped Autopilot
 popover and usage readout, the Files move/rename browser, and the quick viewers
-(artifact image, reference card, task answer passage). The approval carousel
+(artifact image, Library media, reference card, task answer passage). The approval carousel
 and its decision cards are modals by design (see Dialogs). Anything longer or
 that asks for a considered decision is a page.
 

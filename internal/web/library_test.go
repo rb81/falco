@@ -279,6 +279,47 @@ func TestLibraryOriginal(t *testing.T) {
 	}
 }
 
+// TestLibraryMediaPreview distinguishes an inline player response from a
+// download and checks support for the byte ranges browsers use for seeking.
+func TestLibraryMediaPreview(t *testing.T) {
+	_, lib, _ := libraryHarness(t)
+	s := &Server{d: Deps{Library: lib}}
+	mux := http.NewServeMux()
+	s.libraryRoutes(mux)
+	for format, data := range map[string]string{
+		"image/png": "\x89PNG\r\n\x1a\nabc",
+		"audio/wav": "RIFF\x24\x00\x00\x00WAVEdata",
+		"video/mp4": "\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41",
+	} {
+		id, _, err := lib.Add(context.Background(), "sample", []byte(data), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/api/library/" + id.ID + "/content"
+		for _, tc := range []struct {
+			path, contentType, disposition, byteRange, wantBody string
+			status                                              int
+		}{
+			{path, "application/octet-stream", "attachment", "", data, http.StatusOK},
+			{path + "?view=1", format, "inline", "", data, http.StatusOK},
+			{path + "?view=1", format, "inline", "bytes=0-4", data[:5], http.StatusPartialContent},
+		} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.byteRange != "" {
+				r.Header.Set("Range", tc.byteRange)
+			}
+			mux.ServeHTTP(w, r)
+			if w.Code != tc.status || w.Body.String() != tc.wantBody || w.Header().Get("Content-Type") != tc.contentType ||
+				!strings.HasPrefix(w.Header().Get("Content-Disposition"), tc.disposition+";") ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Content-Security-Policy") != artifactCSP ||
+				(tc.byteRange != "" && w.Header().Get("Content-Range") != fmt.Sprintf("bytes 0-4/%d", len(data))) {
+				t.Fatalf("%s %s: status %d, headers %v, body %q", format, tc.disposition, w.Code, w.Header(), w.Body.String())
+			}
+		}
+	}
+}
+
 // TestLibraryUploadLimit checks the body cap that applies to uploads only.
 func TestLibraryUploadLimit(t *testing.T) {
 	if got := uploadBodyLimit("/api/library"); got != library.MaxFileBytes+1 {

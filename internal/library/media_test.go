@@ -74,6 +74,29 @@ func TestMediaAudio(t *testing.T) {
 	}
 }
 
+// TestMediaVideo checks uploads accept the supported video containers and
+// re-indexing never queues a stored video for text extraction.
+func TestMediaVideo(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	for format, data := range map[string]string{
+		"video/mp4":  "\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41",
+		"video/webm": "\x1a\x45\xdf\xa3\x87\x42\x82\x84webm",
+	} {
+		f, dup, err := s.Add(ctx, "clip.bin", []byte(data), "")
+		if err != nil || dup || f.Status != StatusReady || f.Format != format || !IsMedia(f.Format) {
+			t.Fatalf("add %s: file %+v, duplicate %v, error %v", format, f, dup, err)
+		}
+		if err := s.Reindex(ctx, f.ID); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := s.Get(ctx, f.ID)
+		if err != nil || saved.Status != StatusReady || saved.TextBytes != 0 {
+			t.Fatalf("re-index %s: file %+v, error %v", format, saved, err)
+		}
+	}
+}
+
 // TestMediaNotSearchable checks a media file produces no search hits: it has
 // no text, so there is nothing to find.
 func TestMediaNotSearchable(t *testing.T) {

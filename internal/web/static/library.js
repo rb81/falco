@@ -19,24 +19,50 @@ const LIB_STATUS = {
   failed: ["bad", "Failed", "The text could not be extracted."],
 };
 // LIB_TYPES names each format the converter reports, and each media type the
-// Library keeps for its bytes (images and audio have no text to extract).
+// Library keeps for its bytes (media has no text to extract).
 const LIB_TYPES = {
   pdf: "PDF", text: "Text, Markdown or CSV", docx: "Word", xlsx: "Excel", pptx: "PowerPoint",
   odt: "OpenDocument text", ods: "OpenDocument spreadsheet", odp: "OpenDocument presentation",
   "image/png": "PNG image", "image/jpeg": "JPEG image", "image/gif": "GIF image", "image/webp": "WebP image",
   "audio/mpeg": "MP3 audio", "audio/wav": "WAV audio", "audio/ogg": "OGG audio", "audio/flac": "FLAC audio",
   "audio/aac": "AAC audio", "audio/mp4": "MP4 audio",
+  "video/mp4": "MP4 video", "video/webm": "WebM video",
 };
 // LIB_PAGE is how many files one page of the list holds.
 const LIB_PAGE = 100;
 // LIB_ACCEPT lists the file types the picker offers; the server decides by content.
-const LIB_ACCEPT = ".pdf,.txt,.md,.csv,.docx,.xlsx,.pptx,.odt,.ods,.odp,.png,.jpg,.jpeg,.gif,.webp,.wav,.ogg,.flac,.mp3,.m4a,.aac";
+const LIB_ACCEPT = ".pdf,.txt,.md,.csv,.docx,.xlsx,.pptx,.odt,.ods,.odp,.png,.jpg,.jpeg,.gif,.webp,.wav,.ogg,.flac,.mp3,.m4a,.aac,.mp4,.webm";
 
-// libPreviewAction names what a user can do with an inline file.
-function libPreviewAction(f) {
-  if (f.format.startsWith("audio/")) return "Play";
-  if (f.format === "pdf" || f.format === "text" || f.format.startsWith("image/")) return "View";
+// libMediaTag picks the native element for an image, audio or video preview.
+function libMediaTag(format) {
+  if (format.startsWith("image/")) return "img";
+  if (format.startsWith("audio/")) return "audio";
+  if (format.startsWith("video/")) return "video";
   return "";
+}
+
+// libPreviewMedia displays a Library file without navigating or downloading it.
+async function libPreviewMedia(f, tag, url) {
+  const notice = h("p", { class: "notice bad", role: "alert", hidden: true },
+    "This file could not be previewed. Use Download to open it in another app.");
+  const player = tag !== "img";
+  const media = h(tag, {
+    class: tag === "audio" ? "artifact-audio" : "artifact-large",
+    alt: player ? null : f.name,
+    "aria-label": player ? f.name : null,
+    controls: player, autoplay: player, playsinline: tag === "video",
+    onerror: () => { media.hidden = true; notice.hidden = false; },
+    src: url + "?view=1",
+  });
+  await openDialog(f.name, (done) => h("div", { class: "dialog-body artifact-view" },
+    media, notice, dialogFoot(
+      h("a", { class: "btn", href: url, download: f.name }, "Download"),
+      button("Close", () => done(null), "primary"))), tag !== "audio");
+  if (player) {
+    media.pause();
+    media.removeAttribute("src");
+    media.load();
+  }
 }
 
 // libSize writes a byte count in plain words.
@@ -136,16 +162,18 @@ function libUploaded(file, data, workspace) {
 // tags itself, so its menu omits "Change where used…"; opts.extra(f) returns
 // extra action buttons for a row, which join the same menu.
 function libTable(files, opts) {
-  // menuOf builds the one actions menu of a row. View and Download open the
-  // file's content, the rest act on the file itself; Delete is the danger item.
+  // menuOf separates previewing the content from downloading the original.
   const menuOf = (f) => {
     const items = [];
-    const preview = libPreviewAction(f);
-    if (preview) {
-      items.push({ label: preview, onclick: () => window.open("/api/library/" + f.id + "/content?view=1", "_blank", "noopener,noreferrer") });
+    const url = "/api/library/" + encodeURIComponent(f.id) + "/content";
+    const tag = libMediaTag(f.format);
+    if (tag) {
+      items.push({ label: tag === "img" ? "View" : "Play", onclick: () => libPreviewMedia(f, tag, url) });
+    } else if (f.format === "pdf" || f.format === "text") {
+      items.push({ label: "View", onclick: () => window.open(url + "?view=1", "_blank", "noopener,noreferrer") });
     }
     items.push({ label: "Download", onclick: () => {
-      const a = h("a", { href: "/api/library/" + f.id + "/content", download: f.name });
+      const a = h("a", { href: url, download: f.name });
       document.body.append(a);
       a.click();
       a.remove();

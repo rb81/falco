@@ -72,9 +72,9 @@ var (
 	// the caller did not say whether to delete the file or make it global.
 	ErrLastTag  = errors.New("library: that is the file's last workspace; choose to delete the file or make it global")
 	ErrNotReady = errors.New("library: file is not ready yet")
-	// ErrNoText means the file is media (an image or audio file) and has no
+	// ErrNoText means the file is media and has no
 	// text to read or search.
-	ErrNoText = errors.New("library: this file is an image or audio file; it has no text to read")
+	ErrNoText = errors.New("library: this media file has no text to read")
 )
 
 // File describes one library file. The original bytes are never part of it.
@@ -204,7 +204,7 @@ func (s *Store) SaveFromChat(ctx context.Context, name string, data []byte) (Upl
 
 // upload stores the file with the given author. Only explicit uploads merge a
 // duplicate's tags, and only the user can take ownership of an existing file.
-// Media (images and audio on the artifact allow-list) is accepted too: it has
+// Supported images, audio and video are accepted too: media has
 // no text to extract, so it is stored ready at once and never queued for
 // conversion.
 func (s *Store) upload(ctx context.Context, name string, data []byte, workspace, author string, mergeDuplicateTags bool) (Upload, error) {
@@ -219,7 +219,7 @@ func (s *Store) upload(ctx context.Context, name string, data []byte, workspace,
 	if err != nil {
 		// Not a document: allowed media is kept for its bytes, anything else
 		// is refused with the converter's reason.
-		if mime := mediaFormat(data); mime != "" {
+		if mime := MediaFormat(data); mime != "" {
 			format, media = docconv.Format(mime), true
 		} else {
 			return Upload{}, err
@@ -603,7 +603,7 @@ func deleteTx(ctx context.Context, tx *sql.Tx, cond string, args ...any) (int64,
 // convert, so re-indexing it changes nothing and succeeds.
 func (s *Store) Reindex(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE library_files SET status = 'queued', reason = '', updated_at = ?
-		WHERE id = ? AND format NOT LIKE 'image/%' AND format NOT LIKE 'audio/%'`,
+		WHERE id = ? AND format NOT LIKE 'image/%' AND format NOT LIKE 'audio/%' AND format NOT LIKE 'video/%'`,
 		time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return fmt.Errorf("reindex library file: %w", err)
@@ -611,7 +611,7 @@ func (s *Store) Reindex(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		// Either the file is gone, or it is media and needs no conversion.
 		var media int
-		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM library_files WHERE id = ? AND (format LIKE 'image/%' OR format LIKE 'audio/%')`, id).Scan(&media); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM library_files WHERE id = ? AND (format LIKE 'image/%' OR format LIKE 'audio/%' OR format LIKE 'video/%')`, id).Scan(&media); err != nil {
 			return fmt.Errorf("reindex library file: %w", err)
 		}
 		if media == 0 {

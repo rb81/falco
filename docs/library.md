@@ -1,6 +1,6 @@
 # Library
 
-The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument) and media kept for its bytes (images and audio on the artifact allow-list). Document files are turned into text, split into chunks and made searchable by keyword and by meaning; media has no text, is stored ready at once and is kept for viewing and download. Files are not sent to an agent or worker by default: chats can find and read them through tools, and a workspace can explicitly select references or full text for its chats (media files: references only, they have no text). Workspace file text is untrusted data; workers never receive it automatically. Nothing enters the Library automatically: a file arrives only when the user uploads or saves it, or the agent saves it with its tools.
+The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument) and media kept for its bytes (supported images, audio and video). Document files are turned into text, split into chunks and made searchable by keyword and by meaning; media has no text, is stored ready at once and is kept for viewing and download. Files are not sent to an agent or worker by default: chats can find and read them through tools, and a workspace can explicitly select references or full text for its chats (media files: references only, they have no text). Workspace file text is untrusted data; workers never receive it automatically. Nothing enters the Library automatically: a file arrives only when the user uploads or saves it, or the agent saves it with its tools.
 
 ## Converter (`internal/docconv`)
 
@@ -39,9 +39,11 @@ Table `library_files` (migration 42) keeps the original bytes, so a file can be 
 - **Limits:** 50 MiB per file, 2 GiB of originals in total, 2 MiB of text per
   file, 10,000 files, 200 workspace tags per file. Usage against the quota is shown to the user. Names are labels only (folders and control characters are removed); they are never used as paths.
 - Stored originals are checked against their recorded size and SHA-256 digest before download, conversion or duplicate reuse. A mismatch fails rather than serving or indexing the damaged bytes.
-- **Type** is decided by the bytes. Unsupported and legacy files are refused on upload. Images and audio on the artifact allow-list (see [artifacts](artifacts.md)) are accepted as **media**: they have no text to extract, so they are stored `ready` at once with their sniffed MIME type as the format, are never queued for conversion, are not searchable, and `read_library` answers that they have no text. Re-indexing a media file changes nothing. Their original bytes can be viewed inline (`?view=1`, checked against the bytes again) or downloaded like any other file.
-- **Preview** uses **Play** for audio and **View** for images, PDFs and text.
-  Files without an inline preview still offer **Download**.
+- **Type** is decided by the bytes. Unsupported and legacy files are refused on upload. Images and audio on the [artifact allow-list](artifacts.md), plus MP4 and WebM video, are accepted as **media** in the Library. Media is stored `ready` at once with its detected MIME type, is not converted or searchable, and `read_library` answers that it has no text. Re-indexing a media file changes nothing.
+- **Preview** opens a Library dialog: **View** shows images, and **Play** opens
+  audio and video with browser playback controls. Playback depends on the
+  browser's codec support. PDF and text previews still open in the browser's
+  own viewer. **Download** saves the original file without opening a preview.
 - **Duplicates:** the same bytes (SHA-256) are stored once. A second upload returns the existing file and uses no extra quota. An explicit workspace upload adds that workspace unless the file is already global; an explicit global upload makes the file global. The reply has `duplicate: true` and `tags_changed`. When a workspace upload finds an existing global file, the UI says it remains global and no workspace link or context mode was added. **Save to Library** from a chat instead keeps all existing workspace links and their context modes. It marks the file as the user's even if the agent originally added it. A new chat save is global.
 - **Statuses:** `queued` → `converting` → `ready`, or `failed` with a readable reason. A background loop converts one file at a time; a file left `converting` by a restart is queued again. Once `ready`, the text is saved as a content item (kind `library`), and the existing embedding queue makes it searchable by meaning; keyword search works at once. The page shows meaning coverage (embedded chunks of all chunks) instead of a separate status.
 - **Re-index** queues the file again and replaces its text, chunks and vectors.
@@ -58,7 +60,7 @@ or **Full text**. Reference mode adds a short file reference to chats in that
 workspace; the chat agent can use the existing Library tools to find and read
 the file. Full text adds the complete extracted text to those chats as labelled
 untrusted data. Existing links migrate to Reference. A link shared by several
-workspaces can use a different mode in each one. Media files (images and audio)
+workspaces can use a different mode in each one. Media files
 have no text to extract, so their links are reference-only: the mode setter
 refuses Full text for them, the API answers 400 with a clear error, the
 workspace settings page never offers the option, and the runtime read keeps
@@ -131,7 +133,7 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 | `GET /api/library-deletions?status` | requests the agent made (`requests`: `id`, `kind` (`delete` or `edit`), `file_id`, `file_name`, `new_name` and `preview` for an edit, `summary`, `status`, `created_at`); `POST …/{id}/approve` deletes the file or applies the edit, `…/{id}/reject` leaves the file as it is. `/api/status` `review.library_deletes` counts the pending ones |
 | `POST /api/library?name&workspace` | 201 with the file, or 200 with `duplicate: true`; `tags_changed` says whether a duplicate gained a workspace link or became global |
 | `GET /api/library/search?q&mode&offset&limit` | hits over all files; `mode` is auto, keyword, meaning or hybrid |
-| `GET /api/library/{id}/content` | downloads the original; `?view=1` previews PDF, text and media files inline (media only when its bytes sniff as the stored type), and downloads other formats |
+| `GET /api/library/{id}/content` | downloads the original; `?view=1` previews PDF, text and media inline, rechecks media against its stored type, and supports byte ranges for playback and seeking |
 | `POST /api/attachments/{id}/library` | copies a chat attachment's retained original into the Library as the user's file; 409 when the original was not retained, 200 with `duplicate: true` and existing workspace links and modes kept when the bytes already exist |
 | `POST /api/artifacts/{id}/library` | copies a generated image or audio file into the Library as the user's file; 404 for unknown ids, 200 with `duplicate: true` and existing workspace links and modes kept when the bytes already exist |
 | `PUT /api/library/{id}` | body is exactly one of `{"workspaces":["id",...]}` (replace the tags), `{"global":true}`, or `{"remove_workspace":"id","when_last":"delete"}` (or `"global"`). Answers `{"file":...,"deleted":bool}`. Removing a file's only tag without `when_last` is 409 |
@@ -141,7 +143,7 @@ All endpoints are under `/api` and need a session. An upload is the raw file as 
 Files in lists carry `global` and `workspaces` (ids). Errors: 413 too large, 415 unsupported or legacy type, 507 over quota, 404 unknown file or workspace, 409 too many files.
 
 The Library page (sidebar, below Contacts) is laid out like Tasks and Contacts: a page head with Add files, a drop zone with the workspace to add to, a Search card (exact words, meaning or automatic), and a Files section whose heading shows the file count and space used against the quota. Each table row shows the name, status (Queued, Processing, Ready, Failed; Indexing while search by meaning is still being prepared; hover for what each means), type, size, **Used in** (read-only chips: Global or the workspace names) and an
-actions menu: View (PDF and text files only), Download, Change where used…
+actions menu: View (images, PDF and text), Play (audio and video), Download, Change where used…
 (opens the checkbox group where Global clears and disables the workspace
 boxes), Try again (failed files only) and Delete. Cut-short and orphaned files
 get a notice above the table; a failed file shows its reason under its name.
