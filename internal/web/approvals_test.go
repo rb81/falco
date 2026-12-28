@@ -96,7 +96,7 @@ func TestApprovalReceiptsRedactSummaryAndNote(t *testing.T) {
 	const secret = "unit-test-secret-value"
 	if err := approvals.RecordDB(ctx, db, approvals.Receipt{
 		Kind: approvals.KindCalendar, Source: "calendar_actions:1",
-		Summary: "Create event: provider echoed " + secret,
+		Summary:     "Create event: provider echoed " + secret,
 		RequestedBy: "agent", Decision: approvals.DecisionApproved,
 		Note: "server said " + secret + " in its reply",
 	}); err != nil {

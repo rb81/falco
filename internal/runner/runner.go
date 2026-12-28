@@ -136,23 +136,23 @@ type WindowResolver func(ctx context.Context, definition workers.Definition) int
 
 // Runner limits concurrent runs in this process and tracks cancellable calls.
 type Runner struct {
-	workers       *workers.Store
-	results       *results.Store
-	model         Model
-	tools         Tools
-	loopThreshold atomic.Int64
-	slots         chan struct{}
-	mu            sync.Mutex
-	active        map[string]context.CancelFunc
-	skills        *skills.Store
-	dispatcher    *tooldispatch.Dispatcher
-	associations  atomic.Pointer[map[string]tooldispatch.Binding] // replaced whole, never edited
-	redactor      *redact.Redactor
-	source        func() *redact.Redactor
-	prune         *ctxprune.Config
+	workers        *workers.Store
+	results        *results.Store
+	model          Model
+	tools          Tools
+	loopThreshold  atomic.Int64
+	slots          chan struct{}
+	mu             sync.Mutex
+	active         map[string]context.CancelFunc
+	skills         *skills.Store
+	dispatcher     *tooldispatch.Dispatcher
+	associations   atomic.Pointer[map[string]tooldispatch.Binding] // replaced whole, never edited
+	redactor       *redact.Redactor
+	source         func() *redact.Redactor
+	prune          *ctxprune.Config
 	windowResolver WindowResolver
-	library       LibraryReader
-	fileTools     FileTools
+	library        LibraryReader
+	fileTools      FileTools
 }
 
 // New constructs a runner after checking that both stores share a file.

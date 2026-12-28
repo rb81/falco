@@ -150,10 +150,10 @@ func (c *Client) searchMail(ctx context.Context, query string, offset, limit int
 		hit.Excerpt = strings.ToValidUTF8(text, "")
 		page.Hits = append(page.Hits, hit)
 	}
-		if page.More {
-			page.NextOffset = offset + len(found.Hits)
-		}
-		return page, nil
+	if page.More {
+		page.NextOffset = offset + len(found.Hits)
+	}
+	return page, nil
 }
 
 // ListMessages returns recent received messages across every account the agent

@@ -26,7 +26,7 @@ func (s *Server) readingRoutes(m *http.ServeMux) {
 // readingState is what the Web reading page shows: the plugin and its
 // approved addresses.
 type readingState struct {
-	Plugin readingPlugin `json:"plugin"`
+	Plugin readingPlugin   `json:"plugin"`
 	Grants []reading.Grant `json:"grants"`
 }
 

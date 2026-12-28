@@ -170,7 +170,11 @@ func TestDailyCustomCap(t *testing.T) {
 
 // TestAddDays checks the day arithmetic, including month and year edges.
 func TestAddDays(t *testing.T) {
-	for _, c := range []struct{ day string; n int; want string }{
+	for _, c := range []struct {
+		day  string
+		n    int
+		want string
+	}{
 		{"2026-01-30", -29, "2026-01-01"},
 		{"2026-03-01", -1, "2026-02-28"},
 		{"2024-03-01", -1, "2024-02-29"},

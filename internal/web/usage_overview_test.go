@@ -83,8 +83,8 @@ func TestUsageOverviewEndpoint(t *testing.T) {
 	rec = httptest.NewRecorder()
 	s.usageOverview(rec, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
 	var got struct {
-		Agent   partyUsage       `json:"agent"`
-		Workers []workerUsageRow `json:"workers"`
+		Agent   partyUsage        `json:"agent"`
+		Workers []workerUsageRow  `json:"workers"`
 		Daily   usage.DailyWindow `json:"daily"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {

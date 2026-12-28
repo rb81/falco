@@ -110,7 +110,7 @@ func TestHeaderBindingsAndSecrets(t *testing.T) {
 	headers := `[{"header":"authorization","secret":"input_pat","prefix":"Bearer ","label":"Token"},{"header":"x-team","value":"blue"}]`
 	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
 		ID: "h1", PluginID: p.ID, PluginVersion: p.Version, Name: "H", Enabled: true, Deletable: true,
-		Settings: map[string]any{"server_url": "https://example.com/mcp", "mcp_headers": headers},
+		Settings:           map[string]any{"server_url": "https://example.com/mcp", "mcp_headers": headers},
 		ApprovePermissions: true,
 	}); err != nil {
 		t.Fatal(err)

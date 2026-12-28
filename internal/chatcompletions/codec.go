@@ -809,25 +809,25 @@ func encodeWorkerWith(request runner.Request, oneShot bool, mediaNote string) ([
 			continue
 		}
 		parameters := json.RawMessage(`{"type":"object","additionalProperties":true}`)
-			if schema, ok := request.ToolSchemas[name]; ok && len(schema) <= maxToolSchemaBytes && jsonObject(schema) {
-				parameters = append(json.RawMessage(nil), schema...)
-			}
-			description := "Call this configured worker tool. The runner checks the allowlist and JSON-object shape; its dispatcher must validate tool-specific arguments."
-			if name == runner.LoadSkillTool && request.CoreSkillLoading {
-				parameters = json.RawMessage(`{"type":"object","properties":{"skill_id":{"type":"string"}},"required":["skill_id"],"additionalProperties":false}`)
-				description = "Load a bundled skill by ID. Core requires an explicitly associated, approved tool in this worker's scope."
-			}
-			if name == runner.ReadResultTool {
-				parameters = json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string"},"start":{"type":"integer","minimum":1},"count":{"type":"integer","minimum":1,"maximum":5}},"required":["result_id"],"additionalProperties":false}`)
-				description = "Read back one of your own earlier tool results, a few parts at a time. Use the result_id shown in the note about an omitted or cut result."
-			}
-			body.Tools = append(body.Tools, chatTool{
-				Type: "function",
-				Function: chatFunction{
-					Name: name, Description: description,
-					Parameters: parameters,
-				},
-			})
+		if schema, ok := request.ToolSchemas[name]; ok && len(schema) <= maxToolSchemaBytes && jsonObject(schema) {
+			parameters = append(json.RawMessage(nil), schema...)
+		}
+		description := "Call this configured worker tool. The runner checks the allowlist and JSON-object shape; its dispatcher must validate tool-specific arguments."
+		if name == runner.LoadSkillTool && request.CoreSkillLoading {
+			parameters = json.RawMessage(`{"type":"object","properties":{"skill_id":{"type":"string"}},"required":["skill_id"],"additionalProperties":false}`)
+			description = "Load a bundled skill by ID. Core requires an explicitly associated, approved tool in this worker's scope."
+		}
+		if name == runner.ReadResultTool {
+			parameters = json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string"},"start":{"type":"integer","minimum":1},"count":{"type":"integer","minimum":1,"maximum":5}},"required":["result_id"],"additionalProperties":false}`)
+			description = "Read back one of your own earlier tool results, a few parts at a time. Use the result_id shown in the note about an omitted or cut result."
+		}
+		body.Tools = append(body.Tools, chatTool{
+			Type: "function",
+			Function: chatFunction{
+				Name: name, Description: description,
+				Parameters: parameters,
+			},
+		})
 	}
 	// The finish tool is always offered, even in the wrap-up turn, so the
 	// answer arrives as schema-checked arguments.
@@ -1163,7 +1163,7 @@ func messageBuilder(media bool) func(role, name, content string) chatMessage {
 	}
 	labels := map[string]string{"worker_goal": "Goal", "worker_instructions": "Instructions", "current_context": "Current context",
 		"result_manifest": "Your stored results (read any with read_result)",
-		"skill_core": "Skill", "skill_preferences": "Skill preferences"}
+		"skill_core":      "Skill", "skill_preferences": "Skill preferences"}
 	return func(role, name, content string) chatMessage {
 		if role == "developer" {
 			role = "system"
