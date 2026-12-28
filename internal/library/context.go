@@ -30,6 +30,9 @@ var (
 	ErrContextMissing = errors.New("library: extracted text is missing")
 	// ErrContextBudget means selected full text cannot fit the caller's byte limit.
 	ErrContextBudget = errors.New("library: selected full text exceeds the context budget")
+	// ErrContextMedia means the file is media (an image or audio file) and has
+	// no text to extract, so its workspace link can only be a reference.
+	ErrContextMedia = errors.New("library: an image or audio file has no text, so its link can only be a reference")
 )
 
 // MaxWorkspaceContextBytes bounds the full-text data loaded for one workspace.
@@ -93,13 +96,30 @@ func (s *Store) WorkspaceFiles(ctx context.Context, workspaceID string) ([]Works
 	return s.workspaceFiles(ctx, s.db, workspaceID)
 }
 
-// SetWorkspaceFileMode changes one existing workspace/file link's context mode.
+// SetWorkspaceFileMode changes one existing workspace/file link's context
+// mode. A media file (an image or audio file) has no text to extract, so full
+// text is refused with ErrContextMedia and the link stays a reference; the
+// mode could only fail later at reply time otherwise.
 func (s *Store) SetWorkspaceFileMode(ctx context.Context, workspaceID, fileID string, mode ContextMode) error {
 	if mode != ContextReference && mode != ContextFullText {
 		return ErrInvalid
 	}
 	if workspaceID == "" || fileID == "" {
 		return ErrInvalid
+	}
+	if mode == ContextFullText {
+		var format string
+		err := s.db.QueryRowContext(ctx, `SELECT f.format FROM library_file_workspaces t
+			JOIN library_files f ON f.id = t.file_id
+			WHERE t.workspace_id = ? AND t.file_id = ?`, workspaceID, fileID).Scan(&format)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check Library file format: %w", err)
+		}
+		if err == nil && IsMedia(format) {
+			return ErrContextMedia
+		}
+		// No such link: fall through to the update below, which reports the
+		// missing workspace or file like every other mode change.
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE library_file_workspaces SET context_mode = ?
 		WHERE workspace_id = ? AND file_id = ?`, string(mode), workspaceID, fileID)
@@ -150,6 +170,12 @@ func (s *Store) WorkspaceContextWithBudget(ctx context.Context, workspaceID stri
 	for i := range files {
 		if files[i].Mode != ContextFullText {
 			continue
+		}
+		if IsMedia(files[i].Format) {
+			// Backstop for a link saved as full text before media became
+			// reference-only: media has no text, so the reply stops with a
+			// clear error instead of substituting a reference.
+			return nil, fmt.Errorf("%w: %s (%s)", ErrNoText, files[i].Name, files[i].ID)
 		}
 		if err := checkFullTextState(&files[i]); err != nil {
 			return nil, err

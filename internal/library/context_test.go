@@ -303,3 +303,44 @@ func TestWorkspaceContextHonorsCallerBudget(t *testing.T) {
 		t.Fatalf("small budget error = %v", err)
 	}
 }
+
+// TestMediaLinkIsReferenceOnly checks a media file's workspace link refuses
+// the full-text mode with ErrContextMedia while reference stays allowed, and
+// that a link saved as full text before the refusal (written directly here)
+// still fails the runtime read with the clear no-text error as a backstop.
+func TestMediaLinkIsReferenceOnly(t *testing.T) {
+	ctx := t.Context()
+	s, db := open(t)
+	migrateLibraryContext(t, s)
+	media, dup, err := s.Add(ctx, "cat.png", testPNG, "w1")
+	if err != nil || dup {
+		t.Fatalf("add media: dup %v err %v", dup, err)
+	}
+	if !IsMedia(media.Format) {
+		t.Fatalf("format = %q, want a media type", media.Format)
+	}
+	if err := s.SetWorkspaceFileMode(ctx, "w1", media.ID, ContextFullText); !errors.Is(err, ErrContextMedia) {
+		t.Fatalf("media full text error = %v, want ErrContextMedia", err)
+	}
+	if err := s.SetWorkspaceFileMode(ctx, "w1", media.ID, ContextReference); err != nil {
+		t.Fatalf("media reference: %v", err)
+	}
+	files, err := s.WorkspaceFiles(ctx, "w1")
+	if err != nil || len(files) != 1 || files[0].Mode != ContextReference {
+		t.Fatalf("media link mode: %+v %v", files, err)
+	}
+	// A text file next to it still accepts full text, so the refusal is
+	// about media, not about the workspace or the mode value.
+	text := addReady(t, s, "notes.txt", "plain text", "w1")
+	if err := s.SetWorkspaceFileMode(ctx, "w1", text.ID, ContextFullText); err != nil {
+		t.Fatalf("text full text: %v", err)
+	}
+	// Backstop: a link saved as full text before media became reference-only
+	// fails the runtime read with the no-text error, not a silent substitute.
+	if _, err := db.Exec(`UPDATE library_file_workspaces SET context_mode = 'full_text' WHERE workspace_id = 'w1' AND file_id = ?`, media.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WorkspaceContext(ctx, "w1"); !errors.Is(err, ErrNoText) {
+		t.Fatalf("runtime media full text error = %v, want ErrNoText", err)
+	}
+}

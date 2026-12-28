@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 87. This page describes selected migrations, not
+The current schema version is 88. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -215,6 +215,15 @@ all of them.
   with `ON DELETE SET NULL`, so deleting the origin chat clears the reference
   instead of leaving it dangling; it is added only when missing, so re-running
   the migration on a rewound database is safe.
+- **v88** — replaces the Back Office workspace's stored notice text (the
+  `instructions` of the system-owned workspace) with the current notice, which
+  tells the agent about its one `message_user` message per run; the text
+  version 86 seeded predates that tool. Only the system workspace row is
+  updated — its instructions are Falco's own text and refuse user edits — so
+  fresh databases (version 86's seed, then this update) and upgraded ones end
+  up with the same text, user workspaces keep their own instructions, and
+  re-running the migration on a rewound database writes the same text again.
+  See [workspaces](workspaces.md).
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

@@ -20,9 +20,15 @@ already taken) and flags it `system`; the flag, not the name, is what the code
 checks.
 
 - It cannot be renamed, edited or deleted, and chats cannot be moved into it
-  by hand (the API answers 403). Its seeded instructions are the notice text
-  the agent reads in every Back Office chat: this is the agent's working space
-  for inbound requests, timers and other triggers.
+  by hand (the API answers 403). Its instructions are the notice text the
+  agent reads in every Back Office chat: this is the agent's working space
+  for inbound requests, timers and other triggers, each trigger opens its own
+  fresh chat here, and the agent may send exactly one message to the user per
+  run with `message_user`, prepared complete and conclusive before sending;
+  when there is nothing for the user, ending the run quietly is correct.
+  Schema v86 seeds the workspace and v88 refreshes the stored notice on every
+  existing database, so old and new installations read the same text (see
+  [storage](storage.md)).
 - Every trigger — an accepted inbound message, a timer fire, a plugin call —
   opens a **fresh chat** in the Back Office holding an event message and wakes
   the agent (see [channels](channels.md) and [timers](timers.md)). A fresh chat
@@ -84,7 +90,11 @@ Every workspace/file link has an independent **Reference** or **Full text**
 mode in the workspace settings. Reference is the default, including for links
 that existed before this setting. Reference mode adds a compact file reference;
 Full text adds all of the extracted text. A shared file can use different modes
-in different workspaces.
+in different workspaces. Media files (images and audio) have no text to
+extract, so their links are reference-only: the settings page never offers
+Full text for them, the API refuses it with a clear error, and a link saved as
+Full text before that rule fails the reply with a no-text error rather than
+substituting a reference (see [library](library.md)).
 
 Full text fails before inference if conversion is queued, active or failed, if
 the extracted text is missing or incomplete, or if the selected context does not

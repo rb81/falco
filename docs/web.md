@@ -226,7 +226,8 @@ interface alone does not establish or enforce an endpoint grant.
 - Workspaces: `GET|POST workspaces`, `GET|PUT|DELETE workspaces/{id}`,
   `GET workspaces/{id}/library-context`,
   `PUT workspaces/{id}/library-context/{fileID}` (`{"mode":"reference"}` or
-  `{"mode":"full_text"}`), `PUT conversations/{id}/workspace`
+  `{"mode":"full_text"}`; full text is refused for media files — images and
+  audio have no text — with a 400 naming the reason), `PUT conversations/{id}/workspace`
   (`{"workspace_id": id|null}`). Chat list
   rows carry `workspace_id`; `POST conversations` takes an optional
   `workspace_id`. Workspace rows carry `system` (owned by Falco: the Back

@@ -1,6 +1,6 @@
 # Library
 
-The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument) and media kept for its bytes (images and audio on the artifact allow-list). Document files are turned into text, split into chunks and made searchable by keyword and by meaning; media has no text, is stored ready at once and is kept for viewing and download. Files are not sent to an agent or worker by default: chats can find and read them through tools, and a workspace can explicitly select references or full text for its chats. Workspace file text is untrusted data; workers never receive it automatically. Nothing enters the Library automatically: a file arrives only when the user uploads or saves it, or the agent saves it with its tools.
+The Library holds reference files the user adds once (PDF, text, Markdown, CSV, Word, Excel, PowerPoint, OpenDocument) and media kept for its bytes (images and audio on the artifact allow-list). Document files are turned into text, split into chunks and made searchable by keyword and by meaning; media has no text, is stored ready at once and is kept for viewing and download. Files are not sent to an agent or worker by default: chats can find and read them through tools, and a workspace can explicitly select references or full text for its chats (media files: references only, they have no text). Workspace file text is untrusted data; workers never receive it automatically. Nothing enters the Library automatically: a file arrives only when the user uploads or saves it, or the agent saves it with its tools.
 
 ## Converter (`internal/docconv`)
 
@@ -56,9 +56,13 @@ or **Full text**. Reference mode adds a short file reference to chats in that
 workspace; the chat agent can use the existing Library tools to find and read
 the file. Full text adds the complete extracted text to those chats as labelled
 untrusted data. Existing links migrate to Reference. A link shared by several
-workspaces can use a different mode in each one. Unlinking a file or deleting
-its workspace removes that link's mode. Deleting the file removes all its links
-and modes.
+workspaces can use a different mode in each one. Media files (images and audio)
+have no text to extract, so their links are reference-only: the mode setter
+refuses Full text for them, the API answers 400 with a clear error, the
+workspace settings page never offers the option, and the runtime read keeps
+failing with the no-text error as a backstop for a link saved before the
+refusal. Unlinking a file or deleting its workspace removes that link's mode.
+Deleting the file removes all its links and modes.
 
 Full text is included only after conversion succeeds and only when extraction
 retained the complete text. Missing text, queued or converting files, failed

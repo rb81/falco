@@ -15,6 +15,13 @@ const WORKSPACE_CONTEXT_MODES = [
   { value: "full_text", label: "Full text" },
 ];
 
+// isMediaFormat reports whether a Library format name is an image or audio
+// type, which has no text to extract (the same rule the server applies, see
+// docs/library.md). Such a file's workspace link is reference-only.
+function isMediaFormat(format) {
+  return typeof format === "string" && (format.startsWith("image/") || format.startsWith("audio/"));
+}
+
 const Workspaces = {
   list: [], // {id, name, instructions_bytes}
   next: "", // workspace for the chat that is about to be started ("" = none)
@@ -220,9 +227,38 @@ const Workspaces = {
         return;
       }
       const rows = files.map((f) => {
-        let savedMode = modesByID.get(f.id).mode;
+        const saved = modesByID.get(f.id);
+        let savedMode = saved.mode;
         const status = h("span", { class: "hint", "aria-live": "polite" });
         const error = h("div", { role: "alert" });
+        // Media (images and audio) has no text to extract, so Full text is
+        // never offered for it: the link is reference-only here, and the
+        // server refuses a full-text save for it as well (docs/library.md).
+        if (isMediaFormat(saved.format)) {
+          const row = h("div", { class: "stack" },
+            settingRow("Chat context: " + f.name,
+              "Images and audio have no text to extract, so this file is always linked as a reference.",
+              h("span", { class: "hint" }, "Reference")),
+            error, status);
+          if (savedMode === "full_text") {
+            // A link saved as Full text before media became reference-only:
+            // name the problem and offer the way back, never the broken mode.
+            const fix = button("Use Reference", async () => {
+              fix.disabled = true;
+              const r = await api("PUT", "/api/workspaces/" + encodeURIComponent(id) + "/library-context/" + encodeURIComponent(f.id), { mode: "reference" });
+              fix.disabled = false;
+              if (!r.ok) { error.replaceChildren(h("p", { class: "notice bad" }, errMsg(r))); return; }
+              savedMode = "reference";
+              saved.mode = "reference";
+              shown = JSON.stringify([files, modeFiles]);
+              status.textContent = "Saved. New replies use this mode.";
+              toast("Chat context mode saved for " + f.name + ".");
+              drawModes();
+            }, "small ghost");
+            row.append(h("p", { class: "notice bad", role: "alert" }, "This link was saved as Full text, but images and audio have no text, so replies in this workspace stop with an error."), fix);
+          }
+          return row;
+        }
         const control = select(WORKSPACE_CONTEXT_MODES, savedMode, async (mode) => {
           if (mode === savedMode) return;
           control.btn.disabled = true;
@@ -263,7 +299,7 @@ const Workspaces = {
       });
       modesBox.replaceChildren(
         h("h4", {}, "Chat context"),
-        h("p", { class: "hint" }, "Existing links use Reference by default. Full text is treated as untrusted data. If extraction is unavailable, incomplete, or over the chat context budget, the reply stops instead of shortening the text or switching to a reference. Workers never receive workspace files automatically."),
+        h("p", { class: "hint" }, "Existing links use Reference by default. Full text is treated as untrusted data. If extraction is unavailable, incomplete, or over the chat context budget, the reply stops instead of shortening the text or switching to a reference. Images and audio have no text to extract, so they are always linked as a reference. Workers never receive workspace files automatically."),
         ...rows);
     };
 

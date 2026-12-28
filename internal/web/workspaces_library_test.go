@@ -154,3 +154,70 @@ func TestWorkspaceLibraryContextRoutes(t *testing.T) {
 		t.Fatalf("unknown workspace: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// TestWorkspaceLibraryContextRefusesMediaFullText checks the API refuses the
+// full-text mode for a media file's link with a clear error, while reference
+// stays allowed and a text file next to it keeps both modes.
+func TestWorkspaceLibraryContextRefusesMediaFullText(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ws := workspaces.New(db)
+	lib := library.New(db)
+	s := &Server{d: Deps{DB: db, Workspaces: ws, Library: lib}}
+	mux := http.NewServeMux()
+	s.workspaceRoutes(mux)
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	workspace, err := ws.Create(ctx, "Work", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	png := append([]byte("\x89PNG\r\n\x1a\n"), 1, 2, 3)
+	media, _, err := lib.Add(ctx, "cat.png", png, workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _, err := lib.Add(ctx, "notes.txt", []byte("workspace source"), workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/workspaces/" + workspace.ID + "/library-context/"
+	// Full text for media is refused with a clear error naming the reason.
+	rec := do("PUT", base+media.ID, `{"mode":"full_text"}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "reference") {
+		t.Fatalf("media full text: %d %s", rec.Code, rec.Body)
+	}
+	// Reference stays allowed for media, and the saved mode is unchanged.
+	if rec := do("PUT", base+media.ID, `{"mode":"reference"}`); rec.Code != http.StatusOK {
+		t.Fatalf("media reference: %d %s", rec.Code, rec.Body)
+	}
+	// A text file keeps both modes.
+	if rec := do("PUT", base+text.ID, `{"mode":"full_text"}`); rec.Code != http.StatusOK {
+		t.Fatalf("text full text: %d %s", rec.Code, rec.Body)
+	}
+	list := do("GET", "/api/workspaces/"+workspace.ID+"/library-context", "")
+	var got struct {
+		Files []library.WorkspaceFile `json:"files"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &got); err != nil || list.Code != http.StatusOK || len(got.Files) != 2 {
+		t.Fatalf("list: %d %s (%v)", list.Code, list.Body, err)
+	}
+	modes := map[string]library.ContextMode{}
+	for _, f := range got.Files {
+		modes[f.ID] = f.Mode
+	}
+	if modes[media.ID] != library.ContextReference || modes[text.ID] != library.ContextFullText {
+		t.Fatalf("saved modes: %v", modes)
+	}
+}

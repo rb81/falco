@@ -37,6 +37,8 @@ func (s *Server) workspaceLibraryFailure(w http.ResponseWriter, err error) {
 		s.fail(w, http.StatusNotFound, "workspace or linked file not found")
 	case errors.Is(err, library.ErrInvalid):
 		s.fail(w, http.StatusBadRequest, "mode must be reference or full_text")
+	case errors.Is(err, library.ErrContextMedia):
+		s.fail(w, http.StatusBadRequest, "images and audio have no text to include, so this file can only be linked as a reference")
 	default:
 		s.fail(w, http.StatusInternalServerError, "could not read or save workspace Library context")
 	}

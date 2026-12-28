@@ -3,7 +3,11 @@
 // uploads tagged with the workspace (and tells about duplicates), moves a global
 // file in, shows tag chips, removes this workspace's tag from a shared file at
 // once and from a file's last tag only after a delete-or-global choice, makes a
-// file global, deletes one, and keeps files when the workspace is deleted. It needs the jsdom package; without it the test prints
+// file global, deletes one, keeps files when the workspace is deleted, and
+// never offers the Full text context mode for media files (images and audio
+// have no text, so their links are reference-only; a link saved as Full text
+// before that rule shows the problem and a way back to Reference). It needs
+// the jsdom package; without it the test prints
 // "skipped" and passes.
 "use strict";
 const fs = require("fs");
@@ -233,6 +237,44 @@ w.confirmDialog = async () => true;
   [...wsRoot.querySelectorAll("button")].find((b) => b.textContent === "Delete workspace").click();
   await tick(); await tick();
   check(asked === "Delete this workspace?" && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1"), "workspace deletion keeps files with a plain confirmation");
+
+  // Media files (images and audio) have no text to extract, so Full text is
+  // never offered for them: the link is reference-only in the UI, and the
+  // server refuses a full-text save for it too.
+  inWs = [
+    { id: "img1", name: "photo.png", format: "image/png", status: "ready", size: 10, global: false, workspaces: ["w1"], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" },
+    { id: "txt1", name: "notes.txt", format: "text", status: "ready", size: 10, global: false, workspaces: ["w1"], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" },
+  ];
+  contextModes.clear();
+  contextModes.set("img1", "reference");
+  contextModes.set("txt1", "reference");
+  const mediaPanel = ev("Workspaces").libraryPanel("w1");
+  w.document.getElementById("root").append(mediaPanel);
+  await tick();
+  check(!mediaPanel.querySelector('button[role="combobox"][aria-label="Chat context for photo.png"]'),
+    "a media file is offered no chat-context choice at all");
+  check(mediaPanel.querySelector('button[role="combobox"][aria-label="Chat context for notes.txt"]'),
+    "a text file keeps its chat-context choice");
+  check(mediaPanel.textContent.includes("always linked as a reference"),
+    "the media row says why it is reference-only");
+
+  // A link saved as Full text before media became reference-only names the
+  // problem and offers the way back, never the broken option itself.
+  contextModes.set("img1", "full_text");
+  const legacyPanel = ev("Workspaces").libraryPanel("w1");
+  w.document.getElementById("root").append(legacyPanel);
+  await tick();
+  check(!legacyPanel.querySelector('button[role="combobox"][aria-label="Chat context for photo.png"]'),
+    "a broken media link still offers no mode choice");
+  const fix = [...legacyPanel.querySelectorAll("button")].find((b) => b.textContent === "Use Reference");
+  check(fix && legacyPanel.textContent.includes("stop with an error"),
+    "a broken media link explains the problem and offers the way back");
+  fix.click();
+  await tick(); await tick();
+  check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/workspaces/w1/library-context/img1" && c[2].mode === "reference"),
+    "the way back saves Reference mode");
+  check(![...legacyPanel.querySelectorAll("button")].some((b) => b.textContent === "Use Reference"),
+    "the fixed link no longer shows the repair");
 
   // Every linked file remains manageable beyond the first 200-file page.
   inWs = Array.from({ length: 401 }, (_, i) => ({

@@ -13,7 +13,9 @@ import (
 )
 
 // TestV86SeedsBackOffice checks a fresh database carries the flags and one
-// system-owned Back Office workspace with its notice text.
+// system-owned Back Office workspace with its notice text. The notice has
+// been refreshed since version 86 seeded it (version 88), so a fresh database
+// carries the current text.
 func TestV86SeedsBackOffice(t *testing.T) {
 	ctx := context.Background()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
@@ -28,8 +30,8 @@ func TestV86SeedsBackOffice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read seeded workspace: %v", err)
 	}
-	if name != backOfficeName || instructions != backOfficeNotice || hidden != 0 {
-		t.Errorf("seeded workspace = %q, hidden %d, notice matches: %v", name, hidden, instructions == backOfficeNotice)
+	if name != backOfficeName || instructions != backOfficeNoticeV88 || hidden != 0 {
+		t.Errorf("seeded workspace = %q, hidden %d, notice matches: %v", name, hidden, instructions == backOfficeNoticeV88)
 	}
 }
 
