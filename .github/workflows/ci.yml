@@ -1,0 +1,62 @@
+# CI pipeline: on every push to main and every pull request, build the code,
+# vet it, check that the generated project index is current, and run the full
+# test suite serially. The browser-script tests in internal/web/jstest draw
+# pages with jsdom; it is installed with npm into a temporary directory
+# outside the repository and the tests find it through FALCO_JSDOM, so
+# node_modules never enters the repo or a build context. With FALCO_JSDOM
+# set, a jsdom test that would skip fails the run instead. Tests that need a
+# live service, a credential or a download (FALCO_LIVE_EXA, FALCO_TEST_NET,
+# FALCO_TEST_LLAMA) are opt-in and stay skipped here by design.
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install jsdom
+        run: |
+          set -euo pipefail
+          # FALCO_JSDOM points at a folder holding jsdom in its
+          # node_modules; keep that folder outside the repository.
+          jsdom_dir="$(mktemp -d)"
+          npm install --prefix "$jsdom_dir" jsdom@31 --no-audit --no-fund
+          echo "FALCO_JSDOM=$jsdom_dir" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Check the project index
+        run: go run ./cmd/mkindex -check
+
+      - name: Test
+        env:
+          TMPDIR: ${{ runner.temp }}/falco-tmp
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR"
+          go test -p 1 ./... -count=1

@@ -6,6 +6,11 @@ workflow (`.github/workflows/release.yml`) publishes to
 This page gives the registry facts and a reference Podman Quadlet
 deployment that keeps Falco reachable only from your own machine.
 
+Every push to `main` and every pull request also runs the CI workflow
+(`.github/workflows/ci.yml`), which builds, vets and tests the code; it
+installs jsdom into a temporary directory outside the repository for the
+browser-script tests.
+
 Verification status: the image build has not been run in the development
 environment (no container runtime there). The Go build inside it is the same
 command the release workflow runs and is tested; the container run itself is
