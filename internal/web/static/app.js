@@ -1,6 +1,6 @@
 // Falco web UI: the entry script. It handles first-time setup and login, the
 // shell (sidebar, top bar), hash-based routing between Chat, Tasks, the core
-// pages (Review, Contacts, Library, Memory, Timers) and Settings, the background-activity pill
+// pages (Review, Mailbox, Contacts, Library, Memory, Timers) and Settings, the background-activity pill
 // and the approval carousel. The notification bell is in notes.js, the chat in
 // chat.js and the Tasks screen in tasks.js. Layout and feedback rules are in
 // docs/design-language.md.
@@ -15,6 +15,7 @@ const NAV_GROUPS = [
   { id: "work", label: "Work", items: [
     { id: "tasks", label: "Tasks", icon: "tasks" },
     { id: "review", label: "Review", icon: "review" },
+    { id: "mailbox", label: "Mailbox", icon: "inbox" },
     { id: "timers", label: "Timers", icon: "timers" },
     { id: "todos", label: "To-dos", icon: "checks" },
   ] },
@@ -171,7 +172,7 @@ async function route() {
   const parts = (location.hash.replace(/^#\/?/, "") || "chat").split("/").map((p) => {
     try { return decodeURIComponent(p); } catch (e) { return p; }
   });
-  const id = ["tasks", "settings", "review", "contacts", "library", "files", "memory", "timers", "todos", "workspaces"].includes(parts[0]) ? parts[0] : "chat";
+  const id = ["tasks", "settings", "review", "mailbox", "contacts", "library", "files", "memory", "timers", "todos", "workspaces"].includes(parts[0]) ? parts[0] : "chat";
   if (id !== "settings") lastAppHash = location.hash || "#/chat";
   // Settings opens full-screen: the chat sidebar hides while it is open,
   // without changing the user's saved sidebar state.

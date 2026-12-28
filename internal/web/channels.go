@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,9 +25,12 @@ import (
 	"falco/internal/channel"
 	"falco/internal/contacts"
 	"falco/internal/fileaccess"
+	"falco/internal/orchestrator"
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
+	"falco/internal/storage"
 	"falco/internal/timers"
+	"falco/internal/workspaces"
 )
 
 // channelRoutes registers the channel, message and timer endpoints.
@@ -39,6 +43,11 @@ func (s *Server) channelRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/channel-messages", s.getChannelMessages)
 	m.HandleFunc("POST /api/channel-messages/{id}/release", s.releaseMessage)
 	m.HandleFunc("POST /api/channel-messages/{id}/discard", s.discardMessage)
+	m.HandleFunc("POST /api/channel-messages/{id}/archive", s.archiveMessage)
+	m.HandleFunc("POST /api/channel-messages/{id}/unarchive", s.unarchiveMessage)
+	m.HandleFunc("POST /api/channel-messages/{id}/trash", s.trashMessage)
+	m.HandleFunc("POST /api/channel-messages/{id}/restore", s.restoreMessage)
+	m.HandleFunc("DELETE /api/channel-messages/{id}", s.hardDeleteMessage)
 	m.HandleFunc("GET /api/timers", s.getTimers)
 	m.HandleFunc("DELETE /api/timers/{id}", s.cancelTimer)
 	m.HandleFunc("POST /api/timers/{id}/delete", s.deleteTimer)
@@ -268,11 +277,17 @@ func pathID(r *http.Request) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
-// getChannelMessages lists the message log, optionally by plugin or status
-// (for example "held" for messages waiting for the user).
+// getChannelMessages lists the message log, optionally by plugin, status or
+// Mailbox box (inbox, sent, archive, trash — see boxSQL in the channel
+// store). The plain listing without a box is what the Review page and the
+// chats use.
 func (s *Server) getChannelMessages(w http.ResponseWriter, r *http.Request) {
-	list, err := s.d.Channel.Records().ListMessages(r.Context(), r.URL.Query().Get("plugin_id"), r.URL.Query().Get("status"), listLimit(r))
+	list, err := s.d.Channel.Records().ListMessages(r.Context(), r.URL.Query().Get("plugin_id"), r.URL.Query().Get("status"), r.URL.Query().Get("box"), listLimit(r))
 	if err != nil {
+		if errors.Is(err, channel.ErrUnknownBox) {
+			s.fail(w, http.StatusBadRequest, "unknown mailbox box")
+			return
+		}
 		s.fail(w, http.StatusInternalServerError, "could not load messages")
 		return
 	}
@@ -399,6 +414,171 @@ func (s *Server) discardMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
 	s.json(w, http.StatusOK, safeScheduledMessage(got))
+}
+
+// archiveMessage files a message into the Archive. Archiving is
+// organizational only: the message stays visible to the agent and searchable.
+func (s *Server) archiveMessage(w http.ResponseWriter, r *http.Request) {
+	s.setArchived(w, r, true)
+}
+
+// unarchiveMessage returns an archived message to its box.
+func (s *Server) unarchiveMessage(w http.ResponseWriter, r *http.Request) {
+	s.setArchived(w, r, false)
+}
+
+// setArchived runs the archive or unarchive action and answers with the
+// message, like the release and discard handlers do. A message already filed
+// the same way, or sitting in the Trash, answers 409.
+func (s *Server) setArchived(w http.ResponseWriter, r *http.Request, archived bool) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if _, err := s.d.Channel.Records().GetMessage(r.Context(), id); err != nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Channel.Records().SetArchived(r.Context(), id, archived); err != nil {
+		if errors.Is(err, channel.ErrNotFound) {
+			s.fail(w, http.StatusConflict, "the message is already filed that way or sits in the Trash")
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "could not update the message")
+		return
+	}
+	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
+	s.json(w, http.StatusOK, safeScheduledMessage(got))
+}
+
+// trashMessage moves a message to the Trash. Inbound mail takes its linked
+// chat with it when that chat is an unpublished Back Office chat: the chat is
+// deleted through the loop — the same path as a user deletion — before the
+// message is trashed, so a busy chat answers 409 and nothing is trashed. A
+// promoted or otherwise kept chat is only unlinked. Sent mail never
+// cascades: it keeps the chat its agent wrote it from.
+func (s *Server) trashMessage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	m, err := s.d.Channel.Records().GetMessage(r.Context(), id)
+	if err != nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if m.Direction == "in" && m.ConversationID != "" {
+		cascade, err := s.unpublishedBackOfficeChat(r.Context(), m.ConversationID)
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "could not check the linked chat")
+			return
+		}
+		if cascade {
+			// A chat that became busy or was promoted since the check is
+			// skipped, not forced: nothing is trashed.
+			switch err := s.d.Loop.Delete(r.Context(), m.ConversationID); {
+			case err == nil:
+			case errors.Is(err, orchestrator.ErrBusy):
+				s.fail(w, http.StatusConflict, "the linked chat is busy; try again when it finishes")
+				return
+			case errors.Is(err, orchestrator.ErrConversationNotFound):
+				// The chat is already gone; the trash below just unlinks.
+			default:
+				s.fail(w, http.StatusInternalServerError, "could not delete the linked chat")
+				return
+			}
+		}
+	}
+	if err := s.d.Channel.Records().TrashMessage(r.Context(), id); err != nil {
+		if errors.Is(err, channel.ErrNotFound) {
+			s.fail(w, http.StatusConflict, "the message is already in the Trash")
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "could not trash the message")
+		return
+	}
+	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
+	s.json(w, http.StatusOK, safeScheduledMessage(got))
+}
+
+// unpublishedBackOfficeChat reports whether the conversation is an
+// unpublished chat of the system-owned Back Office workspace: still in that
+// workspace (a user reply promotes a chat out of it) and holding no user
+// message and no visible assistant reply — the same "unpublished" rule the
+// Back Office prune sweeper uses. Any other chat is kept when its message is
+// trashed and only unlinked.
+func (s *Server) unpublishedBackOfficeChat(ctx context.Context, conversationID string) (bool, error) {
+	bo, err := s.d.Workspaces.System(ctx)
+	if errors.Is(err, workspaces.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var deletable int
+	err = s.d.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND c.workspace_id = ?
+		AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
+		AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY'))`,
+		conversationID, bo.ID).Scan(&deletable)
+	return deletable == 1, err
+}
+
+// restoreMessage returns a message from the Trash to its box. The chat link
+// is not restored: a chat the trash cascade deleted stays deleted.
+func (s *Server) restoreMessage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if _, err := s.d.Channel.Records().GetMessage(r.Context(), id); err != nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Channel.Records().RestoreMessage(r.Context(), id); err != nil {
+		if errors.Is(err, channel.ErrNotFound) {
+			s.fail(w, http.StatusConflict, "the message is not in the Trash")
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "could not restore the message")
+		return
+	}
+	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
+	s.json(w, http.StatusOK, safeScheduledMessage(got))
+}
+
+// hardDeleteMessage deletes a message forever. Only a message already in the
+// Trash can be deleted this way; anything else answers 409. The row, its file
+// snapshots and its search rows go in one transaction, and approval receipts
+// survive as the plain text references they are. The database is compacted
+// afterwards so the deleted text does not linger in free pages (secure_delete
+// is on), the same hygiene a chat deletion keeps.
+func (s *Server) hardDeleteMessage(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if _, err := s.d.Channel.Records().GetMessage(r.Context(), id); err != nil {
+		s.fail(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err := s.d.Channel.Records().HardDeleteMessage(r.Context(), id); err != nil {
+		if errors.Is(err, channel.ErrNotFound) {
+			s.fail(w, http.StatusConflict, "only a message in the Trash can be deleted forever")
+			return
+		}
+		s.fail(w, http.StatusInternalServerError, "could not delete the message")
+		return
+	}
+	// The delete already committed, so a compaction failure is logged, not
+	// reported as a failed delete.
+	if err := storage.Compact(r.Context(), s.d.DB); err != nil {
+		log.Printf("channel message delete: compact: %v", err)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // reminderText extracts a reminder timer's text from its stored arguments.

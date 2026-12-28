@@ -56,6 +56,40 @@ For repeating sends, prior messages remain visible without preventing
 cancellation of the next unlinked occurrence.
 Message history and its file snapshots remain if the timer or account is deleted.
 
+### The Mailbox
+
+The Mailbox page files the whole log into four boxes, filtered server-side by
+`GET /api/channel-messages?box=inbox|sent|archive|trash`: **Inbox** (received
+inbound mail), **Sent** (outbound mail sent, failed or with an uncertain
+outcome), **Archive** (anything the user filed away, both directions) and
+**Trash** (anything moved to the Trash). Held and quarantined mail stay on
+the Review page only; the plain listing without `box` is unchanged.
+
+- **Archive** (`POST /api/channel-messages/{id}/archive`, `…/{id}/unarchive`)
+  sets or clears `archived_at` (schema v90). Archiving is organizational
+  only: archived mail stays visible to the agent and searchable. A repeated
+  action or a trashed message answers 409.
+- **Trash** (`POST …/{id}/trash`) sets `deleted_at`. Trashed mail leaves the
+  agent's sight, the agent-facing listings and the search index at once (see
+  [mail-search](mail-search.md)). For **inbound** mail the linked chat
+  cascades: an unpublished Back Office chat — still in the system workspace
+  with no user message and no visible assistant reply, the same rule the
+  prune sweeper uses (see [workspaces](workspaces.md)) — is deleted through
+  the same path as a user deletion, in the same request; a busy chat answers
+  409 and nothing is trashed. A promoted chat, a chat with a visible reply or
+  any other linked chat is kept and only unlinked (`conversation_id`
+  cleared). **Sent mail never cascades** and keeps its origin chat.
+- **Restore** (`POST …/{id}/restore`) clears `deleted_at` and re-indexes
+  accepted mail in the same transaction. The chat is not recreated; a
+  message that is not in the Trash answers 409.
+- **Delete forever** (`DELETE /api/channel-messages/{id}`) hard-deletes a
+  message already in the Trash — anything else answers 409 — removing the
+  row, its file snapshots (`channel_message_files` cascades) and its search
+  rows in one transaction, then compacts the database so the deleted text
+  does not linger in free pages (see [chat-deletion](chat-deletion.md)).
+  Approval receipts are plain text references (`channel_messages:<id>`), not
+  foreign keys, and survive.
+
 ## Contacts
 
 The contact book is described in [contacts](contacts.md). Every recipient

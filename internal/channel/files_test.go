@@ -61,7 +61,7 @@ func TestSendFilesUseTypedSourcesAndPersistApprovedBytes(t *testing.T) {
 			if err != nil || bytes.Contains(request, []byte("%PDF-test")) {
 				t.Fatalf("file bytes entered the plugin request: %s %v", request, err)
 			}
-			messages, err := f.client.store.ListMessages(t.Context(), "", MsgSent, 10)
+			messages, err := f.client.store.ListMessages(t.Context(), "", MsgSent, "", 10)
 			if err != nil || len(messages) != 1 || len(messages[0].Attachments) != 1 {
 				t.Fatalf("stored messages = %+v, %v", messages, err)
 			}
@@ -175,7 +175,7 @@ func TestHeldFilesRejectChangesAndSurviveClientRestart(t *testing.T) {
 	if _, err := f.exec(t, OpSend, fileArgs("library")); err != nil {
 		t.Fatal(err)
 	}
-	messages, err := f.client.store.ListMessages(t.Context(), "", MsgHeld, 10)
+	messages, err := f.client.store.ListMessages(t.Context(), "", MsgHeld, "", 10)
 	if err != nil || len(messages) != 1 {
 		t.Fatalf("held = %+v, %v", messages, err)
 	}
@@ -480,7 +480,7 @@ func TestPrepareIsReadOnlyAndPendingRecipientCanBeApprovedBeforeDue(t *testing.T
 		case <-time.After(time.Millisecond):
 		}
 	}
-	messages, err := f.client.store.ListMessages(t.Context(), "", MsgSent, 10)
+	messages, err := f.client.store.ListMessages(t.Context(), "", MsgSent, "", 10)
 	if err != nil || len(messages) != 1 || f.eng.count() != 1 {
 		t.Fatalf("sent messages = %+v, %v; calls=%d", messages, err, f.eng.count())
 	}
@@ -519,7 +519,7 @@ func TestPendingScheduledRecipientIsHeldAtDueTime(t *testing.T) {
 	if timer.Status != timers.StatusPending || f.eng.count() != 0 {
 		t.Fatalf("before due: timer=%s, transport calls=%d", timer.Status, f.eng.count())
 	}
-	messages, err := f.client.store.ListMessages(ctx, "", "", 10)
+	messages, err := f.client.store.ListMessages(ctx, "", "", "", 10)
 	if err != nil || len(messages) != 0 {
 		t.Fatalf("messages before due = %+v, %v", messages, err)
 	}
@@ -547,7 +547,7 @@ func TestPendingScheduledRecipientIsHeldAtDueTime(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	messages, err = f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+	messages, err = f.client.store.ListMessages(ctx, "", MsgHeld, "", 10)
 	if err != nil || len(messages) != 1 || len(messages[0].Recipients) != 1 ||
 		!strings.EqualFold(messages[0].Recipients[0].Identifier, "ann@example.com") ||
 		messages[0].Subject != "Hi" || messages[0].Body != "Hello" {
@@ -612,7 +612,7 @@ func TestRepeatingScheduleKeepsOccurrencesSeparate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+			messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, "", 10)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -670,7 +670,7 @@ func TestRepeatingScheduleKeepsOccurrencesSeparate(t *testing.T) {
 		view.Latest == nil || *view.Latest != latest {
 		t.Fatalf("cancelled repeat projection: %+v %v", view, err)
 	}
-	messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+	messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, "", 10)
 	if err != nil || len(messages) != 2 {
 		t.Fatalf("history after cancellation: %+v %v", messages, err)
 	}
@@ -720,7 +720,7 @@ func TestScheduleContactChangesBeforeDue(t *testing.T) {
 					if got.Status != want || f.eng.count() != 0 {
 						t.Fatalf("contact change result: %+v calls=%d", got, f.eng.count())
 					}
-					messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+					messages, err := f.client.store.ListMessages(ctx, "", MsgHeld, "", 10)
 					if err != nil || (action == "remove" && len(messages) != 1) || (action == "block" && len(messages) != 0) {
 						t.Fatalf("held messages: %+v %v", messages, err)
 					}
@@ -900,7 +900,7 @@ func TestHeldFilesRecheckAccessAndApproval(t *testing.T) {
 			if _, err := f.exec(t, OpSend, fileArgs("library")); err != nil {
 				t.Fatal(err)
 			}
-			messages, err := f.client.store.ListMessages(t.Context(), "", MsgHeld, 10)
+			messages, err := f.client.store.ListMessages(t.Context(), "", MsgHeld, "", 10)
 			if err != nil || len(messages) != 1 {
 				t.Fatalf("held = %+v %v", messages, err)
 			}

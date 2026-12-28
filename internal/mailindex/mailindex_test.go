@@ -143,6 +143,47 @@ func TestOnlyInboundReceived(t *testing.T) {
 	}
 }
 
+// TestTrashedMail checks that a trashed message leaves the index and the
+// accepted counts at once, that an archived message stays indexed, and that
+// restoring brings the text back.
+func TestTrashedMail(t *testing.T) {
+	db, ctx := setup(t)
+	id := add(t, db, "a", "received", "eve@example.com", "pangolin trash")
+	if !sync(t, db, ctx, id) {
+		t.Fatal("accepted mail was not indexed")
+	}
+	// Archiving is organizational: the message stays indexed and counted.
+	if _, err := db.Exec(`UPDATE channel_messages SET archived_at = 'now' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if !sync(t, db, ctx, id) {
+		t.Error("archived mail left the index")
+	}
+	// Trashing removes the text at once, like a rejection.
+	if _, err := db.Exec(`UPDATE channel_messages SET deleted_at = 'now' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if sync(t, db, ctx, id) {
+		t.Error("trashed mail was indexed")
+	}
+	if found(t, db, ctx, "pangolin") != 0 {
+		t.Error("trashed mail still searchable")
+	}
+	if indexed, total, err := Counts(ctx, db); err != nil || indexed != 0 || total != 0 {
+		t.Errorf("counts with trashed mail = %d/%d (%v), want 0/0", indexed, total, err)
+	}
+	// Restoring brings the text back.
+	if _, err := db.Exec(`UPDATE channel_messages SET deleted_at = NULL WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if !sync(t, db, ctx, id) {
+		t.Error("restored mail was not indexed again")
+	}
+	if found(t, db, ctx, "pangolin") != 1 {
+		t.Error("restored mail not searchable")
+	}
+}
+
 // TestBlockedSender checks blocking purges and prevents indexing.
 func TestBlockedSender(t *testing.T) {
 	db, ctx := setup(t)

@@ -3,12 +3,13 @@
 //
 // One rule decides everything here: a message is indexed only while it is
 // ACCEPTED, meaning it is inbound, in status "received" (it passed the
-// guardian and the sender checks, or the user released it), its account still
-// exists and its sender is not blocked. Sync makes the index match that rule
-// for one message and is called in the same transaction as every status
-// change, so a rejected or quarantined message never has text in the index,
-// not even for a moment. Only sender, subject and body text are indexed;
-// attachments are not.
+// guardian and the sender checks, or the user released it), not in the Trash
+// (deleted_at is null — trashed mail leaves the agent's sight until it is
+// restored), its account still exists and its sender is not blocked. Sync
+// makes the index match that rule for one message and is called in the same
+// transaction as every status change, so a rejected, quarantined or trashed
+// message never has text in the index, not even for a moment. Only sender,
+// subject and body text are indexed; attachments are not.
 //
 // The package reads the message table directly and knows no plugin: it works
 // on instance ids and message numbers. See docs/mail-search.md.
@@ -30,8 +31,10 @@ import (
 const Kind = "mail"
 
 // ReceivedSQL defines agent-readable received mail against message alias "m".
-// Direct readers and indexing share it so blocking applies to every path.
-const ReceivedSQL = `m.direction = 'in' AND m.status = 'received'
+// Direct readers and indexing share it so blocking and the Trash apply to
+// every path: a trashed message (deleted_at set) is invisible to the agent
+// until it is restored, while an archived message stays visible.
+const ReceivedSQL = `m.direction = 'in' AND m.status = 'received' AND m.deleted_at IS NULL
 	AND NOT EXISTS (SELECT 1 FROM contact_details d
 		WHERE d.status = 'blocked'
 		AND d.identifier_type = json_extract(m.recipients_json, '$[0].identifier_type')

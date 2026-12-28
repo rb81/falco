@@ -41,6 +41,8 @@ chat from the chat screen's own Delete button or menu is immediate.
 The database zeroes deleted content as it goes (`secure_delete`), and after a
 deletion job the file is compacted (`VACUUM`), so removed text does not stay in
 free pages. Compacting blocks other writes for a moment on a large database.
+The same compaction follows a message deleted forever from the Mailbox Trash
+(see [channels](channels.md)).
 
 ## Data from chats deleted by older versions
 

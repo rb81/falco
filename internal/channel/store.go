@@ -46,6 +46,8 @@ var (
 	ErrNotFound = errors.New("channel: not found")
 	// ErrDuplicate means a message with the same idempotency key already exists.
 	ErrDuplicate = errors.New("channel: duplicate message")
+	// ErrUnknownBox means the mailbox box name is not one of the four boxes.
+	ErrUnknownBox = errors.New("channel: unknown mailbox box")
 )
 
 // Recipient is one addressee of a message.
@@ -208,9 +210,38 @@ func (s *Store) LatestTimerMessage(ctx context.Context, timerID int64, instanceI
 		ORDER BY timer_run_at DESC, id DESC LIMIT 1`, timerID, instanceID))
 }
 
-// ListMessages returns messages, newest first. Empty filters match everything.
-func (s *Store) ListMessages(ctx context.Context, pluginID, status string, limit int) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+` FROM channel_messages WHERE (? = '' OR plugin_id = ?) AND (? = '' OR status = ?) ORDER BY id DESC LIMIT ?`,
+// boxSQL maps a Mailbox box name to its message-log filter. The empty name
+// means no box filter — the plain log listing the Review page and the chats
+// use. Archiving is organizational (archived mail stays agent-visible), so
+// only the Trash excludes a message from the Inbox and Sent boxes.
+func boxSQL(box string) (string, error) {
+	switch box {
+	case "":
+		return "", nil
+	case "inbox":
+		return `direction = 'in' AND status = 'received' AND archived_at IS NULL AND deleted_at IS NULL`, nil
+	case "sent":
+		return `direction = 'out' AND status IN ('sent', 'failed', 'uncertain') AND archived_at IS NULL AND deleted_at IS NULL`, nil
+	case "archive":
+		return `archived_at IS NOT NULL AND deleted_at IS NULL`, nil
+	case "trash":
+		return `deleted_at IS NOT NULL`, nil
+	}
+	return "", ErrUnknownBox
+}
+
+// ListMessages returns messages, newest first. Empty filters match everything;
+// box names one of the four Mailbox boxes (see boxSQL).
+func (s *Store) ListMessages(ctx context.Context, pluginID, status, box string, limit int) ([]Message, error) {
+	frag, err := boxSQL(box)
+	if err != nil {
+		return nil, err
+	}
+	where := `(? = '' OR plugin_id = ?) AND (? = '' OR status = ?)`
+	if frag != "" {
+		where += ` AND ` + frag
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+` FROM channel_messages WHERE `+where+` ORDER BY id DESC LIMIT ?`,
 		pluginID, pluginID, status, status, limit)
 	if err != nil {
 		return nil, err
@@ -266,6 +297,118 @@ func (s *Store) SetMessageReceipt(ctx context.Context, id int64, from []string, 
 		if err := approvals.Record(ctx, tx, *receipt); err != nil {
 			return err
 		}
+	}
+	return tx.Commit()
+}
+
+// SetArchived files a message into the Archive (archived true) or returns it
+// to its box (false). Archiving is organizational only: the message stays
+// visible to the agent and searchable, so the search index is untouched. The
+// update only lands when the message is in the opposite state and not in the
+// Trash, so two actions cannot both win; a message already filed the same
+// way, or trashed, returns ErrNotFound.
+func (s *Store) SetArchived(ctx context.Context, id int64, archived bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ts := now()
+	var res sql.Result
+	if archived {
+		res, err = tx.ExecContext(ctx, `UPDATE channel_messages SET archived_at = ?, updated_at = ?
+			WHERE id = ? AND archived_at IS NULL AND deleted_at IS NULL`, ts, ts, id)
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE channel_messages SET archived_at = NULL, updated_at = ?
+			WHERE id = ? AND archived_at IS NOT NULL AND deleted_at IS NULL`, ts, id)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+// TrashMessage moves a message to the Trash: it sets deleted_at and, for
+// inbound mail, clears the chat link — the web handler deletes an
+// unpublished Back Office chat before calling this when the link points at
+// one, and any other linked chat is kept and only unlinked. Outbound mail
+// keeps the chat its agent wrote it from. The search index updates in the
+// same transaction, so a trashed message leaves the agent's sight at once.
+// Only a message that is not already trashed moves; anything else returns
+// ErrNotFound.
+func (s *Store) TrashMessage(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ts := now()
+	res, err := tx.ExecContext(ctx, `UPDATE channel_messages SET deleted_at = ?, updated_at = ?,
+		conversation_id = CASE WHEN direction = 'in' THEN '' ELSE conversation_id END
+		WHERE id = ? AND deleted_at IS NULL`, ts, ts, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	// Trashing removes accepted mail from the search index in the same
+	// transaction, like every other visibility change.
+	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RestoreMessage returns a message from the Trash: it clears deleted_at and
+// re-indexes the message in the same transaction when it is accepted mail.
+// The chat link is not restored — a chat the trash cascade deleted stays
+// deleted. Only a trashed message moves; anything else returns ErrNotFound.
+func (s *Store) RestoreMessage(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE channel_messages SET deleted_at = NULL, updated_at = ?
+		WHERE id = ? AND deleted_at IS NOT NULL`, now(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// HardDeleteMessage removes a message row for good, with its search rows, in
+// one transaction. Only a message already in the Trash can be hard-deleted;
+// anything else returns ErrNotFound so the caller can refuse. The file
+// snapshots (channel_message_files) and the index-failure rows cascade
+// through their foreign keys, the sync purges the search text, and approval
+// receipts — plain text references, not foreign keys — survive.
+func (s *Store) HardDeleteMessage(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM channel_messages WHERE id = ? AND deleted_at IS NOT NULL`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	// The row is gone, so the sync purges its search text by message number.
+	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -301,7 +301,7 @@ const HeldForSender = "sender not approved yet"
 
 // HeldFrom returns the messages held only because this sender was not approved.
 func (c *Client) HeldFrom(ctx context.Context, identifierType, identifier string) ([]Message, error) {
-	all, err := c.store.ListMessages(ctx, "", MsgQuarantined, MaxQuarantined)
+	all, err := c.store.ListMessages(ctx, "", MsgQuarantined, "", MaxQuarantined)
 	if err != nil {
 		return nil, err
 	}

@@ -239,6 +239,17 @@ all of them.
   `internal/web`), so old and new installations behave identically and
   re-running the migration on a rewound database writes the same trigger
   again. See [web](web.md).
+- **v90** — adds `channel_messages.archived_at` and
+  `channel_messages.deleted_at`, the Mailbox's filing columns (see
+  [channels](channels.md)): `archived_at` marks a message the user filed into
+  the Archive (organizational only — the message stays visible to the agent
+  and searchable), `deleted_at` marks a message in the Trash (it leaves the
+  agent's sight, the listings and the search index until restored). Both are
+  plain nullable timestamps with a partial index each
+  (`channel_messages_archived`, `channel_messages_trashed`) for the Archive
+  and Trash box listings. Each column is added only when missing and the
+  indexes use IF NOT EXISTS, so re-running the migration on a rewound
+  database is safe; no status CHECK changes and no table rebuild.
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

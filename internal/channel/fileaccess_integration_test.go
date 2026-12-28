@@ -97,7 +97,7 @@ func TestSendRealStoredFiles(t *testing.T) {
 			t.Fatalf("source %s transport bytes changed", refs[i].Source)
 		}
 	}
-	messages, err := f.client.store.ListMessages(ctx, "", MsgSent, 10)
+	messages, err := f.client.store.ListMessages(ctx, "", MsgSent, "", 10)
 	if err != nil || len(messages) != 1 || len(messages[0].Attachments) != len(refs) {
 		t.Fatalf("sent message: %+v, %v", messages, err)
 	}

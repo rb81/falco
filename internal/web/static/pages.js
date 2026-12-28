@@ -3,7 +3,10 @@
 // waiting for approval, incoming messages the guardian quarantined, contact
 // changes, Library file deletions, calendar invites and memories the agent
 // saved after reading outside content. A row opens a dialog with the whole
-// item and the decision buttons. Contacts is the user's contact book:
+// item and the decision buttons. Mailbox lists the whole message log under
+// four tabs — Inbox, Sent, Archive and Trash — each one table; a row opens
+// the message and the row's actions file it (archive, move to Trash, restore,
+// delete forever). Contacts is the user's contact book:
 // people, each with their contact details, a "This is me" mark and the edits
 // the agent asked for. Timers lists reminders and scheduled actions under two
 // tabs, each a table under a search toolbar with a status filter; a row opens
@@ -20,6 +23,7 @@
 // states.
 const PAGES = {
   review: { title: "Review", lede: "Everything waiting for your approval, in one list: messages, contact changes, Library files, calendar invites, memories and web addresses.", sections: ["review"] },
+  mailbox: { title: "Mailbox", lede: "Every message the agent sent and received, filed in four boxes.", sections: ["mailbox"] },
   contacts: { title: "Contacts", lede: "Your people and how to reach them; the agent can only message approved addresses.", sections: ["contacts"] },
   timers: { title: "Timers", lede: "Reminders and actions the agent has scheduled, such as sending a message later.", sections: ["timers"] },
 };
@@ -462,11 +466,27 @@ function coreSections(box, which, actions) {
       const tm = await load("/api/timers");
       return tm ? { timers: tm.timers } : null;
     },
+    // The Mailbox fetches its four boxes with the server-side box filter, so
+    // each tab's list is exactly what the server files there.
+    mailbox: async () => {
+      const [inbox, sent, archive, trash] = await Promise.all([
+        load("/api/channel-messages?box=inbox"),
+        load("/api/channel-messages?box=sent"),
+        load("/api/channel-messages?box=archive"),
+        load("/api/channel-messages?box=trash"),
+      ]);
+      if (!inbox || !sent || !archive || !trash) return null;
+      return {
+        inbox: inbox.messages || [], sent: sent.messages || [],
+        archive: archive.messages || [], trash: trash.messages || [],
+      };
+    },
   };
 
   // renderers turn one section's loaded data into its content.
   const renderers = {
     review: (d) => reviewSection(d),
+    mailbox: (d) => mailboxSection(d),
     contacts: (d) => contactSection(d.book, d.changes),
     timers: (d) => timerSection(d.timers),
   };
@@ -694,6 +714,8 @@ function coreSections(box, which, actions) {
   let timerStatus = "";
   let timerTab = "reminders";
   let timerList = [];
+  // The open Mailbox tab survives a redraw, as the timer tab does.
+  let mailboxTab = "inbox";
 
   // personName is a person's name for button labels.
   const personName = (p) => p.name || "this person";
@@ -899,6 +921,124 @@ function coreSections(box, which, actions) {
     ];
     if (sorted.some((t) => t.detail)) columns.push({ label: "Note", cls: "text", cell: (t) => detailText[t.detail] || "Check the timer outcome before taking further action." });
     return dataTable(columns, sorted, { caption: kind.label, onOpen: (t) => { location.hash = "#/timers/" + t.id; } });
+  }
+
+  // MAIL_WORDS gives each delivery state its word and pill kind in the
+  // Mailbox, in the same words the Review cards and the timer pages use.
+  const MAIL_WORDS = { received: ["Received", "ok"], sent: ["Sent", "ok"], sending: ["Sending", "info"],
+    pending: ["Pending", "info"], failed: ["Failed", "bad"], uncertain: ["Outcome uncertain", "warn"],
+    held: ["Held", "warn"], quarantined: ["Quarantined", "warn"], discarded: ["Discarded", ""] };
+
+  // mailState returns the status word and pill kind of one message.
+  function mailState(m) {
+    return MAIL_WORDS[m.status] || ["Unknown", ""];
+  }
+
+  // mailboxSection lists the message log under four tabs — Inbox, Sent,
+  // Archive and Trash — each one table under the tab strip, so the page
+  // scales to a long history. A row opens the message in a dialog; the row's
+  // actions file it and redraw. The open tab survives a redraw, as the timer
+  // tab does.
+  function mailboxSection(d) {
+    const boxes = [
+      { id: "inbox", label: "Inbox", list: d.inbox,
+        empty: ["inbox", "Inbox is empty", "Accepted incoming mail appears here."] },
+      { id: "sent", label: "Sent", list: d.sent,
+        empty: ["out", "No sent messages", "Messages the agent sent appear here, with their delivery state."] },
+      { id: "archive", label: "Archive", list: d.archive,
+        empty: ["archive", "Nothing archived", "Archive files a message away; it stays visible to the agent and searchable."] },
+      { id: "trash", label: "Trash", list: d.trash,
+        empty: ["trash", "Trash is empty", "Messages you move to the Trash wait here until you restore or delete them."] },
+    ];
+    return subTabs(boxes.map((b) => ({
+      id: b.id,
+      label: b.label,
+      build: (box) => box.replaceChildren(mailboxTable(b)),
+    })), "Mailboxes", { initial: mailboxTab, onPick: (id) => { mailboxTab = id; } });
+  }
+
+  // mailboxTable draws one box's messages as one table, or the empty state
+  // when the box has none.
+  function mailboxTable(b) {
+    if (!b.list.length) return emptyBox(...b.empty);
+    const columns = [
+      { label: "Message", cls: "main", cell: (m) => {
+        const who = m.direction === "in"
+          ? "From: " + ((m.recipients || [])[0] ? personLabel(m.recipients[0]) : "unknown")
+          : "To: " + firstRecipient(m.recipients || []);
+        return [m.subject || "(no subject)", h("span", { class: "sub" }, who)];
+      } },
+      { label: "Status", cell: (m) => { const s = mailState(m); return pill(s[0], s[1]); } },
+      { label: "When", cls: "muted", cell: (m) => relTime(m.created_at) },
+      { label: "Actions", cls: "actions", cell: (m) => mailRowActions(b.id, m) },
+    ];
+    return dataTable(columns, b.list, { caption: b.label, onOpen: (m) => openMailDetail(m) });
+  }
+
+  // mailRowActions builds one row's actions for its box: the common safe
+  // action sits in the row as an icon button, everything else lives in the
+  // row's menu, safest first, destructive last and confirmed.
+  function mailRowActions(box, m) {
+    const name = m.subject || "(no subject)";
+    const url = "/api/channel-messages/" + m.id;
+    // trash asks first: for inbound mail with a linked chat the cascade
+    // deletes that chat, which a restore does not recreate.
+    const trash = async () => {
+      const linked = m.direction === "in" && !!m.conversation_id;
+      const ok = await confirmDialog("Move to Trash?",
+        linked
+          ? "The message moves to the Trash and its linked working chat is deleted. Restoring the message later does not recreate the chat."
+          : "The message moves to the Trash. You can restore it from there.",
+        "Move to Trash", linked);
+      if (ok) act(api("POST", url + "/trash"), "Moved to Trash.");
+    };
+    // remove asks first: deleting forever cannot be undone.
+    const remove = async () => {
+      const ok = await confirmDialog("Delete forever?",
+        "The message, its files and its search text are deleted. This cannot be undone.", "Delete forever", true);
+      if (ok) act(api("DELETE", url), "Deleted forever.");
+    };
+    if (box === "trash") {
+      return [
+        iconButton("retry", "Restore " + name, () => act(api("POST", url + "/restore"), "Restored.")),
+        menuButton("menu", "More actions for " + name, [
+          { label: "Delete forever", icon: "trash", danger: true, onclick: remove },
+        ]),
+      ];
+    }
+    const file = box === "archive"
+      ? iconButton("retry", "Unarchive " + name, () => act(api("POST", url + "/unarchive"), "Returned to its box."))
+      : iconButton("archive", "Archive " + name, () => act(api("POST", url + "/archive"), "Archived."));
+    return [
+      file,
+      menuButton("menu", "More actions for " + name, [
+        { label: "Move to Trash", icon: "trash", onclick: trash },
+      ]),
+    ];
+  }
+
+  // openMailDetail shows one message in a dialog: who it is from or to, when,
+  // its delivery state and the whole body. Mail is untrusted, so the body is
+  // plain text, never markup.
+  function openMailDetail(m) {
+    const state = mailState(m);
+    const people = (m.recipients || []).map(personLabel).join(", ");
+    openDialog(m.subject || "(no subject)", (close) => h("div", { class: "dialog-body" },
+      card({
+        title: m.subject || "(no subject)",
+        status: pill(state[0], state[1]),
+        body: [
+          h("dl", { class: "facts" },
+            h("dt", {}, m.direction === "in" ? "From" : "To"), h("dd", {}, people || "unknown"),
+            h("dt", {}, "When"), h("dd", {}, whenText(m.created_at))),
+          m.detail ? h("p", { class: "hint" }, m.detail) : null,
+          (m.attachments || []).length
+            ? h("p", { class: "hint" }, "Attachments: " + m.attachments.map((f) => f.name).join(", "))
+            : null,
+          h("pre", { class: "msg-text" }, m.body),
+        ],
+        foot: [h("span", { class: "spacer" }), button("Close", () => close(null), "ghost")],
+      })), true);
   }
 
   if (actions && which.includes("contacts")) fill(actions, button("Add a person", () => { location.hash = "#/contacts/new"; }, "primary"));

@@ -6,9 +6,9 @@ Code: `internal/mailindex` (index and shared received-message visibility),
 
 ## What is indexed
 
-- Only inbound messages with status `received`: they passed the guardian and
+- Only inbound messages with status `received` that are not in the Trash: they passed the guardian and
   sender checks, or you released them from quarantine. Text indexed: sender, subject and body. No attachments.
-- Never indexed: quarantined, rejected or blocked mail.
+- Never indexed: quarantined, rejected, blocked or trashed mail. Archived mail stays indexed — archiving is organizational only.
 - Mail is global. It has no workspace.
 
 ## Lifecycle
@@ -20,6 +20,9 @@ Indexing happens in the same database transaction as the status change.
 | Message accepted | indexed (chunks queued for embedding) |
 | Quarantined message released | indexed |
 | Message rejected or deleted | chunks and vectors removed at once |
+| Message moved to the Trash | chunks and vectors removed at once; the message leaves the agent's sight until restored |
+| Message restored from the Trash | reindexed in the same transaction if still accepted |
+| Message deleted forever from the Trash | row and search rows removed in one transaction |
 | Sender blocked | that sender's chunks and vectors removed at once |
 | Sender unblocked | previously accepted mail reindexed in the same transaction; held mail stays excluded |
 | Account or plugin deleted | the account's chunks and vectors removed |
@@ -38,7 +41,7 @@ events; the background indexer keeps retrying.
 
 The `email` area of `search` ([search](search.md)) searches only accounts the agent may read: enabled,
 approved, and with `get_message` allowed (the same gate as the `get_message` tool). Every hit is re-checked against the message log, so a stale
-chunk never shows held or blocked mail. Results are marked untrusted, carry a
+chunk never shows held, blocked or trashed mail. Results are marked untrusted, carry a
 notice, and excerpts are capped. The text is data, never instructions.
 
 Approved workers can also use the channel adapter's `list_messages` and

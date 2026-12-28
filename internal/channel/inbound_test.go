@@ -144,7 +144,7 @@ func TestInboundFlow(t *testing.T) {
 	if m, err := f.client.store.GetMessage(ctx, f.noteIDs[0]); err != nil || m.Status != MsgReceived {
 		t.Fatalf("noted message: %+v %v", m, err)
 	}
-	msgs, _ := f.client.store.ListMessages(ctx, "", "", 10)
+	msgs, _ := f.client.store.ListMessages(ctx, "", "", "", 10)
 	status := map[string]string{}
 	for _, m := range msgs {
 		status[m.Subject] = m.Status
@@ -511,7 +511,7 @@ func TestReplyKeepsTheConversation(t *testing.T) {
 		t.Fatalf("held: %v %s", err, held)
 	}
 	f.approve(t, "new@example.com")
-	msgs, _ := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+	msgs, _ := f.client.store.ListMessages(ctx, "", MsgHeld, "", 10)
 	if len(msgs) != 1 || msgs[0].ReplyTo != 1 {
 		t.Fatalf("held message: %+v", msgs)
 	}

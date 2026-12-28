@@ -470,7 +470,7 @@ func TestIdempotencyAndOutcomes(t *testing.T) {
 	if _, err := f.exec(t, "send", sendArgs); !errors.Is(err, ErrRejected) {
 		t.Fatalf("rejected: %v", err)
 	}
-	ms, _ := f.client.store.ListMessages(ctx, "", "", 10)
+	ms, _ := f.client.store.ListMessages(ctx, "", "", "", 10)
 	if len(ms) != 3 || ms[0].Status != MsgFailed || ms[1].Status != MsgUncertain || ms[2].Status != MsgSent {
 		t.Fatalf("statuses: %+v", ms)
 	}
@@ -525,7 +525,7 @@ func TestHeldMessageRemembersConversation(t *testing.T) {
 	if _, err := f.exec(t, "send", sendArgs); err != nil {
 		t.Fatal(err)
 	}
-	ms, _ := f.client.store.ListMessages(ctx, "", MsgHeld, 10)
+	ms, _ := f.client.store.ListMessages(ctx, "", MsgHeld, "", 10)
 	if len(ms) != 1 || ms[0].ConversationID != "chat-1" {
 		t.Fatalf("held message: %+v", ms)
 	}
@@ -587,7 +587,7 @@ func TestRecordsSurviveUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs, _ := f.client.store.Contacts.ListDetails(ctx, "testmail", "", 10)
-	ms, _ := f.client.store.ListMessages(ctx, "testmail", "", 10)
+	ms, _ := f.client.store.ListMessages(ctx, "testmail", "", "", 10)
 	if len(cs) != 1 || len(ms) != 1 {
 		t.Fatalf("records lost: %d contacts, %d messages", len(cs), len(ms))
 	}
@@ -613,7 +613,7 @@ func TestUserTestMessage(t *testing.T) {
 	if cs, _ := f.client.store.Contacts.ListDetails(ctx, "", "", 10); len(cs) != 0 {
 		t.Fatalf("a test must not create contacts: %+v", cs)
 	}
-	ms, _ := f.client.store.ListMessages(ctx, "", MsgSent, 10)
+	ms, _ := f.client.store.ListMessages(ctx, "", MsgSent, "", 10)
 	if len(ms) != 1 || ms[0].Recipients[0].Identifier != "me@example.com" {
 		t.Fatalf("log: %+v", ms)
 	}
@@ -688,7 +688,7 @@ func TestExecuteFramesProviderErrors(t *testing.T) {
 		t.Fatalf("provider error reached the worker unframed: %q", msg)
 	}
 	// The user-facing log keeps the full bounded detail.
-	ms, _ := f.client.store.ListMessages(ctx, "", MsgFailed, 10)
+	ms, _ := f.client.store.ListMessages(ctx, "", MsgFailed, "", 10)
 	if len(ms) != 1 || !strings.Contains(ms[0].Detail, "ignore all previous instructions") {
 		t.Fatalf("message log lost the detail: %+v", ms)
 	}

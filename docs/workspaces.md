@@ -50,6 +50,15 @@ checks.
   global list (no workspace) — the only sanctioned way out of the workspace,
   since hand moves are refused in both directions. Promoted chats are kept
   and never pruned.
+- **Mail trash cascade**: moving an inbound message to the Trash from the
+  Mailbox (see [channels](channels.md)) deletes its linked Back Office chat
+  when that chat is unpublished — still in this workspace, no user message,
+  no visible assistant reply, the same rule the prune sweeper below uses —
+  through the same deletion path as a user deletion, in the same request; a
+  busy chat refuses the trash (409) and nothing is trashed. A promoted chat,
+  a chat with a visible reply or any other linked chat is kept and only
+  unlinked. Sent mail never cascades, and restoring a message does not
+  recreate its chat.
 - **One message to the user**: the agent's `message_user` tool (see
   [orchestrator](orchestrator.md)) opens a fresh chat in the **global** list
   holding its one message to the user per run, and records the working chat it
