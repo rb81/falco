@@ -77,6 +77,8 @@ checks.
   the origin reference keeps the working chat connected for the prune sweeper.
   Artifact markers in the delivered message can display media from that direct
   origin as long as the original artifact still exists.
+- **Sidebar help**: the question mark in place of **New chat** explains why
+  Falco opens chats here automatically.
 - **Hiding**: the crossed-out eye beside Back Office opens **Hide the Back Office
   workspace**. Hiding only removes it from the list; its chats keep running.
   Use **Settings > Agent > Show the Back Office workspace** to show it again.

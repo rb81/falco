@@ -249,6 +249,19 @@ w.confirmDialog = async () => true;
   const backOffice = ev('Workspaces.group({ id: "back-office", name: "Back Office", system: true }, [], null, null)');
   const regular = ev('Workspaces.group({ id: "w1", name: "Work" }, [], null, null)');
   const hide = backOffice.querySelector('button[aria-label="Hide the Back Office workspace"]');
+  const help = backOffice.querySelector('button[aria-label="About the Back Office workspace"]');
+  check(help && help.closest(".help-tip-wrap").nextElementSibling === hide &&
+    !backOffice.querySelector('button[aria-label^="New chat"]') &&
+    regular.querySelector('button[aria-label="New chat in Work"]'),
+    "Back Office help occupies the normal New chat slot without replacing Hide");
+  wsRoot.append(backOffice);
+  help.focus();
+  const tip = w.document.getElementById(help.getAttribute("aria-controls"));
+  check(!tip.hidden && tip.getAttribute("role") === "tooltip" && tip.textContent.includes("incoming messages, timers"),
+    "keyboard focus opens help about what starts Back Office chats");
+  help.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  check(tip.hidden && w.document.activeElement === help, "Escape dismisses help without moving focus");
+  backOffice.remove();
   check(hide?.querySelector("path").getAttribute("d") === ev("ICONS.eyeOff") &&
     regular.querySelector('button[aria-label="Settings for Work"] path').getAttribute("d") === ev("ICONS.gear"),
     "Back Office shows a crossed-out eye for Hide and ordinary workspaces keep their settings gear");

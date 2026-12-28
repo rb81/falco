@@ -74,8 +74,8 @@ const Workspaces = {
 
   // group draws one workspace: a toggle button (aria-expanded), a button for a
   // new chat inside it, a settings button, and its chats. A system-owned
-  // workspace (the Back Office) fills only through triggers, so it gets no
-  // new-chat button.
+  // workspace (the Back Office) fills only through triggers, so it gets help
+  // instead of a new-chat button and a hide action instead of settings.
   group(w, chats, link, pick) {
     const open = !this.shut.has(w.id);
     const listId = "grp-" + w.id;
@@ -88,7 +88,8 @@ const Workspaces = {
     body.hidden = !open;
     return h("div", { class: "grp", "data-ws": w.id },
       h("div", { class: "grp-head" }, pick ? pick(w, chats) : null, toggle,
-        w.system ? null : iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
+        w.system ? helpTip("Falco opens chats here to handle incoming messages, timers, and other automatic tasks.", "About the Back Office workspace")
+          : iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
         w.system ? iconButton("eyeOff", "Hide the Back Office workspace", () => this.hideBackOffice(), "mini")
           : iconButton("gear", "Settings for " + w.name, () => { location.hash = "#/workspaces/" + w.id; }, "mini")),
       body);
