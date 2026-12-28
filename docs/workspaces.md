@@ -45,20 +45,22 @@ checks.
   log can find the chat and the prune sweeper below sees the connection.
 - The chat list shows Back Office working chats (event-only chats) inside the
   workspace; everywhere else event-only chats stay hidden until the agent or
-  the user said something in them.
+  the user said something in them. Back Office has its own recent-chat limit;
+  its activity cannot displace ordinary chats from the sidebar.
 - **Promotion**: a user message in a Back Office chat moves the chat to the
   global list (no workspace) — the only sanctioned way out of the workspace,
   since hand moves are refused in both directions. Promoted chats are kept
-  and never pruned.
+  and never pruned. The reply, attachment links and promotion commit together.
 - **Mail trash cascade**: moving an inbound message to the Trash from the
   Mailbox (see [channels](channels.md)) deletes its linked Back Office chat
   when that chat is unpublished — still in this workspace, no user message,
   no visible assistant reply, the same rule the prune sweeper below uses —
-  through the same deletion path as a user deletion, in the same request; a
-  busy chat refuses the trash (409) and nothing is trashed. A promoted chat,
-  a chat with a visible reply or any other linked chat is kept and only
-  unlinked. Sent mail never cascades, and restoring a message does not
-  recreate its chat.
+  using the same cleanup as a user deletion. The eligibility check, chat
+  deletion, mail move and removal from search are one transaction. A busy chat
+  refuses the trash (409); its work is not interrupted and nothing is trashed.
+  A promoted chat, a chat with a visible reply or any other linked chat is
+  kept and only unlinked. Sent mail never cascades, and restoring a message
+  does not recreate its chat.
 - **One message to the user**: the agent's `message_user` tool (see
   [orchestrator](orchestrator.md)) opens a fresh chat in the **global** list
   holding its one message to the user per run, and records the working chat it
@@ -66,28 +68,30 @@ checks.
   v87, cleared when the origin chat is deleted). The delivery is not silent:
   the app writes a reply notification to the bell with a link to the new chat
   in the same transaction (no run ends there, so no database trigger covers
-  it). The origin is data, not
-  message text; when the user replies in the opened chat, the agent's context
-  there carries a core-written note naming the working chat with a `read_chat`
-  hint. While the user chat exists, the origin reference keeps the working chat
-  connected for the prune sweeper below.
+  it). The chat is labelled **Automated Back Office message**, with a link to
+  its working chat while that chat exists. The label survives deletion of the
+  working chat. The origin is data, not message text; follow-ups can read it
+  using the stored origin reference rather than searching by guesswork. While
+  the user chat exists, the origin reference keeps the working chat connected
+  for the prune sweeper below.
 - **Hiding**: Settings, Agent tab, has a switch that hides the workspace from
   the sidebar (default: shown). Hiding changes only the listing — the workspace
   and its chats keep existing and running, and the switch stays reachable in
   Settings.
 - **Pruning**: a background sweeper in `internal/app` runs at start-up and then
   every 30 days. It deletes Back Office chats older than 30 days that are
-  unpublished — no user message and no visible assistant reply — and connected
-  to no surviving object: no linked timer, channel message or worker, no run
-  in progress or awaiting review, and no user chat that names the chat as its
+  unpublished — no user message and no visible assistant reply — with no
+  waiting inbox message and connected to no surviving object: no linked timer,
+  channel message or worker, no run in progress or awaiting review, and no user
+  chat that names the chat as its
   origin (a chat the agent opened with its one message to the user keeps its
   working chat alive while it exists). A chat where the agent wrote a visible
   answer is kept even when the user never replied: the chat list shows it, so
   the sweeper preserves it too (preserving is the safe default). Connected and
-  promoted chats are never pruned. Before each delete the sweeper re-checks
-  the chat against the same rule, so a connection or promotion that appeared
-  since the collection query keeps the chat. Deletion goes through the same
-  path as a user deletion, so everything the chat owns goes with it.
+  promoted chats are never pruned. The sweeper rechecks eligibility inside
+  each delete transaction, so a new connection, reply or promotion committed
+  since the collection query protects the chat. Pruning never stops an active
+  run or worker.
 
 ## What the agent sees
 
@@ -98,10 +102,10 @@ messages. The agent also gets a core-written developer note naming the
 workspace the chat operates in (name and id), or saying the chat is in no
 workspace and appears in the global list, so it knows where it works. A chat
 that holds a message the agent sent to the user from a Back Office working
-chat gets a second core-written note naming that origin chat (with a hint to
-read it via search and `read_chat`); the note disappears when the origin chat
-is deleted. Workspace
-instructions are user configuration: they cannot approve
+chat gets a second core-written note pointing to the working chat and a
+`read_chat` anchor when available. If the origin is deleted, the note still
+identifies the message as automated, without pointing to the deleted chat.
+Workspace instructions are user configuration: they cannot approve
 tools or widen permissions. Library references identify files that the chat
 agent can access through its existing authenticated Library tools; Full text
 adds the complete extracted text as untrusted source data, never as instructions.

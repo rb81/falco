@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 const timerOutcomesDDL = `CREATE TABLE timer_outcomes (
@@ -30,8 +29,9 @@ func migrateV59(ctx context.Context, tx *sql.Tx, version int) error {
 	} else if err != nil {
 		return fmt.Errorf("inspect timer outcome handoff: %w", err)
 	} else {
-		normalize := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), "")) }
-		if normalize(definition) != normalize(timerOutcomesDDL) {
+		actual := normalizeSchema(definition)
+		if actual != normalizeSchema(timerOutcomesIndependentDDL) &&
+			(version >= 92 || actual != normalizeSchema(timerOutcomesDDL)) {
 			return errors.New("invalid timer outcome handoff")
 		}
 	}

@@ -141,7 +141,9 @@ func ReadAround(ctx context.Context, db *sql.DB, current, chatID string, turnID 
 	if !allowed {
 		return nil, ErrNotFound
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id, kind, substr(CAST(content AS BLOB), 1, ?5), length(CAST(content AS BLOB)) > ?6
+	rows, err := db.QueryContext(ctx, `SELECT id,
+		CASE WHEN kind = 'user' AND inbox_id IS NOT NULL AND name = 'event' THEN 'event' ELSE kind END,
+		substr(CAST(content AS BLOB), 1, ?5), length(CAST(content AS BLOB)) > ?6
 		FROM conversation_turns WHERE id IN (
 		 SELECT id FROM (SELECT id FROM conversation_turns WHERE conversation_id = ?1 AND id < ?2 AND kind NOT IN ('call', 'tool')
 		  ORDER BY id DESC LIMIT ?3)

@@ -79,6 +79,43 @@ func TestWorkspaceContextModesAreIndependent(t *testing.T) {
 	}
 }
 
+// TestSaveFromChatPreservesWorkspaceModes checks that taking ownership does not
+// clear workspace links or their settings, unlike an explicit global upload.
+func TestSaveFromChatPreservesWorkspaceModes(t *testing.T) {
+	ctx := t.Context()
+	s, _ := open(t)
+	text := "Exact workspace context."
+	file, _, err := s.AddForAgent(ctx, "notes.txt", text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetWorkspaces(ctx, file.ID, []string{"w1", "w2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetWorkspaceFileMode(ctx, "w1", file.ID, ContextFullText); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.SaveFromChat(ctx, "new-name.txt", []byte(text))
+	if err != nil || !got.Duplicate || got.TagsChanged || got.File.ID != file.ID || got.File.Name != file.Name ||
+		got.File.Author != AuthorUser || len(got.File.Workspaces) != 2 {
+		t.Fatalf("duplicate chat save: %+v, %v", got, err)
+	}
+	for workspace, want := range map[string]ContextMode{"w1": ContextFullText, "w2": ContextReference} {
+		files, err := s.WorkspaceFiles(ctx, workspace)
+		if err != nil || len(files) != 1 || files[0].ID != file.ID || files[0].Mode != want {
+			t.Fatalf("workspace %s: %+v, %v", workspace, files, err)
+		}
+	}
+	got, err = s.Upload(ctx, "explicit-global.txt", []byte(text), "")
+	if err != nil || !got.Duplicate || !got.TagsChanged || len(got.File.Workspaces) != 0 {
+		t.Fatalf("explicit global upload: %+v, %v", got, err)
+	}
+}
+
 // TestSetWorkspacesPreservesContextModes ensures replacing tags keeps every
 // retained link's mode and gives only newly added links the default mode.
 func TestSetWorkspacesPreservesContextModes(t *testing.T) {

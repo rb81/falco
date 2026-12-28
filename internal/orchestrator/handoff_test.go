@@ -383,20 +383,20 @@ func TestEventIsMarkedAndNotRewindable(t *testing.T) {
 	var seen ConversationMessage
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		seen = req.Messages[len(req.Messages)-1]
-		return ConversationTurn{Answer: "NO_REPLY"}, nil
+		return ConversationTurn{Answer: "\u00a0\r\n\tNO_REPLY\u2003"}, nil
 	})
 	loop, db, id := loopFixture(t, model, loopConfig())
 	if _, err := inbox.SendEvent(ctx, db, id, "A new message arrived."); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(ctx, id); err != nil {
-		t.Fatal(err)
+	if answer, err := loop.Run(ctx, id); err != nil || answer != NoReply {
+		t.Fatalf("quiet answer: %q, %v", answer, err)
 	}
 	if seen.Kind != "event" || seen.InboxID < 1 {
 		t.Fatalf("the model saw %#v", seen)
 	}
 	history, err := loop.History(ctx, id, 0, 10)
-	if err != nil || len(history) < 2 || history[0].Kind != "event" || history[1].Kind != "assistant" {
+	if err != nil || len(history) != 2 || history[0].Kind != "event" || history[1].Kind != "assistant" || history[1].Content != NoReply {
 		t.Fatalf("history: %#v %v", history, err)
 	}
 	if _, err := loop.Rewind(ctx, id, history[0].ID); !errors.Is(err, ErrNotRewindable) {

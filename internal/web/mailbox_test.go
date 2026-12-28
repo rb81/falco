@@ -1,14 +1,13 @@
 // Tests for the Mailbox web handlers: the box filter on the message listing,
 // archive and unarchive, moving a message to the Trash with its Back Office
-// chat cascade (an unpublished system-workspace chat is deleted through the
-// loop, a promoted or replied-to chat is kept and only unlinked, a busy chat
+// chat cascade (an unpublished system-workspace chat is deleted in the same
+// transaction, a promoted or replied-to chat is only unlinked, a busy chat
 // answers 409 and trashes nothing, sent mail never cascades), restore, and
 // hard delete from the Trash only.
 package web
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,49 +18,14 @@ import (
 
 	"falco/internal/channel"
 	"falco/internal/inbox"
-	"falco/internal/orchestrator"
 	"falco/internal/redact"
 	"falco/internal/storage"
 	"falco/internal/workspaces"
 )
 
-// fakeLoop records Delete calls and emulates the loop's deletion: the chat
-// row goes and its message links are cleared, like deleteRows does. err makes
-// every Delete fail with that error (a busy chat).
-type fakeLoop struct {
-	db      *sql.DB
-	deleted []string
-	err     error
-}
-
-func (f *fakeLoop) Status(ctx context.Context, id string) (orchestrator.RunStatus, error) {
-	return orchestrator.RunStatus{}, nil
-}
-func (f *fakeLoop) History(ctx context.Context, id string, after int64, limit int) ([]orchestrator.ConversationMessage, error) {
-	return nil, nil
-}
-func (f *fakeLoop) ResolveUncertain(ctx context.Context, id, note string) error { return nil }
-func (f *fakeLoop) PendingConversations(ctx context.Context) ([]string, error)  { return nil, nil }
-func (f *fakeLoop) Stop(id string) bool                                         { return false }
-func (f *fakeLoop) SetTitle(ctx context.Context, id, title string) error        { return nil }
-func (f *fakeLoop) Rewind(ctx context.Context, id string, turn int64) (string, error) {
-	return "", nil
-}
-func (f *fakeLoop) Delete(ctx context.Context, id string) error {
-	f.deleted = append(f.deleted, id)
-	if f.err != nil {
-		return f.err
-	}
-	if _, err := f.db.ExecContext(ctx, `UPDATE channel_messages SET conversation_id = '' WHERE conversation_id = ?`, id); err != nil {
-		return err
-	}
-	_, err := f.db.ExecContext(ctx, `DELETE FROM conversations WHERE id = ?`, id)
-	return err
-}
-
 // mailboxServer builds a server over a fresh database with the stores the
-// Mailbox handlers need and a recording loop.
-func mailboxServer(t *testing.T) (*Server, *fakeLoop, context.Context) {
+// Mailbox handlers need.
+func mailboxServer(t *testing.T) (*Server, context.Context) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "web.db"))
@@ -73,13 +37,12 @@ func mailboxServer(t *testing.T) (*Server, *fakeLoop, context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loop := &fakeLoop{db: db}
 	records := channel.NewStore(db)
 	return &Server{d: Deps{
 		DB: db, Channel: channel.New(nil, nil, nil, records, channel.Options{}),
-		Workspaces: workspaces.New(db), Loop: loop,
-		Redactor: func() *redact.Redactor { return red },
-	}}, loop, ctx
+		Workspaces: workspaces.New(db),
+		Redactor:   func() *redact.Redactor { return red },
+	}}, ctx
 }
 
 // mailboxMessage stores one message and returns its id.
@@ -151,7 +114,7 @@ func messageRow(t *testing.T, s *Server, id int64) (archived, deleted, conversat
 // TestMailboxBoxParam checks the listing handler maps the box parameter to
 // the server-side filters and refuses an unknown box.
 func TestMailboxBoxParam(t *testing.T) {
-	s, _, ctx := mailboxServer(t)
+	s, ctx := mailboxServer(t)
 	in := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, "")
 	out := mailboxMessage(t, s, ctx, "out", channel.MsgSent, "")
 	listed := func(query string) (int, []int64) {
@@ -192,10 +155,44 @@ func TestMailboxBoxParam(t *testing.T) {
 	}
 }
 
+// TestMailboxPage keeps filters ahead of the page limit and leaves the oldest
+// message reachable after newer messages arrive.
+func TestMailboxPage(t *testing.T) {
+	s, ctx := mailboxServer(t)
+	old := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, "")
+	newest := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, "")
+	mailboxMessage(t, s, ctx, "out", channel.MsgSent, "")
+	get := func(url string) (int, []channel.Message, int64) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.getChannelMessages(rec, httptest.NewRequest("GET", "/api/channel-messages?box=inbox&limit=1"+url, nil))
+		var page struct {
+			Messages []channel.Message `json:"messages"`
+			Next     int64             `json:"next_before_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return rec.Code, page.Messages, page.Next
+	}
+	code, page, next := get("")
+	if code != http.StatusOK || len(page) != 1 || page[0].ID != newest || next != newest {
+		t.Fatalf("first page: %d %+v %d", code, page, next)
+	}
+	mailboxMessage(t, s, ctx, "in", channel.MsgReceived, "")
+	code, page, next = get("&before_id=" + strconv.FormatInt(next, 10))
+	if code != http.StatusOK || len(page) != 1 || page[0].ID != old || next != 0 {
+		t.Fatalf("last page: %d %+v %d", code, page, next)
+	}
+	if code, _, _ := get("&before_id=0"); code != http.StatusBadRequest {
+		t.Fatalf("invalid cursor returned %d", code)
+	}
+}
+
 // TestArchiveMessageHandlers checks archive and unarchive answer with the
 // message, refuse a repeated action with 409, and refuse a trashed message.
 func TestArchiveMessageHandlers(t *testing.T) {
-	s, _, ctx := mailboxServer(t)
+	s, ctx := mailboxServer(t)
 	id := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, "")
 	if rec := runMailboxAction(t, s, s.archiveMessage, "POST", id); rec.Code != http.StatusOK {
 		t.Fatalf("archive: %d %s", rec.Code, rec.Body)
@@ -228,17 +225,14 @@ func TestArchiveMessageHandlers(t *testing.T) {
 }
 
 // TestTrashCascadesBackOfficeChat checks that trashing inbound mail linked to
-// an unpublished Back Office chat deletes the chat through the loop and
+// an unpublished Back Office chat deletes the chat atomically and
 // trashes the message, unlinked.
 func TestTrashCascadesBackOfficeChat(t *testing.T) {
-	s, loop, ctx := mailboxServer(t)
+	s, ctx := mailboxServer(t)
 	chat := mailboxChat(t, s, ctx, systemWorkspace(t, s), false)
 	id := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, chat)
 	if rec := runMailboxAction(t, s, s.trashMessage, "POST", id); rec.Code != http.StatusOK {
 		t.Fatalf("trash: %d %s", rec.Code, rec.Body)
-	}
-	if len(loop.deleted) != 1 || loop.deleted[0] != chat {
-		t.Errorf("loop deletions = %v, want [%s]", loop.deleted, chat)
 	}
 	var chats int
 	if err := s.d.DB.QueryRow(`SELECT count(*) FROM conversations WHERE id = ?`, chat).Scan(&chats); err != nil || chats != 0 {
@@ -251,16 +245,13 @@ func TestTrashCascadesBackOfficeChat(t *testing.T) {
 	if rec := runMailboxAction(t, s, s.trashMessage, "POST", id); rec.Code != http.StatusConflict {
 		t.Errorf("second trash: %d, want 409", rec.Code)
 	}
-	if len(loop.deleted) != 1 {
-		t.Errorf("second trash deleted again: %v", loop.deleted)
-	}
 }
 
 // TestTrashKeepsOtherChats checks that a promoted chat, a Back Office chat
 // with a visible reply and any other linked chat are kept and only unlinked,
 // and that sent mail never cascades.
 func TestTrashKeepsOtherChats(t *testing.T) {
-	s, loop, ctx := mailboxServer(t)
+	s, ctx := mailboxServer(t)
 	bo := systemWorkspace(t, s)
 	mine, err := s.d.Workspaces.Create(ctx, "Mine", "")
 	if err != nil {
@@ -282,17 +273,15 @@ func TestTrashKeepsOtherChats(t *testing.T) {
 			t.Errorf("%s message: deleted_at %q, conversation %q", name, deleted, conv)
 		}
 	}
-	if len(loop.deleted) != 0 {
-		t.Errorf("kept chats went through the loop: %v", loop.deleted)
-	}
 	// Sent mail keeps its origin chat and never cascades.
 	origin := mailboxChat(t, s, ctx, bo, false)
 	out := mailboxMessage(t, s, ctx, "out", channel.MsgSent, origin)
 	if rec := runMailboxAction(t, s, s.trashMessage, "POST", out); rec.Code != http.StatusOK {
 		t.Fatalf("trash sent mail: %d %s", rec.Code, rec.Body)
 	}
-	if len(loop.deleted) != 0 {
-		t.Errorf("sent mail cascaded: %v", loop.deleted)
+	var chats int
+	if err := s.d.DB.QueryRow(`SELECT count(*) FROM conversations WHERE id = ?`, origin).Scan(&chats); err != nil || chats != 1 {
+		t.Errorf("sent mail cascaded: %d (%v)", chats, err)
 	}
 	if _, deleted, conv := messageRow(t, s, out); deleted == "" || conv != origin {
 		t.Errorf("trashed sent mail: deleted_at %q, conversation %q", deleted, conv)
@@ -302,10 +291,12 @@ func TestTrashKeepsOtherChats(t *testing.T) {
 // TestTrashBusyChat checks that a busy linked chat answers 409 and nothing is
 // trashed.
 func TestTrashBusyChat(t *testing.T) {
-	s, loop, ctx := mailboxServer(t)
+	s, ctx := mailboxServer(t)
 	chat := mailboxChat(t, s, ctx, systemWorkspace(t, s), false)
 	id := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, chat)
-	loop.err = orchestrator.ErrBusy
+	if _, err := s.d.DB.Exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', 'running', 'test')`, chat); err != nil {
+		t.Fatal(err)
+	}
 	if rec := runMailboxAction(t, s, s.trashMessage, "POST", id); rec.Code != http.StatusConflict {
 		t.Fatalf("trash with a busy chat: %d, want 409", rec.Code)
 	}
@@ -316,10 +307,28 @@ func TestTrashBusyChat(t *testing.T) {
 	if err := s.d.DB.QueryRow(`SELECT count(*) FROM conversations WHERE id = ?`, chat).Scan(&chats); err != nil || chats != 1 {
 		t.Errorf("busy chat was deleted: %d (%v)", chats, err)
 	}
-	// A chat that vanished in between is fine: the message is still trashed.
-	loop.err = orchestrator.ErrConversationNotFound
+	if _, err := s.d.DB.Exec(`UPDATE conversation_runs SET state = 'idle', owner = '' WHERE conversation_id = ?`, chat); err != nil {
+		t.Fatal(err)
+	}
 	if rec := runMailboxAction(t, s, s.trashMessage, "POST", id); rec.Code != http.StatusOK {
-		t.Errorf("trash with a vanished chat: %d %s", rec.Code, rec.Body)
+		t.Errorf("trash after the run completed: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestTrashCascadeRollback verifies a failed cascade does not change the message.
+func TestTrashCascadeRollback(t *testing.T) {
+	s, ctx := mailboxServer(t)
+	chat := mailboxChat(t, s, ctx, systemWorkspace(t, s), false)
+	id := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, chat)
+	if _, err := s.d.DB.Exec(`CREATE TRIGGER reject_test_delete BEFORE DELETE ON conversations
+		BEGIN SELECT RAISE(ABORT, 'fixture blocks deletion'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := runMailboxAction(t, s, s.trashMessage, "POST", id); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("trash: %d %s", rec.Code, rec.Body)
+	}
+	if _, deleted, conv := messageRow(t, s, id); deleted != "" || conv != chat {
+		t.Fatalf("failed cascade changed the message: deleted_at %q, conversation %q", deleted, conv)
 	}
 }
 
@@ -327,7 +336,7 @@ func TestTrashBusyChat(t *testing.T) {
 // box, refuses a message that is not in the Trash, and does not recreate the
 // chat link.
 func TestRestoreMessageHandler(t *testing.T) {
-	s, _, ctx := mailboxServer(t)
+	s, ctx := mailboxServer(t)
 	id := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, "")
 	if rec := runMailboxAction(t, s, s.restoreMessage, "POST", id); rec.Code != http.StatusConflict {
 		t.Errorf("restore of a message not in the Trash: %d, want 409", rec.Code)
@@ -350,7 +359,7 @@ func TestRestoreMessageHandler(t *testing.T) {
 // deleted forever: anything else answers 409, an unknown id 404, and a
 // trashed message goes for good with 204.
 func TestHardDeleteMessageHandler(t *testing.T) {
-	s, _, ctx := mailboxServer(t)
+	s, ctx := mailboxServer(t)
 	id := mailboxMessage(t, s, ctx, "in", channel.MsgReceived, "")
 	if rec := runMailboxAction(t, s, s.hardDeleteMessage, "DELETE", id); rec.Code != http.StatusConflict {
 		t.Errorf("hard delete outside the Trash: %d, want 409", rec.Code)

@@ -48,6 +48,16 @@ type trackingPerf struct {
 	*fakePerf
 	outcome Outcome
 	err     error
+	after   func()
+}
+
+// Perform records the send and optionally runs a callback before it returns.
+func (p *trackingPerf) Perform(ctx context.Context, instance, op string, args []byte, key string) (string, error) {
+	result, err := p.fakePerf.Perform(ctx, instance, op, args, key)
+	if p.after != nil {
+		p.after()
+	}
+	return result, err
 }
 
 // TracksTimerOutcome marks only sends as having adapter-owned outcomes.
@@ -762,16 +772,23 @@ func TestOutcomeHandoff(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := context.Background()
-			conv, err := inbox.CreateConversation(ctx, f.svc.db)
-			if err != nil {
-				t.Fatal(err)
-			}
 			p := &trackingPerf{fakePerf: f.perf, outcome: Outcome{State: OutcomeState(tc.outcome), MessageID: 42}}
 			f.svc.perf = p
 			f.perf.err = tc.runErr
 			tm := f.sendTimer(t, 0, 0)
-			if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
-				t.Fatal(err)
+			if tc.name == "sent" {
+				conv, err := inbox.CreateConversation(ctx, f.svc.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET conversation_id=? WHERE id=?`, conv, tm.ID); err != nil {
+					t.Fatal(err)
+				}
+				p.after = func() {
+					if _, err := f.svc.db.ExecContext(ctx, `DELETE FROM conversations WHERE id=?`, conv); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if tc.recover {
 				if _, err := f.svc.db.ExecContext(ctx, `UPDATE timers SET status='running' WHERE id=?`, tm.ID); err != nil {
@@ -814,9 +831,6 @@ func TestOutcomeHandoff(t *testing.T) {
 				strings.Contains(text, "[Review](#/review)") != (tc.outcome == "held") {
 				t.Fatalf("missing outcome navigation: %q", text)
 			}
-			if messages, err := inbox.History(ctx, f.svc.db, inbox.Conversation(conv), 0, 10); err != nil || len(messages) != 0 {
-				t.Fatalf("originating chat received a note: %+v, %v", messages, err)
-			}
 			var state, runAt string
 			var delivered int
 			if err := f.svc.db.QueryRowContext(ctx, `SELECT outcome,run_at,delivered FROM timer_outcomes WHERE timer_id=?`, tm.ID).Scan(&state, &runAt, &delivered); err != nil ||
@@ -851,6 +865,9 @@ func TestOutcomeHandoffWaitsForTrigger(t *testing.T) {
 	}
 	if len(f.chats) != 0 {
 		t.Fatalf("chats opened while the trigger failed: %v", f.notes)
+	}
+	if _, err := f.svc.db.ExecContext(ctx, `DELETE FROM conversations WHERE id=?`, conv); err != nil {
+		t.Fatal(err)
 	}
 	// A restart with the trigger still failing retries the handoff, not the
 	// send.
@@ -890,6 +907,76 @@ func TestOutcomeHandoffWaitsForTrigger(t *testing.T) {
 	}
 	if err := db.QueryRowContext(ctx, `SELECT delivered FROM timer_outcomes WHERE timer_id=?`, tm.ID).Scan(&delivered); err != nil || delivered != 1 {
 		t.Fatalf("delivered after recovery: %d %v", delivered, err)
+	}
+}
+
+// TestDetachedReviewOffer checks that losing its offer chat does not execute
+// or expire a review, and that recovery recreates just one offer.
+func TestDetachedReviewOffer(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	tm := f.sendTimer(t, 0, 0)
+	f.now = f.now.Add(24 * time.Hour)
+	f.svc.fireDue(ctx)
+	if len(f.chats) != 1 {
+		t.Fatalf("initial review offer missing: %v", f.notes)
+	}
+	if _, err := f.svc.db.Exec(`DELETE FROM inbox_messages WHERE conversation_id=?`, f.chats[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.db.Exec(`DELETE FROM conversations WHERE id=?`, f.chats[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.db.Exec(`UPDATE timers SET conversation_id='' WHERE id=?`, tm.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(MaxLate)
+	f.triggerErr = errors.New("Back Office unavailable")
+	restarted := New(f.svc.db, f.perf, f.svc.opts)
+	if err := restarted.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := restarted.Get(ctx, tm.ID)
+	if err != nil || got.Status != StatusReview || got.ConversationID != "" || got.RunAt != tm.RunAt {
+		t.Fatalf("detached review after failure: %+v (%v)", got, err)
+	}
+	if len(f.chats) != 1 || f.perf.count() != 0 {
+		t.Fatalf("recovery while trigger unavailable: chats=%v calls=%d", f.chats, f.perf.count())
+	}
+	f.triggerErr = nil
+	if !restarted.fireDue(ctx) || !restarted.fireDue(ctx) {
+		t.Fatal("review recovery blocked due sweep")
+	}
+	got, err = restarted.Get(ctx, tm.ID)
+	if err != nil || len(f.chats) != 2 || got.ConversationID != f.chats[1] ||
+		got.Status != StatusReview || got.RunAt != tm.RunAt || got.Attempts != 0 || f.perf.count() != 0 {
+		t.Fatalf("recovered timer=%+v err=%v chats=%v calls=%d", got, err, f.chats, f.perf.count())
+	}
+	if text := f.lastChatText(t); !strings.Contains(text, tm.RunAt) || !strings.Contains(text, "timer_discard") {
+		t.Errorf("replacement offer lost its occurrence or decision: %q", text)
+	}
+}
+
+// TestReviewRunMissingAfterClaim ensures a vanished result is not reported as
+// a stale decision that can be handled as though nothing ran.
+func TestReviewRunMissingAfterClaim(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	tm := f.sendTimer(t, 0, 0)
+	f.now = f.now.Add(24 * time.Hour)
+	f.svc.fireDue(ctx)
+	if _, err := f.svc.db.Exec(`CREATE TRIGGER remove_finished_timer AFTER UPDATE OF status ON timers
+		WHEN new.status='done' BEGIN DELETE FROM timers WHERE id=new.id; END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RunReview(ctx, tm.ID); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotInReview) {
+		t.Fatalf("post-claim result error = %v", err)
+	}
+	if f.perf.count() != 1 {
+		t.Fatalf("review executed %d times, want 1", f.perf.count())
+	}
+	if _, err := f.svc.RunReview(ctx, tm.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("pre-claim lookup error = %v, want ErrNotFound", err)
 	}
 }
 

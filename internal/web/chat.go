@@ -19,6 +19,7 @@ import (
 	"falco/internal/deletion"
 	"falco/internal/inbox"
 	"falco/internal/orchestrator"
+	"falco/internal/storage"
 )
 
 const (
@@ -30,7 +31,7 @@ const (
 	heartbeatEvery = 15 * time.Second
 	// historyPage is the most messages returned or streamed at once.
 	historyPage = 100
-	// maxConversations is the most conversations listed.
+	// maxConversations caps the ordinary and Back Office lists separately.
 	maxConversations = 50
 )
 
@@ -99,17 +100,28 @@ func (s *Server) convID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return id, true
 }
 
-// linkFiles ties uploaded files to the message that carries them.
-func (s *Server) linkFiles(ctx context.Context, conversationID string, ids []string, msgID int64) error {
+// queueReply commits the user message, its files and any Back Office promotion together.
+func (s *Server) queueReply(ctx context.Context, conversationID, text string, ids []string) (int64, error) {
 	tx, err := s.d.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
-	if err := attachments.Link(ctx, tx, conversationID, ids, msgID); err != nil {
-		return err
+	msgID, err := inbox.SendTx(ctx, tx, inbox.Conversation(conversationID), text)
+	if err != nil {
+		return 0, err
 	}
-	return tx.Commit()
+	if len(ids) > 0 {
+		if err := attachments.Link(ctx, tx, conversationID, ids, msgID); err != nil {
+			return 0, err
+		}
+	}
+	if s.d.Workspaces != nil {
+		if _, err := s.d.Workspaces.PromoteTx(ctx, tx, conversationID); err != nil {
+			return 0, err
+		}
+	}
+	return msgID, tx.Commit()
 }
 
 // filesFor looks up the attachments of the given inbox messages. A lookup
@@ -163,7 +175,7 @@ func (s *Server) toMessages(ctx context.Context, conversationID string, in []orc
 func quietReply(content string) bool { return strings.TrimSpace(content) == noReply }
 
 // noReply is what the agent answers to an event that needs no message to the user.
-const noReply = "NO_REPLY"
+const noReply = orchestrator.NoReply
 
 // toPending converts and redacts waiting messages.
 func (s *Server) toPending(ctx context.Context, in []inbox.Message) []pendingJSON {
@@ -213,15 +225,15 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	// tool call's arguments or the quiet NO_REPLY sentinel — so a chat the
 	// agent opened with its one message to the user keeps the start of that
 	// message as its name even when no user message exists yet.
-	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT c.id, c.created_at, c.title,
+	rows, err := s.d.DB.QueryContext(r.Context(), `WITH visible AS (SELECT c.id, c.created_at, c.title,
 		COALESCE((SELECT substr(t.content, 1, 80) FROM conversation_turns t WHERE t.conversation_id = c.id
 			AND t.kind IN ('user', 'assistant') AND t.name = ''
-			AND (t.kind <> 'assistant' OR trim(t.content) <> ?)
-			ORDER BY t.id LIMIT 1), ''),
-		COALESCE(r.state, 'idle'), COALESCE(r.outcome, ''),
-		COALESCE((SELECT max(t.created_at) FROM conversation_turns t WHERE t.conversation_id = c.id), c.created_at),
-		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> ?), 0),
-		COALESCE(sn.turn_id, 0), c.workspace_id
+			AND (t.kind <> 'assistant' OR trim(t.content, `+storage.SQLTrimSpaceChars+`) <> ?)
+			ORDER BY t.id LIMIT 1), '') AS fallback,
+		COALESCE(r.state, 'idle') AS state, COALESCE(r.outcome, '') AS outcome,
+		COALESCE((SELECT max(t.created_at) FROM conversation_turns t WHERE t.conversation_id = c.id), c.created_at) AS activity,
+		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content, `+storage.SQLTrimSpaceChars+`) <> ?), 0) AS reply_id,
+		COALESCE(sn.turn_id, 0) AS seen_id, c.workspace_id
 		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
 		LEFT JOIN conversation_seen sn ON sn.conversation_id = c.id
 		WHERE NOT EXISTS (SELECT 1 FROM deletion_items d WHERE d.conversation_id = c.id AND d.state = 'pending')
@@ -229,10 +241,14 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 		AND NOT (
 			EXISTS (SELECT 1 FROM inbox_messages e WHERE e.conversation_id = c.id AND e.event = 1)
 			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
-			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> ?)
+			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content, `+storage.SQLTrimSpaceChars+`) <> ?)
 			AND COALESCE(r.state, 'idle') <> 'uncertain' AND COALESCE(r.outcome, '') NOT IN ('failed', 'limit_reached', 'error')
-			AND (c.workspace_id IS NULL OR c.workspace_id <> ?))
-		ORDER BY 7 DESC, c.id LIMIT ?`, noReply, noReply, noReply, backOfficeID, maxConversations)
+			AND (c.workspace_id IS NULL OR c.workspace_id <> ?))),
+		ranked AS (SELECT *, row_number() OVER (PARTITION BY COALESCE(workspace_id = ?, 0)
+			ORDER BY activity DESC, id) AS position FROM visible)
+		SELECT id, created_at, title, fallback, state, outcome, activity, reply_id, seen_id, workspace_id
+		FROM ranked WHERE position <= ? ORDER BY activity DESC, id`,
+		noReply, noReply, noReply, backOfficeID, backOfficeID, maxConversations)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list conversations")
 		return
@@ -328,6 +344,20 @@ func nilIfEmpty(s string) any {
 	return s
 }
 
+// chatProvenance is core-written metadata, never text supplied by a model.
+type chatProvenance struct {
+	Source string `json:"source,omitempty"`
+	Origin string `json:"origin_chat_id,omitempty"`
+}
+
+// provenance reports the automated source even after the working chat is deleted.
+func (s *Server) provenance(ctx context.Context, id string) (chatProvenance, error) {
+	var p chatProvenance
+	err := s.d.DB.QueryRowContext(ctx, `SELECT automated_source, COALESCE(origin_chat_id, '')
+		FROM conversations WHERE id = ?`, id).Scan(&p.Source, &p.Origin)
+	return p, err
+}
+
 // getMessages returns a page of history, the waiting messages and the state.
 func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.convID(w, r)
@@ -346,9 +376,15 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, _ := s.d.Loop.Status(r.Context(), id)
+	source, err := s.provenance(r.Context(), id)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load conversation")
+		return
+	}
 	s.json(w, http.StatusOK, map[string]any{
 		"messages": s.toMessages(r.Context(), id, msgs), "pending": s.toPending(r.Context(), pending),
 		"state": st.State, "outcome": st.Outcome, "error": s.d.Hub.LastError(id), "more": len(msgs) == historyPage,
+		"provenance": source,
 	})
 }
 
@@ -391,20 +427,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sent := text + attachments.Note(files)
-	if s.d.Voice != nil {
-		s.d.Voice.Modes.Set(id, in.Voice)
-	}
-	// A user message in a Back Office chat promotes it: the chat moves to the
-	// global list, where it is kept and never pruned. Promotion comes first so
-	// a failed promote never leaves a queued message in a chat that stays
-	// behind; a refused send can simply be retried.
-	if s.d.Workspaces != nil {
-		if _, err := s.d.Workspaces.Promote(r.Context(), id); err != nil {
-			s.fail(w, http.StatusInternalServerError, "could not move the chat out of the Back Office")
-			return
-		}
-	}
-	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), sent)
+	msgID, err := s.queueReply(r.Context(), id, sent, in.Attachments)
 	if err != nil {
 		if errors.Is(err, inbox.ErrConflict) {
 			s.fail(w, http.StatusTooManyRequests, "too many unread messages; wait for the assistant to catch up")
@@ -413,11 +436,8 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if len(files) > 0 {
-		if err := s.linkFiles(r.Context(), id, in.Attachments, msgID); err != nil {
-			s.fail(w, http.StatusInternalServerError, "the message was sent but its files could not be linked")
-			return
-		}
+	if s.d.Voice != nil {
+		s.d.Voice.Modes.Set(id, in.Voice)
 	}
 	s.d.Hub.ClearError(id)
 	s.autoTitle(r.Context(), id, text)
@@ -500,6 +520,11 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	if after < 0 {
 		after = 0
 	}
+	source, err := s.provenance(r.Context(), id)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not load conversation")
+		return
+	}
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -507,6 +532,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	events, cancel := s.d.Hub.Subscribe(id)
 	defer cancel()
+	if source.Source != "" && sse(rc, w, "provenance", source) != nil {
+		return
+	}
 
 	var lastState, lastPending string
 	poll := func() error {
@@ -783,14 +811,7 @@ func (s *Server) rewind(w http.ResponseWriter, r *http.Request) {
 	if text == "" {
 		text = original
 	}
-	// Resending a user message promotes a Back Office chat like a new one.
-	if s.d.Workspaces != nil {
-		if _, err := s.d.Workspaces.Promote(r.Context(), id); err != nil {
-			s.fail(w, http.StatusInternalServerError, "could not move the chat out of the Back Office")
-			return
-		}
-	}
-	msgID, err := inbox.Send(r.Context(), s.d.DB, inbox.Conversation(id), text)
+	msgID, err := s.queueReply(r.Context(), id, text, nil)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "the earlier messages were removed but the new one could not be sent")
 		return

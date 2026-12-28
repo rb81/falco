@@ -29,7 +29,7 @@ Users can attach images and PDFs to a chat message (paperclip, drag and drop). F
 - PDF text is stored as a normal result, so `search` (area `attachments`) can find it from any conversation.
 - Older PDFs have no retained original; older image bytes may be processed copies and can be downloaded only under a `processed-` file-name label. A missing original returns 410, while a deleted or unknown attachment returns 404. Extracted PDF text and original bytes are separate.
 - Rewinding a chat does not remove files; deleting the conversation does.
-- A sent file whose original is retained carries a **Save to Library** control on its chip (`POST /api/attachments/{id}/library`), which copies the original bytes into the [Library](library.md) as the user's file. Nothing is saved automatically: attachments die with the chat unless the user saves them or the agent saves generated media with its `save_artifact` tool.
+- A sent file whose original is retained carries a **Save to Library** control on its chip (`POST /api/attachments/{id}/library`). It saves the original to the [Library](library.md) as the user's file. If the bytes already exist, it reuses that file and keeps its workspace links and context modes. Attachments are not saved to the Library automatically and are removed with the chat.
 
 `internal/fileaccess` resolves source-qualified `library`, `attachment` and
 `artifact` IDs to original bytes and a SHA-256 digest. It does not accept paths

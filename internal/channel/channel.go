@@ -22,6 +22,7 @@ package channel
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -84,8 +85,13 @@ type Options struct {
 	// Notify tells the agent side that a message arrived, with a short title
 	// for the chat and the stored message id, so the chat it opens can be
 	// linked back to the message. Neither title nor text may carry
-	// sender-chosen text. It may be nil.
+	// sender-chosen text. It is a best-effort fallback when NotifyTx is nil.
 	Notify func(ctx context.Context, title, text string, messageID int64) error
+	// NotifyTx writes the inbound trigger using only tx and returns the chat
+	// id to wake. An error rolls back acceptance and indexing as well.
+	NotifyTx func(ctx context.Context, tx *sql.Tx, title, text string, messageID int64) (string, error)
+	// Wake is called with the trigger's chat id only after a successful commit.
+	Wake func(conversationID string)
 	// Search finds indexed mail for SearchMail. Without it mail search is off.
 	Search MailSearcher
 	// Files resolves typed references to original bytes; nil refuses attachments.

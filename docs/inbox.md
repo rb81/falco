@@ -26,6 +26,8 @@ message arrived on a channel), not something the user typed. The inbox row has
 untrusted `event` message, like `worker_completion`. The agent policy says: handle
 it with tools, and write to the user only if something was done that they should
 know about or a decision is needed; otherwise answer exactly `NO_REPLY`.
+`read_chat` preserves the `event` kind when reading stored turns, even when
+the start of the page is a Back Office event excluded from search.
 
 In the web interface an event shows as a collapsed note, a `NO_REPLY` answer is
 never shown, and a chat started by an event stays out of the chat list until
@@ -36,7 +38,8 @@ which lists its event-only working chats. Events cannot be rewound
 or retried as user messages. `inbox.CreateConversationTx` and
 `inbox.SendEventTx` are the transaction-scoped variants the trigger pathway
 uses to create a Back Office chat and its event atomically with the feature's
-own state.
+own state. `inbox.SendTx` lets the chat API commit a reply with its attachment
+links and any Back Office promotion.
 
 Create a conversation before sending it messages.
 

@@ -21,6 +21,31 @@ func TestV83TimerReviewStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Recreate the timer-related v82 tables using the migrations that actually
+	// built them, not the rebuild helper under test.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DROP TABLE timer_outcomes`,
+		timerOutcomesDDL,
+		`DROP TABLE timers`,
+		timersV19DDL,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrateV57(ctx, tx, 56); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 82`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO conversations(id, created_at) VALUES ('c', 'now')`); err != nil {
 		t.Fatal(err)
 	}
@@ -39,19 +64,11 @@ func TestV83TimerReviewStatus(t *testing.T) {
 		VALUES ('p', 'i', 'out', 'sent', '[]', '', 'b', '[]', '', '', 'k1', '', 'now', 'now', 1, '2030-01-01T12:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	// Rewind the timers table to its pre-review definition, as a database made
-	// before version 83 has it, inside one transaction like the migration runs.
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rebuildTimersTable(ctx, tx, timersBeforeReviewDDL); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 82`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
+	// A deleted timer is absent from both the table and send history; only
+	// sqlite_sequence remembers that its ID cannot be allocated again.
+	if _, err := db.Exec(`INSERT INTO timers(id,operation,args_json,title,run_at,status,detail,created_by,created_at,updated_at)
+		VALUES (120,'reminder','{}','Deleted','2030-01-01T12:00:00Z','pending','','agent','now','now');
+		DELETE FROM timers WHERE id=120`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
@@ -97,5 +114,13 @@ func TestV83TimerReviewStatus(t *testing.T) {
 		t.Errorf("timers definition unreadable: %v", err)
 	} else if norm := normalizeSchema(def); !strings.Contains(norm, "'review'") || !strings.Contains(norm, "review_decision") {
 		t.Errorf("timers definition not updated: %s", def)
+	}
+	res, err := db.Exec(`INSERT INTO timers(operation,args_json,title,run_at,status,detail,created_by,created_at,updated_at)
+		VALUES ('reminder','{}','Next','2030-01-01T12:00:00Z','pending','','agent','now','now')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := res.LastInsertId(); err != nil || id != 121 {
+		t.Errorf("next timer id = %d, want 121 (%v)", id, err)
 	}
 }

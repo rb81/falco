@@ -201,3 +201,56 @@ func TestV89RewindIdempotent(t *testing.T) {
 		t.Errorf("rewound database lost the corrected trigger: %s", sql)
 	}
 }
+
+// TestV91ReplyTriggerTrim upgrades a database that already installed the v89
+// trigger and checks quiet, visible and failed runs with legacy whitespace.
+func TestV91ReplyTriggerTrim(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "falco.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v89Trigger := strings.NewReplacer(
+		`trim(t.content, `+SQLTrimSpaceChars+`)`, `trim(t.content)`,
+		`), '') NOT IN ('', 'NO_REPLY')`, `), 'NO_REPLY') <> 'NO_REPLY'`,
+	).Replace(NotifyAgentRepliedTrigger)
+	for _, stmt := range []string{notificationsTableV89, v89Trigger, `PRAGMA user_version=90`} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id, answer, outcome string
+		want                int
+	}{
+		{"quiet", "\t\r\n\u0085\u00a0NO_REPLY\u2003\u2028\u3000", "completed", 0},
+		{"blank", "\u2007 \t\n", "completed", 0},
+		{"real", "\t\u00a0Report complete.\u3000\n", "completed", 1},
+		{"zero-width", "\u200bNO_REPLY", "completed", 1},
+		{"failed", "\u00a0NO_REPLY\n", "failed", 1},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			for _, q := range []struct {
+				stmt string
+				args []any
+			}{
+				{`INSERT INTO conversations(id,created_at) VALUES (?,'now')`, []any{tc.id}},
+				{`INSERT INTO conversation_runs(conversation_id,state,outcome,owner) VALUES (?,'running','running','test')`, []any{tc.id}},
+				{`INSERT INTO conversation_turns(conversation_id,kind,name,content,created_at) VALUES (?,'assistant','',?,'now')`, []any{tc.id, tc.answer}},
+				{`UPDATE conversation_runs SET state='idle',outcome=? WHERE conversation_id=?`, []any{tc.outcome, tc.id}},
+			} {
+				if _, err := db.Exec(q.stmt, q.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got int
+			if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE conversation_id=?`, tc.id).Scan(&got); err != nil || got != tc.want {
+				t.Errorf("notifications = %d, want %d (%v)", got, tc.want, err)
+			}
+		})
+	}
+}

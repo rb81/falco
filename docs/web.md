@@ -244,9 +244,14 @@ interface alone does not establish or enforce an endpoint grant.
   chat list. Hiding changes only the listing; the workspace and its chats keep
   running. A user message sent to a Back Office chat (`POST
   conversations/{id}/messages`, and resend via `…/rewind`) promotes the chat
-  to the global list. The chat list shows event-only working chats inside the
+  to the global list in the same transaction as the queued reply. The chat list
+  limits ordinary and Back Office chats separately. It shows event-only working chats inside the
   Back Office workspace and hides them everywhere else; chats of a hidden
   workspace are not listed at all.
+- Chat provenance: `GET conversations/{id}/messages` returns `provenance`,
+  and the chat stream sends an initial `provenance` event for automated chats.
+  `source: "back_office"` identifies an automated message; `origin_chat_id`
+  is omitted if the working chat no longer exists.
 - Agent thinking: `GET|PUT settings/thoughts` (`{"show": bool}`, default off)
   and `DELETE settings/thoughts` (removes every stored thought). While `show`
   is off the message list carries no `thoughts` and the stream sends no
@@ -312,6 +317,11 @@ interface alone does not establish or enforce an endpoint grant.
   Web reading (a feature plugin, no accounts): `GET /api/reading` (plugin state and grants), `PUT /api/reading` (`{enabled}`), `DELETE /api/reading/grants` (body: the grant as listed), `GET /api/reading-requests`, `POST /api/reading-requests/{id}/decide` (`{decision, scope}`). Pending address requests appear on the Review page. See [reading](reading.md).
   
   `channel-messages` (`GET ?status=held`, `?status=quarantined` for incoming mail the guardian held, `POST …/{id}/release` with `approve_recipients` (for quarantined mail it lets the agent see the message), `POST …/{id}/discard`). `GET` also takes `box=inbox|sent|archive|trash`, the Mailbox page's four server-side filters, and the filing routes `POST …/{id}/archive`, `…/{id}/unarchive`, `…/{id}/trash` (with the Back Office chat cascade for inbound mail), `…/{id}/restore` and `DELETE …/{id}` (hard delete from the Trash only) — see [channels](channels.md). Message `detail` is redacted like timer detail before the listing serves it.
+  The Mailbox requests 50 messages per box. **Next** uses the response's
+  `next_before_id` as the older page's `before_id`; **Previous** returns to
+  the preceding page. Each box keeps its place when switching tabs. Moving
+  mail to Trash asks for confirmation when an inbound message has a linked chat
+  that might be deleted. **Delete forever** always asks.
   A receive-only account (`receive_only`) is tested without a recipient; its `receive_error` shows the latest fetch problem.
   Block a sender with `PUT details/{id}` and `status: blocked`
   and `timers` (`GET ?pending=1`, `DELETE timers/{id}` cancels,
@@ -336,9 +346,11 @@ interface alone does not establish or enforce an endpoint grant.
   file metadata and the token, but the timer's 64 KiB argument limit still applies.
   Tokens expire after ten minutes and when the server restarts; preview again
   before confirming.
-  Both reject unknown or duplicate JSON fields. The Timers
-  page previews the full replacement before confirming it. Cancel and replace
-  report conflicts when another action has already won.
+  Both reject unknown or duplicate JSON fields. The Timers page previews the
+  full replacement before confirming it. The Reminders and Scheduled actions
+  tabs each keep their own search and status filter when switching tabs or
+  refreshing the list. Cancel and replace report conflicts when another
+  action has already won.
 - Chat: `conversations`, `conversations/{id}/messages`, `…/resolve`,
   `PUT conversations/{id}` (rename, `{title}`), `DELETE conversations/{id}`,
   `…/stop`, `…/rewind` (`{from, content?}`: drop that user message and all

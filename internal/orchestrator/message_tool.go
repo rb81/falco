@@ -18,6 +18,10 @@ import (
 // like the bounds on other agent-written text.
 const maxUserMessageBytes = 16000
 
+// ErrMessageUserUnavailable means the handler refused delivery before writing
+// because the origin is no longer a Back Office working chat.
+var ErrMessageUserUnavailable = errors.New("invalid operation: message_user works only in a Back Office working chat")
+
 // runStateKey carries the per-run state in the run context.
 type runStateKey struct{}
 
@@ -45,16 +49,22 @@ func (l *Loop) messageUserTool(ctx context.Context, conversationID, text string)
 	if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || len(text) > maxUserMessageBytes {
 		return nil, false, errors.New("invalid message: give one non-empty message of at most 16000 bytes")
 	}
+	if strings.TrimSpace(text) == NoReply {
+		return nil, false, errors.New("invalid message: NO_REPLY is a quiet answer, not a message to send")
+	}
 	if l.messageUser == nil {
 		return nil, false, errors.New("invalid operation: message_user is not enabled")
 	}
 	if !l.inBackOffice(ctx, conversationID) {
-		return nil, false, errors.New("invalid operation: message_user works only in a Back Office working chat")
+		return nil, false, ErrMessageUserUnavailable
 	}
 	// The handler opens the user chat and records this chat as its origin. If
 	// it fails, the chat may exist, so the call counts as mutating and the
 	// loop treats the outcome as uncertain.
 	chatID, err := l.messageUser(ctx, conversationID, text)
+	if errors.Is(err, ErrMessageUserUnavailable) {
+		return nil, false, ErrMessageUserUnavailable
+	}
 	if err != nil {
 		return nil, true, err
 	}

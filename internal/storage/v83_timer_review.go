@@ -93,6 +93,10 @@ func migrateV83(ctx context.Context, tx *sql.Tx, version int) error {
 // columns the new table defines are copied back, so the helper also restores
 // an older definition onto a database that has newer columns (a test rewind).
 func rebuildTimersTable(ctx context.Context, tx *sql.Tx, ddl string) error {
+	var highWater int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name='timers'`).Scan(&highWater); err != nil {
+		return fmt.Errorf("read timer sequence: %w", err)
+	}
 	for _, stmt := range []string{
 		`CREATE TEMP TABLE rebuild_timer_files AS SELECT * FROM channel_timer_files`,
 		`CREATE TEMP TABLE rebuild_timer_messages AS SELECT id, timer_id, timer_run_at FROM channel_messages WHERE timer_id IS NOT NULL`,
@@ -123,6 +127,21 @@ func rebuildTimersTable(ctx context.Context, tx *sql.Tx, ddl string) error {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("rebuild timers table: %w", err)
 		}
+	}
+	return raiseTimerSequence(ctx, tx, highWater)
+}
+
+// raiseTimerSequence keeps the next allocated timer ID above a known used ID.
+func raiseTimerSequence(ctx context.Context, tx *sql.Tx, highWater int64) error {
+	if highWater <= 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sqlite_sequence SET seq=? WHERE name='timers' AND seq < ?`, highWater, highWater); err != nil {
+		return fmt.Errorf("raise timer sequence: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sqlite_sequence(name,seq)
+		SELECT 'timers', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='timers')`, highWater); err != nil {
+		return fmt.Errorf("restore timer sequence: %w", err)
 	}
 	return nil
 }

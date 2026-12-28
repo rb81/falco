@@ -91,6 +91,11 @@ func Send(ctx context.Context, db *sql.DB, recipient Recipient, content string) 
 	return send(ctx, db, recipient, content, false, false)
 }
 
+// SendTx queues a user message with any related changes in the caller's transaction.
+func SendTx(ctx context.Context, tx *sql.Tx, recipient Recipient, content string) (int64, error) {
+	return send(ctx, tx, recipient, content, false, false)
+}
+
 // SendSystem queues a note Falco wrote itself, such as an autopilot continue
 // note. It is
 // shown to the agent like a user message but is marked so that it is never
@@ -147,7 +152,9 @@ func SendEventTx(ctx context.Context, tx *sql.Tx, conversation, content string) 
 
 // send queues a message; event marks it as an event and system as a note
 // Falco wrote itself.
-func send(ctx context.Context, db *sql.DB, recipient Recipient, content string, event, system bool) (int64, error) {
+func send(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, recipient Recipient, content string, event, system bool) (int64, error) {
 	worker, conversation, err := recipient.values()
 	if err != nil {
 		return 0, err

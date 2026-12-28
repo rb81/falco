@@ -326,10 +326,11 @@ func TestAcceptanceRestartInterrupts(t *testing.T) {
 	s2 := startApp(t, dir)
 	defer s2.stop(t)
 	s2.c.login(false)
-	ws := workerList(t, s2.c)
-	if len(ws) != 1 || (ws[0].Status != "queued" && ws[0].Status != "running") {
-		t.Fatalf("after restart: %+v", ws)
-	}
+	// The web server can answer while the worker scheduler is still recovering.
+	eventually(t, "interrupted worker requeued after restart", func() bool {
+		ws := workerList(t, s2.c)
+		return len(ws) == 1 && (ws[0].Status == "queued" || ws[0].Status == "running")
+	})
 }
 
 // TestAcceptancePruning: a long conversation is pruned before it reaches the

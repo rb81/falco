@@ -15,7 +15,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite user_version managed by Migrate.
-const CurrentSchemaVersion = 90
+const CurrentSchemaVersion = 93
 
 // Open configures each connection and applies all supported migrations.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
@@ -463,6 +463,15 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if err := migrateV90(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateReplyTrigger(ctx, tx, version, 91); err != nil {
+		return err
+	}
+	if err := migrateV92(ctx, tx, version); err != nil {
+		return err
+	}
+	if err := migrateV93(ctx, tx, version); err != nil {
 		return err
 	}
 	// Plugin versions are immutable: their source and digest can never change or be removed.
@@ -936,14 +945,26 @@ func migrateV18(ctx context.Context, tx *sql.Tx, version int) error {
 	return nil
 }
 
-// migrateV19 adds the communication channel tables.
-//
-// Contacts and the message log are deliberately not tied to the plugin
-// instance by foreign keys: they are the user's records of who they talked to,
-// and they stay, linked by plugin and instance id as plain text, when a plugin
-// is disabled or uninstalled. Timers are tied to their instance and go with
-// it. (The plugins table itself was rebuilt earlier in Migrate to accept the
-// channel adapter.)
+// timersV19DDL is the original timers table, before the local-time columns.
+const timersV19DDL = `CREATE TABLE IF NOT EXISTS timers (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ instance_id TEXT REFERENCES plugin_instances(id) ON DELETE CASCADE,
+ conversation_id TEXT NOT NULL DEFAULT '',
+ operation TEXT NOT NULL CHECK(length(operation) BETWEEN 1 AND 64),
+ args_json TEXT NOT NULL CHECK(length(args_json) <= 65536),
+ title TEXT NOT NULL CHECK(length(title) <= 200),
+ run_at TEXT NOT NULL,
+ every_seconds INTEGER NOT NULL DEFAULT 0 CHECK(every_seconds >= 0),
+ status TEXT NOT NULL CHECK(status IN ('pending', 'running', 'done', 'failed', 'uncertain', 'missed', 'cancelled')),
+ attempts INTEGER NOT NULL DEFAULT 0,
+ detail TEXT NOT NULL CHECK(length(detail) <= 500),
+ created_by TEXT NOT NULL CHECK(created_by IN ('agent', 'user')),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+)`
+
+// migrateV19 adds the communication channel tables. Contacts and messages
+// survive plugin removal; timers are tied to their instance and go with it.
 func migrateV19(ctx context.Context, tx *sql.Tx, version int) error {
 	if version >= 19 {
 		return nil
@@ -980,22 +1001,7 @@ func migrateV19(ctx context.Context, tx *sql.Tx, version int) error {
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 )`,
-		`CREATE TABLE IF NOT EXISTS timers (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- instance_id TEXT REFERENCES plugin_instances(id) ON DELETE CASCADE,
- conversation_id TEXT NOT NULL DEFAULT '',
- operation TEXT NOT NULL CHECK(length(operation) BETWEEN 1 AND 64),
- args_json TEXT NOT NULL CHECK(length(args_json) <= 65536),
- title TEXT NOT NULL CHECK(length(title) <= 200),
- run_at TEXT NOT NULL,
- every_seconds INTEGER NOT NULL DEFAULT 0 CHECK(every_seconds >= 0),
- status TEXT NOT NULL CHECK(status IN ('pending', 'running', 'done', 'failed', 'uncertain', 'missed', 'cancelled')),
- attempts INTEGER NOT NULL DEFAULT 0,
- detail TEXT NOT NULL CHECK(length(detail) <= 500),
- created_by TEXT NOT NULL CHECK(created_by IN ('agent', 'user')),
- created_at TEXT NOT NULL,
- updated_at TEXT NOT NULL
-)`,
+		timersV19DDL,
 		`CREATE INDEX IF NOT EXISTS timers_due ON timers(status, run_at)`,
 		"PRAGMA user_version = 19",
 	} {

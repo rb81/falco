@@ -8,6 +8,7 @@ package channel
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,7 +69,8 @@ func boxIDs(t *testing.T, s *Store, ctx context.Context, box string) []int64 {
 func indexed(t *testing.T, s *Store, id int64) bool {
 	t.Helper()
 	var n int
-	if err := s.db.QueryRow(`SELECT count(*) FROM content_items WHERE kind = 'mail' AND ref = 'i/' || ?`, id).Scan(&n); err != nil {
+	if err := s.db.QueryRow(`SELECT count(*) FROM content_items WHERE kind = 'mail'
+		AND ref = (SELECT instance_id || '/' || id FROM channel_messages WHERE id = ?)`, id).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n > 0
@@ -81,8 +83,8 @@ func TestMailboxBoxes(t *testing.T) {
 	inbox := addMsg(t, s, ctx, "in", MsgReceived, "")
 	sent := addMsg(t, s, ctx, "out", MsgSent, "")
 	failed := addMsg(t, s, ctx, "out", MsgFailed, "")
-	held := addMsg(t, s, ctx, "out", MsgHeld, "")       // stays on Review, not in Sent
-	quar := addMsg(t, s, ctx, "in", MsgQuarantined, "") // stays on Review, not in Inbox
+	addMsg(t, s, ctx, "out", MsgHeld, "")
+	addMsg(t, s, ctx, "in", MsgQuarantined, "")
 	archived := addMsg(t, s, ctx, "in", MsgReceived, "")
 	trashed := addMsg(t, s, ctx, "in", MsgReceived, "")
 	if err := s.SetArchived(ctx, archived, true); err != nil {
@@ -116,8 +118,114 @@ func TestMailboxBoxes(t *testing.T) {
 	if _, err := s.ListMessages(ctx, "", "", "quarantined", 10); err != ErrUnknownBox {
 		t.Errorf("unknown box error = %v, want ErrUnknownBox", err)
 	}
-	_ = held
-	_ = quar
+}
+
+// TestMailboxEligibility checks that Review and unfinished messages cannot
+// move through the Mailbox, even if they already have a legacy filing flag.
+func TestMailboxEligibility(t *testing.T) {
+	s, ctx := mailboxStore(t)
+	tests := []struct{ direction, status string }{
+		{"in", MsgQuarantined}, {"out", MsgHeld}, {"out", MsgSending},
+		{"in", MsgDiscarded}, {"out", MsgDiscarded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.direction+"/"+tt.status, func(t *testing.T) {
+			id := addMsg(t, s, ctx, tt.direction, tt.status, "review-chat")
+			if err := s.SetArchived(ctx, id, true); err != ErrNotFound {
+				t.Fatalf("archive = %v, want ErrNotFound", err)
+			}
+			if err := s.TrashMessage(ctx, id); err != ErrNotFound {
+				t.Fatalf("trash = %v, want ErrNotFound", err)
+			}
+			if _, err := s.db.Exec(`UPDATE channel_messages SET archived_at = 'old' WHERE id = ?`, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetArchived(ctx, id, false); err != ErrNotFound {
+				t.Errorf("unarchive = %v, want ErrNotFound", err)
+			}
+			if got := boxIDs(t, s, ctx, "archive"); len(got) != 0 {
+				t.Errorf("archive = %v, want empty", got)
+			}
+			if _, err := s.db.Exec(`UPDATE channel_messages SET deleted_at = 'old' WHERE id = ?`, id); err != nil {
+				t.Fatal(err)
+			}
+			if got := boxIDs(t, s, ctx, "trash"); len(got) != 0 {
+				t.Errorf("trash = %v, want empty", got)
+			}
+			if err := s.RestoreMessage(ctx, id); err != ErrNotFound {
+				t.Errorf("restore = %v, want ErrNotFound", err)
+			}
+			if err := s.HardDeleteMessage(ctx, id); err != ErrNotFound {
+				t.Errorf("hard delete = %v, want ErrNotFound", err)
+			}
+			if m, err := s.GetMessage(ctx, id); err != nil || m.Status != tt.status || m.ConversationID != "review-chat" {
+				t.Errorf("message = %v (%v), want original status and link", m, err)
+			}
+		})
+	}
+}
+
+// TestListMessagesPage checks that filters precede the limit and that a page
+// cursor skips its own row and all newer rows.
+func TestListMessagesPage(t *testing.T) {
+	s, ctx := mailboxStore(t)
+	old := addMsg(t, s, ctx, "in", MsgReceived, "chat")
+	addMsg(t, s, ctx, "in", MsgReceived, "other")
+	middle := addMsg(t, s, ctx, "in", MsgReceived, "chat")
+	otherPlugin := addMsg(t, s, ctx, "in", MsgReceived, "chat")
+	if _, err := s.db.Exec(`UPDATE channel_messages SET plugin_id = 'other' WHERE id = ?`, otherPlugin); err != nil {
+		t.Fatal(err)
+	}
+	archived := addMsg(t, s, ctx, "in", MsgReceived, "chat")
+	if err := s.SetArchived(ctx, archived, true); err != nil {
+		t.Fatal(err)
+	}
+	latest := addMsg(t, s, ctx, "in", MsgReceived, "chat")
+	addMsg(t, s, ctx, "in", MsgQuarantined, "chat")
+	addMsg(t, s, ctx, "in", MsgReceived, "other")
+	list := func(before int64, limit int, want ...int64) {
+		t.Helper()
+		rows, err := s.ListMessagesPage(ctx, "p", MsgReceived, "inbox", "chat", before, limit)
+		var got []int64
+		for _, m := range rows {
+			got = append(got, m.ID)
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("before %d: page = %v (%v), want %v", before, got, err, want)
+		}
+	}
+	list(0, 2, latest, middle) // A one-row page plus its lookahead.
+	addMsg(t, s, ctx, "in", MsgReceived, "chat")
+	list(latest, 2, middle, old)
+	list(old, 2)
+}
+
+// TestTrashMessageTxRollback checks that a caller can roll back the move,
+// conversation unlink and search removal together.
+func TestTrashMessageTxRollback(t *testing.T) {
+	s, ctx := mailboxStore(t)
+	id := addMsg(t, s, ctx, "in", MsgReceived, "chat")
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := s.TrashMessageTx(ctx, tx, id); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.GetMessageTx(ctx, tx, id); err != nil || m.ConversationID != "" {
+		t.Fatalf("inside transaction = %v (%v), want no chat link", m, err)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM content_items WHERE kind = 'mail'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("inside transaction, index rows = %d (%v), want 0", n, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.GetReceivedMessage(ctx, id); err != nil || m.ConversationID != "chat" || !indexed(t, s, id) {
+		t.Fatalf("rollback = %v (%v), want readable, linked and indexed", m, err)
+	}
 }
 
 // TestSetArchived checks archiving is organizational: the message keeps its
@@ -233,6 +341,22 @@ func TestRestoreMessage(t *testing.T) {
 	fresh := addMsg(t, s, ctx, "in", MsgReceived, "")
 	if err := s.RestoreMessage(ctx, fresh); err != ErrNotFound {
 		t.Errorf("restore of a message not in the Trash = %v, want ErrNotFound", err)
+	}
+	failed := addMsg(t, s, ctx, "out", MsgFailed, "origin")
+	if err := s.SetArchived(ctx, failed, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TrashMessage(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RestoreMessage(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.GetMessage(ctx, failed); err != nil || m.Status != MsgFailed || m.ConversationID != "origin" {
+		t.Errorf("restored mail = %v (%v), want original delivery status and chat", m, err)
+	}
+	if got := boxIDs(t, s, ctx, "archive"); !slices.Equal(got, []int64{failed}) {
+		t.Errorf("archive after restore = %v, want [%d]", got, failed)
 	}
 }
 

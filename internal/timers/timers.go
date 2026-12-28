@@ -573,8 +573,8 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
-// Recover marks timers left "running" by a stopped process as uncertain. They
-// are not retried, because the action may have happened.
+// Recover marks interrupted actions uncertain without retrying them and
+// restores detached review offers without running those timers.
 func (s *Service) Recover(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -613,6 +613,7 @@ func (s *Service) Recover(ctx context.Context) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.recoverReviews(ctx)
 	return s.deliverOutcomes(ctx)
 }
 
@@ -644,6 +645,7 @@ func (s *Service) Run(ctx context.Context) {
 func (s *Service) fireDue(ctx context.Context) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.recoverReviews(ctx)
 	for ctx.Err() == nil {
 		rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM timers WHERE status = 'pending' AND run_at <= ? ORDER BY run_at, id LIMIT ?`, stamp(s.opts.Now()), dueBatch)
 		if err != nil {
@@ -673,6 +675,41 @@ func (s *Service) fireDue(ctx context.Context) bool {
 		}
 	}
 	return true
+}
+
+// recoverReviews reopens offers whose chats are gone, keeping them in review.
+// A failed offer waits for another sweep without blocking due timers.
+func (s *Service) recoverReviews(ctx context.Context) {
+	if s.opts.Trigger == nil {
+		return
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM timers WHERE status = 'review'
+		AND NOT EXISTS (SELECT 1 FROM conversations WHERE id = timers.conversation_id)
+		ORDER BY run_at, id LIMIT ?`, dueBatch)
+	if err != nil {
+		return
+	}
+	var detached []Timer
+	for rows.Next() {
+		t, err := scan(rows)
+		if err != nil {
+			rows.Close()
+			return
+		}
+		detached = append(detached, t)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return
+	}
+	now := s.opts.Now()
+	for _, t := range detached {
+		occurrence, err := time.Parse(time.RFC3339, t.RunAt)
+		if err == nil {
+			s.offerLate(ctx, t, now, occurrence)
+		}
+	}
 }
 
 // fire runs one due timer: checks lateness, then claims it, runs it and records
@@ -736,8 +773,8 @@ func (s *Service) discardLate(ctx context.Context, t Timer, now time.Time) bool 
 // Back Office chat holding the offer commit in one transaction, so a restart
 // never leaves one without the other. The timer is linked to the offer chat,
 // which keeps that chat connected to a surviving object while the timer lives.
-// If the chat cannot be created the timer stays pending and the next sweep
-// offers it again.
+// A detached review can be reoffered without changing its occurrence. If the
+// chat cannot be created, the timer stays as it was and a later sweep retries.
 func (s *Service) offerLate(ctx context.Context, t Timer, now time.Time, occurrence time.Time) bool {
 	if s.opts.Trigger == nil {
 		return false
@@ -748,7 +785,11 @@ func (s *Service) offerLate(ctx context.Context, t Timer, now time.Time, occurre
 	}
 	defer tx.Rollback()
 	var res sql.Result
-	if t.EverySeconds > 0 {
+	if t.Status == StatusReview {
+		res, err = tx.ExecContext(ctx, `UPDATE timers SET updated_at = ?
+			WHERE id = ? AND status = 'review' AND run_at = ?
+			AND NOT EXISTS (SELECT 1 FROM conversations WHERE id = timers.conversation_id)`, stamp(now), t.ID, t.RunAt)
+	} else if t.EverySeconds > 0 {
 		res, err = tx.ExecContext(ctx, `UPDATE timers SET status = 'review', run_at = ?, updated_at = ?
 			WHERE id = ? AND status = 'pending' AND run_at = ?`, stamp(occurrence), stamp(now), t.ID, t.RunAt)
 	} else {
@@ -758,7 +799,9 @@ func (s *Service) offerLate(ctx context.Context, t Timer, now time.Time, occurre
 	if err != nil {
 		return false
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, err := res.RowsAffected(); err != nil {
+		return false
+	} else if n == 0 {
 		return true // claimed, cancelled or replaced meanwhile
 	}
 	chat, err := s.opts.Trigger(ctx, tx, reviewTitle(t), reviewNote(t, occurrence))
@@ -782,7 +825,7 @@ func (s *Service) offerLate(ctx context.Context, t Timer, now time.Time, occurre
 func reviewNote(t Timer, occurrence time.Time) string {
 	due := occurrence.UTC().Format(time.RFC3339)
 	if t.EverySeconds > 0 {
-		return fmt.Sprintf("[Timer] %q (timer %d) came due while Falco could not run it and repeats; earlier missed occurrences were discarded. Its most recent missed occurrence was due at %s. Use timer_run to run the most recent missed occurrence now, or timer_discard to drop it; the next occurrence stays scheduled either way. See Timers.", t.Title, t.ID, due)
+		return fmt.Sprintf("[Timer] %q (timer %d) came due while Falco could not run it and repeats; earlier missed occurrences were discarded. The occurrence offered for review was due at %s. Use timer_run to run the most recent missed occurrence now, or timer_discard to drop it; the next occurrence stays scheduled either way. See Timers.", t.Title, t.ID, due)
 	}
 	return fmt.Sprintf("[Timer] %q (timer %d) came due at %s while Falco could not run it. It is waiting for review: use timer_run to run it now, or timer_discard to drop it. See Timers.", t.Title, t.ID, due)
 }
@@ -853,7 +896,8 @@ func (s *Service) runClaimed(ctx context.Context, t Timer) {
 // RunReview runs a timer that is waiting for review: the agent decided to
 // execute it. A repeating timer runs its most recent elapsed occurrence as of
 // now, whenever the agent decides, and then continues with its next future
-// occurrence. It returns the timer after the run.
+// occurrence. It returns the timer after the run. ErrNotFound and
+// ErrNotInReview only describe a timer that was not claimed.
 func (s *Service) RunReview(ctx context.Context, id int64) (Timer, error) {
 	now := s.opts.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -886,13 +930,18 @@ func (s *Service) RunReview(ctx context.Context, id int64) (Timer, error) {
 	t.RunAt = occurrence
 	t.Status = StatusRunning
 	s.runClaimed(ctx, t)
-	return s.Get(ctx, id)
+	finished, err := s.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return Timer{}, errors.New("timer was removed after the review was claimed")
+	}
+	return finished, err
 }
 
 // DiscardReview discards a timer that is waiting for review: the agent decided
 // not to execute it. A one-shot is marked missed; a repeat drops its elapsed
 // occurrences and continues with its next future occurrence. A tracked
 // occurrence records its missed outcome like any other missed occurrence.
+// ErrNotFound and ErrNotInReview only describe a review that was not discarded.
 func (s *Service) DiscardReview(ctx context.Context, id int64) error {
 	now := s.opts.Now()
 	tx, err := s.db.BeginTx(ctx, nil)

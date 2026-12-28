@@ -51,8 +51,8 @@ only when someone deliberately saves it to the [Library](library.md):
   as the agent's file.
 - The user's **Save to Library** control on a media figure in the chat view
   posts to `POST /api/artifacts/{id}/library`, which copies the bytes into the
-  Library marked as the user's file. A duplicate (the same bytes already in
-  the Library) adds nothing and says so.
+  Library marked as the user's file. If the bytes already exist, the Library
+  reuses that file without changing its workspace links or their context modes.
 
 Saved media is kept for its bytes: it has no text, is not searchable, and can
 be viewed inline or downloaded from the Library page like any other original.

@@ -37,6 +37,7 @@ async function chatView(root, convId) {
   const inner = h("div", { class: "thread-inner" });
   const thread = h("div", { class: "thread", role: "log", "aria-label": "Conversation", tabindex: "0" }, inner);
   const emptyEl = h("div", {});
+  const provenanceEl = h("p", { class: "hint", hidden: true });
   const pendEl = h("div", { class: "pend" });
   const liveThoughtsEl = h("article", { class: "msg msg-assistant live", hidden: true });
   const liveEl = h("article", { class: "msg msg-assistant live", hidden: true });
@@ -66,7 +67,7 @@ async function chatView(root, convId) {
   const form = h("form", { class: "dock-inner" }, notice, chipsEl,
     h("div", { class: "composer-box" }, attachBtn, fileInput, box, voice.bar, stopBtn, voice.toggle, sendBtn), hint);
   root.replaceChildren(h("div", { class: "chat" }, heading, thread, h("div", { class: "dock" }, jump, form)));
-  inner.append(emptyEl, tailEl);
+  inner.append(emptyEl, provenanceEl, tailEl);
 
   // ---- top bar -----------------------------------------------------------
   let topSig = "";
@@ -487,7 +488,7 @@ async function chatView(root, convId) {
         }
       }
       seen.add(b.key);
-      const want = cursor ? cursor.nextSibling : inner.firstChild.nextSibling; // emptyEl stays first
+      const want = (cursor || provenanceEl).nextSibling;
       if (c.el !== want) inner.insertBefore(c.el, want);
       cursor = c.el;
     });
@@ -648,7 +649,14 @@ async function chatView(root, convId) {
 
   // ---- stream events -------------------------------------------------------
   function handle(name, data) {
-    if (name === "messages") {
+    if (name === "provenance") {
+      provenanceEl.hidden = data.source !== "back_office";
+      if (!provenanceEl.hidden) {
+        fill(provenanceEl, "Automated Back Office message",
+          /^[0-9a-f]{32}$/.test(data.origin_chat_id || "")
+            ? [" · ", h("a", { href: "#/chat/" + data.origin_chat_id }, "Open working chat")] : null);
+      }
+    } else if (name === "messages") {
       if (data.some((m) => m.kind === "user")) S.pending = S.pending.filter((p) => !p.opt);
       let firstUser = false;
       for (const m of data) {

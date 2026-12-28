@@ -47,9 +47,6 @@ func (s *Service) finishMissed(ctx context.Context, t Timer, now time.Time) bool
 
 // queueOutcomeTx saves one occurrence's notification alongside its state change.
 func queueOutcomeTx(ctx context.Context, tx *sql.Tx, t Timer, outcome Outcome) error {
-	if t.ConversationID == "" {
-		return nil
-	}
 	switch outcome.State {
 	case "sent", "held", "failed", "uncertain", "missed":
 	default:
@@ -58,10 +55,10 @@ func queueOutcomeTx(ctx context.Context, tx *sql.Tx, t Timer, outcome Outcome) e
 	if outcome.MessageID < 0 {
 		return errors.New("invalid timer outcome message")
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO timer_outcomes(timer_id,run_at,conversation_id,outcome,message_id)
-		SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM conversations WHERE id=?)
+	_, err := tx.ExecContext(ctx, `INSERT INTO timer_outcomes(timer_id,run_at,outcome,message_id)
+		VALUES (?,?,?,?)
 		ON CONFLICT(timer_id,run_at) DO NOTHING`,
-		t.ID, t.RunAt, t.ConversationID, outcome.State, outcome.MessageID, t.ConversationID)
+		t.ID, t.RunAt, outcome.State, outcome.MessageID)
 	return err
 }
 

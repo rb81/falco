@@ -361,6 +361,44 @@ func TestModelReviewsLateTimer(t *testing.T) {
 	}
 }
 
+// TestStaleTimerDecisionsAreFeedback checks that missing and no-longer-reviewable
+// timers do not end a run or change the remaining timer.
+func TestStaleTimerDecisionsAreFeedback(t *testing.T) {
+	ctx := context.Background()
+	var timerID int64
+	calls := 0
+	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
+		if calls > 0 {
+			last := req.Messages[len(req.Messages)-1]
+			if last.Kind != "tool" || !strings.Contains(last.Content, "not waiting for review; use timer_list") {
+				t.Fatalf("stale timer decision did not produce feedback: %+v", last)
+			}
+		}
+		if calls == 4 {
+			return ConversationTurn{Answer: "Checked."}, nil
+		}
+		name := []string{"timer_run", "timer_discard"}[calls%2]
+		target := timerID + int64(calls/2)
+		calls++
+		return ConversationTurn{Call: &ConversationCall{Name: name, Arguments: []byte(fmt.Sprintf(`{"id":%d}`, target))}}, nil
+	})
+	loop, db, id := loopFixture(t, model, loopConfig())
+	loop.timers = timers.New(db, nil, timers.Options{})
+	tm, err := loop.timers.Create(ctx, timers.CreateInput{ConversationID: id, Text: "stand up",
+		Title: "Stretch", RunAt: time.Now().Add(time.Hour), CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timerID = tm.ID
+	if answer, err := loop.Run(ctx, id); err != nil || answer != "Checked." {
+		t.Fatalf("run: %q, %v", answer, err)
+	}
+	got, err := loop.timers.Get(ctx, timerID)
+	if err != nil || !reflect.DeepEqual(got, tm) {
+		t.Fatalf("stale decision changed the timer: got %+v (%v), want %+v", got, err, tm)
+	}
+}
+
 type scheduledSendPerf struct {
 	instance string
 	op       string

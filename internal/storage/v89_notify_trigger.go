@@ -21,20 +21,24 @@ import (
 	"fmt"
 )
 
+// SQLTrimSpaceChars is SQLite's trim character-list expression for the Unicode
+// White_Space characters removed by Go's strings.TrimSpace.
+const SQLTrimSpaceChars = `char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)`
+
 // NotifyAgentRepliedTrigger is the bell's reply trigger: one notification when
 // a run leaves the running state and either needs attention (it did not end
 // idle with outcome completed) or produced a visible reply — its newest
-// assistant turn is not the NO_REPLY sentinel. A quiet run (NO_REPLY answer)
-// stays silent. The definition lives here so the v89 migration and the web
+// assistant turn is neither blank nor the NO_REPLY sentinel after trimming.
+// The definition lives here so the database migrations and the web
 // server's start-up schema install exactly the same trigger; the web server
 // creates the notifications table it writes to.
 const NotifyAgentRepliedTrigger = `CREATE TRIGGER IF NOT EXISTS notify_agent_replied AFTER UPDATE OF state ON conversation_runs
 WHEN old.state = 'running' AND new.state <> 'running'
 AND (
 	new.state <> 'idle' OR new.outcome <> 'completed'
-	OR COALESCE((SELECT trim(t.content) FROM conversation_turns t
+	OR COALESCE((SELECT trim(t.content, ` + SQLTrimSpaceChars + `) FROM conversation_turns t
 		WHERE t.conversation_id = new.conversation_id AND t.kind = 'assistant'
-		ORDER BY t.id DESC LIMIT 1), 'NO_REPLY') <> 'NO_REPLY'
+		ORDER BY t.id DESC LIMIT 1), '') NOT IN ('', 'NO_REPLY')
 )
 BEGIN
 	INSERT INTO notifications(kind, title, body, link, conversation_id, created_at)
@@ -54,23 +58,29 @@ END;`
 // recreated, and anywhere else the drop is a no-op and the web server's
 // start-up schema creates the corrected trigger when it runs.
 func migrateV89(ctx context.Context, tx *sql.Tx, version int) error {
-	if version >= 89 {
+	return migrateReplyTrigger(ctx, tx, version, 89)
+}
+
+// migrateReplyTrigger installs the shared definition wherever the bell has
+// already been initialized and advances the stored schema version.
+func migrateReplyTrigger(ctx context.Context, tx *sql.Tx, version, target int) error {
+	if version >= target {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS notify_agent_replied`); err != nil {
-		return fmt.Errorf("migrate to version 89: drop old reply trigger: %w", err)
+		return fmt.Errorf("migrate to version %d: drop old reply trigger: %w", target, err)
 	}
 	var hasTable int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'notifications'`).Scan(&hasTable); err != nil {
-		return fmt.Errorf("migrate to version 89: check notifications table: %w", err)
+		return fmt.Errorf("migrate to version %d: check notifications table: %w", target, err)
 	}
 	if hasTable > 0 {
 		if _, err := tx.ExecContext(ctx, NotifyAgentRepliedTrigger); err != nil {
-			return fmt.Errorf("migrate to version 89: recreate reply trigger: %w", err)
+			return fmt.Errorf("migrate to version %d: recreate reply trigger: %w", target, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 89`); err != nil {
-		return fmt.Errorf("migrate to version 89: %w", err)
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", target)); err != nil {
+		return fmt.Errorf("migrate to version %d: %w", target, err)
 	}
 	return nil
 }

@@ -45,8 +45,8 @@ timers retain empty local-time metadata and their existing time tolerance.
 - Timers belong to their instance: uninstalling the plugin deletes them.
 - Deleting a conversation unlinks its timers in the same transaction: they keep
   their schedule and their text, and a fire after the deletion still opens a
-  fresh Back Office chat. Outcome rows tied to the deleted chat go with it; the
-  timers themselves survive.
+  fresh Back Office chat. Scheduled-send outcomes do not depend on the
+  originating chat and survive its deletion.
 
 ## What a fire opens
 
@@ -84,11 +84,13 @@ Only the most recent elapsed occurrence of a repeat is ever offered; earlier
 ones are discarded when the timer is offered, and the 30-day window is
 measured against the offered occurrence. An occurrence more than 30 days late
 is discarded as before with no offer chat. If the offer chat cannot be created
-the offer waits for the next sweep. A timer in `review` survives restarts, is
-listed by `timer_list` and shows on the Timers page as Waiting for review. The
-agent resolves it with `timer_run` or `timer_discard`; the owner can also cancel
-it there. The owner can hard-delete any timer that is not running from the
-Timers page; the agent and workers only ever cancel (archive) them.
+the offer waits for the next sweep. A timer in `review` survives restarts. If
+its offer chat is deleted, a later sweep opens a replacement without running
+the timer or changing its offered occurrence. The timer is listed by
+`timer_list` and shows on the Timers page as Waiting for review. The agent
+resolves it with `timer_run` or `timer_discard`; the owner can also cancel it
+there. The owner can hard-delete any timer that is not running from the Timers
+page; the agent and workers only ever cancel (archive) them.
 
 ## Scheduled channel sends
 
@@ -137,7 +139,8 @@ access or plugin approval, including changes rechecked at runtime handoff and
 during attachment transport. Unknown failures use a generic explanation.
 Each sent, held, failed, uncertain or missed scheduled-send occurrence queues
 one bounded outcome, delivered as a fresh Back Office chat that records it and
-wakes the agent there. The timer state and the handoff are saved together, and
+wakes the agent there, even if the schedule had no originating chat or that
+chat was deleted. The timer state and the handoff are saved together, and
 the outcome chat and its delivered mark commit atomically. If the chat cannot be
 opened the handoff waits for the next sweep; a restart retries the handoff, not
 the send, and never leaves a duplicate chat behind. The outcome text links to

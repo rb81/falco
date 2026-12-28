@@ -152,7 +152,7 @@ func (s *Server) saveAttachmentToLibrary(w http.ResponseWriter, r *http.Request)
 		s.fail(w, http.StatusInternalServerError, "could not read the file")
 		return
 	}
-	up, err := s.d.Library.Upload(r.Context(), a.Name, data, "")
+	up, err := s.d.Library.SaveFromChat(r.Context(), a.Name, data)
 	if err != nil {
 		s.libraryFailure(w, err)
 		return

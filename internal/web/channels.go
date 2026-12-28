@@ -30,7 +30,6 @@ import (
 	"falco/internal/plugins"
 	"falco/internal/storage"
 	"falco/internal/timers"
-	"falco/internal/workspaces"
 )
 
 // channelRoutes registers the channel, message and timer endpoints.
@@ -282,7 +281,18 @@ func pathID(r *http.Request) (int64, bool) {
 // store). The plain listing without a box is what the Review page and the
 // chats use.
 func (s *Server) getChannelMessages(w http.ResponseWriter, r *http.Request) {
-	list, err := s.d.Channel.Records().ListMessages(r.Context(), r.URL.Query().Get("plugin_id"), r.URL.Query().Get("status"), r.URL.Query().Get("box"), listLimit(r))
+	q := r.URL.Query()
+	var before int64
+	if q.Has("before_id") {
+		var err error
+		before, err = strconv.ParseInt(q.Get("before_id"), 10, 64)
+		if err != nil || before <= 0 {
+			s.fail(w, http.StatusBadRequest, "invalid mailbox page")
+			return
+		}
+	}
+	limit := listLimit(r)
+	list, err := s.d.Channel.Records().ListMessagesPage(r.Context(), q.Get("plugin_id"), q.Get("status"), q.Get("box"), q.Get("conversation_id"), before, limit+1)
 	if err != nil {
 		if errors.Is(err, channel.ErrUnknownBox) {
 			s.fail(w, http.StatusBadRequest, "unknown mailbox box")
@@ -291,15 +301,10 @@ func (s *Server) getChannelMessages(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "could not load messages")
 		return
 	}
-	// conversation_id keeps only the messages written for one chat.
-	if conv := r.URL.Query().Get("conversation_id"); conv != "" {
-		kept := list[:0]
-		for _, m := range list {
-			if m.ConversationID == conv {
-				kept = append(kept, m)
-			}
-		}
-		list = kept
+	var next int64
+	if len(list) > limit {
+		list = list[:limit]
+		next = list[limit-1].ID
 	}
 	for i := range list {
 		list[i] = safeScheduledMessage(list[i])
@@ -307,7 +312,10 @@ func (s *Server) getChannelMessages(w http.ResponseWriter, r *http.Request) {
 		// the same known-secret scrub the timers listing applies.
 		list[i].Detail = s.redact(list[i].Detail)
 	}
-	s.json(w, http.StatusOK, map[string]any{"messages": list})
+	s.json(w, http.StatusOK, struct {
+		Messages []channel.Message `json:"messages"`
+		Next     int64             `json:"next_before_id,omitempty"`
+	}{list, next})
 }
 
 // safeScheduledMessage hides untrusted delivery details and provider replies.
@@ -453,76 +461,64 @@ func (s *Server) setArchived(w http.ResponseWriter, r *http.Request, archived bo
 }
 
 // trashMessage moves a message to the Trash. Inbound mail takes its linked
-// chat with it when that chat is an unpublished Back Office chat: the chat is
-// deleted through the loop — the same path as a user deletion — before the
-// message is trashed, so a busy chat answers 409 and nothing is trashed. A
-// promoted or otherwise kept chat is only unlinked. Sent mail never
-// cascades: it keeps the chat its agent wrote it from.
+// chat with it only when it is still an unpublished Back Office chat. The
+// eligibility check, cascade, and mail visibility change commit together.
 func (s *Server) trashMessage(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r)
 	if !ok {
 		s.fail(w, http.StatusNotFound, "not found")
 		return
 	}
-	m, err := s.d.Channel.Records().GetMessage(r.Context(), id)
+	ctx := r.Context()
+	tx, err := s.d.DB.BeginTx(ctx, nil)
 	if err != nil {
-		s.fail(w, http.StatusNotFound, "not found")
+		s.fail(w, http.StatusInternalServerError, "could not trash the message")
+		return
+	}
+	defer tx.Rollback()
+	records := s.d.Channel.Records()
+	m, err := records.GetMessageTx(ctx, tx, id)
+	if err != nil {
+		if errors.Is(err, channel.ErrNotFound) {
+			s.fail(w, http.StatusNotFound, "not found")
+		} else {
+			s.fail(w, http.StatusInternalServerError, "could not read the message")
+		}
+		return
+	}
+	if err := records.TrashMessageTx(ctx, tx, id); err != nil {
+		if errors.Is(err, channel.ErrNotFound) {
+			s.fail(w, http.StatusConflict, "the message cannot be moved to Trash in its current state")
+		} else {
+			s.fail(w, http.StatusInternalServerError, "could not trash the message")
+		}
 		return
 	}
 	if m.Direction == "in" && m.ConversationID != "" {
-		cascade, err := s.unpublishedBackOfficeChat(r.Context(), m.ConversationID)
-		if err != nil {
+		var cascade bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversations c WHERE c.id = ? AND `+
+			orchestrator.UnpublishedBackOfficeSQL+`)`, m.ConversationID).Scan(&cascade); err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not check the linked chat")
 			return
 		}
 		if cascade {
-			// A chat that became busy or was promoted since the check is
-			// skipped, not forced: nothing is trashed.
-			switch err := s.d.Loop.Delete(r.Context(), m.ConversationID); {
-			case err == nil:
-			case errors.Is(err, orchestrator.ErrBusy):
-				s.fail(w, http.StatusConflict, "the linked chat is busy; try again when it finishes")
-				return
-			case errors.Is(err, orchestrator.ErrConversationNotFound):
-				// The chat is already gone; the trash below just unlinks.
-			default:
-				s.fail(w, http.StatusInternalServerError, "could not delete the linked chat")
+			if err := orchestrator.DeleteIdleTx(ctx, tx, m.ConversationID); err != nil {
+				if errors.Is(err, orchestrator.ErrBusy) {
+					s.fail(w, http.StatusConflict, "the linked chat is busy; try again when it finishes")
+				} else {
+					s.fail(w, http.StatusInternalServerError, "could not delete the linked chat")
+				}
 				return
 			}
 		}
 	}
-	if err := s.d.Channel.Records().TrashMessage(r.Context(), id); err != nil {
-		if errors.Is(err, channel.ErrNotFound) {
-			s.fail(w, http.StatusConflict, "the message is already in the Trash")
-			return
-		}
+	got, err := records.GetMessageTx(ctx, tx, id)
+	if err != nil || tx.Commit() != nil {
 		s.fail(w, http.StatusInternalServerError, "could not trash the message")
 		return
 	}
-	got, _ := s.d.Channel.Records().GetMessage(r.Context(), id)
+	got.Detail = s.redact(got.Detail)
 	s.json(w, http.StatusOK, safeScheduledMessage(got))
-}
-
-// unpublishedBackOfficeChat reports whether the conversation is an
-// unpublished chat of the system-owned Back Office workspace: still in that
-// workspace (a user reply promotes a chat out of it) and holding no user
-// message and no visible assistant reply — the same "unpublished" rule the
-// Back Office prune sweeper uses. Any other chat is kept when its message is
-// trashed and only unlinked.
-func (s *Server) unpublishedBackOfficeChat(ctx context.Context, conversationID string) (bool, error) {
-	bo, err := s.d.Workspaces.System(ctx)
-	if errors.Is(err, workspaces.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var deletable int
-	err = s.d.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND c.workspace_id = ?
-		AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
-		AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY'))`,
-		conversationID, bo.ID).Scan(&deletable)
-	return deletable == 1, err
 }
 
 // restoreMessage returns a message from the Trash to its box. The chat link

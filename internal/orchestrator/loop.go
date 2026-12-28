@@ -44,6 +44,9 @@ const (
 // chat is in no workspace, so it knows it operates in the global chat list.
 const noWorkspaceIdentity = "This chat is in no workspace; it appears in the global chat list."
 
+// NoReply is the exact stored reply when the model chooses to stay quiet.
+const NoReply = "NO_REPLY"
+
 // ErrLoopLimit means a run reached a configured or hard safety limit.
 var ErrLoopLimit = errors.New("orchestrator reached a limit")
 
@@ -98,11 +101,9 @@ type ConversationRequest struct {
 	// workspace. It is fixed core text like VoiceInstructions, chat agent
 	// only, never workers.
 	WorkspaceIdentity string
-	// OriginReference is the core-written note naming the working chat this
-	// chat was opened from, set when the chat holds a message the assistant
-	// sent to the user from a Back Office working chat (the message_user
-	// tool). It carries a hint to read that working chat. Fixed core text
-	// like WorkspaceIdentity, chat agent only, never workers.
+	// OriginReference is the core-written note about an automated Back Office
+	// opening. It carries a read_chat anchor when a linked working chat has
+	// a readable turn. Like WorkspaceIdentity it goes only to the chat agent.
 	OriginReference string
 	// WorkspaceLibraryContext holds references and selected full-text files for
 	// this chat's workspace. Full text is untrusted source data and chat-only.
@@ -332,21 +333,9 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 			workspaceIdentity = "This chat is in the workspace " + strconv.Quote(ws.Name) + " (id " + ws.ID + ")."
 		}
-		// A chat that holds a message the assistant sent to the user from a
-		// Back Office working chat names that working chat as its origin. The
-		// join drops the note when the origin chat is gone (the reference is
-		// cleared on delete as well), so the agent is never pointed at a chat
-		// that no longer exists.
-		originReference := ""
-		var originID string
-		err = l.db.QueryRowContext(runCtx, `SELECT o.id FROM conversations c
-			JOIN conversations o ON o.id = c.origin_chat_id WHERE c.id = ?`, id).Scan(&originID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		originReference, err := l.originReference(runCtx, id)
+		if err != nil {
 			return "", fmt.Errorf("load conversation origin: %w", err)
-		}
-		if err == nil {
-			originReference = "This chat holds a message the assistant sent to the user from its working chat " +
-				originID + " in the Back Office. To read that working chat, search area \"all_chats\" for it and use read_chat with the hit's chat_id and turn_id."
 		}
 		voiceText := ""
 		if l.voice != nil && l.voice(id) {
@@ -525,7 +514,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if (turn.Call == nil) == (turn.Answer == "") {
 			precondition = errors.New("model returned an invalid turn")
 		} else if turn.Call == nil {
-			kind, content = "assistant", turn.Answer
+			kind, content = "assistant", normalizeQuietReply(turn.Answer)
 			if len(turn.Answer) > maxLoopOutput {
 				precondition = fmt.Errorf("%w: answer size", ErrLoopLimit)
 			} else if !utf8.ValidString(turn.Answer) || strings.TrimSpace(turn.Answer) == "" {
@@ -560,7 +549,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if kind == "call" && precondition == nil && turn.Narration != "" &&
 			len(turn.Narration) <= maxLoopOutput && utf8.ValidString(turn.Narration) && strings.TrimSpace(turn.Narration) != "" {
 			_, err := l.saveResponseWithCallIDAndBudget(
-				runCtx, id, owner, "assistant", "", turn.Narration, "", nil, requestMessageBudget, requestFixedBytes,
+				runCtx, id, owner, "assistant", "", normalizeQuietReply(turn.Narration), "", nil, requestMessageBudget, requestFixedBytes,
 			)
 			if errors.Is(err, errInterrupted) {
 				pending = nil
@@ -583,7 +572,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		// A thought that cannot be saved is dropped; it must not fail the run.
 		_ = l.saveThought(context.WithoutCancel(runCtx), id, turnID, turn.Reasoning)
 		if kind == "assistant" {
-			return turn.Answer, nil
+			return content, nil
 		}
 		recent = nextRecent
 		toolCalls++
@@ -626,6 +615,14 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			pending = nil
 		}
 	}
+}
+
+// normalizeQuietReply preserves visible text and gives quiet replies one stored spelling.
+func normalizeQuietReply(text string) string {
+	if strings.TrimSpace(text) == NoReply {
+		return NoReply
+	}
+	return text
 }
 
 // validateCallBatch rejects malformed or colliding calls before any batch
@@ -698,7 +695,7 @@ func recoverableOperationError(err error) (string, bool) {
 	case errors.Is(err, ErrLoopLimit), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "", false
 	case errors.Is(err, inbox.ErrNotFound):
-		msg = "no such chat or turn; use the chat_id and id of a search hit"
+		msg = "no such chat or turn; use a current chat reference or the chat_id and id of a search hit"
 	case errors.As(err, new(cardFeedback)), errors.As(err, new(memoryFeedback)), errors.As(err, new(libraryFeedback)),
 		errors.As(err, new(todosFeedback)), errors.As(err, new(readingFeedback)):
 		msg = err.Error()

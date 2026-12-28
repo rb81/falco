@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 89. This page describes selected migrations, not
+The current schema version is 93. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -190,7 +190,8 @@ all of them.
   `ON DELETE` actions. Later opens accept any timers definition whose status
   list already includes `review`, including ones with columns added by later
   migrations, and the rebuild copies back only the columns the new table
-  defines.
+  defines. The rebuild preserves the timer ID allocation high-water mark
+  even when the most recently allocated timers were deleted.
 - **v84** — added `timers.review_decision` and `channel_messages.notice_decision`,
   the columns that record what the agent decided on the owner objects, plus a
   `notices` table. The columns are added only when missing, so re-running the
@@ -250,6 +251,19 @@ all of them.
   and Trash box listings. Each column is added only when missing and the
   indexes use IF NOT EXISTS, so re-running the migration on a rewound
   database is safe; no status CHECK changes and no table rebuild.
+- **v91** — refreshes the bell trigger on existing databases. Blank assistant
+  turns and `NO_REPLY` after trimming the same Unicode whitespace as Go's
+  `strings.TrimSpace` do not notify on a completed run. Runs that need
+  attention still notify.
+- **v92** — removes the source-chat reference from `timer_outcomes`, retaining
+  queued and delivered outcomes without tying them to chat deletion. An index
+  keeps the delivery sweep from scanning completed handoffs. The migration also
+  raises the timer ID allocation floor from surviving timers, outcome rows,
+  and the canonical scheduled-send keys of outgoing messages. It cannot
+  reconstruct IDs left in none of those records by the earlier v83 rebuild.
+- **v93** — records Back Office provenance in `conversations.automated_source`
+  independently of the origin chat. Existing conversations with a non-null
+  `origin_chat_id` get `back_office`; other rows keep the empty default.
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

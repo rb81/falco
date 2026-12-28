@@ -133,6 +133,20 @@ func scanMessage(sc interface{ Scan(...any) error }) (Message, error) {
 // indexed for search in the same transaction. A repeated
 // idempotency key returns ErrDuplicate, so a retried timer cannot send twice.
 func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id, err := createMessageTx(ctx, tx, m)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// createMessageTx stores and indexes a message within the caller's transaction.
+func createMessageTx(ctx context.Context, tx *sql.Tx, m Message) (int64, error) {
 	rec, err := json.Marshal(m.Recipients)
 	if err != nil {
 		return 0, err
@@ -142,11 +156,6 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 		return 0, err
 	}
 	ts := now()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
 	var timerID, timerRunAt any
 	if m.TimerID != 0 || m.TimerRunAt != "" {
 		var count int
@@ -183,12 +192,17 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (int64, error) {
 	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
 		return 0, err
 	}
-	return id, tx.Commit()
+	return id, nil
 }
 
 // GetMessage loads one message.
 func (s *Store) GetMessage(ctx context.Context, id int64) (Message, error) {
 	return scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM channel_messages WHERE id = ?`, id))
+}
+
+// GetMessageTx loads one message in the caller's transaction.
+func (s *Store) GetMessageTx(ctx context.Context, tx *sql.Tx, id int64) (Message, error) {
+	return scanMessage(tx.QueryRowContext(ctx, `SELECT `+messageCols+` FROM channel_messages WHERE id = ?`, id))
 }
 
 // MessageByKey loads a message by idempotency key.
@@ -210,22 +224,26 @@ func (s *Store) LatestTimerMessage(ctx context.Context, timerID int64, instanceI
 		ORDER BY timer_run_at DESC, id DESC LIMIT 1`, timerID, instanceID))
 }
 
-// boxSQL maps a Mailbox box name to its message-log filter. The empty name
-// means no box filter — the plain log listing the Review page and the chats
-// use. Archiving is organizational (archived mail stays agent-visible), so
-// only the Trash excludes a message from the Inbox and Sent boxes.
+const (
+	inboxMailSQL   = `direction = 'in' AND status = 'received'`
+	sentMailSQL    = `direction = 'out' AND status IN ('sent', 'failed', 'uncertain')`
+	mailboxMailSQL = `((` + inboxMailSQL + `) OR (` + sentMailSQL + `))`
+)
+
+// boxSQL maps a Mailbox box name to its filter. The empty name leaves the
+// message log unfiltered for Review and chats.
 func boxSQL(box string) (string, error) {
 	switch box {
 	case "":
 		return "", nil
 	case "inbox":
-		return `direction = 'in' AND status = 'received' AND archived_at IS NULL AND deleted_at IS NULL`, nil
+		return inboxMailSQL + ` AND archived_at IS NULL AND deleted_at IS NULL`, nil
 	case "sent":
-		return `direction = 'out' AND status IN ('sent', 'failed', 'uncertain') AND archived_at IS NULL AND deleted_at IS NULL`, nil
+		return sentMailSQL + ` AND archived_at IS NULL AND deleted_at IS NULL`, nil
 	case "archive":
-		return `archived_at IS NOT NULL AND deleted_at IS NULL`, nil
+		return mailboxMailSQL + ` AND archived_at IS NOT NULL AND deleted_at IS NULL`, nil
 	case "trash":
-		return `deleted_at IS NOT NULL`, nil
+		return mailboxMailSQL + ` AND deleted_at IS NOT NULL`, nil
 	}
 	return "", ErrUnknownBox
 }
@@ -233,16 +251,29 @@ func boxSQL(box string) (string, error) {
 // ListMessages returns messages, newest first. Empty filters match everything;
 // box names one of the four Mailbox boxes (see boxSQL).
 func (s *Store) ListMessages(ctx context.Context, pluginID, status, box string, limit int) ([]Message, error) {
+	return s.ListMessagesPage(ctx, pluginID, status, box, "", 0, limit)
+}
+
+// ListMessagesPage returns up to limit matches in descending message ID order,
+// applying all filters before the limit. Empty string filters match any value.
+// A nonzero before is exclusive; use zero for the first page.
+func (s *Store) ListMessagesPage(ctx context.Context, pluginID, status, box, conversationID string, before int64, limit int) ([]Message, error) {
 	frag, err := boxSQL(box)
 	if err != nil {
 		return nil, err
 	}
-	where := `(? = '' OR plugin_id = ?) AND (? = '' OR status = ?)`
+	where := `(? = '' OR plugin_id = ?) AND (? = '' OR status = ?) AND (? = '' OR conversation_id = ?)`
+	args := []any{pluginID, pluginID, status, status, conversationID, conversationID}
+	if before != 0 {
+		where += ` AND id < ?`
+		args = append(args, before)
+	}
 	if frag != "" {
 		where += ` AND ` + frag
 	}
+	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+messageCols+` FROM channel_messages WHERE `+where+` ORDER BY id DESC LIMIT ?`,
-		pluginID, pluginID, status, status, limit)
+		args...)
 	if err != nil {
 		return nil, err
 	}
@@ -269,6 +300,20 @@ func (s *Store) SetMessage(ctx context.Context, id int64, from []string, status,
 // given, appends the approval receipt in the same transaction, so the decision
 // and its record commit or fail together.
 func (s *Store) SetMessageReceipt(ctx context.Context, id int64, from []string, status, providerRef, detail string, receipt *approvals.Receipt) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := setMessageReceiptTx(ctx, tx, id, from, status, providerRef, detail, receipt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setMessageReceiptTx changes status, updates the index and records the
+// optional decision inside the caller's transaction.
+func setMessageReceiptTx(ctx context.Context, tx *sql.Tx, id int64, from []string, status, providerRef, detail string, receipt *approvals.Receipt) error {
 	if len(detail) > 500 {
 		detail = strings.ToValidUTF8(detail[:500], "")
 	}
@@ -277,11 +322,6 @@ func (s *Store) SetMessageReceipt(ctx context.Context, id int64, from []string, 
 	for _, f := range from {
 		args = append(args, f)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE channel_messages SET status = ?, provider_ref = ?, detail = ?, updated_at = ? WHERE id = ? AND status IN (`+marks+`)`, args...)
 	if err != nil {
 		return err
@@ -298,15 +338,15 @@ func (s *Store) SetMessageReceipt(ctx context.Context, id int64, from []string, 
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // SetArchived files a message into the Archive (archived true) or returns it
 // to its box (false). Archiving is organizational only: the message stays
 // visible to the agent and searchable, so the search index is untouched. The
 // update only lands when the message is in the opposite state and not in the
-// Trash, so two actions cannot both win; a message already filed the same
-// way, or trashed, returns ErrNotFound.
+// Trash and eligible for the Mailbox. An ineligible message or one already
+// filed the same way returns ErrNotFound.
 func (s *Store) SetArchived(ctx context.Context, id int64, archived bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -317,10 +357,10 @@ func (s *Store) SetArchived(ctx context.Context, id int64, archived bool) error 
 	var res sql.Result
 	if archived {
 		res, err = tx.ExecContext(ctx, `UPDATE channel_messages SET archived_at = ?, updated_at = ?
-			WHERE id = ? AND archived_at IS NULL AND deleted_at IS NULL`, ts, ts, id)
+			WHERE id = ? AND archived_at IS NULL AND deleted_at IS NULL AND `+mailboxMailSQL, ts, ts, id)
 	} else {
 		res, err = tx.ExecContext(ctx, `UPDATE channel_messages SET archived_at = NULL, updated_at = ?
-			WHERE id = ? AND archived_at IS NOT NULL AND deleted_at IS NULL`, ts, id)
+			WHERE id = ? AND archived_at IS NOT NULL AND deleted_at IS NULL AND `+mailboxMailSQL, ts, id)
 	}
 	if err != nil {
 		return err
@@ -331,24 +371,28 @@ func (s *Store) SetArchived(ctx context.Context, id int64, archived bool) error 
 	return tx.Commit()
 }
 
-// TrashMessage moves a message to the Trash: it sets deleted_at and, for
-// inbound mail, clears the chat link — the web handler deletes an
-// unpublished Back Office chat before calling this when the link points at
-// one, and any other linked chat is kept and only unlinked. Outbound mail
-// keeps the chat its agent wrote it from. The search index updates in the
-// same transaction, so a trashed message leaves the agent's sight at once.
-// Only a message that is not already trashed moves; anything else returns
-// ErrNotFound.
+// TrashMessage moves an eligible message to the Trash in its own transaction.
 func (s *Store) TrashMessage(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.TrashMessageTx(ctx, tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// TrashMessageTx moves eligible mail to the Trash, unlinks inbound mail
+// from its chat and updates the search index. Outbound mail keeps its chat
+// link. The caller owns the transaction and can include a chat deletion.
+// An ineligible, missing or already trashed message returns ErrNotFound.
+func (s *Store) TrashMessageTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	ts := now()
 	res, err := tx.ExecContext(ctx, `UPDATE channel_messages SET deleted_at = ?, updated_at = ?,
 		conversation_id = CASE WHEN direction = 'in' THEN '' ELSE conversation_id END
-		WHERE id = ? AND deleted_at IS NULL`, ts, ts, id)
+		WHERE id = ? AND deleted_at IS NULL AND `+mailboxMailSQL, ts, ts, id)
 	if err != nil {
 		return err
 	}
@@ -360,13 +404,13 @@ func (s *Store) TrashMessage(ctx context.Context, id int64) error {
 	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // RestoreMessage returns a message from the Trash: it clears deleted_at and
 // re-indexes the message in the same transaction when it is accepted mail.
 // The chat link is not restored — a chat the trash cascade deleted stays
-// deleted. Only a trashed message moves; anything else returns ErrNotFound.
+// deleted. Only eligible mail in the Trash moves; otherwise it returns ErrNotFound.
 func (s *Store) RestoreMessage(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -374,7 +418,7 @@ func (s *Store) RestoreMessage(ctx context.Context, id int64) error {
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE channel_messages SET deleted_at = NULL, updated_at = ?
-		WHERE id = ? AND deleted_at IS NOT NULL`, now(), id)
+		WHERE id = ? AND deleted_at IS NOT NULL AND `+mailboxMailSQL, now(), id)
 	if err != nil {
 		return err
 	}
@@ -388,7 +432,7 @@ func (s *Store) RestoreMessage(ctx context.Context, id int64) error {
 }
 
 // HardDeleteMessage removes a message row for good, with its search rows, in
-// one transaction. Only a message already in the Trash can be hard-deleted;
+// one transaction. Only eligible mail already in the Trash can be hard-deleted;
 // anything else returns ErrNotFound so the caller can refuse. The file
 // snapshots (channel_message_files) and the index-failure rows cascade
 // through their foreign keys, the sync purges the search text, and approval
@@ -399,7 +443,7 @@ func (s *Store) HardDeleteMessage(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `DELETE FROM channel_messages WHERE id = ? AND deleted_at IS NOT NULL`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM channel_messages WHERE id = ? AND deleted_at IS NOT NULL AND `+mailboxMailSQL, id)
 	if err != nil {
 		return err
 	}

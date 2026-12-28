@@ -425,7 +425,19 @@ func (s *Store) SetHidden(ctx context.Context, id string, hidden bool) error {
 // hand-move endpoints refuse it (ErrSystem). It reports whether the chat
 // moved; a chat in no workspace or in a user's own workspace is left alone.
 func (s *Store) Promote(ctx context.Context, conversationID string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE conversations SET workspace_id = NULL
+	return promote(ctx, s.db, conversationID)
+}
+
+// PromoteTx makes promotion commit with the user message that caused it.
+func (s *Store) PromoteTx(ctx context.Context, tx *sql.Tx, conversationID string) (bool, error) {
+	return promote(ctx, tx, conversationID)
+}
+
+// promote moves a system chat into the global list and reports whether it moved.
+func promote(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, conversationID string) (bool, error) {
+	res, err := db.ExecContext(ctx, `UPDATE conversations SET workspace_id = NULL
 		WHERE id = ? AND workspace_id IN (SELECT id FROM workspaces WHERE system = 1)`, conversationID)
 	if err != nil {
 		return false, fmt.Errorf("promote conversation: %w", err)

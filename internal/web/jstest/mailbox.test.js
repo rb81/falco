@@ -42,7 +42,7 @@ const outbound = { id: 2, plugin_id: "p", instance_id: "i", direction: "out", st
   recipients: [{ identifier: "bob@example.com", identifier_type: "email", role: "to" }],
   subject: "Report", body: "Sent body", detail: "", conversation_id: "chat-9",
   created_at: "2026-01-02T10:00:00Z", updated_at: "2026-01-02T10:00:00Z" };
-const archived = { id: 3, plugin_id: "p", instance_id: "i", direction: "in", status: "received",
+const archived = { id: 30, plugin_id: "p", instance_id: "i", direction: "in", status: "received",
   recipients: [{ identifier: "eve@example.com", identifier_type: "email", role: "from" }],
   subject: "Filed", body: "Filed body", detail: "", conversation_id: "",
   created_at: "2026-01-03T10:00:00Z", updated_at: "2026-01-03T10:00:00Z" };
@@ -52,14 +52,23 @@ const trashed = { id: 4, plugin_id: "p", instance_id: "i", direction: "in", stat
   created_at: "2026-01-04T10:00:00Z", updated_at: "2026-01-04T10:00:00Z" };
 const all = [inbound, outbound, archived, trashed];
 const boxes = { inbox: [inbound], sent: [outbound], archive: [archived], trash: [trashed] };
+const older = { ...archived, id: 20, subject: "Older filed message" };
+let failOlder = true;
 
 // The api stub emulates the server's filing: every action moves the message
 // between boxes, so the flows can be followed end to end.
 const calls = [];
 w.api = async (method, url) => {
   calls.push({ method, url });
-  let m = url.match(/^\/api\/channel-messages\?box=(\w+)$/);
-  if (method === "GET" && m) return { ok: true, data: { messages: boxes[m[1]] || [] } };
+  let m = url.match(/^\/api\/channel-messages\?box=(\w+)&limit=50(?:&before_id=(\d+))?$/);
+  if (method === "GET" && m) {
+    if (m[1] === "archive" && m[2] === "30") {
+      if (failOlder) return { ok: false, data: { error: "Connection lost" } };
+      return { ok: true, data: { messages: [older] } };
+    }
+    if (m[2]) throw new Error("unexpected cursor " + m[2]);
+    return { ok: true, data: { messages: boxes[m[1]], ...(m[1] === "archive" ? { next_before_id: 30 } : {}) } };
+  }
   m = url.match(/^\/api\/channel-messages\/(\d+)\/(archive|unarchive|trash|restore)$/);
   if (method === "POST" && m) {
     const msg = all.find((x) => x.id === Number(m[1])), action = m[2];
@@ -87,7 +96,7 @@ w.api = async (method, url) => {
   const tabs = [...main.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim());
   check(JSON.stringify(tabs) === JSON.stringify(["Inbox", "Sent", "Archive", "Trash"]), "exactly four tabs: " + tabs);
   for (const box of ["inbox", "sent", "archive", "trash"]) {
-    check(calls.some((c) => c.method === "GET" && c.url === "/api/channel-messages?box=" + box), "fetches box=" + box);
+    check(calls.some((c) => c.method === "GET" && c.url === "/api/channel-messages?box=" + box + "&limit=50"), "fetches a bounded page for box=" + box);
   }
   // The Inbox tab lists the inbound message with its sender, as text.
   check(main.textContent.includes("Hello <img src=x onerror=alert(1)>"), "the inbox lists the message subject");
@@ -101,8 +110,23 @@ w.api = async (method, url) => {
   check(!main.textContent.includes("Hello <img"), "the Sent tab hides the inbox message");
   button("Archive", main).click();
   check(main.textContent.includes("Filed"), "the Archive tab lists the archived message");
+  button("Next", main).click();
+  await settle();
+  check(main.textContent.includes("Filed") && main.querySelector(".notice.bad").textContent.includes("Connection lost"),
+    "a failed page request leaves the current rows and shows the reason inline");
+  failOlder = false;
+  button("Retry", main).click();
+  await settle();
+  check(calls.filter((c) => c.url.endsWith("&before_id=30")).length === 2, "retry repeats the same older-page cursor");
+  check(main.textContent.includes("Older filed message") && !main.textContent.includes("Filed") && button("Next", main).disabled,
+    "the older page replaces the first and omitting the cursor disables Next");
   button("Trash", main).click();
   check(main.textContent.includes("Bin"), "the Trash tab lists the trashed message");
+  button("Archive", main).click();
+  check(main.textContent.includes("Older filed message"), "switching tabs keeps the box's current page");
+  button("Previous", main).click();
+  await settle();
+  check(main.textContent.includes("Filed") && button("Previous", main).disabled, "Previous returns to the first page");
   button("Inbox", main).click();
 
   // A row opens the message in a dialog, body as plain text.
@@ -134,7 +158,8 @@ w.api = async (method, url) => {
   trashItem.click();
   await settle();
   const confirm1 = w.document.querySelector("dialog");
-  check(!!confirm1 && confirm1.textContent.includes("linked working chat is deleted"), "trashing linked inbound mail warns about the chat cascade");
+  check(!!confirm1 && confirm1.textContent.includes("linked working chat is still unpublished"), "trashing linked inbound mail warns about the possible chat cascade");
+  check(!calls.some((c) => c.url === "/api/channel-messages/1/trash"), "linked inbound Trash waits for confirmation");
   button("Move to Trash", confirm1).click();
   await settle();
   check(calls.some((c) => c.method === "POST" && c.url === "/api/channel-messages/1/trash"), "trash posts to the trash route");
@@ -149,16 +174,14 @@ w.api = async (method, url) => {
   button("Inbox", main).click();
   check(main.textContent.includes("Hello <img"), "the restored message is back in the Inbox");
 
-  // Trashing sent mail warns about no chat: the confirmation stays simple.
+  // Trashing sent mail is reversible and does not ask for confirmation, even
+  // when the outbound message has a linked chat.
   button("Sent", main).click();
   main.querySelector('button[aria-label^="More actions for "]').click();
   await settle();
   [...w.document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.trim() === "Move to Trash").click();
   await settle();
-  const confirm2 = w.document.querySelector("dialog");
-  check(!!confirm2 && !confirm2.textContent.includes("linked working chat"), "trashing sent mail warns about no chat cascade");
-  button("Move to Trash", confirm2).click();
-  await settle();
+  check(!w.document.querySelector("dialog"), "trashing sent mail does not ask for confirmation");
   check(calls.some((c) => c.method === "POST" && c.url === "/api/channel-messages/2/trash"), "sent mail trashes through the same route");
 
   // Delete forever is the last menu item in the Trash, confirmed, and posts
@@ -177,6 +200,14 @@ w.api = async (method, url) => {
   await settle();
   check(calls.some((c) => c.method === "DELETE" && c.url === "/api/channel-messages/2"), "delete forever sends a DELETE");
   check(!main.textContent.includes("Report"), "the deleted message is gone from the Trash");
+
+  button("Archive", main).click();
+  main.querySelector('button[aria-label="More actions for Filed"]').click();
+  await settle();
+  [...w.document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.trim() === "Move to Trash").click();
+  await settle();
+  check(!w.document.querySelector("dialog") && calls.some((c) => c.url === "/api/channel-messages/30/trash"),
+    "trashing unlinked inbound mail is reversible and does not ask for confirmation");
 
   console.log("ok - " + checks + " checks");
 })().catch((e) => { console.error("FAIL: " + e.message); process.exit(1); });

@@ -406,6 +406,18 @@ function coreSections(box, which, actions) {
   });
   const notice = (text) => h("p", { class: "notice bad", role: "alert" }, text);
 
+  // loadMailboxPage fetches one box's newest or older messages, never the whole log.
+  async function loadMailboxPage(box, before = 0) {
+    const url = "/api/channel-messages?box=" + box + "&limit=50" + (before ? "&before_id=" + before : "");
+    const r = await api("GET", url);
+    if (!r.ok) throw new Error(errMsg(r));
+    const next = r.data.next_before_id;
+    return {
+      list: r.data.messages || [],
+      next: Number.isSafeInteger(next) && next > 0 && (!before || next < before) ? next : 0,
+    };
+  }
+
   // loadPeople reads the whole book page by page, because the search and group
   // filter on this page run in the browser and must see every person.
   async function loadPeople() {
@@ -466,20 +478,9 @@ function coreSections(box, which, actions) {
       const tm = await load("/api/timers");
       return tm ? { timers: tm.timers } : null;
     },
-    // The Mailbox fetches its four boxes with the server-side box filter, so
-    // each tab's list is exactly what the server files there.
     mailbox: async () => {
-      const [inbox, sent, archive, trash] = await Promise.all([
-        load("/api/channel-messages?box=inbox"),
-        load("/api/channel-messages?box=sent"),
-        load("/api/channel-messages?box=archive"),
-        load("/api/channel-messages?box=trash"),
-      ]);
-      if (!inbox || !sent || !archive || !trash) return null;
-      return {
-        inbox: inbox.messages || [], sent: sent.messages || [],
-        archive: archive.messages || [], trash: trash.messages || [],
-      };
+      return Object.fromEntries(await Promise.all(["inbox", "sent", "archive", "trash"].map(async (box) =>
+        [box, await loadMailboxPage(box)])));
     },
   };
 
@@ -708,10 +709,11 @@ function coreSections(box, which, actions) {
   // The contact search and group filter survive a redraw.
   let contactQuery = "";
   let contactGroup = "";
-  // The timer search words, status filter, open tab and latest list survive a
-  // redraw.
-  let timerQuery = "";
-  let timerStatus = "";
+  // Each timer tab keeps its own search words and status filter on redraw.
+  const timerFilters = {
+    reminders: { query: "", status: "" },
+    actions: { query: "", status: "" },
+  };
   let timerTab = "reminders";
   let timerList = [];
   // The open Mailbox tab survives a redraw, as the timer tab does.
@@ -873,13 +875,14 @@ function coreSections(box, which, actions) {
   // timerKindPanel builds one tab's content: the search box and status filter
   // in an encapsulated toolbar, then the tab's table.
   function timerKindPanel(kind) {
-    const q = input("search", timerQuery, { maxlength: 100, placeholder: "Search timers", "aria-label": "Search timers" });
-    q.addEventListener("input", () => { timerQuery = q.value; drawTimerList(); });
+    const filter = timerFilters[kind.id];
+    const q = input("search", filter.query, { maxlength: 100, placeholder: "Search timers", "aria-label": "Search timers" });
+    q.addEventListener("input", () => { filter.query = q.value; drawTimerList(); });
     const st = select([
       { value: "", label: "Any status" }, { value: "upcoming", label: "Upcoming" },
       { value: "problems", label: "Needs attention" }, { value: "finished", label: "Finished" },
       { value: "cancelled", label: "Cancelled" },
-    ], timerStatus, (v) => { timerStatus = v; drawTimerList(); }, "Show");
+    ], filter.status, (v) => { filter.status = v; drawTimerList(); }, "Show");
     const listBox = h("div", {});
     const drawTimerList = () => { listBox.replaceChildren(timerTable(kind)); };
     drawTimerList();
@@ -895,9 +898,10 @@ function coreSections(box, which, actions) {
   function timerTable(kind) {
     const mine = timerList.filter(kind.of);
     if (!mine.length) return emptyBox(...kind.empty);
-    const words = timerQuery.trim().toLowerCase();
+    const { query, status } = timerFilters[kind.id];
+    const words = query.trim().toLowerCase();
     const shown = mine.filter((t) => {
-      if (timerStatus && timerPhase(t) !== timerStatus) return false;
+      if (status && timerPhase(t) !== status) return false;
       if (!words) return true;
       const hay = [t.title, t.reminder, t.scheduled_send ? t.scheduled_send.subject : ""].join(" ").toLowerCase();
       return hay.includes(words);
@@ -941,26 +945,71 @@ function coreSections(box, which, actions) {
   // tab does.
   function mailboxSection(d) {
     const boxes = [
-      { id: "inbox", label: "Inbox", list: d.inbox,
+      { id: "inbox", label: "Inbox",
         empty: ["inbox", "Inbox is empty", "Accepted incoming mail appears here."] },
-      { id: "sent", label: "Sent", list: d.sent,
+      { id: "sent", label: "Sent",
         empty: ["out", "No sent messages", "Messages the agent sent appear here, with their delivery state."] },
-      { id: "archive", label: "Archive", list: d.archive,
+      { id: "archive", label: "Archive",
         empty: ["archive", "Nothing archived", "Archive files a message away; it stays visible to the agent and searchable."] },
-      { id: "trash", label: "Trash", list: d.trash,
+      { id: "trash", label: "Trash",
         empty: ["trash", "Trash is empty", "Messages you move to the Trash wait here until you restore or delete them."] },
     ];
     return subTabs(boxes.map((b) => ({
       id: b.id,
       label: b.label,
-      build: (box) => box.replaceChildren(mailboxTable(b)),
+      build: (box) => box.replaceChildren(mailboxPanel(b, d[b.id])),
     })), "Mailboxes", { initial: mailboxTab, onPick: (id) => { mailboxTab = id; } });
+  }
+
+  // mailboxPanel keeps navigation in its own tab and retains the current
+  // page when a request fails. A full redraw starts with the newest messages.
+  function mailboxPanel(b, first) {
+    const seq = drawSeq;
+    let page = 0, current = first, loading = false;
+    const cursors = [0];
+    const results = h("div", {}, mailboxTable(b, first.list));
+    const errors = h("div", { hidden: true });
+    const pager = pagerBar(go);
+    pager.set(page, "Page 1", !!first.next);
+
+    // go uses the next cursor from the response or an earlier cursor we visited.
+    async function go(target) {
+      if (loading || gone || seq !== drawSeq || target < 0 || Math.abs(target - page) !== 1) return;
+      const before = target > page ? current.next : cursors[target];
+      if (target > page && !before) return;
+      loading = true;
+      results.setAttribute("aria-busy", "true");
+      try {
+        const data = await loadMailboxPage(b.id, before);
+        if (gone || seq !== drawSeq) return;
+        current = data;
+        page = target;
+        cursors[page] = before;
+        const hadFocus = errors.contains(document.activeElement) || pager.el.contains(document.activeElement);
+        results.replaceChildren(mailboxTable(b, data.list));
+        errors.replaceChildren();
+        errors.hidden = true;
+        pager.set(page, "Page " + (page + 1), !!data.next);
+        if (hadFocus && pager.el.hidden) results.closest('[role="tabpanel"]')?.focus();
+      } catch (e) {
+        if (gone || seq !== drawSeq) return;
+        const wasRetry = errors.contains(document.activeElement);
+        errors.replaceChildren(loadErrorNotice("this page of messages", e.message || "The request failed.", () => go(target)));
+        errors.hidden = false;
+        if (wasRetry) errors.querySelector("button").focus();
+      } finally {
+        loading = false;
+        results.removeAttribute("aria-busy");
+      }
+    }
+
+    return h("div", { class: "stack" }, results, errors, pager.el);
   }
 
   // mailboxTable draws one box's messages as one table, or the empty state
   // when the box has none.
-  function mailboxTable(b) {
-    if (!b.list.length) return emptyBox(...b.empty);
+  function mailboxTable(b, list) {
+    if (!list.length) return emptyBox(...b.empty);
     const columns = [
       { label: "Message", cls: "main", cell: (m) => {
         const who = m.direction === "in"
@@ -972,7 +1021,7 @@ function coreSections(box, which, actions) {
       { label: "When", cls: "muted", cell: (m) => relTime(m.created_at) },
       { label: "Actions", cls: "actions", cell: (m) => mailRowActions(b.id, m) },
     ];
-    return dataTable(columns, b.list, { caption: b.label, onOpen: (m) => openMailDetail(m) });
+    return dataTable(columns, list, { caption: b.label, onOpen: (m) => openMailDetail(m) });
   }
 
   // mailRowActions builds one row's actions for its box: the common safe
@@ -981,16 +1030,14 @@ function coreSections(box, which, actions) {
   function mailRowActions(box, m) {
     const name = m.subject || "(no subject)";
     const url = "/api/channel-messages/" + m.id;
-    // trash asks first: for inbound mail with a linked chat the cascade
-    // deletes that chat, which a restore does not recreate.
+    // trash asks first only if there is a linked inbound chat that could be
+    // deleted. Restoring mail does not recreate that chat.
     const trash = async () => {
       const linked = m.direction === "in" && !!m.conversation_id;
-      const ok = await confirmDialog("Move to Trash?",
-        linked
-          ? "The message moves to the Trash and its linked working chat is deleted. Restoring the message later does not recreate the chat."
-          : "The message moves to the Trash. You can restore it from there.",
-        "Move to Trash", linked);
-      if (ok) act(api("POST", url + "/trash"), "Moved to Trash.");
+      if (linked && !(await confirmDialog("Move to Trash?",
+        "If the linked working chat is still unpublished, it will be deleted. Restoring the message later does not recreate the chat.",
+        "Move to Trash", true))) return;
+      act(api("POST", url + "/trash"), "Moved to Trash.");
     };
     // remove asks first: deleting forever cannot be undone.
     const remove = async () => {

@@ -5,9 +5,9 @@ package channel
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"falco/internal/contacts"
 	"fmt"
 	"strings"
 	"sync"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"falco/internal/approvals"
+	"falco/internal/contacts"
 	"falco/internal/content"
 	"falco/internal/guardian"
 	"falco/internal/pluginrt"
@@ -113,6 +114,107 @@ func newInboxFixture(t *testing.T, batches ...string) *inboxFixture {
 
 func msg(id, from, body string) string {
 	return `{"id":"` + id + `","from":{"name":"Eve","identifier":"` + from + `"},"subject":"Sub ` + id + `","body":"` + body + `"}`
+}
+
+// TestInboundTriggerTransaction checks that a failed trigger leaves fresh
+// mail retryable or a release still in Review, and that waking sees committed data.
+func TestInboundTriggerTransaction(t *testing.T) {
+	for _, mode := range []string{"fresh", "release"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			batch := `{"cursor":"mail-cursor","messages":[` + msg("1", "eve@example.com", "private body") + `]}`
+			f := newInboxFixture(t, batch, batch, batch)
+			s := f.client.store
+			if _, err := s.db.Exec(`CREATE TABLE test_inbound_events (message_id INTEGER PRIMARY KEY)`); err != nil {
+				t.Fatal(err)
+			}
+			fail := errors.New("trigger failed")
+			triggerErr := fail
+			var id int64
+			var calls, wakes int
+			f.client.opts.NotifyTx = func(ctx context.Context, tx *sql.Tx, title, text string, messageID int64) (string, error) {
+				calls++
+				id = messageID
+				m, err := s.GetMessageTx(ctx, tx, id)
+				if err != nil || m.Status != MsgReceived || title != "Message from eve@example.com" ||
+					!strings.Contains(text, fmt.Sprintf("ref:message/%d", id)) ||
+					strings.Contains(text, m.Subject) || strings.Contains(text, m.Body) {
+					t.Fatalf("trigger saw %v (%v), title %q and notice %q", m, err, title, text)
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO test_inbound_events VALUES (?)`, id); err != nil {
+					return "", err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE channel_messages SET conversation_id = 'back-office' WHERE id = ?`, id); err != nil {
+					return "", err
+				}
+				return "back-office", triggerErr
+			}
+			f.client.opts.Wake = func(chat string) {
+				wakes++
+				m, err := s.GetMessage(ctx, id)
+				if err != nil || chat != "back-office" || m.ConversationID != chat || !indexed(t, s, id) {
+					t.Errorf("wake saw %v (%v) for chat %q before acceptance committed", m, err, chat)
+				}
+			}
+			poll := func() error {
+				_, err := f.client.Poll(ctx, "mail")
+				return err
+			}
+			accept := poll
+			var retryErr error
+			if mode == "release" {
+				if err := poll(); err != nil || calls != 0 {
+					t.Fatalf("quarantine triggered notification (%d) or poll failed: %v", calls, err)
+				}
+				rows, err := s.ListMessages(ctx, "", MsgQuarantined, "", 10)
+				if err != nil || len(rows) != 1 {
+					t.Fatalf("quarantine = %v (%v)", rows, err)
+				}
+				heldID := rows[0].ID
+				accept = func() error { return f.client.Release(ctx, heldID) }
+				retryErr = ErrNotReleasable
+			} else {
+				f.approve(t, "eve@example.com")
+			}
+			if err := accept(); !errors.Is(err, fail) {
+				t.Fatalf("failed acceptance = %v, want trigger error", err)
+			}
+			m, err := s.GetMessage(ctx, id)
+			if mode == "fresh" {
+				cursor, cursorErr := s.Cursor(ctx, "mail")
+				if err != ErrNotFound || cursorErr != nil || cursor != "" {
+					t.Fatalf("failed fresh acceptance left a message (%v) or advanced cursor to %q (%v)", err, cursor, cursorErr)
+				}
+			} else if err != nil || m.Status != MsgQuarantined || m.ConversationID != "" {
+				t.Fatalf("failed release = %v (%v), want unlinked quarantine", m, err)
+			}
+			count := func(query string, want int) {
+				t.Helper()
+				var got int
+				if err := s.db.QueryRow(query).Scan(&got); err != nil || got != want {
+					t.Fatalf("%s = %d (%v), want %d", query, got, err, want)
+				}
+			}
+			const events = `SELECT count(*) FROM test_inbound_events`
+			const receipts = `SELECT count(*) FROM approval_receipts`
+			count(events, 0)
+			count(receipts, 0)
+			if wakes != 0 || indexed(t, s, id) {
+				t.Fatal("rolled-back trigger woke the agent or indexed the message")
+			}
+			triggerErr = nil
+			if err := accept(); err != nil {
+				t.Fatalf("retry acceptance: %v", err)
+			}
+			if err := accept(); !errors.Is(err, retryErr) || calls != 2 || wakes != 1 || len(f.notes) != 0 {
+				t.Fatalf("repeat = %v; triggers %d, wakes %d, legacy notifications %v", err, calls, wakes, f.notes)
+			}
+			count(events, 1)
+			if mode == "release" {
+				count(receipts, 1)
+			}
+		})
+	}
 }
 
 // TestInboundFlow covers fetching, verdicts, quarantine, reading and release.

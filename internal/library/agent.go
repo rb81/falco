@@ -127,7 +127,7 @@ func (s *Store) AddForAgent(ctx context.Context, name, text string) (File, bool,
 	if err := checkText(data); err != nil {
 		return File{}, false, err
 	}
-	u, err := s.upload(ctx, agentName(name), data, "", AuthorAgent)
+	u, err := s.upload(ctx, agentName(name), data, "", AuthorAgent, false)
 	return u.File, u.Duplicate, err
 }
 
@@ -150,7 +150,7 @@ func (s *Store) AddFileForAgent(ctx context.Context, name string, data []byte) (
 			return File{}, false, err
 		}
 	}
-	u, err := s.upload(ctx, CleanName(name), data, "", AuthorAgent)
+	u, err := s.upload(ctx, CleanName(name), data, "", AuthorAgent, false)
 	return u.File, u.Duplicate, err
 }
 

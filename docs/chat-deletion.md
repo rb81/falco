@@ -28,19 +28,23 @@ chat from the chat screen's own Delete button or menu is immediate.
 - Queued or running workers are stopped first. If one does not stop in time the
   delete answers "busy" and nothing is removed.
 
+Back Office pruning and the Mailbox Trash cascade use the same cleanup but
+never stop workers or runs. They check eligibility inside the deletion
+transaction and leave busy chats alone.
+
 **Kept, but unlinked from the chat**
 - Records with their own home outside the chat: sent or received messages,
   contact changes and timers — reminders and plugin timers alike. They keep
   their data, lose their chat link and are managed from there; a timer keeps its
   schedule and its text, and a fire after the deletion still opens a fresh Back
-  Office chat (see [timers](timers.md)). Outcome rows tied to the deleted chat
-  go with it.
+  Office chat (see [timers](timers.md)). Pending scheduled-send outcome
+  handoffs survive deletion independently of the source chat.
 
 ## Leaving no trace in the file
 
 The database zeroes deleted content as it goes (`secure_delete`), and after a
 deletion job the file is compacted (`VACUUM`), so removed text does not stay in
-free pages. Compacting blocks other writes for a moment on a large database.
+free pages. Compacting blocks other writes and can take time on a large database.
 The same compaction follows a message deleted forever from the Mailbox Trash
 (see [channels](channels.md)).
 

@@ -181,18 +181,29 @@ text the model must remember. A second call in the same run fails **without
 mutating anything**, with an error that starts with `invalid `, so the loop's
 `recoverableOperationError` feeds it back to the model as feedback and the run
 goes on instead of aborting as an uncertain mutation. The per-run state travels
-in the run context, not on the shared loop. When the user later replies in the
-opened chat, the agent's context there carries a core-written origin note
-naming the working chat and hinting at `read_chat`, rendered by the codec like
-the workspace identity note and counted in the byte budget.
+in the run context, not on the shared loop. If the origin stops being a Back
+Office working chat before delivery, the handler also refuses without writing.
+
+When the user later replies, a core-written note identifies the chat as
+automated, not started by the user. If the working chat has a readable turn,
+the note supplies its `chat_id` and `turn_id` for a direct `read_chat` call.
+No keyword search is needed: the anchor can be a trigger event, which search
+excludes. Only stored metadata goes in the note, not event text. If the
+working chat is deleted, the anchor disappears but the automation label
+remains. The note counts against the context budget.
 
 Unknown names and fields are rejected. A bad call, or a rejected spawn or
 resume, is reported back to the model as an error so it can correct itself. The core binds each model-created
 worker to the current conversation; the model cannot choose its destination.
+If `timer_run` or `timer_discard` finds no timer waiting for review, the loop
+reports it as feedback without ending the run or marking the decision
+uncertain. Other errors after a decision may have changed state.
 The model sees ordered user, assistant, call, tool, review,
-`event` and `worker_completion` messages. The latter contains untrusted worker output and
-summary, never user instructions or policy. Adapters must preserve that
-distinction; labeling alone cannot prevent prompt injection. Gateway outputs
+`event` and `worker_completion` messages. Events and worker completions are
+untrusted data, never user instructions or policy. A quiet assistant reply
+equal to `NO_REPLY` after trimming whitespace is stored as the exact sentinel.
+Adapters must preserve those source labels, though labeling alone cannot
+prevent prompt injection. Gateway outputs
 are also untrusted data, not instructions. Calls and their outcomes are stored
 separately and remain adjacent. The inbox check and recording an answer or
 call share a serialized write transaction: a previously committed interruption

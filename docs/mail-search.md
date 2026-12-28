@@ -14,6 +14,9 @@ Code: `internal/mailindex` (index and shared received-message visibility),
 ## Lifecycle
 
 Indexing happens in the same database transaction as the status change.
+Accepting a new message or releasing it from Review also creates and links
+its Back Office chat in that transaction. Moving accepted mail to the Trash
+removes its search text in the same transaction as any linked chat deletion.
 
 | Event | Index |
 | --- | --- |

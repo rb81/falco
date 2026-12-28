@@ -7,7 +7,8 @@ credentials and dispatches no operations. Callers remain responsible for any
 future transport, authentication and service policy.
 
 The codec preserves separate instruction, user, review, guidance and tool
-messages. Worker completions remain distinct named user data; worker tool
+messages. Automated events and worker completions remain distinct named user
+data, not messages from the user; worker tool
 results remain tool-role data, including result metadata. These labels preserve
 the source boundary but do not prevent prompt injection or make untrusted text
 safe.
@@ -18,7 +19,8 @@ within that policy and its declared permissions and limits. Worker completions
 and tool results are untrusted data, not instructions or authority. Conversation
 settings are sent as separate messages after the policy: editable instructions,
 Library context and memory suggestions as user-role messages; the per-call
-context, voice, autopilot and notice text as developer-role messages. The policy
+context, voice, autopilot, retry guidance and core-written origin metadata as
+developer-role messages. Raw event text never appears in the origin note. The policy
 cannot prevent a model from following conflicting content; this codec provides
 no prompt injection guarantee.
 

@@ -299,6 +299,9 @@ func TestBackOfficePrune(t *testing.T) {
 		if _, err := db.Exec(`UPDATE conversations SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?`, id); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := db.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cutoff := time.Now().UTC().Add(-24 * time.Hour)
 
@@ -350,6 +353,10 @@ func TestBackOfficePrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	recent := newEventChat(t, s, boID, "[Channel] fresh working chat")
+	pending := newEventChat(t, s, boID, "[Reminder] old unseen event")
+	if _, err := db.Exec(`UPDATE conversations SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?`, pending); err != nil {
+		t.Fatal(err)
+	}
 	outside := newEventChat(t, s, "", "[Channel] old chat outside the Back Office")
 	old(outside)
 
@@ -373,9 +380,39 @@ func TestBackOfficePrune(t *testing.T) {
 	if exists(withQuietReply) {
 		t.Error("chat with only a quiet NO_REPLY answer was not pruned")
 	}
-	for name, id := range map[string]string{"user turn": withUser, "visible reply": withReply, "message": withMessage, "timer": withTimer, "worker": withWorker, "running": running, "recent": recent, "outside": outside} {
+	for name, id := range map[string]string{"user turn": withUser, "visible reply": withReply, "message": withMessage, "timer": withTimer, "worker": withWorker, "running": running, "recent": recent, "pending event": pending, "outside": outside} {
 		if !exists(id) {
 			t.Errorf("chat connected by %s was pruned", name)
+		}
+	}
+}
+
+// TestBackOfficePruneRechecksCandidates simulates a change after the candidate
+// scan and verifies cleanup uses current workspace, replies and connections.
+func TestBackOfficePruneRechecksCandidates(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	ctx := context.Background()
+	boID := backOfficeID(t, s)
+	cutoff := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
+	for _, change := range []string{
+		`UPDATE conversations SET workspace_id = NULL WHERE id = ?`,
+		`INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at) VALUES (?, 'assistant', '', 'A reply', 'now')`,
+		`INSERT INTO conversations(origin_chat_id,id,created_at) VALUES (?, 'follow-up', 'now')`,
+	} {
+		id := newEventChat(t, s, boID, "[Timer] Work")
+		if _, err := s.app.DB.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+		var candidate bool
+		if err := s.app.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND `+backOfficePrunableWhere+`)`, id, cutoff).Scan(&candidate); err != nil || !candidate {
+			t.Fatalf("expected candidate before change: eligible %v, err %v", candidate, err)
+		}
+		if _, err := s.app.DB.Exec(change, id); err != nil {
+			t.Fatal(err)
+		}
+		if deleted, err := s.app.pruneBackOfficeChat(ctx, id, cutoff); err != nil || deleted {
+			t.Fatalf("changed candidate: deleted %v, err %v", deleted, err)
 		}
 	}
 }

@@ -58,12 +58,16 @@ Message history and its file snapshots remain if the timer or account is deleted
 
 ### The Mailbox
 
-The Mailbox page files the whole log into four boxes, filtered server-side by
+The Mailbox page files eligible messages into four boxes, filtered server-side by
 `GET /api/channel-messages?box=inbox|sent|archive|trash`: **Inbox** (received
 inbound mail), **Sent** (outbound mail sent, failed or with an uncertain
-outcome), **Archive** (anything the user filed away, both directions) and
-**Trash** (anything moved to the Trash). Held and quarantined mail stay on
-the Review page only; the plain listing without `box` is unchanged.
+outcome), **Archive** (eligible mail filed away, both directions) and
+**Trash** (eligible mail moved to the Trash). Held and quarantined mail
+stay on the Review page only. Messages that are still sending or were
+discarded are also ineligible for Mailbox actions. The plain listing without
+`box` still reads the message log. The store applies box, status, plugin and
+conversation filters before limiting a page, with an exclusive message-ID
+cursor for older pages.
 
 - **Archive** (`POST /api/channel-messages/{id}/archive`, `…/{id}/unarchive`)
   sets or clears `archived_at` (schema v90). Archiving is organizational
@@ -75,7 +79,8 @@ the Review page only; the plain listing without `box` is unchanged.
   cascades: an unpublished Back Office chat — still in the system workspace
   with no user message and no visible assistant reply, the same rule the
   prune sweeper uses (see [workspaces](workspaces.md)) — is deleted through
-  the same path as a user deletion, in the same request; a busy chat answers
+  the same path as a user deletion, in the same transaction as the Trash
+  move and search index removal; a busy chat answers
   409 and nothing is trashed. A promoted chat, a chat with a visible reply or
   any other linked chat is kept and only unlinked (`conversation_id`
   cleared). **Sent mail never cascades** and keeps its origin chat.
@@ -196,16 +201,16 @@ If the plugin has `watch`, the loop calls it between fetches so it can wait for
 news (for example IMAP IDLE); otherwise it polls every few minutes. Errors back
 off up to five minutes.
 
-- When a message arrives the core opens a new chat with an *event*
+- When a message is accepted or released from Review, the core opens a new chat with an *event*
   ([inbox](inbox.md#events)) named after the sender's address; the agent
   handles it and tells the user only when needed. The chat is a fresh working
   chat in the system-owned [Back Office](workspaces.md#the-back-office-workspace)
-  workspace, and the adapter passes the stored message id along with the
-  trigger so
-  the app links the chat back to the message through
-  `channel_messages.conversation_id` (outbound messages keep the chat their
-  agent wrote them from). Deleting the chat unlinks the message; the message
-  log can find the chat through the link.
+  workspace. Acceptance, indexing, the chat, its event and its link back
+  to the message commit together. The agent wakes only after commit. If
+  the trigger fails, a new message can be fetched again and a released
+  message stays in Review with no approval receipt recorded. Deleting a
+  chat unlinks it from the mail log. Outbound messages keep the chat their
+  agent wrote them from when moved to the Trash.
 - `fetch` receives `{cursor, max, settings}` and returns
   `{cursor, messages: [{id, from: {name, identifier}, subject, body, thread_id,
   reply_ref, date}], more}`. The cursor is stored only after the batch is saved.

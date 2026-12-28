@@ -334,8 +334,13 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.db = db
 	a.workspaces = workspaces.New(db)
 	chn := channel.New(engine, pluginStore, policy, chanRecords, channel.Options{
-		Judge:  guardian.New(guardSrc),
-		Notify: a.notifyInbound,
+		Judge:    guardian.New(guardSrc),
+		NotifyTx: a.triggerTx,
+		Wake: func(id string) {
+			if a.Waker != nil {
+				a.Waker.Wake(id)
+			}
+		},
 		Search: a.Embed,
 		Cards:  cardSvc,
 	})

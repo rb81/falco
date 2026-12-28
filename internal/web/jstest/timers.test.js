@@ -75,6 +75,30 @@ function button(text, root = w.document) { return [...root.querySelectorAll("but
   check(standupRow && !standupRow.querySelector(".sub"), "a timer without reminder text shows no preview line");
   reminderTimer.reminder = "Bring the report <img src=x onerror=alert(1)>";
 
+  // Filters belong to the kind, and both are restored after a list redraw.
+  const search = () => main.querySelector('input[type="search"]');
+  const status = () => main.querySelector('[role="combobox"][aria-label="Show"]');
+  const filter = (query, label) => {
+    search().value = query;
+    search().dispatchEvent(new w.Event("input", { bubbles: true }));
+    status().click();
+    [...main.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === label)
+      .dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+  };
+  filter("Standup", "Finished");
+  check(main.textContent.includes("No timers match"), "reminders apply the selected status filter");
+  button("Scheduled actions", main).click();
+  check(search().value === "" && status().textContent === "Any status" && main.textContent.includes("Later"),
+    "scheduled actions do not inherit reminder filters");
+  filter("Later", "Upcoming");
+  w.document.dispatchEvent(new w.Event("review-changed"));
+  await wait();
+  check(search().value === "Later" && status().textContent === "Upcoming" && main.textContent.includes("Later"),
+    "scheduled action filters and selection survive a redraw");
+  button("Reminders", main).click();
+  check(search().value === "Standup" && status().textContent === "Finished" && main.textContent.includes("No timers match"),
+    "reminders keep their own filters after the redraw");
+
   // The details page shows the whole scheduled message, its states and its
   // actions. It fetches on open, so each state change re-opens it.
   const openDetails = async () => { await w.pageView(main, "timers", "1"); await wait(); };

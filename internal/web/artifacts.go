@@ -106,7 +106,7 @@ func (s *Server) saveArtifactToLibrary(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = artifacts.FileName(meta.ID, meta.MIME)
 	}
-	up, err := s.d.Library.Upload(r.Context(), name, data, "")
+	up, err := s.d.Library.SaveFromChat(r.Context(), name, data)
 	if err != nil {
 		s.libraryFailure(w, err)
 		return

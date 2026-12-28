@@ -94,6 +94,49 @@ func listConversationIDs(t *testing.T, s *Server) map[string]bool {
 	return ids
 }
 
+// TestBackOfficeHasSeparateSidebarLimit keeps ordinary chats reachable even
+// when recent working chats fill their own section.
+func TestBackOfficeHasSeparateSidebarLimit(t *testing.T) {
+	s, ctx := backOfficeServer(t)
+	ordinary, err := inbox.CreateConversation(ctx, s.d.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bo := systemWorkspaceID(t, s)
+	for range maxConversations + 1 {
+		eventChat(t, s, ctx, bo)
+	}
+	ids := listConversationIDs(t, s)
+	if !ids[ordinary] || len(ids) != maxConversations+1 {
+		t.Fatalf("ordinary chat present: %v; total chats: %d", ids[ordinary], len(ids))
+	}
+}
+
+// TestBackOfficeReplyRollback verifies a rejected send leaves both the
+// workspace assignment and the pending inbox unchanged.
+func TestBackOfficeReplyRollback(t *testing.T) {
+	s, ctx := backOfficeServer(t)
+	bo := systemWorkspaceID(t, s)
+	id := eventChat(t, s, ctx, bo)
+	if _, err := s.queueReply(ctx, id, "A reply with a missing file", []string{"missing"}); err == nil {
+		t.Fatal("send with a missing file succeeded")
+	}
+	var workspace string
+	if err := s.d.DB.QueryRow(`SELECT workspace_id FROM conversations WHERE id = ?`, id).Scan(&workspace); err != nil || workspace != bo {
+		t.Fatalf("workspace changed after failure: %q, %v", workspace, err)
+	}
+	var replies int
+	if err := s.d.DB.QueryRow(`SELECT count(*) FROM inbox_messages WHERE conversation_id = ? AND event = 0`, id).Scan(&replies); err != nil || replies != 0 {
+		t.Fatalf("reply escaped rollback: %d, %v", replies, err)
+	}
+	if _, err := s.queueReply(ctx, id, "A valid reply", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.d.DB.QueryRow(`SELECT COALESCE(workspace_id, '') FROM conversations WHERE id = ?`, id).Scan(&workspace); err != nil || workspace != "" {
+		t.Fatalf("valid reply did not promote chat: %q, %v", workspace, err)
+	}
+}
+
 // TestListConversationsBackOffice checks the listing rules for event-only
 // working chats: shown in the Back Office workspace, hidden elsewhere, and
 // hidden while the workspace is hidden.
@@ -102,6 +145,10 @@ func TestListConversationsBackOffice(t *testing.T) {
 	boID := systemWorkspaceID(t, s)
 	inBO := eventChat(t, s, ctx, boID)
 	loose := eventChat(t, s, ctx, "")
+	if _, err := s.d.DB.Exec(`INSERT INTO conversation_turns (conversation_id, kind, content, created_at)
+		VALUES (?, 'assistant', ?, CURRENT_TIMESTAMP)`, loose, "\t NO_REPLY \u2003\n"); err != nil {
+		t.Fatal(err)
+	}
 	userWS, err := s.d.Workspaces.Create(ctx, "Mine", "")
 	if err != nil {
 		t.Fatal(err)

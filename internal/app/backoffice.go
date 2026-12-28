@@ -19,7 +19,6 @@ import (
 
 	"falco/internal/inbox"
 	"falco/internal/orchestrator"
-	"falco/internal/workspaces"
 )
 
 const (
@@ -79,9 +78,17 @@ func (a *App) triggerTx(ctx context.Context, tx *sql.Tx, title, text string, mes
 		// reads it to see the chat is connected to a surviving object. Only
 		// an inbound message that is not linked yet takes the reference; an
 		// outbound message keeps the chat its agent wrote it from.
-		if _, err := tx.ExecContext(ctx, `UPDATE channel_messages SET conversation_id = ?
-			WHERE id = ? AND direction = 'in' AND conversation_id = ''`, id, messageID); err != nil {
+		res, err := tx.ExecContext(ctx, `UPDATE channel_messages SET conversation_id = ?
+			WHERE id = ? AND direction = 'in' AND status = 'received' AND deleted_at IS NULL AND conversation_id = ''`, id, messageID)
+		if err != nil {
 			return "", err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return "", err
+		}
+		if n != 1 {
+			return "", errors.New("inbound message is no longer available for a Back Office chat")
 		}
 	}
 	return id, nil
@@ -116,12 +123,20 @@ func (a *App) messageUserChat(ctx context.Context, originID, text string) (strin
 		return "", err
 	}
 	defer tx.Rollback()
+	var eligible bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversations c
+		JOIN workspaces w ON w.id = c.workspace_id WHERE c.id = ? AND w.system = 1)`, originID).Scan(&eligible); err != nil {
+		return "", err
+	}
+	if !eligible {
+		return "", orchestrator.ErrMessageUserUnavailable
+	}
 	id, err := inbox.CreateConversationTx(ctx, tx)
 	if err != nil {
 		return "", err
 	}
 	title := messageTitle(text)
-	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ?, origin_chat_id = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ?, origin_chat_id = ?, automated_source = 'back_office' WHERE id = ?`,
 		title, originID, id); err != nil {
 		return "", err
 	}
@@ -196,9 +211,8 @@ func (a *App) runBackOfficePrune(ctx context.Context) {
 // web layer's quiet-answer marker (internal/web). The sweeper applies this
 // predicate twice — to collect candidates and again before each delete — so a
 // chat that gained a connection or was promoted in between is kept.
-const backOfficePrunableWhere = `c.workspace_id = ? AND c.created_at < ?
-	AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
-	AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY')
+const backOfficePrunableWhere = orchestrator.UnpublishedBackOfficeSQL + ` AND c.created_at < ?
+	AND NOT EXISTS (SELECT 1 FROM inbox_messages i WHERE i.conversation_id = c.id AND i.delivered = 0)
 	AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id AND r.state IN ('running', 'uncertain'))
 	AND NOT EXISTS (SELECT 1 FROM timers t WHERE t.conversation_id = c.id)
 	AND NOT EXISTS (SELECT 1 FROM channel_messages m WHERE m.conversation_id = c.id)
@@ -211,18 +225,10 @@ const backOfficePrunableWhere = `c.workspace_id = ? AND c.created_at < ?
 // chats the user replied to (which promotion moved out of the Back Office)
 // are never pruned. It returns how many chats were deleted.
 func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error) {
-	bo, err := a.workspaces.System(ctx)
-	if errors.Is(err, workspaces.ErrNotFound) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
 	cutoffText := cutoff.Format(time.RFC3339Nano)
 	// The ids are collected and the rows closed before any delete: the
 	// database has one connection, so no write may run while rows are open.
-	rows, err := a.db.QueryContext(ctx, `SELECT c.id FROM conversations c WHERE `+backOfficePrunableWhere,
-		bo.ID, cutoffText)
+	rows, err := a.db.QueryContext(ctx, `SELECT c.id FROM conversations c WHERE `+backOfficePrunableWhere, cutoffText)
 	if err != nil {
 		return 0, err
 	}
@@ -238,29 +244,42 @@ func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error
 	if err := rows.Close(); err != nil {
 		return 0, err
 	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
 	deleted := 0
 	for _, id := range ids {
-		// Re-check the predicate for this one chat before deleting: a
-		// connection or a promotion may have appeared since the collection
-		// query, and a chat that is connected or promoted now is kept.
-		var stillPrunable int
-		if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND `+backOfficePrunableWhere+`)`,
-			id, bo.ID, cutoffText).Scan(&stillPrunable); err != nil {
-			return deleted, err
-		}
-		if stillPrunable == 0 {
-			continue
-		}
-		// Delete goes through the loop, the same path as a user deletion, so
-		// everything the chat owns is removed with it. A chat that became
-		// busy since the query is skipped, not forced.
-		if err := a.Loop.Delete(ctx, id); err != nil {
+		ok, err := a.pruneBackOfficeChat(ctx, id, cutoffText)
+		if err != nil {
 			if !errors.Is(err, orchestrator.ErrBusy) && !errors.Is(err, orchestrator.ErrConversationNotFound) {
 				log.Printf("back office prune: chat %s: %v", id, err)
 			}
 			continue
 		}
-		deleted++
+		if ok {
+			deleted++
+		}
 	}
 	return deleted, nil
+}
+
+// pruneBackOfficeChat checks current eligibility under the same lock as deletion.
+func (a *App) pruneBackOfficeChat(ctx context.Context, id, cutoff string) (bool, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var eligible bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND `+backOfficePrunableWhere+`)`,
+		id, cutoff).Scan(&eligible); err != nil || !eligible {
+		return false, err
+	}
+	if err := orchestrator.DeleteIdleTx(ctx, tx, id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }

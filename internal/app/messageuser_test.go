@@ -71,6 +71,9 @@ func TestMessageUserOriginKeepsWorkingChat(t *testing.T) {
 	boID := backOfficeID(t, s)
 	working := newEventChat(t, s, boID, "[Timer] Stand up.")
 	alone := newEventChat(t, s, boID, "[Timer] Nothing connected.")
+	if _, err := s.app.DB.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id IN (?, ?)`, working, alone); err != nil {
+		t.Fatal(err)
+	}
 	user, err := s.app.messageUserChat(ctx, working, "Hello user.")
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +123,10 @@ func TestMessageUserChatHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var list struct {
+		Provenance struct {
+			Source string `json:"source"`
+			Origin string `json:"origin_chat_id"`
+		} `json:"provenance"`
 		Messages []struct {
 			Kind    string `json:"kind"`
 			Content string `json:"content"`
@@ -129,7 +136,17 @@ func TestMessageUserChatHistory(t *testing.T) {
 	if len(list.Messages) != 1 || list.Messages[0].Kind != "assistant" || list.Messages[0].Content != "Hello user." {
 		t.Fatalf("history: %+v", list.Messages)
 	}
-	_ = ctx
+	if list.Provenance.Source != "back_office" || list.Provenance.Origin != working {
+		t.Fatalf("unexpected provenance: %+v", list.Provenance)
+	}
+	if err := s.app.Loop.Delete(ctx, working); err != nil {
+		t.Fatal(err)
+	}
+	list.Provenance.Origin = ""
+	decode(t, s.c.must(http.StatusOK, "GET", "/api/conversations/"+id+"/messages", nil), &list)
+	if list.Provenance.Source != "back_office" || list.Provenance.Origin != "" {
+		t.Fatalf("provenance after origin was deleted: %+v", list.Provenance)
+	}
 }
 
 // TestMessageUserTitleFallback checks the chat list names an assistant-only

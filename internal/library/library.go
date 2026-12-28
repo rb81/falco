@@ -193,15 +193,21 @@ func (s *Store) Add(ctx context.Context, name string, data []byte, workspace str
 // global (it already covers every chat) or already has it; a global request
 // makes the file global.
 func (s *Store) Upload(ctx context.Context, name string, data []byte, workspace string) (Upload, error) {
-	return s.upload(ctx, name, data, workspace, AuthorUser)
+	return s.upload(ctx, name, data, workspace, AuthorUser, true)
 }
 
-// upload is Upload with the author to record on a new file. A duplicate keeps
-// the author it already has, so the agent can never claim a user's file.
+// SaveFromChat saves a new global file or claims an existing duplicate for the
+// user without changing its workspace links or their context modes.
+func (s *Store) SaveFromChat(ctx context.Context, name string, data []byte) (Upload, error) {
+	return s.upload(ctx, name, data, "", AuthorUser, false)
+}
+
+// upload stores the file with the given author. Only explicit uploads merge a
+// duplicate's tags, and only the user can take ownership of an existing file.
 // Media (images and audio on the artifact allow-list) is accepted too: it has
 // no text to extract, so it is stored ready at once and never queued for
 // conversion.
-func (s *Store) upload(ctx context.Context, name string, data []byte, workspace, author string) (Upload, error) {
+func (s *Store) upload(ctx context.Context, name string, data []byte, workspace, author string, mergeDuplicateTags bool) (Upload, error) {
 	if len(data) == 0 || len(workspace) > 128 || !utf8.ValidString(workspace) {
 		return Upload{}, ErrInvalid
 	}
@@ -246,11 +252,12 @@ func (s *Store) upload(ctx context.Context, name string, data []byte, workspace,
 			return Upload{}, err
 		}
 		changed := false
-		if author == AuthorUser {
-			// Only the user's upload changes tags; the agent never re-scopes an existing file.
+		if mergeDuplicateTags {
 			if changed, err = mergeTag(ctx, tx, existing, workspace); err != nil {
 				return Upload{}, err
 			}
+		}
+		if author == AuthorUser {
 			// The user adding the same bytes makes the file theirs, so the agent can no longer delete it unasked.
 			if _, err := tx.ExecContext(ctx, `UPDATE library_files SET author = 'user' WHERE id = ?`, existing); err != nil {
 				return Upload{}, fmt.Errorf("add library file: %w", err)

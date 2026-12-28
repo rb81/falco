@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"falco/internal/storage"
 )
 
 // ErrStopped is the cancellation cause used when the user stops a run.
@@ -22,6 +24,12 @@ var ErrNotRewindable = errors.New("only a user message can be edited or retried"
 
 // MaxTitleBytes bounds a conversation title.
 const MaxTitleBytes = 120
+
+// UnpublishedBackOfficeSQL identifies an unpublished conversation aliased as c.
+const UnpublishedBackOfficeSQL = `EXISTS (SELECT 1 FROM workspaces w WHERE w.id = c.workspace_id AND w.system = 1)
+	AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
+	AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant'
+		AND trim(t.content, ` + storage.SQLTrimSpaceChars + `) <> '` + NoReply + `')`
 
 // withSlot runs fn while this caller holds the conversation's run slot. It
 // returns ErrBusy when a run (or an unreviewed operation) already owns it.
@@ -181,6 +189,25 @@ func (l *Loop) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	return l.withSlot(ctx, id, func(tx *sql.Tx) error { return deleteRows(ctx, tx, id) })
+}
+
+// DeleteIdleTx applies normal chat cleanup inside the caller's write transaction.
+// Automatic cleanup never stops workers or interrupts a run to make a chat deletable.
+func DeleteIdleTx(ctx context.Context, tx *sql.Tx, id string) error {
+	var busy bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversation_runs r
+		WHERE r.conversation_id = c.id AND r.state <> 'idle')
+		FROM conversations c WHERE c.id = ?`, id).Scan(&busy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConversationNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if busy {
+		return ErrBusy
+	}
+	return deleteRows(ctx, tx, id)
 }
 
 // Rewind removes the user message with the given turn ID and every later

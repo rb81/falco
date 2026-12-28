@@ -7,9 +7,12 @@ This page gives the registry facts and a reference Podman Quadlet
 deployment that keeps Falco reachable only from your own machine.
 
 Every push to `main` and every pull request also runs the CI workflow
-(`.github/workflows/ci.yml`), which builds, vets and tests the code; it
-installs jsdom into a temporary directory outside the repository for the
-browser-script tests.
+(`.github/workflows/ci.yml`). It checks Go formatting, excluding vendored
+code, checks the generated project index, and builds, vets and tests the
+code. The browser tests use the exact Node version in the workflow and
+install jsdom and its locked dependencies with `npm ci` from the manifests
+in `.github/browser-tests`. CI installs into the ignored `.local` directory
+and sets `FALCO_JSDOM` so a skipped browser test fails the run.
 
 Verification status: the image build has not been run in the development
 environment (no container runtime there). The Go build inside it is the same

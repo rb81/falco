@@ -70,6 +70,29 @@ func postSave(t *testing.T, s *Server, handler http.HandlerFunc, id string) (int
 	return w.Code, out
 }
 
+// checkScopedSaveDuplicate verifies that a chat save reuses a workspace-linked
+// file rather than making it global.
+func checkScopedSaveDuplicate(t *testing.T, s *Server, db *sql.DB, handler http.HandlerFunc, sourceID, fileID string) {
+	t.Helper()
+	const workspace = "save-test"
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO workspaces(id, name, name_key, created_at, updated_at)
+		VALUES (?, 'Save test', 'save test', 'now', 'now')`, workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.d.Library.SetWorkspaces(t.Context(), fileID, []string{workspace}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := postSave(t, s, handler, sourceID)
+	file, ok := out["file"].(map[string]any)
+	if code != http.StatusOK || out["duplicate"] != true || !ok || file["id"] != fileID {
+		t.Fatalf("duplicate save: %d %v", code, out)
+	}
+	links, err := s.d.Library.WorkspaceFiles(t.Context(), workspace)
+	if err != nil || len(links) != 1 || links[0].ID != fileID || links[0].Mode != library.ContextReference {
+		t.Fatalf("workspace links after duplicate save: %+v, %v", links, err)
+	}
+}
+
 // TestSaveArtifactToLibrary checks a generated image is copied into the
 // Library as the user's file, a second save is a duplicate, and an unknown id
 // is a 404.
@@ -122,11 +145,7 @@ func TestSaveArtifactToLibrary(t *testing.T) {
 	if err != nil || len(data) != len(png) {
 		t.Fatalf("saved bytes: %d, %v", len(data), err)
 	}
-	// A second save adds nothing.
-	code, out = postSave(t, s, s.saveArtifactToLibrary, id)
-	if code != http.StatusOK || out["duplicate"] != true {
-		t.Fatalf("duplicate save: %d %v", code, out)
-	}
+	checkScopedSaveDuplicate(t, s, db, s.saveArtifactToLibrary, id, fileID)
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM library_files`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("library files = %d, %v", n, err)
@@ -165,6 +184,7 @@ func TestSaveAttachmentToLibrary(t *testing.T) {
 	if err != nil || len(data) != len(saveTestPNG) {
 		t.Fatalf("saved bytes: %d, %v", len(data), err)
 	}
+	checkScopedSaveDuplicate(t, s, db, s.saveAttachmentToLibrary, a.ID, fileID)
 	// An attachment whose original is not retained cannot be saved: drop the
 	// original row and try again.
 	if _, err := db.ExecContext(ctx, `DELETE FROM attachment_originals WHERE attachment_id = ?`, a.ID); err != nil {
