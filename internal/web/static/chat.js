@@ -94,16 +94,19 @@ async function chatView(root, convId) {
   // chatActions builds the chat's top-bar actions twice: as separate icon
   // buttons for wide screens and as one options menu for narrow ones (the
   // stylesheet shows one of the two), so the bar never wraps or overflows.
-  // Autopilot is a button with a status dot; its words carry the state.
+  // Autopilot is a button with a status dot; its words carry the state. A Back
+  // Office chat gets no move action: it cannot be moved by hand, only
+  // promoted by replying in it.
   function chatActions(pilotOn) {
     const move = async () => { if (await Workspaces.move(S.id)) drawTop(); };
     const pilotLabel = "Autopilot is " + (pilotOn ? "on" : "off") + ". Open autopilot settings";
     const pilotBtn = h("button", { type: "button", class: "icon-btn pilot" + (pilotOn ? " on" : ""), title: pilotLabel, "aria-label": pilotLabel, "aria-haspopup": "dialog", onclick: showPilot },
       icon("pilot"), h("span", { class: "pilot-dot", "aria-hidden": "true" }));
+    const movable = !Workspaces.inSystem(S.id);
     return [
-      h("span", { class: "top-inline" }, pilotBtn, iconButton("folder", "Move chat to a workspace", move), iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)),
+      h("span", { class: "top-inline" }, pilotBtn, movable ? iconButton("folder", "Move chat to a workspace", move) : null, iconButton("edit", "Rename chat", rename), iconButton("trash", "Delete chat", remove)),
       h("span", { class: "top-menu" }, menuButton("more", "Chat options", [
-        { label: "Move to a workspace", icon: "folder", onclick: move },
+        ...(movable ? [{ label: "Move to a workspace", icon: "folder", onclick: move }] : []),
         { label: "Rename", icon: "edit", onclick: rename },
         { label: pilotOn ? "Autopilot: on" : "Autopilot: off", icon: "pilot", onclick: showPilot },
         { label: "Delete", icon: "trash", onclick: remove, danger: true },

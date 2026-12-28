@@ -186,14 +186,14 @@ func TestLoopBatchCountsOnlyActualInference(t *testing.T) {
 }
 
 // TestLoopGuidesOnceAfterOutputLimit checks that a cut-off reply gets one
-// retry carrying a notice, and that a second cut-off ends the run with advice.
+// retry carrying a retry note, and that a second cut-off ends the run with advice.
 func TestLoopGuidesOnceAfterOutputLimit(t *testing.T) {
 	ctx := context.Background()
-	var notices []string
+	var retryNotes []string
 	cutTwice := false
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
-		notices = append(notices, req.Notice)
-		if cutTwice || len(notices) == 1 {
+		retryNotes = append(retryNotes, req.RetryNote)
+		if cutTwice || len(retryNotes) == 1 {
 			return ConversationTurn{}, ErrOutputLimit
 		}
 		return ConversationTurn{Answer: "short"}, nil
@@ -203,14 +203,14 @@ func TestLoopGuidesOnceAfterOutputLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if answer, err := loop.Run(ctx, id); err != nil || answer != "short" ||
-		len(notices) != 2 || notices[0] != "" || notices[1] != outputLimitNotice {
-		t.Fatalf("answer %q err %v notices %q", answer, err, notices)
+		len(retryNotes) != 2 || retryNotes[0] != "" || retryNotes[1] != outputLimitRetryNote {
+		t.Fatalf("answer %q err %v retry notes %q", answer, err, retryNotes)
 	}
-	cutTwice, notices = true, nil
+	cutTwice, retryNotes = true, nil
 	if _, err := inbox.Send(ctx, db, inbox.Conversation(id), "again"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(ctx, id); err == nil || !strings.Contains(err.Error(), "output limit twice") || len(notices) != 2 {
-		t.Fatalf("second cut-off: %v notices %q", err, notices)
+	if _, err := loop.Run(ctx, id); err == nil || !strings.Contains(err.Error(), "output limit twice") || len(retryNotes) != 2 {
+		t.Fatalf("second cut-off: %v retry notes %q", err, retryNotes)
 	}
 }

@@ -346,15 +346,15 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 	if request.MemorySuggestions != "" {
 		body.Messages = append(body.Messages, textMessage("user", "memory_suggestions", request.MemorySuggestions))
 	}
-	if request.Notice != "" {
-		if !validText(request.Notice, maxVoiceInstructions) || strings.ContainsRune(request.Notice, '\x00') {
-			return nil, requestError(ErrInvalidRequest, "notice exceeds its text limit")
+	if request.RetryNote != "" {
+		if !validText(request.RetryNote, maxVoiceInstructions) || strings.ContainsRune(request.RetryNote, '\x00') {
+			return nil, requestError(ErrInvalidRequest, "retry note exceeds its text limit")
 		}
-		body.Messages = append(body.Messages, textMessage("developer", "notice", request.Notice))
+		body.Messages = append(body.Messages, textMessage("developer", "retry_note", request.RetryNote))
 	}
 	totalBytes := len(request.UserInstructions.Personality) + len(request.UserInstructions.GeneralInstructions) +
 		len(request.WorkspaceInstructions) + len(request.WorkspaceIdentity) + len(request.OriginReference) + len(request.WorkspaceLibraryContext) +
-		len(request.VoiceInstructions) + len(request.AutopilotInstructions) + len(request.MemorySuggestions)
+		len(request.VoiceInstructions) + len(request.AutopilotInstructions) + len(request.MemorySuggestions) + len(request.RetryNote)
 	if request.WorkspaceLibraryContext != "" {
 		totalBytes += len("workspace_library_context")
 	}

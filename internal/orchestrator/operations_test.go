@@ -142,14 +142,32 @@ func TestToolDescriptorsMatchDispatch(t *testing.T) {
 	}
 }
 
+// fixtureToolNames is the set of operations a bare loop offers the model:
+// loopFixture wires no optional service, so every operation whose service is
+// missing is left out. The test names the set explicitly so a change in what
+// the loop offers fails here instead of hiding behind a count.
+var fixtureToolNames = []string{
+	"spawn", "search", "events", "guide", "inspect", "list", "logs", "read_chat",
+	"read_help", "read_result", "result_info", "resume", "stop", "worker_profiles",
+}
+
 // TestModelReceivesIndependentDescriptors keeps later requests immutable.
 func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
-		if len(req.Tools) != len(internalTools)-34 || req.Tools[0].Name != "spawn" ||
+		want := make(map[string]bool, len(fixtureToolNames))
+		for _, name := range fixtureToolNames {
+			want[name] = true
+		}
+		if len(req.Tools) != len(want) || req.Tools[0].Name != "spawn" ||
 			!json.Valid(req.Tools[0].InputSchema) || req.Tools[0].Description == "" {
 			t.Fatalf("model tools: %#v", req.Tools)
+		}
+		for _, tool := range req.Tools {
+			if !want[tool.Name] {
+				t.Fatalf("unexpected operation offered to the model: %q", tool.Name)
+			}
 		}
 		if calls == 1 {
 			req.Tools[0].Name = "external"

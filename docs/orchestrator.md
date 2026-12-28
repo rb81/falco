@@ -105,7 +105,7 @@ before its final answer.
 | `list_library` | `offset`, `limit` (1 to 50; same visibility) |
 | `write_library` | `name`, `content` (text or Markdown, up to 30,000 characters); adds a file marked as the agent's |
 | `save_artifact` | `artifact_id`, optional `name`; copies a generated image or audio file of a worker started from this chat into the Library, marked as the agent's, so the media survives the chat (see [library](library.md)) |
-| `message_user` | `text` (up to 16,000 bytes); the agent's one message to the user per run — listed only in Back Office working chats, a second call in the same run is refused as feedback; opens a fresh global chat that records this working chat as its origin (see [workspaces](workspaces.md)) |
+| `message_user` | `text` (up to 16,000 bytes); the agent's one message to the user per run — listed only in Back Office working chats, a second call in the same run is refused as feedback; opens a fresh global chat that records this working chat as its origin and rings the notification bell with a link to it (see [workspaces](workspaces.md)) |
 | `edit_library` | `file_id`, `content`, optional `name`; only for files the agent added |
 | `delete_library` | `file_id`; at once for the agent's own files, otherwise an owner approval request (see [library](library.md)) |
 | `document_create` | `kind` plus exactly one input (`narrative`, `workbook` or `presentation`), `output` (`markdown`, `text`, `csv`, `pdf`, `docx`, `xlsx`, `pptx`), optional `title`, `description`, `sheet`; generates a document and saves it to the Library as the agent's, with a name-paired source sidecar when a source is converted to a non-text format (see [documents](documents.md)) |

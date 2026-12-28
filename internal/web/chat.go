@@ -208,13 +208,19 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 			backOfficeID = bo.ID
 		}
 	}
-	// The title is the one the user chose, or else the start of the first message.
+	// The title is the one the user chose, or else the start of the chat's
+	// first visible message — a user message or an assistant reply, never a
+	// tool call's arguments or the quiet NO_REPLY sentinel — so a chat the
+	// agent opened with its one message to the user keeps the start of that
+	// message as its name even when no user message exists yet.
 	rows, err := s.d.DB.QueryContext(r.Context(), `SELECT c.id, c.created_at, c.title,
 		COALESCE((SELECT substr(t.content, 1, 80) FROM conversation_turns t WHERE t.conversation_id = c.id
-			AND t.kind = 'user' AND t.name = '' ORDER BY t.id LIMIT 1), ''),
+			AND t.kind IN ('user', 'assistant') AND t.name = ''
+			AND (t.kind <> 'assistant' OR trim(t.content) <> ?)
+			ORDER BY t.id LIMIT 1), ''),
 		COALESCE(r.state, 'idle'), COALESCE(r.outcome, ''),
 		COALESCE((SELECT max(t.created_at) FROM conversation_turns t WHERE t.conversation_id = c.id), c.created_at),
-		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY'), 0),
+		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> ?), 0),
 		COALESCE(sn.turn_id, 0), c.workspace_id
 		FROM conversations c LEFT JOIN conversation_runs r ON r.conversation_id = c.id
 		LEFT JOIN conversation_seen sn ON sn.conversation_id = c.id
@@ -223,10 +229,10 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 		AND NOT (
 			EXISTS (SELECT 1 FROM inbox_messages e WHERE e.conversation_id = c.id AND e.event = 1)
 			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
-			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY')
+			AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> ?)
 			AND COALESCE(r.state, 'idle') <> 'uncertain' AND COALESCE(r.outcome, '') NOT IN ('failed', 'limit_reached', 'error')
 			AND (c.workspace_id IS NULL OR c.workspace_id <> ?))
-		ORDER BY 7 DESC, c.id LIMIT ?`, backOfficeID, maxConversations)
+		ORDER BY 7 DESC, c.id LIMIT ?`, noReply, noReply, noReply, backOfficeID, maxConversations)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list conversations")
 		return

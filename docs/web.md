@@ -231,10 +231,12 @@ interface alone does not establish or enforce an endpoint grant.
   (`{"workspace_id": id|null}`). Chat list
   rows carry `workspace_id`; `POST conversations` takes an optional
   `workspace_id`. Workspace rows carry `system` (owned by Falco: the Back
-  Office — it refuses renames, edits, deletion and chats moved into it, 403)
+  Office — it refuses renames, edits, deletion and chats moved into or out of
+  it by hand, 403; a user message in one of its chats is the only way out)
   and `hidden`. Bulk, all or nothing, at most 200 distinct chat ids per
   request: `POST conversations/bulk/move` (`{"ids": [...], "workspace_id":
-  id|null}`) and `POST conversations/bulk/delete` (`{"ids": [...]}`; running
+  id|null}`; a batch naming a Back Office chat is refused whole, 403) and
+  `POST conversations/bulk/delete` (`{"ids": [...]}`; running
   replies are stopped first, 409 if a chat stays busy, 404 if any id is
   unknown, and then nothing is deleted). See [workspaces](workspaces.md).
 - Back Office visibility: `GET|PUT settings/back-office` (`{"show": bool}`,
@@ -349,7 +351,11 @@ interface alone does not establish or enforce an endpoint grant.
   notifications/{id}/read`, `POST notifications/read-all`, `DELETE
   notifications/{id}`, `DELETE notifications`, `POST conversations/{id}/seen`.
   Triggers in the database write one when a task finishes, fails or hits a
-  limit, and when the agent finishes a reply. The chat list has a `display`
+  limit, and when the agent finishes a reply — but a run that ended with the
+  quiet NO_REPLY sentinel said nothing visible, so it rings no bell (a run
+  that failed or needs review still does); the app writes one directly when
+  the agent's `message_user` tool opens a chat, since no run ends there. The
+  chat list has a `display`
   state (`working`, `background`, `needs_you`, `attention`, `idle`), is ordered
   by latest activity, and `conversations/{id}/usage` is the whole chat's cost
   with the agent's own context. `workers/{id}/usage` is one worker's.
@@ -482,7 +488,10 @@ running tasks, and a chat shows a note while only workers are still busy.
 Chat titles: after the first message of an untitled chat, the chat model is
 asked once for a 2 to 6 word title. It is redacted and used only if the title
 is still empty. A title you set is never replaced, and on any failure the chat
-keeps the start of its first message as its name.
+keeps the start of its first visible message as its name — a user message or
+an assistant reply (a chat the agent opened with its `message_user` tool has
+only the latter), never a tool call's arguments or the quiet NO_REPLY
+sentinel.
 
 How the chat stays steady during long tool runs: events only update state, and
 one redraw runs per animation frame. Each message, and each run of tool calls,

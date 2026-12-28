@@ -229,6 +229,34 @@ w.confirmDialog = async (title, text, label) => { confirmed = [title, text, labe
   w.api = oldApi;
   convs.listError = ""; convs.jobError = ""; convs.job = null; convs.report = null; convs.sig = ""; convs.draw();
 
+  // A Back Office chat (a system-owned workspace) offers no move anywhere:
+  // not in its menu, and not in a bulk move — replying in it is the only way
+  // out of the workspace.
+  ev('Workspaces.list = [{ id: "w1", name: "Work" }, { id: "w9", name: "Back Office", system: true }]');
+  convs.list = chats.concat([mk("f", "Working chat", "w9", "2024-01-06T00:00:00Z")]);
+  convs.setMode(false);
+  link("f").dispatchEvent(pt("contextmenu", { clientX: 10, clientY: 10 }));
+  check(menu() && [...menu().querySelectorAll('[role="menuitem"]')].map((b) => b.textContent).join("|") === "Select chat|Delete chat", "a Back Office chat's menu has no move action");
+  w.document.dispatchEvent(pt("pointerdown", {}));
+  convs.setMode(true);
+  convs.picked = new Set(["f", "c"]); convs.sig = ""; convs.draw();
+  calls.length = 0;
+  btn("Move").click();
+  await tick();
+  const boDlg = w.document.querySelector("dialog");
+  check(boDlg && boDlg.textContent.includes("Move 1 chat"), "the move dialog counts only the movable chats");
+  const boPlaces = [...boDlg.querySelectorAll("label.dest")].map((l) => l.textContent);
+  check(boPlaces.join("|") === "No workspace|Work", "the Back Office is not offered as a destination: " + boPlaces);
+  const boNone = [...boDlg.querySelectorAll("label.dest")].find((l) => l.textContent === "No workspace").querySelector("input");
+  boNone.checked = true;
+  boNone.dispatchEvent(new w.Event("change", { bubbles: true }));
+  boDlg.querySelector("form").dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  await tick(); await tick();
+  const boMv = calls.find((c) => c[1] === "/api/conversations/bulk/move");
+  check(boMv && boMv[2].ids.join() === "c", "a bulk move leaves the Back Office chat out: " + JSON.stringify(boMv));
+  check(toasts().some((t) => /Back Office chats were left out/.test(t)), "the user is told the Back Office chat stayed");
+  await tick();
+
   // Done leaves the mode.
   btn("Done").click();
   check(!bar() && box.querySelectorAll("a.conv").length === 5 && convs.picked.size === 0, "Done returns to the normal list");

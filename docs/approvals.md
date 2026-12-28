@@ -1,8 +1,9 @@
 # Approval receipts
 
 Every approval decision made at a decision chokepoint leaves an immutable
-receipt, so past decisions can be audited later (automatic janitor sweeps that
-close stale requests leave none). Package: `internal/approvals`. Table
+receipt, so past decisions can be audited later — including the automatic
+outcomes listed below (a target that is already gone, a superseded hold),
+which carry a note saying why. Package: `internal/approvals`. Table
 `approval_receipts`, added in schema v80 (see [storage](storage.md)). Endpoint: `GET /api/approval-receipts` (paged,
 optional `kind` filter). Receipt `summary` and `note` text can quote plugin or
 provider words, so both are redacted with the known-secret redactor before the

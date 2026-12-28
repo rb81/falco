@@ -296,8 +296,9 @@ func TestSystemWorkspace(t *testing.T) {
 	if err := s.SetConversations(ctx, []string{in, out}, bo.ID); !errors.Is(err, ErrSystem) {
 		t.Fatalf("bulk move into system workspace: %v", err)
 	}
-	// A trigger puts a chat there directly (the app writes the column), and
-	// the user can still move it out by hand.
+	// A trigger puts a chat there directly (the app writes the column). Hand
+	// moves are refused in both directions: into the Back Office and out of
+	// it — a user message in the chat (Promote) is the only way out.
 	if _, err := s.db.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, bo.ID, in); err != nil {
 		t.Fatal(err)
 	}
@@ -305,11 +306,28 @@ func TestSystemWorkspace(t *testing.T) {
 		t.Fatalf("workspace of trigger chat: %q", got)
 	}
 	w, _ := s.Create(ctx, "Mine", "")
-	if err := s.SetConversation(ctx, in, w.ID); err != nil {
-		t.Fatalf("move out of system workspace: %v", err)
+	if err := s.SetConversation(ctx, in, w.ID); !errors.Is(err, ErrSystem) {
+		t.Fatalf("move out of system workspace to a user workspace: %v", err)
 	}
-	if err := s.SetConversation(ctx, in, ""); err != nil {
-		t.Fatalf("move out to none: %v", err)
+	if err := s.SetConversation(ctx, in, ""); !errors.Is(err, ErrSystem) {
+		t.Fatalf("move out of system workspace to none: %v", err)
+	}
+	if err := s.SetConversations(ctx, []string{out, in}, ""); !errors.Is(err, ErrSystem) {
+		t.Fatalf("bulk move out of system workspace: %v", err)
+	}
+	// The refused moves changed nothing, including the other chat in the batch.
+	if got, _ := s.WorkspaceOf(ctx, in); got != bo.ID {
+		t.Fatalf("refused move changed the Back Office chat: %q", got)
+	}
+	if got, _ := s.WorkspaceOf(ctx, out); got != "" {
+		t.Fatalf("refused bulk move changed the other chat: %q", got)
+	}
+	// Promote is the sanctioned exit and still works.
+	if moved, err := s.Promote(ctx, in); err != nil || !moved {
+		t.Fatalf("promote out of system workspace: %v %v", moved, err)
+	}
+	if got, _ := s.WorkspaceOf(ctx, in); got != "" {
+		t.Fatalf("promoted chat workspace: %q", got)
 	}
 }
 

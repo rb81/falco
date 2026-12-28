@@ -6,8 +6,8 @@
 // workspace; deleting a workspace keeps its conversations and moves them to none.
 // One workspace can be system-owned (the Back Office, see docs/workspaces.md):
 // Falco seeds it, the user cannot rename or delete it, chats cannot be moved
-// into it by hand, and a user message in one of its chats promotes the chat
-// out of it into the global list.
+// into or out of it by hand, and a user message in one of its chats promotes
+// the chat out of it into the global list — the only sanctioned way out.
 package workspaces
 
 import (
@@ -46,7 +46,8 @@ var (
 	ErrLimit = errors.New("too many workspaces")
 	// ErrSystem means the workspace is owned by Falco itself (the Back
 	// Office): it cannot be renamed, deleted or edited, and chats cannot be
-	// moved into it by hand.
+	// moved into it or out of it by hand — a user message in one of its chats
+	// (Promote) is the only way out.
 	ErrSystem = errors.New("workspace is owned by Falco")
 	// ErrLibraryChoice is retained for compatibility; deletion preserves files.
 	ErrLibraryChoice = errors.New("choose what happens to the workspace's library files")
@@ -73,7 +74,7 @@ type Workspace struct {
 	UpdatedAt    string
 	// System marks the workspace Falco itself owns (the Back Office). The
 	// user cannot rename, delete or edit it, and chats cannot be moved into
-	// it by hand.
+	// it or out of it by hand.
 	System bool
 	// Hidden is the user's choice to keep the workspace out of the chat
 	// list. Hidden workspaces still exist and their chats still run.
@@ -278,10 +279,36 @@ func (s *Store) LibraryFiles(ctx context.Context, id string) (int, error) {
 	return library.CountWorkspace(ctx, s.db, id)
 }
 
+// systemOfTx reports whether the conversation currently sits in a system-owned
+// workspace, read inside tx for a caller that holds the write transaction.
+// exists is false when the conversation is unknown. Errors are returned
+// unwrapped so each caller words them for its own operation.
+func systemOfTx(ctx context.Context, tx *sql.Tx, conversationID string) (inSystem, exists bool, err error) {
+	var workspaceID sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT workspace_id FROM conversations WHERE id = ?`, conversationID).Scan(&workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if !workspaceID.Valid {
+		return false, true, nil
+	}
+	var system int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM workspaces WHERE id = ? AND system = 1`, workspaceID.String).Scan(&system); err != nil {
+		return false, false, err
+	}
+	return system > 0, true, nil
+}
+
 // SetConversation moves a conversation into a workspace, or out of any
-// workspace when workspaceID is empty. Moving a chat into a system-owned
-// workspace by hand is refused with ErrSystem: the Back Office fills only
-// through triggers, and a user message there promotes the chat out again.
+// workspace when workspaceID is empty. Moving a chat into or out of a
+// system-owned workspace by hand is refused with ErrSystem: the Back Office
+// fills only through triggers, and a user message in one of its chats
+// (Promote) is the only sanctioned way out. A hand move out would strand the
+// chat — the global list hides event-only chats and the prune sweeper only
+// scans the Back Office — so it is refused in both directions.
 func (s *Store) SetConversation(ctx context.Context, conversationID, workspaceID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -306,6 +333,16 @@ func (s *Store) SetConversation(ctx context.Context, conversationID, workspaceID
 		}
 		target = workspaceID
 	}
+	inSystem, exists, err := systemOfTx(ctx, tx, conversationID)
+	if err != nil {
+		return fmt.Errorf("move conversation: %w", err)
+	}
+	if !exists {
+		return ErrConversationNotFound
+	}
+	if inSystem {
+		return ErrSystem
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE conversations SET workspace_id = ? WHERE id = ?`, target, conversationID)
 	if err != nil {
 		return fmt.Errorf("move conversation: %w", err)
@@ -318,8 +355,9 @@ func (s *Store) SetConversation(ctx context.Context, conversationID, workspaceID
 
 // SetConversations moves several conversations into a workspace (or out of any
 // workspace when workspaceID is empty) in one transaction. If the workspace or
-// any conversation does not exist, nothing is changed. Moving chats into a
-// system-owned workspace is refused with ErrSystem, as in SetConversation.
+// any conversation does not exist, nothing is changed. Moving chats into or
+// out of a system-owned workspace is refused with ErrSystem, as in
+// SetConversation, and again nothing is changed.
 func (s *Store) SetConversations(ctx context.Context, conversationIDs []string, workspaceID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -345,6 +383,16 @@ func (s *Store) SetConversations(ctx context.Context, conversationIDs []string, 
 		target = workspaceID
 	}
 	for _, id := range conversationIDs {
+		inSystem, exists, err := systemOfTx(ctx, tx, id)
+		if err != nil {
+			return fmt.Errorf("move conversations: %w", err)
+		}
+		if !exists {
+			return ErrConversationNotFound
+		}
+		if inSystem {
+			return ErrSystem
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE conversations SET workspace_id = ? WHERE id = ?`, target, id)
 		if err != nil {
 			return fmt.Errorf("move conversations: %w", err)
@@ -373,8 +421,9 @@ func (s *Store) SetHidden(ctx context.Context, id string, hidden bool) error {
 
 // Promote moves a conversation out of a system-owned workspace into the global
 // list (no workspace), which is what a user message in a Back Office chat
-// does. It reports whether the chat moved; a chat in no workspace or in a
-// user's own workspace is left alone.
+// does. It is the only sanctioned way out of a system-owned workspace; the
+// hand-move endpoints refuse it (ErrSystem). It reports whether the chat
+// moved; a chat in no workspace or in a user's own workspace is left alone.
 func (s *Store) Promote(ctx context.Context, conversationID string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE conversations SET workspace_id = NULL
 		WHERE id = ? AND workspace_id IN (SELECT id FROM workspaces WHERE system = 1)`, conversationID)

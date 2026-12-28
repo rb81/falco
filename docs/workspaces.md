@@ -6,7 +6,8 @@ A workspace groups chats and gives the chat agent extra instructions in them.
 - A chat is in no workspace or in one. A chat started from a workspace's
   **New chat** button begins in that workspace; chats started anywhere else,
   and chats from channels, start in none. A chat can be moved to another
-  workspace or out of one at any time.
+  workspace or out of one at any time — except a Back Office chat, which
+  cannot be moved by hand in either direction (see below).
 - Deleting a workspace keeps its chats and Library files. Chats move to "no workspace" and files lose the deleted workspace tag (see [library](library.md)).
 - Name: one line, up to 80 bytes, unique ignoring case. Instructions: up to
   16 KiB of valid UTF-8 without NUL bytes; empty is allowed; never truncated.
@@ -20,7 +21,10 @@ already taken) and flags it `system`; the flag, not the name, is what the code
 checks.
 
 - It cannot be renamed, edited or deleted, and chats cannot be moved into it
-  by hand (the API answers 403). Its instructions are the notice text the
+  or out of it by hand (the API answers 403). A hand move out would strand the
+  chat — the global list hides event-only chats and the prune sweeper only
+  scans the Back Office — so both directions are refused; a user message in
+  the chat is the only way out. Its instructions are the notice text the
   agent reads in every Back Office chat: this is the agent's working space
   for inbound requests, timers and other triggers, each trigger opens its own
   fresh chat here, and the agent may send exactly one message to the user per
@@ -29,9 +33,10 @@ checks.
   Schema v86 seeds the workspace and v88 refreshes the stored notice on every
   existing database, so old and new installations read the same text (see
   [storage](storage.md)).
-- Every trigger — an accepted inbound message, a timer fire, a plugin call —
-  opens a **fresh chat** in the Back Office holding an event message and wakes
-  the agent (see [channels](channels.md) and [timers](timers.md)). A fresh chat
+- Every trigger that reaches the pathway — an accepted inbound message, a
+  timer fire — opens a **fresh chat** in the Back Office holding an event
+  message and wakes the agent (see [channels](channels.md) and
+  [timers](timers.md)); new trigger sources wire in through the same pathway. A fresh chat
   per trigger bounds the context at what the task needs. A reminder fire carries
   its text, a late timer's review offer gets its own chat (the timer links to
   that chat, keeping it connected while the timer lives), and a scheduled
@@ -42,12 +47,17 @@ checks.
   workspace; everywhere else event-only chats stay hidden until the agent or
   the user said something in them.
 - **Promotion**: a user message in a Back Office chat moves the chat to the
-  global list (no workspace). Promoted chats are kept and never pruned.
+  global list (no workspace) — the only sanctioned way out of the workspace,
+  since hand moves are refused in both directions. Promoted chats are kept
+  and never pruned.
 - **One message to the user**: the agent's `message_user` tool (see
   [orchestrator](orchestrator.md)) opens a fresh chat in the **global** list
   holding its one message to the user per run, and records the working chat it
   ran in as the new chat's origin in `conversations.origin_chat_id` (schema
-  v87, cleared when the origin chat is deleted). The origin is data, not
+  v87, cleared when the origin chat is deleted). The delivery is not silent:
+  the app writes a reply notification to the bell with a link to the new chat
+  in the same transaction (no run ends there, so no database trigger covers
+  it). The origin is data, not
   message text; when the user replies in the opened chat, the agent's context
   there carries a core-written note naming the working chat with a `read_chat`
   hint. While the user chat exists, the origin reference keeps the working chat
@@ -58,13 +68,17 @@ checks.
   Settings.
 - **Pruning**: a background sweeper in `internal/app` runs at start-up and then
   every 30 days. It deletes Back Office chats older than 30 days that are
-  unpublished (no user message) and connected to no surviving object: no
-  linked timer, channel message or worker, no run in progress or awaiting
-  review, and no user chat that names the chat as its origin (a chat the agent
-  opened with its one message to the user keeps its working chat alive while
-  it exists). Connected and promoted chats are never pruned. Deletion goes
-  through the same path as a user deletion, so everything the chat owns goes
-  with it.
+  unpublished — no user message and no visible assistant reply — and connected
+  to no surviving object: no linked timer, channel message or worker, no run
+  in progress or awaiting review, and no user chat that names the chat as its
+  origin (a chat the agent opened with its one message to the user keeps its
+  working chat alive while it exists). A chat where the agent wrote a visible
+  answer is kept even when the user never replied: the chat list shows it, so
+  the sweeper preserves it too (preserving is the safe default). Connected and
+  promoted chats are never pruned. Before each delete the sweeper re-checks
+  the chat against the same rule, so a connection or promotion that appeared
+  since the collection query keeps the chat. Deletion goes through the same
+  path as a user deletion, so everything the chat owns goes with it.
 
 ## What the agent sees
 
@@ -122,10 +136,11 @@ preferences for a skill a worker loads are a separate, older path.
 
 `internal/workspaces` holds the store and validation (table `workspaces`, column
 `conversations.workspace_id`, schema 23; the `system` and `hidden` flags,
-schema 86). The store refuses to update, delete or move chats into a
-system-owned workspace (`ErrSystem`), and `Promote` moves a chat out of one.
-The routes are listed in [web](web.md). Tests: `internal/workspaces`,
-`internal/storage`, `internal/orchestrator`, `internal/app`, `internal/web`.
+schema 86). The store refuses to update, delete or move chats into or out of a
+system-owned workspace (`ErrSystem`), and `Promote` moves a chat out of one —
+the only sanctioned exit. The routes are listed in [web](web.md). Tests:
+`internal/workspaces`, `internal/storage`, `internal/orchestrator`,
+`internal/app`, `internal/web`.
 
 ## Managing many chats
 
@@ -139,9 +154,10 @@ all shown** / **Clear selection** toggle that picks or clears every chat on
 screen (open groups). The bar at the top of
 the list shows the count with **Done** (or press Escape), **Move** and **Delete**
 (after a confirmation that states the count). Move opens a dialog with a list of
-places ("No workspace" and each workspace) to choose from.
-Moves go through the bulk move endpoint, so a batch either fully succeeds or
-changes nothing. Deletes go through the bulk delete endpoint, which runs as a
+places ("No workspace" and each workspace) to choose from; Back Office chats
+are left out of a move — they cannot be moved by hand, only promoted by
+replying in them — and the user is told. Moves go through the bulk move
+endpoint, so a batch either fully succeeds or changes nothing. Deletes go through the bulk delete endpoint, which runs as a
 background job: chats leave the list at once and are removed one by one; any
 that fail stay listed with a Retry. Moving one chat at a time still works from
 the chat header.

@@ -255,10 +255,36 @@ func TestBackOfficeWorkspaceProtected(t *testing.T) {
 	if got := conversationWorkspace(t, s, plain); got != "" {
 		t.Fatalf("refused move changed the chat: %q", got)
 	}
+
+	// Nor out of it: a Back Office chat refuses every hand move — to no
+	// workspace, to a user workspace, in a batch — because a move out would
+	// strand it (the global list hides event-only chats and the sweeper only
+	// scans the Back Office). Replying in the chat is the only way out.
+	inBO := newEventChat(t, s, boID, "[Channel] working chat")
+	var userWS struct {
+		ID string `json:"id"`
+	}
+	decode(t, c.must(http.StatusCreated, "POST", "/api/workspaces", map[string]string{"name": "Mine"}), &userWS)
+	c.must(http.StatusForbidden, "PUT", "/api/conversations/"+inBO+"/workspace", map[string]any{"workspace_id": nil})
+	c.must(http.StatusForbidden, "PUT", "/api/conversations/"+inBO+"/workspace", map[string]any{"workspace_id": userWS.ID})
+	c.must(http.StatusForbidden, "POST", "/api/conversations/bulk/move", map[string]any{"ids": []string{plain, inBO}, "workspace_id": nil})
+	if got := conversationWorkspace(t, s, inBO); got != boID {
+		t.Fatalf("refused move-out changed the Back Office chat: %q", got)
+	}
+	if got := conversationWorkspace(t, s, plain); got != "" {
+		t.Fatalf("refused batch changed the other chat: %q", got)
+	}
+	// A user message still promotes the chat out, the sanctioned exit.
+	c.must(http.StatusAccepted, "POST", "/api/conversations/"+inBO+"/messages", map[string]string{"content": "tell me more"})
+	if got := conversationWorkspace(t, s, inBO); got != "" {
+		t.Fatalf("replied chat still in workspace %q", got)
+	}
 }
 
 // TestBackOfficePrune checks the sweeper deletes only old unpublished Back
-// Office chats that no surviving object connects to.
+// Office chats that no surviving object connects to: a chat with a user
+// message or a visible assistant reply is kept (the listing rule), a chat
+// whose only answer is the quiet sentinel is not.
 func TestBackOfficePrune(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
@@ -281,6 +307,20 @@ func TestBackOfficePrune(t *testing.T) {
 	withUser := newEventChat(t, s, boID, "[Channel] chat the user replied to")
 	old(withUser)
 	if _, err := db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, content, name, created_at) VALUES (?, 'user', 'hi', '', 'now')`, withUser); err != nil {
+		t.Fatal(err)
+	}
+	// A chat where the agent wrote a visible answer but the user never
+	// replied is listed, so the sweeper keeps it too (the listing rule).
+	withReply := newEventChat(t, s, boID, "[Channel] chat with a visible answer")
+	old(withReply)
+	if _, err := db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, content, name, created_at) VALUES (?, 'assistant', 'The report is ready.', '', 'now')`, withReply); err != nil {
+		t.Fatal(err)
+	}
+	// A chat whose only answer is the quiet sentinel said nothing visible, so
+	// it is pruned like an event-only chat.
+	withQuietReply := newEventChat(t, s, boID, "[Channel] chat with only a quiet answer")
+	old(withQuietReply)
+	if _, err := db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, content, name, created_at) VALUES (?, 'assistant', 'NO_REPLY', '', 'now')`, withQuietReply); err != nil {
 		t.Fatal(err)
 	}
 	withMessage := newEventChat(t, s, boID, "[Channel] chat linked to a message")
@@ -317,8 +357,8 @@ func TestBackOfficePrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	if deleted != 1 {
-		t.Fatalf("deleted %d chats, want 1", deleted)
+	if deleted != 2 {
+		t.Fatalf("deleted %d chats, want 2 (the unconnected one and the quiet-answer one)", deleted)
 	}
 	exists := func(id string) bool {
 		var n int
@@ -330,7 +370,10 @@ func TestBackOfficePrune(t *testing.T) {
 	if exists(plain) {
 		t.Error("old unconnected Back Office chat was not pruned")
 	}
-	for name, id := range map[string]string{"user turn": withUser, "message": withMessage, "timer": withTimer, "worker": withWorker, "running": running, "recent": recent, "outside": outside} {
+	if exists(withQuietReply) {
+		t.Error("chat with only a quiet NO_REPLY answer was not pruned")
+	}
+	for name, id := range map[string]string{"user turn": withUser, "visible reply": withReply, "message": withMessage, "timer": withTimer, "worker": withWorker, "running": running, "recent": recent, "outside": outside} {
 		if !exists(id) {
 			t.Errorf("chat connected by %s was pruned", name)
 		}

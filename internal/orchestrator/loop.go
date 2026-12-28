@@ -48,11 +48,11 @@ const noWorkspaceIdentity = "This chat is in no workspace; it appears in the glo
 var ErrLoopLimit = errors.New("orchestrator reached a limit")
 
 // ErrOutputLimit means the provider cut a reply off at its output limit and
-// nothing usable came back. The loop retries once with a notice, then fails.
+// nothing usable came back. The loop retries once with a retry note, then fails.
 var ErrOutputLimit = errors.New("the model's reply was cut off at its output limit")
 
-// outputLimitNotice is the one guidance message sent after a cut-off reply.
-const outputLimitNotice = "Your previous reply was cut off because it reached the output limit, so nothing from it was used. Reply again with a much shorter response."
+// outputLimitRetryNote is the one guidance note sent after a cut-off reply.
+const outputLimitRetryNote = "Your previous reply was cut off because it reached the output limit, so nothing from it was used. Reply again with a much shorter response."
 
 // outputLimitAdvice tells the user what to do when the retry is cut off too.
 const outputLimitAdvice = "the model's reply was cut off at its output limit twice in a row. Try a shorter or simpler request, or a model with a higher output limit"
@@ -116,9 +116,11 @@ type ConversationRequest struct {
 	// AutopilotInstructions is the fixed core text added while autopilot is on
 	// for the conversation, empty otherwise. Chat agent only, never workers.
 	AutopilotInstructions string
-	// Notice is a one-off note from the core to the model, such as guidance
-	// after a reply was cut off. Empty on most requests.
-	Notice string
+	// RetryNote is a one-off note from the core to the model, such as the
+	// guidance sent after a reply was cut off at its output limit. Empty on
+	// most requests. It counts against the context budget like any other
+	// instruction text.
+	RetryNote string
 	// MemorySuggestions lists memories that may be relevant to the user's latest
 	// message (see internal/memory). It is data for the chat agent only and is
 	// empty when nothing matched or the memory bank is off.
@@ -296,7 +298,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		}
 	}()
 	var modelCalls, toolCalls int
-	notice := ""
+	retryNote := ""
 	var recent []string
 	var pending []ConversationCall
 	// Memory suggestions are worked out once per user message, then reused.
@@ -359,8 +361,11 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 		if l.autopilot != nil && l.autopilot(id) {
 			autopilotText = l.autopilotText
 		}
+		// The retry note is counted too: on the retry call it is sent to the
+		// model like any other instruction text and must fit the budget.
 		baseInstructionBytes := len(settings.Personality) + len(settings.GeneralInstructions) +
-			len(workspaceText) + len(workspaceIdentity) + len(originReference) + len(voiceText) + len(autopilotText)
+			len(workspaceText) + len(workspaceIdentity) + len(originReference) + len(voiceText) + len(autopilotText) +
+			len(retryNote)
 		workspaceLibraryContext := ""
 		if workspaceID != "" {
 			workspaceFiles, err := l.workspaceLibrary.WorkspaceFiles(runCtx, workspaceID)
@@ -478,7 +483,7 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			turn, err = l.model.Next(runCtx, ConversationRequest{
 				UserInstructions: settings, WorkspaceInstructions: workspaceText, WorkspaceIdentity: workspaceIdentity,
 				OriginReference:   originReference,
-				VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, Notice: notice,
+				VoiceInstructions: voiceText, AutopilotInstructions: autopilotText, RetryNote: retryNote,
 				WorkspaceLibraryContext: workspaceLibraryContext, MemorySuggestions: suggestions,
 				Messages: messages, Tools: tools, Images: l.newestImages(runCtx, messages),
 			})
@@ -492,15 +497,15 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 			}
 		}
 		if errors.Is(err, ErrOutputLimit) && runCtx.Err() == nil {
-			if notice == "" {
+			if retryNote == "" {
 				// First cut-off: ask once for a shorter reply.
-				notice = outputLimitNotice
+				retryNote = outputLimitRetryNote
 				continue
 			}
 			return "", fmt.Errorf("model call failed: %s", outputLimitAdvice)
 		}
 		if err == nil {
-			notice = ""
+			retryNote = ""
 		}
 		if err != nil {
 			if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {

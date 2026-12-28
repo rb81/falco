@@ -91,14 +91,18 @@ const Convs = {
   },
 
   // menu opens the actions for one chat. at is where to put it (a point, or the
-  // chat link when it was opened from the keyboard).
+  // chat link when it was opened from the keyboard). A Back Office chat gets
+  // no move action: it cannot be moved by hand, only promoted by replying.
   menu(link, at) {
     const id = link.getAttribute("data-conv");
-    contextMenu(at, "Chat actions", [
+    const items = [
       { label: "Select chat", icon: "checks", onclick: () => this.startSelect(id) },
-      { label: "Move to workspace…", icon: "folder", onclick: () => this.moveChats([id]) },
-      { label: "Delete chat", icon: "trash", danger: true, onclick: () => this.deleteChats([id]) },
-    ], link);
+    ];
+    if (!Workspaces.inSystem(id)) {
+      items.push({ label: "Move to workspace…", icon: "folder", onclick: () => this.moveChats([id]) });
+    }
+    items.push({ label: "Delete chat", icon: "trash", danger: true, onclick: () => this.deleteChats([id]) });
+    contextMenu(at, "Chat actions", items, link);
   },
 
   // load fetches the list again and redraws it.
@@ -232,7 +236,8 @@ const Convs = {
   },
 
   // moveChats asks for a workspace and moves the given chats there. It is used
-  // by the bar (the picked chats) and by the chat menu (one chat).
+  // by the bar (the picked chats) and by the chat menu (one chat). Back Office
+  // chats are left out of the batch by Workspaces.moveMany.
   async moveChats(ids) {
     if (!ids.length) return;
     if (await Workspaces.moveMany(ids)) { this.picked = new Set(); this.anchor = ""; this.sig = ""; await this.load(); }

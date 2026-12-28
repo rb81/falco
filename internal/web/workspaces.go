@@ -104,7 +104,7 @@ type workspaceJSON struct {
 	Updated      string `json:"updated_at"`
 	// System marks the workspace Falco itself owns (the Back Office): the
 	// user cannot rename, edit or delete it, and chats cannot be moved into
-	// it by hand.
+	// it or out of it by hand.
 	System bool `json:"system,omitempty"`
 	// Hidden is the user's choice to keep the workspace out of the chat list.
 	Hidden bool `json:"hidden,omitempty"`
@@ -134,7 +134,7 @@ func (s *Server) workspaceFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, workspaces.ErrLimit):
 		s.fail(w, http.StatusConflict, "too many workspaces; delete one first")
 	case errors.Is(err, workspaces.ErrSystem):
-		s.fail(w, http.StatusForbidden, "this workspace is owned by Falco: it cannot be renamed, edited or deleted, and chats cannot be moved into it")
+		s.fail(w, http.StatusForbidden, "this workspace is owned by Falco: it cannot be renamed, edited or deleted, and chats cannot be moved into or out of it by hand")
 	default:
 		s.fail(w, http.StatusInternalServerError, "could not save the workspace")
 	}
@@ -252,6 +252,8 @@ func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
 
 // setConversationWorkspace moves a conversation into a workspace. The body
 // must hold workspace_id; null or an empty string moves it out of any workspace.
+// The store refuses both directions for a system-owned workspace (403): a user
+// message in a Back Office chat is the only way out of it.
 func (s *Server) setConversationWorkspace(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.convID(w, r)
 	if !ok {
@@ -313,7 +315,8 @@ func (s *Server) bulkIDs(w http.ResponseWriter, ids []string) ([]string, bool) {
 
 // moveConversations moves many chats into a workspace, or out of any workspace
 // when workspace_id is null or empty, all or nothing: if the workspace or any
-// chat does not exist, no chat is moved.
+// chat does not exist, no chat is moved. A batch that names a chat of a
+// system-owned workspace is refused whole (403), as the single move is.
 func (s *Server) moveConversations(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		IDs         []string        `json:"ids"`

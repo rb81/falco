@@ -1061,6 +1061,47 @@ func TestEncodeConversationAddsVoiceLayerLast(t *testing.T) {
 	}
 }
 
+// TestEncodeConversationAddsRetryNote checks the retry note goes to the model
+// as a developer message named retry_note and counts against the conversation
+// byte budget like any other instruction text.
+func TestEncodeConversationAddsRetryNote(t *testing.T) {
+	request := orchestrator.ConversationRequest{
+		UserInstructions: instructions.Settings{Personality: "calm"},
+		RetryNote:        "Reply again, shorter.",
+	}
+	encoded, err := EncodeConversation("example-model", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Messages []struct{ Role, Name, Content string } `json:"messages"`
+	}
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	last := body.Messages[len(body.Messages)-1]
+	if last.Role != "developer" || last.Name != "retry_note" || last.Content != "Reply again, shorter." {
+		t.Fatalf("retry note message: %+v", last)
+	}
+	// The note's bytes count toward the limit: a note that alone would fit
+	// pushes an exactly-full request over it. The workspace context label
+	// counts too, so the exactly-full request leaves room for it.
+	request.RetryNote = ""
+	request.WorkspaceLibraryContext = strings.Repeat("x", maxConversationContextBytes-len("calm")-len("workspace_library_context"))
+	if _, err := EncodeConversation("example-model", request); err != nil {
+		t.Fatalf("exactly-full request without the note: %v", err)
+	}
+	request.RetryNote = "n"
+	if _, err := EncodeConversation("example-model", request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("retry note bytes not counted against the budget: %v", err)
+	}
+	request.WorkspaceLibraryContext = ""
+	request.RetryNote = strings.Repeat("r", maxVoiceInstructions+1)
+	if _, err := EncodeConversation("example-model", request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("oversized retry note: %v", err)
+	}
+}
+
 // TestMediaWorkerUsesPlainMessageShape checks the compatibility rule: media
 // calls send "system" (never "developer"), no "name" fields and labelled plain
 // user messages, while ordinary one-shot calls keep developer roles and names.

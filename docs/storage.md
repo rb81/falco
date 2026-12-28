@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 88. This page describes selected migrations, not
+The current schema version is 89. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -224,6 +224,21 @@ all of them.
   up with the same text, user workspaces keep their own instructions, and
   re-running the migration on a rewound database writes the same text again.
   See [workspaces](workspaces.md).
+- **v89** — replaces the notification bell's reply trigger
+  (`notify_agent_replied`) with a corrected definition on every database that
+  carries it. The old trigger fired on every run that left the running state,
+  so a quiet run — one that answered with the NO_REPLY sentinel and said
+  nothing visible — rang the bell pointing at a chat where nothing was said.
+  The corrected trigger fires only when the run needs attention (it did not
+  end idle with outcome completed) or when its newest assistant turn is a real
+  reply. The bell's tables and triggers are created by the web server at
+  start-up, not by migrations, so the migration drops the old trigger and
+  recreates it only where the `notifications` table exists; a database without
+  it gets the trigger from the web server's start-up schema, which carries the
+  same definition (kept in `internal/storage` and shared with
+  `internal/web`), so old and new installations behave identically and
+  re-running the migration on a rewound database writes the same trigger
+  again. See [web](web.md).
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

@@ -1,10 +1,11 @@
-// This file holds the Back Office pathway. Every trigger — an inbound message
-// accepted by a channel, a timer, a plugin call — is answered with a fresh
-// chat in the system-owned Back Office workspace, holding an event message
-// that says what happened, and a wake for the agent. A fresh chat per trigger
-// bounds the context at what the task needs, because context builds up per
-// reply. The file also holds the sweeper that prunes old Back Office chats
-// nobody connected to anything. See docs/workspaces.md.
+// This file holds the Back Office pathway. Every trigger that reaches it — an
+// inbound message accepted by a channel, a timer fire — is answered with a
+// fresh chat in the system-owned Back Office workspace, holding an event
+// message that says what happened, and a wake for the agent. A fresh chat per
+// trigger bounds the context at what the task needs, because context builds up
+// per reply. New trigger sources wire in through the same pathway. The file
+// also holds the sweeper that prunes old Back Office chats nobody connected to
+// anything. See docs/workspaces.md.
 package app
 
 import (
@@ -75,9 +76,8 @@ func (a *App) triggerTx(ctx context.Context, tx *sql.Tx, title, text string, mes
 	}
 	if messageID > 0 {
 		// The message log keeps the reference to its chat: the prune sweeper
-		// reads it to see the chat is connected to a surviving object, and a
-		// deletion of the message can find the chat through it. Only an
-		// inbound message that is not linked yet takes the reference; an
+		// reads it to see the chat is connected to a surviving object. Only
+		// an inbound message that is not linked yet takes the reference; an
 		// outbound message keeps the chat its agent wrote it from.
 		if _, err := tx.ExecContext(ctx, `UPDATE channel_messages SET conversation_id = ?
 			WHERE id = ? AND direction = 'in' AND conversation_id = ''`, id, messageID); err != nil {
@@ -102,8 +102,14 @@ func (a *App) notifyInbound(ctx context.Context, title, text string, messageID i
 // origin_chat_id), not as text the model must remember. The message is stored
 // as an assistant turn, so the chat is listed in the global list at once and
 // the agent sees its own message in the history when the user replies there.
-// Chat and message commit in one transaction. No wake: the message is
-// complete, and the user answers when they want.
+// The delivery is not silent: a reply notification rings the bell with a link
+// to the new chat, written in the same transaction (the bell's other
+// notifications come from database triggers, but this chat is opened by the
+// app, not by a run ending, so no trigger covers it). Chat, message and
+// notification commit in one transaction. No wake: the message is complete,
+// and the user answers when they want. The notifications table is created
+// with the web server during app construction, before any run can start, so
+// the insert is safe.
 func (a *App) messageUserChat(ctx context.Context, originID, text string) (string, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -114,12 +120,26 @@ func (a *App) messageUserChat(ctx context.Context, originID, text string) (strin
 	if err != nil {
 		return "", err
 	}
+	title := messageTitle(text)
 	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET title = ?, origin_chat_id = ? WHERE id = ?`,
-		messageTitle(text), originID, id); err != nil {
+		title, originID, id); err != nil {
 		return "", err
 	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at)
-		VALUES (?, 'assistant', '', ?, ?)`, id, text, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		VALUES (?, 'assistant', '', ?, ?)`, id, text, now); err != nil {
+		return "", err
+	}
+	// The bell row mirrors what the reply trigger writes for a run that
+	// ended with a visible answer: kind 'reply', the chat's title as the
+	// body (or the standing fallback when it is empty), a link to the chat.
+	body := title
+	if body == "" {
+		body = "A conversation"
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notifications(kind, title, body, link, conversation_id, created_at)
+		VALUES ('reply', 'Falco has replied', ?, '#/chat/' || ?, ?, ?)`,
+		body, id, id, now); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -164,13 +184,32 @@ func (a *App) runBackOfficePrune(ctx context.Context) {
 	}
 }
 
+// backOfficePrunableWhere is the predicate for a prunable Back Office chat:
+// still in the system workspace, older than the cutoff, unpublished — no user
+// message and no visible assistant reply — and connected to no surviving
+// object: no linked timer, channel message or worker, no run in progress or
+// awaiting review, and no user chat that names it as its origin (a chat the
+// agent opened with its one message to the user keeps its working chat alive
+// while it exists). A chat with a real (non-NO_REPLY) assistant turn is kept:
+// the chat list shows it, so the sweeper preserves it too — the same rule both
+// places, and preserving is the safe default. The NO_REPLY sentinel is the
+// web layer's quiet-answer marker (internal/web). The sweeper applies this
+// predicate twice — to collect candidates and again before each delete — so a
+// chat that gained a connection or was promoted in between is kept.
+const backOfficePrunableWhere = `c.workspace_id = ? AND c.created_at < ?
+	AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
+	AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content) <> 'NO_REPLY')
+	AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id AND r.state IN ('running', 'uncertain'))
+	AND NOT EXISTS (SELECT 1 FROM timers t WHERE t.conversation_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM channel_messages m WHERE m.conversation_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM worker_origins o WHERE o.conversation_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM conversations o WHERE o.origin_chat_id = c.id)`
+
 // pruneBackOffice deletes Back Office chats created before the cutoff that are
-// unpublished (no user message in them) and connected to no surviving object:
-// no linked timer, channel message or worker, no run waiting for review, and
-// no user chat that names them as its origin (a chat the agent opened with its
-// one message to the user keeps its working chat alive while it exists).
-// Connected chats and chats the user replied to (which promotion moved out of
-// the Back Office) are never pruned. It returns how many chats were deleted.
+// unpublished (no user message and no visible assistant reply) and connected
+// to no surviving object. Connected chats, chats with a visible reply and
+// chats the user replied to (which promotion moved out of the Back Office)
+// are never pruned. It returns how many chats were deleted.
 func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error) {
 	bo, err := a.workspaces.System(ctx)
 	if errors.Is(err, workspaces.ErrNotFound) {
@@ -179,17 +218,11 @@ func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error
 	if err != nil {
 		return 0, err
 	}
+	cutoffText := cutoff.Format(time.RFC3339Nano)
 	// The ids are collected and the rows closed before any delete: the
 	// database has one connection, so no write may run while rows are open.
-	rows, err := a.db.QueryContext(ctx, `SELECT c.id FROM conversations c
-		WHERE c.workspace_id = ? AND c.created_at < ?
-		AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'user' AND t.name = '')
-		AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id AND r.state IN ('running', 'uncertain'))
-		AND NOT EXISTS (SELECT 1 FROM timers t WHERE t.conversation_id = c.id)
-		AND NOT EXISTS (SELECT 1 FROM channel_messages m WHERE m.conversation_id = c.id)
-		AND NOT EXISTS (SELECT 1 FROM worker_origins o WHERE o.conversation_id = c.id)
-		AND NOT EXISTS (SELECT 1 FROM conversations o WHERE o.origin_chat_id = c.id)`,
-		bo.ID, cutoff.Format(time.RFC3339Nano))
+	rows, err := a.db.QueryContext(ctx, `SELECT c.id FROM conversations c WHERE `+backOfficePrunableWhere,
+		bo.ID, cutoffText)
 	if err != nil {
 		return 0, err
 	}
@@ -207,6 +240,17 @@ func (a *App) pruneBackOffice(ctx context.Context, cutoff time.Time) (int, error
 	}
 	deleted := 0
 	for _, id := range ids {
+		// Re-check the predicate for this one chat before deleting: a
+		// connection or a promotion may have appeared since the collection
+		// query, and a chat that is connected or promoted now is kept.
+		var stillPrunable int
+		if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND `+backOfficePrunableWhere+`)`,
+			id, bo.ID, cutoffText).Scan(&stillPrunable); err != nil {
+			return deleted, err
+		}
+		if stillPrunable == 0 {
+			continue
+		}
 		// Delete goes through the loop, the same path as a user deletion, so
 		// everything the chat owns is removed with it. A chat that became
 		// busy since the query is skipped, not forced.

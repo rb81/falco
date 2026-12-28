@@ -9,8 +9,8 @@
 //   - a message at or past the quarantine threshold is quarantined: stored,
 //     but invisible to every agent until the user releases it,
 //   - any other message is stored as received and the agent side is told that
-//     something arrived. The notice never contains the sender's text; the
-//     agent reads the message with the read-only get_message tool, which
+//     something arrived. The event message never contains the sender's text;
+//     the agent reads the message with the read-only get_message tool, which
 //     frames it as untrusted.
 //
 // A plugin never decides whether a message is safe; it only fetches.

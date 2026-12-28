@@ -55,7 +55,7 @@ const Workspaces = {
   // toggle opens or closes one group and keeps focus on its button.
   toggle(id) {
     if (this.shut.has(id)) this.shut.delete(id); else this.shut.add(id);
-    // A hidden chat must never stay picked in select mode.
+    // A chat of a collapsed group must never stay picked in select mode.
     if (this.shut.has(id) && Convs.mode) for (const c of Convs.list) if (c.workspace_id === id) Convs.picked.delete(c.id);
     this.remember();
     Convs.sig = "";
@@ -365,11 +365,26 @@ const Workspaces = {
         button("Delete the file", () => done("delete"), "danger"))));
   },
 
+  // inSystem reports whether the chat sits in a system-owned workspace (the
+  // Back Office). Its chats cannot be moved by hand in either direction, so
+  // the move dialogs never offer them.
+  inSystem(convId) {
+    const c = Convs.list.find((x) => x.id === convId);
+    const w = c && this.list.find((x) => x.id === c.workspace_id);
+    return !!(w && w.system);
+  },
+
   // move opens a dialog to put a chat in a workspace or take it out of one.
   // Like moveMany it asks with a radio list of places (.dest rows, never a
   // dropdown); the chat's current workspace is chosen to start with, so Move
   // is on from the start.
   async move(convId) {
+    // A Back Office chat has no move to offer: replying in it is the only
+    // way out of the workspace.
+    if (this.inSystem(convId)) {
+      toast("Back Office chats move out only when you reply in them.");
+      return false;
+    }
     let current = (Convs.list.find((c) => c.id === convId) || {}).workspace_id || "";
     if (!this.list.some((w) => w.id === current)) current = ""; // a deleted workspace counts as none
     // System-owned workspaces are not offered: the server refuses chats moved
@@ -409,9 +424,18 @@ const Workspaces = {
   },
 
   // moveMany asks for a workspace (or "No workspace") and moves all the given
-  // chats there in one step: either every chat moves or none does. It resolves
-  // true when they moved.
+  // chats there in one step: either every chat moves or none does. Back
+  // Office chats are left out of the batch — they cannot be moved by hand —
+  // and the user is told. It resolves true when they moved.
   async moveMany(ids) {
+    const movable = ids.filter((id) => !this.inSystem(id));
+    if (movable.length < ids.length) {
+      toast(movable.length
+        ? "Back Office chats were left out: they move out only when you reply in them."
+        : "Back Office chats move out only when you reply in them.");
+    }
+    if (!movable.length) return false;
+    ids = movable;
     const noun = ids.length === 1 ? "1 chat" : ids.length + " chats";
     const dests = [{ value: "", label: "No workspace", icon: "chat" }].concat(this.list.filter((w) => !w.system).map((w) => ({ value: w.id, label: w.name, icon: "folder" })));
     const picked = await openDialog("Move " + noun, (done) => {

@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -42,6 +43,16 @@ func TestMessageUserChat(t *testing.T) {
 	}
 	if kind != "assistant" || content != "The report is ready.\nSecond line." {
 		t.Fatalf("turn: kind %q content %q", kind, content)
+	}
+	// The delivery rings the bell: a reply notification links to the new chat.
+	var nkind, ntitle, nbody, nlink, nconv string
+	if err := s.app.DB.QueryRow(`SELECT kind, title, body, link, conversation_id FROM notifications WHERE conversation_id = ?`, id).
+		Scan(&nkind, &ntitle, &nbody, &nlink, &nconv); err != nil {
+		t.Fatalf("notification: %v", err)
+	}
+	if nkind != "reply" || ntitle != "Falco has replied" || nbody != "The report is ready." ||
+		nlink != "#/chat/"+id || nconv != id {
+		t.Fatalf("notification: kind %q title %q body %q link %q chat %q", nkind, ntitle, nbody, nlink, nconv)
 	}
 	// The chat is listed in the global chat list.
 	if !listedChats(t, s.c)[id] {
@@ -119,4 +130,53 @@ func TestMessageUserChatHistory(t *testing.T) {
 		t.Fatalf("history: %+v", list.Messages)
 	}
 	_ = ctx
+}
+
+// TestMessageUserTitleFallback checks the chat list names an assistant-only
+// chat from its first visible message when its title is cleared: the fallback
+// reads the first turn of any message kind, not only a user turn, and never
+// the quiet NO_REPLY sentinel.
+func TestMessageUserTitleFallback(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	ctx := context.Background()
+	boID := backOfficeID(t, s)
+	working := newEventChat(t, s, boID, "[Timer] Stand up.")
+	id, err := s.app.messageUserChat(ctx, working, "The report is ready.\nSecond line.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Clearing the title restores the automatic name, which for this chat can
+	// only come from the agent's own message — there is no user turn.
+	s.c.must(http.StatusOK, "PUT", "/api/conversations/"+id, map[string]string{"title": ""})
+	titles := func() map[string]string {
+		t.Helper()
+		var list struct {
+			Conversations []struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			} `json:"conversations"`
+		}
+		decode(t, s.c.must(http.StatusOK, "GET", "/api/conversations", nil), &list)
+		out := map[string]string{}
+		for _, c := range list.Conversations {
+			out[c.ID] = c.Title
+		}
+		return out
+	}
+	if got := titles()[id]; got != "The report is ready.\nSecond line." {
+		t.Fatalf("assistant-only chat title = %q, want the start of its message", got)
+	}
+
+	// A working chat whose only answer is the quiet sentinel does not get
+	// "NO_REPLY" as its name either.
+	quiet := newEventChat(t, s, boID, "[Timer] Nothing to say.")
+	if _, err := s.app.DB.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at) VALUES (?, 'assistant', '', 'NO_REPLY', 'now')`, quiet); err != nil {
+		t.Fatal(err)
+	}
+	s.c.must(http.StatusOK, "PUT", "/api/conversations/"+quiet, map[string]string{"title": ""})
+	if got := titles()[quiet]; got == "NO_REPLY" || strings.Contains(got, "NO_REPLY") {
+		t.Fatalf("quiet chat titled from the sentinel: %q", got)
+	}
 }

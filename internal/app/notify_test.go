@@ -1,9 +1,13 @@
 // Tests for in-app notifications and the conversation list states: a finished
 // reply creates a notification, the chat needs attention until it is seen, and
-// notifications can be marked read and deleted.
+// notifications can be marked read and deleted. Further tests cover the reply
+// trigger's corrected rule — quiet runs stay silent — and that the trigger the
+// web server installs at start-up is the same definition the schema v89
+// migration installs on existing databases.
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -11,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"falco/internal/storage"
 )
 
 // TestNotificationsAndAttention runs one chat and checks the reply
@@ -103,5 +109,126 @@ func TestNotificationsAndAttention(t *testing.T) {
 	c.must(http.StatusOK, "DELETE", "/api/notifications", nil)
 	if l = read(); len(l.Notifications) != 0 {
 		t.Fatalf("delete all should empty the bell: %+v", l)
+	}
+}
+
+// normSQL collapses whitespace and drops the clauses SQLite does not store
+// (IF NOT EXISTS, the trailing semicolon) so two writings of the same
+// statement compare equal.
+func normSQL(s string) string {
+	s = strings.ReplaceAll(s, "IF NOT EXISTS ", "")
+	s = strings.TrimSuffix(strings.TrimSpace(s), ";")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// TestBellTriggerMatchesMigration checks the trigger the web server installed
+// at start-up is exactly the definition the schema v89 migration installs, so
+// fresh and upgraded databases behave the same.
+func TestBellTriggerMatchesMigration(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	var sql string
+	if err := s.app.DB.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'notify_agent_replied'`).Scan(&sql); err != nil {
+		t.Fatalf("read trigger: %v", err)
+	}
+	if normSQL(sql) != normSQL(storage.NotifyAgentRepliedTrigger) {
+		t.Errorf("start-up trigger differs from the migration's definition:\n%s", sql)
+	}
+}
+
+// TestBellQuietRunsStaySilent checks the reply trigger: a run that answered
+// the NO_REPLY sentinel rings no bell — not even when an older real reply
+// exists in the same chat — while a real reply and a failed run do ring it.
+func TestBellQuietRunsStaySilent(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	db := s.app.DB
+	ctx := context.Background()
+
+	// run simulates one run on a fresh chat: claim, optional answer, release.
+	run := func(id, answer, outcome string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO conversations(id, title, created_at) VALUES (?, 'Chat', 'now')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', 'running', 'test')`, id); err != nil {
+			t.Fatal(err)
+		}
+		if answer != "" {
+			if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at) VALUES (?, 'assistant', '', ?, 'now')`, id, answer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE conversation_runs SET state = 'idle', outcome = ? WHERE conversation_id = ?`, outcome, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(id string) int {
+		t.Helper()
+		var c int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM notifications WHERE conversation_id = ?`, id).Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	run("quiet", "NO_REPLY", "completed")
+	run("real", "The report is ready.", "completed")
+	run("failed", "", "failed")
+	if got := count("quiet"); got != 0 {
+		t.Errorf("quiet run rang the bell %d times", got)
+	}
+	if got := count("real"); got != 1 {
+		t.Errorf("real reply rang the bell %d times, want 1", got)
+	}
+	if got := count("failed"); got != 1 {
+		t.Errorf("failed run rang the bell %d times, want 1 (it needs a look)", got)
+	}
+
+	// A quiet run on a chat with an older real reply also stays silent: the
+	// trigger looks at the run's own newest answer, not at any old turn.
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversations(id, title, created_at) VALUES ('stale', 'Chat', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at) VALUES ('stale', 'assistant', '', 'Earlier answer.', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES ('stale', 'running', 'running', 'test')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at) VALUES ('stale', 'assistant', '', 'NO_REPLY', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE conversation_runs SET state = 'idle', outcome = 'completed' WHERE conversation_id = 'stale'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := count("stale"); got != 0 {
+		t.Errorf("quiet run after an older reply rang the bell %d times", got)
+	}
+
+	// The bell the browser reads carries the reply with its link to the chat.
+	var list struct {
+		Notifications []struct {
+			Kind         string `json:"kind"`
+			Link         string `json:"link"`
+			Conversation string `json:"conversation_id"`
+		} `json:"notifications"`
+	}
+	decode(t, s.c.must(http.StatusOK, "GET", "/api/notifications", nil), &list)
+	var found bool
+	for _, n := range list.Notifications {
+		if n.Conversation == "real" {
+			found = true
+			if n.Kind != "reply" || n.Link != "#/chat/real" {
+				t.Errorf("reply notification: kind %q link %q", n.Kind, n.Link)
+			}
+		}
+		if n.Conversation == "quiet" || n.Conversation == "stale" {
+			t.Errorf("quiet chat %s appears in the bell", n.Conversation)
+		}
+	}
+	if !found {
+		t.Error("real reply is missing from the bell")
 	}
 }

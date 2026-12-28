@@ -3,7 +3,11 @@
 //
 // Notifications are created by database triggers, so they appear no matter
 // which part of Falco finished the work and in the same transaction as the
-// change itself. The browser only reads, marks and deletes them.
+// change itself — except the message_user delivery, which the app writes
+// directly because no run ends there. The browser only reads, marks and
+// deletes them. The reply trigger's definition lives in internal/storage
+// (NotifyAgentRepliedTrigger) so the schema v89 migration and this start-up
+// schema install exactly the same trigger on old and new databases.
 package web
 
 import (
@@ -11,13 +15,17 @@ import (
 	"database/sql"
 	"net/http"
 	"strconv"
+
+	"falco/internal/storage"
 )
 
 // maxNotifications is how many notifications are kept; older ones are removed.
 const maxNotifications = 200
 
-// uiStateSchema creates the tables and triggers on first start. Everything is
-// "IF NOT EXISTS", so running it again is harmless.
+// uiStateSchema creates the tables and the worker trigger on first start.
+// Everything is "IF NOT EXISTS", so running it again is harmless. The reply
+// trigger is appended from storage.NotifyAgentRepliedTrigger, the definition
+// the schema v89 migration installs on existing databases.
 const uiStateSchema = `
 CREATE TABLE IF NOT EXISTS notifications (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -46,19 +54,7 @@ BEGIN
 		COALESCE((SELECT conversation_id FROM worker_origins WHERE worker_id = new.id), ''),
 		strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
 END;
-CREATE TRIGGER IF NOT EXISTS notify_agent_replied AFTER UPDATE OF state ON conversation_runs
-WHEN old.state = 'running' AND new.state <> 'running'
-BEGIN
-	INSERT INTO notifications(kind, title, body, link, conversation_id, created_at)
-	VALUES (
-		CASE WHEN new.state = 'idle' AND new.outcome = 'completed' THEN 'reply' ELSE 'reply_problem' END,
-		CASE WHEN new.state = 'idle' AND new.outcome = 'completed' THEN 'Falco has replied'
-			ELSE 'Falco needs a look' END,
-		COALESCE(NULLIF((SELECT title FROM conversations WHERE id = new.conversation_id), ''), 'A conversation'),
-		'#/chat/' || new.conversation_id,
-		new.conversation_id,
-		strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
-END;`
+` + storage.NotifyAgentRepliedTrigger
 
 // initUIState creates the notification and seen-marker storage. When the seen
 // table is new, existing conversations are marked as seen so an upgrade does
