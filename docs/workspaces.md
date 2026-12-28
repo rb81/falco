@@ -138,9 +138,9 @@ workspace Library context; moving a chat changes its context on its next model
 call. Workers never receive workspace files automatically.
 
 The **Library files** card groups linked files and the controls for moving
-global files. Each file appears once, with its status, actions and a labelled
-**Include in chats** choice (or **Reference only** for media). A help tooltip
-explains both modes. Changes save immediately; failures stay beside the file.
+global files. Use a document's `…` menu to **Include full text in chats** or
+return to a reference. Only Full text and states that need attention appear
+under the filename. Changes save immediately; errors stay beside the file.
 
 ## Workers never see them
 

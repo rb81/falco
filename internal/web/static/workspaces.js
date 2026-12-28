@@ -10,10 +10,6 @@
 const MAX_WS_NAME = 80; // bytes, same as the server
 const MAX_WS_TEXT = 16384; // characters the dialog counts and caps; the server limits the saved text to 16384 bytes
 const WORKSPACE_LIBRARY_PAGE = 200;
-const WORKSPACE_CONTEXT_MODES = [
-  { value: "reference", label: "Reference" },
-  { value: "full_text", label: "Full text" },
-];
 
 // isMediaFormat reports whether a Library format name is a media type,
 // which has no text to extract (the same rule the server applies, see
@@ -132,9 +128,8 @@ const Workspaces = {
   },
 
   // libraryPanel builds the "Library files" section of the workspace settings:
-  // the files this workspace can use (tagged with it) with their status and tag
-  // chips, a button to add files, a way to move a global file in, and per-file
-  // "Remove from workspace" and "Make global". A file can belong to several
+  // linked files with their actions, a button to add files, and a way to move
+  // a global file in. A file can belong to several
   // workspaces, so removing the tag leaves it in the others; removing the last
   // tag asks whether to delete the file or make it global. Files go through
   // the same Library API as the Library page, tagged with this workspace. The
@@ -209,7 +204,7 @@ const Workspaces = {
       reload();
     };
 
-    // draw joins each file with its own saved mode, not a second list.
+    // draw shows only workspace-specific choices and problems beside each file.
     const draw = (loadNotice) => {
       if (!files.length) {
         box.replaceChildren(emptyState("folder", "No files yet", "Add files or move a global file into this workspace."));
@@ -227,12 +222,18 @@ const Workspaces = {
       const modesByID = new Map(modeFiles.map((f) => [f.id, f]));
       const rows = files.map((f) => {
         const saved = modesByID.get(f.id);
-        const [tone, state, detail] = libStatus(f);
         const error = h("div", { class: "update-slot", role: "alert" });
-        const repair = h("div", { class: "stack update-slot" });
-        const menu = libFileMenu(f, reload, actions(f));
-        const saveMode = async (mode, trigger, onFailure, onSuccess) => {
-          if (mode === saved.mode) return;
+        const fullText = h("div", { class: "hint update-slot" });
+        const media = isMediaFormat(saved?.format);
+        const showMode = () => {
+          fullText.textContent = !media && saved?.mode === "full_text" ? "Full text in chats" : "";
+        };
+        showMode();
+        let saving = false;
+        const saveMode = async (mode, trigger, onSuccess) => {
+          if (saving || mode === saved.mode) return;
+          saving = true;
+          const hadFocus = document.activeElement === trigger;
           trigger.disabled = true;
           error.replaceChildren();
           modeSaves++;
@@ -243,15 +244,17 @@ const Workspaces = {
           } catch {
             result = { ok: false, data: { error: "Could not save the mode." } };
           }
+          saving = false;
           trigger.disabled = false;
+          if (hadFocus && document.activeElement === document.body) trigger.focus();
           if (!result.ok) {
-            onFailure?.();
             error.replaceChildren(h("p", { class: "notice bad" }, errMsg(result)));
           } else {
             saved.mode = mode;
             if (shown) shown = JSON.stringify([files, modeFiles]);
+            showMode();
             onSuccess?.();
-            toast("Saved. New replies use this mode.");
+            toast(mode === "full_text" ? "New replies will include the full text." : "New replies will use a file reference.");
           }
           modeSaves--;
           if (!modeSaves && deferredPage !== null) {
@@ -260,45 +263,35 @@ const Workspaces = {
             load(nextPage);
           }
         };
-        let mode;
-        if (!saved) {
-          mode = h("span", { class: "hint" }, "Mode unavailable");
-        } else if (isMediaFormat(saved.format)) {
-          mode = h("span", { class: "hint" }, "Reference only");
-          if (saved.mode === "full_text") {
-            mode.textContent = "Full text unavailable";
-            const fix = button("Use Reference", () => saveMode("reference", fix, null, () => {
-              mode.textContent = "Reference only";
-              menu.querySelector("button")?.focus();
-              repair.replaceChildren();
-            }), "small ghost");
-            repair.append(h("p", { class: "notice bad" }, "This file is set to Full text but has no text to include. Switch to Reference to resume replies."), h("div", { class: "row" }, fix));
-          }
-        } else {
-          const control = select(WORKSPACE_CONTEXT_MODES, saved.mode,
-            (value) => saveMode(value, control.btn, () => { control.value = saved.mode; }),
-            "Include in chats: " + f.name);
-          mode = control.el;
+        const items = actions(f);
+        if (saved && !media) {
+          items.unshift({
+            get label() { return saved.mode === "full_text" ? "Use a reference in chats" : "Include full text in chats"; },
+            onclick: () => saveMode(saved.mode === "full_text" ? "reference" : "full_text", menu.querySelector("button")),
+          });
         }
+        const menu = libFileMenu(f, reload, items);
+        const fix = media && saved.mode === "full_text" ? button("Use Reference", () => saveMode("reference", fix, () => {
+          if (repair.contains(document.activeElement)) menu.querySelector("button").focus();
+          repair.remove();
+        }), "small") : null;
+        const repair = fix ? h("div", { class: "notice bad" },
+          h("span", {}, "This file has no text to include. Switch to Reference to resume replies."),
+          fix) : null;
         return h("li", { class: "workspace-file" },
           h("div", { class: "workspace-file-line" },
-            h("div", { class: "workspace-file-main" },
+            h("div", { class: "workspace-file-text" },
               h("div", { class: "record-name" }, f.name),
-              h("div", { class: "row" },
-                h("span", { class: "hint" }, (LIB_TYPES[f.format] || "File") + " · " + libSize(f.size)),
-                h("span", { title: detail || null }, pill(state, tone), detail ? h("span", { class: "sr-only" }, ". " + detail) : null),
-                f.author === "agent" ? pill("Added by agent", "") : null),
-              libTags(f)),
-            h("div", { class: "row workspace-file-actions" }, mode, menu)),
+              fullText,
+              f.status === "queued" || f.status === "converting" ? h("div", { class: "hint" }, "Preparing text…") : null),
+            menu),
           f.status === "failed" ? h("p", { class: "notice bad" }, f.reason || "The file could not be read.") : null,
+          f.truncated ? h("p", { class: "notice warn" }, "Only the first part of this file could be indexed.") : null,
           repair, error);
       });
       const missing = files.some((f) => !modesByID.has(f.id));
       const notice = loadNotice || (missing ? loadErrorNotice("file settings", "Some files have no saved mode.", reload) : null);
       box.replaceChildren(...(notice ? [notice] : []),
-        ...libNotices(files),
-        h("div", { class: "title-row" }, h("span", { class: "setting-label" }, "Include in chats"),
-          helpTip("Reference adds a pointer to the file. Full text includes all extracted text on every model call as untrusted data. Replies stop if the text is unavailable, incomplete or too large. Media is reference-only. Workers never receive workspace files automatically.", "About including files in chats")),
         h("ul", { class: "workspace-files", role: "list" }, rows));
     };
 
@@ -319,7 +312,7 @@ const Workspaces = {
         reload();
       }, "");
       go.disabled = !pick;
-      moveBox.replaceChildren(h("fieldset", { class: "group" }, h("legend", {}, "Move a global file here"),
+      moveBox.replaceChildren(h("fieldset", { class: "group" }, h("legend", {}, "Move from Library"),
         h("div", { class: "row" }, choice.el, go)));
     };
 
@@ -339,9 +332,9 @@ const Workspaces = {
 
     const el = card({
       title: "Library files",
-      hint: "Linked files are included in this workspace’s chats. All chats can still read Library files.",
+      help: "Workspace chats get a reference to each file by default. Use a document's menu to include its extracted text on every model call. Replies stop if that text is unavailable, incomplete or too large. Linking does not restrict Library access.",
       actions: button("Add files", () => picker.click(), "primary"),
-      body: [notes, h("fieldset", { class: "group" }, h("legend", {}, "Files in this workspace"), box, pages.el),
+      body: [notes, h("div", { class: "group", role: "group", "aria-label": "Linked files" }, box, pages.el),
         moveBox, picker],
     });
     load();

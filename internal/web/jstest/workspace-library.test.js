@@ -1,7 +1,7 @@
 // Node test for the Library files section of the workspace settings
 // (Workspaces.libraryPanel in workspaces.js): it lists the workspace's files,
 // uploads tagged with the workspace (and tells about duplicates), moves a global
-// file in, shows tag chips, removes this workspace's tag from a shared file at
+// file in, removes this workspace's tag from a shared file at
 // once and from a file's last tag only after a delete-or-global choice, makes a
 // file global, deletes one, keeps files when the workspace is deleted, and
 // never offers the Full text context mode for media files (images and audio
@@ -33,7 +33,7 @@ let n = 0;
 function check(ok, what) { n++; if (!ok) { console.error("FAIL: " + what); process.exit(1); } }
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
-const mine = { id: "m1", name: "brief.pdf", format: "pdf", status: "ready", size: 10, global: false, workspaces: ["w1"], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" };
+const mine = { id: "m1", name: "brief.pdf", format: "pdf", status: "ready", author: "agent", size: 10, global: false, workspaces: ["w1"], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" };
 const global = { id: "g1", name: "handbook.txt", format: "text", status: "ready", size: 10, global: true, workspaces: [], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" };
 let inWs = [mine], inGlobal = [global];
 let dup = null;
@@ -99,55 +99,51 @@ w.confirmDialog = async () => true;
   w.document.getElementById("root").append(el);
   await tick();
   const fileRows = (panel) => [...panel.querySelectorAll(".workspace-files > li")];
-  const modeButton = (panel, file) => panel.querySelector('button[role="combobox"][aria-label="Include in chats: ' + file + '"]');
+  const menuButtonOf = (panel, file) => panel.querySelector('button[aria-label="Actions for ' + file + '"]');
   // rowMenu opens the actions menu of the row holding `name` and returns its items.
-  const rowMenu = (name) => {
-    const row = fileRows(el).find((r) => r.querySelector(".record-name").textContent === name);
-    const btn = row.querySelector('button[aria-haspopup="menu"]');
+  const rowMenu = (name, panel = el) => {
+    const btn = menuButtonOf(panel, name);
     if (btn.getAttribute("aria-expanded") !== "true") btn.click();
-    return [...row.querySelectorAll('[role="menuitem"]')];
+    return [...w.document.getElementById(btn.getAttribute("aria-controls")).querySelectorAll('[role="menuitem"]')];
   };
-  const menuItem = (name, label) => rowMenu(name).find((b) => b.textContent.trim() === label);
+  const menuItem = (name, label, panel) => rowMenu(name, panel).find((b) => b.textContent.trim() === label);
+  const closeMenu = (name, panel) => menuButtonOf(panel, name).click();
   check(el.querySelector("h3").textContent === "Library files", "section is titled");
   check(calls[0][1] === "/api/library?limit=200&offset=0&workspace=w1", "lists the first page of this workspace: " + calls[0][1]);
   const rows = fileRows(el);
-  check(rows.length === 2 && rows[0].textContent.includes("brief.pdf") && rows[0].textContent.includes("Ready"), "file rows with status");
-  check(el.matches(".card") && [...el.querySelectorAll(".card-body > .group > legend, .lib-move > .group > legend")]
-    .map((legend) => legend.textContent).join("|") === "Files in this workspace|Move a global file here",
-    "one Library card contains both bordered groups");
-  check(el.textContent.split("brief.pdf").length === 2 && rows[0].contains(modeButton(el, "brief.pdf")),
-    "the file name appears once and its mode is in the same row");
-  const chipText = (row) => [...row.querySelectorAll(".tag-chip")].map((c) => c.textContent).join("|");
-  check(chipText(rows[0]) === "Work" && chipText(rows[1]) === "Work|Home", "tags are shown as chips: " + chipText(rows[1]));
-  check(!el.querySelector('button[role="combobox"][aria-label^="Available to"]'), "no workspace picker per row");
+  check(rows.length === 2 && rows[0].textContent === "brief.pdf" && rows[1].textContent === "shared.pdf",
+    "ready files show just their names, with no provenance, tags or default mode");
+  check(el.matches(".card") && el.querySelector('.card-body > .group[aria-label="Linked files"]') &&
+    el.querySelector(".lib-move > .group > legend").textContent === "Move from Library" &&
+    !el.textContent.includes("Files in this workspace") && !el.textContent.includes("Include in chats"),
+    "one Library card contains both bordered groups without redundant headings");
   check(el.querySelector('input[type="file"]') && [...el.querySelectorAll("button")].some((b) => b.textContent === "Add files"), "add files control");
-  check(modeButton(el, "brief.pdf").textContent.includes("Reference"),
-    "saved default mode is a labelled, accessible choice");
-  check(el.textContent.includes("untrusted data") && el.textContent.includes("Workers never receive workspace files"),
-    "mode explanation describes untrusted text and worker isolation");
+  check(el.textContent.includes("get a reference to each file by default"), "the card help explains the default once");
 
-  // Changing a mode saves it and announces the new saved state.
-  const chooseMode = (file, label) => {
-    const btn = modeButton(el, file);
-    btn.click();
-    const opt = [...el.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === label);
-    opt.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
-    opt.click();
-  };
-  chooseMode("brief.pdf", "Full text");
+  // The keyboard-operable menu exposes the non-default choice and announces a save.
+  const briefMenu = menuButtonOf(el, "brief.pdf");
+  briefMenu.focus();
+  briefMenu.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  check(briefMenu.getAttribute("aria-expanded") === "true", "keyboard opens file actions");
+  menuItem("brief.pdf", "Include full text in chats").click();
   await tick();
   check(calls.some((c) => c[0] === "PUT" && c[1] === "/api/workspaces/w1/library-context/m1" && c[2].mode === "full_text"),
     "mode choice is persisted for its workspace link");
-  check(modeButton(el, "brief.pdf").textContent.includes("Full text") &&
-    w.document.getElementById("toasts-polite").textContent.includes("Saved. New replies use this mode."), "saved mode remains visible and announced");
+  check(rows[0].textContent.includes("Full text in chats") &&
+    w.document.getElementById("toasts-polite").textContent.includes("New replies will include the full text."), "non-default mode is visible and announced");
 
   // A failed mode save restores the last saved value and shows an inline error.
   failNextModeSave = true;
-  chooseMode("brief.pdf", "Reference");
+  menuItem("brief.pdf", "Use a reference in chats").click();
   await tick();
-  check(modeButton(el, "brief.pdf").textContent.includes("Full text") &&
+  check(rows[0].textContent.includes("Full text in chats") &&
     rows[0].querySelector('[role="alert"]').textContent.includes("Could not save the mode.") &&
     !rows[1].querySelector('[role="alert"]').textContent, "failed mode save reverts with an error on the affected file");
+  menuItem("brief.pdf", "Use a reference in chats").click();
+  await tick();
+  check(rows[0].querySelector(".workspace-file-text").textContent === "brief.pdf" &&
+    !rows[0].querySelector(".notice.bad") && contextModes.get("m1") === "reference",
+    "returning to the default clears the mode label and error");
 
   // Upload is tagged with this workspace.
   const input = el.querySelector('input[type="file"]');
@@ -158,7 +154,7 @@ w.confirmDialog = async () => true;
   check(calls.some((c) => c[0] === "POST" && c[1] === "/api/library?name=new.txt&workspace=w1"), "upload is tagged with the workspace");
 
   // Move a global file in.
-  check(el.textContent.includes("Move a global file here"), "global files can be moved in");
+  check(el.textContent.includes("Move from Library"), "global files can be moved in");
   const sel = el.querySelector(".lib-move button[role=combobox]");
   sel.click();
   const opt = [...el.querySelectorAll('.lib-move [role="option"]')].find((o) => o.textContent === "handbook.txt");
@@ -272,6 +268,8 @@ w.confirmDialog = async () => true;
   inWs = [
     { id: "img1", name: "photo.png", format: "image/png", status: "ready", size: 10, global: false, workspaces: ["w1"], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" },
     { id: "txt1", name: "notes.txt", format: "text", status: "ready", size: 10, global: false, workspaces: ["w1"], chunks: 0, embedded: 0, created_at: "2024-01-01T00:00:00Z" },
+    { ...mine, id: "failed", name: "broken.pdf", status: "failed", reason: "The PDF is unreadable." },
+    { ...mine, id: "reading", name: "incoming.pdf", status: "converting" },
   ];
   contextModes.clear();
   contextModes.set("img1", "reference");
@@ -282,18 +280,25 @@ w.confirmDialog = async () => true;
   w.document.getElementById("root").append(mediaPanel);
   w.document.getElementById("root").append(unavailablePanel);
   await tick();
-  check(fileRows(unavailablePanel).length === 2 && !modeButton(unavailablePanel, "notes.txt") &&
+  check(fileRows(unavailablePanel).length === 4 && !menuItem("notes.txt", "Include full text in chats", unavailablePanel) &&
     unavailablePanel.querySelector('[role="alert"]').textContent.includes("Could not read the saved modes."),
     "failed mode load leaves the file list usable without guessing saved modes");
+  closeMenu("notes.txt", unavailablePanel);
   unavailablePanel.querySelector('[role="alert"] button').click();
   await tick();
-  check(modeButton(unavailablePanel, "notes.txt") && !unavailablePanel.querySelector(".notice.bad"),
+  check(menuItem("notes.txt", "Include full text in chats", unavailablePanel) &&
+    !unavailablePanel.querySelector('.notice.bad[role="alert"]'),
     "retry restores the modes in their file rows");
-  check(!modeButton(mediaPanel, "photo.png"),
-    "a media file is offered no chat-context choice at all");
-  check(modeButton(mediaPanel, "notes.txt"),
-    "a text file keeps its chat-context choice");
-  check(fileRows(mediaPanel)[0].textContent.includes("Reference only"), "the media row shows Reference only");
+  closeMenu("notes.txt", unavailablePanel);
+  check(fileRows(mediaPanel)[0].textContent === "photo.png", "media displays no default-mode label");
+  check(!menuItem("photo.png", "Include full text in chats", mediaPanel) &&
+    menuItem("photo.png", "View", mediaPanel) && menuItem("photo.png", "Download", mediaPanel),
+    "a media file has its usual actions but no mode choice");
+  closeMenu("photo.png", mediaPanel);
+  check(fileRows(mediaPanel)[2].querySelector(".notice.bad").textContent === "The PDF is unreadable." &&
+    menuItem("broken.pdf", "Try again", mediaPanel) && fileRows(mediaPanel)[3].textContent.includes("Preparing text"),
+    "processing and failures stay visible without adding Ready labels to healthy files");
+  closeMenu("broken.pdf", mediaPanel);
 
   // A link saved as Full text before media became reference-only names the
   // problem and offers the way back, never the broken option itself.
@@ -301,8 +306,9 @@ w.confirmDialog = async () => true;
   const legacyPanel = ev("Workspaces").libraryPanel("w1");
   w.document.getElementById("root").append(legacyPanel);
   await tick();
-  check(!modeButton(legacyPanel, "photo.png"),
+  check(!menuItem("photo.png", "Include full text in chats", legacyPanel),
     "a broken media link still offers no mode choice");
+  closeMenu("photo.png", legacyPanel);
   const fix = [...legacyPanel.querySelectorAll("button")].find((b) => b.textContent === "Use Reference");
   check(fix && fileRows(legacyPanel)[0].textContent.includes("Switch to Reference to resume replies."),
     "a broken media link explains the problem and offers the way back");
@@ -337,7 +343,7 @@ w.confirmDialog = async () => true;
   await tick();
   check(fileRows(paged).length === 200 &&
     paged.querySelector(".pager-status").textContent === "201–400 of 401" &&
-    modeButton(paged, "page-201.txt"),
+    menuButtonOf(paged, "page-201.txt"),
   "next page exposes linked files and their context modes");
 
   // A delayed poll for page two must not replace the later page-three view.
@@ -369,11 +375,8 @@ w.confirmDialog = async () => true;
   deferModes = true;
   const pollOldModes = scheduledTicks.shift()();
   await modePollStarted;
-  const lastMode = modeButton(paged, "page-401.txt");
-  lastMode.click();
-  const fullText = [...paged.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === "Full text");
-  fullText.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
-  fullText.click();
+  const lastMenu = menuButtonOf(paged, "page-401.txt");
+  menuItem("page-401.txt", "Include full text in chats", paged).click();
   await tick();
   check(calls.some((c) => c[0] === "PUT" &&
     c[1] === "/api/workspaces/w1/library-context/page-400" && c[2].mode === "full_text"),
@@ -381,7 +384,8 @@ w.confirmDialog = async () => true;
   releaseModes();
   await pollOldModes;
   await tick();
-  check(modeButton(paged, "page-401.txt") === lastMode && lastMode.textContent.includes("Full text"),
+  check(menuButtonOf(paged, "page-401.txt") === lastMenu && fileRows(paged)[0].textContent.includes("Full text in chats") &&
+    menuItem("page-401.txt", "Use a reference in chats", paged),
     "pre-save poll cannot repaint the saved mode or replace its control");
 
   console.log("workspace-library.test.js: " + n + " checks passed");

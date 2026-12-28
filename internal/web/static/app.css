@@ -802,9 +802,8 @@ progress { width: 100%; accent-color: var(--accent); }
 .workspace-files { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
 .workspace-file { display: grid; gap: var(--s2); min-width: 0; overflow-wrap: anywhere; }
 .workspace-file + .workspace-file { border-top: 1px solid var(--line); padding-top: var(--s3); }
-.workspace-file-line { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s2) var(--s4); }
-.workspace-file-main { display: grid; gap: var(--s1); flex: 1 1 50%; min-width: 0; }
-.workspace-file-actions { min-width: 0; max-width: 100%; }
+.workspace-file-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s3); }
+.workspace-file-text { display: grid; gap: var(--s1); }
 .lib-move .select, .lib-move .select-btn { max-width: 100%; min-width: 0; }
 .dropzone-side { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s3); }
 .dropzone-text { flex: 1 1 240px; display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
