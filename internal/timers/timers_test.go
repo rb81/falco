@@ -467,13 +467,13 @@ func TestLateTimerReview(t *testing.T) {
 	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusReview {
 		t.Fatalf("offer did not survive recovery: %+v", got)
 	}
-	// The agent runs it: the reminder is delivered late, exactly once, in
-	// another fresh chat.
-	if _, err := f.svc.RunReview(ctx, tm.ID); err != nil {
+	// Reviewing a reminder returns the text without opening another chat.
+	result, err := f.svc.RunReview(ctx, tm.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.chats) != 2 || !strings.Contains(f.lastChatText(t), "stand up") {
-		t.Fatalf("reviewed reminder did not run: %v", f.notes)
+	if len(f.chats) != 1 || !strings.Contains(string(result.Args), "stand up") {
+		t.Fatalf("reviewed reminder did not stay in one chat: %v; result: %+v", f.notes, result)
 	}
 	if got, _ := f.svc.Get(ctx, tm.ID); got.Status != StatusDone {
 		t.Fatalf("status %s", got.Status)
@@ -484,6 +484,30 @@ func TestLateTimerReview(t *testing.T) {
 	}
 	if err := f.svc.DiscardReview(ctx, tm.ID); !errors.Is(err, ErrNotInReview) {
 		t.Fatalf("discard after run: %v", err)
+	}
+}
+
+// TestLateTimerRepeatingReminder checks a delayed review returns the reminder
+// in the same chat and preserves the repeat schedule.
+func TestLateTimerRepeatingReminder(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	start := f.now
+	tm, err := f.svc.Create(ctx, CreateInput{ConversationID: "original", Text: "stretch", Title: "Stretch",
+		RunAt: start.Add(time.Hour), EverySeconds: 3600, CreatedBy: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = start.Add(3*time.Hour + 20*time.Minute)
+	if !f.svc.fireDue(ctx) || len(f.chats) != 1 {
+		t.Fatalf("late reminder offer: %v", f.notes)
+	}
+	f.now = start.Add(5*time.Hour + 20*time.Minute)
+	got, err := f.svc.RunReview(ctx, tm.ID)
+	if err != nil || len(f.chats) != 1 || got.Status != StatusPending ||
+		got.RunAt != stamp(start.Add(6*time.Hour)) || got.Attempts != 1 ||
+		!strings.Contains(string(got.Args), "stretch") {
+		t.Fatalf("review = %+v, %v; opened %d chats", got, err, len(f.chats))
 	}
 }
 

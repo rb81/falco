@@ -50,11 +50,10 @@ timers retain empty local-time metadata and their existing time tolerance.
 
 ## What a fire opens
 
-Every fire opens a fresh chat in the Back Office workspace through the trigger
-pathway (see [workspaces](workspaces.md)) and wakes the agent there: a reminder
-carries its text, a late timer its review offer, a scheduled action its outcome,
-a timer problem its report. A fresh chat per fire bounds the context at what the
-task needs. Scheduled actions are a standing order — they still execute directly
+The trigger pathway (see [workspaces](workspaces.md)) opens a fresh Back Office
+chat and wakes the agent for an on-time reminder, a late review offer, a
+scheduled action outcome or a timer problem. Reviewing a reminder does not
+open another chat. Scheduled actions are a standing order — they still execute directly
 at fire time with all the adapter's checks; only the record of what happened
 moves into the chat, so the agent can react, for example to report a failure.
 
@@ -71,8 +70,10 @@ keeps that chat connected to a surviving object while the timer lives. Beyond
 the 30-day window the timer is discarded as before — a one-shot is `missed`, a
 repeat skips to its next occurrence.
 
-- `timer_run` executes the timer now, with the normal claim, idempotency key
-  and outcome recording. A repeating timer runs its most recent elapsed
+- `timer_run` returns a reminder's text in the reviewing chat, without starting
+  a second working chat. For scheduled actions it executes the timer now, with
+  the normal claim, idempotency key and outcome recording. A repeating timer
+  handles its most recent elapsed
   occurrence as of the decision — so occurrences that elapsed while the timer
   waited are covered by that one decision — and then continues with its next
   future occurrence.

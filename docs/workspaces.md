@@ -68,16 +68,13 @@ checks.
   v87, cleared when the origin chat is deleted). The delivery is not silent:
   the app writes a reply notification to the bell with a link to the new chat
   in the same transaction (no run ends there, so no database trigger covers
-  it). The chat is labelled **Automated Back Office message**, with a link to
-  its working chat while that chat exists. The label survives deletion of the
-  working chat. The origin is data, not message text; follow-ups can read it
-  using the stored origin reference rather than searching by guesswork. While
-  the user chat exists, the origin reference keeps the working chat connected
-  for the prune sweeper below.
-- **Hiding**: Settings, Agent tab, has a switch that hides the workspace from
-  the sidebar (default: shown). Hiding changes only the listing — the workspace
-  and its chats keep existing and running, and the switch stays reachable in
-  Settings.
+  it). The transcript has no automation banner or origin link. The origin is
+  data, not message text; follow-ups can read it using the stored origin
+  reference rather than searching by guesswork. While the user chat exists,
+  the origin reference keeps the working chat connected for the prune sweeper.
+- **Hiding**: the Back Office gear in the sidebar opens **Hide the Back Office
+  workspace**. Hiding only removes it from the list; its chats keep running.
+  Use **Settings > Agent > Show the Back Office workspace** to show it again.
 - **Pruning**: a background sweeper in `internal/app` runs at start-up and then
   every 30 days. It deletes Back Office chats older than 30 days that are
   unpublished — no user message and no visible assistant reply — with no
@@ -100,7 +97,10 @@ general instructions, then the
 workspace instructions and selected Library context as separate labelled
 messages. The agent also gets a core-written developer note naming the
 workspace the chat operates in (name and id), or saying the chat is in no
-workspace and appears in the global list, so it knows where it works. A chat
+workspace and appears in the global list, so it knows where it works. In the
+Back Office the note also tells the agent to execute the runtime task concisely,
+without progress reports or presentation cards, and to message the user only
+when there is a useful result or decision. A chat
 that holds a message the agent sent to the user from a Back Office working
 chat gets a second core-written note pointing to the working chat and a
 `read_chat` anchor when available. If the origin is deleted, the note still

@@ -18,7 +18,7 @@ const TEXT_HINT = "Enter to send, Shift+Enter for a new line. Replies come from 
 
 async function chatView(root, convId) {
   const S = {
-    id: convId, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", liveThoughts: "", lastId: 0, alert: "",
+    id: convId, title: null, messages: [], pending: [], run: { state: "idle", outcome: "", error: "" }, live: "", liveThoughts: "", lastId: 0, alert: "",
     use: null, useTimer: 0, ctl: null, closed: false, stick: true, hasModel: true, editing: 0, queued: false, liveTimer: 0,
   };
   const cache = new Map(); // block key -> {el, sig, upd}
@@ -37,7 +37,6 @@ async function chatView(root, convId) {
   const inner = h("div", { class: "thread-inner" });
   const thread = h("div", { class: "thread", role: "log", "aria-label": "Conversation", tabindex: "0" }, inner);
   const emptyEl = h("div", {});
-  const provenanceEl = h("p", { class: "hint", hidden: true });
   const pendEl = h("div", { class: "pend" });
   const liveThoughtsEl = h("article", { class: "msg msg-assistant live", hidden: true });
   const liveEl = h("article", { class: "msg msg-assistant live", hidden: true });
@@ -67,7 +66,7 @@ async function chatView(root, convId) {
   const form = h("form", { class: "dock-inner" }, notice, chipsEl,
     h("div", { class: "composer-box" }, attachBtn, fileInput, box, voice.bar, stopBtn, voice.toggle, sendBtn), hint);
   root.replaceChildren(h("div", { class: "chat" }, heading, thread, h("div", { class: "dock" }, jump, form)));
-  inner.append(emptyEl, provenanceEl, tailEl);
+  inner.append(emptyEl, tailEl);
 
   // ---- top bar -----------------------------------------------------------
   let topSig = "";
@@ -76,7 +75,7 @@ async function chatView(root, convId) {
   // run state and the context meter. It does nothing when nothing changed, so
   // the buttons keep keyboard focus.
   function drawTop() {
-    const title = S.id ? Convs.titleOf(S.id) : "New chat";
+    const title = chatTitle();
     const ws = Workspaces.nameOf(S.id ? (Convs.list.find((c) => c.id === S.id) || {}).workspace_id : Workspaces.next);
     const meter = usageSummary(S.use);
     if (S.id && (S.pilotFor !== S.id || S.pilotState !== S.run.state)) { S.pilotFor = S.id; S.pilotState = S.run.state; loadPilot(); }
@@ -222,12 +221,19 @@ async function chatView(root, convId) {
   // until the user dismisses it or the next action works, so it is never missed.
   function problem(text) { S.alert = text; redraw(); }
 
+  // chatTitle uses the stream's title even if the chat is missing from the sidebar.
+  function chatTitle() {
+    return (S.id && (S.title ?? Convs.titleOf(S.id))) || "New chat";
+  }
+
   // rename asks for a new chat name and saves it.
   async function rename() {
-    const t = await promptDialog("Rename chat", "Chat name (leave empty to name it automatically)", Convs.titleOf(S.id) === "New chat" ? "" : Convs.titleOf(S.id), 120);
+    const current = chatTitle();
+    const t = await promptDialog("Rename chat", "Chat name (leave empty to name it automatically)", current === "New chat" ? "" : current, 120);
     if (t === null) return;
     const r = await api("PUT", "/api/conversations/" + S.id, { title: t });
     if (!r.ok) { problem(errMsg(r)); return; }
+    if (r.data.title) S.title = r.data.title;
     S.alert = "";
     await Convs.load(); drawTop();
     toast("Chat renamed.");
@@ -488,7 +494,7 @@ async function chatView(root, convId) {
         }
       }
       seen.add(b.key);
-      const want = (cursor || provenanceEl).nextSibling;
+      const want = (cursor || emptyEl).nextSibling;
       if (c.el !== want) inner.insertBefore(c.el, want);
       cursor = c.el;
     });
@@ -649,13 +655,8 @@ async function chatView(root, convId) {
 
   // ---- stream events -------------------------------------------------------
   function handle(name, data) {
-    if (name === "provenance") {
-      provenanceEl.hidden = data.source !== "back_office";
-      if (!provenanceEl.hidden) {
-        fill(provenanceEl, "Automated Back Office message",
-          /^[0-9a-f]{32}$/.test(data.origin_chat_id || "")
-            ? [" · ", h("a", { href: "#/chat/" + data.origin_chat_id }, "Open working chat")] : null);
-      }
+    if (name === "title") {
+      S.title = data;
     } else if (name === "messages") {
       if (data.some((m) => m.kind === "user")) S.pending = S.pending.filter((p) => !p.opt);
       let firstUser = false;

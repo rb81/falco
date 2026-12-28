@@ -238,6 +238,22 @@ w.confirmDialog = async () => true;
   await tick(); await tick();
   check(asked === "Delete this workspace?" && calls.some((c) => c[0] === "DELETE" && c[1] === "/api/workspaces/w1"), "workspace deletion keeps files with a plain confirmation");
 
+  let hideCopy = "", confirmedHide = false;
+  w.confirmDialog = async (title, body) => { hideCopy = title + " " + body; return confirmedHide; };
+  w.api = async (method, url, body) => { calls.push([method, url, body]); return { ok: true, data: {} }; };
+  const backOffice = ev('Workspaces.group({ id: "back-office", name: "Back Office", system: true }, [], null, null)');
+  const hide = backOffice.querySelector('button[aria-label="Hide the Back Office workspace"]');
+  check(hide, "the Back Office gear names its hide action");
+  const hiding = () => calls.some(([method, url, body]) => method === "PUT" && url === "/api/settings/back-office" && body.show === false);
+  hide.click();
+  await tick();
+  check(hideCopy.includes("Settings > Agent") && !hiding(), "the confirmation explains how to restore the workspace before hiding it");
+  confirmedHide = true;
+  hide.click();
+  await tick();
+  check(hiding(), "confirming the hide action saves the existing Back Office setting");
+  w.api = base;
+
   // Media files (images and audio) have no text to extract, so Full text is
   // never offered for them: the link is reference-only in the UI, and the
   // server refuses a full-text save for it too.

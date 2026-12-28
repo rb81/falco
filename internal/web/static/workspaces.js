@@ -93,8 +93,20 @@ const Workspaces = {
     return h("div", { class: "grp", "data-ws": w.id },
       h("div", { class: "grp-head" }, pick ? pick(w, chats) : null, toggle,
         w.system ? null : iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),
-        iconButton("gear", "Settings for " + w.name, () => { location.hash = "#/workspaces/" + w.id; }, "mini")),
+        w.system ? iconButton("gear", "Hide the Back Office workspace", () => this.hideBackOffice(), "mini")
+          : iconButton("gear", "Settings for " + w.name, () => { location.hash = "#/workspaces/" + w.id; }, "mini")),
       body);
+  },
+
+  // hideBackOffice explains how to restore the workspace before hiding its sidebar group.
+  async hideBackOffice() {
+    if (!await confirmDialog("Hide the Back Office workspace?",
+      "The agent keeps working there. To show it again, go to Settings > Agent and turn on Show the Back Office workspace.",
+      "Hide workspace")) return;
+    const r = await api("PUT", "/api/settings/back-office", { show: false });
+    if (!r.ok) { toast(errMsg(r), "bad"); return; }
+    await Convs.load();
+    toast("The Back Office workspace is hidden from the sidebar.");
   },
 
   // startChat opens an empty chat that will be created inside a workspace

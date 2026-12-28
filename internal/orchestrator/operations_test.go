@@ -312,7 +312,7 @@ func TestModelReviewsLateTimer(t *testing.T) {
 		case 1:
 			return ConversationTurn{Call: &ConversationCall{Name: "timer_run", Arguments: []byte(fmt.Sprintf(`{"id":%d}`, runID))}}, nil
 		case 2:
-			if !strings.Contains(last, `"status":"done"`) {
+			if !strings.Contains(last, `"status":"done"`) || !strings.Contains(last, `"text":"stand up"`) {
 				t.Fatalf("run result: %s", last)
 			}
 			return ConversationTurn{Call: &ConversationCall{Name: "timer_discard", Arguments: []byte(fmt.Sprintf(`{"id":%d}`, dropID))}}, nil
@@ -350,8 +350,8 @@ func TestModelReviewsLateTimer(t *testing.T) {
 	if answer, err := loop.Run(ctx, id); err != nil || answer != "Done." {
 		t.Fatalf("run: %q, %v", answer, err)
 	}
-	if len(opened) != 1 || !strings.Contains(opened[0], "stand up") {
-		t.Fatalf("opened: %v", opened)
+	if len(opened) != 0 {
+		t.Fatalf("review tools opened another chat: %v", opened)
 	}
 	if got, _ := loop.timers.Get(ctx, runID); got.Status != timers.StatusDone {
 		t.Fatalf("run timer: %+v", got)

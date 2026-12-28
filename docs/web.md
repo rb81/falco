@@ -248,8 +248,9 @@ interface alone does not establish or enforce an endpoint grant.
   limits ordinary and Back Office chats separately. It shows event-only working chats inside the
   Back Office workspace and hides them everywhere else; chats of a hidden
   workspace are not listed at all.
-- Chat provenance: `GET conversations/{id}/messages` returns `provenance`,
-  and the chat stream sends an initial `provenance` event for automated chats.
+- The chat stream sends a `title` event when opened and when the display title
+  changes, even for chats absent from the sidebar.
+- Chat provenance: `GET conversations/{id}/messages` returns `provenance`.
   `source: "back_office"` identifies an automated message; `origin_chat_id`
   is omitted if the working chat no longer exists.
 - Agent thinking: `GET|PUT settings/thoughts` (`{"show": bool}`, default off)

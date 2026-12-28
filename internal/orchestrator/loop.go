@@ -332,6 +332,9 @@ func (l *Loop) Run(ctx context.Context, id string) (answer string, runErr error)
 				return "", fmt.Errorf("load workspace identity: %w", werr)
 			}
 			workspaceIdentity = "This chat is in the workspace " + strconv.Quote(ws.Name) + " (id " + ws.ID + ")."
+			if ws.System {
+				workspaceIdentity += " This is your private Back Office working space, not a conversation with the user. Carry out the runtime task with the fewest useful steps. Do not make presentation cards or write progress reports, long explanations, or decorative formatting here. When the user needs a result or decision, send one brief, plain message with message_user; otherwise reply exactly NO_REPLY."
+			}
 		}
 		originReference, err := l.originReference(runCtx, id)
 		if err != nil {

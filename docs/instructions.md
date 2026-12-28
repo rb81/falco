@@ -73,6 +73,7 @@ tools or widen permissions. It is sent as its own labelled message and counted
 in the context budget like the other instruction text. Alongside it the loop
 sends a core-written developer note naming the workspace the chat operates in
 (name and id), or that the chat is in no workspace; that note is fixed core
-text, not user configuration, and is bounded to one short line. The system-owned
-Back Office workspace carries a seeded notice text as its instructions (see
+text, not user configuration. The system-owned Back Office workspace carries a
+seeded notice as its instructions. Its core note also asks the model to keep
+runtime work brief and skip presentation cards and progress reports (see
 [workspaces](workspaces.md#the-back-office-workspace)).

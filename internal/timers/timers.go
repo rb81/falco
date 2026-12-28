@@ -824,10 +824,14 @@ func (s *Service) offerLate(ctx context.Context, t Timer, now time.Time, occurre
 // title was validated at creation; no adapter or provider text is included.
 func reviewNote(t Timer, occurrence time.Time) string {
 	due := occurrence.UTC().Format(time.RFC3339)
-	if t.EverySeconds > 0 {
-		return fmt.Sprintf("[Timer] %q (timer %d) came due while Falco could not run it and repeats; earlier missed occurrences were discarded. The occurrence offered for review was due at %s. Use timer_run to run the most recent missed occurrence now, or timer_discard to drop it; the next occurrence stays scheduled either way. See Timers.", t.Title, t.ID, due)
+	reminder := ""
+	if t.InstanceID == "" {
+		reminder = " For a reminder, timer_run returns the reminder text in this chat; use that text for any message to the user, not a separate review report."
 	}
-	return fmt.Sprintf("[Timer] %q (timer %d) came due at %s while Falco could not run it. It is waiting for review: use timer_run to run it now, or timer_discard to drop it. See Timers.", t.Title, t.ID, due)
+	if t.EverySeconds > 0 {
+		return fmt.Sprintf("[Timer] %q (timer %d) came due while Falco could not run it and repeats; earlier missed occurrences were discarded. The occurrence offered for review was due at %s. Use timer_run to run the most recent missed occurrence now, or timer_discard to drop it; the next occurrence stays scheduled either way. See Timers.%s", t.Title, t.ID, due, reminder)
+	}
+	return fmt.Sprintf("[Timer] %q (timer %d) came due at %s while Falco could not run it. It is waiting for review: use timer_run to run it now, or timer_discard to drop it. See Timers.%s", t.Title, t.ID, due, reminder)
 }
 
 // runClaimed runs a timer already claimed as running: it performs the reminder
@@ -896,7 +900,8 @@ func (s *Service) runClaimed(ctx context.Context, t Timer) {
 // RunReview runs a timer that is waiting for review: the agent decided to
 // execute it. A repeating timer runs its most recent elapsed occurrence as of
 // now, whenever the agent decides, and then continues with its next future
-// occurrence. It returns the timer after the run. ErrNotFound and
+// occurrence. Reminders return their text in Args to the caller instead of
+// opening another chat. It returns the timer after the run. ErrNotFound and
 // ErrNotInReview only describe a timer that was not claimed.
 func (s *Service) RunReview(ctx context.Context, id int64) (Timer, error) {
 	now := s.opts.Now()
@@ -911,6 +916,9 @@ func (s *Service) RunReview(ctx context.Context, id int64) (Timer, error) {
 	}
 	if t.Status != StatusReview {
 		return Timer{}, ErrNotInReview
+	}
+	if t.InstanceID == "" {
+		return completeReminderReview(ctx, tx, t, now)
 	}
 	occurrence := t.RunAt
 	if t.EverySeconds > 0 {
@@ -935,6 +943,32 @@ func (s *Service) RunReview(ctx context.Context, id int64) (Timer, error) {
 		return Timer{}, errors.New("timer was removed after the review was claimed")
 	}
 	return finished, err
+}
+
+// completeReminderReview records delivery to the reviewing chat's tool result
+// without opening or waking a second working chat.
+func completeReminderReview(ctx context.Context, tx *sql.Tx, t Timer, now time.Time) (Timer, error) {
+	status, next := StatusDone, t.RunAt
+	if t.EverySeconds > 0 {
+		status, next = StatusPending, stamp(nextOccurrence(t, now))
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE timers SET status=?, run_at=?, attempts=attempts+1,
+		detail='', review_decision='run', updated_at=? WHERE id=? AND status='review' AND run_at=?`,
+		status, next, stamp(now), t.ID, t.RunAt)
+	if err != nil {
+		return Timer{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return Timer{}, err
+	} else if n != 1 {
+		return Timer{}, ErrNotInReview
+	}
+	if err := tx.Commit(); err != nil {
+		return Timer{}, err
+	}
+	t.Status, t.RunAt, t.ReviewDecision, t.Detail = status, next, "run", ""
+	t.Attempts++
+	return t, nil
 }
 
 // DiscardReview discards a timer that is waiting for review: the agent decided

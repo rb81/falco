@@ -71,6 +71,11 @@ func TestMessageUserOncePerRun(t *testing.T) {
 	calls := 0
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
+		if !strings.Contains(req.WorkspaceIdentity, "private Back Office") ||
+			!strings.Contains(req.WorkspaceIdentity, "Do not make presentation cards") ||
+			!strings.Contains(req.WorkspaceIdentity, "one brief, plain message") {
+			t.Fatalf("missing Back Office working guidance: %q", req.WorkspaceIdentity)
+		}
 		for _, m := range req.Messages {
 			if m.Kind == "tool" {
 				toolResults = append(toolResults, m.Content)

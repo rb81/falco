@@ -195,6 +195,20 @@ func (s *Server) toPending(ctx context.Context, in []inbox.Message) []pendingJSO
 	return out
 }
 
+// chatTitleSQL prefers the saved title, then the first visible message.
+const chatTitleSQL = `COALESCE(NULLIF(c.title, ''), (SELECT substr(t.content, 1, 80)
+	FROM conversation_turns t WHERE t.conversation_id = c.id
+	AND t.kind IN ('user', 'assistant') AND t.name = ''
+	AND (t.kind <> 'assistant' OR trim(t.content, ` + storage.SQLTrimSpaceChars + `) <> '` + noReply + `')
+	ORDER BY t.id LIMIT 1), '')`
+
+// chatTitle loads the display title without applying sidebar filters or limits.
+func (s *Server) chatTitle(ctx context.Context, id string) (string, error) {
+	var title string
+	err := s.d.DB.QueryRowContext(ctx, `SELECT `+chatTitleSQL+` FROM conversations c WHERE c.id = ?`, id).Scan(&title)
+	return s.redact(title), err
+}
+
 // listConversations lists conversations, most recently active first. Each has
 // a display state for the sidebar icon:
 //
@@ -225,11 +239,7 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	// tool call's arguments or the quiet NO_REPLY sentinel — so a chat the
 	// agent opened with its one message to the user keeps the start of that
 	// message as its name even when no user message exists yet.
-	rows, err := s.d.DB.QueryContext(r.Context(), `WITH visible AS (SELECT c.id, c.created_at, c.title,
-		COALESCE((SELECT substr(t.content, 1, 80) FROM conversation_turns t WHERE t.conversation_id = c.id
-			AND t.kind IN ('user', 'assistant') AND t.name = ''
-			AND (t.kind <> 'assistant' OR trim(t.content, `+storage.SQLTrimSpaceChars+`) <> ?)
-			ORDER BY t.id LIMIT 1), '') AS fallback,
+	rows, err := s.d.DB.QueryContext(r.Context(), `WITH visible AS (SELECT c.id, c.created_at, `+chatTitleSQL+` AS title,
 		COALESCE(r.state, 'idle') AS state, COALESCE(r.outcome, '') AS outcome,
 		COALESCE((SELECT max(t.created_at) FROM conversation_turns t WHERE t.conversation_id = c.id), c.created_at) AS activity,
 		COALESCE((SELECT max(t.id) FROM conversation_turns t WHERE t.conversation_id = c.id AND t.kind = 'assistant' AND trim(t.content, `+storage.SQLTrimSpaceChars+`) <> ?), 0) AS reply_id,
@@ -246,9 +256,9 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 			AND (c.workspace_id IS NULL OR c.workspace_id <> ?))),
 		ranked AS (SELECT *, row_number() OVER (PARTITION BY COALESCE(workspace_id = ?, 0)
 			ORDER BY activity DESC, id) AS position FROM visible)
-		SELECT id, created_at, title, fallback, state, outcome, activity, reply_id, seen_id, workspace_id
+		SELECT id, created_at, title, state, outcome, activity, reply_id, seen_id, workspace_id
 		FROM ranked WHERE position <= ? ORDER BY activity DESC, id`,
-		noReply, noReply, noReply, backOfficeID, backOfficeID, maxConversations)
+		noReply, noReply, backOfficeID, backOfficeID, maxConversations)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not list conversations")
 		return
@@ -269,16 +279,12 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	out := []conv{}
 	for rows.Next() {
 		var c conv
-		var custom, first string
 		var lastReply, seen int64
-		if err := rows.Scan(&c.ID, &c.Created, &custom, &first, &c.State, &c.Outcome, &c.Updated, &lastReply, &seen, &c.Workspace); err != nil {
+		if err := rows.Scan(&c.ID, &c.Created, &c.Title, &c.State, &c.Outcome, &c.Updated, &lastReply, &seen, &c.Workspace); err != nil {
 			s.fail(w, http.StatusInternalServerError, "could not list conversations")
 			return
 		}
-		c.Title = s.redact(custom)
-		if c.Title == "" {
-			c.Title = s.redact(first)
-		}
+		c.Title = s.redact(c.Title)
 		c.Tasks = byChat[c.ID]
 		switch {
 		case c.State == "running":
@@ -520,11 +526,6 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	if after < 0 {
 		after = 0
 	}
-	source, err := s.provenance(r.Context(), id)
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "could not load conversation")
-		return
-	}
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -532,12 +533,19 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	events, cancel := s.d.Hub.Subscribe(id)
 	defer cancel()
-	if source.Source != "" && sse(rc, w, "provenance", source) != nil {
-		return
-	}
-
 	var lastState, lastPending string
+	var lastTitle *string
 	poll := func() error {
+		title, err := s.chatTitle(r.Context(), id)
+		if err != nil {
+			return err
+		}
+		if lastTitle == nil || *lastTitle != title {
+			lastTitle = &title
+			if err := sse(rc, w, "title", title); err != nil {
+				return err
+			}
+		}
 		for {
 			msgs, err := s.d.Loop.History(r.Context(), id, after, historyPage)
 			if err != nil {

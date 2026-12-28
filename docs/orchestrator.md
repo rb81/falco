@@ -172,7 +172,9 @@ chat's workspace against the workspaces store's system lookup on every model
 call); in a normal user chat the agent answers directly and never sees it. The
 description tells the agent upfront to prepare a complete, self-contained and
 conclusive answer before sending, because once sent no second message is
-possible in that run.
+possible in that run. The workspace note treats the Back Office as private
+runtime work: skip presentation cards, progress reports and lengthy explanations;
+send a brief plain message only when the user needs a result or decision.
 
 The first call mutates: the application handler opens a fresh chat in the
 global chat list holding the message as an assistant turn, and records the
@@ -189,8 +191,8 @@ automated, not started by the user. If the working chat has a readable turn,
 the note supplies its `chat_id` and `turn_id` for a direct `read_chat` call.
 No keyword search is needed: the anchor can be a trigger event, which search
 excludes. Only stored metadata goes in the note, not event text. If the
-working chat is deleted, the anchor disappears but the automation label
-remains. The note counts against the context budget.
+working chat is deleted, the anchor disappears but the automated source stays
+in the model's note. The note counts against the context budget.
 
 Unknown names and fields are rejected. A bad call, or a rejected spawn or
 resume, is reported back to the model as an error so it can correct itself. The core binds each model-created

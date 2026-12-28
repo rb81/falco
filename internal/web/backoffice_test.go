@@ -169,6 +169,12 @@ func TestListConversationsBackOffice(t *testing.T) {
 	if ids := listConversationIDs(t, s); ids[inBO] {
 		t.Error("chat of a hidden workspace is listed")
 	}
+	if _, err := s.d.DB.ExecContext(ctx, `UPDATE conversations SET title = ? WHERE id = ?`, "Reviewed reminder", inBO); err != nil {
+		t.Fatal(err)
+	}
+	if title, err := s.chatTitle(ctx, inBO); err != nil || title != "Reviewed reminder" {
+		t.Fatalf("hidden chat's direct title = %q, %v", title, err)
+	}
 }
 
 // TestBackOfficeVisibilitySetting checks the setting reads and saves, and

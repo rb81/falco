@@ -60,8 +60,7 @@ const messages = [
   { id: 10, kind: "user", content: "[Timer 5] Delivery is uncertain. Check the destination before any new send; see [Timers](#/timers)." },
   { id: 11, kind: "user", content: "[bad](#/settings) [bad](#/timers?x=1) [bad](#/timers/1) [bad](#/%74imers) [bad](javascript:alert) [web](https://example.org/)" },
 ];
-const origin = "a".repeat(32);
-w.fetch = async () => sse([["provenance", { source: "back_office", origin_chat_id: origin }], ["messages", messages], ["status", { state: "idle", outcome: "done" }]]);
+w.fetch = async () => sse([["title", "Reviewed reminder"], ["messages", messages], ["status", { state: "idle", outcome: "done" }]]);
 w.api = async (method, p) => {
   if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: {}, plugins: [] } };
   return { ok: true, status: 200, data: p.includes("/artifacts") ? [] : {} };
@@ -71,9 +70,9 @@ w.api = async (method, p) => {
   const root = w.document.getElementById("box");
   const stop = await w.chatView(root, "c1");
   await tick(200);
-  const originLink = root.querySelector(`a[href="#/chat/${origin}"]`);
-  check(originLink && originLink.parentElement.textContent.includes("Automated Back Office message") && !originLink.parentElement.hidden,
-    "automated provenance appears with a link to the working chat");
+  check(root.querySelector("h1").textContent === "Reviewed reminder", "a directly opened chat uses its own title, not the sidebar");
+  check(!root.textContent.includes("Automated Back Office message") && !root.textContent.includes("Open working chat"),
+    "the transcript shows no automated message banner or origin link");
   const replies = [...root.querySelectorAll(".msg-assistant:not(.live)")];
   const chips = [...root.querySelectorAll(".file-chip")];
   check(chips.length === 3, "attachment chips appear");

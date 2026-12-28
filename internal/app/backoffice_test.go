@@ -432,18 +432,16 @@ func TestTimerFireOpensBackOfficeChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Put the timer in review as a late sweep would have offered it, then run
-	// it through the review decision, which fires the reminder.
-	if _, err := s.app.DB.Exec(`UPDATE timers SET status='review', run_at=? WHERE id=?`,
-		time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), tm.ID); err != nil {
+	// Make the timer due within the grace period so it fires without review.
+	if _, err := s.app.DB.Exec(`UPDATE timers SET run_at=? WHERE id=?`,
+		time.Now().UTC().Format(time.RFC3339), tm.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.app.timers.RunReview(ctx, tm.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.app.timers.Get(ctx, tm.ID); err != nil || got.Status != timers.StatusDone {
-		t.Fatalf("timer: %+v %v", got, err)
-	}
+	s.app.timers.Kick()
+	eventually(t, "on-time reminder fired", func() bool {
+		got, err := s.app.timers.Get(ctx, tm.ID)
+		return err == nil && got.Status == timers.StatusDone
+	})
 	// The fire opened a fresh Back Office chat carrying the reminder text.
 	var id, workspace string
 	if err := s.app.DB.QueryRow(`SELECT id, COALESCE(workspace_id, '') FROM conversations WHERE title = 'Reminder: Standup'`).Scan(&id, &workspace); err != nil {
@@ -500,5 +498,13 @@ func TestLateTimerOfferOpensBackOfficeChat(t *testing.T) {
 	var events int
 	if err := s.app.DB.QueryRow(`SELECT count(*) FROM inbox_messages WHERE conversation_id = ? AND event = 1 AND content LIKE '%timer_run%'`, got.ConversationID).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("offer event: %d %v", events, err)
+	}
+	result, err := s.app.timers.RunReview(ctx, tm.ID)
+	if err != nil || result.Status != timers.StatusDone || !strings.Contains(string(result.Args), "stand up") {
+		t.Fatalf("reviewed reminder: %+v, %v", result, err)
+	}
+	var chats int
+	if err := s.app.DB.QueryRow(`SELECT count(*) FROM conversations WHERE workspace_id = ?`, boID).Scan(&chats); err != nil || chats != 1 {
+		t.Fatalf("review opened another working chat: %d, %v", chats, err)
 	}
 }
