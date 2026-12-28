@@ -86,7 +86,7 @@ const Workspaces = {
       ? h("ul", { class: "conv-list", id: listId }, chats.map((c) => h("li", {}, link(c))))
       : h("p", { class: "conv-empty", id: listId }, "No chats yet.");
     body.hidden = !open;
-    return h("div", { class: "grp", "data-ws": w.id },
+    return h("div", { class: w.system ? "grp grp-system" : "grp", "data-ws": w.id },
       h("div", { class: "grp-head" }, pick ? pick(w, chats) : null, toggle,
         w.system ? helpTip("Falco opens chats here to handle incoming messages, timers, and other automatic tasks.", "About the Back Office workspace")
           : iconButton("plus", "New chat in " + w.name, () => this.startChat(w.id), "mini"),

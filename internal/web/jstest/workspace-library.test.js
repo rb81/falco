@@ -262,6 +262,9 @@ w.confirmDialog = async () => true;
   const plusStyle = w.getComputedStyle(regular.querySelector('button[aria-label="New chat in Work"]'));
   check(helpStyle.width === plusStyle.width && helpStyle.height === plusStyle.height,
     "sidebar help uses the same slot size as the plus button");
+  check(w.getComputedStyle(backOffice.querySelector(".conv-title")).whiteSpace === "normal" &&
+    w.getComputedStyle(regular.querySelector(".conv-title")).whiteSpace === "nowrap",
+    "Back Office can wrap instead of truncating without changing ordinary workspace titles");
   help.focus();
   const tip = w.document.getElementById(help.getAttribute("aria-controls"));
   check(!tip.hidden && tip.getAttribute("role") === "tooltip" && tip.textContent.includes("incoming messages, timers"),

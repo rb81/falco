@@ -30,7 +30,7 @@
   /* Shape and spacing. */
   --r-1: 4px; --r-2: 6px; --r-3: 10px; --r-pill: 999px;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
-  --side-w: 248px; --col: 760px; --page-w: 960px;
+  --side-w: 272px; --side-drawer-w: 248px; --col: 760px; --page-w: 960px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -126,6 +126,7 @@ a.conv { -webkit-touch-callout: none; -webkit-user-select: none; user-select: no
 .grp-head { display: flex; align-items: center; gap: 2px; }
 .grp-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); min-height: 32px; background: none; border: 0; border-radius: var(--r-2); padding: var(--s1) var(--s2); cursor: pointer; color: var(--text); text-align: left; font-weight: 500; }
 .grp-toggle:hover { background: var(--hover); }
+.grp-system .grp-toggle .conv-title { white-space: normal; overflow-wrap: anywhere; }
 .grp .conv-list { padding-left: var(--s3); }
 .conv-empty { color: var(--muted); font-size: var(--t-sm); padding: var(--s2) var(--s3); }
 .side-nav { border-top: 1px solid var(--line); padding: var(--s2); }
@@ -672,7 +673,7 @@ input:focus-visible, textarea:focus-visible, .select-btn:focus-visible { outline
 
 /* ---- responsive ---- */
 @media (max-width: 859px) {
-  .side { position: fixed; inset: 0 auto 0 0; z-index: 40; margin-left: calc(var(--side-w) * -1); visibility: hidden; box-shadow: var(--shadow-2); transition: margin-left .2s ease, visibility .2s; }
+  .side { --side-w: var(--side-drawer-w); position: fixed; inset: 0 auto 0 0; z-index: 40; margin-left: calc(var(--side-w) * -1); visibility: hidden; box-shadow: var(--shadow-2); transition: margin-left .2s ease, visibility .2s; }
   .app.collapsed .side { margin-left: calc(var(--side-w) * -1); }
   .app.side-open .side { margin-left: 0; visibility: visible; }
   .app.side-open .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 30; }

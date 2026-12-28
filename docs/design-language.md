@@ -584,9 +584,10 @@ user can create something.
 
 ## Responsive
 
-Below 860 px the sidebar is a drawer and settings navigation becomes a row of
-tabs. Below 680 px tables become labelled blocks and card feet stack their
-buttons full-width.
+The desktop sidebar is 272 px wide. Below 860 px it becomes a 248 px drawer,
+and settings navigation becomes a row of tabs. The Back Office title can wrap
+when its sidebar controls leave less room. Below 680 px tables become labelled
+blocks and card feet stack their buttons full-width.
 
 Navigation icons are never repeated: main navigation (`NAV_GROUPS` in `app.js`), core settings tabs
 and adapter settings tabs all use distinct icons.
