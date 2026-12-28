@@ -356,6 +356,44 @@ func TestEncodeConversationAvoidsFallbackCollisions(t *testing.T) {
 	}
 }
 
+// TestConversationReplaysUnavailableTool preserves a Back Office delivery
+// after promotion without allowing the model to make a new delivery call.
+func TestConversationReplaysUnavailableTool(t *testing.T) {
+	request := orchestrator.ConversationRequest{
+		Messages: []orchestrator.ConversationMessage{
+			{ID: 8, Kind: "call", Name: "message_user", Content: `{"text":"The report is ready."}`, ToolCallID: "previous-delivery"},
+			{ID: 9, Kind: "tool", Name: "message_user", Content: `{"status":"sent"}`, ToolCallID: "previous-delivery"},
+			{ID: 10, Kind: "user", Content: "Tell me more."},
+		},
+		Tools: []orchestrator.ToolDescriptor{{Name: "list", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+	}
+	encoded, err := EncodeConversation("model", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body chatRequest
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Tools) != 1 || body.Tools[0].Function.Name != "list" {
+		t.Fatalf("historical tool was advertised: %#v", body.Tools)
+	}
+	if len(body.Messages) != 4 || len(body.Messages[1].ToolCalls) != 1 ||
+		body.Messages[1].ToolCalls[0].Function.Name != "message_user" ||
+		body.Messages[1].ToolCalls[0].ID != "previous-delivery" ||
+		body.Messages[2].Role != "tool" || body.Messages[2].ToolCallID != "previous-delivery" {
+		t.Fatal("historical tool call and result were not preserved")
+	}
+	response := []byte(`{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"new-delivery","type":"function","function":{"name":"message_user","arguments":"{\"text\":\"A new message.\"}"}}]}}]}`)
+	if _, err := DecodeConversationResponse(response, request); !errors.Is(err, ErrUnsupportedResponse) {
+		t.Fatalf("new call to unavailable tool accepted: %v", err)
+	}
+	request.Messages[0].Name, request.Messages[1].Name = "not a function name", "not a function name"
+	if _, err := EncodeConversation("model", request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("malformed historical function name accepted: %v", err)
+	}
+}
+
 // TestConversationRequestRejectsIncompletePairs prevents replaying a malformed transcript.
 func TestConversationRequestRejectsIncompletePairs(t *testing.T) {
 	request := orchestrator.ConversationRequest{

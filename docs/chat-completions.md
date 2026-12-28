@@ -51,6 +51,11 @@ Interruption, failure, limits or recovery discard the remainder rather than
 replaying stale actions. See [orchestrator](orchestrator.md) and
 [runner](runner.md) for their respective boundaries.
 
+Completed calls stay in the model's history even if their tools are no longer
+available, for example after a Back Office chat moves to Global. History still
+requires valid function names, arguments, and matching results. Only tools
+available now are offered to the model or accepted in a new response.
+
 Provider-issued tool-call IDs are retained on both the durable orchestrator
 call and its matching tool result, and are replayed unchanged in later
 assistant and tool messages. Pre-ID conversation transcripts and injected

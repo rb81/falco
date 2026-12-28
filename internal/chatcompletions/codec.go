@@ -428,7 +428,9 @@ func EncodeConversation(model string, request orchestrator.ConversationRequest) 
 			}
 			body.Messages = append(body.Messages, textMessage("assistant", "", message.Content))
 		case "call":
-			if pendingCallID != "" || message.ID < 1 || !toolAllowed(request.Tools, message.Name) {
+			// A completed call can outlive the workspace or setting that made
+			// it available. Only newly returned calls use the current tool list.
+			if pendingCallID != "" || message.ID < 1 || !functionNamePattern.MatchString(message.Name) {
 				return nil, requestError(ErrInvalidRequest, "invalid internal operation call")
 			}
 			if len(message.Content) > maxConversationArgument || !jsonObject([]byte(message.Content)) {
@@ -1200,16 +1202,6 @@ func stringPointer(value string) *string {
 // validText checks UTF-8 and a byte limit without trimming or changing content.
 func validText(text string, max int) bool {
 	return utf8.ValidString(text) && len(text) <= max
-}
-
-// toolAllowed checks whether an operation descriptor was included in the request.
-func toolAllowed(tools []orchestrator.ToolDescriptor, name string) bool {
-	for _, tool := range tools {
-		if tool.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 // conversationAllowed makes a bounded function-name set from conversation descriptors.
