@@ -103,6 +103,12 @@ model reports (for example Images without Text for a model that makes both),
 the dialog says so, because some providers refuse that request. If the provider
 was added with an older plugin, press **Update** next to it under Providers.
 
+**An audio preset reads its brief aloud.** The goal and instructions the agent
+writes at spawn go to the provider's speech endpoint as the text to speak,
+verbatim (only the `Goal:`/`Instructions:` labels are stripped). The agent
+should put only the words to say in the goal and leave instructions empty; the
+preset's Notes field (Advice for the agent) is the place to tell it so.
+
 ## Failure behaviour
 
 | Case | Result |

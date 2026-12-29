@@ -151,6 +151,25 @@ var fixtureToolNames = []string{
 	"read_help", "read_result", "result_info", "resume", "stop", "worker_profiles",
 }
 
+// TestSpawnDescriptionWarnsAboutSpokenBriefs pins the audio guidance in the
+// spawn description: a profile that makes audio reads the goal and instructions
+// aloud, so the agent must put only the words to say in them.
+func TestSpawnDescriptionWarnsAboutSpokenBriefs(t *testing.T) {
+	spawn := findTool("spawn")
+	if spawn == nil {
+		t.Fatal("spawn descriptor missing")
+	}
+	for _, guidance := range []string{
+		"speaks its brief aloud",
+		"read verbatim",
+		"no captions or asides",
+	} {
+		if !strings.Contains(spawn.Description, guidance) {
+			t.Errorf("spawn description missing %q", guidance)
+		}
+	}
+}
+
 // TestModelReceivesIndependentDescriptors keeps later requests immutable.
 func TestModelReceivesIndependentDescriptors(t *testing.T) {
 	calls := 0

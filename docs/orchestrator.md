@@ -374,6 +374,9 @@ after a worker is queued, for example `Scheduler.Notify`) and `WithLogRedactor`.
 - `spawn` needs only `goal`. Limits always come from the runtime settings
   (20 calls and 10 minutes at first); a settings change applies to the next
   spawn.
+- A profile that makes audio reads its brief aloud: the goal and instructions
+  are spoken verbatim, so the `spawn` description tells the agent to put only
+  the words to say in them. See [artifacts](artifacts.md).
 - `profile` is a worker model **name**. If omitted, no preset is looked up and
   the worker role model (Settings > Models, "Background task model") is used at
   run time. An unknown name, a preset with no text/image/audio output, an
