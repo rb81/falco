@@ -11,14 +11,16 @@ import (
 	"net/http"
 
 	"falco/internal/pluginstore"
+	"falco/internal/plugins"
 )
 
-// StoreListing fetches the registry listing and downloads packages;
-// *pluginstore.Client implements it, and tests substitute a fake so no
-// handler test touches the network.
+// StoreListing fetches the registry listing, downloads packages and checks
+// for updates; *pluginstore.Client implements it, and tests substitute a fake
+// so no handler test touches the network.
 type StoreListing interface {
 	Index(ctx context.Context, store *pluginstore.Store, force bool) (*pluginstore.Index, error)
 	DownloadPackage(ctx context.Context, store *pluginstore.Store, pluginID string, entry pluginstore.IndexVersion) ([]byte, error)
+	CheckUpdates(ctx context.Context, store *pluginstore.Store, ps *plugins.Store, load func(ctx context.Context, code string) error) ([]pluginstore.UpdateResult, error)
 }
 
 // storeRoutes registers the plugin store endpoints.
@@ -159,6 +161,11 @@ func (s *Server) refreshStore(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.d.StoreClient.Index(r.Context(), s.d.Store, true); err != nil {
 		s.fail(w, http.StatusBadGateway, "the registry listing could not be loaded")
 		return
+	}
+	// Install newer listed versions after review; instances that need more
+	// permission wait for the Update review. Failures do not fail the refresh.
+	if s.d.Plugins != nil {
+		_, _ = s.d.StoreClient.CheckUpdates(r.Context(), s.d.Store, s.d.Plugins, s.d.PluginCheck)
 	}
 	s.getStore(w, r)
 }

@@ -83,6 +83,15 @@ func TestStoreDownloadAPI(t *testing.T) {
 		t.Fatalf("enable: %d %s", w.Code, w.Body)
 	}
 
+	// Refresh runs the update check when the plugin store is wired.
+	before := listing.checks
+	if w := call("POST", "/api/store/refresh", `{}`); w.Code != http.StatusOK {
+		t.Fatalf("refresh: %d %s", w.Code, w.Body)
+	}
+	if listing.checks != before+1 {
+		t.Fatalf("refresh did not run the update check: %d → %d", before, listing.checks)
+	}
+
 	// An unknown version is not in the listing.
 	if w := call("POST", "/api/store/download", `{"id":"hello-calendar","version":"9.9.9"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown version: %d %s", w.Code, w.Body)

@@ -14,17 +14,20 @@ import (
 
 	"falco/internal/auth"
 	"falco/internal/pluginstore"
+	"falco/internal/plugins"
 	"falco/internal/storage"
 )
 
 // fakeListing is a StoreListing that answers scripted and records force flags.
 type fakeListing struct {
-	idx     *pluginstore.Index
-	err     error
-	forces  []bool
-	pkg     []byte
-	pkgErr  error
+	idx       *pluginstore.Index
+	err       error
+	forces    []bool
+	pkg       []byte
+	pkgErr    error
 	downloads []string
+	checks    int
+	checkErr  error
 }
 
 func (f *fakeListing) Index(ctx context.Context, store *pluginstore.Store, force bool) (*pluginstore.Index, error) {
@@ -35,6 +38,11 @@ func (f *fakeListing) Index(ctx context.Context, store *pluginstore.Store, force
 func (f *fakeListing) DownloadPackage(ctx context.Context, store *pluginstore.Store, pluginID string, entry pluginstore.IndexVersion) ([]byte, error) {
 	f.downloads = append(f.downloads, pluginID+"@"+entry.Version)
 	return f.pkg, f.pkgErr
+}
+
+func (f *fakeListing) CheckUpdates(ctx context.Context, store *pluginstore.Store, ps *plugins.Store, load func(ctx context.Context, code string) error) ([]pluginstore.UpdateResult, error) {
+	f.checks++
+	return nil, f.checkErr
 }
 
 // storeTestServer builds a session-gated server with only the store deps.

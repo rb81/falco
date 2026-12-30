@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,5 +245,36 @@ func TestCatalogSyncUpgradesChangedBundledPlugin(t *testing.T) {
 	}
 	if inst.PluginVersion != m.Version {
 		t.Fatalf("instance still on %s, want %s", inst.PluginVersion, m.Version)
+	}
+}
+
+// TestSyncKeepsNewerStoreVersion checks that startup sync skips the bundled
+// source when the store already holds a newer version of the plugin, so a
+// registry install is never downgraded or conflicted by the bundled copy.
+func TestSyncKeepsNewerStoreVersion(t *testing.T) {
+	ctx := context.Background()
+	cat, st := newCatalog(t)
+	meta, err := pluginmeta.Parse(strings.NewReader(WebScraper))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Install only a newer version from the store; the bundled row does not
+	// exist yet.
+	newer := strings.Replace(WebScraper, "version: "+meta.Version, "version: 99.0.0", 1)
+	if newer == WebScraper {
+		t.Fatal("version replacement did not change the source")
+	}
+	if _, err := st.InstallRegistry(ctx, plugins.ThirdPartyInput{Source: newer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := st.Latest(ctx, meta.ID)
+	if err != nil || latest.Version != "99.0.0" {
+		t.Fatalf("latest = %v, %v; want 99.0.0", latest, err)
+	}
+	if _, err := st.GetPlugin(ctx, meta.ID, meta.Version); !errors.Is(err, plugins.ErrNotFound) {
+		t.Fatalf("bundled %s row was installed over the newer store version: %v", meta.Version, err)
 	}
 }

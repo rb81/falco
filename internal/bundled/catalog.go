@@ -128,9 +128,15 @@ func (c *Catalog) Sync(ctx context.Context) error {
 }
 
 // install stores the bundled version of entry i, moves instances to it where
-// their approval still applies and creates the default instances.
+// their approval still applies and creates the default instances. When the
+// store already holds a newer version of the plugin — installed from the
+// official registry — the bundled source is skipped so startup never
+// downgrades it.
 func (c *Catalog) install(ctx context.Context, i int) error {
 	e, m := c.entries[i], c.metas[i]
+	if latest, err := c.store.Latest(ctx, m.ID); err == nil && pluginmeta.CompareVersions(latest.Version, m.Version) > 0 {
+		return nil
+	}
 	p, err := c.store.InstallBuiltInFiles(ctx, e.Source, e.Files)
 	if err != nil {
 		return fmt.Errorf("install plugin %s: %w", m.ID, err)
