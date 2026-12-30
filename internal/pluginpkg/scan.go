@@ -212,15 +212,21 @@ var (
 	suspiciousS = map[string]bool{"constructor": true, "__proto__": true, "eval": true, "Function": true}
 )
 
-// ScanSource looks for risky code in one file. Findings are listed once each.
-// declaredHosts says which hosts the plugin's metadata already names; other
-// hosts that appear in strings are reported.
-func ScanSource(src string, module bool, declaredHosts func(host string) bool) []Finding {
+// ScanSource scans one source file for findings, listed once each. name is
+// the file's name as the review shows it: empty for the plugin's own source
+// (plugin.js), or the module file's name (module.js, module-<engine>.js) for
+// a browser voice module, which is scanned with the module rules and whose
+// findings carry the name as a label. declaredHosts reports the hosts the
+// metadata declares; a mentioned host that is neither declared nor
+// unresolvable is a finding.
+func ScanSource(src string, name string, declaredHosts func(host string) bool) []Finding {
 	code, strs := lex(src)
-	rules := pluginRules
-	label := ""
+	// A named file is a browser voice module: it runs in the voice frame, so
+	// the module rules apply and findings carry the file's name.
+	module := name != ""
+	rules, label := pluginRules, ""
 	if module {
-		rules, label = moduleRules, "module.js: "
+		rules, label = moduleRules, name+": "
 	}
 	var out []Finding
 	for _, r := range rules {
@@ -249,7 +255,7 @@ func ScanSource(src string, module bool, declaredHosts func(host string) bool) [
 			indirect = true
 		}
 		for _, m := range urlInText.FindAllString(s, -1) {
-			if u, err := url.Parse(m); err == nil && u.Hostname() != "" && (declaredHosts == nil || !declaredHosts(strings.ToLower(u.Hostname()))) {
+			if u, err := url.Parse(m); err == nil && u.Hostname() != "" && !reservedHost(u.Hostname()) && (declaredHosts == nil || !declaredHosts(strings.ToLower(u.Hostname()))) {
 				hosts[strings.ToLower(u.Hostname())] = true
 			}
 		}
@@ -268,6 +274,15 @@ func ScanSource(src string, module bool, declaredHosts func(host string) bool) [
 	}
 	sortFindings(out)
 	return out
+}
+
+// reservedHost reports whether host sits under a top-level domain that can
+// never resolve (RFC 2606 reserves ".invalid" for exactly this). Voice modules
+// use frame.invalid as a placeholder base address for when no page location
+// exists; a host that can never resolve can never receive a connection, so
+// mentioning it is not a finding.
+func reservedHost(host string) bool {
+	return host == "invalid" || strings.HasSuffix(host, ".invalid")
 }
 
 // sortFindings puts the most serious findings first and keeps order otherwise.

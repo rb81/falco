@@ -614,10 +614,13 @@ func New(ctx context.Context, o Options) (*App, error) {
 		return nil, err
 	}
 	pluginCheck := func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }
+	pluginModuleCheck := func(ctx context.Context, code, kind string) error {
+		return pluginrt.CheckModule(ctx, engine, code, kind)
+	}
 	// Check the registry for newer versions of installed plugins. The check
 	// runs only while the store is active; offline or listing failures are
 	// logged and skipped so startup never depends on the network.
-	if results, err := pluginStoreClient.CheckUpdates(ctx, pluginStoreState, pluginStore, pluginCheck); err != nil {
+	if results, err := pluginStoreClient.CheckUpdates(ctx, pluginStoreState, pluginStore, pluginCheck, pluginModuleCheck); err != nil {
 		log.Printf("plugin store update check: %v", err)
 	} else {
 		for _, r := range results {
@@ -632,7 +635,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
 		Store: pluginStoreState, StoreClient: pluginStoreClient,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway, Reading: a.reading,
-		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: a.workspaces, Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: pluginCheck, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups, Restart: o.Restart,
+		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: a.workspaces, Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: pluginCheck, PluginModuleCheck: pluginModuleCheck, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups, Restart: o.Restart,
 		Redactor: func() *redact.Redactor { return redactor() }, FileConnector: a.FileConnector, FileAccountStatus: a.FileAccountStatus,
 		OwnerFiles: a.OwnerFiles, OwnerFileMutations: a.OwnerFileMutations,
 	})

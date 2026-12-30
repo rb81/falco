@@ -40,7 +40,7 @@ func (f *fakeListing) DownloadPackage(ctx context.Context, store *pluginstore.St
 	return f.pkg, f.pkgErr
 }
 
-func (f *fakeListing) CheckUpdates(ctx context.Context, store *pluginstore.Store, ps *plugins.Store, load func(ctx context.Context, code string) error) ([]pluginstore.UpdateResult, error) {
+func (f *fakeListing) CheckUpdates(ctx context.Context, store *pluginstore.Store, ps *plugins.Store, load func(ctx context.Context, code string) error, loadModule func(ctx context.Context, code, kind string) error) ([]pluginstore.UpdateResult, error) {
 	f.checks++
 	return nil, f.checkErr
 }

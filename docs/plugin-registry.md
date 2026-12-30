@@ -37,7 +37,9 @@ latest published version is refused too.
 
 - The front matter is parsed by `internal/pluginmeta`, the same parser the
   client uses, so the registry cannot publish metadata Falco would reject.
-- The plugin is loaded in the sandbox (`internal/pluginrt.CheckSource`).
+- The plugin is loaded in the sandbox (`internal/pluginrt.CheckSource`), and a
+  browser voice module is loaded the way the voice frame loads it and checked
+  against the kind its metadata declares (`internal/pluginrt.CheckModule`).
 - The packed zip goes through the full `internal/pluginpkg` review; any
   blocking finding fails the build and warnings are printed for the publisher.
 - Zips are built deterministically for a given Go toolchain (sorted entries,

@@ -65,8 +65,9 @@ func uploadBodyLimit(path string) int64 {
 	return 0
 }
 
-// reviewEnv connects the review to the running system: the load check and the
-// lookup of what is installed under an id.
+// reviewEnv connects the review to the running system: the load checks for
+// the plugin's source and its voice modules, and the lookup of what is
+// installed under an id.
 func (s *Server) reviewEnv() pluginpkg.Env {
 	env := pluginpkg.Env{
 		Lookup: func(ctx context.Context, id string) (pluginpkg.Existing, error) {
@@ -82,6 +83,9 @@ func (s *Server) reviewEnv() pluginpkg.Env {
 	}
 	if s.d.PluginCheck != nil {
 		env.Load = s.d.PluginCheck
+	}
+	if s.d.PluginModuleCheck != nil {
+		env.LoadModule = s.d.PluginModuleCheck
 	}
 	return env
 }

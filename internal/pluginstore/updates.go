@@ -27,8 +27,10 @@ type UpdateResult struct {
 // review. It does nothing while the store is not active. A blocked review,
 // a failed download or a failed install skips that plugin and is reported in
 // its result; a listing failure returns the error so the caller can decide
-// (startup logs and continues, so being offline never breaks startup).
-func (c *Client) CheckUpdates(ctx context.Context, store *Store, ps *plugins.Store, load func(ctx context.Context, code string) error) ([]UpdateResult, error) {
+// (startup logs and continues, so being offline never breaks startup). load
+// and loadModule vet the plugin's source and its browser voice modules; either
+// may be nil, which skips that check.
+func (c *Client) CheckUpdates(ctx context.Context, store *Store, ps *plugins.Store, load func(ctx context.Context, code string) error, loadModule func(ctx context.Context, code, kind string) error) ([]UpdateResult, error) {
 	active, err := store.Active(ctx)
 	if err != nil {
 		return nil, err
@@ -54,7 +56,8 @@ func (c *Client) CheckUpdates(ctx context.Context, store *Store, ps *plugins.Sto
 			}
 			return pluginpkg.Existing{Found: true, Version: p.Version, Digest: p.Digest, Records: p.Meta.Records}, nil
 		},
-		Load: load,
+		Load:       load,
+		LoadModule: loadModule,
 	}
 	installed, err := ps.ListPlugins(ctx, "")
 	if err != nil {

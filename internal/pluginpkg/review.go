@@ -77,6 +77,10 @@ type Existing struct {
 type Env struct {
 	// Load checks that code loads in the plugin runtime (see pluginrt.CheckSource).
 	Load func(ctx context.Context, code string) error
+	// LoadModule checks that a browser voice module loads the way the voice
+	// frame loads it and registers the kind its metadata declares (see
+	// pluginrt.CheckModule). Nil skips the module check.
+	LoadModule func(ctx context.Context, code, kind string) error
 	// Lookup reports what is installed under id.
 	Lookup func(ctx context.Context, id string) (Existing, error)
 	// Now is the current time; the zero value means time.Now.
@@ -157,12 +161,12 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 	r.Settings = settingInfos(m)
 
 	hosts := declaredHosts(m)
-	r.Findings = append(r.Findings, ScanSource(p.Source, false, hosts)...)
+	r.Findings = append(r.Findings, ScanSource(p.Source, "", hosts)...)
 	if p.Module != nil {
-		r.Findings = append(r.Findings, ScanSource(string(p.Module), true, hosts)...)
+		r.Findings = append(r.Findings, ScanSource(string(p.Module), ModuleFile, hosts)...)
 	}
 	for _, id := range sortedNames(p.Modules) {
-		r.Findings = append(r.Findings, ScanSource(string(p.Modules[id]), true, hosts)...)
+		r.Findings = append(r.Findings, ScanSource(string(p.Modules[id]), EngineModuleFile(id), hosts)...)
 	}
 	sortFindings(r.Findings)
 	for _, f := range r.Findings {
@@ -181,15 +185,16 @@ func checkVoice(ctx context.Context, p *Package, r *Review, add func(string, str
 	v := p.Meta.Voice
 	browser := v != nil && v.Runtime == "browser"
 	engines := v != nil && len(v.Engines) > 0
-	// checkModule verifies one module file against the pin its metadata declares.
-	checkModule := func(name string, b []byte, pin pluginmeta.VoiceFile) {
+	// checkModule verifies one module file against the pin its metadata
+	// declares and loads it the way the voice frame loads it.
+	checkModule := func(name string, b []byte, pin pluginmeta.VoiceFile, kind string) {
 		sum := sha256.Sum256(b)
 		if int64(len(b)) != pin.Size || hex.EncodeToString(sum[:]) != pin.SHA256 {
 			add(Block, "%s does not match the size and SHA-256 the metadata pins, so it is not the module the author described.", name)
 		}
-		if env.Load != nil {
-			if err := env.Load(ctx, string(b)); err != nil {
-				add(Warn, "%s could not be checked as JavaScript here: %s", name, strings.TrimPrefix(err.Error(), "pluginrt: the plugin does not load: "))
+		if env.LoadModule != nil {
+			if err := env.LoadModule(ctx, string(b), kind); err != nil {
+				add(Warn, "%s does not load as a voice module: %s", name, strings.TrimPrefix(err.Error(), "pluginrt: the plugin does not load: "))
 			}
 		}
 	}
@@ -204,7 +209,7 @@ func checkVoice(ctx context.Context, p *Package, r *Review, add func(string, str
 				add(Block, "The engine %q needs its %s, and the zip has none.", e.ID, name)
 				continue
 			}
-			checkModule(name, b, e.Module)
+			checkModule(name, b, e.Module, v.Kind)
 		}
 		for id := range p.Modules {
 			if v.Engine(id) == nil {
@@ -218,7 +223,7 @@ func checkVoice(ctx context.Context, p *Package, r *Review, add func(string, str
 	case !browser && (p.Module != nil || len(p.Modules) > 0):
 		add(Block, "Only a browser voice plugin may carry a browser module.")
 	case browser:
-		checkModule(ModuleFile, p.Module, v.Module)
+		checkModule(ModuleFile, p.Module, v.Module, v.Kind)
 	}
 	if browser {
 		r.Permissions = append(r.Permissions, Row{"browser", "Runs a module in your browser, in a sandboxed frame that cannot reach the page, your data or the network.", "low"})

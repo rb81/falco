@@ -123,12 +123,13 @@ func manyEntries(t *testing.T, src string) []byte {
 	return makeZip(t, files...)
 }
 
-// inspect reviews a package with no installed plugins and a loader that accepts everything.
+// inspect reviews a package with no installed plugins and loaders that accept everything.
 func inspect(t *testing.T, p *Package, mod func(*Env)) *Review {
 	t.Helper()
 	env := Env{Load: func(context.Context, string) error { return nil },
-		Lookup: func(context.Context, string) (Existing, error) { return Existing{}, nil },
-		Now:    time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
+		LoadModule: func(context.Context, string, string) error { return nil },
+		Lookup:     func(context.Context, string) (Existing, error) { return Existing{}, nil },
+		Now:        time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)}
 	if mod != nil {
 		mod(&env)
 	}
@@ -330,6 +331,45 @@ func TestInspectVoiceModule(t *testing.T) {
 	}
 }
 
+// TestInspectVoiceModuleLoadCheck checks that Inspect load-checks a module the
+// way the voice frame loads it: with the module's code and the kind its
+// metadata declares, and that a failure becomes a warning naming the module
+// file, not a block.
+func TestInspectVoiceModuleLoadCheck(t *testing.T) {
+	mod := "export const x = 1;"
+	pkg := func() *Package {
+		p, err := Open(makeZip(t, "plugin.js", source(voiceHeader(mod), ""), "module.js", mod))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var gotCode, gotKind string
+	r := inspect(t, pkg(), func(e *Env) {
+		e.LoadModule = func(_ context.Context, code, kind string) error {
+			gotCode, gotKind = code, kind
+			return nil
+		}
+	})
+	if r.Blocked {
+		t.Fatalf("unexpected block: %+v", r.Findings)
+	}
+	if gotCode != mod || gotKind != "tts" {
+		t.Fatalf("LoadModule got code %q, kind %q; want the module and %q", gotCode, gotKind, "tts")
+	}
+	r = inspect(t, pkg(), func(e *Env) {
+		e.LoadModule = func(context.Context, string, string) error {
+			return errors.New("pluginrt: the plugin does not load: the module never called FalcoVoice.register")
+		}
+	})
+	if r.Blocked {
+		t.Fatalf("a load warning must not block: %+v", r.Findings)
+	}
+	if !has(r, Warn, "module.js does not load as a voice module: the module never called FalcoVoice.register") {
+		t.Fatalf("missing load warning: %+v", r.Findings)
+	}
+}
+
 // TestScanFindsDangerousCode checks each blocking pattern and its warnings.
 func TestScanFindsDangerousCode(t *testing.T) {
 	blocks := map[string]string{
@@ -344,7 +384,7 @@ func TestScanFindsDangerousCode(t *testing.T) {
 		"after regex":   `const r = /a/; eval("1")`,
 	}
 	for name, code := range blocks {
-		if f := ScanSource(code, false, nil); len(f) == 0 || f[0].Severity != Block {
+		if f := ScanSource(code, "", nil); len(f) == 0 || f[0].Severity != Block {
 			t.Errorf("%s: want a block, got %+v", name, f)
 		}
 	}
@@ -359,12 +399,12 @@ func TestScanFindsDangerousCode(t *testing.T) {
 		"host":     `const u = "https://evil.example.org/x"`,
 	}
 	for name, code := range warns {
-		f := ScanSource(code, false, nil)
+		f := ScanSource(code, "", nil)
 		if len(f) == 0 || f[0].Severity != Warn {
 			t.Errorf("%s: want a warning, got %+v", name, f)
 		}
 	}
-	if f := ScanSource(`const u = "https://api.example.com/x"`, false, func(h string) bool { return h == "api.example.com" }); len(f) != 0 {
+	if f := ScanSource(`const u = "https://api.example.com/x"`, "", func(h string) bool { return h == "api.example.com" }); len(f) != 0 {
 		t.Errorf("a declared host must not be reported: %+v", f)
 	}
 }
@@ -378,14 +418,14 @@ func TestScanIgnoresHarmlessText(t *testing.T) {
 		"const t = `template with eval( inside ${1 + 1} text`;\n" +
 		"const r = /eval\\(/g; const q = a / b / c;\n" +
 		"const o = { fetchCount: 1, selfish: 2, imported: 3 };\n"
-	if f := ScanSource(code, false, nil); len(f) != 0 {
+	if f := ScanSource(code, "", nil); len(f) != 0 {
 		t.Fatalf("unexpected findings: %+v", f)
 	}
 }
 
 // TestScanModuleOnlyWarns checks browser-module findings never block.
 func TestScanModuleOnlyWarns(t *testing.T) {
-	f := ScanSource(`eval("1"); new Function("x"); document.cookie`, true, nil)
+	f := ScanSource(`eval("1"); new Function("x"); document.cookie`, "module.js", nil)
 	if len(f) == 0 {
 		t.Fatal("expected warnings")
 	}
@@ -393,6 +433,30 @@ func TestScanModuleOnlyWarns(t *testing.T) {
 		if x.Severity == Block || !strings.HasPrefix(x.Text, "module.js: ") {
 			t.Fatalf("unexpected finding: %+v", x)
 		}
+	}
+}
+
+// TestScanModuleLabelsFileName checks that a module's findings carry the
+// module file's own name, not a generic one.
+func TestScanModuleLabelsFileName(t *testing.T) {
+	f := ScanSource(`eval("1")`, "module-kokoro.js", nil)
+	if len(f) == 0 || !strings.HasPrefix(f[0].Text, "module-kokoro.js: ") {
+		t.Fatalf("findings do not carry the file name: %+v", f)
+	}
+}
+
+// TestScanSkipsUnresolvableHosts checks that hosts under the reserved
+// .invalid domain are not reported: they can never resolve, so mentioning
+// them (voice modules use frame.invalid as a placeholder base address) is not
+// a connection risk. Other undeclared hosts are still reported.
+func TestScanSkipsUnresolvableHosts(t *testing.T) {
+	for _, name := range []string{"", "module.js"} {
+		if f := ScanSource(`const u = "http://frame.invalid/"; const v = "https://x.invalid/y"`, name, nil); len(f) != 0 {
+			t.Errorf("name %q: unresolvable hosts reported: %+v", name, f)
+		}
+	}
+	if f := ScanSource(`const u = "https://evil.example.org/x"`, "module.js", nil); len(f) == 0 {
+		t.Error("an undeclared resolvable host must still be reported")
 	}
 }
 

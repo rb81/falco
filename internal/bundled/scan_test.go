@@ -12,7 +12,7 @@ import (
 func TestScannerAcceptsOfficialPlugins(t *testing.T) {
 	for i, e := range entries() {
 		id := newCatalogMeta(t, i)
-		for _, f := range pluginpkg.ScanSource(e.Source, false, nil) {
+		for _, f := range pluginpkg.ScanSource(e.Source, "", nil) {
 			if f.Severity == pluginpkg.Block {
 				t.Errorf("%s: %s", id, f.Text)
 			} else {
@@ -20,7 +20,7 @@ func TestScannerAcceptsOfficialPlugins(t *testing.T) {
 			}
 		}
 		if len(e.Module) > 0 {
-			for _, f := range pluginpkg.ScanSource(string(e.Module), true, nil) {
+			for _, f := range pluginpkg.ScanSource(string(e.Module), pluginpkg.ModuleFile, nil) {
 				if f.Severity == pluginpkg.Block {
 					t.Errorf("%s module: %s", id, f.Text)
 				}
@@ -28,7 +28,7 @@ func TestScannerAcceptsOfficialPlugins(t *testing.T) {
 			}
 		}
 		for engineID, b := range e.EngineModules {
-			for _, f := range pluginpkg.ScanSource(string(b), true, nil) {
+			for _, f := range pluginpkg.ScanSource(string(b), pluginpkg.EngineModuleFile(engineID), nil) {
 				if f.Severity == pluginpkg.Block {
 					t.Errorf("%s module %s: %s", id, engineID, f.Text)
 				}

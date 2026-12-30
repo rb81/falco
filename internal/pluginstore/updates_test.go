@@ -108,7 +108,7 @@ func TestCheckUpdatesInstallsNewer(t *testing.T) {
 	zipData := updateZip(t, updateSource("2.0.0", false))
 	s, ps, d, c := updateFixture(t, "1.0.0", listingFor(t, "2.0.0", zipData), zipData)
 
-	results, err := c.CheckUpdates(ctx, s, ps, nil)
+	results, err := c.CheckUpdates(ctx, s, ps, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestCheckUpdatesOffDoesNothing(t *testing.T) {
 	}
 	d := &fakeStreamDoer{}
 	c := newClientWithDoer(d, func() time.Time { return time.Now() })
-	results, err := c.CheckUpdates(ctx, s, ps, nil)
+	results, err := c.CheckUpdates(ctx, s, ps, nil, nil)
 	if err != nil || results != nil {
 		t.Fatalf("off store: results=%v err=%v", results, err)
 	}
@@ -150,7 +150,7 @@ func TestCheckUpdatesSkipsBlocked(t *testing.T) {
 	zipData := updateZip(t, updateSource("2.0.0", true)) // no author: blocked
 	s, ps, _, c := updateFixture(t, "1.0.0", listingFor(t, "2.0.0", zipData), zipData)
 
-	results, err := c.CheckUpdates(ctx, s, ps, nil)
+	results, err := c.CheckUpdates(ctx, s, ps, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestCheckUpdatesListingFailure(t *testing.T) {
 	}
 	d := &fakeStreamDoer{fakeDoer: fakeDoer{errs: []error{errors.New("offline")}}}
 	c := newClientWithDoer(d, func() time.Time { return time.Now() })
-	if _, err := c.CheckUpdates(ctx, s, ps, nil); err == nil || !strings.Contains(err.Error(), "offline") {
+	if _, err := c.CheckUpdates(ctx, s, ps, nil, nil); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Fatalf("listing failure error = %v", err)
 	}
 }

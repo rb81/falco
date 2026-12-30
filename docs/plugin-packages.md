@@ -5,7 +5,8 @@ How a user adds a third-party plugin, and what Falco checks first. Code:
 
 ## Package
 
-A zip with `plugin.js` and, for a browser voice plugin only, `module.js` (files
+A zip with `plugin.js` and, for a browser voice plugin only, `module.js` (or
+one `module-<engine>.js` per engine for a multi-engine plugin; files
 may sit at the top or in one folder). Card templates declared in `cards:` may be added as `.html` files (32 KiB each);
 an undeclared `.html` file is refused. Nothing else is allowed. Limits: zip 8 MiB,
 `plugin.js` 1 MiB, `module.js` 4 MiB, 16 entries. Unsafe names, links, nested
@@ -40,7 +41,10 @@ Blocked:
 - a declared card template that is missing or fails the card checks.
 
 Warned: `require`, own network APIs, encoded blobs, hosts in strings that the
-metadata does not declare, and similar.
+metadata does not declare (hosts that can never resolve, such as the
+`frame.invalid` placeholder voice modules use, are not reported), a voice
+module that does not load the way the voice frame loads it or does not
+register the kind its metadata declares, and similar.
 
 ## What this does not guarantee
 

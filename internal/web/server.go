@@ -174,6 +174,10 @@ type Deps struct {
 	// PluginCheck is optional. It loads plugin code in the sandbox without
 	// running it, to vet a plugin the user is adding.
 	PluginCheck func(ctx context.Context, code string) error
+	// PluginModuleCheck is optional. It loads a browser voice module the way
+	// the voice frame loads it, to vet the module of a plugin the user is
+	// adding. kind is the kind the plugin's metadata declares ("tts"/"stt").
+	PluginModuleCheck func(ctx context.Context, code, kind string) error
 }
 
 // ChatLoop is what the chat endpoints need from the orchestrator. The

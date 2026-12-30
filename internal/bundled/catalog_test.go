@@ -361,13 +361,13 @@ func TestLocalVoicePluginsParseAndMatchPins(t *testing.T) {
 			}
 		}
 		// The scanner must not block the new sources or their modules.
-		for _, f := range pluginpkg.ScanSource(c.source, false, nil) {
+		for _, f := range pluginpkg.ScanSource(c.source, "", nil) {
 			if f.Severity == pluginpkg.Block {
 				t.Errorf("%s: %s", c.id, f.Text)
 			}
 		}
 		for id, b := range mods {
-			for _, f := range pluginpkg.ScanSource(string(b), true, nil) {
+			for _, f := range pluginpkg.ScanSource(string(b), pluginpkg.EngineModuleFile(id), nil) {
 				if f.Severity == pluginpkg.Block {
 					t.Errorf("%s module %s: %s", c.id, id, f.Text)
 				}

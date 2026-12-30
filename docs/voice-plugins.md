@@ -134,7 +134,11 @@ Rules: use only same-origin URLs under `base` (the CSP blocks the rest); stop
 work when `signal` aborts; do not use storage or cookies (there are none). One
 job runs at a time. After editing a module, update `module.sha256` and `size`:
 `sha256sum module.js` and its byte length. The host refuses a module that does
-not match.
+not match. Before a plugin is installed (and when the registry builds it), the
+review loads the module the way the frame loads it — with `FalcoVoice`
+present — and warns unless the module registers the kind its metadata declares
+with `init` and the `speak`/`transcribe` function that kind needs
+(`internal/pluginrt.CheckModule`).
 
 ## Text preparation (`prepare`, tts)
 

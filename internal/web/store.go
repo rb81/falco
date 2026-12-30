@@ -20,7 +20,7 @@ import (
 type StoreListing interface {
 	Index(ctx context.Context, store *pluginstore.Store, force bool) (*pluginstore.Index, error)
 	DownloadPackage(ctx context.Context, store *pluginstore.Store, pluginID string, entry pluginstore.IndexVersion) ([]byte, error)
-	CheckUpdates(ctx context.Context, store *pluginstore.Store, ps *plugins.Store, load func(ctx context.Context, code string) error) ([]pluginstore.UpdateResult, error)
+	CheckUpdates(ctx context.Context, store *pluginstore.Store, ps *plugins.Store, load func(ctx context.Context, code string) error, loadModule func(ctx context.Context, code, kind string) error) ([]pluginstore.UpdateResult, error)
 }
 
 // storeRoutes registers the plugin store endpoints.
@@ -165,7 +165,7 @@ func (s *Server) refreshStore(w http.ResponseWriter, r *http.Request) {
 	// Install newer listed versions after review; instances that need more
 	// permission wait for the Update review. Failures do not fail the refresh.
 	if s.d.Plugins != nil {
-		_, _ = s.d.StoreClient.CheckUpdates(r.Context(), s.d.Store, s.d.Plugins, s.d.PluginCheck)
+		_, _ = s.d.StoreClient.CheckUpdates(r.Context(), s.d.Store, s.d.Plugins, s.d.PluginCheck, s.d.PluginModuleCheck)
 	}
 	s.getStore(w, r)
 }

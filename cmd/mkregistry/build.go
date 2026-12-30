@@ -207,6 +207,9 @@ func buildCandidate(ctx context.Context, pluginDir, id string) (*versionEntry, [
 		Load: func(ctx context.Context, code string) error {
 			return pluginrt.CheckSource(ctx, eng, code)
 		},
+		LoadModule: func(ctx context.Context, code, kind string) error {
+			return pluginrt.CheckModule(ctx, eng, code, kind)
+		},
 		// The registry publishes official plugins; nothing is "installed"
 		// during a build, so the review sees no existing plugin.
 		Lookup: func(ctx context.Context, id string) (pluginpkg.Existing, error) {
