@@ -238,8 +238,9 @@ func buildCandidate(ctx context.Context, pluginDir, id string) (*versionEntry, [
 }
 
 // sourceNames lists the files of a src/ directory, refusing anything that is
-// not part of a plugin package: only plugin.js, module.js and .html card
-// templates may sit there, and no subdirectories.
+// not part of a plugin package: only plugin.js, module.js, the module-<engine>.js
+// files of a multi-engine voice plugin and .html card templates may sit there,
+// and no subdirectories.
 func sourceNames(srcDir string) ([]string, error) {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
@@ -251,8 +252,8 @@ func sourceNames(srcDir string) ([]string, error) {
 		if e.IsDir() {
 			return nil, fmt.Errorf("src/ may not contain directories (found %s/)", name)
 		}
-		if name != pluginpkg.PluginFile && name != pluginpkg.ModuleFile && !strings.HasSuffix(name, ".html") {
-			return nil, fmt.Errorf("src/ may only contain plugin.js, module.js and card templates (.html); found %s", name)
+		if name != pluginpkg.PluginFile && name != pluginpkg.ModuleFile && !pluginpkg.ValidEngineModuleFile(name) && !strings.HasSuffix(name, ".html") {
+			return nil, fmt.Errorf("src/ may only contain plugin.js, module.js, module-<engine>.js and card templates (.html); found %s", name)
 		}
 		names = append(names, name)
 	}

@@ -117,6 +117,9 @@ func (c *Client) installListed(ctx context.Context, store *Store, ps *plugins.St
 	if pkg.Module != nil {
 		in.Files[pluginpkg.ModuleFile] = pkg.Module
 	}
+	for id, b := range pkg.Modules {
+		in.Files[pluginpkg.EngineModuleFile(id)] = b
+	}
 	for name, b := range pkg.Cards {
 		in.Files[name] = b
 	}

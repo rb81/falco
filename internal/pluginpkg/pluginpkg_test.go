@@ -493,3 +493,101 @@ func TestCardFiles(t *testing.T) {
 		t.Fatal("missing card file not blocked")
 	}
 }
+
+// voiceEnginesHeader builds a multi-engine voice header pinning the given
+// per-engine modules, with the engine setting declared as their enum.
+func voiceEnginesHeader(modA, modB string) string {
+	pin := func(m string) string {
+		sum := sha256.Sum256([]byte(m))
+		return fmt.Sprintf("{ sha256: %x, size: %d }", sum, len(m))
+	}
+	fileSum := sha256.Sum256([]byte("0123456789"))
+	engine := func(id, label, detail, voices, mod, mem, base string) string {
+		return fmt.Sprintf(`    - id: %s
+      label: %s
+      detail: %s
+      version: 1.0.0
+      voices:
+%s      module: %s
+      requirements: { webgpu: none, wasm_threads: false, min_memory_mb: %s }
+      sources:
+        - id: hub
+          base_url: %s
+          licence: MIT
+          version: "1"
+          files:
+            - { path: model.bin, sha256: %x, size: 10 }
+`, id, label, detail, voices, pin(mod), mem, base, fileSum)
+	}
+	return `id: voice
+name: Voice
+version: 1.0.0
+adapter: voice
+purpose: Speak.
+author: Maker
+published: "2026-01-31"
+permissions:
+  helpers: [log]
+settings:
+  - name: engine
+    label: Engine
+    type: enum
+    options: [alpha, beta]
+voice:
+  kind: tts
+  runtime: browser
+  engine_setting: engine
+  engines:
+` + engine("alpha", "Alpha", "Best sound", "        - { id: one, label: One, gender: female, language: en-US }\n", modA, "512", "https://models.example.com/a/") +
+		engine("beta", "Beta", "Quick start", "        - { id: two, label: Two, gender: male, language: en-US }\n", modB, "256", "https://models.example.com/b/")
+}
+
+// TestInspectVoiceEngineModules checks the per-engine module files of a
+// multi-engine voice package: collected by Open, pinned and load-checked by
+// Inspect, and refused in every wrong shape.
+func TestInspectVoiceEngineModules(t *testing.T) {
+	modA, modB := "export const a = 1;", "export const b = 2;"
+	head := voiceEnginesHeader(modA, modB)
+	zipWith := func(head string, files ...string) *Package {
+		all := append([]string{"plugin.js", source(head, "")}, files...)
+		p, err := Open(makeZip(t, all...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// Both engine modules present and matching: Open collects them by engine
+	// id and the review passes.
+	p := zipWith(head, "module-alpha.js", modA, "module-beta.js", modB)
+	if len(p.Modules) != 2 || string(p.Modules["alpha"]) != modA || string(p.Modules["beta"]) != modB {
+		t.Fatalf("engine modules not collected: %+v", p.Modules)
+	}
+	if r := inspect(t, p, nil); r.Blocked {
+		t.Fatalf("matching engine modules must pass: %+v", r.Findings)
+	}
+	// A missing engine module blocks.
+	if r := inspect(t, zipWith(head, "module-alpha.js", modA), nil); !has(r, Block, "needs its module-beta.js") {
+		t.Fatalf("missing engine module: %+v", r.Findings)
+	}
+	// A pin mismatch blocks.
+	if r := inspect(t, zipWith(head, "module-alpha.js", modA, "module-beta.js", "export const b = 3;"), nil); !has(r, Block, "does not match") {
+		t.Fatalf("engine pin mismatch: %+v", r.Findings)
+	}
+	// A module file for an engine the metadata does not list blocks.
+	if r := inspect(t, zipWith(head, "module-alpha.js", modA, "module-beta.js", modB, "module-gamma.js", modA), nil); !has(r, Block, "does not list") {
+		t.Fatalf("unknown engine module: %+v", r.Findings)
+	}
+	// A flat module.js on a multi-engine plugin blocks.
+	if r := inspect(t, zipWith(head, "module.js", modA, "module-alpha.js", modA, "module-beta.js", modB), nil); !has(r, Block, "not a module.js") {
+		t.Fatalf("flat module on multi-engine plugin: %+v", r.Findings)
+	}
+	// Per-engine modules on a flat plugin block.
+	flat := zipWith(voiceHeader(modA), "module-alpha.js", modA)
+	if r := inspect(t, flat, nil); !has(r, Block, "not per-engine modules") {
+		t.Fatalf("engine modules on flat plugin: %+v", r.Findings)
+	}
+	// A file name that is not a valid engine module name is refused by Open.
+	if _, err := Open(makeZip(t, "plugin.js", source(head, ""), "module-Alpha.js", modA)); err == nil {
+		t.Error("invalid engine module file name accepted")
+	}
+}

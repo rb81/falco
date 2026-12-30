@@ -97,6 +97,9 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 	if p.Module != nil {
 		r.Files = append(r.Files, FileInfo{ModuleFile, len(p.Module)})
 	}
+	for _, id := range sortedNames(p.Modules) {
+		r.Files = append(r.Files, FileInfo{EngineModuleFile(id), len(p.Modules[id])})
+	}
 	for _, name := range sortedNames(p.Cards) {
 		r.Files = append(r.Files, FileInfo{name, len(p.Cards[name])})
 	}
@@ -158,6 +161,9 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 	if p.Module != nil {
 		r.Findings = append(r.Findings, ScanSource(string(p.Module), true, hosts)...)
 	}
+	for _, id := range sortedNames(p.Modules) {
+		r.Findings = append(r.Findings, ScanSource(string(p.Modules[id]), true, hosts)...)
+	}
 	sortFindings(r.Findings)
 	for _, f := range r.Findings {
 		if f.Severity == Block {
@@ -168,31 +174,63 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 }
 
 // checkVoice applies the rules for voice plugins: a browser plugin must carry
-// the module its metadata pins, and no other plugin may carry one.
+// the module its metadata pins — module.js for a flat plugin, one
+// module-<engine>.js per engine for a multi-engine one — and no other plugin
+// may carry one.
 func checkVoice(ctx context.Context, p *Package, r *Review, add func(string, string, ...any), env Env) {
 	v := p.Meta.Voice
 	browser := v != nil && v.Runtime == "browser"
-	switch {
-	case browser && p.Module == nil:
-		add(Block, "A browser voice plugin needs a %s, and the zip has none.", ModuleFile)
-	case !browser && p.Module != nil:
-		add(Block, "Only a browser voice plugin may carry a %s.", ModuleFile)
-	case browser:
-		sum := sha256.Sum256(p.Module)
-		if int64(len(p.Module)) != v.Module.Size || hex.EncodeToString(sum[:]) != v.Module.SHA256 {
-			add(Block, "%s does not match the size and SHA-256 the metadata pins, so it is not the module the author described.", ModuleFile)
+	engines := v != nil && len(v.Engines) > 0
+	// checkModule verifies one module file against the pin its metadata declares.
+	checkModule := func(name string, b []byte, pin pluginmeta.VoiceFile) {
+		sum := sha256.Sum256(b)
+		if int64(len(b)) != pin.Size || hex.EncodeToString(sum[:]) != pin.SHA256 {
+			add(Block, "%s does not match the size and SHA-256 the metadata pins, so it is not the module the author described.", name)
 		}
 		if env.Load != nil {
-			if err := env.Load(ctx, string(p.Module)); err != nil {
-				add(Warn, "%s could not be checked as JavaScript here: %s", ModuleFile, strings.TrimPrefix(err.Error(), "pluginrt: the plugin does not load: "))
+			if err := env.Load(ctx, string(b)); err != nil {
+				add(Warn, "%s could not be checked as JavaScript here: %s", name, strings.TrimPrefix(err.Error(), "pluginrt: the plugin does not load: "))
 			}
 		}
+	}
+	switch {
+	case browser && engines && p.Module != nil:
+		add(Block, "A multi-engine voice plugin carries one module-<engine>.js per engine, not a %s.", ModuleFile)
+	case browser && engines:
+		for _, e := range v.Engines {
+			name := EngineModuleFile(e.ID)
+			b, ok := p.Modules[e.ID]
+			if !ok {
+				add(Block, "The engine %q needs its %s, and the zip has none.", e.ID, name)
+				continue
+			}
+			checkModule(name, b, e.Module)
+		}
+		for id := range p.Modules {
+			if v.Engine(id) == nil {
+				add(Block, "%s names an engine the metadata does not list.", EngineModuleFile(id))
+			}
+		}
+	case browser && p.Module == nil && len(p.Modules) > 0:
+		add(Block, "A single-engine voice plugin carries a %s, not per-engine modules.", ModuleFile)
+	case browser && p.Module == nil:
+		add(Block, "A browser voice plugin needs a %s, and the zip has none.", ModuleFile)
+	case !browser && (p.Module != nil || len(p.Modules) > 0):
+		add(Block, "Only a browser voice plugin may carry a browser module.")
+	case browser:
+		checkModule(ModuleFile, p.Module, v.Module)
+	}
+	if browser {
 		r.Permissions = append(r.Permissions, Row{"browser", "Runs a module in your browser, in a sandboxed frame that cannot reach the page, your data or the network.", "low"})
 	}
 	if v == nil {
 		return
 	}
-	for _, s := range v.Sources {
+	sources := v.Sources
+	for _, e := range v.Engines {
+		sources = append(sources, e.Sources...)
+	}
+	for _, s := range sources {
 		if u, err := url.Parse(s.BaseURL); err == nil {
 			detail := "Downloads model files from " + u.Host
 			if len(s.RedirectHosts) > 0 {
@@ -373,7 +411,11 @@ func declaredHosts(m *pluginmeta.Metadata) func(string) bool {
 		}
 	}
 	if m.Voice != nil {
-		for _, s := range m.Voice.Sources {
+		sources := m.Voice.Sources
+		for _, e := range m.Voice.Engines {
+			sources = append(sources, e.Sources...)
+		}
+		for _, s := range sources {
 			addURL(s.BaseURL)
 			for _, h := range s.RedirectHosts {
 				if rest, ok := strings.CutPrefix(strings.ToLower(h), "*."); ok {

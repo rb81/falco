@@ -8,9 +8,10 @@ this page describes the repository layout and what the build guarantees.
 ## Layout
 
 - `plugins/<id>/src/` — the plugin source: `plugin.js` with its YAML front
-  matter, optionally `module.js` (browser voice plugins) and `.html` card
-  templates. This is the only hand-edited code; the directory name must equal
-  the front matter `id`.
+  matter, optionally `module.js` (flat browser voice plugins),
+  `module-<engine>.js` (one per engine of a multi-engine voice plugin) and
+  `.html` card templates. This is the only hand-edited code; the directory
+  name must equal the front matter `id`.
 - `plugins/<id>/README.md` — the public description of the plugin.
 - `plugins/<id>/versions/<version>/` — generated and immutable once
   published: `plugin.zip`, `plugin.yaml` and a `src/` snapshot for viewing.

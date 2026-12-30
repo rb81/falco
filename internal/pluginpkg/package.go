@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"strings"
 
 	"falco/internal/cards"
@@ -27,11 +28,31 @@ import (
 const (
 	// MaxZipBytes bounds the uploaded zip.
 	MaxZipBytes = 8 << 20
-	// PluginFile and ModuleFile are the only names a package may contain.
+	// PluginFile and ModuleFile are the names a flat package may contain;
+	// a multi-engine voice plugin carries one module-<engine>.js per engine.
 	PluginFile = "plugin.js"
 	ModuleFile = "module.js"
 	maxEntries = 16
 )
+
+// engineModulePattern matches the package file name of one engine's module:
+// module-<engine>.js, with the engine id in the shape voice engine ids take.
+var engineModulePattern = regexp.MustCompile(`^module-([a-z0-9][a-z0-9_-]{0,63})\.js$`)
+
+// EngineModuleFile returns the package file name of one engine's module.
+func EngineModuleFile(engineID string) string { return "module-" + engineID + ".js" }
+
+// ValidEngineModuleFile reports whether name is a module-<engine>.js file name.
+func ValidEngineModuleFile(name string) bool { return engineModulePattern.MatchString(name) }
+
+// engineModuleName extracts the engine id from a module-<engine>.js name.
+func engineModuleName(name string) (string, bool) {
+	m := engineModulePattern.FindStringSubmatch(name)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
 
 // ErrPackage means the upload is not a usable plugin package. Its text is
 // meant for the user and never repeats file contents.
@@ -43,6 +64,9 @@ type Package struct {
 	Source string
 	// Module is module.js, or nil.
 	Module []byte
+	// Modules holds the module-<engine>.js files of a multi-engine voice
+	// plugin, by engine id; flat packages leave it nil.
+	Modules map[string][]byte
 	// Cards holds the card template files (.html) by name; see docs/cards.md.
 	Cards map[string][]byte
 	// Meta is the parsed metadata of plugin.js.
@@ -58,11 +82,12 @@ func bad(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrPackage, fmt.Sprintf(format, args...))
 }
 
-// Open reads a zip held in memory. It accepts plugin.js and module.js, either
-// at the top or inside one folder that holds everything. It refuses anything
-// else: other files, nested folders, links, duplicate names, unsafe names and
-// files that expand beyond their limits. The metadata must parse; the checks
-// that need the rest of the system happen in Inspect.
+// Open reads a zip held in memory. It accepts plugin.js, module.js and the
+// module-<engine>.js files of a multi-engine voice plugin, either at the top
+// or inside one folder that holds everything. It refuses anything else: other
+// files, nested folders, links, duplicate names, unsafe names and files that
+// expand beyond their limits. The metadata must parse; the checks that need
+// the rest of the system happen in Inspect.
 func Open(data []byte) (*Package, error) {
 	if len(data) > MaxZipBytes {
 		return nil, bad("the file is larger than %d MiB", MaxZipBytes>>20)
@@ -79,19 +104,21 @@ func Open(data []byte) (*Package, error) {
 		return nil, err
 	}
 	files := map[string][]byte{}
+	var engineModules map[string][]byte
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || junk(strings.TrimSuffix(f.Name, "/")) {
 			continue
 		}
 		name := strings.TrimPrefix(f.Name, prefix)
 		limit := int64(pluginmeta.MaxPluginBytes)
-		switch name {
-		case PluginFile:
-		case ModuleFile:
+		engineID, isEngineModule := engineModuleName(name)
+		switch {
+		case name == PluginFile:
+		case name == ModuleFile || isEngineModule:
 			limit = pluginmeta.MaxVoiceModuleBytes
 		default:
 			if !pluginmeta.ValidCardFile(name) {
-				return nil, bad("the zip holds an unexpected file; only %s, %s and card templates (.html) are allowed", PluginFile, ModuleFile)
+				return nil, bad("the zip holds an unexpected file; only %s, %s, module-<engine>.js and card templates (.html) are allowed", PluginFile, ModuleFile)
 			}
 			limit = cards.MaxTemplateBytes
 		}
@@ -106,6 +133,12 @@ func Open(data []byte) (*Package, error) {
 			return nil, err
 		}
 		files[name] = b
+		if isEngineModule {
+			if engineModules == nil {
+				engineModules = map[string][]byte{}
+			}
+			engineModules[engineID] = b
+		}
 	}
 	src, ok := files[PluginFile]
 	if !ok {
@@ -118,13 +151,16 @@ func Open(data []byte) (*Package, error) {
 	if err != nil {
 		return nil, bad("%s: %v", PluginFile, strings.TrimPrefix(err.Error(), "plugin: "))
 	}
-	p := &Package{Source: string(src), Module: files[ModuleFile], Meta: meta, Digest: sha256.Sum256(src), ZipSize: len(data)}
+	p := &Package{Source: string(src), Module: files[ModuleFile], Modules: engineModules, Meta: meta, Digest: sha256.Sum256(src), ZipSize: len(data)}
 	declared := map[string]bool{}
 	for _, f := range meta.CardFiles() {
 		declared[f] = true
 	}
 	for name, b := range files {
 		if name == PluginFile || name == ModuleFile {
+			continue
+		}
+		if _, isEngine := engineModuleName(name); isEngine {
 			continue
 		}
 		if !declared[name] {
