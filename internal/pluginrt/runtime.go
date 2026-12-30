@@ -30,6 +30,11 @@ type dispatcherContextKey struct{}
 // only a small piece is kept (compare check.go and writeHostError).
 const maxGuestErrorBytes = 512
 
+// reactorOutputSlack is how far the reactor's own output cap sits above the
+// MaxOutputBytes the host enforces, so oversized results reach the host's
+// length check instead of being reported by the reactor as a forgeable text.
+const reactorOutputSlack = 1 << 20
+
 // WazeroConfig configures the shared compiled QuickJS/WASI runtime.
 type WazeroConfig struct {
 	// MemoryPages sets the hard linear WASM memory cap per module instance (64 KiB/page).
@@ -174,13 +179,23 @@ func (e *WazeroEngine) Call(ctx context.Context, call Call) (Response, error) {
 	defer freeGuestPtr(mod, outMetaPtr)
 
 	deadlineMs := float64(time.Now().Add(limits.Timeout).UTC().UnixMilli())
+	// The reactor's own output cap sits one slack above the limit the host
+	// enforces, so an oversized result or error message reaches the host's
+	// length check below (outLen > MaxOutputBytes) and is refused there,
+	// host-side, instead of arriving as an error text — a channel the guest
+	// can forge byte-for-byte. The WASM memory cap stays the backstop for
+	// anything larger than the slack.
+	reactorCap := limits.MaxOutputBytes + reactorOutputSlack
+	if reactorCap > e.maxWASMBytes || reactorCap < limits.MaxOutputBytes {
+		reactorCap = e.maxWASMBytes
+	}
 	results, err := mod.ExportedFunction("falco_run").Call(
 		execCtx,
 		uint64(codePtr), uint64(len(call.Code)),
 		uint64(opPtr), uint64(len(call.Operation)),
 		uint64(reqPtr), uint64(len(reqBytes)),
 		api.EncodeF64(deadlineMs),
-		uint64(limits.JSMemoryBytes), uint64(limits.JSStackBytes), uint64(limits.MaxOutputBytes),
+		uint64(limits.JSMemoryBytes), uint64(limits.JSStackBytes), uint64(reactorCap),
 		boolUint64(call.FileOperation != nil),
 		uint64(outMetaPtr), uint64(outMetaPtr+4),
 	)
@@ -232,26 +247,19 @@ func (e *WazeroEngine) Call(ctx context.Context, call Call) (Response, error) {
 	if rc > 0 {
 		registry.Cancel(requestID)
 		msg := strings.TrimSpace(string(outBytes))
-		// Match the error kind on the full message, but keep only a bounded
-		// piece of the plugin's text in the Go error itself.
+		// Keep only a bounded piece of the plugin's text in the Go error
+		// itself. The kind comes only from an error the host handed to the
+		// guest during this call: the guest forges any text it likes,
+		// including the sentinel messages and the engine's own limit texts,
+		// so an unmatched message is a plain plugin error.
 		short := truncateGuestMessage(msg, maxGuestErrorBytes)
-		switch {
-		case strings.Contains(msg, "out of memory"):
-			return Response{}, fmt.Errorf("%w: %s", ErrMemoryLimit, short)
-		case strings.Contains(msg, "output exceeds size limit"):
-			return Response{}, fmt.Errorf("%w: %s", ErrOutputLimit, short)
-		case strings.Contains(msg, ErrPermissionDenied.Error()):
-			return Response{}, fmt.Errorf("%w: %s", ErrPermissionDenied, short)
-		case strings.Contains(msg, ErrHelperLimit.Error()):
-			return Response{}, fmt.Errorf("%w: %s", ErrHelperLimit, short)
-		case strings.Contains(msg, ErrOutputLimit.Error()):
-			return Response{}, fmt.Errorf("%w: %s", ErrOutputLimit, short)
-		default:
-			if short == "" {
-				short = "plugin execution failed"
-			}
-			return Response{}, fmt.Errorf("%w: %s", ErrPluginError, short)
+		if kind := dispatcher.catchableKind(msg); kind != nil {
+			return Response{}, fmt.Errorf("%w: %s", kind, short)
 		}
+		if short == "" {
+			short = "plugin execution failed"
+		}
+		return Response{}, fmt.Errorf("%w: %s", ErrPluginError, short)
 	}
 
 	if len(outBytes) == 0 || !utf8.Valid(outBytes) || !json.Valid(outBytes) {
@@ -419,6 +427,7 @@ func installFalcoHost(ctx context.Context, rt wazero.Runtime) error {
 			return -1
 		}
 		if catchable != "" {
+			d.recordCatchable(catchable)
 			writeHostError(ctx, mod, catchable, respPtrOut, respLenOut)
 			return 1
 		}
@@ -442,9 +451,7 @@ func writeHostError(ctx context.Context, mod api.Module, msg string, ptrOut, len
 	if msg == "" {
 		return
 	}
-	if len(msg) > 4096 {
-		msg = msg[:4096]
-	}
+	msg = truncateGuestMessage(msg, 4096)
 	ptr, err := writeGuestBytes(ctx, mod, []byte(msg))
 	if err != nil {
 		return

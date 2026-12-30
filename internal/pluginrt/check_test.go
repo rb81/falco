@@ -67,3 +67,49 @@ func TestCheckModule(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckSourceRefusesForgedLoadSuccess verifies the load check no longer
+// trusts error text: a plugin that throws the old "missing operation" sentence
+// at load time fails, and one that collides with the reserved check operation
+// name fails closed as a duplicate export.
+func TestCheckSourceRefusesForgedLoadSuccess(t *testing.T) {
+	eng := newTestEngine(t)
+	ctx := context.Background()
+	for name, code := range map[string]string{
+		"forged missing-operation text": `throw new Error("plugin operation is missing or not a function");`,
+		"reserved name collision":       `export function falco_load_check() { return { ok: true }; }`,
+	} {
+		if err := CheckSource(ctx, eng, code); !errors.Is(err, ErrNotLoadable) {
+			t.Errorf("%s: got %v, want ErrNotLoadable", name, err)
+		}
+	}
+	// A clean plugin still passes through the postlude operation.
+	if err := CheckSource(ctx, eng, "export default { async run() { return 1; } };"); err != nil {
+		t.Errorf("clean plugin refused: %v", err)
+	}
+}
+
+// TestCheckModuleRefusesForgedRegistration verifies the module check cannot be
+// fooled by writing the registration flag directly or replacing FalcoVoice:
+// both globals are installed non-writable, so the module can only register
+// through the function the frame offers too.
+func TestCheckModuleRefusesForgedRegistration(t *testing.T) {
+	eng := newTestEngine(t)
+	ctx := context.Background()
+	for name, code := range map[string]string{
+		"direct flag write": `globalThis.__falcoModuleCheckRegistered = {
+  kind: "tts", async init() {}, async speak() {},
+};`,
+		"replace FalcoVoice": `globalThis.FalcoVoice = { register(m) { globalThis.__falcoModuleCheckRegistered = m; } };
+FalcoVoice.register({ kind: "tts", async init() {}, async speak() {} });`,
+	} {
+		if err := CheckModule(ctx, eng, code, "tts"); !errors.Is(err, ErrNotLoadable) {
+			t.Errorf("%s: got %v, want ErrNotLoadable", name, err)
+		}
+	}
+	// Registering through the offered function still works.
+	tts := `FalcoVoice.register({ kind: "tts", async init({ base }) {}, async speak({ text }) {} });`
+	if err := CheckModule(ctx, eng, tts, "tts"); err != nil {
+		t.Errorf("honest registration refused: %v", err)
+	}
+}

@@ -33,8 +33,12 @@ calls.
 - **Bounded error text:** when a call fails, only the first 512 bytes of the
   plugin-supplied message (cut on a UTF-8 boundary) are copied into the Go
   error, so a hostile plugin cannot bloat logs or results with a
-  multi-megabyte error string. The error kind is still matched against the
-  full message.
+  multi-megabyte error string. The error **kind** comes only from errors the
+  host itself issued during the call (a denied helper, a limit the host
+  enforced): the guest forges any text it likes, including the sentinel
+  messages and the engine's own limit texts, so a returned message that
+  matches nothing the host issued is always a plain plugin error. Oversized
+  results are refused by the host's own length check, not by an error text.
 
 ## Helpers and credentials
 

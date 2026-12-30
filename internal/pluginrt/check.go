@@ -18,35 +18,87 @@ const CheckTimeout = 3 * time.Second
 // when it loads. The error text says why, without echoing any plugin data.
 var ErrNotLoadable = errors.New("pluginrt: the plugin does not load")
 
+// missingOperationText is the sentence the reactor returns when the code
+// loaded cleanly but the asked operation does not exist. Matching it only
+// decides whether the second probe runs; a pass always requires a real call
+// result (rc == 0), which needs the module to have evaluated without
+// throwing — something a load-time thrower cannot forge.
+const missingOperationText = "plugin operation is missing or not a function"
+
+// loadCheckPostlude is appended to the plugin's code for the first probe. It
+// exports the operation that probe asks for, which the reactor dispatches for
+// plugins that use named exports. A plugin that throws while loading never
+// reaches the postlude, and one that exports the same name fails to evaluate
+// (duplicate export), so both fail the check. The name is reserved for the
+// check.
+const loadCheckPostlude = `
+export function falco_load_check() { return { ok: true }; }
+`
+
 // CheckSource loads code inside the same locked-down runtime that runs plugins
-// and asks for an operation that does not exist. A plugin that loads cleanly
-// answers "missing operation", which is success here. Syntax errors, failures
-// while loading and loops that never end are reported as ErrNotLoadable. The
-// plugin gets no permissions, so loading it can reach nothing.
+// and proves the load with a real operation call, never with an error text.
+// The first probe appends a postlude exporting the check operation (plugins
+// with named exports answer it); the second asks the default export for an
+// inherited property every object has (plugins with a default export ignore
+// named exports, so the first probe cannot see the postlude there). Syntax
+// errors, failures while loading and loops that never end are reported as
+// ErrNotLoadable. The plugin gets no permissions, so loading it can reach
+// nothing.
 func CheckSource(ctx context.Context, eng Engine, code string) error {
+	err := callLoadProbe(ctx, eng, code+loadCheckPostlude, "falco_load_check")
+	if err == nil {
+		return nil
+	}
+	if !isMissingOperation(err) {
+		return notLoadable(err)
+	}
+	err = callLoadProbe(ctx, eng, code, "toString")
+	if err == nil {
+		return nil
+	}
+	return notLoadable(err)
+}
+
+// callLoadProbe runs one load probe: the code with the given operation.
+func callLoadProbe(ctx context.Context, eng Engine, code, operation string) error {
 	_, err := eng.Call(ctx, Call{
 		PluginID: "load-check", InstanceID: "load-check", Code: code,
-		Operation: "falco_load_check", Request: map[string]any{},
+		Operation: operation, Request: map[string]any{},
 		Limits: Limits{Timeout: CheckTimeout},
 	})
+	return err
+}
+
+// isMissingOperation reports whether the probe failed because the operation
+// does not exist on a cleanly loaded module, rather than because loading
+// failed. The text match only selects the second probe; it never passes one.
+func isMissingOperation(err error) bool {
+	if !errors.Is(err, ErrPluginError) {
+		return false
+	}
+	msg := strings.TrimPrefix(err.Error(), ErrPluginError.Error()+": ")
+	return strings.Contains(msg, missingOperationText)
+}
+
+// notLoadable maps a probe failure to ErrNotLoadable with a short reason.
+func notLoadable(err error) error {
 	switch {
-	case err == nil:
-		return nil
 	case errors.Is(err, ErrTimeout):
 		return fmt.Errorf("%w: it did not finish loading within %s", ErrNotLoadable, CheckTimeout)
 	case errors.Is(err, ErrMemoryLimit):
 		return fmt.Errorf("%w: it needs more memory than a plugin may use", ErrNotLoadable)
 	case errors.Is(err, ErrPluginError):
 		msg := strings.TrimPrefix(err.Error(), ErrPluginError.Error()+": ")
-		if strings.Contains(msg, "plugin operation is missing or not a function") {
-			return nil
-		}
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
 		return fmt.Errorf("%w: %s", ErrNotLoadable, msg)
-	default:
+	case errors.Is(err, ErrInvalidCall):
 		return err
+	default:
+		// A limit the host enforced while loading (for example the event cap)
+		// still means the plugin does not load cleanly.
+		return fmt.Errorf("%w: %v", ErrNotLoadable, err)
 	}
 }
 
@@ -55,10 +107,23 @@ func CheckSource(ctx context.Context, eng Engine, code string) error {
 // sandbox, so the prelude shapes the sandbox like the frame's load
 // environment: it provides the one global the frame gives a module at load
 // time (FalcoVoice with its register function) and records what the module
-// registers, so the check operation can inspect it.
-const moduleCheckPrelude = `globalThis.FalcoVoice = {
-  register(m) { globalThis.__falcoModuleCheckRegistered = m; },
-};
+// registers, so the check operation can inspect it. Both globals are installed
+// non-writable and non-configurable and the recording stays in a closure, so
+// the module under check cannot forge a registration by writing the flag
+// itself or replacing FalcoVoice; it can only use register, which is what the
+// frame offers too.
+const moduleCheckPrelude = `(() => {
+  let registered = null;
+  Object.defineProperty(globalThis, "__falcoModuleCheckRegistered", {
+    get() { return registered; },
+    configurable: false,
+  });
+  Object.defineProperty(globalThis, "FalcoVoice", {
+    value: Object.freeze({ register(m) { registered = m; } }),
+    writable: false,
+    configurable: false,
+  });
+})();
 `
 
 // moduleCheckPostlude is evaluated after a voice module's code during
@@ -108,7 +173,9 @@ func CheckModule(ctx context.Context, eng Engine, code, kind string) error {
 			msg = msg[:200]
 		}
 		return fmt.Errorf("%w: %s", ErrNotLoadable, msg)
-	default:
+	case errors.Is(err, ErrInvalidCall):
 		return err
+	default:
+		return fmt.Errorf("%w: %v", ErrNotLoadable, err)
 	}
 }

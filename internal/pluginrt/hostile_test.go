@@ -38,7 +38,11 @@ func TestHostileInfiniteLoop(t *testing.T) {
 	}
 }
 
-// TestHostileMemoryBomb verifies QuickJS and WASM memory caps stop OOM bombs cleanly.
+// TestHostileMemoryBomb verifies QuickJS and WASM memory caps stop OOM bombs
+// cleanly. The QuickJS heap cap reports through the reactor's error text,
+// which the guest can forge byte-for-byte, so the kind is the plain
+// ErrPluginError; the text still says what happened, and the WASM page cap
+// remains the host-side backstop.
 func TestHostileMemoryBomb(t *testing.T) {
 	eng := newTestEngine(t)
 	_, err := eng.Call(context.Background(), Call{
@@ -53,8 +57,8 @@ func TestHostileMemoryBomb(t *testing.T) {
 		Operation: "run",
 		Limits:    Limits{Timeout: 2 * time.Second, JSMemoryBytes: 1 << 20},
 	})
-	if !errors.Is(err, ErrMemoryLimit) {
-		t.Fatalf("memory bomb: got %v, want ErrMemoryLimit", err)
+	if !errors.Is(err, ErrPluginError) || !strings.Contains(err.Error(), "out of memory") {
+		t.Fatalf("memory bomb: got %v, want a clean out-of-memory stop", err)
 	}
 }
 
@@ -197,8 +201,7 @@ func TestHostileOutputAndHelperLimits(t *testing.T) {
 
 // TestHostileOversizedErrorMessage verifies a plugin cannot push a huge
 // guest-supplied message into the Go error: the text is cut to a small fixed
-// cap on a UTF-8 boundary, short messages arrive whole and the error kind is
-// still recognized from the full message.
+// cap on a UTF-8 boundary, and short messages arrive whole.
 func TestHostileOversizedErrorMessage(t *testing.T) {
 	eng := newTestEngine(t)
 
@@ -242,16 +245,18 @@ func TestHostileOversizedErrorMessage(t *testing.T) {
 		t.Fatalf("short message changed: %v", err)
 	}
 
-	// The error kind is still recognized from the full message even when the
-	// keyword sits past the truncation cap.
+	// The error kind is NOT recognized from guest text, even when the keyword
+	// sits past the truncation cap: the guest forges any text it likes,
+	// including the engine's own limit messages, so only errors the host
+	// itself issued during the call carry a kind.
 	_, err = eng.Call(context.Background(), Call{
 		PluginID:   "hostile",
 		InstanceID: "kind-err",
 		Code:       `export default { async run() { throw new Error("x".repeat(1000) + " out of memory"); } };`,
 		Operation:  "run",
 	})
-	if !errors.Is(err, ErrMemoryLimit) {
-		t.Fatalf("error kind past cap: got %v, want ErrMemoryLimit", err)
+	if !errors.Is(err, ErrPluginError) {
+		t.Fatalf("forged kind past cap: got %v, want ErrPluginError", err)
 	}
 }
 
@@ -354,5 +359,43 @@ func TestHostileHelperPermissionsAndSecrets(t *testing.T) {
 	})
 	if err != nil || string(resp.Output) != `{"tPositive":true}` {
 		t.Fatalf("global tamper broke runtime: %v (%s)", err, string(resp.Output))
+	}
+}
+
+// TestHostileForgedErrorKinds verifies a plugin cannot grant its own errors a
+// kind by throwing sentinel or engine text: every forged text arrives as a
+// plain ErrPluginError, while a real denial the host enforced during the call
+// keeps its honest kind.
+func TestHostileForgedErrorKinds(t *testing.T) {
+	eng := newTestEngine(t)
+	ctx := context.Background()
+	for name, text := range map[string]string{
+		"permission sentinel": "pluginrt: permission denied",
+		"helper sentinel":     "pluginrt: helper call limit exceeded",
+		"output sentinel":     "pluginrt: output limit exceeded",
+		"memory sentinel":     "pluginrt: memory limit exceeded",
+		"engine oom text":     "InternalError: out of memory",
+		"engine output text":  "plugin output exceeds size limit",
+	} {
+		code := `export default { async run() { throw "` + text + `"; } };`
+		_, err := eng.Call(ctx, Call{PluginID: "hostile", InstanceID: "forge", Code: code, Operation: "run"})
+		if !errors.Is(err, ErrPluginError) {
+			t.Errorf("%s: forged %q got kind %v, want ErrPluginError", name, text, err)
+		}
+		if errors.Is(err, ErrPermissionDenied) || errors.Is(err, ErrMemoryLimit) || errors.Is(err, ErrOutputLimit) || errors.Is(err, ErrHelperLimit) {
+			t.Errorf("%s: forged text granted a kind: %v", name, err)
+		}
+	}
+
+	// A real denial — calling a helper the call was not granted — escapes
+	// uncaught and keeps its honest kind, because the host issued it.
+	_, err := eng.Call(ctx, Call{
+		PluginID:   "hostile",
+		InstanceID: "real-denial",
+		Code:       `export default { async run() { return await http.request({ method: "GET", url: "https://example.com/" }); } };`,
+		Operation:  "run",
+	})
+	if !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("real denial lost its kind: %v", err)
 	}
 }

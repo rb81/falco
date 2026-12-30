@@ -159,6 +159,11 @@ type callDispatcher struct {
 	socketBytes       int
 	dialer            SocketDialer
 	fatalErr          error
+	// catchables holds the exact messages the host handed to the guest as
+	// catchable errors during this call. A returned error kind may only come
+	// from one of these: the guest forges any text it likes, so a message
+	// matching nothing the host issued is a plain plugin error.
+	catchables []string
 }
 
 func newCallDispatcher(ctx context.Context, call Call, limits Limits) (*callDispatcher, error) {
@@ -265,6 +270,47 @@ func (d *callDispatcher) fatal() error {
 		return err
 	}
 	return d.ctx.Err()
+}
+
+// recordCatchable remembers one message the host handed to the guest as a
+// catchable error, so the call's returned error kind can be tied to something
+// the host actually enforced. The slice stays small: helper calls are capped.
+func (d *callDispatcher) recordCatchable(msg string) {
+	if msg == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.catchables) < 64 {
+		d.catchables = append(d.catchables, msg)
+	}
+}
+
+// catchableKind returns the error kind of a host-issued catchable message
+// contained in the guest's error text, or nil when the text matches nothing
+// the host issued during this call. Matching runs over the recorded messages
+// only, so a plugin cannot forge a kind by throwing sentinel text itself.
+func (d *callDispatcher) catchableKind(guestMsg string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, m := range d.catchables {
+		if !strings.Contains(guestMsg, m) {
+			continue
+		}
+		switch {
+		case strings.Contains(m, ErrPermissionDenied.Error()):
+			return ErrPermissionDenied
+		case strings.Contains(m, ErrOutputLimit.Error()):
+			return ErrOutputLimit
+		case strings.Contains(m, ErrHelperLimit.Error()):
+			return ErrHelperLimit
+		case strings.Contains(m, ErrMemoryLimit.Error()):
+			return ErrMemoryLimit
+		default:
+			return ErrPluginError
+		}
+	}
+	return nil
 }
 
 // dispatch routes one helper call from the guest after checking permissions and bounds.
