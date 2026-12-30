@@ -451,3 +451,46 @@ permissions:
 		t.Fatalf("feature plugin with a defaulted setting: %v", err)
 	}
 }
+
+// TestDeclarationAdditions checks that every capability declaration a new
+// version adds or changes is reported, and that removals are not.
+func TestDeclarationAdditions(t *testing.T) {
+	base := Metadata{Adapter: "channel"}
+	inboundRO := Metadata{Adapter: "channel", Inbound: &Inbound{ReceiveOnly: true}}
+	cases := []struct {
+		name    string
+		old     Metadata
+		next    Metadata
+		want    string
+		notWant bool
+	}{
+		{name: "unchanged", old: base, next: base, notWant: true},
+		{name: "inbound added", old: base, next: Metadata{Adapter: "channel", Inbound: &Inbound{Scale: []string{"malicious"}}}, want: "receive incoming messages"},
+		{name: "inbound changed", old: inboundRO, next: Metadata{Adapter: "channel", Inbound: &Inbound{ReceiveOnly: false}}, want: "receive incoming messages"},
+		{name: "inbound removed", old: inboundRO, next: base, notWant: true},
+		{name: "action added", old: base, next: Metadata{Adapter: "channel", Actions: []Action{{Name: "send", Class: "write"}}}, want: "use the send tool"},
+		{name: "action changed", old: Metadata{Adapter: "channel", Actions: []Action{{Name: "send", Class: "read"}}}, next: Metadata{Adapter: "channel", Actions: []Action{{Name: "send", Class: "write"}}}, want: "change the send tool"},
+		{name: "action removed", old: Metadata{Adapter: "channel", Actions: []Action{{Name: "send"}}}, next: base, notWant: true},
+		{name: "replies added", old: base, next: Metadata{Adapter: "channel", Replies: true}, want: "send replies in a conversation"},
+		{name: "identifier added", old: base, next: Metadata{Adapter: "channel", Identifiers: []string{"email"}}, want: "read the email contact identifiers"},
+		{name: "identifier kept", old: Metadata{Adapter: "channel", Identifiers: []string{"email"}}, next: Metadata{Adapter: "channel", Identifiers: []string{"email"}}, notWant: true},
+		{name: "sender setting added", old: base, next: Metadata{Adapter: "channel", SenderSetting: "from"}, want: "send from the address in the setting from"},
+		{name: "reference models added", old: Metadata{Adapter: "inference"}, next: Metadata{Adapter: "inference", ReferenceModels: true}, want: "fetch a public model list"},
+		{name: "card added", old: base, next: Metadata{Adapter: "channel", Cards: []CardTemplate{{Name: "agenda", File: "agenda.html"}}}, want: "show a new card agenda"},
+		{name: "card kept", old: Metadata{Adapter: "channel", Cards: []CardTemplate{{Name: "agenda", File: "agenda.html"}}}, next: Metadata{Adapter: "channel", Cards: []CardTemplate{{Name: "agenda", File: "agenda.html"}}}, notWant: true},
+		{name: "voice disclosure changed", old: Metadata{Adapter: "voice", Voice: &Voice{Disclosure: VoiceDisclosure{Sends: "audio"}}}, next: Metadata{Adapter: "voice", Voice: &Voice{Disclosure: VoiceDisclosure{Sends: "video"}}}, want: "change the voice consent text"},
+		{name: "voice disclosure kept", old: Metadata{Adapter: "voice", Voice: &Voice{Disclosure: VoiceDisclosure{Sends: "audio"}}}, next: Metadata{Adapter: "voice", Voice: &Voice{Disclosure: VoiceDisclosure{Sends: "audio"}}}, notWant: true},
+	}
+	for _, c := range cases {
+		got := strings.Join(DeclarationAdditions(c.old, c.next), " | ")
+		if c.notWant {
+			if got != "" {
+				t.Errorf("%s: unexpected additions %q", c.name, got)
+			}
+			continue
+		}
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%s: additions %q do not contain %q", c.name, got, c.want)
+		}
+	}
+}

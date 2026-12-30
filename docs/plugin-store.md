@@ -69,3 +69,10 @@ downloads and installs live in `store_download.go`.
   Settings plugin page labels the source honestly: "Plugin store" for
   registry installs, "Ships with Falco" for bundled ones, "Added by you"
   for user uploads. `GET /api/plugins` carries it as `origin`.
+- While the store is active, a check at startup and on refresh
+  (`pluginstore.CheckUpdates`) installs newer listed versions of installed
+  plugins after review; instances move only when the new version asks for no
+  new permission (see [plugins](plugins.md)). A version whose `skill` text
+  differs from the installed one is never installed automatically — the
+  skill text is seeded at install time, before any instance move — and waits
+  for the owner's own download and review.

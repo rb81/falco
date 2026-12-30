@@ -302,3 +302,55 @@ func describeDestination(d Destination) string {
 func describeBinding(b SecretBinding) string {
 	return "the secret " + b.Setting + " in the " + b.Header + " header to " + describeDestination(b.Destination)
 }
+
+// DeclarationAdditions lists the capability declarations a new version asks
+// for beyond what the old one declared, in the same human words
+// PermissionAdditions uses. Like OAuthAddition, a changed declaration counts
+// as an addition: the earlier approval covered the old text, not the new one.
+// Removals are not additions. Instance moves that would ask for anything on
+// this list wait for the owner's review (see plugins.planUpgrade).
+func DeclarationAdditions(old, next Metadata) []string {
+	var out []string
+	if next.Inbound != nil && (old.Inbound == nil || !reflect.DeepEqual(old.Inbound, next.Inbound)) {
+		out = append(out, "receive incoming messages")
+	}
+	oldActions := map[string]Action{}
+	for _, a := range old.Actions {
+		oldActions[a.Name] = a
+	}
+	for _, a := range next.Actions {
+		if prev, ok := oldActions[a.Name]; !ok {
+			out = append(out, "use the "+a.Name+" tool")
+		} else if !reflect.DeepEqual(prev, a) {
+			out = append(out, "change the "+a.Name+" tool")
+		}
+	}
+	if !old.Replies && next.Replies {
+		out = append(out, "send replies in a conversation")
+	}
+	for _, id := range next.Identifiers {
+		if !slices.Contains(old.Identifiers, id) {
+			out = append(out, "read the "+id+" contact identifiers")
+		}
+	}
+	if next.SenderSetting != "" && next.SenderSetting != old.SenderSetting {
+		out = append(out, "send from the address in the setting "+next.SenderSetting)
+	}
+	if !old.ReferenceModels && next.ReferenceModels {
+		out = append(out, "fetch a public model list")
+	}
+	oldCards := map[string]bool{}
+	for _, c := range old.Cards {
+		oldCards[c.Name] = true
+	}
+	for _, c := range next.Cards {
+		if !oldCards[c.Name] {
+			out = append(out, "show a new card "+c.Name)
+		}
+	}
+	if next.Voice != nil && (old.Voice == nil || !reflect.DeepEqual(old.Voice.Disclosure, next.Voice.Disclosure)) {
+		out = append(out, "change the voice consent text")
+	}
+	sort.Strings(out)
+	return out
+}

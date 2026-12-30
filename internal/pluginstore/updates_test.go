@@ -183,3 +183,65 @@ func TestCheckUpdatesListingFailure(t *testing.T) {
 		t.Fatalf("listing failure error = %v", err)
 	}
 }
+
+// TestCheckUpdatesSkipsSkillChange checks that a newer listed version whose
+// skill text differs waits for the owner's review: the skill text is seeded
+// at install time, before any instance move, so an automatic install would
+// replace the agent instructions silently. The same text installs as before.
+func TestCheckUpdatesSkipsSkillChange(t *testing.T) {
+	ctx := context.Background()
+	withSkill := func(version, skill string) string {
+		return strings.Replace(updateSource(version, false), "purpose: A test plugin.\n",
+			"purpose: A test plugin.\nskill: "+skill+"\n", 1)
+	}
+	setup := func(t *testing.T, newSkill string) (*Store, *plugins.Store, *Client) {
+		t.Helper()
+		s := testStore(t)
+		if err := s.AcceptTerms(ctx, CurrentTermsVersion); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetEnabled(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		ps := plugins.NewStore(s.db, nil, nil)
+		if _, err := ps.InstallBuiltIn(ctx, withSkill("1.0.0", "Keep notes.")); err != nil {
+			t.Fatal(err)
+		}
+		zipData := updateZip(t, withSkill("2.0.0", newSkill))
+		indexData, err := Marshal(listingFor(t, "2.0.0", zipData))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &fakeStreamDoer{
+			fakeDoer: fakeDoer{responses: []*httpegress.Response{okResponse(string(indexData), "e1")}},
+			streams:  []*httpegress.StreamResponse{streamResponse(zipData)},
+		}
+		return s, ps, newClientWithDoer(d, func() time.Time { return time.Now() })
+	}
+
+	// A changed skill text skips the automatic install.
+	s, ps, c := setup(t, "Different instructions.")
+	results, err := c.CheckUpdates(ctx, s, ps, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || !strings.Contains(results[0].Skipped, "skill text") {
+		t.Fatalf("results: %+v", results)
+	}
+	if latest, err := ps.Latest(ctx, "up-one"); err != nil || latest.Version != "1.0.0" {
+		t.Fatalf("skill-changed version installed anyway: %+v %v", latest, err)
+	}
+
+	// The same skill text still installs automatically.
+	s, ps, c = setup(t, "Keep notes.")
+	results, err = c.CheckUpdates(ctx, s, ps, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].Skipped != "" {
+		t.Fatalf("same-skill update skipped: %+v", results)
+	}
+	if latest, err := ps.Latest(ctx, "up-one"); err != nil || latest.Version != "2.0.0" {
+		t.Fatalf("same-skill update not installed: %+v %v", latest, err)
+	}
+}

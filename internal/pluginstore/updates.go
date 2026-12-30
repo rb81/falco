@@ -116,6 +116,16 @@ func (c *Client) installListed(ctx context.Context, store *Store, ps *plugins.St
 	if review.Blocked {
 		return fmt.Errorf("review blocked the update")
 	}
+	// A new version whose skill text differs would replace the agent
+	// instructions the plugin seeds at install time, before any instance move
+	// is reviewed, so it waits for the owner's own download and review.
+	cur, err := ps.Latest(ctx, id)
+	if err != nil && !errors.Is(err, plugins.ErrNotFound) {
+		return fmt.Errorf("read the installed plugin: %w", err)
+	}
+	if err == nil && cur.Meta.Skill != pkg.Meta.Skill {
+		return fmt.Errorf("the new version changes the plugin's skill text, so it waits for your review")
+	}
 	in := plugins.ThirdPartyInput{Source: pkg.Source, Files: pkg.InstallFiles()}
 	if _, err := ps.InstallRegistry(ctx, in); err != nil {
 		return fmt.Errorf("install: %w", err)

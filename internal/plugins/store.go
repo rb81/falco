@@ -1065,6 +1065,9 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 	if old.BuiltIn != target.BuiltIn || target.ID != old.ID || pluginmeta.CompareVersions(target.Version, old.Version) <= 0 {
 		return upgradePlan{}, errNoUpgradePath
 	}
+	if target.Meta.Adapter != old.Meta.Adapter || target.Meta.Backend != old.Meta.Backend {
+		return upgradePlan{}, fmt.Errorf("%w: the new version changes the plugin's adapter or backend", ErrConflict)
+	}
 	newSecrets := secretSettingNames(target.Meta)
 	for name := range secretSettingNames(old.Meta) {
 		if !newSecrets[name] {
@@ -1076,9 +1079,7 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 		return upgradePlan{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	additions := pluginmeta.PermissionAdditions(old.Meta.Permissions, target.Meta.Permissions)
-	if old.Meta.Inbound == nil && target.Meta.Inbound != nil {
-		additions = append(additions, "receive incoming messages")
-	}
+	additions = append(additions, pluginmeta.DeclarationAdditions(old.Meta, target.Meta)...)
 	if !old.Meta.Attachments && target.Meta.Attachments {
 		additions = append(additions, "send file attachments")
 	}
@@ -1096,6 +1097,24 @@ func (s *Store) planUpgrade(ctx context.Context, inst Instance, target Plugin) (
 	// did not cover, so it waits like any other addition.
 	if pluginmeta.OAuthAddition(old.Meta.OAuth, target.Meta.OAuth) {
 		additions = append(additions, "sign in to a service through your browser")
+	}
+	// A required secret setting the instance does not hold would leave it
+	// unable to run after the move, so the move waits for the owner's review
+	// instead of bricking the instance silently.
+	if s.secrets != nil {
+		refs, err := s.secrets.ListRefs(ctx, secretScope(inst.ID))
+		if err != nil {
+			return upgradePlan{}, fmt.Errorf("list instance secrets: %w", err)
+		}
+		have := map[string]bool{}
+		for _, r := range refs {
+			have[r.Name] = true
+		}
+		for _, st := range target.Meta.Settings {
+			if st.Type == "secret" && st.Required && !have[st.Name] {
+				additions = append(additions, "fill in the required secret "+st.Name)
+			}
+		}
 	}
 	return upgradePlan{settings: settings, additions: additions}, nil
 }

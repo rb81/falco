@@ -157,9 +157,13 @@ instance and migrates its settings with the plugin's `upgrades` rules (see
 [plugin metadata](plugin-metadata.md)). It moves an instance by itself only when the new version
 asks for no permission beyond the old one; the approval is then pinned to the
 new digest. Adding inbound message receiving, a new or changed `oauth` browser
-sign-in declaration, or new `header_bindings` also requires explicit approval.
-If the new version asks for more, the instance keeps working on its
-old version. `PendingUpgrade` lists what the update adds in plain words, and
+sign-in declaration, or new `header_bindings` also requires explicit approval,
+and so does any added or changed capability declaration: channel `actions`,
+`replies`, `identifiers` and `sender_setting`, `reference_models`, new card
+templates, a changed voice consent text, or a required secret setting the
+instance does not hold yet. A version that changes the plugin's `adapter` or
+`backend` never moves an instance at all. If the new version asks for more,
+the instance keeps working on its old version. `PendingUpgrade` lists what the update adds in plain words, and
 `ApplyUpgrade` moves the instance once the user agrees. This works the same for
 every adapter: the model providers, tool servers, calendars and channels pages
 all show an **Update** button (`POST /api/instances/{id}/upgrade`), because they
