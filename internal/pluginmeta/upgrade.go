@@ -29,15 +29,15 @@ type Upgrade struct {
 }
 
 // CompareVersions orders two semantic versions: -1, 0 or 1. A version with a
-// prerelease sorts before the same version without one. Build metadata is ignored.
+// prerelease sorts before the same version without one. Prerelease identifiers
+// compare per semver: numeric ones numerically and below alphanumeric ones,
+// alphanumeric ones lexically, and a longer identifier set wins when the
+// shared ones are equal. Build metadata is ignored.
 func CompareVersions(a, b string) int {
 	pa, pb := versionParts(a), versionParts(b)
 	for i := 0; i < 3; i++ {
-		if pa.num[i] != pb.num[i] {
-			if pa.num[i] < pb.num[i] {
-				return -1
-			}
-			return 1
+		if c := compareNumeric(pa.num[i], pb.num[i]); c != 0 {
+			return c
 		}
 	}
 	switch {
@@ -48,16 +48,75 @@ func CompareVersions(a, b string) int {
 	case pb.pre == "":
 		return -1
 	}
-	return strings.Compare(pa.pre, pb.pre)
+	return comparePrerelease(pa.pre, pb.pre)
+}
+
+// comparePrerelease orders two prerelease strings per semver (see
+// CompareVersions).
+func comparePrerelease(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		aNum, bNum := isDigits(as[i]), isDigits(bs[i])
+		switch {
+		case aNum && bNum:
+			if c := compareNumeric(as[i], bs[i]); c != 0 {
+				return c
+			}
+		case aNum:
+			return -1
+		case bNum:
+			return 1
+		default:
+			if c := strings.Compare(as[i], bs[i]); c != 0 {
+				return c
+			}
+		}
+	}
+	switch {
+	case len(as) < len(bs):
+		return -1
+	case len(as) > len(bs):
+		return 1
+	}
+	return 0
+}
+
+// isDigits reports whether s is a non-empty run of ASCII digits.
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// compareNumeric compares two non-negative integer strings of arbitrary
+// length without overflowing: leading zeros are dropped, then the shorter
+// string is smaller, then lexical order decides.
+func compareNumeric(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
 }
 
 type versionInfo struct {
-	num [3]int
+	num [3]string
 	pre string
 }
 
 // versionParts splits a version already accepted by the version pattern. Text
-// that does not match yields zeros, which is safe because validation rejects it.
+// that does not match yields empty parts, which is safe because validation
+// rejects it.
 func versionParts(v string) versionInfo {
 	match := versionPattern.FindStringSubmatch(v)
 	var out versionInfo
@@ -65,7 +124,7 @@ func versionParts(v string) versionInfo {
 		return out
 	}
 	for i := 0; i < 3; i++ {
-		out.num[i], _ = strconv.Atoi(match[i+1])
+		out.num[i] = match[i+1]
 	}
 	out.pre = match[4]
 	return out

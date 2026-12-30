@@ -494,3 +494,38 @@ func TestDeclarationAdditions(t *testing.T) {
 		}
 	}
 }
+
+// TestCompareVersionsPrerelease checks the semver prerelease rules: the
+// specification's own precedence chain, numeric identifiers comparing
+// numerically (the old lexical compare got beta.11 wrong), numeric below
+// alphanumeric, build metadata ignored, and numeric parts too large for an
+// int still ordering correctly.
+func TestCompareVersionsPrerelease(t *testing.T) {
+	chain := []string{
+		"1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta",
+		"1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0",
+	}
+	for i := 1; i < len(chain); i++ {
+		if CompareVersions(chain[i-1], chain[i]) != -1 || CompareVersions(chain[i], chain[i-1]) != 1 {
+			t.Errorf("%s should sort before %s", chain[i-1], chain[i])
+		}
+	}
+	if CompareVersions("1.0.0", "1.0.0+build.5") != 0 {
+		t.Error("build metadata must be ignored")
+	}
+	if CompareVersions("1.0.0-alpha", "1.0.0-alpha+build") != 0 {
+		t.Error("build metadata must be ignored on prereleases too")
+	}
+	// Numeric parts beyond int64 still order by magnitude, not overflow.
+	big := "99999999999999999999"
+	bigger := "100000000000000000000"
+	if CompareVersions(big+".0.0", bigger+".0.0") != -1 {
+		t.Error("huge major versions misordered")
+	}
+	if CompareVersions("1.0.0-"+big, "1.0.0-"+bigger) != -1 {
+		t.Error("huge numeric prerelease identifiers misordered")
+	}
+	if CompareVersions("1.0.0-2", "1.0.0-10") != -1 {
+		t.Error("numeric prerelease identifiers must compare numerically")
+	}
+}

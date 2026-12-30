@@ -322,14 +322,26 @@ func sameCode(a, b *versionEntry) bool {
 }
 
 // latestVersion returns the highest published version string, or "" when none.
+// Versions that compare equal (build metadata is ignored) break the tie by
+// string order, so map iteration order cannot change the result.
 func latestVersion(versions map[string]*versionEntry) string {
 	best := ""
 	for v := range versions {
-		if best == "" || pluginmeta.CompareVersions(v, best) > 0 {
+		if best == "" || versionLess(best, v) {
 			best = v
 		}
 	}
 	return best
+}
+
+// versionLess orders two version strings by semantic version, breaking ties
+// (equal precedence, such as build metadata differences) by string order so
+// every ordering over them is deterministic.
+func versionLess(a, b string) bool {
+	if c := pluginmeta.CompareVersions(a, b); c != 0 {
+		return c < 0
+	}
+	return a < b
 }
 
 // orderedVersions returns the version entries sorted by semantic version.
@@ -338,7 +350,7 @@ func orderedVersions(versions map[string]*versionEntry) []*versionEntry {
 	for v := range versions {
 		keys = append(keys, v)
 	}
-	sort.Slice(keys, func(i, j int) bool { return pluginmeta.CompareVersions(keys[i], keys[j]) < 0 })
+	sort.Slice(keys, func(i, j int) bool { return versionLess(keys[i], keys[j]) })
 	out := make([]*versionEntry, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, versions[k])
