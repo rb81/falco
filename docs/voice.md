@@ -134,6 +134,15 @@ version, no audio or text of yours.
   `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'`
   and `sandbox allow-scripts`; no frames, forms or base. It can fetch only
   same-origin files, never the internet.
+- A multi-engine plugin's frame page names the selected engine twice, both
+  resolved once when the page is generated: an external script
+  `/voice/engine/{plugin}/{engine}` that sets the global `FALCO_VOICE_ENGINE`
+  the module reads to build its model addresses, and the engine-explicit
+  module URL `/voice/module/{plugin}/{engine}.js`. Both are external
+  same-origin scripts because the CSP forbids inline scripts, and the engine
+  comes from the URL, so the page, the global and the served module bytes
+  always agree even if the setting changes between requests. Flat plugins
+  keep the single `/voice/module/{plugin}.js` URL and get no engine script.
 - Heavy work runs in a Web Worker started by the frame from a blob, so it never
   blocks the chat page. The worker has the same opaque origin and CSP as the
   frame and loads the same pinned module. If a worker cannot start, or the model

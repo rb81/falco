@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"falco/internal/voice"
@@ -36,6 +37,8 @@ func (s *Server) voiceAssetRoutes(root *http.ServeMux) {
 	root.HandleFunc("GET /voice/host/{plugin}", s.voiceHost)
 	root.HandleFunc("GET /voice/lib/{name}", s.voiceLib)
 	root.HandleFunc("GET /voice/module/{file}", s.voiceModule)
+	root.HandleFunc("GET /voice/module/{plugin}/{file}", s.voiceEngineModule)
+	root.HandleFunc("GET /voice/engine/{plugin}/{engine}", s.voiceEngineScript)
 	root.HandleFunc("GET /voice/model/{plugin}/{rest...}", s.voiceModel)
 }
 
@@ -50,11 +53,31 @@ func frameHeaders(w http.ResponseWriter) {
 }
 
 // voiceHost serves the sandboxed frame's page for an installed voice plugin.
+// For a multi-engine plugin the page names the selected engine three times,
+// all derived from one resolution: an engine script that sets the global the
+// module reads to build its model addresses, and the engine-explicit module
+// URL, so the page, the global and the module bytes always agree on the
+// engine even if the setting changes between requests. Flat plugins get
+// neither, exactly as before. Both extra scripts are external files because
+// the frame's CSP allows scripts from 'self' only.
 func (s *Server) voiceHost(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("plugin")
-	if _, err := s.d.Voice.Client.Plugin(r.Context(), id, ""); err != nil {
+	p, err := s.d.Voice.Client.Plugin(r.Context(), id, "")
+	if err != nil {
 		http.NotFound(w, r)
 		return
+	}
+	engineID := ""
+	extraScripts := ""
+	moduleURL := "/voice/module/" + id + ".js"
+	if len(p.Meta.Voice.Engines) > 0 {
+		engineID, err = s.d.Voice.Client.SelectedEngine(r.Context(), p)
+		if err != nil {
+			http.Error(w, "voice engine unavailable", http.StatusInternalServerError)
+			return
+		}
+		extraScripts = `<script src="/voice/engine/` + id + "/" + engineID + `"></script>`
+		moduleURL = "/voice/module/" + id + "/" + engineID + ".js"
 	}
 	h := w.Header()
 	h.Set("Content-Security-Policy", frameCSP)
@@ -62,7 +85,28 @@ func (s *Server) voiceHost(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Voice</title>`+
 		`<script src="/voice/lib/protocol.js"></script><script src="/voice/lib/frame.js"></script>`+
-		`<script src="/voice/module/%s.js"></script></head><body></body></html>`, id)
+		extraScripts+`<script src="%s"></script></head><body></body></html>`, moduleURL)
+}
+
+// voiceEngineScript serves the one-line script that tells the frame's module
+// which engine the page was generated for. The engine comes from the URL (the
+// host page resolved it once), so the script never re-resolves and cannot
+// disagree with the page that included it.
+func (s *Server) voiceEngineScript(w http.ResponseWriter, r *http.Request) {
+	pluginID, engineID := r.PathValue("plugin"), r.PathValue("engine")
+	p, err := s.d.Voice.Client.Plugin(r.Context(), pluginID, "")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if m, ok := voice.ModelFor(p.Meta.Voice, engineID); !ok || m.Engine == "" {
+		http.NotFound(w, r)
+		return
+	}
+	frameHeaders(w)
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	// Engine ids are validated identifier characters, so quoting is safe.
+	fmt.Fprintf(w, "globalThis.FALCO_VOICE_ENGINE=%s;\n", strconv.Quote(engineID))
 }
 
 // voiceLib serves one of the shared frame scripts.
@@ -91,6 +135,24 @@ func (s *Server) voiceModule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	src, err := s.d.Voice.Module(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	frameHeaders(w)
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Write(src)
+}
+
+// voiceEngineModule serves one named engine's browser module, checked against
+// that engine's own pin. The frame page of a multi-engine plugin points here.
+func (s *Server) voiceEngineModule(w http.ResponseWriter, r *http.Request) {
+	engineID, ok := strings.CutSuffix(r.PathValue("file"), ".js")
+	if !ok || engineID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	src, err := s.d.Voice.EngineModule(r.Context(), r.PathValue("plugin"), engineID)
 	if err != nil {
 		http.NotFound(w, r)
 		return

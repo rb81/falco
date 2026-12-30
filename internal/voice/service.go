@@ -56,6 +56,27 @@ func (s *Service) Module(ctx context.Context, pluginID string) ([]byte, error) {
 	return b, nil
 }
 
+// EngineModule returns one named engine's browser module, checked against
+// that engine's own pin (not the selected engine's). The frame page uses the
+// engine-explicit module URL so the page and the module always agree on the
+// engine, even if the setting changes between the two requests.
+func (s *Service) EngineModule(ctx context.Context, pluginID, engineID string) ([]byte, error) {
+	p, err := s.Client.Plugin(ctx, pluginID, "")
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	m, ok := ModelFor(p.Meta.Voice, engineID)
+	if !ok || m.Engine == "" {
+		return nil, ErrNotFound
+	}
+	b, ok := s.Modules.VoiceModule(pluginID, m.Engine)
+	sum := sha256.Sum256(b)
+	if !ok || int64(len(b)) != m.Module.Size || hex.EncodeToString(sum[:]) != m.Module.SHA256 {
+		return nil, ErrModule
+	}
+	return b, nil
+}
+
 // PluginInfo is the settings page's view of one voice plugin.
 type PluginInfo struct {
 	ID           string                       `json:"id"`

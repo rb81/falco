@@ -365,3 +365,71 @@ func TestVoiceEngineRoutes(t *testing.T) {
 		t.Fatal("unknown engine delete accepted")
 	}
 }
+
+// TestVoiceEngineFrameAssets checks the host page and the two engine-aware
+// asset routes: the page names the selected engine in an external engine
+// script and an engine-explicit module URL, the engine script sets the global
+// the module reads, and unknown engines are refused. A flat plugin's page is
+// byte-for-byte the old shape with no engine script.
+func TestVoiceEngineFrameAssets(t *testing.T) {
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	files := voice.NewFiles(t.TempDir())
+	d := voice.NewDownloader(files, vNet{[]byte("0123456789")})
+	t.Cleanup(d.Close)
+	svc := &voice.Service{
+		Client: voice.NewClient(nil, vStore{engineVoiceWeb()}), Files: files, Downloads: d,
+		Prefs:   voice.NewPrefsStore(db),
+		Modules: vEngineMods{"p/qa": []byte("qa-module"), "p/fast": []byte("fast-module")},
+		Modes:   voice.NewModes(),
+	}
+	red, _ := redact.New(nil)
+	s := &Server{d: Deps{Voice: svc, Redactor: func() *redact.Redactor { return red }}}
+	mux := http.NewServeMux()
+	s.voiceAssetRoutes(mux)
+
+	// No instances: the selected engine is the first one, "qa".
+	w := do(mux, "GET", "/voice/host/p", "")
+	page := w.Body.String()
+	if w.Code != 200 || !strings.Contains(page, `<script src="/voice/engine/p/qa"></script>`) ||
+		!strings.Contains(page, `<script src="/voice/module/p/qa.js"></script>`) {
+		t.Fatalf("engine host page: %d %s", w.Code, page)
+	}
+	if !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Fatalf("host page lost its CSP: %v", w.Header())
+	}
+
+	// The engine script sets the global for the engine named in the URL.
+	for engine, want := range map[string]string{"qa": "qa", "fast": "fast"} {
+		w := do(mux, "GET", "/voice/engine/p/"+engine, "")
+		if w.Code != 200 || w.Body.String() != "globalThis.FALCO_VOICE_ENGINE=\""+want+"\";\n" ||
+			!strings.Contains(w.Header().Get("Content-Type"), "text/javascript") {
+			t.Fatalf("engine script %s: %d %q", engine, w.Code, w.Body)
+		}
+	}
+	if do(mux, "GET", "/voice/engine/p/nope", "").Code != 404 {
+		t.Fatal("unknown engine script served")
+	}
+
+	// The engine-explicit module route serves each engine's pinned bytes.
+	for engine, want := range map[string]string{"qa": "qa-module", "fast": "fast-module"} {
+		if w := do(mux, "GET", "/voice/module/p/"+engine+".js", ""); w.Code != 200 || w.Body.String() != want {
+			t.Fatalf("engine module %s: %d %q", engine, w.Code, w.Body)
+		}
+	}
+	if do(mux, "GET", "/voice/module/p/nope.js", "").Code != 404 {
+		t.Fatal("unknown engine module served")
+	}
+
+	// A flat plugin's page keeps the old shape: no engine script, flat module URL.
+	flatMux, _ := voiceServer(t, []byte("module"))
+	w = do(flatMux, "GET", "/voice/host/p", "")
+	page = w.Body.String()
+	if w.Code != 200 || !strings.Contains(page, `<script src="/voice/module/p.js"></script>`) ||
+		strings.Contains(page, "/voice/engine/") {
+		t.Fatalf("flat host page changed: %d %s", w.Code, page)
+	}
+}
