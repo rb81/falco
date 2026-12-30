@@ -29,7 +29,12 @@ calls.
 
   Wall-clock is enforced via context cancellation and interrupt polling.
   Uncatchable limit/timeout errors abort JS execution even if plugin
-  code wraps calls in `try/catch`.
+  code wraps calls in `try/catch`. A call whose limits do not fit its
+  engine — a QuickJS heap at or above the WASM cap, or an output limit whose
+  reactor slack would not fit — is refused at validation instead of silently
+  shrinking a check. Calls that make images or audio run on a second engine
+  built by `inference.NewMediaEngine`, which pairs its 64 MiB ceiling with the
+  media limits by construction.
 - **Bounded error text:** when a call fails, only the first 512 bytes of the
   plugin-supplied message (cut on a UTF-8 boundary) are copied into the Go
   error, so a hostile plugin cannot bloat logs or results with a
@@ -77,13 +82,16 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
     other calls or plugin state. Offsets must be multiples of 57; slices are at
     most 58,368 bytes and non-final slices must also be multiples of 57.
     Encoding stays in Go, outside the JavaScript heap.
-  - **Limits:** 2 open sockets, 1,024 operations and 16 MiB read per call;
-    plain text and unlisted sockets are never allowed. Existing per-write and
-    socket-operation ceilings still apply to attachments; no runtime limits
-    are raised for them.
+  - **Limits:** 2 open sockets, 1,024 operations, 16 MiB read and 64 MiB
+    written per call; plain text and unlisted sockets are never allowed.
+    Read bytes count when they arrive, so a half-read line a timed-out read
+    saved is already charged, and writes count cumulatively, not just per
+    call. Existing per-write and socket-operation ceilings still apply to
+    attachments; no runtime limits are raised for them.
 - `log.info/warn/error(msg, fields)`: Scrubbed through `redact.Redactor`
   before reaching `Logger`; failed redaction fails closed without forwarding
-  original text.
+  original text, and a logger with no redactor at all gets a
+  `[REDACTION_FAILED]` marker instead of raw plugin text.
 - `crypto.sha256(data)`, `crypto.hmacSha256(key, data)`, and
   `crypto.randomBytes(n)`: Accept UTF-8 strings or `Uint8Array` and return
   `Uint8Array` (max 1 MiB input, max 4,096 random bytes).
@@ -105,7 +113,10 @@ Plugins only access helpers explicitly granted in `Permissions.Helpers`:
 
 `RequestRegistry` allocates a cryptographically random 128-bit hex ID per call,
 bound to `(pluginID, instanceID, operation, expiresAt)`. Unknown, expired,
-reused, or mismatched completions return `ErrRequestID`.
+reused, or mismatched completions return `ErrRequestID`. The plugin store owns
+one registry and attaches it to every call `RuntimeConfig` builds, so all
+adapters correlate in the same registry; the engine's per-call default exists
+only for direct engine users such as tests.
 
 ## Limits and residual risks
 

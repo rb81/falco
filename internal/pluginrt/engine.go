@@ -232,6 +232,12 @@ func normalizeLimits(l Limits, maxWASMBytes uint32) (Limits, error) {
 	if l.MaxOutputBytes > 16<<20 {
 		return Limits{}, ErrInvalidCall
 	}
+	// The reactor's own output cap needs its slack above the host's limit
+	// (see Call), so an engine too small for the requested output is refused
+	// here instead of silently capping the reactor below the host's check.
+	if uint64(l.MaxOutputBytes)+reactorOutputSlack > uint64(maxWASMBytes) {
+		return Limits{}, ErrInvalidCall
+	}
 	if l.MaxHelperCalls == 0 {
 		l.MaxHelperCalls = DefaultMaxHelperCalls
 	}

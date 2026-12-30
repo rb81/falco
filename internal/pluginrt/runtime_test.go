@@ -408,3 +408,43 @@ func TestLongStringGrowth(t *testing.T) {
 		t.Fatalf("string growth failed: %v (%s)", err, resp.Output)
 	}
 }
+
+// TestHandleLogWithoutRedactorFailsClosed checks that a logger without a
+// redactor never receives raw plugin text, which may carry secrets: the entry
+// is replaced by a marker. RuntimeConfig always pairs the two, so this guards
+// any future caller that sets a logger but no redactor.
+func TestHandleLogWithoutRedactorFailsClosed(t *testing.T) {
+	logger := &captureLogger{}
+	d := &callDispatcher{call: Call{Logger: logger}}
+	if err := d.handleLog(json.RawMessage(`{"level":"info","message":"top-secret-key","fields":{"k":"top-secret-key"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(logger.entries) != 1 {
+		t.Fatalf("logged %d entries, want 1", len(logger.entries))
+	}
+	if strings.Contains(logger.entries[0], "top-secret-key") {
+		t.Fatalf("raw plugin text reached the logger: %q", logger.entries[0])
+	}
+	if !strings.Contains(logger.entries[0], "[REDACTION_FAILED]") {
+		t.Fatalf("entry = %q, want the redaction-failed marker", logger.entries[0])
+	}
+}
+
+// TestNormalizeLimitsRefusesOutputBeyondEngine checks that a call whose output
+// limit plus the reactor slack does not fit the engine's memory ceiling is
+// refused at validation, instead of silently capping the reactor below the
+// host's own length check.
+func TestNormalizeLimitsRefusesOutputBeyondEngine(t *testing.T) {
+	smallEngine := uint32(32) * 65536 // 2 MiB of WASM memory
+	base := Limits{JSMemoryBytes: 256 << 10, Timeout: time.Second}
+	tooBig := base
+	tooBig.MaxOutputBytes = 2 << 20 // 2 MiB + 1 MiB slack > 2 MiB engine
+	if _, err := normalizeLimits(tooBig, smallEngine); !errors.Is(err, ErrInvalidCall) {
+		t.Fatalf("oversized output limit: error = %v, want ErrInvalidCall", err)
+	}
+	fits := base
+	fits.MaxOutputBytes = 512 << 10 // 512 KiB + 1 MiB slack <= 2 MiB engine
+	if _, err := normalizeLimits(fits, smallEngine); err != nil {
+		t.Fatalf("fitting output limit refused: %v", err)
+	}
+}

@@ -11,6 +11,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
+	"io"
 	"math/big"
 	"net"
 	"strings"
@@ -369,4 +372,82 @@ func TestSocketCallAbortsOnCancel(t *testing.T) {
 	}
 	_ = a.Close()
 	<-srvDone
+}
+
+// TestSocketWriteTotalLimit checks the cumulative write ceiling: single
+// writes stay under the per-call limit, but together they may not exceed
+// maxSocketTotalWrite, where the call dies with ErrOutputLimit.
+func TestSocketWriteTotalLimit(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go func() { _, _ = io.Copy(io.Discard, b) }()
+
+	d := &callDispatcher{ctx: context.Background(), call: Call{}}
+	sc := &socketConn{conn: a, r: bufio.NewReader(a), secure: true}
+	payload := json.RawMessage(`["` + strings.Repeat("x", maxSocketWrite) + `"]`)
+
+	writes := 0
+	for {
+		if _, err := d.socketWrite(sc, payload); err != nil {
+			if !errors.Is(err, ErrOutputLimit) {
+				t.Fatalf("write %d: error = %v, want ErrOutputLimit", writes, err)
+			}
+			break
+		}
+		writes++
+		if writes > maxSocketTotalWrite/maxSocketWrite {
+			t.Fatal("writes never hit the cumulative ceiling")
+		}
+	}
+	// The ceiling allows exactly maxSocketTotalWrite bytes; the next write
+	// crosses it and is refused.
+	if want := maxSocketTotalWrite / maxSocketWrite; writes != want {
+		t.Fatalf("completed writes = %d, want %d before the ceiling refuses", writes, want)
+	}
+}
+
+// TestSocketReadLineCountsPartial checks that bytes count when they arrive,
+// not when the line completes: a timed-out read that saved a partial has
+// already charged the ceiling, completing the line does not charge it twice,
+// and bytes arriving over the ceiling refuse the read instead of piling up
+// uncounted in a saved partial.
+func TestSocketReadLineCountsPartial(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	d := &callDispatcher{ctx: context.Background(), call: Call{}}
+	sc := &socketConn{conn: a, r: bufio.NewReader(a), secure: true}
+
+	go func() { _, _ = b.Write([]byte("ab")) }()
+	res, err := d.socketReadLine(sc, 50)
+	if err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	if !strings.Contains(string(res), "timeout") {
+		t.Fatalf("first read = %s, want a timeout", res)
+	}
+	if d.socketBytes != 2 {
+		t.Fatalf("counted %d bytes after a timed-out read, want 2", d.socketBytes)
+	}
+
+	_ = a.SetDeadline(time.Time{})
+	go func() { _, _ = b.Write([]byte("c\n")) }()
+	res, err = d.socketReadLine(sc, 0)
+	if err != nil {
+		t.Fatalf("second read: %v", err)
+	}
+	if !strings.Contains(string(res), "abc") {
+		t.Fatalf("second read = %s, want the completed line abc", res)
+	}
+	if d.socketBytes != 4 {
+		t.Fatalf("counted %d bytes after the completed line, want 4 (2 saved + 2 new)", d.socketBytes)
+	}
+
+	d.socketBytes = maxSocketTotalRead - 1
+	_ = a.SetDeadline(time.Time{})
+	go func() { _, _ = b.Write([]byte("xy")) }()
+	if _, err := d.socketReadLine(sc, 50); !errors.Is(err, ErrOutputLimit) {
+		t.Fatalf("read over the ceiling: error = %v, want ErrOutputLimit", err)
+	}
 }

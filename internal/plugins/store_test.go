@@ -1062,3 +1062,32 @@ func TestCreateInstanceRefusesSlashID(t *testing.T) {
 		}
 	}
 }
+
+// TestRuntimeConfigSharesRequestRegistry checks that every call RuntimeConfig
+// builds carries the store's one request registry, so request IDs are
+// correlated in a single shared registry across all adapters instead of a
+// fresh per-call registry that correlates nothing.
+func TestRuntimeConfigSharesRequestRegistry(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "r1", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "R", Enabled: true, Deletable: true,
+		ApprovePermissions: true, Settings: map[string]any{"base_url": "https://api.example.com/v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := store.RuntimeConfig(ctx, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := store.RuntimeConfig(ctx, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Registry == nil || first.Registry != second.Registry {
+		t.Fatal("RuntimeConfig calls do not share one request registry")
+	}
+}

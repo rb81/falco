@@ -254,9 +254,7 @@ func New(ctx context.Context, o Options) (*App, error) {
 	a.engine = engine
 	// Calls that make images or audio need a larger memory ceiling than any
 	// other call, so they run on a second engine that starts on first use.
-	mediaEngine := pluginrt.NewLazyEngine(func(context.Context) (pluginrt.Engine, error) {
-		return pluginrt.NewWazeroEngine(context.Background(), pluginrt.WazeroConfig{MemoryPages: inference.MediaMemoryPages})
-	})
+	mediaEngine := inference.NewMediaEngine()
 	a.closers = append(a.closers, func() error { return mediaEngine.Close(context.Background()) })
 	providerOptions := append([]inference.Option{inference.WithMediaEngine(mediaEngine)}, o.ProviderOptions...)
 	a.closers = append(a.closers, func() error { return engine.Close(context.Background()) })

@@ -35,7 +35,7 @@ var (
 func sharedMediaEngine(t *testing.T) *pluginrt.WazeroEngine {
 	t.Helper()
 	mediaOnce.Do(func() {
-		mediaEngine, mediaErr = pluginrt.NewWazeroEngine(context.Background(), pluginrt.WazeroConfig{MemoryPages: MediaMemoryPages})
+		mediaEngine, mediaErr = pluginrt.NewWazeroEngine(context.Background(), pluginrt.WazeroConfig{MemoryPages: mediaMemoryPages})
 	})
 	if mediaErr != nil {
 		t.Fatal(mediaErr)

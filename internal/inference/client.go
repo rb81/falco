@@ -40,9 +40,22 @@ const (
 	mediaMaxOutputBytes = 16 << 20
 	mediaMaxHTTPBytes   = 24 << 20
 	mediaJSMemoryBytes  = 48 << 20
-	// MediaMemoryPages is the WASM memory ceiling (64 KiB pages, 64 MiB) the media engine must be built with.
-	MediaMemoryPages = 1024
+	// mediaMemoryPages is the WASM memory ceiling (64 KiB pages, 64 MiB) the
+	// media engine is built with; NewMediaEngine pairs it with the limits
+	// above by construction.
+	mediaMemoryPages = 1024
 )
+
+// NewMediaEngine returns the lazy plugin engine for calls that ask for image
+// or audio output, built with the memory ceiling those calls need. Building
+// it here keeps the page count paired with the media limits by construction
+// instead of by comment: an engine built with fewer pages would refuse every
+// media call when its limits are validated.
+func NewMediaEngine() pluginrt.Engine {
+	return pluginrt.NewLazyEngine(func(context.Context) (pluginrt.Engine, error) {
+		return pluginrt.NewWazeroEngine(context.Background(), pluginrt.WazeroConfig{MemoryPages: mediaMemoryPages})
+	})
+}
 
 type streamKey struct{}
 

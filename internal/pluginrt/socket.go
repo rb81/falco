@@ -35,6 +35,12 @@ const (
 	maxSocketRead      = 1 << 20
 	maxSocketWrite     = 4 << 20
 	maxSocketTotalRead = 16 << 20
+	// maxSocketTotalWrite bounds cumulative socket writes per call. It sits
+	// above the read ceiling because writes carry base64 attachment slices
+	// (a third larger than the binary) and mail uploads are legitimately
+	// large; it still bounds a call far below the per-call limit times the
+	// operation limit, which would otherwise allow gigabytes of writes.
+	maxSocketTotalWrite = 64 << 20
 )
 
 // socketConn is one open connection owned by a plugin call.
@@ -224,6 +230,17 @@ func (d *callDispatcher) addRead(n int) error {
 	return nil
 }
 
+// addWrite counts bytes written to sockets against the per-call ceiling.
+func (d *callDispatcher) addWrite(n int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.socketWritten += n
+	if d.socketWritten > maxSocketTotalWrite {
+		return ErrOutputLimit
+	}
+	return nil
+}
+
 // interruptOnCancel forces a blocked read to return when the call's context
 // is cancelled: a watcher sets the read deadline to now, so a restart or
 // shutdown never waits out a socket read (a mail watch can block for
@@ -257,6 +274,14 @@ func (d *callDispatcher) socketReadLine(sc *socketConn, timeoutMS int) ([]byte, 
 	}
 	for {
 		chunk, err := sc.r.ReadSlice('\n')
+		// Count each chunk as it arrives, not the line at the end: bytes a
+		// timed-out read saved in sc.partial were already counted when they
+		// were read, and a line the plugin abandons must not go uncounted.
+		if len(chunk) > 0 {
+			if err := d.addRead(len(chunk)); err != nil {
+				return nil, err
+			}
+		}
 		line = append(line, chunk...)
 		if len(line) > maxSocketLine {
 			return nil, ErrOutputLimit
@@ -272,9 +297,6 @@ func (d *callDispatcher) socketReadLine(sc *socketConn, timeoutMS int) ([]byte, 
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			return nil, fmt.Errorf("read: %w", err)
 		}
-	}
-	if err := d.addRead(len(line)); err != nil {
-		return nil, err
 	}
 	text := strings.TrimRight(string(line), "\r\n")
 	return json.Marshal(map[string]string{"line": strings.ToValidUTF8(text, "\uFFFD")})
@@ -346,6 +368,9 @@ func (d *callDispatcher) socketWrite(sc *socketConn, raw json.RawMessage) ([]byt
 	}
 	if n != len(out) {
 		return nil, fmt.Errorf("write: %w", io.ErrShortWrite)
+	}
+	if err := d.addWrite(n); err != nil {
+		return nil, err
 	}
 	return json.Marshal(map[string]int{"written": len(out)})
 }

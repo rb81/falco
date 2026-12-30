@@ -523,8 +523,10 @@ func TestAcceptanceUpgradeNothingPending(t *testing.T) {
 	if _, text := c.do("GET", "/api/models", nil); strings.Contains(text, `"update"`) {
 		t.Fatalf("a current provider must not show an update: %s", text)
 	}
-	c.must(http.StatusConflict, "POST", "/api/instances/p1/upgrade", nil)
-	c.must(http.StatusNotFound, "POST", "/api/instances/missing/upgrade", nil)
+	// Nothing is pending, so any reviewed version is stale and the apply is
+	// refused; the missing instance is not found either way.
+	c.must(http.StatusConflict, "POST", "/api/instances/p1/upgrade", map[string]string{"version": "1.0.0"})
+	c.must(http.StatusNotFound, "POST", "/api/instances/missing/upgrade", map[string]string{"version": "1.0.0"})
 }
 
 // TestAcceptanceTaskSearch: the task list can be searched by brief or number

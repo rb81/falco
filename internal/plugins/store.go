@@ -122,10 +122,14 @@ func (l *LiveRedactor) Snapshot() *redact.Redactor {
 
 // Store persists plugins, instances, non-secret settings, and coordinates secrets and redaction.
 type Store struct {
-	db                 *sql.DB
-	secrets            *secrets.Store
-	skills             *skills.Store
-	redactor           *LiveRedactor
+	db       *sql.DB
+	secrets  *secrets.Store
+	skills   *skills.Store
+	redactor *LiveRedactor
+	// registry correlates live plugin calls across every adapter: RuntimeConfig
+	// attaches it to each call it builds, so request IDs are tracked in one
+	// place instead of a fresh per-call registry that correlates nothing.
+	registry           *pluginrt.RequestRegistry
 	mu                 sync.Mutex
 	authorizationMu    sync.Mutex
 	authorizationLocks map[string]*authorizationLock
@@ -295,6 +299,7 @@ func NewStore(db *sql.DB, secretsStore *secrets.Store, skillsStore *skills.Store
 		secrets:      secretsStore,
 		skills:       skillsStore,
 		redactor:     &LiveRedactor{},
+		registry:     pluginrt.NewRequestRegistry(),
 		oauthPending: map[string]oauthPending{},
 		oauthTokens:  map[string]oauthCachedToken{},
 	}
@@ -1661,6 +1666,7 @@ func (s *Store) runtimeConfigOnce(ctx context.Context, instanceID string) (plugi
 		},
 		Secrets:  secretMap,
 		Redactor: snap,
+		Registry: s.registry,
 	}
 	return call, jsSettings, nil
 }

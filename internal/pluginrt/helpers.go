@@ -157,6 +157,7 @@ type callDispatcher struct {
 	nextSocketID      int
 	socketOps         int
 	socketBytes       int
+	socketWritten     int
 	dialer            SocketDialer
 	fatalErr          error
 	// catchables holds the exact messages the host handed to the guest as
@@ -363,6 +364,15 @@ func (d *callDispatcher) dispatch(op string, payload []byte) (out []byte, catcha
 		return d.handleStreamClose(payload)
 	}
 
+	// ctx.emit, http.stream_next, http.stream_close and tcp.* are handled
+	// before the shared helper-call counter because each carries its own
+	// bound that the shared counter would either duplicate or break:
+	// ctx.emit is limited by MaxStreamEvents and MaxStreamTotalBytes,
+	// stream_next by MaxStreamChunks and MaxStreamHTTPBytes per stream (and
+	// stream_open, which does consume a helper call, bounds how many streams
+	// exist), stream_close only removes a stream, and tcp.* by maxSocketOps
+	// plus the cumulative read and write ceilings — a mail session needs far
+	// more socket operations than the shared helper budget allows.
 	if strings.HasPrefix(op, "tcp.") {
 		res, msg, fatal := d.handleSocket(op, payload)
 		if fatal != nil {
@@ -814,7 +824,13 @@ func (d *callDispatcher) handleLog(payload []byte) error {
 		}
 		fields = entry.Fields
 	}
-	if d.call.Redactor != nil {
+	// A logger without a redactor must never receive raw plugin text, which
+	// may carry secrets: fail closed with a marker instead of logging it.
+	// RuntimeConfig always pairs the two, so this guards future callers.
+	if d.call.Logger != nil && d.call.Redactor == nil {
+		msg = "[REDACTION_FAILED]"
+		fields = nil
+	} else if d.call.Redactor != nil {
 		var err error
 		msg, err = d.call.Redactor.Redact(msg)
 		if err != nil {

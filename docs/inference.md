@@ -86,7 +86,7 @@ or chunks, format?, sample_rate?, description?}` (base64). The adapter decodes
 strictly, wraps `pcm16` into WAV, sniffs the bytes (checks their magic numbers)
 and returns `Message.Media`;
 see [artifacts](artifacts.md) for the limits and why media calls use a separate,
-larger engine (`WithMediaEngine`). Remote media links are refused.
+larger engine (`NewMediaEngine`, passed on with `WithMediaEngine`). Remote media links are refused.
 
 ### In the bundled plugin
 

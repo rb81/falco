@@ -183,7 +183,7 @@ func TestOutdatedInstanceIsReported(t *testing.T) {
 	if !found {
 		t.Fatalf("plugin list does not flag the outdated account: %+v", plugins)
 	}
-	c.must(http.StatusOK, "POST", "/api/instances/p1/upgrade", nil)
+	c.must(http.StatusOK, "POST", "/api/instances/p1/upgrade", map[string]string{"version": up.Updates[0].Update.Version})
 	decode(t, c.must(http.StatusOK, "GET", "/api/updates", nil), &up)
 	if len(up.Updates) != 0 {
 		t.Fatalf("still outdated after the update: %+v", up)
