@@ -680,3 +680,38 @@ func TestInspectVoiceEngineModules(t *testing.T) {
 		t.Error("invalid engine module file name accepted")
 	}
 }
+
+// TestScanClosesEvasionTricks checks the scanner evasions found in review:
+// division after a close brace blanking the rest of the line, indirect eval,
+// dot-preceded Function calls and value-form .constructor references. Clean
+// code around the same shapes must stay quiet.
+func TestScanClosesEvasionTricks(t *testing.T) {
+	blocks := map[string]string{
+		"division hides eval":   `let o = {} / 2; eval(payload)`,
+		"division hides import": "let o = {} / 2; await import('https://x.example/a.js')",
+		"indirect eval":         `(0,eval)(payload)`,
+		"parenthesized eval":    `(eval)(payload)`,
+		"eval passed around":    `const f = eval; f(payload)`,
+		"global Function":       `globalThis.Function("return 1")()`,
+		"constructor value":     `const c = x.constructor; c("return 1")`,
+	}
+	for name, code := range blocks {
+		f := ScanSource(code, "", nil)
+		if len(f) == 0 || f[0].Severity != Block {
+			t.Errorf("%s: want a block, got %+v", name, f)
+		}
+	}
+	clean := map[string]string{
+		"plain division":     `let o = {} / 2;`,
+		"regex after brace":  `if (x) {} /re/.test(y);`,
+		"own Function call":  `const r = calc.Function(2);`,
+		"regex with parens":  `const r = /a(b)c/; const n = r.test(x) ? 1 / 2 : 0;`,
+		"division chain":     `const q = a / b / c;`,
+		"object then regex":  "const re = /x+/; const o = { a: 1 };",
+	}
+	for name, code := range clean {
+		if f := ScanSource(code, "", nil); len(f) != 0 {
+			t.Errorf("%s: unexpected findings %+v", name, f)
+		}
+	}
+}

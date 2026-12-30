@@ -48,7 +48,12 @@ func lex(src string) (code string, strs []string) {
 		template []int  // brace depth at which each open ${ returns to the template
 	)
 	regexAllowed := func() bool {
-		if prev == 0 || strings.IndexByte("(,=:[!&|?{};+-*%<>~^", prev) >= 0 {
+		// Note what is deliberately missing: '}'. After a close brace a slash
+		// is almost always division, and treating it as a regex start would
+		// blank the rest of the line — hiding whatever follows it, eval
+		// included. Reading it as division only scans more code, which fails
+		// closed for a scanner.
+		if prev == 0 || strings.IndexByte("(,=:[!&|?{;+-*%<>~^", prev) >= 0 {
 			return true
 		}
 		switch word {
@@ -187,12 +192,12 @@ type codeRule struct {
 
 // pluginRules apply to plugin.js, which runs in the server's sandbox.
 var pluginRules = []codeRule{
-	{regexp.MustCompile(`\beval\s*\(`), Block, "Calls eval, which runs text as code. Plugins may not do this.", ""},
-	{regexp.MustCompile(`\bnew\s+Function\b|(^|[^.\w$])Function\s*\(`), Block, "Builds code from text with Function. Plugins may not do this.", ""},
+	{regexp.MustCompile(`(^|[^.\w$])eval\b|\.\s*eval\s*\(`), Block, "Calls eval or passes it around, which runs text as code. Plugins may not do this.", "function"},
+	{regexp.MustCompile(`\bnew\s+Function\b|(^|[^.\w$])Function\s*\(|\b(?:globalThis|window|self|global)\s*\.\s*Function\b`), Block, "Builds code from text with Function. Plugins may not do this.", ""},
 	{regexp.MustCompile(`\bimport\s*\(`), Block, "Loads code at run time with import(). A plugin must be one self-contained file.", ""},
 	{regexp.MustCompile(`(^|[\n;{}])\s*import\s*[\w{*"']`), Block, "Imports other files. A plugin must be one self-contained file.", ""},
 	{regexp.MustCompile(`\bWebAssembly\b`), Block, "Uses WebAssembly, which a plugin may not load.", ""},
-	{regexp.MustCompile(`\bconstructor\s*\.\s*constructor\b|\.\s*constructor\s*\(`), Block, "Reaches the code builder through .constructor, a known way around sandboxes.", ""},
+	{regexp.MustCompile(`\.\s*constructor\b`), Block, "Reaches the code builder through .constructor, a known way around sandboxes.", ""},
 	{regexp.MustCompile(`\brequire\s*\(`), Warn, "Calls require(), which does not exist here; the plugin will not work.", ""},
 	{regexp.MustCompile(`(^|[^.\w$])fetch\s*\(|\b(XMLHttpRequest|WebSocket|EventSource|importScripts)\b|\bsendBeacon\s*\(`), Warn, "Uses a network feature of its own. Plugins can only connect through the helper, to declared hosts.", "function"},
 	{regexp.MustCompile(`\b(globalThis|process|Deno|Bun|Reflect)\b|(^|[^.\w$])(window|self|document)\b`), Warn, "Reaches for the global environment, which is empty in the sandbox.", ""},
