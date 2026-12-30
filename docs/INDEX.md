@@ -11,6 +11,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | --- | --- | --- |
 | `cmd/falco` | Command falco runs the Falco application: it opens the data directory, assembles all components and serves th… |  |
 | `cmd/mkindex` | Command mkindex writes docs/INDEX.md, a short map of the repository: every Go package with a one-line purpose… | [project-index](project-index.md) |
+| `cmd/mkregistry` | Command mkregistry validates a plugin registry directory, builds the publishable plugin packages and writes t… | [plugin-registry](plugin-registry.md) |
 | `internal/app` | Package app wires Falco together: storage, secrets, plugins, model resolver, worker runner, orchestrator, sch… | [refs](refs.md), [workspaces](workspaces.md) |
 | `internal/appconfig` | Package appconfig stores role models, worker models, model catalog cache and runtime limits. | [appconfig](appconfig.md) |
 | `internal/approvals` | Package approvals keeps the immutable receipts of approval decisions: every time the owner decides an approva… | [approvals](approvals.md) |
@@ -126,6 +127,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Plugin metadata](plugin-metadata.md) | `internal/pluginmeta` reads metadata without executing JavaScript. |
 | [Plugin packages](plugin-packages.md) | How a user adds a third-party plugin, and what Falco checks first. |
 | [Plugin records](plugin-records.md) | Explains the plugin record store: what a plugin may keep, which fields the agent can search, and how the core… |
+| [Plugin registry](plugin-registry.md) | The official plugin registry is a separate repository that holds publishable plugin packages: the store a Fal… |
 | [Plugin runtime](plugin-runtime.md) | `internal/pluginrt` executes single-file JavaScript ES module plugins inside an embedded QuickJS-ng WebAssemb… |
 | [Plugin registry and instances](plugins.md) | `internal/plugins` stores versioned JavaScript plugins, configured instances, non-secret settings, and coordi… |
 | [Project index](project-index.md) | How the generated project index (docs/INDEX.md) works and when to regenerate it. |

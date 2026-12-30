@@ -1,0 +1,56 @@
+# Plugin registry
+
+The official plugin registry is a separate repository that holds publishable
+plugin packages: the store a Falco app can optionally connect to for
+downloading and installing plugins. `cmd/mkregistry` builds and checks it;
+this page describes the repository layout and what the build guarantees.
+
+## Layout
+
+- `plugins/<id>/src/` — the plugin source: `plugin.js` with its YAML front
+  matter, optionally `module.js` (browser voice plugins) and `.html` card
+  templates. This is the only hand-edited code; the directory name must equal
+  the front matter `id`.
+- `plugins/<id>/README.md` — the public description of the plugin.
+- `plugins/<id>/versions/<version>/` — generated and immutable once
+  published: `plugin.zip`, `plugin.yaml` and a `src/` snapshot for viewing.
+- `plugins/<id>/plugin.zip` and `plugin.yaml` — generated mirrors of the
+  latest version.
+- `index.yaml` — the generated listing of every plugin and version, with
+  hashes and download URLs relative to the registry base URL.
+
+## Building and checking
+
+From the falco repository, with `-root` pointing at the registry checkout:
+
+    go run ./cmd/mkregistry -root ../falco-plugins          # write generated files
+    go run ./cmd/mkregistry -root ../falco-plugins -check   # fail if anything is stale
+
+Adding or updating a plugin: edit `src/`, bump `version:` (and `published:`)
+in the front matter, run the build, review the generated changes and commit.
+Published versions are immutable — changing source under a published version
+fails the build, so bump the version instead. A candidate older than the
+latest published version is refused too.
+
+## What the build guarantees
+
+- The front matter is parsed by `internal/pluginmeta`, the same parser the
+  client uses, so the registry cannot publish metadata Falco would reject.
+- The plugin is loaded in the sandbox (`internal/pluginrt.CheckSource`).
+- The packed zip goes through the full `internal/pluginpkg` review; any
+  blocking finding fails the build and warnings are printed for the publisher.
+- Zips are deterministic (sorted entries, fixed timestamps and permissions),
+  so the recorded hashes are stable across machines and CI runs.
+- On every run, each published artifact is verified against the hashes
+  recorded in its `plugin.yaml`, so a corrupted or hand-edited file fails
+  the build and `-check`.
+
+## index.yaml
+
+`index.yaml` lists every plugin with its latest version and every published
+version. Each version entry carries the SHA-256 of `plugin.js` (the digest the
+Falco store pins), the SHA-256 and size of the zip, the publishing date and a
+`url` relative to the registry base URL, so the same index works from any
+host. The plugin-level fields (name, adapter, purpose, author, licence) come
+from the latest version. The client verifies a downloaded zip against these
+hashes before showing its review.
