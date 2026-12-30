@@ -1,0 +1,142 @@
+// This file keeps the plugin store's opt-in state and the cached listing in
+// SQLite: whether the user turned the store on, which terms version they
+// accepted, and the last fetched index.yaml with its ETag and fetch time.
+package pluginstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// CurrentTermsVersion identifies the store terms text the client shows.
+// Enabling the store requires accepting this exact version; bump it when the
+// terms text changes so users re-accept the new text.
+const CurrentTermsVersion = "2026-12-30"
+
+var (
+	// ErrTermsRequired means enabling the store was refused because the
+	// current terms version has not been accepted.
+	ErrTermsRequired = errors.New("pluginstore: the current store terms have not been accepted")
+	// ErrInvalid means store input failed validation.
+	ErrInvalid = errors.New("pluginstore: invalid input")
+)
+
+// Store keeps the plugin store's state and listing cache on the shared database.
+type Store struct {
+	db *sql.DB
+}
+
+// NewStore returns a Store on the shared database.
+func NewStore(db *sql.DB) *Store {
+	return &Store{db: db}
+}
+
+// switchInt maps a boolean to the 0/1 the schema checks enforce.
+func switchInt(on bool) int {
+	if on {
+		return 1
+	}
+	return 0
+}
+
+// Enabled reports whether the user turned the store on. No row means off.
+func (s *Store) Enabled(ctx context.Context) (bool, error) {
+	var on int
+	err := s.db.QueryRowContext(ctx, `SELECT enabled FROM plugin_store_state WHERE id = 1`).Scan(&on)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("pluginstore: read state: %w", err)
+	}
+	return on == 1, nil
+}
+
+// TermsVersion returns the accepted terms version, or "" when none was accepted.
+func (s *Store) TermsVersion(ctx context.Context) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT terms_version FROM plugin_store_state WHERE id = 1`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("pluginstore: read terms: %w", err)
+	}
+	return v, nil
+}
+
+// writeState upserts the single state row, preserving the column the caller
+// does not set. enabled and terms are the new values; pass the current value
+// for the column to keep.
+func (s *Store) writeState(ctx context.Context, enabled int, terms string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_state (id, enabled, terms_version)
+		VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, terms_version = excluded.terms_version`,
+		enabled, terms)
+	if err != nil {
+		return fmt.Errorf("pluginstore: write state: %w", err)
+	}
+	return nil
+}
+
+// SetEnabled switches the store on or off. Turning it on requires acceptance
+// of the current terms version; turning it off never does, and neither change
+// touches the accepted terms or the cached listing.
+func (s *Store) SetEnabled(ctx context.Context, on bool) error {
+	terms, err := s.TermsVersion(ctx)
+	if err != nil {
+		return err
+	}
+	if on && terms != CurrentTermsVersion {
+		return ErrTermsRequired
+	}
+	return s.writeState(ctx, switchInt(on), terms)
+}
+
+// AcceptTerms records acceptance of the current terms version. Any other
+// version is refused, so a client showing stale text cannot accept on the
+// user's behalf.
+func (s *Store) AcceptTerms(ctx context.Context, version string) error {
+	if version != CurrentTermsVersion {
+		return fmt.Errorf("%w: unknown terms version %q", ErrInvalid, version)
+	}
+	enabled, err := s.Enabled(ctx)
+	if err != nil {
+		return err
+	}
+	return s.writeState(ctx, switchInt(enabled), version)
+}
+
+// CachedIndex returns the cached listing with its ETag and fetch time. ok is
+// false when nothing has been fetched yet.
+func (s *Store) CachedIndex(ctx context.Context) (data []byte, etag string, fetchedAt time.Time, ok bool, err error) {
+	var raw string
+	err = s.db.QueryRowContext(ctx, `SELECT index_data, etag, fetched_at FROM plugin_store_cache WHERE id = 1`).
+		Scan(&data, &etag, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", time.Time{}, false, nil
+	}
+	if err != nil {
+		return nil, "", time.Time{}, false, fmt.Errorf("pluginstore: read cache: %w", err)
+	}
+	fetchedAt, err = time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return nil, "", time.Time{}, false, fmt.Errorf("pluginstore: parse cache time: %w", err)
+	}
+	return data, etag, fetchedAt, true, nil
+}
+
+// PutCachedIndex stores a fetched listing with its ETag and fetch time.
+func (s *Store) PutCachedIndex(ctx context.Context, data []byte, etag string, fetchedAt time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_cache (id, index_data, etag, fetched_at)
+		VALUES (1, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET index_data = excluded.index_data, etag = excluded.etag, fetched_at = excluded.fetched_at`,
+		data, etag, fetchedAt.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("pluginstore: write cache: %w", err)
+	}
+	return nil
+}

@@ -53,6 +53,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `internal/pluginpkg` | Package pluginpkg reads, checks and stages plugin packages that users add through the web page. | [cards](cards.md) |
 | `internal/pluginrt` | Package pluginrt runs single-file JavaScript plugins inside a contained QuickJS/WASI runtime. |  |
 | `internal/plugins` | Package plugins manages versioned plugin records, instance settings, approvals and secret redaction. | [plugins](plugins.md) |
+| `internal/pluginstore` | Package pluginstore is the client for the official plugin store: it holds the shared listing format (index.ya… | [plugin-registry](plugin-registry.md), [plugin-store](plugin-store.md) |
 | `internal/reading` | Package reading is Falco's web-reading adapter. | [reading](reading.md) |
 | `internal/records` | Package records is the plugin record store. |  |
 | `internal/recordsearch` | Package recordsearch lets the agent search the content fields of plugin records. |  |
@@ -129,6 +130,7 @@ Names only; each file starts with a comment saying what it is for.
 | [Plugin records](plugin-records.md) | Explains the plugin record store: what a plugin may keep, which fields the agent can search, and how the core… |
 | [Plugin registry](plugin-registry.md) | The official plugin registry is a separate repository that holds publishable plugin packages: the store a Fal… |
 | [Plugin runtime](plugin-runtime.md) | `internal/pluginrt` executes single-file JavaScript ES module plugins inside an embedded QuickJS-ng WebAssemb… |
+| [Plugin store client](plugin-store.md) | `internal/pluginstore` is the client for the official plugin store: the listing format shared with `cmd/mkreg… |
 | [Plugin registry and instances](plugins.md) | `internal/plugins` stores versioned JavaScript plugins, configured instances, non-secret settings, and coordi… |
 | [Project index](project-index.md) | How the generated project index (docs/INDEX.md) works and when to regenerate it. |
 | [Web reading adapter](reading.md) | Describes the web-reading adapter: approved addresses, the core fetch, the plugin's job, the agent tools and … |

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"falco/internal/pluginstore"
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginpkg"
 	"falco/internal/pluginrt"
@@ -32,7 +33,7 @@ type buildResult struct {
 // versionEntry is one published version of a plugin, either read from disk
 // or freshly built from src/.
 type versionEntry struct {
-	meta versionFile
+	meta pluginstore.VersionFile
 	zip  []byte
 	yaml []byte
 	// src holds the source snapshot of a freshly built version, by file name.
@@ -59,7 +60,7 @@ func build(ctx context.Context, root string) (*buildResult, error) {
 			return nil, fmt.Errorf("read plugins directory: %w", err)
 		}
 	}
-	var index indexFile
+	var index pluginstore.Index
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -131,10 +132,11 @@ func readPublished(dir string) (*versionEntry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", dir, err)
 	}
-	var meta versionFile
-	if err := unmarshalYAML(yamlData, &meta); err != nil {
+	parsed, err := pluginstore.ParseVersionFile(yamlData)
+	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", dir, err)
 	}
+	meta := *parsed
 	zipData, err := os.ReadFile(filepath.Join(dir, "plugin.zip"))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", dir, err)

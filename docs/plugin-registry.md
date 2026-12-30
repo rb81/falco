@@ -56,4 +56,6 @@ Falco store pins), the SHA-256 and size of the zip, the publishing date and a
 `url` relative to the registry base URL, so the same index works from any
 host. The plugin-level fields (name, adapter, purpose, author, licence) come
 from the latest version. The client verifies a downloaded zip against these
-hashes before showing its review.
+hashes before showing its review. The format types live in
+`internal/pluginstore`, shared with the client that reads them (see
+[plugin store client](plugin-store.md)).

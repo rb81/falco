@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"falco/internal/pluginstore"
 	"falco/internal/pluginpkg"
 )
 
@@ -61,14 +62,14 @@ func helloTree(version, purpose string) map[string]string {
 }
 
 // readIndex parses the generated index.yaml of root.
-func readIndex(t *testing.T, root string) indexFile {
+func readIndex(t *testing.T, root string) *pluginstore.Index {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, "index.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var idx indexFile
-	if err := unmarshalYAML(data, &idx); err != nil {
+	idx, err := pluginstore.ParseIndex(data)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return idx
@@ -298,20 +299,20 @@ func TestCorruptPublished(t *testing.T) {
 // bytes: identical content with different zip bytes is the same code, and any
 // content change is different code.
 func TestSameCode(t *testing.T) {
-	base := versionFile{
+	base := pluginstore.VersionFile{
 		Digest: "abc",
-		Files:  []fileInfo{{Name: "plugin.js", Size: 10, SHA256: "def"}},
+		Files:  []pluginstore.FileInfo{{Name: "plugin.js", Size: 10, SHA256: "def"}},
 	}
 	a := &versionEntry{meta: base, zip: []byte("zip-a")}
 	b := &versionEntry{meta: base, zip: []byte("zip-b-different-bytes")}
 	if !sameCode(a, b) {
 		t.Errorf("same content with different zip bytes must be the same code")
 	}
-	c := &versionEntry{meta: versionFile{Digest: "abc", Files: []fileInfo{{Name: "plugin.js", Size: 10, SHA256: "changed"}}}}
+	c := &versionEntry{meta: pluginstore.VersionFile{Digest: "abc", Files: []pluginstore.FileInfo{{Name: "plugin.js", Size: 10, SHA256: "changed"}}}}
 	if sameCode(a, c) {
 		t.Errorf("different file hash must be different code")
 	}
-	d := &versionEntry{meta: versionFile{Digest: "changed", Files: base.Files}}
+	d := &versionEntry{meta: pluginstore.VersionFile{Digest: "changed", Files: base.Files}}
 	if sameCode(a, d) {
 		t.Errorf("different plugin.js digest must be different code")
 	}
