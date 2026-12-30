@@ -33,6 +33,23 @@ Published versions are immutable — changing source under a published version
 fails the build, so bump the version instead. A candidate older than the
 latest published version is refused too.
 
+## Bundled copies
+
+Every first-party plugin's source originates in this registry repository.
+Falco still ships the bundled set inside the binary, but the copies in its
+`internal/bundled/` are synced snapshots, not origins: `cmd/syncplugins`
+(from the falco repository) copies each bundled plugin's `src/` into
+`internal/bundled/` and pins the registry commit in
+`internal/bundled/sources.txt`. CI re-runs the sync with `-check` against
+that commit, so the two repositories cannot drift silently. Editing a bundled
+plugin means editing it here, committing, then re-running the sync in falco:
+
+    go run ./cmd/syncplugins -root ../falco-plugins          # sync the copies
+    go run ./cmd/syncplugins -root ../falco-plugins -check   # fail if copies drift
+
+The registry-only plugins (those Falco does not bundle) are simply absent
+from the manifest's plugin list.
+
 ## What the build guarantees
 
 - The front matter is parsed by `internal/pluginmeta`, the same parser the

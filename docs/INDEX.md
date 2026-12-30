@@ -12,6 +12,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 | `cmd/falco` | Command falco runs the Falco application: it opens the data directory, assembles all components and serves th… |  |
 | `cmd/mkindex` | Command mkindex writes docs/INDEX.md, a short map of the repository: every Go package with a one-line purpose… | [project-index](project-index.md) |
 | `cmd/mkregistry` | Command mkregistry validates a plugin registry directory, builds the publishable plugin packages and writes t… | [plugin-registry](plugin-registry.md) |
+| `cmd/syncplugins` | Command syncplugins copies the bundled plugin sources from a falco-plugins checkout into internal/bundled and… | [plugin-registry](plugin-registry.md) |
 | `internal/app` | Package app wires Falco together: storage, secrets, plugins, model resolver, worker runner, orchestrator, sch… | [architecture-rules](architecture-rules.md), [refs](refs.md), [workspaces](workspaces.md) |
 | `internal/appconfig` | Package appconfig stores role models, worker models, model catalog cache and runtime limits. | [appconfig](appconfig.md) |
 | `internal/approvals` | Package approvals keeps the immutable receipts of approval decisions: every time the owner decides an approva… | [approvals](approvals.md) |
@@ -81,7 +82,7 @@ renamed, or a file's header comment changes (see [project index](project-index.m
 
 Names only; each file starts with a comment saying what it is for.
 
-- `internal/bundled/`: caldav-agenda.html, caldav.js, imap.js, mcp.js, module-heart.js, module-kokoro.js, module-whisper.js, openai-compatible.js, smtp.js, stt-local.js, tts-local.js, web-scraper.js
+- `internal/bundled/`: caldav-agenda.html, caldav.js, imap.js, mcp.js, module-heart.js, module-kokoro.js, module-whisper.js, openai-compatible.js, sftp-files.js, smtp.js, stt-local.js, tts-local.js, web-scraper.js, webdav-files.js
 - `internal/web/static/`: app.css, app.js, artifacts.js, cards.js, chat-list.js, chat-steps.js, chat.js, files.js, index.html, library.js, notes.js, pages.js, refs.js, settings-accounts.js, settings-advanced.js, settings-agent.js, settings-backup.js, settings-common.js, settings-file-accounts.js, settings-memory.js, settings-models.js, settings-plugins.js, settings-providers.js, settings-reading.js, settings-search.js, settings-skills.js, settings-tools.js, settings-updates.js, settings-usage.js, settings-voice-model.js, settings-voice-remote.js, settings-voice.js, settings-workers.js, settings.js, tasks.js, todos.js, ui-components.js, ui-dialogs.js, ui-format.js, ui-listbox.js, ui-markdown.js, ui-records.js, ui.js, voice-bench.js, voice-chat.js, voice-client.js, voice-frame.js, voice-protocol.js, voice-speaker.js, voice-worker.js, workspaces.js
 
 ## Docs

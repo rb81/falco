@@ -1,0 +1,223 @@
+// This file tests the sync tool against fake falco and falco-plugins
+// repositories built in temporary directories, with real git commits so the
+// pin behavior is exercised end to end.
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// pluginFixture is a minimal valid plugin source with the given id.
+func pluginFixture(id string) string {
+	return "/*\n---\nid: " + id + "\nname: " + id + "\nversion: 1.0.0\nadapter: files\n" +
+		"purpose: Test fixture.\nauthor: Tester\npublished: \"2026-12-30\"\npermissions: {}\n---\n*/\nexport default {};\n"
+}
+
+// gitCmd runs git in dir with a test identity.
+func gitCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	full := append([]string{"-C", dir, "-c", "user.email=test@example.com", "-c", "user.name=Test"}, args...)
+	out, err := exec.Command("git", full...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// makeRegistry builds a fake falco-plugins checkout: one src directory per
+// plugin (id -> file name -> content), committed so the pin is real.
+func makeRegistry(t *testing.T, plugins map[string]map[string]string) (root, head string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	root = t.TempDir()
+	for id, files := range plugins {
+		dir := filepath.Join(root, "plugins", id, "src")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	gitCmd(t, root, "init", "-q")
+	gitCmd(t, root, "add", "-A")
+	gitCmd(t, root, "commit", "-q", "-m", "fixture")
+	head = gitCmd(t, root, "rev-parse", "HEAD")
+	return root, head
+}
+
+// makeFalco builds a fake falco root with the manifest naming the given
+// plugins and an empty internal/bundled directory.
+func makeFalco(t *testing.T, plugins ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, bundledDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := manifestHeader + "pin: \nplugins: " + strings.Join(plugins, " ") + "\nfiles: \n"
+	if err := os.WriteFile(filepath.Join(root, manifestName), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// readManifestAt loads the manifest of a fake falco root.
+func readManifestAt(t *testing.T, falcoRoot string) *manifest {
+	t.Helper()
+	m, err := readManifest(falcoRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// TestSyncWritesCopiesAndManifest checks the mapping (plugin.js becomes
+// <id>.js, other files keep their names), the pin and the file list.
+func TestSyncWritesCopiesAndManifest(t *testing.T) {
+	root, head := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha"), "module-x.js": "// module\n"},
+		"beta":  {"plugin.js": pluginFixture("beta")},
+	})
+	falco := makeFalco(t, "alpha", "beta")
+	m := readManifestAt(t, falco)
+	if err := syncCopies(falco, root, m, head); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"alpha.js":    pluginFixture("alpha"),
+		"module-x.js": "// module\n",
+		"beta.js":     pluginFixture("beta"),
+	} {
+		data, err := os.ReadFile(filepath.Join(falco, bundledDir, name))
+		if err != nil || string(data) != want {
+			t.Errorf("%s: got %q, %v", name, data, err)
+		}
+	}
+	m = readManifestAt(t, falco)
+	if m.pin != head {
+		t.Errorf("pin %q, want %q", m.pin, head)
+	}
+	if strings.Join(m.files, " ") != "alpha.js beta.js module-x.js" {
+		t.Errorf("files %v", m.files)
+	}
+	if err := checkCopies(falco, root, m, head); err != nil {
+		t.Errorf("check after sync: %v", err)
+	}
+}
+
+// TestCheckFailsOnDrift checks that editing a synced copy fails the check.
+func TestCheckFailsOnDrift(t *testing.T) {
+	root, head := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha")},
+	})
+	falco := makeFalco(t, "alpha")
+	m := readManifestAt(t, falco)
+	if err := syncCopies(falco, root, m, head); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(falco, bundledDir, "alpha.js"), []byte("// edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCopies(falco, root, readManifestAt(t, falco), head); err == nil {
+		t.Error("drifted copy passed the check")
+	}
+}
+
+// TestCheckFailsOnWrongPin checks that a checkout at another commit fails.
+func TestCheckFailsOnWrongPin(t *testing.T) {
+	root, head := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha")},
+	})
+	falco := makeFalco(t, "alpha")
+	m := readManifestAt(t, falco)
+	if err := syncCopies(falco, root, m, head); err != nil {
+		t.Fatal(err)
+	}
+	// A second commit moves HEAD away from the pin.
+	if err := os.WriteFile(filepath.Join(root, "plugins", "alpha", "src", "extra.js"), []byte("// x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, root, "add", "-A")
+	gitCmd(t, root, "commit", "-q", "-m", "second")
+	newHead := gitCmd(t, root, "rev-parse", "HEAD")
+	if err := checkCopies(falco, root, readManifestAt(t, falco), newHead); err == nil {
+		t.Error("checkout beyond the pin passed the check")
+	}
+}
+
+// TestSyncRefusesDirtyTree checks that uncommitted changes in the
+// falco-plugins checkout are refused, so a false pin cannot be recorded.
+// run() calls cleanHead before syncing or checking, so this is the gate.
+func TestSyncRefusesDirtyTree(t *testing.T) {
+	root, _ := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha")},
+	})
+	if err := os.WriteFile(filepath.Join(root, "plugins", "alpha", "src", "plugin.js"), []byte("// dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cleanHead(root); err == nil {
+		t.Error("dirty checkout accepted")
+	}
+}
+
+// TestSyncRemovesStaleFiles checks that a file no longer produced by the
+// checkout is deleted from internal/bundled and dropped from the manifest.
+func TestSyncRemovesStaleFiles(t *testing.T) {
+	root, head := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha"), "old.js": "// old\n"},
+	})
+	falco := makeFalco(t, "alpha")
+	m := readManifestAt(t, falco)
+	if err := syncCopies(falco, root, m, head); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the file upstream and commit, then sync again.
+	if err := os.Remove(filepath.Join(root, "plugins", "alpha", "src", "old.js")); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, root, "add", "-A")
+	gitCmd(t, root, "commit", "-q", "-m", "drop old.js")
+	head2 := gitCmd(t, root, "rev-parse", "HEAD")
+	m = readManifestAt(t, falco)
+	if err := syncCopies(falco, root, m, head2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(falco, bundledDir, "old.js")); !os.IsNotExist(err) {
+		t.Error("stale file was not removed")
+	}
+	if strings.Join(readManifestAt(t, falco).files, " ") != "alpha.js" {
+		t.Errorf("files %v", readManifestAt(t, falco).files)
+	}
+}
+
+// TestComputeErrors checks the mapping refusals: a missing plugin.js, a
+// frontmatter id that does not match the directory, and two plugins that
+// would write the same target file.
+func TestComputeErrors(t *testing.T) {
+	root, _ := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha")},
+		"beta":  {"plugin.js": pluginFixture("gamma")}, // id mismatch
+		"gamma": {"other.js": "// no plugin.js\n"},
+	})
+	if _, err := compute(root, []string{"beta"}); err == nil {
+		t.Error("id mismatch accepted")
+	}
+	if _, err := compute(root, []string{"gamma"}); err == nil {
+		t.Error("missing plugin.js accepted")
+	}
+	root2, _ := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha"), "shared.js": "// a\n"},
+		"beta":  {"plugin.js": pluginFixture("beta"), "shared.js": "// b\n"},
+	})
+	if _, err := compute(root2, []string{"alpha", "beta"}); err == nil {
+		t.Error("duplicate target file accepted")
+	}
+}
