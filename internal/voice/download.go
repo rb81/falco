@@ -70,7 +70,7 @@ type Downloader struct {
 // job is one requested download: waiting, running or just finished.
 type job struct {
 	plugin string
-	meta   *pluginmeta.Voice
+	model  Model
 	ts     []target
 	status Status
 	// finished counts bytes of completed files, cur of the file in progress.
@@ -101,28 +101,30 @@ func (d *Downloader) Close() {
 	d.wg.Wait()
 }
 
-// Status reports the state for one plugin: running, queued, the last failure
+// Status reports the state for one model: running, queued, the last failure
 // or what is on disk.
-func (d *Downloader) Status(pluginID string, v *pluginmeta.Voice) Status {
+func (d *Downloader) Status(pluginID string, m Model) Status {
+	key := m.key(pluginID)
 	d.mu.Lock()
-	if j := d.current; j != nil && j.plugin == pluginID {
+	if j := d.current; j != nil && j.model.key(j.plugin) == key {
 		s := j.status
 		s.Speed = j.speed()
 		d.mu.Unlock()
 		return s
 	}
-	last, hadLast := d.last[pluginID]
+	last, hadLast := d.last[key]
 	position := 0
 	for i, j := range d.queue {
-		if j.plugin == pluginID {
+		if j.model.key(j.plugin) == key {
 			position = i + 1
 		}
 	}
 	d.mu.Unlock()
-	have, bytes := d.files.Present(pluginID, v)
-	s := Status{State: "none", Done: bytes, Total: totalSize(v), Files: len(Pinned(v)), FilesDone: have}
+	have, bytes := d.files.Present(pluginID, m)
+	pinned := Pinned(m.Sources)
+	s := Status{State: "none", Done: bytes, Total: totalSize(m.Sources), Files: len(pinned), FilesDone: have}
 	switch {
-	case have == len(Pinned(v)) && have > 0:
+	case have == len(pinned) && have > 0:
 		s.State = "ready"
 	case have > 0:
 		s.State = "partial"
@@ -145,25 +147,25 @@ func (j *job) speed() int64 {
 }
 
 // totalSize adds up the pinned sizes.
-func totalSize(v *pluginmeta.Voice) int64 {
+func totalSize(sources []pluginmeta.VoiceSource) int64 {
 	var n int64
-	for _, f := range Pinned(v) {
+	for _, f := range Pinned(sources) {
 		n += f.Size
 	}
 	return n
 }
 
-// Start queues a plugin's files for download. approved must list exactly the
+// Start queues a model's files for download. approved must list exactly the
 // hosts and redirect-host patterns the download will contact (see Hosts). A
 // model that is already queued or running is left as it is and the call
 // succeeds, so a repeated click is harmless. It returns ErrQueueFull when
 // MaxQueued downloads are already waiting.
-func (d *Downloader) Start(pluginID string, v *pluginmeta.Voice, overrides map[string]string, approved []string) error {
-	ts, err := targets(v, overrides)
+func (d *Downloader) Start(pluginID string, m Model, overrides map[string]string, approved []string) error {
+	ts, err := targets(m.Sources, overrides)
 	if err != nil {
 		return err
 	}
-	hosts, _ := Hosts(v, overrides)
+	hosts, _ := Hosts(m.Sources, overrides)
 	got := make([]string, 0, len(approved))
 	for _, a := range approved {
 		got = append(got, strings.ToLower(a))
@@ -172,21 +174,22 @@ func (d *Downloader) Start(pluginID string, v *pluginmeta.Voice, overrides map[s
 	if !slices.Equal(got, hosts) {
 		return ErrNotApproved
 	}
+	key := m.key(pluginID)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.ctx.Err() != nil {
 		return ErrBusy
 	}
-	if d.queuedLocked(pluginID) {
+	if d.queuedLocked(key) {
 		return nil
 	}
 	if n := len(d.queue); d.current != nil && n+1 >= MaxQueued || n >= MaxQueued {
 		return ErrQueueFull
 	}
 	ctx, stop := context.WithCancel(d.ctx)
-	d.queue = append(d.queue, &job{plugin: pluginID, meta: v, ts: ts, ctx: ctx, stop: stop,
-		status: Status{State: "downloading", Total: totalSize(v), Files: len(Pinned(v))}})
-	delete(d.last, pluginID)
+	d.queue = append(d.queue, &job{plugin: pluginID, model: m, ts: ts, ctx: ctx, stop: stop,
+		status: Status{State: "downloading", Total: totalSize(m.Sources), Files: len(Pinned(m.Sources))}})
+	delete(d.last, key)
 	if !d.working {
 		d.working = true
 		d.wg.Add(1)
@@ -195,36 +198,37 @@ func (d *Downloader) Start(pluginID string, v *pluginmeta.Voice, overrides map[s
 	return nil
 }
 
-// queuedLocked reports whether a plugin is running or waiting; d.mu is held.
-func (d *Downloader) queuedLocked(pluginID string) bool {
-	if d.current != nil && d.current.plugin == pluginID {
+// queuedLocked reports whether a model is running or waiting; d.mu is held.
+func (d *Downloader) queuedLocked(key string) bool {
+	if d.current != nil && d.current.model.key(d.current.plugin) == key {
 		return true
 	}
-	return slices.ContainsFunc(d.queue, func(j *job) bool { return j.plugin == pluginID })
+	return slices.ContainsFunc(d.queue, func(j *job) bool { return j.model.key(j.plugin) == key })
 }
 
-// Active reports whether a plugin is running or waiting in the queue.
-func (d *Downloader) Active(pluginID string) bool {
+// Active reports whether a model is running or waiting in the queue. The key
+// is the model's queue key (see Model.key).
+func (d *Downloader) Active(key string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.queuedLocked(pluginID)
+	return d.queuedLocked(key)
 }
 
 // Cancel removes a waiting download from the queue, or stops the running one.
 // A stopped download keeps its partial file, so asking again resumes it; the
 // delete button removes the files for good. It returns ErrNotQueued when the
-// plugin has neither.
-func (d *Downloader) Cancel(pluginID string) error {
+// model has neither. The key is the model's queue key (see Model.key).
+func (d *Downloader) Cancel(key string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for i, j := range d.queue {
-		if j.plugin == pluginID {
+		if j.model.key(j.plugin) == key {
 			d.queue = slices.Delete(d.queue, i, i+1)
 			j.stop()
 			return nil
 		}
 	}
-	if j := d.current; j != nil && j.plugin == pluginID {
+	if j := d.current; j != nil && j.model.key(j.plugin) == key {
 		j.canceled = true
 		j.stop()
 		return nil
@@ -257,10 +261,10 @@ func (d *Downloader) work() {
 		case j.canceled || d.ctx.Err() != nil:
 		case err != nil:
 			j.status.State, j.status.Error = "error", boundedDetail(err.Error())
-			d.last[j.plugin] = j.status
+			d.last[j.model.key(j.plugin)] = j.status
 		default:
 			j.status.State = "ready"
-			d.files.pruneOldVersions(j.plugin, j.meta.Version)
+			d.files.pruneOldVersions(j.plugin, j.model)
 		}
 		d.current = nil
 		d.mu.Unlock()

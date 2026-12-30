@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
@@ -30,17 +31,26 @@ type Service struct {
 	Modes     *Modes
 }
 
-// Module returns a plugin's browser module after checking it against the
-// pinned size and SHA-256.
+// Module returns a plugin's browser module for the selected engine after
+// checking it against the hash its metadata pins. Flat plugins have one
+// module; a multi-engine plugin serves the module of the engine its first
+// enabled instance selects.
 func (s *Service) Module(ctx context.Context, pluginID string) ([]byte, error) {
 	p, err := s.Client.Plugin(ctx, pluginID, "")
 	if err != nil {
 		return nil, ErrNotFound
 	}
-	b, ok := s.Modules.VoiceModule(pluginID)
-	pin := p.Meta.Voice.Module
+	engineID, err := s.Client.SelectedEngine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := ModelFor(p.Meta.Voice, engineID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	b, ok := s.Modules.VoiceModule(pluginID, m.Engine)
 	sum := sha256.Sum256(b)
-	if !ok || int64(len(b)) != pin.Size || hex.EncodeToString(sum[:]) != pin.SHA256 {
+	if !ok || int64(len(b)) != m.Module.Size || hex.EncodeToString(sum[:]) != m.Module.SHA256 {
 		return nil, ErrModule
 	}
 	return b, nil
@@ -61,6 +71,24 @@ type PluginInfo struct {
 	Status       Status                       `json:"status"`
 	// Remote is set for a plugin that calls an online service.
 	Remote *RemoteInfo `json:"remote"`
+	// Engines lists the models of a multi-engine plugin, each with its own
+	// download state. Flat plugins leave it nil; the top-level fields then
+	// describe the selected engine, so older pages keep working.
+	Engines []EngineInfo `json:"engines,omitempty"`
+}
+
+// EngineInfo is the settings page's view of one engine of a multi-engine
+// plugin.
+type EngineInfo struct {
+	ID           string                       `json:"id"`
+	Label        string                       `json:"label"`
+	Detail       string                       `json:"detail"`
+	Version      string                       `json:"version"`
+	Voices       []pluginmeta.VoiceChoice     `json:"voices"`
+	Requirements pluginmeta.VoiceRequirements `json:"requirements"`
+	Sources      []SourceInfo                 `json:"sources"`
+	ModuleOK     bool                         `json:"module_ok"`
+	Status       Status                       `json:"status"`
 }
 
 // SourceInfo describes one place files come from, for the user's approval.
@@ -113,19 +141,61 @@ func (s *Service) WithDefaults(ctx context.Context, prefs Prefs) Prefs {
 	return prefs
 }
 
-// info builds the view of one plugin.
+// info builds the view of one plugin. Flat plugins fill the top-level fields
+// as before; multi-engine plugins list every engine in Engines and repeat the
+// selected engine's view in the top-level fields, so older pages keep working.
 func (s *Service) info(ctx context.Context, p plugins.Plugin, prefs Prefs) PluginInfo {
 	v := p.Meta.Voice
 	if v.Runtime == "remote" {
 		return s.remoteInfo(ctx, p)
 	}
-	_, modErr := s.Module(ctx, p.ID)
-	voices := v.Voices
-	if voices == nil {
-		voices = []pluginmeta.VoiceChoice{}
+	out := PluginInfo{ID: p.ID, Name: p.Meta.Name, Purpose: p.Meta.Purpose, Kind: v.Kind, Runtime: v.Runtime}
+	if len(v.Engines) == 0 {
+		m, _ := ModelFor(v, "")
+		out.Version = m.Version
+		out.Voices = m.Voices
+		out.Requirements = m.Requirements
+		out.Sources = s.sourceInfos(m.Sources, prefs)
+		_, modErr := s.Module(ctx, p.ID)
+		out.ModuleOK = modErr == nil
+		out.Status = s.Downloads.Status(p.ID, m)
+		if out.Voices == nil {
+			out.Voices = []pluginmeta.VoiceChoice{}
+		}
+		return out
 	}
-	srcs := make([]SourceInfo, 0, len(v.Sources))
-	for _, src := range v.Sources {
+	selected, err := s.Client.SelectedEngine(ctx, p)
+	if err != nil {
+		selected = ""
+	}
+	for _, e := range v.Engines {
+		m, _ := ModelFor(v, e.ID)
+		ei := EngineInfo{
+			ID: e.ID, Label: e.Label, Detail: e.Detail, Version: e.Version,
+			Voices: e.Voices, Requirements: e.Requirements,
+			Sources: s.sourceInfos(m.Sources, prefs),
+			Status:  s.Downloads.Status(p.ID, m),
+		}
+		if ei.Voices == nil {
+			ei.Voices = []pluginmeta.VoiceChoice{}
+		}
+		b, ok := s.Modules.VoiceModule(p.ID, e.ID)
+		sum := sha256.Sum256(b)
+		ei.ModuleOK = ok && int64(len(b)) == e.Module.Size && hex.EncodeToString(sum[:]) == e.Module.SHA256
+		out.Engines = append(out.Engines, ei)
+		if e.ID == selected {
+			out.Version, out.Voices, out.Requirements = e.Version, ei.Voices, e.Requirements
+			out.Sources, out.ModuleOK, out.Status = ei.Sources, ei.ModuleOK, ei.Status
+		}
+	}
+	return out
+}
+
+// sourceInfos builds the settings view of one model's sources, applying the
+// user's overrides.
+func (s *Service) sourceInfos(sources []pluginmeta.VoiceSource, prefs Prefs) []SourceInfo {
+	srcs := make([]SourceInfo, 0, len(sources))
+	for _, src := range sources {
 		o := prefs.Overrides[src.ID]
 		raw, redirects := src.BaseURL, src.RedirectHosts
 		if o != "" {
@@ -141,11 +211,7 @@ func (s *Service) info(ctx context.Context, p plugins.Plugin, prefs Prefs) Plugi
 		srcs = append(srcs, SourceInfo{ID: src.ID, BaseURL: src.BaseURL, Override: o, Host: host,
 			Licence: src.Licence, Version: src.Version, RedirectHosts: redirects})
 	}
-	return PluginInfo{
-		ID: p.ID, Name: p.Meta.Name, Purpose: p.Meta.Purpose, Kind: v.Kind, Runtime: v.Runtime, Version: v.Version,
-		Voices: voices, Requirements: v.Requirements, ModuleOK: modErr == nil, Sources: srcs,
-		Status: s.Downloads.Status(p.ID, v),
-	}
+	return srcs
 }
 
 // remoteInfo builds the view of a remote plugin. It has no files, so the state
@@ -201,7 +267,12 @@ func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
 		if err != nil {
 			return ErrBadPrefs
 		}
-		if !tts.Meta.Voice.Allows(p.TTSVoice) {
+		engineID, err := s.Client.SelectedEngine(ctx, tts)
+		if err != nil {
+			return err
+		}
+		m, ok := ModelFor(tts.Meta.Voice, engineID)
+		if !ok || !m.Allows(p.TTSVoice) {
 			return ErrBadPrefs
 		}
 		if tts.Meta.Voice.Runtime == "remote" && !s.Client.RemoteReady(ctx, tts) {
@@ -220,8 +291,10 @@ func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
 	for id := range p.Overrides {
 		found := false
 		for _, pl := range list {
-			for _, src := range pl.Meta.Voice.Sources {
-				found = found || src.ID == id
+			for _, m := range Models(pl.Meta.Voice) {
+				for _, src := range m.Sources {
+					found = found || src.ID == id
+				}
 			}
 		}
 		if !found {
@@ -231,47 +304,117 @@ func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
 	return s.Prefs.Save(ctx, p)
 }
 
-// StartDownload queues a plugin's files for download from its sources (or the
-// user's overrides). approved must list every host that will be contacted.
+// StartDownload queues the selected engine's files for download from its
+// sources (or the user's overrides). approved must list every host that will
+// be contacted.
 func (s *Service) StartDownload(ctx context.Context, pluginID string, approved []string) error {
 	p, err := s.Client.Plugin(ctx, pluginID, "")
 	if err != nil {
+		return ErrNotFound
+	}
+	engineID, err := s.Client.SelectedEngine(ctx, p)
+	if err != nil {
+		return err
+	}
+	return s.StartEngineDownload(ctx, pluginID, engineID, approved)
+}
+
+// StartEngineDownload queues one named engine's files for download. An empty
+// engineID means the flat model or the first listed engine.
+func (s *Service) StartEngineDownload(ctx context.Context, pluginID, engineID string, approved []string) error {
+	p, err := s.Client.Plugin(ctx, pluginID, "")
+	if err != nil {
+		return ErrNotFound
+	}
+	m, ok := ModelFor(p.Meta.Voice, engineID)
+	if !ok {
 		return ErrNotFound
 	}
 	prefs, err := s.Prefs.Get(ctx)
 	if err != nil {
 		return err
 	}
-	return s.Downloads.Start(p.ID, p.Meta.Voice, prefs.Overrides, approved)
+	return s.Downloads.Start(p.ID, m, prefs.Overrides, approved)
 }
 
-// DeleteFiles removes a plugin's cached files unless they are downloading.
+// DeleteFiles removes the selected engine's cached files unless they are
+// downloading.
 func (s *Service) DeleteFiles(ctx context.Context, pluginID string) error {
 	p, err := s.Client.Plugin(ctx, pluginID, "")
 	if err != nil {
 		return ErrNotFound
 	}
-	if s.Downloads.Active(p.ID) {
-		return ErrBusy
+	engineID, err := s.Client.SelectedEngine(ctx, p)
+	if err != nil {
+		return err
 	}
-	return s.Files.Delete(p.ID)
+	return s.DeleteEngineFiles(ctx, pluginID, engineID)
 }
 
-// CancelDownload removes a model's download from the queue or stops it when
-// it is running. A stopped download keeps its partial file.
+// DeleteEngineFiles removes one named engine's cached files unless they are
+// downloading.
+func (s *Service) DeleteEngineFiles(ctx context.Context, pluginID, engineID string) error {
+	p, err := s.Client.Plugin(ctx, pluginID, "")
+	if err != nil {
+		return ErrNotFound
+	}
+	m, ok := ModelFor(p.Meta.Voice, engineID)
+	if !ok {
+		return ErrNotFound
+	}
+	if s.Downloads.Active(m.key(p.ID)) {
+		return ErrBusy
+	}
+	return s.Files.Delete(p.ID, m)
+}
+
+// CancelDownload removes the selected engine's model from the queue or stops
+// it when it is running. A stopped download keeps its partial file.
 func (s *Service) CancelDownload(ctx context.Context, pluginID string) error {
 	p, err := s.Client.Plugin(ctx, pluginID, "")
 	if err != nil {
 		return ErrNotFound
 	}
-	return s.Downloads.Cancel(p.ID)
+	engineID, err := s.Client.SelectedEngine(ctx, p)
+	if err != nil {
+		return err
+	}
+	return s.CancelEngineDownload(ctx, pluginID, engineID)
 }
 
-// Asset opens one pinned, hash-verified file of a plugin for serving.
-func (s *Service) Asset(ctx context.Context, pluginID, rel string) (*os.File, os.FileInfo, error) {
+// CancelEngineDownload removes one named engine's model from the download
+// queue or stops it when it is running.
+func (s *Service) CancelEngineDownload(ctx context.Context, pluginID, engineID string) error {
+	p, err := s.Client.Plugin(ctx, pluginID, "")
+	if err != nil {
+		return ErrNotFound
+	}
+	m, ok := ModelFor(p.Meta.Voice, engineID)
+	if !ok {
+		return ErrNotFound
+	}
+	return s.Downloads.Cancel(m.key(p.ID))
+}
+
+// Asset opens one pinned, hash-verified file of a plugin for serving. For a
+// multi-engine plugin rest starts with the engine id; for a flat plugin it is
+// the pinned path alone.
+func (s *Service) Asset(ctx context.Context, pluginID, rest string) (*os.File, os.FileInfo, error) {
 	p, err := s.Client.Plugin(ctx, pluginID, "")
 	if err != nil {
 		return nil, nil, ErrNotFound
 	}
-	return s.Files.Open(p.ID, p.Meta.Voice, rel)
+	engineID, rel := "", rest
+	if len(p.Meta.Voice.Engines) > 0 {
+		var ok bool
+		engineID, rel, ok = strings.Cut(rest, "/")
+		if !ok {
+			return nil, nil, ErrNotFound
+		}
+	}
+	m, ok := ModelFor(p.Meta.Voice, engineID)
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	return s.Files.Open(p.ID, m, rel)
 }

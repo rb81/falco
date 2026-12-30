@@ -73,11 +73,21 @@ engines may pin the same module. The instance setting named by
 to the first listed engine. `kind`, `runtime` and `recommended` stay
 plugin-level.
 
+Each engine downloads and caches independently. The settings API manages one
+engine at a time through `POST /api/voice/plugins/{id}/engines/{engine}/download`,
+`POST .../engines/{engine}/cancel` and `DELETE .../engines/{engine}/files`;
+the plugin-level routes act on the selected engine. The module route serves
+the selected engine's module, so voice mode itself needs no engine
+awareness. Saving preferences validates the chosen voice against the selected
+engine's voices.
+
 ## Files
 
 All files of all sources are cached in the app data directory at
 `<plugin>/<version>/<path>` (older versions are pruned after a successful
-download), and served from `/voice/model/<plugin>/<path>`. Paths must
+download), and served from `/voice/model/<plugin>/<path>`. A multi-engine
+plugin caches each engine separately at `<plugin>/<engine>/<version>/<path>`
+and serves it from `/voice/model/<plugin>/<engine>/<path>`. Paths must
 therefore be unique across sources. Runtime libraries (`.js`, `.mjs`, `.wasm`)
 are pinned the same way as model files and are fetched by the module from
 that route.

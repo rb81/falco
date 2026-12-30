@@ -34,9 +34,12 @@ type Entry struct {
 	// installed on request.
 	Protected bool
 	Seeds     []Seed
-	// Module is the browser module of a voice plugin, served by the host after
-	// it is checked against the hash in the plugin's metadata.
+	// Module is the browser module of a flat voice plugin, served by the host
+	// after it is checked against the hash in the plugin's metadata.
 	Module []byte
+	// EngineModules holds the browser modules of a multi-engine voice plugin,
+	// keyed by engine id. Engines may share one module's bytes.
+	EngineModules map[string][]byte
 	// Files are extra files stored with the plugin, such as card templates.
 	Files map[string][]byte
 }
@@ -199,12 +202,21 @@ func (c *Catalog) RecommendedTools(instanceID string) []string {
 }
 
 // VoiceModule returns the browser module of a bundled voice plugin by plugin
-// id. The caller checks it against the plugin's pinned hash.
-func (c *Catalog) VoiceModule(pluginID string) ([]byte, bool) {
+// id and engine id ("" for a flat plugin). The caller checks it against the
+// plugin's pinned hash.
+func (c *Catalog) VoiceModule(pluginID, engineID string) ([]byte, bool) {
 	for i, e := range c.entries {
-		if c.metas[i].ID == pluginID && len(e.Module) > 0 {
-			return e.Module, true
+		if c.metas[i].ID != pluginID {
+			continue
 		}
+		if engineID == "" {
+			if len(e.Module) > 0 {
+				return e.Module, true
+			}
+			return nil, false
+		}
+		b, ok := e.EngineModules[engineID]
+		return b, ok && len(b) > 0
 	}
 	return nil, false
 }

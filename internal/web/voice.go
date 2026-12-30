@@ -19,6 +19,12 @@ func (s *Server) voiceRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/voice/plugins/{id}/download", s.downloadVoice)
 	m.HandleFunc("POST /api/voice/plugins/{id}/cancel", s.cancelVoiceDownload)
 	m.HandleFunc("DELETE /api/voice/plugins/{id}/files", s.deleteVoiceFiles)
+	// Engine-explicit variants manage one engine of a multi-engine plugin
+	// regardless of which engine is selected; the plugin-level routes above
+	// act on the selected engine.
+	m.HandleFunc("POST /api/voice/plugins/{id}/engines/{engine}/download", s.downloadEngineVoice)
+	m.HandleFunc("POST /api/voice/plugins/{id}/engines/{engine}/cancel", s.cancelEngineVoiceDownload)
+	m.HandleFunc("DELETE /api/voice/plugins/{id}/engines/{engine}/files", s.deleteEngineVoiceFiles)
 	s.remoteRoutes(m)
 }
 
@@ -122,6 +128,76 @@ func (s *Server) deleteVoiceFiles(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, voice.ErrNotFound):
 		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
+	case errors.Is(err, voice.ErrBusy):
+		s.fail(w, http.StatusConflict, "cancel the download first")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not delete the files")
+	}
+}
+
+// downloadEngineVoice starts one named engine's download, whatever engine is
+// selected. Sending the hosts is the user's approval of where the files come
+// from; the page showed them first.
+func (s *Server) downloadEngineVoice(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	var in struct {
+		ApprovedHosts []string `json:"approved_hosts"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	err := s.d.Voice.StartEngineDownload(r.Context(), r.PathValue("id"), r.PathValue("engine"), in.ApprovedHosts)
+	switch {
+	case err == nil:
+		s.json(w, http.StatusAccepted, map[string]bool{"started": true})
+	case errors.Is(err, voice.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that voice plugin or engine is not installed")
+	case errors.Is(err, voice.ErrNotApproved):
+		s.fail(w, http.StatusConflict, "approve the download hosts shown on the page first")
+	case errors.Is(err, voice.ErrQueueFull):
+		s.fail(w, http.StatusConflict, "the download queue is full; wait for a download to finish or cancel one")
+	case errors.Is(err, voice.ErrBusy):
+		s.fail(w, http.StatusConflict, "voice downloads are stopping")
+	default:
+		s.fail(w, http.StatusBadRequest, err.Error())
+	}
+}
+
+// cancelEngineVoiceDownload takes one named engine's model out of the queue
+// or stops its running download; the partial file is kept for a later resume.
+func (s *Server) cancelEngineVoiceDownload(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	err := s.d.Voice.CancelEngineDownload(r.Context(), r.PathValue("id"), r.PathValue("engine"))
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, voice.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that voice plugin or engine is not installed")
+	case errors.Is(err, voice.ErrNotQueued):
+		s.fail(w, http.StatusConflict, "that model is not queued or downloading")
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not cancel the download")
+	}
+}
+
+// deleteEngineVoiceFiles removes one named engine's cached model files.
+func (s *Server) deleteEngineVoiceFiles(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	err := s.d.Voice.DeleteEngineFiles(r.Context(), r.PathValue("id"), r.PathValue("engine"))
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, voice.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that voice plugin or engine is not installed")
 	case errors.Is(err, voice.ErrBusy):
 		s.fail(w, http.StatusConflict, "cancel the download first")
 	default:

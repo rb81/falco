@@ -55,7 +55,7 @@ func (n vNet) Fetch(context.Context, string, int64, int64, []string) (*voice.Fet
 // vMods serves a module for plugin "p".
 type vMods struct{ b []byte }
 
-func (m vMods) VoiceModule(string) ([]byte, bool) { return m.b, true }
+func (m vMods) VoiceModule(string, string) ([]byte, bool) { return m.b, true }
 
 // voiceServer builds a server whose only dependency is a voice service.
 func voiceServer(t *testing.T, module []byte) (*http.ServeMux, *voice.Service) {
@@ -239,5 +239,129 @@ func TestVoicePrepare(t *testing.T) {
 	}
 	if w := do(mux, "POST", "/api/voice/prepare", `{"text":"  "}`); w.Code != 400 {
 		t.Fatalf("empty: %d", w.Code)
+	}
+}
+
+// vEngineMods serves per-engine module bytes keyed "plugin/engine".
+type vEngineMods map[string][]byte
+
+func (m vEngineMods) VoiceModule(id, engineID string) ([]byte, bool) {
+	b, ok := m[id+"/"+engineID]
+	return b, ok
+}
+
+// engineVoiceWeb builds multi-engine metadata for the route tests: engines
+// "qa" and "fast", each pinning its own module and one model file (both model
+// files hold the same bytes, which vNet serves for every URL).
+func engineVoiceWeb() *pluginmeta.Voice {
+	pin := func(b []byte) pluginmeta.VoiceFile {
+		sum := sha256.Sum256(b)
+		return pluginmeta.VoiceFile{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(b))}
+	}
+	model := []byte("0123456789")
+	src := func(path string) pluginmeta.VoiceSource {
+		p := pin(model)
+		return pluginmeta.VoiceSource{ID: "main", BaseURL: "https://models.example.com/r/",
+			Files: []pluginmeta.VoiceFile{{Path: path, SHA256: p.SHA256, Size: p.Size}}}
+	}
+	return &pluginmeta.Voice{Kind: "tts", Runtime: "browser", EngineSetting: "engine", Engines: []pluginmeta.VoiceEngine{
+		{ID: "qa", Label: "Quality", Version: "1", Voices: []pluginmeta.VoiceChoice{{ID: "vqa", Label: "QA"}},
+			Module: pin([]byte("qa-module")), Sources: []pluginmeta.VoiceSource{src("qa.bin")}},
+		{ID: "fast", Label: "Fast", Version: "2", Voices: []pluginmeta.VoiceChoice{{ID: "vfast", Label: "Fast"}},
+			Module: pin([]byte("fast-module")), Sources: []pluginmeta.VoiceSource{src("fast.bin")}},
+	}}
+}
+
+// TestVoiceEngineRoutes checks the engine-explicit management routes, the
+// engine segment of the model route, and that the plugin-level routes keep
+// working through selected-engine resolution (no instances: first engine).
+func TestVoiceEngineRoutes(t *testing.T) {
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	model := []byte("0123456789")
+	files := voice.NewFiles(t.TempDir())
+	d := voice.NewDownloader(files, vNet{model})
+	t.Cleanup(d.Close)
+	svc := &voice.Service{
+		Client: voice.NewClient(nil, vStore{engineVoiceWeb()}), Files: files, Downloads: d,
+		Prefs:   voice.NewPrefsStore(db),
+		Modules: vEngineMods{"p/qa": []byte("qa-module"), "p/fast": []byte("fast-module")},
+		Modes:   voice.NewModes(),
+	}
+	red, _ := redact.New(nil)
+	s := &Server{d: Deps{Voice: svc, Redactor: func() *redact.Redactor { return red }}}
+	mux := http.NewServeMux()
+	s.voiceAssetRoutes(mux)
+	s.voiceRoutes(mux)
+
+	// The overview lists both engines; the module route serves the selected
+	// (first, with no instances) engine's bytes.
+	w := do(mux, "GET", "/api/voice", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"engines":[`) || !strings.Contains(w.Body.String(), `"id":"qa"`) {
+		t.Fatalf("overview without engines: %d %s", w.Code, w.Body)
+	}
+	if w := do(mux, "GET", "/voice/module/p.js", ""); w.Code != 200 || w.Body.String() != "qa-module" {
+		t.Fatalf("selected engine module: %d %q", w.Code, w.Body)
+	}
+
+	// Engine-explicit download of "fast" while "qa" is selected.
+	if w := do(mux, "POST", "/api/voice/plugins/p/engines/fast/download", `{"approved_hosts":["models.example.com"]}`); w.Code != 202 {
+		t.Fatalf("engine download: %d %s", w.Code, w.Body)
+	}
+	if w := do(mux, "POST", "/api/voice/plugins/p/engines/nope/download", `{"approved_hosts":["models.example.com"]}`); w.Code != 404 {
+		t.Fatalf("unknown engine download: %d", w.Code)
+	}
+	for i := 0; i < 400; i++ {
+		prefs, _ := svc.Prefs.Get(context.Background())
+		o, _ := svc.Overview(context.Background(), prefs)
+		if len(o[0].Engines) == 2 && o[0].Engines[1].Status.State == "ready" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if w := do(mux, "GET", "/voice/model/p/fast/fast.bin", ""); w.Code != 200 || w.Body.String() != "0123456789" {
+		t.Fatalf("engine model route: %d %q", w.Code, w.Body)
+	}
+	if do(mux, "GET", "/voice/model/p/qa/qa.bin", "").Code != 404 {
+		t.Fatal("unselected engine's file served before its download")
+	}
+	if do(mux, "GET", "/voice/model/p/fast.bin", "").Code != 404 {
+		t.Fatal("model route without engine segment served")
+	}
+
+	// The plugin-level route acts on the selected engine (first: qa).
+	if w := do(mux, "POST", "/api/voice/plugins/p/download", `{"approved_hosts":["models.example.com"]}`); w.Code != 202 {
+		t.Fatalf("plugin-level download: %d %s", w.Code, w.Body)
+	}
+	for i := 0; i < 400; i++ {
+		prefs, _ := svc.Prefs.Get(context.Background())
+		o, _ := svc.Overview(context.Background(), prefs)
+		if o[0].Engines[0].Status.State == "ready" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if do(mux, "GET", "/voice/model/p/qa/qa.bin", "").Code != 200 {
+		t.Fatal("selected engine's file not served after plugin-level download")
+	}
+
+	// Engine-explicit cancel and delete.
+	if w := do(mux, "POST", "/api/voice/plugins/p/engines/fast/cancel", ""); w.Code != 409 {
+		t.Fatalf("cancel of finished download: %d", w.Code)
+	}
+	if do(mux, "DELETE", "/api/voice/plugins/p/engines/fast/files", "").Code != 204 {
+		t.Fatal("engine delete failed")
+	}
+	if do(mux, "GET", "/voice/model/p/fast/fast.bin", "").Code != 404 {
+		t.Fatal("engine delete did not remove the file")
+	}
+	if do(mux, "GET", "/voice/model/p/qa/qa.bin", "").Code != 200 {
+		t.Fatal("engine delete removed the other engine's file")
+	}
+	if do(mux, "DELETE", "/api/voice/plugins/p/engines/nope/files", "").Code != 404 {
+		t.Fatal("unknown engine delete accepted")
 	}
 }

@@ -89,7 +89,7 @@ func queueSetup(t *testing.T, names ...string) (*Downloader, *gateNet, map[strin
 // start queues a plugin and fails the test on error.
 func start(t *testing.T, d *Downloader, id string, v *pluginmeta.Voice) {
 	t.Helper()
-	if err := d.Start(id, v, nil, []string{"models.example.com"}); err != nil {
+	if err := d.Start(id, modelOf(v), nil, []string{"models.example.com"}); err != nil {
 		t.Fatalf("start %s: %v", id, err)
 	}
 }
@@ -113,18 +113,18 @@ func TestQueueRunsInOrderOneAtATime(t *testing.T) {
 	for _, id := range []string{"a", "b", "c"} {
 		start(t, d, id, m[id])
 	}
-	until(t, "a to run", func() bool { return d.Status("a", m["a"]).State == "downloading" })
-	if s := d.Status("b", m["b"]); s.State != "queued" || s.Position != 1 {
+	until(t, "a to run", func() bool { return d.Status("a", modelOf(m["a"])).State == "downloading" })
+	if s := d.Status("b", modelOf(m["b"])); s.State != "queued" || s.Position != 1 {
 		t.Fatalf("b: %+v", s)
 	}
-	if s := d.Status("c", m["c"]); s.State != "queued" || s.Position != 2 {
+	if s := d.Status("c", modelOf(m["c"])); s.State != "queued" || s.Position != 2 {
 		t.Fatalf("c: %+v", s)
 	}
 	for _, id := range []string{"a", "b", "c"} {
 		g.release(id)
 	}
 	until(t, "all ready", func() bool {
-		return d.Status("a", m["a"]).State == "ready" && d.Status("b", m["b"]).State == "ready" && d.Status("c", m["c"]).State == "ready"
+		return d.Status("a", modelOf(m["a"])).State == "ready" && d.Status("b", modelOf(m["b"])).State == "ready" && d.Status("c", modelOf(m["c"])).State == "ready"
 	})
 	if got := strings.Join(g.order(), ","); got != "a,b,c" {
 		t.Fatalf("order %s", got)
@@ -141,22 +141,22 @@ func TestQueueCancel(t *testing.T) {
 	for _, id := range []string{"a", "b", "c"} {
 		start(t, d, id, m[id])
 	}
-	until(t, "a to run", func() bool { return d.Status("a", m["a"]).State == "downloading" })
+	until(t, "a to run", func() bool { return d.Status("a", modelOf(m["a"])).State == "downloading" })
 	if err := d.Cancel("b"); err != nil {
 		t.Fatal(err)
 	}
-	if s := d.Status("b", m["b"]); s.State != "none" {
+	if s := d.Status("b", modelOf(m["b"])); s.State != "none" {
 		t.Fatalf("cancelled waiting b: %+v", s)
 	}
-	if s := d.Status("c", m["c"]); s.Position != 1 {
+	if s := d.Status("c", modelOf(m["c"])); s.Position != 1 {
 		t.Fatalf("c did not move up: %+v", s)
 	}
 	if err := d.Cancel("a"); err != nil {
 		t.Fatal(err)
 	}
 	g.release("c")
-	until(t, "c ready", func() bool { return d.Status("c", m["c"]).State == "ready" })
-	if s := d.Status("a", m["a"]); s.State != "none" || s.Error != "" {
+	until(t, "c ready", func() bool { return d.Status("c", modelOf(m["c"])).State == "ready" })
+	if s := d.Status("a", modelOf(m["a"])); s.State != "none" || s.Error != "" {
 		t.Fatalf("cancelled running a: %+v", s)
 	}
 	if strings.Contains(strings.Join(g.order(), ","), "b") {
@@ -176,8 +176,8 @@ func TestQueueFailureDoesNotBlock(t *testing.T) {
 	g.release("b")
 	start(t, d, "a", m["a"])
 	start(t, d, "b", m["b"])
-	until(t, "b ready", func() bool { return d.Status("b", m["b"]).State == "ready" })
-	if s := d.Status("a", m["a"]); s.State != "error" || s.Error == "" {
+	until(t, "b ready", func() bool { return d.Status("b", modelOf(m["b"])).State == "ready" })
+	if s := d.Status("a", modelOf(m["a"])); s.State != "error" || s.Error == "" {
 		t.Fatalf("a: %+v", s)
 	}
 }
@@ -188,17 +188,17 @@ func TestQueueDuplicateAndBound(t *testing.T) {
 	names := []string{"p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"}
 	d, _, m := queueSetup(t, names...)
 	start(t, d, "p0", m["p0"])
-	until(t, "p0 to run", func() bool { return d.Status("p0", m["p0"]).State == "downloading" })
+	until(t, "p0 to run", func() bool { return d.Status("p0", modelOf(m["p0"])).State == "downloading" })
 	start(t, d, "p0", m["p0"])
 	start(t, d, "p1", m["p1"])
 	start(t, d, "p1", m["p1"])
-	if s := d.Status("p1", m["p1"]); s.Position != 1 {
+	if s := d.Status("p1", modelOf(m["p1"])); s.Position != 1 {
 		t.Fatalf("duplicate changed the queue: %+v", s)
 	}
 	for _, id := range names[2:MaxQueued] {
 		start(t, d, id, m[id])
 	}
-	if err := d.Start("p8", m["p8"], nil, []string{"models.example.com"}); !errors.Is(err, ErrQueueFull) {
+	if err := d.Start("p8", modelOf(m["p8"]), nil, []string{"models.example.com"}); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("beyond the bound: %v", err)
 	}
 	if d.Active("p8") {
@@ -211,12 +211,12 @@ func TestQueueCloseStopsWork(t *testing.T) {
 	d, _, m := queueSetup(t, "a", "b")
 	start(t, d, "a", m["a"])
 	start(t, d, "b", m["b"])
-	until(t, "a to run", func() bool { return d.Status("a", m["a"]).State == "downloading" })
+	until(t, "a to run", func() bool { return d.Status("a", modelOf(m["a"])).State == "downloading" })
 	d.Close()
 	if d.Active("a") || d.Active("b") {
 		t.Fatal("work remained after Close")
 	}
-	if err := d.Start("a", m["a"], nil, []string{"models.example.com"}); err == nil {
+	if err := d.Start("a", modelOf(m["a"]), nil, []string{"models.example.com"}); err == nil {
 		t.Fatal("a closed downloader accepted work")
 	}
 }

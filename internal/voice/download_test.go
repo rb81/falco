@@ -71,11 +71,17 @@ func voiceFor(files map[string][]byte) *pluginmeta.Voice {
 	return v
 }
 
+// modelOf returns the flat model of test metadata.
+func modelOf(v *pluginmeta.Voice) Model {
+	m, _ := ModelFor(v, "")
+	return m
+}
+
 // wait polls until the downloader is idle and returns the plugin's status.
 func wait(t *testing.T, d *Downloader, v *pluginmeta.Voice) Status {
 	t.Helper()
 	for i := 0; i < 500; i++ {
-		if s := d.Status("p", v); s.State != "downloading" && s.State != "queued" {
+		if s := d.Status("p", modelOf(v)); s.State != "downloading" && s.State != "queued" {
 			return s
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -95,27 +101,27 @@ func TestDownloadVerifiesAndServes(t *testing.T) {
 	files := NewFiles(t.TempDir())
 	d := NewDownloader(files, net)
 	defer d.Close()
-	if err := d.Start("p", meta, nil, []string{"other.example.com"}); !errors.Is(err, ErrNotApproved) {
+	if err := d.Start("p", modelOf(meta), nil, []string{"other.example.com"}); !errors.Is(err, ErrNotApproved) {
 		t.Fatalf("unapproved host: %v", err)
 	}
-	if err := d.Start("p", meta, nil, []string{"models.example.com"}); err != nil {
+	if err := d.Start("p", modelOf(meta), nil, []string{"models.example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	s := wait(t, d, meta)
 	if s.State != "ready" || s.Done != s.Total || s.FilesDone != 2 {
 		t.Fatalf("status %+v", s)
 	}
-	f, _, err := files.Open("p", meta, "a/model.bin")
+	f, _, err := files.Open("p", modelOf(meta), "a/model.bin")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
 	for _, bad := range []string{"../a/model.bin", "/etc/passwd", "a/../cfg.json", "missing", ""} {
-		if _, _, err := files.Open("p", meta, bad); !errors.Is(err, ErrNotFound) {
+		if _, _, err := files.Open("p", modelOf(meta), bad); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%q: %v", bad, err)
 		}
 	}
-	if _, _, err := files.Open("../p", meta, "cfg.json"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := files.Open("../p", modelOf(meta), "cfg.json"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("plugin id traversal: %v", err)
 	}
 }
@@ -135,18 +141,18 @@ func TestDownloadRejectsBadFiles(t *testing.T) {
 			files := NewFiles(t.TempDir())
 			d := NewDownloader(files, net)
 			defer d.Close()
-			if err := d.Start("p", meta, map[string]string{"main": "https://mirror.example.org/m"}, []string{"mirror.example.org"}); err != nil {
+			if err := d.Start("p", modelOf(meta), map[string]string{"main": "https://mirror.example.org/m"}, []string{"mirror.example.org"}); err != nil {
 				t.Fatal(err)
 			}
 			s := wait(t, d, meta)
 			if s.State != "error" || s.Error == "" {
 				t.Fatalf("status %+v", s)
 			}
-			if _, _, err := files.Open("p", meta, "f.bin"); err == nil {
+			if _, _, err := files.Open("p", modelOf(meta), "f.bin"); err == nil {
 				t.Fatal("a bad file must not be served")
 			}
 			if name != "too small" {
-				if _, err := os.Stat(filepath.Join(files.dir("p", meta), "f.bin.part")); err == nil {
+				if _, err := os.Stat(filepath.Join(files.dir("p", modelOf(meta)), "f.bin.part")); err == nil {
 					t.Fatal("a rejected file must not leave a partial file")
 				}
 			}
@@ -155,10 +161,10 @@ func TestDownloadRejectsBadFiles(t *testing.T) {
 	net := &fakeNet{data: map[string][]byte{}}
 	d := NewDownloader(NewFiles(t.TempDir()), net)
 	defer d.Close()
-	if err := d.Start("p", meta, map[string]string{"main": "http://insecure.example.org/"}, []string{"insecure.example.org"}); err == nil {
+	if err := d.Start("p", modelOf(meta), map[string]string{"main": "http://insecure.example.org/"}, []string{"insecure.example.org"}); err == nil {
 		t.Fatal("an http override must be refused")
 	}
-	if err := d.Start("p", meta, nil, []string{"models.example.com"}); err != nil {
+	if err := d.Start("p", modelOf(meta), nil, []string{"models.example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if s := wait(t, d, meta); s.State != "error" || !strings.Contains(s.Error, "404") {
@@ -175,13 +181,13 @@ func TestDownloadResumes(t *testing.T) {
 		net := &fakeNet{data: map[string][]byte{"https://models.example.com/r/big.bin": body}, cutAt: 1000, noResu: noRange}
 		files := NewFiles(t.TempDir())
 		d := NewDownloader(files, net)
-		if err := d.Start("p", meta, nil, []string{"models.example.com"}); err != nil {
+		if err := d.Start("p", modelOf(meta), nil, []string{"models.example.com"}); err != nil {
 			t.Fatal(err)
 		}
 		if s := wait(t, d, meta); s.State != "error" || !strings.Contains(s.Error, "resumed") {
 			t.Fatalf("interrupted status %+v", s)
 		}
-		if err := d.Start("p", meta, nil, []string{"models.example.com"}); err != nil {
+		if err := d.Start("p", modelOf(meta), nil, []string{"models.example.com"}); err != nil {
 			t.Fatal(err)
 		}
 		if s := wait(t, d, meta); s.State != "ready" {
@@ -199,12 +205,12 @@ func TestFilesDetectTampering(t *testing.T) {
 	body := []byte("original bytes")
 	meta := voiceFor(map[string][]byte{"f.bin": body})
 	files := NewFiles(t.TempDir())
-	p := filepath.Join(files.dir("p", meta), "f.bin")
+	p := filepath.Join(files.dir("p", modelOf(meta)), "f.bin")
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(p, body, 0o600)
-	f, _, err := files.Open("p", meta, "f.bin")
+	f, _, err := files.Open("p", modelOf(meta), "f.bin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,13 +218,13 @@ func TestFilesDetectTampering(t *testing.T) {
 	os.WriteFile(p, []byte("tampered byte!"), 0o600)
 	future := time.Now().Add(time.Hour)
 	os.Chtimes(p, future, future)
-	if _, _, err := files.Open("p", meta, "f.bin"); err == nil {
+	if _, _, err := files.Open("p", modelOf(meta), "f.bin"); err == nil {
 		t.Fatal("a changed file must not be served")
 	}
-	if err := files.Delete("p"); err != nil {
+	if err := files.Delete("p", modelOf(meta)); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := files.Present("p", meta); n != 0 {
+	if n, _ := files.Present("p", modelOf(meta)); n != 0 {
 		t.Fatal("delete left files")
 	}
 }
@@ -287,10 +293,10 @@ func TestDownloadSeveralSources(t *testing.T) {
 	net := &fakeNet{data: map[string][]byte{"https://models.example.com/r/rt.js": a, "https://cdn.example.net/w/w.bin": b}}
 	d := NewDownloader(NewFiles(t.TempDir()), net)
 	defer d.Close()
-	if err := d.Start("p", meta, nil, []string{"models.example.com"}); !errors.Is(err, ErrNotApproved) {
+	if err := d.Start("p", modelOf(meta), nil, []string{"models.example.com"}); !errors.Is(err, ErrNotApproved) {
 		t.Fatalf("one host of two approved: %v", err)
 	}
-	if err := d.Start("p", meta, nil, []string{"cdn.example.net", "models.example.com"}); err != nil {
+	if err := d.Start("p", modelOf(meta), nil, []string{"cdn.example.net", "models.example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if s := wait(t, d, meta); s.State != "ready" || s.FilesDone != 2 {
@@ -314,14 +320,14 @@ func TestDownloadApprovalIncludesRedirectHosts(t *testing.T) {
 	// Base host only: refused, because the download may also contact *.hf.co.
 	d := NewDownloader(NewFiles(t.TempDir()), net)
 	defer d.Close()
-	if err := d.Start("p", meta, nil, []string{"models.example.com"}); !errors.Is(err, ErrNotApproved) {
+	if err := d.Start("p", modelOf(meta), nil, []string{"models.example.com"}); !errors.Is(err, ErrNotApproved) {
 		t.Fatalf("base host only approved: %v", err)
 	}
 
 	// Base host plus redirect pattern: accepted.
 	d2 := NewDownloader(NewFiles(t.TempDir()), net)
 	defer d2.Close()
-	if err := d2.Start("p", meta, nil, []string{"*.hf.co", "models.example.com"}); err != nil {
+	if err := d2.Start("p", modelOf(meta), nil, []string{"*.hf.co", "models.example.com"}); err != nil {
 		t.Fatalf("base + redirect approved: %v", err)
 	}
 
@@ -329,7 +335,7 @@ func TestDownloadApprovalIncludesRedirectHosts(t *testing.T) {
 	d3 := NewDownloader(NewFiles(t.TempDir()), net)
 	defer d3.Close()
 	overrides := map[string]string{"main": "https://mirror.example.org/m/"}
-	if err := d3.Start("p", meta, overrides, []string{"mirror.example.org"}); err != nil {
+	if err := d3.Start("p", modelOf(meta), overrides, []string{"mirror.example.org"}); err != nil {
 		t.Fatalf("override drops redirects: %v", err)
 	}
 }

@@ -34,9 +34,9 @@ type target struct {
 // source id to a replacement base URL; an override drops that source's
 // redirect hosts, so a replaced source never follows redirects it did not
 // declare itself.
-func targets(v *pluginmeta.Voice, overrides map[string]string) ([]target, error) {
+func targets(sources []pluginmeta.VoiceSource, overrides map[string]string) ([]target, error) {
 	var out []target
-	for _, src := range v.Sources {
+	for _, src := range sources {
 		raw, redirects := src.BaseURL, src.RedirectHosts
 		if o := overrides[src.ID]; o != "" {
 			raw, redirects = o, nil
@@ -60,8 +60,8 @@ func targets(v *pluginmeta.Voice, overrides map[string]string) ([]target, error)
 // them for approval and Start requires the approved list to match exactly, so
 // every host the fetcher may contact — including redirect targets — is covered
 // by the admin's approval. An override drops that source's redirect hosts.
-func Hosts(v *pluginmeta.Voice, overrides map[string]string) ([]string, error) {
-	ts, err := targets(v, overrides)
+func Hosts(sources []pluginmeta.VoiceSource, overrides map[string]string) ([]string, error) {
+	ts, err := targets(sources, overrides)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func boundedDetail(s string) string {
 func (d *Downloader) run(j *job) error {
 	for _, t := range j.ts {
 		pin := t.pin
-		dest, _, err := d.files.path(j.plugin, j.meta, pin.Path)
+		dest, _, err := d.files.path(j.plugin, j.model, pin.Path)
 		if err != nil {
 			return err
 		}

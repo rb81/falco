@@ -17,11 +17,18 @@ type moduleSource struct {
 	store    *plugins.Store
 }
 
-// VoiceModule returns the module for a plugin id, or false if it has none.
-func (m moduleSource) VoiceModule(id string) ([]byte, bool) {
-	if b, ok := m.official.VoiceModule(id); ok {
+// VoiceModule returns the module for a plugin id and engine id ("" for a flat
+// plugin), or false if it has none. Bundled plugins come first; a plugin the
+// user added keeps its module in the stored package files, named module.js for
+// a flat plugin and module-<engine>.js for one engine of a multi-engine plugin.
+func (m moduleSource) VoiceModule(id, engineID string) ([]byte, bool) {
+	if b, ok := m.official.VoiceModule(id, engineID); ok {
 		return b, true
 	}
-	b, found, err := m.store.File(context.Background(), id, "module.js")
+	name := "module.js"
+	if engineID != "" {
+		name = "module-" + engineID + ".js"
+	}
+	b, found, err := m.store.File(context.Background(), id, name)
 	return b, found && err == nil
 }

@@ -34,10 +34,11 @@ type PluginSource interface {
 		approveHTTPInsecure, approvePrivateNet *bool) (plugins.Instance, error)
 }
 
-// ModuleSource supplies the browser module of a plugin by plugin id. The
-// bytes are checked against the hash the plugin's metadata pins.
+// ModuleSource supplies the browser module of a plugin by plugin id and
+// engine id ("" for a flat plugin). The bytes are checked against the hash
+// the plugin's metadata pins.
 type ModuleSource interface {
-	VoiceModule(pluginID string) ([]byte, bool)
+	VoiceModule(pluginID, engineID string) ([]byte, bool)
 }
 
 // Client runs the voice adapter's operations.
@@ -113,7 +114,15 @@ func (c *Client) fromPlugin(ctx context.Context, pluginID, text string) ([]strin
 		return nil, false
 	}
 	p, err := c.plugins.Latest(ctx, pluginID)
-	if err != nil || p.Adapter != Adapter || p.Meta.Voice == nil || !p.Meta.Voice.Prepare {
+	if err != nil || p.Adapter != Adapter || p.Meta.Voice == nil {
+		return nil, false
+	}
+	engineID, err := c.SelectedEngine(ctx, p)
+	if err != nil {
+		return nil, false
+	}
+	m, ok := ModelFor(p.Meta.Voice, engineID)
+	if !ok || !m.Prepare {
 		return nil, false
 	}
 	// Remote plugins gate every operation that hands text to the plugin on

@@ -175,7 +175,10 @@ before a file is made visible, and the cache under `<data>/voice/`. A download
 starts only when the approved hosts equal exactly the hosts that will be
 contacted (an override replaces a source's redirect hosts). The cache is on disk
 rather than IndexedDB because an opaque-origin frame has no persistent storage.
-Deleting files is on the model's own page in Settings, Voice. State: `none`, `partial`, `queued` (with `position`), `downloading` (with `file`
+Deleting files is on the model's own page in Settings, Voice. With a
+multi-engine plugin each engine is a separate model — its own queue key,
+cache directory and download state — managed through the engine-explicit
+settings routes (see [voice plugins](voice-plugins.md)). State: `none`, `partial`, `queued` (with `position`), `downloading` (with `file`
 and `speed`), `ready`, `error`.
 
 Storage: one row in `voice_prefs` (migration 25), the reply depth in

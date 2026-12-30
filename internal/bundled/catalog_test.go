@@ -131,12 +131,12 @@ func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
 		}
 		kinds[m.Voice.Kind] = true
 		if m.Voice.Runtime == "remote" {
-			if _, has := cat.VoiceModule(m.ID); has {
+			if _, has := cat.VoiceModule(m.ID, ""); has {
 				t.Errorf("%s: a remote plugin has no browser module", m.ID)
 			}
 			continue
 		}
-		b, ok := cat.VoiceModule(m.ID)
+		b, ok := cat.VoiceModule(m.ID, "")
 		sum := sha256.Sum256(b)
 		if !ok || int64(len(b)) != m.Voice.Module.Size || hex.EncodeToString(sum[:]) != m.Voice.Module.SHA256 {
 			t.Errorf("%s: module does not match its pin", m.ID)
@@ -148,7 +148,7 @@ func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
 	if !kinds["tts"] || !kinds["stt"] {
 		t.Fatalf("expected a tts and an stt voice plugin, got %v", kinds)
 	}
-	if _, ok := cat.VoiceModule("smtp"); ok {
+	if _, ok := cat.VoiceModule("smtp", ""); ok {
 		t.Fatal("a plugin without a module must have none")
 	}
 }

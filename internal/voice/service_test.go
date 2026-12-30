@@ -39,11 +39,18 @@ func (s svcStore) ListPlugins(ctx context.Context, _ string) ([]plugins.Plugin, 
 	return []plugins.Plugin{a, b}, nil
 }
 
-// mods serves fixed module bytes.
+// mods serves fixed module bytes, keyed by plugin id or plugin/engine.
 type mods map[string][]byte
 
-// VoiceModule returns the bytes for a plugin id.
-func (m mods) VoiceModule(id string) ([]byte, bool) { b, ok := m[id]; return b, ok }
+// VoiceModule returns the bytes for a plugin id and engine id.
+func (m mods) VoiceModule(id, engineID string) ([]byte, bool) {
+	key := id
+	if engineID != "" {
+		key = id + "/" + engineID
+	}
+	b, ok := m[key]
+	return b, ok
+}
 
 // newService builds a service over a real database and a fake network.
 func newService(t *testing.T, module []byte) (*Service, *fakeNet, *pluginmeta.Voice) {
