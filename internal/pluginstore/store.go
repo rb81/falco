@@ -16,6 +16,10 @@ import (
 // terms text changes so users re-accept the new text.
 const CurrentTermsVersion = "2026-12-30"
 
+// TermsText is the store terms the enable dialog shows. Keep it in sync with
+// CurrentTermsVersion: bump the version whenever this text changes.
+const TermsText = "The plugin store connects Falco to the official plugin registry run by the Falco project. When the store is on, Falco downloads the registry listing and, only when you choose, plugin packages from that registry. Every plugin still runs in Falco's sandbox, and you review its permissions before installing. The registry and its plugins are provided as-is, without warranty; you are responsible for reviewing what you install. You can turn the store off at any time — installed plugins keep working."
+
 var (
 	// ErrTermsRequired means enabling the store was refused because the
 	// current terms version has not been accepted.
@@ -94,6 +98,20 @@ func (s *Store) SetEnabled(ctx context.Context, on bool) error {
 		return ErrTermsRequired
 	}
 	return s.writeState(ctx, switchInt(on), terms)
+}
+
+// Active reports whether the store is on AND the accepted terms are current.
+// A terms version bump therefore counts as off until the user re-accepts.
+func (s *Store) Active(ctx context.Context) (bool, error) {
+	on, err := s.Enabled(ctx)
+	if err != nil || !on {
+		return false, err
+	}
+	v, err := s.TermsVersion(ctx)
+	if err != nil {
+		return false, err
+	}
+	return v == CurrentTermsVersion, nil
 }
 
 // AcceptTerms records acceptance of the current terms version. Any other

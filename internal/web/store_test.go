@@ -1,0 +1,183 @@
+// This file tests the plugin store API: the off-by-default state, the terms
+// gate on enabling, the fail-closed behavior when the terms version changes,
+// and that no listing is fetched while the store is off.
+package web
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"falco/internal/auth"
+	"falco/internal/pluginstore"
+	"falco/internal/storage"
+)
+
+// fakeListing is a StoreListing that answers scripted and records force flags.
+type fakeListing struct {
+	idx   *pluginstore.Index
+	err   error
+	forces []bool
+}
+
+func (f *fakeListing) Index(ctx context.Context, store *pluginstore.Store, force bool) (*pluginstore.Index, error) {
+	f.forces = append(f.forces, force)
+	return f.idx, f.err
+}
+
+// storeTestServer builds a session-gated server with only the store deps.
+func storeTestServer(t *testing.T) (*Server, *pluginstore.Store, *fakeListing, *sql.DB, func(method, path, body string) *httptest.ResponseRecorder) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := storage.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	authStore := auth.New(db)
+	if err := authStore.Setup(ctx, "a sufficiently long test password"); err != nil {
+		t.Fatal(err)
+	}
+	token, err := authStore.Login(ctx, "a sufficiently long test password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := pluginstore.NewStore(db)
+	listing := &fakeListing{idx: &pluginstore.Index{Plugins: []pluginstore.IndexPlugin{{ID: "hello-calendar", Name: "Hello", Latest: "1.0.0"}}}}
+	s := &Server{cfg: Config{MaxBodyBytes: DefaultMaxBodyBytes}, origin: "http://example.test", cookie: "session",
+		d: Deps{Store: store, StoreClient: listing, Auth: authStore}}
+	mux := http.NewServeMux()
+	s.storeRoutes(mux)
+	handler := s.requireSession(mux)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-Falco-Request", "1")
+		req.Header.Set("Origin", s.origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(&http.Cookie{Name: s.cookie, Value: token})
+		req.Header.Set("X-Falco-CSRF", auth.CSRFToken(token))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	return s, store, listing, db, call
+}
+
+// getState decodes a GET /api/store answer.
+func getState(t *testing.T, w *httptest.ResponseRecorder) storeState {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/store: %d %s", w.Code, w.Body)
+	}
+	var st storeState
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// TestStoreAPI covers the whole opt-in flow through the API.
+func TestStoreAPI(t *testing.T) {
+	_, _, listing, db, call := storeTestServer(t)
+
+	// Off by default, and no listing fetch while off.
+	st := getState(t, call("GET", "/api/store", ""))
+	if st.Active || st.Enabled || st.TermsAccepted {
+		t.Fatalf("fresh store should be off: %+v", st)
+	}
+	if st.CurrentTermsVersion != pluginstore.CurrentTermsVersion || st.TermsText == "" {
+		t.Fatalf("terms metadata missing: %+v", st)
+	}
+	if len(listing.forces) != 0 {
+		t.Fatalf("listing fetched while off: %v", listing.forces)
+	}
+
+	// Enabling with a stale terms version is refused.
+	if w := call("POST", "/api/store/enable", `{"terms_version":"1999-01-01"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("stale terms: %d %s", w.Code, w.Body)
+	}
+
+	// Refresh while off is refused.
+	if w := call("POST", "/api/store/refresh", `{}`); w.Code != http.StatusConflict {
+		t.Fatalf("refresh while off: %d %s", w.Code, w.Body)
+	}
+
+	// Enabling with the current terms turns the store on and lists plugins.
+	st = getState(t, call("POST", "/api/store/enable", `{"terms_version":"`+pluginstore.CurrentTermsVersion+`"}`))
+	if !st.Active || !st.Enabled || !st.TermsAccepted {
+		t.Fatalf("store not active after enable: %+v", st)
+	}
+	if len(st.Plugins) != 1 || st.Plugins[0].ID != "hello-calendar" {
+		t.Fatalf("listing missing after enable: %+v", st.Plugins)
+	}
+
+	// Refresh while on forces a refetch (the answer then re-reads the state,
+	// which is a separate non-forced cache read).
+	before := len(listing.forces)
+	st = getState(t, call("POST", "/api/store/refresh", `{}`))
+	if !st.Active || len(listing.forces) <= before || !listing.forces[before] {
+		t.Fatalf("refresh did not force a refetch: %v", listing.forces)
+	}
+
+	// Disabling turns it off and stops listing fetches.
+	beforeDisable := len(listing.forces)
+	st = getState(t, call("POST", "/api/store/disable", `{}`))
+	if st.Active || st.Enabled {
+		t.Fatalf("store still on after disable: %+v", st)
+	}
+	if st.TermsAccepted != true {
+		t.Fatalf("disable cleared the accepted terms: %+v", st)
+	}
+	st = getState(t, call("GET", "/api/store", ""))
+	if len(listing.forces) != beforeDisable {
+		t.Fatalf("listing fetched while disabled")
+	}
+
+	// A terms version bump counts as off until re-accepted (fail-closed):
+	// the row keeps enabled=1 with the old accepted version, as it would
+	// after the binary ships newer terms.
+	if _, err := db.Exec(`UPDATE plugin_store_state SET enabled = 1, terms_version = '2000-01-01' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	st = getState(t, call("GET", "/api/store", ""))
+	if st.Active || st.TermsAccepted || !st.Enabled {
+		t.Fatalf("terms bump should count as off: %+v", st)
+	}
+}
+
+// TestStoreUnavailable checks the 501 answer when the app wired no store.
+func TestStoreUnavailable(t *testing.T) {
+	ctx := t.Context()
+	db, err := storage.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	authStore := auth.New(db)
+	if err := authStore.Setup(ctx, "a sufficiently long test password"); err != nil {
+		t.Fatal(err)
+	}
+	token, err := authStore.Login(ctx, "a sufficiently long test password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cfg: Config{MaxBodyBytes: DefaultMaxBodyBytes}, origin: "http://example.test", cookie: "session",
+		d: Deps{Auth: authStore}}
+	mux := http.NewServeMux()
+	s.storeRoutes(mux)
+	handler := s.requireSession(mux)
+	req := httptest.NewRequest("GET", "/api/store", nil)
+	req.Header.Set("X-Falco-Request", "1")
+	req.Header.Set("Origin", s.origin)
+	req.AddCookie(&http.Cookie{Name: s.cookie, Value: token})
+	req.Header.Set("X-Falco-CSRF", auth.CSRFToken(token))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("GET /api/store without store deps: %d %s", w.Code, w.Body)
+	}
+}

@@ -124,6 +124,35 @@ func TestEnableRequiresTerms(t *testing.T) {
 	}
 }
 
+// TestActiveFailClosed checks that Active requires both the enabled flag and
+// a current terms acceptance, so a terms bump counts as off.
+func TestActiveFailClosed(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	if active, err := s.Active(ctx); err != nil || active {
+		t.Fatalf("Active on fresh store = %v, %v", active, err)
+	}
+	if err := s.AcceptTerms(ctx, CurrentTermsVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := s.Active(ctx); err != nil || !active {
+		t.Fatalf("Active after enable = %v, %v", active, err)
+	}
+	// Simulate a terms text change: the accepted version is no longer current.
+	if _, err := s.db.Exec(`UPDATE plugin_store_state SET terms_version = '2000-01-01' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := s.Active(ctx); err != nil || active {
+		t.Fatalf("Active after terms bump = %v, %v; want false", active, err)
+	}
+	if on, _ := s.Enabled(ctx); !on {
+		t.Fatalf("terms bump should not clear the enabled flag")
+	}
+}
+
 // TestCacheRoundTrip checks that a stored listing comes back with its ETag and time.
 func TestCacheRoundTrip(t *testing.T) {
 	ctx := context.Background()

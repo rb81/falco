@@ -48,6 +48,7 @@ import (
 	"falco/internal/nowctx"
 	"falco/internal/orchestrator"
 	"falco/internal/pluginrt"
+	"falco/internal/pluginstore"
 	"falco/internal/plugins"
 	"falco/internal/reading"
 	"falco/internal/redact"
@@ -601,8 +602,14 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	a.deletions = deletion.New(db, a.Loop, a.Hub.ClearError)
 	a.Backups = backup.New(db, o.DataDir)
+	pluginStoreState := pluginstore.NewStore(db)
+	pluginStoreClient, err := pluginstore.NewClient()
+	if err != nil {
+		return nil, err
+	}
 	srv, err := web.New(web.Config{Origin: o.Origin, Version: o.Version, BehindProxy: o.BehindProxy, ProxyIP: o.ProxyIP}, web.Deps{
 		DB: db, Auth: auth.New(db), Config: cfg, Plugins: pluginStore, Records: recordStore, Resolver: resolver, Catalog: catalog,
+		Store: pluginStoreState, StoreClient: pluginStoreClient,
 		Instructions: instructions.New(db), Skills: skillStore, Policy: policy, MCP: mcp, Calendar: cal, Channel: chn, Receiver: a.receiver, Timers: timerSvc, Bundled: bundledPlugins, Gateway: gateway, Reading: a.reading,
 		Usage: usageStore, Autopilot: a.autopilot, Embed: a.Embed, Workspaces: a.workspaces, Library: a.Library, Loop: loop, Deletions: a.deletions, Reload: a.Reload, PluginCheck: func(ctx context.Context, code string) error { return pluginrt.CheckSource(ctx, engine, code) }, Results: rs, Artifacts: artifacts.NewStore(db), Attachments: attStore, Refs: newRefs(chanRecords, attStore, a.Library), Cards: cardSvc, Memory: a.memory, Todos: a.todos, Workers: ws, Waker: waker, Hub: a.Hub, Voice: a.voice, AutoTitle: a.titles.Request, Backups: a.Backups, Restart: o.Restart,
 		Redactor: func() *redact.Redactor { return redactor() }, FileConnector: a.FileConnector, FileAccountStatus: a.FileAccountStatus,

@@ -31,3 +31,20 @@ The store is off by default and the app works fully without it.
   format types (`Index`, `IndexPlugin`, `IndexVersion`, `VersionFile`,
   `FileInfo`) are the same ones `cmd/mkregistry` writes, so the tool and the
   client cannot drift apart.
+
+## HTTP API
+
+`internal/web/store.go` serves the store settings page:
+
+- `GET /api/store` — the opt-in state (`active`, `enabled`, `terms_accepted`,
+  both terms versions and the terms text) and, only while active, the cached
+  listing. `active` means enabled AND the accepted terms are current, so a
+  terms version bump counts as off until re-accepted.
+- `POST /api/store/enable` with `{"terms_version": ...}` — records acceptance
+  of the shown terms and turns the store on; a stale version is refused.
+- `POST /api/store/disable` — turns the store off, keeping terms and cache.
+- `POST /api/store/refresh` — refetches the listing, ignoring the freshness
+  window; requires an active store.
+
+All endpoints answer 501 when the app wired no store client. Downloading and
+installing packages is the separate upload flow in `plugin_upload.go`.

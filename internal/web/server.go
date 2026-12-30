@@ -40,6 +40,7 @@ import (
 	"falco/internal/memory"
 	"falco/internal/orchestrator"
 	"falco/internal/pluginpkg"
+	"falco/internal/pluginstore"
 	"falco/internal/plugins"
 	"falco/internal/reading"
 	"falco/internal/records"
@@ -96,6 +97,10 @@ type Deps struct {
 	Auth    *auth.Store
 	Config  *appconfig.Store
 	Plugins *plugins.Store
+	// Store and StoreClient are optional; without them the plugin store
+	// endpoints return 501.
+	Store       *pluginstore.Store
+	StoreClient StoreListing
 	// Records is optional; without it the plugin data panel shows nothing.
 	Records      *records.Store
 	Resolver     *inference.Resolver
@@ -286,6 +291,7 @@ func (s *Server) routes() http.Handler {
 	s.contactRoutes(api)
 	s.approvalRoutes(api)
 	s.pluginRoutes(api)
+	s.storeRoutes(api)
 	s.recordsRoutes(api)
 	s.adapterRoutes(api)
 	s.chatRoutes(api)
