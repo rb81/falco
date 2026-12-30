@@ -1,6 +1,7 @@
 // This file tests the plugin store API: the off-by-default state, the terms
 // gate on enabling, the fail-closed behavior when the terms version changes,
-// and that no listing is fetched while the store is off.
+// that no listing is fetched while the store is off, and that the listing
+// entries carry the installed state of the same plugin id.
 package web
 
 import (
@@ -179,6 +180,79 @@ func TestStoreAPI(t *testing.T) {
 	st = getState(t, call("GET", "/api/store", ""))
 	if st.Active || st.TermsAccepted || !st.Enabled {
 		t.Fatalf("terms bump should count as off: %+v", st)
+	}
+}
+
+// viewPluginSource is a minimal valid plugin source at the given id and version.
+func viewPluginSource(id, version string) string {
+	return `/*
+---
+id: ` + id + `
+name: View Test
+version: ` + version + `
+author: Test Author
+published: "2026-01-01"
+adapter: calendar
+purpose: A test plugin.
+permissions:
+  helpers: [log]
+---
+*/
+export function list_events() { return []; }
+`
+}
+
+// TestStorePluginViews checks that the listing entries carry the installed
+// state of the same plugin id: an installed plugin is recognized with its
+// version and origin, a newer listing flags an update, and an unknown id
+// stays not installed.
+func TestStorePluginViews(t *testing.T) {
+	ctx := t.Context()
+	s, _, listing, db, call := storeTestServer(t)
+	ps := plugins.NewStore(db, nil, nil)
+	s.d.Plugins = ps
+
+	// hello-calendar is installed as bundled at the listing's latest version;
+	// hello-voice is a registry install the listing has moved past.
+	if _, err := ps.InstallBuiltIn(ctx, viewPluginSource("hello-calendar", "1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps.InstallRegistry(ctx, plugins.ThirdPartyInput{Source: viewPluginSource("hello-voice", "1.0.0")}); err != nil {
+		t.Fatal(err)
+	}
+	listing.idx = &pluginstore.Index{Plugins: []pluginstore.IndexPlugin{
+		{ID: "hello-calendar", Name: "Hello", Adapter: "calendar", Author: "Tester", Latest: "1.0.0"},
+		{ID: "hello-voice", Name: "Voice", Adapter: "voice", Author: "Tester", Latest: "1.1.0"},
+		{ID: "hello-new", Name: "New", Adapter: "files", Author: "Tester", Latest: "0.1.0"},
+	}}
+
+	st := getState(t, call("POST", "/api/store/enable", `{"terms_version":"`+pluginstore.CurrentTermsVersion+`"}`))
+	if len(st.Plugins) != 3 {
+		t.Fatalf("listing rows: %d", len(st.Plugins))
+	}
+	byID := map[string]storePluginView{}
+	for _, v := range st.Plugins {
+		byID[v.ID] = v
+	}
+	cal := byID["hello-calendar"]
+	if !cal.Installed || cal.InstalledVersion != "1.0.0" || cal.InstalledOrigin != plugins.OriginBundled || cal.Update {
+		t.Errorf("installed current plugin: %+v", cal)
+	}
+	voice := byID["hello-voice"]
+	if !voice.Installed || voice.InstalledVersion != "1.0.0" || voice.InstalledOrigin != plugins.OriginRegistry || !voice.Update {
+		t.Errorf("outdated plugin should flag an update: %+v", voice)
+	}
+	newp := byID["hello-new"]
+	if newp.Installed || newp.Update || newp.InstalledVersion != "" || newp.InstalledOrigin != "" {
+		t.Errorf("unknown plugin should stay not installed: %+v", newp)
+	}
+
+	// The browser reads the joined fields by their lowercase JSON names.
+	raw := call("GET", "/api/store", "").Body.String()
+	for _, field := range []string{`"installed"`, `"installed_version"`, `"installed_origin"`, `"update"`} {
+		if !strings.Contains(raw, field) {
+			t.Errorf("store listing JSON missing %s: %s", field, raw)
+		}
 	}
 }
 

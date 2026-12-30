@@ -1,8 +1,10 @@
 // This file serves the plugin store API: the opt-in state, terms acceptance
-// and the cached registry listing. The store is off by default, enabling
+// and the cached registry listing, with each listing entry joined to the
+// installed state of the same plugin id. The store is off by default, enabling
 // requires accepting the current terms, and every endpoint answers 501 when
 // the app wired no store. Downloading and installing packages is a separate
-// flow (see plugin_upload.go); this file only shows what the registry offers.
+// flow (see plugin_upload.go); this file shows what the registry offers next
+// to what is already installed.
 package web
 
 import (
@@ -10,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 
+	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
 	"falco/internal/pluginstore"
 )
@@ -34,17 +37,29 @@ func (s *Server) storeRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/store/download/{token}", s.rejectStorePackage)
 }
 
+// storePluginView is one registry listing entry with the installed state of
+// the same plugin id joined in, so the store tab can show what is already on
+// this computer and offer an update when the listing is newer.
+type storePluginView struct {
+	pluginstore.IndexPlugin
+	Installed        bool   `json:"installed"`
+	InstalledVersion string `json:"installed_version,omitempty"`
+	InstalledOrigin  string `json:"installed_origin,omitempty"`
+	// Update says the listing's latest version is newer than the installed one.
+	Update bool `json:"update,omitempty"`
+}
+
 // storeState is the GET /api/store answer: the opt-in state, the terms the
 // enable dialog shows, and — only while the store is active — the listing.
 type storeState struct {
-	Active              bool                      `json:"active"`
-	Enabled             bool                      `json:"enabled"`
-	TermsAccepted       bool                      `json:"terms_accepted"`
-	TermsVersion        string                    `json:"terms_version"`
-	CurrentTermsVersion string                    `json:"current_terms_version"`
-	TermsText           string                    `json:"terms_text"`
-	Plugins             []pluginstore.IndexPlugin `json:"plugins,omitempty"`
-	ListingError        string                    `json:"listing_error,omitempty"`
+	Active              bool              `json:"active"`
+	Enabled             bool              `json:"enabled"`
+	TermsAccepted       bool              `json:"terms_accepted"`
+	TermsVersion        string            `json:"terms_version"`
+	CurrentTermsVersion string            `json:"current_terms_version"`
+	TermsText           string            `json:"terms_text"`
+	Plugins             []storePluginView `json:"plugins,omitempty"`
+	ListingError        string            `json:"listing_error,omitempty"`
 }
 
 // storeUnavailable answers 501 when the app wired no store client.
@@ -78,10 +93,38 @@ func (s *Server) readStoreState(ctx context.Context) (storeState, error) {
 		if err != nil {
 			st.ListingError = "The registry listing could not be loaded."
 		} else {
-			st.Plugins = idx.Plugins
+			views, err := s.storePluginViews(ctx, idx)
+			if err != nil {
+				return st, err
+			}
+			st.Plugins = views
 		}
 	}
 	return st, nil
+}
+
+// storePluginViews joins the listing entries with the installed state of each
+// plugin id, so the store tab can mark what is already on this computer and
+// offer an update when the listing is newer than what is installed.
+func (s *Server) storePluginViews(ctx context.Context, idx *pluginstore.Index) ([]storePluginView, error) {
+	out := make([]storePluginView, 0, len(idx.Plugins))
+	for _, p := range idx.Plugins {
+		v := storePluginView{IndexPlugin: p}
+		if s.d.Plugins != nil {
+			inst, err := s.d.Plugins.Latest(ctx, p.ID)
+			if err != nil && !errors.Is(err, plugins.ErrNotFound) {
+				return nil, err
+			}
+			if err == nil {
+				v.Installed = true
+				v.InstalledVersion = inst.Version
+				v.InstalledOrigin = inst.Origin
+				v.Update = pluginmeta.CompareVersions(p.Latest, inst.Version) > 0
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // getStore answers the store state and, while active, the cached listing.

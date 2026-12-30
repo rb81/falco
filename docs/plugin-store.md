@@ -43,7 +43,11 @@ The store is off by default and the app works fully without it.
   serialize with the same lowercase field names as the index file (`id`,
   `name`, `adapter`, `latest`, `versions`, …) — the format types carry both
   yaml and json tags, and a web test asserts the raw JSON names so the
-  browser never sees capitalized Go field names.
+  browser never sees capitalized Go field names. Each entry also carries the
+  installed state of the same plugin id, joined from the plugin store
+  (`installed`, `installed_version`, `installed_origin`, and `update` when
+  the listing's latest is newer), so the Settings page recognizes what is
+  already on this computer instead of offering it as a new install.
 - `POST /api/store/enable` with `{"terms_version": ...}` — records acceptance
   of the shown terms and turns the store on; a stale version is refused.
 - `POST /api/store/disable` — turns the store off, keeping terms and cache.
@@ -53,6 +57,14 @@ The store is off by default and the app works fully without it.
 All endpoints answer 501 when the app wired no store client. Adding a
 third-party zip is the separate upload flow in `plugin_upload.go`; store
 downloads and installs live in `store_download.go`.
+
+The Settings Plugins page has two tabs. Downloaded lists the plugins on this
+computer — installed ones and bundled ones not installed yet — with their
+source and state, plus the uninstall, delete and zip-upload actions. Plugin
+store shows the state above: the turn-on card while off, and while active the
+registry listing with each entry's installed state, offering Install for a
+plugin that is not on this computer and Update when the listing is newer. The
+page reopens on the tab the reader last picked.
 
 ## Download, install and removal
 
@@ -73,7 +85,7 @@ downloads and installs live in `store_download.go`.
   plugins with a cached package (`store_package`).
 - Removal split: `DELETE /api/plugins/{id}` uninstalls and keeps the cached
   package; `DELETE /api/plugins/{id}?purge=1` also deletes it, so
-  reinstalling needs the store. The Settings UI offers Uninstall and Delete
+  reinstalling needs the store. The Downloaded tab offers Uninstall and Delete
   accordingly.
 - Installs record their origin (`plugin_origins`, migration v97), so the
   Settings plugin page labels the source honestly: "Plugin store" for

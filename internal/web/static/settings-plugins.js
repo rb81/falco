@@ -1,7 +1,9 @@
-// Falco web UI: the Plugins tab of the settings screen: the plugin store card,
-// the plugin table with its search and filters, a page for each plugin
-// (installed or only available), and the in-page review of a third-party zip
-// before it is added.
+// Falco web UI: the Plugins page of the settings screen, in two tabs.
+// "Downloaded" lists the plugins on this computer with their source and
+// state, plus the uninstall, delete and zip-upload actions; "Plugin store"
+// shows the official registry with each entry's installed state. Also a page
+// for each plugin (installed or only available) and the in-page review of a
+// third-party zip or a store download before it is added.
 "use strict";
 
 // PLUGIN_PAGE is where a plugin's own page lives: #/settings/plugins/<id>,
@@ -92,115 +94,23 @@ async function pluginRemove(p, out, purge) {
   return true;
 }
 
-// storeCard draws the plugin store card for the Plugins tab: off by default
-// with a Turn on action that shows the terms first, and while active the
-// registry listing with Refresh and Turn off actions. It answers null when
-// the build has no store (the API answers 501), so the page stays unchanged
-// there. Row actions for downloading and installing come with the store
-// download flow; this card only shows what the registry offers. redraw
-// reloads the tab after a change.
-async function storeCard(out, redraw) {
-  const r = await api("GET", "/api/store");
-  if (r.status === 501) return null;
-  if (!r.ok) { failIn(out, errMsg(r)); return null; }
-  const st = r.data || {};
+// pluginsLastTab remembers which Plugins tab the reader had open, so coming
+// back from a review page or another settings page lands on the same tab.
+let pluginsLastTab = "downloaded";
 
-  // openTerms shows the terms and, on acceptance, turns the store on. The
-  // dialog carries the exact text the server versions, so the user accepts
-  // what they read.
-  const openTerms = async () => {
-    const ok = await confirmDialog("Turn on the plugin store?",
-      (st.terms_text || "") + " By turning the store on you accept these terms.",
-      "Accept and turn on", false);
-    if (!ok) return;
-    const res = await api("POST", "/api/store/enable", { terms_version: st.current_terms_version });
-    if (!res.ok) { failIn(out, errMsg(res)); return; }
-    setSlot(out);
-    toast("Plugin store turned on.");
-    redraw();
-  };
-
-  if (!st.active) {
-    // Enabled but the accepted terms are no longer current: the store counts
-    // as off until they are accepted again.
-    const stale = st.enabled && !st.terms_accepted;
-    return card({
-      title: "Plugin store",
-      status: pill(stale ? "Terms changed" : "Off", stale ? "warn" : ""),
-      hint: "The official registry of extra plugins, run by the Falco project. Off by default; Falco works fully without it.",
-      body: stale ? h("p", { class: "notice warn", role: "status" }, "The store terms have changed. Review and accept them to use the store again.") : null,
-      foot: [h("span", { class: "spacer" }), button(stale ? "Review terms" : "Turn on store", openTerms, "primary")],
-    });
-  }
-
-  // Active: the listing with Refresh and Turn off. A listing error stays
-  // inline with its own Retry, never only a toast.
-  const refresh = async () => {
-    const res = await api("POST", "/api/store/refresh", {});
-    if (!res.ok) { failIn(out, errMsg(res)); return; }
-    setSlot(out);
-    redraw();
-  };
-  // installFromStore downloads a listed version, reviews it and opens the
-  // review page. A blocked review opens too, without a token, so the user
-  // sees why it cannot be installed.
-  const installFromStore = async (p) => {
-    const res = await api("POST", "/api/store/download", { id: p.id, version: p.latest });
-    if (!res.ok) { failIn(out, errMsg(res)); return; }
-    setSlot(out);
-    stagedUpload = { origin: "store", review: res.data.review || {}, token: res.data.token || "" };
-    location.hash = PLUGIN_PAGE + "store-review";
-  };
-  const turnOff = async () => {
-    const ok = await confirmDialog("Turn off the plugin store?",
-      "Falco stops loading the registry listing. Installed plugins keep working, and the accepted terms and cached listing are kept.",
-      "Turn off", false);
-    if (!ok) return;
-    const res = await api("POST", "/api/store/disable", {});
-    if (!res.ok) { failIn(out, errMsg(res)); return; }
-    setSlot(out);
-    toast("Plugin store turned off.");
-    redraw();
-  };
-  const plugins = st.plugins || [];
-  let body, flush = false;
-  if (st.listing_error) {
-    body = [h("p", { class: "notice warn", role: "status" }, st.listing_error), button("Retry", refresh, "ghost")];
-  } else if (!plugins.length) {
-    body = [h("p", { class: "hint" }, "The registry lists no plugins right now.")];
-  } else {
-    flush = true;
-    body = [dataTable([
-      { label: "Plugin", cls: "main", cell: (p) => [p.name, h("span", { class: "sub" }, "version " + p.latest)] },
-      { label: "Type", cell: (p) => adapterWord(p.adapter) },
-      { label: "Maker", cell: (p) => p.author || "" },
-      { label: "Actions", cls: "actions", cell: (p) => menuButton("more", "Actions for " + p.name,
-        [{ label: "Install", icon: "plus", onclick: () => installFromStore(p) }]) },
-    ], plugins, { caption: "Registry plugins" })];
-  }
-  return card({
-    title: "Plugin store",
-    status: pill("On", "ok"),
-    hint: "The official registry of extra plugins, run by the Falco project.",
-    flush,
-    body,
-    foot: [h("span", { class: "spacer" }), button("Refresh", refresh, "ghost"), button("Turn off", turnOff, "ghost")],
-  });
-}
-
-// pluginsTab lists the plugins in a collection table with a search box and
-// state and type filters. Optional ones can be installed and removed, required
-// ones cannot be removed or switched off, and third-party ones are added from
-// a zip file after an in-page review and deleted from their row. Clicking a
-// row opens the plugin's own page (pluginPage), like every other settings
-// table; the row's one menu holds Open details first for an installed plugin,
-// then Install, or Uninstall / Delete last and confirmed.
+// pluginsTab is the Plugins page: two tabs. "Downloaded" lists the plugins on
+// this computer — installed ones and the bundled ones not installed yet —
+// with their source and state, plus the uninstall and delete actions and the
+// zip upload. "Plugin store" is the official registry: the turn-on card while
+// the store is off, and while active the listing with each entry's installed
+// state, so a plugin that ships with Falco or came from the store is
+// recognized instead of offered as new, and a newer listing offers an update.
 async function pluginsTab(box) {
   let gone = false;
   const out = slotEl();
-  const storeSlot = h("div", {});
-  // The file input stays in the page so the head action and the empty state
-  // can open the picker; choosing a file starts the in-page review.
+  const storeOut = slotEl();
+
+  // The zip picker stays outside the tabs so the head action works from either.
   const file = h("input", { type: "file", accept: ".zip,application/zip", hidden: true, "aria-label": "Plugin zip file" });
   file.addEventListener("change", async () => {
     const f = file.files[0];
@@ -212,10 +122,9 @@ async function pluginsTab(box) {
     stagedUpload = { origin: "upload", file: f.name, review: up.data.review || {}, token: up.data.token || "" };
     location.hash = PLUGIN_PAGE + "upload";
   });
-  const addPlugin = () => file.click();
-  setSettingsHeadAction(button("Add plugin", addPlugin, "primary"));
+  setSettingsHeadAction(button("Add plugin", () => file.click(), "primary"));
 
-  // The toolbar filters the loaded list; it never fetches anything.
+  // ---- Downloaded tab: the plugins on this computer ----
   const q = input("search", "", { placeholder: "Name or purpose", "aria-label": "Search plugins" });
   const stateF = select([{ value: "all", label: "All states" }, { value: "installed", label: "Installed" }, { value: "available", label: "Not installed" }], "all", () => drawList(), "State");
   const typeF = select([{ value: "all", label: "All types" }], "all", () => drawList(), "Type");
@@ -223,20 +132,19 @@ async function pluginsTab(box) {
   const listSlot = h("div", {});
 
   // openPlugin navigates to the plugin's own page; every row opens it by
-  // click or Enter, like every other settings table.
+  // click or Enter, like the other settings tables.
   const openPlugin = (p) => { location.hash = PLUGIN_PAGE + encodeURIComponent(p.id); };
 
   // rowMenu is the one menu of a row, the same shape for native and
-  // third-party plugins: Open details first for an installed plugin (the row
-  // opens the same page), then Install, or Uninstall / Delete last and
-  // confirmed.
+  // third-party plugins: Open details first for an installed plugin, then
+  // Install, or Uninstall / Delete last and confirmed.
   function rowMenu(p) {
     const items = p.installed ? [{ label: "Open details", icon: "edit", onclick: () => openPlugin(p) }]
-      : [{ label: "Install", icon: "plus", onclick: async () => { if (await pluginInstall(p, out)) draw(); } }];
+      : [{ label: "Install", icon: "plus", onclick: async () => { if (await pluginInstall(p, out)) refreshAll(); } }];
     if (p.installed && !p.protected) {
-      items.push({ label: p.official ? "Uninstall" : "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p, out, false)) draw(); } });
+      items.push({ label: p.official ? "Uninstall" : "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p, out, false)) refreshAll(); } });
       // A cached store package can also be purged, so reinstalling needs the store.
-      if (p.official && p.store_package) items.push({ label: "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p, out, true)) draw(); } });
+      if (p.official && p.store_package) items.push({ label: "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p, out, true)) refreshAll(); } });
     }
     return menuButton("more", "Actions for " + p.name, items);
   }
@@ -244,7 +152,7 @@ async function pluginsTab(box) {
   // drawList fills the table with the plugins that match the toolbar.
   function drawList() {
     if (!plugins.length) {
-      listSlot.replaceChildren(emptyCard("tool", "No plugins available", "Plugins that Falco ships with appear here, or add a third-party plugin from a zip file.", button("Add plugin", addPlugin, "primary")));
+      listSlot.replaceChildren(emptyCard("tool", "No plugins available", "Plugins that Falco ships with appear here, or add a third-party plugin from a zip file.", button("Add plugin", () => file.click(), "primary")));
       return;
     }
     const word = q.value.trim().toLowerCase();
@@ -262,30 +170,176 @@ async function pluginsTab(box) {
       : emptyCard("tool", "No plugins match", "Clear the search or the filters to see every plugin.", button("Clear filters", () => { q.value = ""; stateF.value = "all"; typeF.value = "all"; drawList(); })));
   }
 
-  // draw reloads the list and keeps the type filter's options in step with
-  // the adapters actually present, then reloads the store card beside it; a
-  // build without a store (501) leaves the store slot empty.
-  const draw = async () => {
+  // drawDownloaded reloads the list and keeps the type filter's options in
+  // step with the adapters actually present.
+  const drawDownloaded = async () => {
     const d = await loadOr(box, "/api/plugins");
     if (!d || gone) return;
     plugins = d.plugins;
     const types = [...new Set(plugins.map((p) => p.adapter))].sort();
     typeF.setOptions([{ value: "all", label: "All types" }].concat(types.map((t) => ({ value: t, label: adapterWord(t) }))));
     drawList();
-    storeSlot.replaceChildren();
-    const sc = await storeCard(out, draw);
-    if (!gone && sc) storeSlot.replaceChildren(sc);
   };
 
-  fill(box, h("div", { class: "stack-lg" }, out, storeSlot,
-    h("div", { class: "toolbar", role: "search" },
-      h("div", { class: "grow" }, field("Search plugins", q)),
-      field("State", stateF.el),
-      field("Type", typeF.el)),
-    file,
-    listSlot));
+  // ---- Plugin store tab: the official registry ----
+  let storeBox = null;
+  let storeSeq = 0;
+
+  // installFromStore downloads a listed version, reviews it and opens the
+  // review page. It serves both Install and Update: the review and the
+  // install endpoint decide what the new version means for the accounts. A
+  // blocked review opens too, without a token, so the user sees why it
+  // cannot be installed.
+  const installFromStore = async (p) => {
+    const res = await api("POST", "/api/store/download", { id: p.id, version: p.latest });
+    if (!res.ok) { failIn(storeOut, errMsg(res)); return; }
+    setSlot(storeOut);
+    stagedUpload = { origin: "store", review: res.data.review || {}, token: res.data.token || "" };
+    location.hash = PLUGIN_PAGE + "store-review";
+  };
+
+  // storeSub names the listed version and, when it differs, the installed one.
+  const storeSub = (p) => "version " + p.latest +
+    (p.installed && p.installed_version && p.installed_version !== p.latest ? " · installed " + p.installed_version : "");
+  // storeStatusPill shows the entry's installed state: not installed, an
+  // update waiting, or installed and current.
+  const storeStatusPill = (p) => !p.installed ? pill("Not installed")
+    : p.update ? pill("Update available", "warn") : pill("Installed", "ok");
+  // storeRowMenu offers Install for a new plugin, Update when the listing is
+  // newer than the installed version, and Open details for an installed one.
+  const storeRowMenu = (p) => menuButton("more", "Actions for " + p.name,
+    !p.installed ? [{ label: "Install", icon: "plus", onclick: () => installFromStore(p) }]
+      : p.update ? [{ label: "Update", icon: "plus", onclick: () => installFromStore(p) },
+        { label: "Open details", icon: "edit", onclick: () => openPlugin(p) }]
+      : [{ label: "Open details", icon: "edit", onclick: () => openPlugin(p) }]);
+
+  // renderStore redraws the store tab from the API. The sequence guard
+  // discards a stale answer when a newer render started meanwhile.
+  const renderStore = async () => {
+    const seq = ++storeSeq;
+    if (!storeBox || gone) return;
+    const target = storeBox;
+    const r = await api("GET", "/api/store");
+    if (gone || seq !== storeSeq || target !== storeBox) return;
+    if (r.status === 501) {
+      fill(target, storeOut, emptyState("tool", "Plugin store unavailable", "This build has no plugin store."));
+      return;
+    }
+    if (!r.ok) { failIn(storeOut, errMsg(r)); return; }
+    const st = r.data || {};
+
+    // openTerms shows the terms and, on acceptance, turns the store on. The
+    // dialog carries the exact text the server versions, so the user accepts
+    // what they read.
+    const openTerms = async () => {
+      const ok = await confirmDialog("Turn on the plugin store?",
+        (st.terms_text || "") + " By turning the store on you accept these terms.",
+        "Accept and turn on", false);
+      if (!ok) return;
+      const res = await api("POST", "/api/store/enable", { terms_version: st.current_terms_version });
+      if (!res.ok) { failIn(storeOut, errMsg(res)); return; }
+      setSlot(storeOut);
+      toast("Plugin store turned on.");
+      renderStore();
+    };
+
+    if (!st.active) {
+      // Enabled but the accepted terms are no longer current: the store counts
+      // as off until they are accepted again.
+      const stale = st.enabled && !st.terms_accepted;
+      fill(target, storeOut, card({
+        title: "Official registry",
+        status: pill(stale ? "Terms changed" : "Off", stale ? "warn" : ""),
+        hint: "The official registry of extra plugins, run by the Falco project. Off by default; Falco works fully without it.",
+        body: stale ? h("p", { class: "notice warn", role: "status" }, "The store terms have changed. Review and accept them to use the store again.") : null,
+        foot: [h("span", { class: "spacer" }), button(stale ? "Review terms" : "Turn on store", openTerms, "primary")],
+      }));
+      return;
+    }
+
+    // Active: the listing with each entry's installed state, plus Refresh and
+    // Turn off. A listing error stays inline with its own Retry, never only a
+    // toast.
+    const refresh = async () => {
+      const res = await api("POST", "/api/store/refresh", {});
+      if (!res.ok) { failIn(storeOut, errMsg(res)); return; }
+      setSlot(storeOut);
+      renderStore();
+    };
+    const turnOff = async () => {
+      const ok = await confirmDialog("Turn off the plugin store?",
+        "Falco stops loading the registry listing. Installed plugins keep working, and the accepted terms and cached listing are kept.",
+        "Turn off", false);
+      if (!ok) return;
+      const res = await api("POST", "/api/store/disable", {});
+      if (!res.ok) { failIn(storeOut, errMsg(res)); return; }
+      setSlot(storeOut);
+      toast("Plugin store turned off.");
+      renderStore();
+    };
+    const listed = st.plugins || [];
+    let body, flush = false;
+    if (st.listing_error) {
+      body = [h("p", { class: "notice warn", role: "status" }, st.listing_error), button("Retry", refresh, "ghost")];
+    } else if (!listed.length) {
+      body = [h("p", { class: "hint" }, "The registry lists no plugins right now.")];
+    } else {
+      flush = true;
+      body = [dataTable([
+        { label: "Plugin", cls: "main", cell: (p) => [p.name, h("span", { class: "sub" }, storeSub(p))] },
+        { label: "Type", cell: (p) => adapterWord(p.adapter) },
+        { label: "Maker", cell: (p) => p.author || "" },
+        { label: "Status", cell: (p) => storeStatusPill(p) },
+        { label: "Actions", cls: "actions", cell: storeRowMenu },
+      ], listed, { caption: "Registry plugins" })];
+    }
+    fill(target, storeOut, card({
+      title: "Official registry",
+      status: pill("On", "ok"),
+      hint: "The official registry of extra plugins, run by the Falco project.",
+      flush,
+      body,
+      foot: [h("span", { class: "spacer" }), button("Refresh", refresh, "ghost"), button("Turn off", turnOff, "ghost")],
+    }));
+  };
+
+  // refreshAll reloads both tabs after a change to what is installed.
+  const refreshAll = async () => { await drawDownloaded(); await renderStore(); };
+
+  // justBuilt marks a tab whose build just rendered its panel during this
+  // pick, so onPick does not render it a second time. initialDone holds the
+  // initial tab's build promise: subTabs picks the initial tab synchronously,
+  // so pluginsTab can await it and resolve once the first panel is ready.
+  let justBuilt = false;
+  let initialDone = null;
+  const downloadedBuild = (b) => {
+    fill(b, h("div", { class: "stack-lg" }, out,
+      h("div", { class: "toolbar", role: "search" },
+        h("div", { class: "grow" }, field("Search plugins", q)),
+        field("State", stateF.el), field("Type", typeF.el)),
+      listSlot));
+    justBuilt = true;
+    return (initialDone = drawDownloaded());
+  };
+  const storeBuild = (b) => { storeBox = b; justBuilt = true; return (initialDone = renderStore()); };
+
+  fill(box, h("div", { class: "stack-lg" },
+    subTabs([
+      { id: "downloaded", label: "Downloaded", build: downloadedBuild },
+      { id: "store", label: "Plugin store", build: storeBuild },
+    ], "Plugins", {
+      initial: pluginsLastTab,
+      onPick: (id) => {
+        pluginsLastTab = id;
+        // A fresh build already rendered the panel; re-render only when the
+        // reader returns to a store tab built on an earlier pick.
+        if (id === "store" && !justBuilt) renderStore();
+        justBuilt = false;
+      },
+    }),
+    file));
+  if (initialDone) await initialDone;
   q.addEventListener("input", drawList);
-  await draw();
   return () => { gone = true; };
 }
 
