@@ -149,6 +149,10 @@ func TestBackOfficeActivityDoesNotRing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Mark the event delivered before inserting the run row, so the background
+	// inbox loop cannot claim the event and create its own run row first (the
+	// same setup the back-office tests use).
+	exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, working)
 	exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', 'running', 'test')`, working)
 	exec(`UPDATE conversation_runs SET state = 'idle', outcome = 'failed' WHERE conversation_id = ?`, working)
 	for _, worker := range []string{"back-office-worker", "global-worker"} {
