@@ -131,6 +131,9 @@ func TestStoreDownloadAPI(t *testing.T) {
 	if !p.BuiltIn || p.Version != "1.0.0" {
 		t.Fatalf("installed plugin: built_in=%v version=%s", p.BuiltIn, p.Version)
 	}
+	if p.Origin != plugins.OriginRegistry {
+		t.Fatalf("installed plugin origin = %q, want registry", p.Origin)
+	}
 
 	// The token is single-use.
 	if w := call("POST", "/api/store/install/"+out.Token, `{}`); w.Code != http.StatusNotFound {
@@ -225,6 +228,7 @@ func TestStoreUninstallPurge(t *testing.T) {
 	var pl struct {
 		Plugins []struct {
 			ID           string `json:"id"`
+			Origin       string `json:"origin"`
 			StorePackage bool   `json:"store_package"`
 		} `json:"plugins"`
 	}
@@ -235,6 +239,9 @@ func TestStoreUninstallPurge(t *testing.T) {
 	for _, p := range pl.Plugins {
 		if p.ID == "hello-calendar" && p.StorePackage {
 			flagged = true
+		}
+		if p.ID == "hello-calendar" && p.Origin != "registry" {
+			t.Errorf("plugin list origin = %q, want registry", p.Origin)
 		}
 	}
 	if !flagged {

@@ -65,3 +65,7 @@ downloads and installs live in `store_download.go`.
   package; `DELETE /api/plugins/{id}?purge=1` also deletes it, so
   reinstalling needs the store. The Settings UI offers Uninstall and Delete
   accordingly.
+- Installs record their origin (`plugin_origins`, migration v97), so the
+  Settings plugin page labels the source honestly: "Plugin store" for
+  registry installs, "Ships with Falco" for bundled ones, "Added by you"
+  for user uploads. `GET /api/plugins` carries it as `origin`.

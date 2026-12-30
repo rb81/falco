@@ -39,7 +39,7 @@ func (s *Store) InstallThirdParty(ctx context.Context, in ThirdPartyInput) (Plug
 	if err := validatePluginFiles(in.Files); err != nil {
 		return Plugin{}, err
 	}
-	return s.install(ctx, in.Source, false, in.Files)
+	return s.install(ctx, in.Source, OriginUser, in.Files)
 }
 
 // validatePluginFiles checks the extra files of a package: allowed names and

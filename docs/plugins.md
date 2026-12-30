@@ -28,6 +28,11 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
 - `InstallThirdParty` stores a plugin the user added from a zip (see
   [plugin packages](plugin-packages.md)). A third-party plugin cannot take an
   official id, and an official plugin cannot replace a third-party one.
+- Every install records where the plugin came from (`plugin_origins`,
+  migration v97): `bundled` (ships with Falco), `registry` (installed from
+  the official store) or `user` (added by the user). `built_in` stays the
+  coarser official class the origin rules use; the settings page labels the
+  source with the finer origin.
 - Uninstalling removes the plugin, its instances and plugin-owned files. Logs
   and audit records are kept, and `plugin_events` (append-only) records every
   install and removal. Files a plugin keeps on a remote server are not touched.

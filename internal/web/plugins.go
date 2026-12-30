@@ -258,8 +258,12 @@ type pluginView struct {
 	Enabled bool `json:"enabled"`
 	// Protected plugins are required: installed on every start and not removable.
 	Protected bool `json:"protected"`
-	// Official plugins ship with Falco. Others were added by the user.
-	Official  bool   `json:"official"`
+	// Official plugins ship with Falco or install from the official store.
+	// Others were added by the user.
+	Official bool `json:"official"`
+	// Origin names where the plugin came from: "bundled" (ships with Falco),
+	// "registry" (official plugin store) or "user" (added by the user).
+	Origin    string `json:"origin,omitempty"`
 	Author    string `json:"author,omitempty"`
 	AuthorURL string `json:"author_url,omitempty"`
 	Repo      string `json:"repo,omitempty"`
@@ -348,7 +352,7 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 			}
 		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose, Outdated: outdated,
-			Installed: true, Enabled: on, Permissions: perms, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn, StorePackage: storePackage,
+			Installed: true, Enabled: on, Permissions: perms, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn, Origin: p.Origin, StorePackage: storePackage,
 			Author: p.Meta.Author, AuthorURL: p.Meta.AuthorURL, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Accounts: accounts, Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
 			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup, OAuth: p.Meta.OAuth != nil})
 	}
@@ -371,7 +375,7 @@ func (s *Server) getPlugins(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, o := range offers {
 			if !o.Installed {
-				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Author: o.Author, AuthorURL: o.AuthorURL, Published: o.Published, Licence: o.Licence, Settings: []settingView{}, Presets: []presetView{}, Accounts: []accountBrief{}, Permissions: []pluginpkg.Row{}})
+				out = append(out, pluginView{ID: o.ID, Name: o.Name, Version: o.Version, Adapter: o.Adapter, Purpose: o.Purpose, Official: true, Origin: plugins.OriginBundled, Author: o.Author, AuthorURL: o.AuthorURL, Published: o.Published, Licence: o.Licence, Settings: []settingView{}, Presets: []presetView{}, Accounts: []accountBrief{}, Permissions: []pluginpkg.Row{}})
 			}
 		}
 	}

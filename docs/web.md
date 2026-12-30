@@ -404,7 +404,9 @@ interface alone does not establish or enforce an endpoint grant.
 
 - Updates: `GET /api/updates` lists every instance (any adapter) whose pinned
   version is older than the newest one, with what the update adds; `GET /api/plugins`
-  adds `outdated` (count of such instances). Settings shows a top notice, an
+  adds `outdated` (count of such instances) and `origin` (where the plugin
+  came from: `bundled`, `registry` or `user`, shown as the Source fact on
+  the plugin page). Settings shows a top notice, an
   **Update available** pill and an **Update** button from these. A failed check
   shows an inline notice with Retry instead of looking current, and an update
   that grants new access focuses Cancel, not Update.

@@ -33,5 +33,5 @@ func (s *Store) InstallRegistry(ctx context.Context, in ThirdPartyInput) (Plugin
 	if err := validatePluginFiles(in.Files); err != nil {
 		return Plugin{}, err
 	}
-	return s.install(ctx, in.Source, true, in.Files)
+	return s.install(ctx, in.Source, OriginRegistry, in.Files)
 }

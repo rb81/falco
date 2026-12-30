@@ -52,8 +52,20 @@ type Plugin struct {
 	Source    string
 	Meta      pluginmeta.Metadata
 	BuiltIn   bool
+	// Origin names where the plugin came from, for the settings label:
+	// OriginBundled, OriginRegistry or OriginUser.
+	Origin    string
 	CreatedAt time.Time
 }
+
+// Origin values record where a plugin came from. BuiltIn stays the coarser
+// class the origin checks use (official vs user-added); Origin refines the
+// official class into bundled vs registry for the settings label.
+const (
+	OriginBundled  = "bundled"  // ships inside the Falco binary
+	OriginRegistry = "registry" // installed from the official plugin store
+	OriginUser     = "user"     // added by the user (third-party upload)
+)
 
 // Instance represents one configured plugin instance with non-secret settings and approval state.
 type Instance struct {
@@ -437,20 +449,20 @@ func (s *Store) commitWithRedactor(ctx context.Context, write func(tx *sql.Tx, s
 
 // InstallBuiltIn validates front matter without running JS and records an immutable built-in plugin.
 func (s *Store) InstallBuiltIn(ctx context.Context, source string) (Plugin, error) {
-	return s.install(ctx, source, true, nil)
+	return s.install(ctx, source, OriginBundled, nil)
 }
 
 // InstallBuiltInFiles is InstallBuiltIn for a bundled plugin that ships extra
 // files, such as card templates.
 func (s *Store) InstallBuiltInFiles(ctx context.Context, source string, files map[string][]byte) (Plugin, error) {
-	return s.install(ctx, source, true, files)
+	return s.install(ctx, source, OriginBundled, files)
 }
 
 // install stores a plugin version and then makes sure a feature plugin has
 // its one hidden instance. The instance work runs after installRecord
 // returns, because installRecord holds the store lock while it writes.
-func (s *Store) install(ctx context.Context, source string, builtIn bool, files map[string][]byte) (Plugin, error) {
-	p, err := s.installRecord(ctx, source, builtIn, files)
+func (s *Store) install(ctx context.Context, source string, origin string, files map[string][]byte) (Plugin, error) {
+	p, err := s.installRecord(ctx, source, origin, files)
 	if err != nil {
 		return Plugin{}, err
 	}
@@ -488,7 +500,8 @@ func (s *Store) ensureFeatureInstance(ctx context.Context, meta *pluginmeta.Meta
 }
 
 // installRecord parses front matter without running JS and stores an immutable plugin record.
-func (s *Store) installRecord(ctx context.Context, source string, builtIn bool, files map[string][]byte) (Plugin, error) {
+func (s *Store) installRecord(ctx context.Context, source string, origin string, files map[string][]byte) (Plugin, error) {
+	builtIn := origin != OriginUser
 	meta, err := pluginmeta.Parse(strings.NewReader(source))
 	if err != nil {
 		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -511,9 +524,11 @@ func (s *Store) installRecord(ctx context.Context, source string, builtIn bool, 
 		return Plugin{}, err
 	}
 	var existingDigest []byte
-	var existingCreated string
-	err = s.db.QueryRowContext(ctx, `SELECT digest, created_at FROM plugins WHERE id = ? AND version = ?`,
-		meta.ID, meta.Version).Scan(&existingDigest, &existingCreated)
+	var existingCreated, existingOrigin string
+	err = s.db.QueryRowContext(ctx, `SELECT p.digest, p.created_at, coalesce(o.origin, '') FROM plugins p
+		LEFT JOIN plugin_origins o ON o.plugin_id = p.id AND o.version = p.version
+		WHERE p.id = ? AND p.version = ?`,
+		meta.ID, meta.Version).Scan(&existingDigest, &existingCreated, &existingOrigin)
 	if err == nil {
 		if !bytes.Equal(existingDigest, digest[:]) {
 			return Plugin{}, fmt.Errorf("%w: plugin %s@%s already installed with different digest", ErrConflict, meta.ID, meta.Version)
@@ -524,7 +539,7 @@ func (s *Store) installRecord(ctx context.Context, source string, builtIn bool, 
 		}
 		return Plugin{
 			ID: meta.ID, Version: meta.Version, Adapter: meta.Adapter, Digest: digest,
-			Source: source, Meta: *meta, BuiltIn: builtIn, CreatedAt: created,
+			Source: source, Meta: *meta, BuiltIn: builtIn, Origin: existingOrigin, CreatedAt: created,
 		}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -540,6 +555,10 @@ func (s *Store) installRecord(ctx context.Context, source string, builtIn bool, 
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		meta.ID, meta.Version, meta.Adapter, digest[:], source, string(metaJSON), builtIn, nowStr); err != nil {
 		return Plugin{}, fmt.Errorf("store plugin: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_origins(plugin_id, version, origin) VALUES (?, ?, ?)`,
+		meta.ID, meta.Version, origin); err != nil {
+		return Plugin{}, fmt.Errorf("store plugin origin: %w", err)
 	}
 	for name, b := range files {
 		sum := sha256.Sum256(b)
@@ -559,7 +578,7 @@ func (s *Store) installRecord(ctx context.Context, source string, builtIn bool, 
 	}
 	return Plugin{
 		ID: meta.ID, Version: meta.Version, Adapter: meta.Adapter, Digest: digest,
-		Source: source, Meta: *meta, BuiltIn: builtIn, CreatedAt: now,
+		Source: source, Meta: *meta, BuiltIn: builtIn, Origin: origin, CreatedAt: now,
 	}, nil
 }
 
@@ -580,9 +599,10 @@ func (s *Store) GetPlugin(ctx context.Context, id, version string) (Plugin, erro
 	var p Plugin
 	var digest []byte
 	var metaJSON, created string
-	err := s.db.QueryRowContext(ctx, `SELECT id, version, adapter, digest, source, metadata_json, built_in, created_at
-		FROM plugins WHERE id = ? AND version = ?`, id, version).
-		Scan(&p.ID, &p.Version, &p.Adapter, &digest, &p.Source, &metaJSON, &p.BuiltIn, &created)
+	err := s.db.QueryRowContext(ctx, `SELECT p.id, p.version, p.adapter, p.digest, p.source, p.metadata_json, p.built_in, coalesce(o.origin, ''), p.created_at
+		FROM plugins p LEFT JOIN plugin_origins o ON o.plugin_id = p.id AND o.version = p.version
+		WHERE p.id = ? AND p.version = ?`, id, version).
+		Scan(&p.ID, &p.Version, &p.Adapter, &digest, &p.Source, &metaJSON, &p.BuiltIn, &p.Origin, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Plugin{}, ErrNotFound
 	}

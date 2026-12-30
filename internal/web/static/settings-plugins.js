@@ -16,6 +16,16 @@ function adapterWord(id) {
   return ADAPTER_WORDS[id] || String(id || "Unknown").charAt(0).toUpperCase() + String(id || "").slice(1);
 }
 
+// sourceLabel names where a plugin came from: the binary, the official
+// store, or the user's own upload. Older servers without the origin field
+// fall back to the official flag.
+function sourceLabel(p) {
+  if (p.origin === "registry") return "Plugin store";
+  if (p.origin === "bundled") return "Ships with Falco";
+  if (p.origin === "user") return "Added by you";
+  return p.official ? "Ships with Falco" : "Added by you";
+}
+
 // pluginSub is the small line under a plugin's name: its version and, for a
 // plugin the user added, where it came from. The type has its own column.
 function pluginSub(p) {
@@ -307,7 +317,7 @@ async function pluginPage(box, id) {
   const page = (pages.ok ? pages.data.adapters || [] : []).find((a) => a.adapter === p.adapter);
   const out = slotEl();
   const repo = p.repo ? safeRepo(p.repo) : null;
-  const facts = [["Type", adapterWord(p.adapter)], ["Version", p.version], ["Source", p.official ? "Ships with Falco" : "Added by you"]];
+  const facts = [["Type", adapterWord(p.adapter)], ["Version", p.version], ["Source", sourceLabel(p)]];
   if (p.author) facts.push(["Maker", byline(p)]);
   if (p.licence) facts.push(["Licence", p.licence]);
   if (repo) facts.push(["Code", h("a", { href: repo, target: "_blank", rel: "noopener noreferrer" }, repo)]);
