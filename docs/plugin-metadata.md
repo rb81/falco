@@ -227,7 +227,8 @@ upgrades:
 A plugin with `adapter: voice` declares a `voice:` block: `kind` (`tts`/`stt`),
 `runtime` (`browser` or `remote`), `version`, `voices`, `recommended`,
 `prepare`, `module`
-(sha256, size), `requirements` and `sources` with pinned `files`. A `remote`
+(sha256, size — the module pin never names a `path`; the module is located by
+package file name), `requirements` and `sources` with pinned `files`. A `remote`
 voice has no module or sources; it adds `sample_rate`, `tags`, `account_voices`
 and `disclosure`
 (`sends`, `not_sent`).

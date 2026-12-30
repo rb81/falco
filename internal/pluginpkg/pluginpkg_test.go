@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -712,6 +713,42 @@ func TestScanClosesEvasionTricks(t *testing.T) {
 	for name, code := range clean {
 		if f := ScanSource(code, "", nil); len(f) != 0 {
 			t.Errorf("%s: unexpected findings %+v", name, f)
+		}
+	}
+}
+
+// TestUnsafeHostBypasses checks that the fixed-destination host screen cannot
+// be dodged with a trailing DNS root dot or a shorthand IP form, while
+// ordinary public names still pass.
+func TestUnsafeHostBypasses(t *testing.T) {
+	for _, raw := range []string{
+		"https://metadata.google.internal./",
+		"https://printer.local./",
+		"https://127.1/",
+		"https://0x7f.1/",
+		"https://0177.0.0.1/",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reason := unsafeHost(u); reason == "" {
+			t.Errorf("%s passed the host screen", raw)
+		}
+	}
+	for _, raw := range []string{
+		"https://api.example.com/",
+		"https://api.example.com./",
+		"https://service123.example.com/",
+		// A numeric first label is still a name when the rest is not numeric.
+		"https://2130706433.example.com/",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reason := unsafeHost(u); reason != "" {
+			t.Errorf("%s blocked: %s", raw, reason)
 		}
 	}
 }

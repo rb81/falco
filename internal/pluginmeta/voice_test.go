@@ -62,6 +62,7 @@ func TestVoiceMetadata(t *testing.T) {
 		"bad gender":        swap("gender: female", "gender: robot"),
 		"no sources":        swap("  sources:", "  nosources:"),
 		"huge module":       swap("size: 100 }", "size: 99999999999 }"),
+		"module path":       swap("module: { sha256: "+voiceHash+", size: 100 }", "module: { path: ../evil.js, sha256: "+voiceHash+", size: 100 }"),
 		"bad webgpu":        swap("webgpu: preferred", "webgpu: maybe"),
 		"no voice block":    strings.Split(voiceGood, "voice:")[0],
 		"voice elsewhere":   swap("adapter: voice", "adapter: calendar"),

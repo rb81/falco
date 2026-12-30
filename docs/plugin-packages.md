@@ -38,7 +38,9 @@ Blocked:
 - the same code, an older version, or the same version number with different
   code;
 - code that does not load in the sandbox;
-- destinations that are not https or are local or raw IPs;
+- destinations that are not https or are local or raw IPs (a trailing DNS
+  root dot and shorthand address forms such as `127.1` or `0x7f.1` do not
+  dodge the screen);
 - `eval`, `Function`, `import`, `WebAssembly`, `constructor` tricks;
 - a browser voice plugin with no `module.js`, a `module.js` on any other
   plugin, or a `module.js` whose size or SHA-256 does not match the metadata's

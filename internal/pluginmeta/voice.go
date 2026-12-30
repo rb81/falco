@@ -433,13 +433,19 @@ func validateVoiceChoiceList(kind string, voices []VoiceChoice) error {
 var idPatternUnderscore = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // validateVoiceFile checks a pin: a valid lowercase SHA-256 and a positive
-// size, plus a safe relative path when one is required.
+// size. A source file needs a safe relative path; a module pin must not name
+// a path at all (the module is located by package file name, never by path),
+// so an unexpected path cannot turn into a traversal if code ever joins it.
 func validateVoiceFile(f VoiceFile, needPath bool) error {
 	if !sha256Pattern.MatchString(f.SHA256) || f.Size <= 0 {
 		return fmt.Errorf("file needs a lowercase sha256 and a positive size")
 	}
-	if needPath && !voicePathPattern.MatchString(f.Path) {
-		return fmt.Errorf("file path %q is not a safe relative path", f.Path)
+	if needPath {
+		if !voicePathPattern.MatchString(f.Path) {
+			return fmt.Errorf("file path %q is not a safe relative path", f.Path)
+		}
+	} else if f.Path != "" {
+		return fmt.Errorf("the module pin must not name a path, found %q", f.Path)
 	}
 	return nil
 }

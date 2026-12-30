@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -370,7 +371,11 @@ func unsafeHost(u *url.URL) string {
 		return "which is not encrypted (https is required)"
 	}
 	host := strings.ToLower(u.Hostname())
-	if net.ParseIP(host) != nil {
+	// A trailing dot is the DNS root: "name.example." is the same host as
+	// "name.example", so strip it before the name checks or a blocked suffix
+	// hides behind it.
+	host = strings.TrimSuffix(host, ".")
+	if net.ParseIP(host) != nil || looksLikeIPAddress(host) {
 		return "a raw IP address; use a named service"
 	}
 	if !strings.Contains(host, ".") {
@@ -382,6 +387,34 @@ func unsafeHost(u *url.URL) string {
 		}
 	}
 	return ""
+}
+
+// looksLikeIPAddress reports whether host is written as an address rather
+// than a name: every dot-separated label is a decimal number or a 0x hex
+// number. net.ParseIP rejects the shorthand forms (127.1, 0x7f.1,
+// 0177.0.0.1), but resolvers may still read them as addresses, so they must
+// not pass as named services.
+func looksLikeIPAddress(host string) bool {
+	for _, label := range strings.Split(host, ".") {
+		if label == "" {
+			return false
+		}
+		digits := label
+		if strings.HasPrefix(digits, "0x") || strings.HasPrefix(digits, "0X") {
+			digits = digits[2:]
+			if digits == "" {
+				return false
+			}
+			if _, err := strconv.ParseUint(digits, 16, 32); err != nil {
+				return false
+			}
+			continue
+		}
+		if _, err := strconv.ParseUint(digits, 10, 32); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // declaredHosts returns a matcher for the hosts the metadata names itself:
