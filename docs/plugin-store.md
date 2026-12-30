@@ -39,7 +39,11 @@ The store is off by default and the app works fully without it.
 - `GET /api/store` — the opt-in state (`active`, `enabled`, `terms_accepted`,
   both terms versions and the terms text) and, only while active, the cached
   listing. `active` means enabled AND the accepted terms are current, so a
-  terms version bump counts as off until re-accepted.
+  terms version bump counts as off until re-accepted. The listing entries
+  serialize with the same lowercase field names as the index file (`id`,
+  `name`, `adapter`, `latest`, `versions`, …) — the format types carry both
+  yaml and json tags, and a web test asserts the raw JSON names so the
+  browser never sees capitalized Go field names.
 - `POST /api/store/enable` with `{"terms_version": ...}` — records acceptance
   of the shown terms and turns the store on; a stale version is refused.
 - `POST /api/store/disable` — turns the store off, keeping terms and cache.

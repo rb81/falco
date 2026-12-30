@@ -63,7 +63,8 @@ func storeTestServer(t *testing.T) (*Server, *pluginstore.Store, *fakeListing, *
 		t.Fatal(err)
 	}
 	store := pluginstore.NewStore(db)
-	listing := &fakeListing{idx: &pluginstore.Index{Plugins: []pluginstore.IndexPlugin{{ID: "hello-calendar", Name: "Hello", Latest: "1.0.0"}}}}
+	listing := &fakeListing{idx: &pluginstore.Index{Plugins: []pluginstore.IndexPlugin{{ID: "hello-calendar", Name: "Hello", Adapter: "calendar", Author: "Tester", Latest: "1.0.0",
+		Versions: []pluginstore.IndexVersion{{Version: "1.0.0", URL: "plugins/hello-calendar/versions/1.0.0/plugin.zip"}}}}}}
 	s := &Server{cfg: Config{MaxBodyBytes: DefaultMaxBodyBytes}, origin: "http://example.test", cookie: "session",
 		d: Deps{Store: store, StoreClient: listing, Auth: authStore}}
 	mux := http.NewServeMux()
@@ -130,6 +131,21 @@ func TestStoreAPI(t *testing.T) {
 	}
 	if len(st.Plugins) != 1 || st.Plugins[0].ID != "hello-calendar" {
 		t.Fatalf("listing missing after enable: %+v", st.Plugins)
+	}
+
+	// The browser reads lowercase field names (p.name, p.latest, p.adapter);
+	// assert them on the raw body, because decoding into storeState above
+	// would round-trip capitalized Go field names without noticing.
+	raw := call("GET", "/api/store", "").Body.String()
+	for _, field := range []string{`"id"`, `"name"`, `"adapter"`, `"latest"`, `"author"`, `"versions"`, `"version"`, `"url"`} {
+		if !strings.Contains(raw, field) {
+			t.Errorf("store listing JSON missing %s: %s", field, raw)
+		}
+	}
+	for _, field := range []string{`"ID"`, `"Name"`, `"Adapter"`, `"Latest"`, `"Versions"`} {
+		if strings.Contains(raw, field) {
+			t.Errorf("store listing JSON leaks capitalized Go field %s: %s", field, raw)
+		}
 	}
 
 	// Refresh while on forces a refetch (the answer then re-reads the state,

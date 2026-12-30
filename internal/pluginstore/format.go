@@ -43,32 +43,32 @@ type VersionFile struct {
 // Index is the generated index.yaml at the registry root: the listing the
 // client fetches to show the store.
 type Index struct {
-	Plugins []IndexPlugin `yaml:"plugins"`
+	Plugins []IndexPlugin `yaml:"plugins" json:"plugins"`
 }
 
 // IndexPlugin is one plugin in the index, with every published version.
 type IndexPlugin struct {
-	ID        string         `yaml:"id"`
-	Name      string         `yaml:"name"`
-	Adapter   string         `yaml:"adapter"`
-	Purpose   string         `yaml:"purpose"`
-	Author    string         `yaml:"author"`
-	AuthorURL string         `yaml:"author_url"`
-	Repo      string         `yaml:"repo"`
-	Licence   string         `yaml:"licence"`
-	Latest    string         `yaml:"latest"`
-	Versions  []IndexVersion `yaml:"versions"`
+	ID        string         `yaml:"id" json:"id"`
+	Name      string         `yaml:"name" json:"name"`
+	Adapter   string         `yaml:"adapter" json:"adapter"`
+	Purpose   string         `yaml:"purpose" json:"purpose"`
+	Author    string         `yaml:"author" json:"author"`
+	AuthorURL string         `yaml:"author_url" json:"author_url"`
+	Repo      string         `yaml:"repo" json:"repo"`
+	Licence   string         `yaml:"licence" json:"licence"`
+	Latest    string         `yaml:"latest" json:"latest"`
+	Versions  []IndexVersion `yaml:"versions" json:"versions"`
 }
 
 // IndexVersion is one published version in the index. URL is relative to the
 // registry base URL, so the same index works from any host.
 type IndexVersion struct {
-	Version   string `yaml:"version"`
-	Published string `yaml:"published"`
-	Digest    string `yaml:"digest"`
-	ZipSHA256 string `yaml:"zip_sha256"`
-	Size      int    `yaml:"size"`
-	URL       string `yaml:"url"`
+	Version   string `yaml:"version" json:"version"`
+	Published string `yaml:"published" json:"published"`
+	Digest    string `yaml:"digest" json:"digest"`
+	ZipSHA256 string `yaml:"zip_sha256" json:"zip_sha256"`
+	Size      int    `yaml:"size" json:"size"`
+	URL       string `yaml:"url" json:"url"`
 }
 
 // ParseIndex decodes a registry index.yaml. Unknown fields are ignored so an
