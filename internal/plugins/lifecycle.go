@@ -38,6 +38,21 @@ func (s *Store) IsProtected(id string) bool {
 	return s.protected[id]
 }
 
+// Refuse marks plugin ids as retired: installing them is refused. The list is
+// injected by the app at startup, so the store names no plugin itself. Without
+// it, an upload or registry download reusing a retired id would install fine
+// and then be silently uninstalled — with all its data — at the next start.
+func (s *Store) Refuse(ids ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused == nil {
+		s.refused = map[string]bool{}
+	}
+	for _, id := range ids {
+		s.refused[id] = true
+	}
+}
+
 // PluginEnabled reports whether a plugin is switched on. A plugin with no
 // stored state is enabled.
 func (s *Store) PluginEnabled(ctx context.Context, pluginID string) (bool, error) {

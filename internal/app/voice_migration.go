@@ -33,9 +33,6 @@ func migrateVoicePlugins(ctx context.Context, store *plugins.Store, catalog *bun
 			return fmt.Errorf("check retired voice plugin: %w", err)
 		}
 	}
-	if len(needed) == 0 {
-		return nil
-	}
 	// Install the consolidated plugins; installing creates their default
 	// instances with the engine setting chosen.
 	for id := range needed {
@@ -43,7 +40,10 @@ func migrateVoicePlugins(ctx context.Context, store *plugins.Store, catalog *bun
 			return fmt.Errorf("install consolidated voice plugin: %w", err)
 		}
 	}
-	// Move each retired plugin's downloaded models into its engine's folder.
+	// Move every retired plugin's downloaded models into its engine's folder,
+	// whether or not the retired plugin is still installed: a user who
+	// uninstalled it before upgrading still has models on disk that no route
+	// could remove afterwards.
 	for _, m := range bundled.RetiredVoiceEngines {
 		if err := moveVoiceCache(cacheRoot, m.Old, m.Plugin, m.Engine); err != nil {
 			return fmt.Errorf("move voice cache: %w", err)
@@ -71,6 +71,10 @@ func migrateVoicePlugins(ctx context.Context, store *plugins.Store, catalog *bun
 	}
 	if retired[p.STTPlugin] {
 		p.STTPlugin = ""
+		// Voice mode needs a recognition plugin; with the retired one gone it
+		// cannot start, so turn it off rather than leave a microphone that
+		// cannot work. The settings page offers the consolidated plugin.
+		p.Enabled = false
 		changed = true
 	}
 	overrides := voice.NormalizeOverrides(list, p.Overrides)
@@ -99,7 +103,13 @@ func migrateVoicePlugins(ctx context.Context, store *plugins.Store, catalog *bun
 func moveVoiceCache(root, oldPlugin, newPlugin, engine string) error {
 	oldDir := filepath.Join(root, oldPlugin)
 	if _, err := os.Stat(oldDir); err != nil {
-		return nil // nothing cached
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // nothing cached
+		}
+		// Any other error (a file where a directory should be, a permission
+		// problem) must surface: treating it as "nothing cached" would skip
+		// the move silently and strand the user's downloads.
+		return err
 	}
 	newDir := filepath.Join(root, newPlugin, engine)
 	if err := os.MkdirAll(newDir, 0o755); err != nil {

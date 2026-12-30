@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,5 +243,70 @@ func TestMigrateVoicePluginsNoop(t *testing.T) {
 	}
 	if got, _ := prefs.Get(ctx); got.Speed != 1.5 {
 		t.Errorf("preferences touched: %+v", got)
+	}
+}
+
+// TestMigrateVoicePluginsMovesOrphanCaches checks that a retired plugin's
+// cache is moved even when the plugin itself is no longer installed: no route
+// could remove those files afterwards.
+func TestMigrateVoicePluginsMovesOrphanCaches(t *testing.T) {
+	ctx := context.Background()
+	st, cat, prefs, root, _ := newMigrationFixture(t)
+	old := writeCache(t, root, "tts-kokoro", "1.0.0", "onnx/model.onnx", "kokoro-model")
+	if err := migrateVoicePlugins(ctx, st, cat, prefs, root); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("old cache file still in place: %v", err)
+	}
+	moved := filepath.Join(root, "tts-local", "kokoro", "1.0.0", "onnx", "model.onnx")
+	if b, err := os.ReadFile(moved); err != nil || string(b) != "kokoro-model" {
+		t.Errorf("orphan cache not moved: %v %q", err, b)
+	}
+	// No retired plugin was installed, so nothing is installed either.
+	if _, err := st.Latest(ctx, "tts-local"); err == nil {
+		t.Error("consolidated plugin installed without a retired plugin")
+	}
+}
+
+// TestMigrateVoicePluginsTurnsOffVoiceMode checks that retiring the
+// recognition plugin turns voice mode off instead of leaving a microphone
+// that cannot work.
+func TestMigrateVoicePluginsTurnsOffVoiceMode(t *testing.T) {
+	ctx := context.Background()
+	st, cat, prefs, root, _ := newMigrationFixture(t)
+	if _, err := st.InstallBuiltInFiles(ctx, retiredSource("stt-moonshine", "stt"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := prefs.Save(ctx, voice.Prefs{STTPlugin: "stt-moonshine", Enabled: true, Speed: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateVoicePlugins(ctx, st, cat, prefs, root); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got, err := prefs.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.STTPlugin != "" || got.Enabled {
+		t.Errorf("voice mode left on without a recognition plugin: %+v", got)
+	}
+}
+
+// TestMigrateVoicePluginsErrorReturned checks that a filesystem failure in the
+// cache move is returned, so the caller can degrade (keep the old plugins and
+// retry next start) instead of bricking startup.
+func TestMigrateVoicePluginsErrorReturned(t *testing.T) {
+	ctx := context.Background()
+	st, cat, prefs, root, _ := newMigrationFixture(t)
+	if _, err := st.InstallBuiltInFiles(ctx, retiredSource("tts-kokoro", "tts"), nil); err != nil {
+		t.Fatal(err)
+	}
+	// A file where the cache root directory should be makes the move fail.
+	if err := os.WriteFile(root, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateVoicePlugins(ctx, st, cat, prefs, root); err == nil {
+		t.Fatal("migration succeeded despite the broken cache root")
 	}
 }

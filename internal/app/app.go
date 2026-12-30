@@ -213,6 +213,10 @@ func New(ctx context.Context, o Options) (*App, error) {
 
 	skillStore := skills.New(db)
 	pluginStore := plugins.NewStore(db, sec, skillStore)
+	// Retired plugin ids are refused at install: an upload or registry
+	// download reusing one would install fine and then be silently
+	// uninstalled, with all its data, at the next start.
+	pluginStore.Refuse(retiredPlugins...)
 	recordStore := records.New(db)
 	pluginStore.SetRecords(recordStore)
 	a.Records = recordStore
@@ -222,12 +226,18 @@ func New(ctx context.Context, o Options) (*App, error) {
 	}
 	// Consolidate the local voice plugins before the retired ones are removed:
 	// the migration detects them, installs their replacements and moves their
-	// downloaded models.
+	// downloaded models. A migration failure must not brick startup: the old
+	// plugins keep working, their removal is skipped so nothing is deleted
+	// half-migrated, and the next start retries.
+	migrated := true
 	if err := migrateVoicePlugins(ctx, pluginStore, bundledPlugins, voice.NewPrefsStore(db), filepath.Join(o.DataDir, "voice")); err != nil {
-		return nil, err
+		migrated = false
+		log.Printf("voice plugin migration failed, keeping the retired plugins and retrying next start: %v", err)
 	}
-	if err := removeRetiredPlugins(ctx, pluginStore); err != nil {
-		return nil, err
+	if migrated {
+		if err := removeRetiredPlugins(ctx, pluginStore); err != nil {
+			return nil, err
+		}
 	}
 	if err := bundledPlugins.Sync(ctx); err != nil {
 		return nil, fmt.Errorf("install bundled plugins: %w", err)

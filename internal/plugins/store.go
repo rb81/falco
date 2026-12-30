@@ -133,6 +133,8 @@ type Store struct {
 	records *records.Store
 	// protected holds the ids of plugins that cannot be uninstalled.
 	protected map[string]bool
+	// refused holds the ids of retired plugins that cannot be installed.
+	refused map[string]bool
 	// oauthMu guards the broker's pending consents and access-token cache; it
 	// is only held to read or write those maps, never across a network call.
 	oauthMu      sync.Mutex
@@ -523,6 +525,9 @@ func (s *Store) installRecord(ctx context.Context, source string, origin string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.refused[meta.ID] {
+		return Plugin{}, fmt.Errorf("%w: the plugin id %q is retired and cannot be installed", ErrConflict, meta.ID)
+	}
 	if err := s.checkOrigin(ctx, meta, builtIn); err != nil {
 		return Plugin{}, err
 	}

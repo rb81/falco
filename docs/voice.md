@@ -200,7 +200,10 @@ the plugin's sources (or the user's override for a source), through the egress
 client, resumable (range requests), with a per-file size cap from the pin, SHA-256 check
 before a file is made visible, and the cache under `<data>/voice/`. A download
 starts only when the approved hosts equal exactly the hosts that will be
-contacted (an override replaces a source's redirect hosts). A mirror override
+contacted (an override replaces a source's redirect hosts), and a redirect
+never downgrades to plain HTTP: an https source stays https, and http is
+followed only from an http hop, which itself required the explicit insecure
+opt-in. A mirror override
 is saved under the source's full name — `plugin/source` for a flat model,
 `plugin/engine/source` for one engine — because source ids repeat across
 plugins and engines; a legacy bare source id is rewritten on read when it
@@ -216,6 +219,19 @@ and `speed`), `ready`, `error`.
 Storage: one row in `voice_prefs` (migration 25), the reply depth in
 `voice_options` (migration 27) and the voice mode switch in `voice_mode`
 (migration 79).
+
+Startup migration: the four retired single-engine local voice plugins
+consolidate into `TTS (Local)` and `STT (Local)` at startup
+(`internal/app/voice_migration.go`). The migration installs the consolidated
+plugin for every kind the user had, moves the retired plugins' downloaded
+models into the new engine folders (also when the retired plugin was already
+uninstalled — no route could remove those files otherwise), and clears choices
+and mirrors that name a retired plugin; retiring the recognition plugin turns
+voice mode off rather than leaving a microphone that cannot work. A migration
+failure does not brick startup: the old plugins keep working, their removal is
+skipped, and the next start retries. Retired plugin ids are refused at install
+on every path, so an upload or registry download reusing one cannot be
+silently uninstalled with all its data at the next start.
 
 ## Online voices
 

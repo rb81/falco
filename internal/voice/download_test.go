@@ -254,24 +254,29 @@ func TestEgressFetcherRedirects(t *testing.T) {
 	}
 }
 
-// TestRedirectPolicy checks the host pattern rules directly.
+// TestRedirectPolicy checks the host pattern and scheme rules directly.
 func TestRedirectPolicy(t *testing.T) {
 	u := func(s string) *urlT { x, _ := parseURL(s); return x }
+	https := u("https://models.example.com/file")
+	http := u("http://models.example.com/file")
 	cases := []struct {
-		to   string
-		want bool
+		to      string
+		current *urlT
+		want    bool
 	}{
-		{"https://models.example.com/x", true},
-		{"https://a.cdn.example.net/x", true},
-		{"https://cdn.example.net.evil.com/x", false},
-		{"https://evilcdn.example.net/x", false},
-		{"https://10.0.0.1/x", false},
-		{"ftp://a.cdn.example.net/x", false},
-		{"http://a.cdn.example.net/x", true},
+		{"https://models.example.com/x", https, true},
+		{"https://a.cdn.example.net/x", https, true},
+		{"https://cdn.example.net.evil.com/x", https, false},
+		{"https://evilcdn.example.net/x", https, false},
+		{"https://10.0.0.1/x", https, false},
+		{"ftp://a.cdn.example.net/x", https, false},
+		{"http://a.cdn.example.net/x", https, false}, // https must never downgrade to http
+		{"http://a.cdn.example.net/x", http, true},   // http may continue from an http hop
+		{"https://a.cdn.example.net/x", http, true},  // upgrading is always fine
 	}
 	for _, c := range cases {
-		if got := allowedRedirect(u(c.to), "models.example.com", []string{"*.cdn.example.net"}); got != c.want {
-			t.Errorf("%s: got %v", c.to, got)
+		if got := allowedRedirect(u(c.to), c.current, "models.example.com", []string{"*.cdn.example.net"}); got != c.want {
+			t.Errorf("%s from %s: got %v", c.to, c.current.Scheme, got)
 		}
 	}
 }

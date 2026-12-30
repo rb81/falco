@@ -160,3 +160,51 @@ func TestPrefsKeepVoiceIDCase(t *testing.T) {
 		t.Fatalf("mixed-case voice id rejected: %v", err)
 	}
 }
+
+// multiEngineStore is a PluginSource with one multi-engine TTS plugin whose
+// first engine offers only the voice "v1".
+type multiEngineStore struct{ fakeStore }
+
+func (s multiEngineStore) Latest(_ context.Context, id string) (plugins.Plugin, error) {
+	if id != "p" {
+		return plugins.Plugin{}, plugins.ErrNotFound
+	}
+	return plugins.Plugin{ID: "p", Adapter: Adapter, Meta: pluginmeta.Metadata{Voice: &pluginmeta.Voice{
+		Kind: "tts", Runtime: "browser", EngineSetting: "engine",
+		Engines: []pluginmeta.VoiceEngine{
+			{ID: "e1", Voices: []pluginmeta.VoiceChoice{{ID: "v1", Label: "One"}}},
+			{ID: "e2", Voices: []pluginmeta.VoiceChoice{{ID: "v2", Label: "Two"}}},
+		},
+	}}}, nil
+}
+
+// TestNormalizedPrefsDropsStaleVoice checks that a saved voice the resolved
+// engine does not offer is dropped at read time, so an engine changed outside
+// the voice page never leaves prefs pointing at a voice the module cannot use.
+func TestNormalizedPrefsDropsStaleVoice(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, filepath.Join(t.TempDir(), "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	s := &Service{Client: NewClient(&fakeEngine{}, multiEngineStore{}), Prefs: NewPrefsStore(db)}
+
+	// The resolved engine is the first listed (no instance setting), which
+	// offers only "v1": a saved "v2" is stale and must be dropped.
+	p, err := s.NormalizedPrefs(ctx, Prefs{TTSPlugin: "p", TTSVoice: "v2", Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.TTSVoice != "" {
+		t.Fatalf("stale voice kept: %+v", p)
+	}
+	// A voice the resolved engine offers is kept.
+	p, err = s.NormalizedPrefs(ctx, Prefs{TTSPlugin: "p", TTSVoice: "v1", Speed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.TTSVoice != "v1" {
+		t.Fatalf("valid voice dropped: %+v", p)
+	}
+}

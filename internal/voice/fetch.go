@@ -58,7 +58,7 @@ func (e EgressFetcher) Fetch(ctx context.Context, rawURL string, offset, maxByte
 		if resp != nil {
 			return resp, nil
 		}
-		if hop == maxHops || !allowedRedirect(next, first, redirectHosts) {
+		if hop == maxHops || !allowedRedirect(next, current, first, redirectHosts) {
 			return nil, fmt.Errorf("voice: redirect to %q is not allowed for this source", next.Hostname())
 		}
 		current = next
@@ -111,18 +111,20 @@ func (e EgressFetcher) once(ctx context.Context, u *url.URL, offset, maxBytes in
 	return out, nil, nil
 }
 
-// allowedRedirect says whether a redirect target may be followed: https only,
-// and a host that is the source's own host or matches a declared pattern
-// ("name" or "*.suffix").
-func allowedRedirect(next *url.URL, firstHost string, patterns []string) bool {
-	if next.Scheme != "https" && next.Scheme != "http" {
+// allowedRedirect says whether a redirect target may be followed: the host
+// must be the source's own host or match a declared pattern ("name" or
+// "*.suffix"), IP literals are refused, and the scheme must never downgrade —
+// an https hop never redirects to plain http; plain http is followed only
+// from a plain http hop, which itself required the explicit insecure opt-in.
+func allowedRedirect(next, current *url.URL, firstHost string, patterns []string) bool {
+	if next.Scheme != "https" && !(next.Scheme == "http" && current.Scheme == "http") {
 		return false
 	}
 	host := strings.ToLower(next.Hostname())
 	if net.ParseIP(host) != nil {
 		return false
 	}
-	if next.Host == firstHost && next.Scheme == "https" {
+	if next.Host == firstHost {
 		return true
 	}
 	for _, p := range patterns {

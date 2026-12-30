@@ -369,6 +369,20 @@ func (s *Service) NormalizedPrefs(ctx context.Context, p Prefs) (Prefs, error) {
 		return p, err
 	}
 	p.Overrides = NormalizeOverrides(list, p.Overrides)
+	// A saved voice must belong to the engine the plugin currently resolves.
+	// An engine changed outside the voice page — a plugin update, the generic
+	// settings page — must not leave prefs pointing at a voice the active
+	// engine does not offer; drop it at read time so speaking never hands an
+	// invalid voice to the module.
+	if p.TTSPlugin != "" && p.TTSVoice != "" {
+		if tts, err := s.Client.Plugin(ctx, p.TTSPlugin, "tts"); err == nil {
+			if engineID, err := s.Client.SelectedEngine(ctx, tts); err == nil {
+				if m, ok := ModelFor(tts.Meta.Voice, engineID); ok && !m.Allows(p.TTSVoice) {
+					p.TTSVoice = ""
+				}
+			}
+		}
+	}
 	return p, nil
 }
 

@@ -116,3 +116,27 @@ func TestInstallRegistryUpgradesBundled(t *testing.T) {
 		t.Fatalf("bundled version was removed: %v", err)
 	}
 }
+
+// TestInstallRefusedRetiredID checks that a retired plugin id is refused on
+// every install path, so an upload or registry download reusing one cannot be
+// silently uninstalled with all its data at the next start.
+func TestInstallRefusedRetiredID(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	store.Refuse("old-plugin")
+	src := strings.Replace(registrySource("1.0.0"), "id: hello-calendar", "id: old-plugin", 1)
+	installs := map[string]func() error{
+		"third party": func() error { _, err := store.InstallThirdParty(ctx, ThirdPartyInput{Source: src}); return err },
+		"registry":    func() error { _, err := store.InstallRegistry(ctx, ThirdPartyInput{Source: src}); return err },
+		"built in":    func() error { _, err := store.InstallBuiltIn(ctx, src); return err },
+	}
+	for name, install := range installs {
+		if err := install(); !errors.Is(err, ErrConflict) {
+			t.Errorf("%s: got %v, want ErrConflict", name, err)
+		}
+	}
+	// A plugin id that is not retired still installs.
+	if _, err := store.InstallBuiltIn(ctx, registrySource("1.0.0")); err != nil {
+		t.Fatalf("normal install refused: %v", err)
+	}
+}
