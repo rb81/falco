@@ -255,6 +255,8 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   check(mRows.length === 3, "one row per engine plus the flat plugin: " + mRows.length);
   check(/Alpha/.test(text(mRows[0])) && /Ready/.test(text(mRows[0])), "the first engine's row shows its own ready state: " + text(mRows[0]));
   check(/Beta/.test(text(mRows[1])) && /Not downloaded/.test(text(mRows[1])), "the second engine's row shows its own state: " + text(mRows[1]));
+  const sub0 = mRows[0].querySelector("span.sub");
+  check(sub0 && /Alpha/.test(text(sub0)) && text(mRows[0]).startsWith("Model t-multi"), "the engine label sits on its own sub-line under the plugin name");
   engBtn.click();
   const optsM = [...mform.querySelectorAll('[role="option"]')];
   check(optsM.length === 2 && /Alpha/.test(text(optsM[0])) && /Best sound/.test(text(optsM[0])) && /Beta/.test(text(optsM[1])) && /Quick start/.test(text(optsM[1])),

@@ -121,7 +121,7 @@ async function voiceTab(box) {
       return;
     }
     tableSlot.replaceChildren(dataTable([
-      { label: "Name", cls: "main", cell: (m) => (m.engine ? h("div", {}, m.plugin.name, h("span", { class: "hint" }, m.engine.label)) : m.plugin.name) },
+      { label: "Name", cls: "main", cell: (m) => (m.engine ? [m.plugin.name, h("span", { class: "sub" }, m.engine.label)] : m.plugin.name) },
       { label: "Type", cell: (m) => (m.plugin.kind === "stt" ? "Listening" : "Speaking") },
       { label: "Status", cell: (m) => voiceStatePill(m.status, !!m.plugin.remote) },
       { label: "Size", cls: "num", cell: (m) => (m.plugin.remote ? "—" : fmtBytes(m.status.total)) },
