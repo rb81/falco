@@ -702,12 +702,12 @@ func TestScanClosesEvasionTricks(t *testing.T) {
 		}
 	}
 	clean := map[string]string{
-		"plain division":     `let o = {} / 2;`,
-		"regex after brace":  `if (x) {} /re/.test(y);`,
-		"own Function call":  `const r = calc.Function(2);`,
-		"regex with parens":  `const r = /a(b)c/; const n = r.test(x) ? 1 / 2 : 0;`,
-		"division chain":     `const q = a / b / c;`,
-		"object then regex":  "const re = /x+/; const o = { a: 1 };",
+		"plain division":    `let o = {} / 2;`,
+		"regex after brace": `if (x) {} /re/.test(y);`,
+		"own Function call": `const r = calc.Function(2);`,
+		"regex with parens": `const r = /a(b)c/; const n = r.test(x) ? 1 / 2 : 0;`,
+		"division chain":    `const q = a / b / c;`,
+		"object then regex": "const re = /x+/; const o = { a: 1 };",
 	}
 	for name, code := range clean {
 		if f := ScanSource(code, "", nil); len(f) != 0 {
