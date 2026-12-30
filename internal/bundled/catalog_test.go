@@ -300,8 +300,8 @@ func TestLocalVoicePluginsParseAndMatchPins(t *testing.T) {
 	mods := map[string][]byte{
 		"kokoro":    ttsLocalKokoroModule,
 		"heart":     ttsLocalHeartModule,
-		"moonshine": sttLocalModule,
-		"whisper":   sttLocalModule,
+		"moonshine": sttLocalMoonshineModule,
+		"whisper":   sttLocalWhisperModule,
 	}
 	cases := []struct {
 		source      string

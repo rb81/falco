@@ -61,15 +61,19 @@ var TTSLocal string
 //go:embed stt-local.js
 var STTLocal string
 
-// The browser modules of the voice plugins. The host serves them only if
-// they match the hash in the plugin's metadata.
+// The browser modules of the voice plugins, one file per engine as the
+// registry packages them. The host serves them only if they match the hash
+// in the plugin's metadata. The two STT engines pin the same module bytes,
+// kept in two files so the copies match the registry layout exactly.
 var (
 	//go:embed module-kokoro.js
 	ttsLocalKokoroModule []byte
 	//go:embed module-heart.js
 	ttsLocalHeartModule []byte
+	//go:embed module-moonshine.js
+	sttLocalMoonshineModule []byte
 	//go:embed module-whisper.js
-	sttLocalModule []byte
+	sttLocalWhisperModule []byte
 )
 
 // CalDAVFiles returns the extra files shipped with the CalDAV plugin (its card

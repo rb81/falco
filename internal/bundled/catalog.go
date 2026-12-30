@@ -67,7 +67,7 @@ func entries() []Entry {
 		// was the recommended recognition model before the consolidation.
 		{Source: TTSLocal, EngineModules: map[string][]byte{"kokoro": ttsLocalKokoroModule, "heart": ttsLocalHeartModule},
 			Seeds: []Seed{{InstanceID: "tts-local", Name: "Text to speech", Settings: map[string]any{"engine": "kokoro"}}}},
-		{Source: STTLocal, EngineModules: map[string][]byte{"moonshine": sttLocalModule, "whisper": sttLocalModule},
+		{Source: STTLocal, EngineModules: map[string][]byte{"moonshine": sttLocalMoonshineModule, "whisper": sttLocalWhisperModule},
 			Seeds: []Seed{{InstanceID: "stt-local", Name: "Speech recognition", Settings: map[string]any{"engine": "moonshine"}}}},
 	}
 }
