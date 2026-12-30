@@ -1,8 +1,11 @@
 // Falco web UI: the Voice tab of the settings screen. One Voice settings card
 // holds the voice mode switch, the listening and speaking model choices, the
 // voice, the speed and the reply depth, with Try voice, Speed test and Save
-// changes in its foot. Under it, the Models & services table lists every voice
-// plugin with its download state; a row opens the model's own page
+// changes in its foot. A multi-engine plugin also offers its engine choice
+// right under the model select — human labels with a tradeoff line — and saves
+// it at once, because the engine lives in the plugin's instance, not in the
+// voice preferences. Under the card, the Models & services table lists every
+// voice plugin with its download state; a row opens the model's own page
 // (#/settings/voice/<id>, built in settings-voice-model.js), where its files
 // are downloaded, mirrored or deleted and an online voice takes its key and
 // agreement (settings-voice-remote.js). Models are fetched once, after the user
@@ -11,8 +14,9 @@
 "use strict";
 
 const VOICE_SAMPLE = "Hello, this is how I sound. I will read my short replies aloud.";
-const VOICE_BUSY = ["queued", "downloading"];
 // VOICE_PAGE is where a voice model's own page lives: #/settings/voice/<id>.
+// VOICE_BUSY, modelStates and modelsBusy are defined in settings-voice-model.js,
+// which every voice page loads first.
 const VOICE_PAGE = "#/settings/voice/";
 
 // benchSummary condenses a speed test report into a few short facts for one
@@ -54,7 +58,7 @@ async function voiceTab(box) {
   let timer = 0;
   let pollBad = false;
   let sync = () => {};
-  const previous = new Map(first.plugins.map((p) => [p.id, p.status.state]));
+  const previous = new Map(modelStates(first).map((m) => [m.key, m.status.state]));
   const pollNote = slotEl();
   const tableSlot = h("div", {});
   const sttStatus = h("div", { class: "status-line" });
@@ -73,6 +77,8 @@ async function voiceTab(box) {
       return;
     }
     const bits = [voiceStatusPill(p)];
+    const engine = (p.engines || []).find((x) => x.id === p.engine);
+    if (engine) bits.push(h("span", { class: "hint" }, engine.label));
     if (p.status.state === "error") bits.push(h("span", { class: "hint" }, p.status.error || "The download failed."));
     else if (p.status.state === "ready") bits.push(h("span", { class: "hint" }, p.remote ? "Ready to use." : "Downloaded and checked."));
     else bits.push(h("span", { class: "hint" }, p.remote ? "Add the key and agree on its page." : "Open its page to download it."));
@@ -85,7 +91,8 @@ async function voiceTab(box) {
   // handed to the same row of the new table.
   let tableSig = "";
   function drawTable(d) {
-    const sig = JSON.stringify(d.plugins.map((p) => [p.id, p.kind, !!p.remote, p.status.state, p.status.done, p.status.total, p.status.position, p.status.error]));
+    const sig = JSON.stringify(modelStates(d).map((m) => [m.key, m.status.state, m.status.done, m.status.total, m.status.position, m.status.error])
+      .concat(d.plugins.map((p) => [p.id, p.kind, !!p.remote, p.engine || ""])));
     if (sig === tableSig) return;
     const focused = tableSlot.contains(document.activeElement) ? [...tableSlot.querySelectorAll("tbody tr")].indexOf(document.activeElement.closest("tr")) : -1;
     tableSig = sig;
@@ -94,7 +101,10 @@ async function voiceTab(box) {
       return;
     }
     tableSlot.replaceChildren(dataTable([
-      { label: "Name", cls: "main", cell: (p) => p.name },
+      { label: "Name", cls: "main", cell: (p) => {
+        const e = (p.engines || []).find((x) => x.id === p.engine);
+        return e ? h("div", {}, p.name, h("span", { class: "hint" }, e.label)) : p.name;
+      } },
       { label: "Type", cell: (p) => (p.kind === "stt" ? "Listening" : "Speaking") },
       { label: "Status", cell: (p) => voiceStatusPill(p) },
       { label: "Size", cls: "num", cell: (p) => (p.remote ? "—" : fmtBytes(p.status.total)) },
@@ -124,11 +134,11 @@ async function voiceTab(box) {
     if (!tableSlot.isConnected) return;
     if (r.ok) {
       if (pollBad) { pollBad = false; setSlot(pollNote); }
-      for (const p of r.data.plugins) {
-        const was = previous.get(p.id);
-        if (was && VOICE_BUSY.includes(was) && p.status.state === "ready") toast(p.name + " is ready.");
-        if (was && VOICE_BUSY.includes(was) && p.status.state === "error") toast("Download of " + p.name + " failed.", "bad");
-        previous.set(p.id, p.status.state);
+      for (const m of modelStates(r.data)) {
+        const was = previous.get(m.key);
+        if (was && VOICE_BUSY.includes(was) && m.status.state === "ready") toast(m.name + " is ready.");
+        if (was && VOICE_BUSY.includes(was) && m.status.state === "error") toast("Download of " + m.name + " failed.", "bad");
+        previous.set(m.key, m.status.state);
       }
       draw(r.data);
     } else if (!pollBad) {
@@ -137,7 +147,7 @@ async function voiceTab(box) {
         h("div", {}, h("strong", {}, "Could not refresh the voice models."), h("p", {}, errMsg(r))),
         h("div", { class: "row" }, button("Retry", refresh))));
     }
-    if (latest.plugins.some((p) => VOICE_BUSY.includes(p.status.state))) timer = setTimeout(refresh, 1500);
+    if (modelsBusy(latest)) timer = setTimeout(refresh, 1500);
   }
 
   // settingsCard builds the one Voice settings card. The voice mode switch
@@ -147,10 +157,54 @@ async function voiceTab(box) {
     const kinds = (k) => d.plugins.filter((p) => p.kind === k);
     const opts = (k) => [{ value: "", label: "None" }].concat(kinds(k).map((p) => ({ value: p.id, label: p.name })));
     const voicesOf = (id) => { const p = latest.plugins.find((x) => x.id === id); return p ? p.voices.map((v) => ({ value: v.id, label: v.label + (v.language ? " (" + v.language + ")" : "") })) : []; };
-    const stt = select(opts("stt"), d.prefs.stt_plugin, () => sync(), "Listening model");
+    // enginesOf returns the engine choices of one plugin: the human label with
+    // the tradeoff line the listbox shows under it.
+    const enginesOf = (id) => {
+      const p = latest.plugins.find((x) => x.id === id);
+      return p && p.engines ? p.engines.map((e) => ({ value: e.id, label: e.label, detail: e.detail })) : [];
+    };
+    const stt = select(opts("stt"), d.prefs.stt_plugin, () => { sttEngine.sync(); sync(); }, "Listening model");
     const depth = select([{ value: "deep", label: "Deeper answers (the model thinks as usual)" }, { value: "fast", label: "Faster answers (less thinking)" }], d.prefs.reply_depth || "deep", () => sync(), "Reply depth");
     const voice = select(voicesOf(d.prefs.tts_plugin), d.prefs.tts_voice, () => sync(), "Voice");
-    const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); findVoices(); sync(); }, "Speaking model");
+    const tts = select(opts("tts"), d.prefs.tts_plugin, (id) => { voice.setOptions(voicesOf(id)); ttsEngine.sync(); findVoices(); sync(); }, "Speaking model");
+
+    // engineChoice builds the engine picker that belongs to one model select.
+    // It stays hidden while the chosen plugin has a single engine and saves at
+    // once when picked, like the mode switch: the choice lives in the plugin's
+    // instance setting, not in the voice preferences, so Save changes does not
+    // carry it.
+    function engineChoice(modelSel, kind) {
+      const note = slotEl();
+      const sel = select([], "", (id) => saveEngine(modelSel.value, id, note), kind === "stt" ? "Listening engine" : "Speaking engine");
+      const f = field("Engine", sel.el, { help: "One plugin can hold several speech models; the engine chooses which one runs. Each engine downloads separately on the model's page." });
+      f.hidden = true;
+      return { field: f, note, sync: () => {
+        const list = enginesOf(modelSel.value);
+        f.hidden = list.length === 0;
+        if (!list.length) return;
+        sel.setOptions(list);
+        const p = latest.plugins.find((x) => x.id === modelSel.value);
+        sel.value = p && p.engine ? p.engine : list[0].value;
+      } };
+    }
+    const sttEngine = engineChoice(stt, "stt");
+    const ttsEngine = engineChoice(tts, "tts");
+
+    // saveEngine stores the engine choice on the plugin's instance and applies
+    // the fresh overview: the voice list follows the new engine, and a voice
+    // it does not offer was already cleared server-side.
+    async function saveEngine(pluginId, engineId, note) {
+      const r = await api("PUT", "/api/voice/plugins/" + encodeURIComponent(pluginId) + "/engine", { engine: engineId });
+      if (!r.ok) { failIn(note, errMsg(r)); return; }
+      setSlot(note);
+      draw(r.data);
+      sttEngine.sync();
+      ttsEngine.sync();
+      voice.setOptions(voicesOf(tts.value));
+      findVoices();
+      sync();
+      toast("Engine saved.");
+    }
     const speed = input("number", d.prefs.speed, { min: "0.5", max: "2", step: "0.1", inputmode: "decimal" });
     speed.addEventListener("input", () => sync());
     const search = input("search", "", { placeholder: "Type a name, accent or style" });
@@ -220,6 +274,8 @@ async function voiceTab(box) {
 
     // sync re-syncs the status lines and the buttons with the current choices.
     sync = () => {
+      sttEngine.sync();
+      ttsEngine.sync();
       const t = latest.plugins.find((p) => p.id === tts.value);
       const ready = !!t && t.status.state === "ready";
       tryBtn.disabled = !ready && !previewing;
@@ -290,12 +346,15 @@ async function voiceTab(box) {
             "Voice mode replaces the text box with speech controls in a chat. Read-aloud on each reply keeps working while it is off, as long as a speaking voice is set.")),
         h("fieldset", { class: "group" }, h("legend", {}, "Listening"),
           field("Listening model", stt.el, { help: "Turns what you say into text, used by the microphone button in a chat. A downloaded model runs on this device; audio never leaves it." }),
+          sttEngine.field, sttEngine.note,
           sttStatus),
         h("fieldset", { class: "group" }, h("legend", {}, "Speaking"),
           h("div", { class: "form-grid" },
             field("Speaking model", tts.el, { help: "Speaks the agent's short replies aloud. Downloaded models run on this device; an online voice sends the spoken text to the service named on the model's page." }),
+            ttsEngine.field,
             field("Voice", voice.el),
             field("Speed", speed, "From 0.5 (slow) to 2 (fast).")),
+          ttsEngine.note,
           ttsStatus,
           searchField, voiceNote),
         h("fieldset", { class: "group" }, h("legend", {}, "Replies"),
@@ -322,6 +381,6 @@ async function voiceTab(box) {
       sectionHead("Models & services", "Every voice model registered in this build. Open one to download it, choose a mirror or delete its files."),
       tableSlot)));
   draw(first);
-  if (first.plugins.some((p) => VOICE_BUSY.includes(p.status.state))) timer = setTimeout(refresh, 1500);
+  if (modelsBusy(first)) timer = setTimeout(refresh, 1500);
   return () => clearTimeout(timer);
 }

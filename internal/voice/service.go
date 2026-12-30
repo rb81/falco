@@ -96,6 +96,9 @@ type PluginInfo struct {
 	// download state. Flat plugins leave it nil; the top-level fields then
 	// describe the selected engine, so older pages keep working.
 	Engines []EngineInfo `json:"engines,omitempty"`
+	// Engine is the selected engine's id of a multi-engine plugin, so the
+	// settings page can preselect it. Flat plugins leave it empty.
+	Engine string `json:"engine,omitempty"`
 }
 
 // EngineInfo is the settings page's view of one engine of a multi-engine
@@ -176,7 +179,7 @@ func (s *Service) info(ctx context.Context, p plugins.Plugin, prefs Prefs) Plugi
 		out.Version = m.Version
 		out.Voices = m.Voices
 		out.Requirements = m.Requirements
-		out.Sources = s.sourceInfos(m.Sources, prefs)
+		out.Sources = s.sourceInfos(p.ID, m, prefs)
 		_, modErr := s.Module(ctx, p.ID)
 		out.ModuleOK = modErr == nil
 		out.Status = s.Downloads.Status(p.ID, m)
@@ -189,12 +192,13 @@ func (s *Service) info(ctx context.Context, p plugins.Plugin, prefs Prefs) Plugi
 	if err != nil {
 		selected = ""
 	}
+	out.Engine = selected
 	for _, e := range v.Engines {
 		m, _ := ModelFor(v, e.ID)
 		ei := EngineInfo{
 			ID: e.ID, Label: e.Label, Detail: e.Detail, Version: e.Version,
 			Voices: e.Voices, Requirements: e.Requirements,
-			Sources: s.sourceInfos(m.Sources, prefs),
+			Sources: s.sourceInfos(p.ID, m, prefs),
 			Status:  s.Downloads.Status(p.ID, m),
 		}
 		if ei.Voices == nil {
@@ -213,11 +217,11 @@ func (s *Service) info(ctx context.Context, p plugins.Plugin, prefs Prefs) Plugi
 }
 
 // sourceInfos builds the settings view of one model's sources, applying the
-// user's overrides.
-func (s *Service) sourceInfos(sources []pluginmeta.VoiceSource, prefs Prefs) []SourceInfo {
-	srcs := make([]SourceInfo, 0, len(sources))
-	for _, src := range sources {
-		o := prefs.Overrides[src.ID]
+// user's overrides, which are keyed by the source's full name.
+func (s *Service) sourceInfos(pluginID string, m Model, prefs Prefs) []SourceInfo {
+	srcs := make([]SourceInfo, 0, len(m.Sources))
+	for _, src := range m.Sources {
+		o := prefs.Overrides[OverrideKey(pluginID, m, src.ID)]
 		raw, redirects := src.BaseURL, src.RedirectHosts
 		if o != "" {
 			raw, redirects = o, nil
@@ -278,8 +282,14 @@ var ErrBadPrefs = errors.New("voice: the chosen plugin or voice is not available
 
 // SavePrefs checks that the chosen plugins exist with the right kind and that
 // the voice belongs to the TTS plugin, then stores the preferences. Overrides
-// must name a real source of an installed plugin.
+// must name a real source of an installed plugin; legacy keys (a bare source
+// id) are rewritten to their full names first.
 func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
+	list, err := s.Client.Plugins(ctx)
+	if err != nil {
+		return err
+	}
+	p.Overrides = NormalizeOverrides(list, p.Overrides)
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -305,21 +315,9 @@ func (s *Service) SavePrefs(ctx context.Context, p Prefs) error {
 			return ErrBadPrefs
 		}
 	}
-	list, err := s.Client.Plugins(ctx)
-	if err != nil {
-		return err
-	}
-	for id := range p.Overrides {
-		found := false
-		for _, pl := range list {
-			for _, m := range Models(pl.Meta.Voice) {
-				for _, src := range m.Sources {
-					found = found || src.ID == id
-				}
-			}
-		}
-		if !found {
-			return fmt.Errorf("%w: unknown source %q", ErrBadPrefs, id)
+	for key := range p.Overrides {
+		if _, _, _, ok := resolveOverride(list, key); !ok {
+			return fmt.Errorf("%w: unknown source %q", ErrBadPrefs, key)
 		}
 	}
 	return s.Prefs.Save(ctx, p)
@@ -355,7 +353,70 @@ func (s *Service) StartEngineDownload(ctx context.Context, pluginID, engineID st
 	if err != nil {
 		return err
 	}
+	prefs, err = s.NormalizedPrefs(ctx, prefs)
+	if err != nil {
+		return err
+	}
 	return s.Downloads.Start(p.ID, m, prefs.Overrides, approved)
+}
+
+// NormalizedPrefs returns the prefs with legacy override keys (a bare source
+// id) rewritten to their full names, so every reader — the settings page, the
+// downloader — sees one key shape.
+func (s *Service) NormalizedPrefs(ctx context.Context, p Prefs) (Prefs, error) {
+	list, err := s.Client.Plugins(ctx)
+	if err != nil {
+		return p, err
+	}
+	p.Overrides = NormalizeOverrides(list, p.Overrides)
+	return p, nil
+}
+
+// SetEngine saves the engine choice of a multi-engine plugin on its first
+// enabled instance, through the same schema-checked settings path as every
+// other instance setting. A saved voice the new engine does not offer is
+// cleared, so the preferences never point at a voice the engine lacks.
+func (s *Service) SetEngine(ctx context.Context, pluginID, engineID string) error {
+	p, err := s.Client.Plugin(ctx, pluginID, "")
+	if err != nil {
+		return ErrNotFound
+	}
+	v := p.Meta.Voice
+	if v == nil || len(v.Engines) == 0 {
+		return fmt.Errorf("%w: the plugin has no engines", ErrBadPrefs)
+	}
+	e := v.Engine(engineID)
+	if e == nil {
+		return fmt.Errorf("%w: unknown engine %q", ErrBadPrefs, engineID)
+	}
+	instances, err := s.Client.InstancesOf(ctx, pluginID)
+	if err != nil {
+		return err
+	}
+	instanceID := ""
+	for _, in := range instances {
+		if in.Enabled {
+			instanceID = in.ID
+			break
+		}
+	}
+	if instanceID == "" {
+		return fmt.Errorf("%w: the plugin has no enabled instance", ErrBadPrefs)
+	}
+	if _, err := s.Client.SaveInstanceSettings(ctx, instanceID, map[string]any{v.EngineSetting: engineID}); err != nil {
+		return err
+	}
+	prefs, err := s.Prefs.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if prefs.TTSPlugin == pluginID && prefs.TTSVoice != "" && !e.Allows(prefs.TTSVoice) {
+		prefs.TTSVoice = ""
+		if err := s.Prefs.Save(ctx, prefs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteFiles removes the selected engine's cached files unless they are

@@ -161,6 +161,11 @@ adapter: voice
 purpose: Speak.
 permissions:
   helpers: [log]
+settings:
+  - name: engine
+    label: Engine
+    type: enum
+    options: [first, second]
 voice:
   kind: tts
   runtime: browser
@@ -236,6 +241,9 @@ func TestVoiceEnginesMetadata(t *testing.T) {
 		"tts engine no voice": swap("        - { id: two, label: Two, gender: male, language: en-US }\n", ""),
 		"engine bad module":   swap("onnx/fast.onnx, sha256: "+voiceHash, "onnx/fast.onnx, sha256: abc"),
 		"engine no sources":   swap("          base_url: https://models.example.com/fast/\n", "          base_url: \"\"\n"),
+		"undeclared setting":  swap("settings:\n  - name: engine\n    label: Engine\n    type: enum\n    options: [first, second]\n", ""),
+		"setting not enum":    swap("type: enum", "type: string"),
+		"setting options off": swap("options: [first, second]", "options: [first]"),
 	}
 	for name, src := range bad {
 		if _, err := Parse(strings.NewReader(plugin(src))); err == nil {

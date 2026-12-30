@@ -25,8 +25,9 @@ var (
 	voiceIDShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 )
 
-// Prefs are the saved choices. Overrides maps a source id to a replacement
-// base URL; hashes are still enforced for every file it serves.
+// Prefs are the saved choices. Overrides maps a source's full name (see
+// OverrideKey) to a replacement base URL; hashes are still enforced for every
+// file it serves.
 type Prefs struct {
 	TTSPlugin string            `json:"tts_plugin"`
 	TTSVoice  string            `json:"tts_voice"`
@@ -113,9 +114,9 @@ func (p Prefs) Validate() error {
 	if len(p.Overrides) > 8 {
 		return errors.New("voice: too many source overrides")
 	}
-	for id, base := range p.Overrides {
-		if !idPattern.MatchString(id) {
-			return errors.New("voice: invalid source id")
+	for key, base := range p.Overrides {
+		if !validOverrideKey(key) {
+			return errors.New("voice: invalid source override key")
 		}
 		if _, err := ParseBase(base); err != nil {
 			return err

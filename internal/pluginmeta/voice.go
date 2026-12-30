@@ -253,6 +253,26 @@ func validateVoiceEngines(m *Metadata) error {
 	if !idPatternUnderscore.MatchString(v.EngineSetting) {
 		return fmt.Errorf("a multi-engine voice plugin must name its engine setting")
 	}
+	// The engine setting must be declared so seeds, the settings page and the
+	// engine route save it through the schema-checked path: an enum whose
+	// options are exactly the engine ids.
+	var decl *Setting
+	for i := range m.Settings {
+		if m.Settings[i].Name == v.EngineSetting {
+			decl = &m.Settings[i]
+		}
+	}
+	if decl == nil {
+		return fmt.Errorf("a multi-engine voice plugin must declare its engine setting %q in settings", v.EngineSetting)
+	}
+	if decl.Type != "enum" || len(decl.Options) != len(v.Engines) {
+		return fmt.Errorf("engine setting %q must be an enum of the engine ids", v.EngineSetting)
+	}
+	for _, e := range v.Engines {
+		if !slices.Contains(decl.Options, e.ID) {
+			return fmt.Errorf("engine setting %q does not offer engine %q", v.EngineSetting, e.ID)
+		}
+	}
 	if v.Version != "" || v.Module != (VoiceFile{}) || v.Prepare || len(v.Voices) > 0 ||
 		v.Requirements != (VoiceRequirements{}) || len(v.Sources) > 0 {
 		return fmt.Errorf("a multi-engine voice plugin declares engines, not the single-engine fields")

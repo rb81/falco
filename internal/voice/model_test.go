@@ -323,12 +323,19 @@ func TestSavePrefsEngineVoice(t *testing.T) {
 	if err := s2.SavePrefs(ctx, Prefs{TTSPlugin: "p", TTSVoice: "vqa", Speed: 1}); !errors.Is(err, ErrBadPrefs) {
 		t.Fatalf("old engine's voice accepted after switch: %v", err)
 	}
-	// Overrides name sources of any engine; unknown ids are refused.
-	if err := s.SavePrefs(ctx, Prefs{Speed: 1, Overrides: map[string]string{"main": "https://mirror.example.com/r/"}}); err != nil {
+	// Overrides name one engine's source by its full key; unknown keys are
+	// refused, and a legacy bare id that several engines share is dropped.
+	if err := s.SavePrefs(ctx, Prefs{Speed: 1, Overrides: map[string]string{"p/qa/main": "https://mirror.example.com/r/"}}); err != nil {
 		t.Fatalf("known source override rejected: %v", err)
 	}
-	if err := s.SavePrefs(ctx, Prefs{Speed: 1, Overrides: map[string]string{"zzz": "https://mirror.example.com/r/"}}); !errors.Is(err, ErrBadPrefs) {
+	if err := s.SavePrefs(ctx, Prefs{Speed: 1, Overrides: map[string]string{"p/zzz": "https://mirror.example.com/r/"}}); !errors.Is(err, ErrBadPrefs) {
 		t.Fatalf("unknown source override accepted: %v", err)
+	}
+	if err := s.SavePrefs(ctx, Prefs{Speed: 1, Overrides: map[string]string{"main": "https://mirror.example.com/r/"}}); err != nil {
+		t.Fatalf("ambiguous legacy override not dropped: %v", err)
+	}
+	if got, _ := s.Prefs.Get(ctx); len(got.Overrides) != 0 {
+		t.Fatalf("ambiguous legacy override kept: %+v", got.Overrides)
 	}
 }
 

@@ -200,6 +200,64 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   if (typeof stopPoll === "function") stopPoll();
   pollBox.remove();
 
+  // A multi-engine plugin: the engine picker appears under the model select
+  // with human labels and tradeoff lines, and saves at once when picked.
+  const eng = (id, label, detail, voices) => ({ id, label, detail, version: "1.0.0", voices,
+    requirements: { min_memory_mb: 1024, webgpu: "none" }, sources: src, module_ok: true,
+    status: { state: "ready", done: 100 * MB, total: 100 * MB, files: 2, files_done: 2 } });
+  const ea = eng("a", "Alpha", "Best sound", [{ id: "v-a", label: "Voice a", language: "en-US" }]);
+  const eb = eng("b", "Beta", "Quick start", [{ id: "v-b", label: "Voice b", language: "en-US" }]);
+  const multiPlugin = { id: "t-multi", name: "Model t-multi", purpose: "Purpose of t-multi.", kind: "tts", runtime: "browser",
+    version: ea.version, voices: ea.voices, requirements: ea.requirements, sources: src, module_ok: true,
+    status: ea.status, engine: "a", engines: [ea, eb] };
+  data = sample([multiPlugin, plugin("s-flat", "stt", { state: "ready", done: 100 * MB, files_done: 2 })],
+    { tts_plugin: "t-multi", tts_voice: "v-a", stt_plugin: "s-flat" });
+  // A standalone mock: the polling section above replaced w.api and did not
+  // restore it.
+  w.api = async (method, p, body) => {
+    calls.push(method + " " + p + (body ? " " + JSON.stringify(body) : ""));
+    if (method === "GET" && p === "/api/voice") return { ok: true, status: 200, data };
+    if (method === "PUT" && p === "/api/voice") { data = Object.assign({}, data, { prefs: Object.assign({}, data.prefs, body) }); return { ok: true, status: 200, data }; }
+    if (method === "PUT" && p === "/api/voice/plugins/t-multi/engine") {
+      const pl = data.plugins[0];
+      const e = pl.engines.find((x) => x.id === body.engine);
+      pl.engine = e.id;
+      Object.assign(pl, { version: e.version, voices: e.voices, requirements: e.requirements, sources: e.sources, status: e.status });
+      // The server clears a saved voice the new engine does not offer.
+      data = sample(data.plugins, { tts_plugin: "t-multi", tts_voice: "", stt_plugin: "s-flat" });
+      return { ok: true, status: 200, data };
+    }
+    return { ok: true, status: 200, data: {} };
+  };
+  const mbox = w.document.createElement("div");
+  await w.voiceTab(mbox);
+  await tick();
+  const mform = mbox.querySelector('form[aria-label="Voice settings"]');
+  const engBtn = mform.querySelector('button[aria-label="Speaking engine"]');
+  check(engBtn !== null && !engBtn.closest(".field").hidden, "the engine picker shows for a multi-engine plugin");
+  check(/Alpha/.test(text(engBtn)), "the picker shows the selected engine's label");
+  const sttEngBtn = mform.querySelector('button[aria-label="Listening engine"]');
+  check(sttEngBtn !== null && sttEngBtn.closest(".field").hidden, "a flat plugin shows no engine picker");
+  const mLines = [...mform.querySelectorAll(".status-line")].map((x) => text(x)).join(" | ");
+  check(/Alpha/.test(mLines), "the status line names the selected engine");
+  check(/Alpha/.test(text(mbox.querySelector("tbody tr"))), "the models table names the selected engine");
+  engBtn.click();
+  const optsM = [...mform.querySelectorAll('[role="option"]')];
+  check(optsM.length === 2 && /Alpha/.test(text(optsM[0])) && /Best sound/.test(text(optsM[0])) && /Beta/.test(text(optsM[1])) && /Quick start/.test(text(optsM[1])),
+    "engine options show the label and the tradeoff line");
+  calls.length = 0;
+  optsM[1].dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+  await tick();
+  await tick();
+  const engPut = calls.find((c) => c.startsWith("PUT /api/voice/plugins/t-multi/engine"));
+  check(engPut && engPut.includes('"engine":"b"'), "picking an engine saves it at once: " + engPut);
+  check(/Voice b/.test(text(mform.querySelector('button[aria-label="Voice"]'))), "the voice list follows the new engine");
+  check(/Beta/.test(text(engBtn)), "the picker shows the new engine");
+  check(toasts().some((t) => /Engine saved/.test(t)), "the engine save is confirmed");
+  const mSave = [...mform.querySelectorAll("button")].find((b) => b.textContent === "Save changes");
+  check(mSave && mSave.hidden === false, "Save changes offers to save the new engine's voice");
+  mbox.remove();
+
   console.log("voice-tab.test.js: " + n + " checks passed");
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

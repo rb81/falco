@@ -161,11 +161,11 @@ func totalSize(sources []pluginmeta.VoiceSource) int64 {
 // succeeds, so a repeated click is harmless. It returns ErrQueueFull when
 // MaxQueued downloads are already waiting.
 func (d *Downloader) Start(pluginID string, m Model, overrides map[string]string, approved []string) error {
-	ts, err := targets(m.Sources, overrides)
+	ts, err := targets(pluginID, m, overrides)
 	if err != nil {
 		return err
 	}
-	hosts, _ := Hosts(m.Sources, overrides)
+	hosts, _ := Hosts(pluginID, m, overrides)
 	got := make([]string, 0, len(approved))
 	for _, a := range approved {
 		got = append(got, strings.ToLower(a))

@@ -30,15 +30,15 @@ type target struct {
 	redirects []string
 }
 
-// targets pairs every pinned file with its source's base URL. overrides maps a
-// source id to a replacement base URL; an override drops that source's
-// redirect hosts, so a replaced source never follows redirects it did not
-// declare itself.
-func targets(sources []pluginmeta.VoiceSource, overrides map[string]string) ([]target, error) {
+// targets pairs every pinned file with its source's base URL. overrides maps
+// a source's full name (see OverrideKey) to a replacement base URL; an
+// override drops that source's redirect hosts, so a replaced source never
+// follows redirects it did not declare itself.
+func targets(pluginID string, m Model, overrides map[string]string) ([]target, error) {
 	var out []target
-	for _, src := range sources {
+	for _, src := range m.Sources {
 		raw, redirects := src.BaseURL, src.RedirectHosts
-		if o := overrides[src.ID]; o != "" {
+		if o := overrides[OverrideKey(pluginID, m, src.ID)]; o != "" {
 			raw, redirects = o, nil
 		}
 		base, err := ParseBase(raw)
@@ -60,8 +60,8 @@ func targets(sources []pluginmeta.VoiceSource, overrides map[string]string) ([]t
 // them for approval and Start requires the approved list to match exactly, so
 // every host the fetcher may contact — including redirect targets — is covered
 // by the admin's approval. An override drops that source's redirect hosts.
-func Hosts(sources []pluginmeta.VoiceSource, overrides map[string]string) ([]string, error) {
-	ts, err := targets(sources, overrides)
+func Hosts(pluginID string, m Model, overrides map[string]string) ([]string, error) {
+	ts, err := targets(pluginID, m, overrides)
 	if err != nil {
 		return nil, err
 	}

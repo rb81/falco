@@ -93,11 +93,11 @@ func TestModuleIsVerified(t *testing.T) {
 func TestSavePrefsChecksChoices(t *testing.T) {
 	ctx := context.Background()
 	s, _, _ := newService(t, []byte("module"))
-	ok := Prefs{TTSPlugin: "p", TTSVoice: "v1", STTPlugin: "s", Speed: 1.2, Overrides: map[string]string{"main": "https://mirror.example.com/r/"}}
+	ok := Prefs{TTSPlugin: "p", TTSVoice: "v1", STTPlugin: "s", Speed: 1.2, Overrides: map[string]string{"p/main": "https://mirror.example.com/r/"}}
 	if err := s.SavePrefs(ctx, ok); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.Prefs.Get(ctx); got.Speed != 1.2 || got.Overrides["main"] == "" {
+	if got, _ := s.Prefs.Get(ctx); got.Speed != 1.2 || got.Overrides["p/main"] == "" {
 		t.Fatalf("not saved: %+v", got)
 	}
 	bad := []Prefs{
@@ -106,8 +106,8 @@ func TestSavePrefsChecksChoices(t *testing.T) {
 		{STTPlugin: "p", Speed: 1},
 		{STTPlugin: "gone", Speed: 1},
 		{Speed: 9},
-		{Speed: 1, Overrides: map[string]string{"zzz": "https://x.example.com/"}},
-		{Speed: 1, Overrides: map[string]string{"main": "http://insecure.example.com/"}},
+		{Speed: 1, Overrides: map[string]string{"p/zzz": "https://x.example.com/"}},
+		{Speed: 1, Overrides: map[string]string{"p/main": "http://insecure.example.com/"}},
 	}
 	for i, p := range bad {
 		if err := s.SavePrefs(ctx, p); err == nil {

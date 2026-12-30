@@ -80,6 +80,18 @@ func (c *Client) Plugin(ctx context.Context, id, kind string) (plugins.Plugin, e
 	return p, nil
 }
 
+// InstancesOf returns the instances of one plugin, for the engine choice
+// that lives in an instance setting.
+func (c *Client) InstancesOf(ctx context.Context, pluginID string) ([]plugins.Instance, error) {
+	return c.plugins.InstancesOf(ctx, pluginID)
+}
+
+// SaveInstanceSettings writes one instance's settings through the store's
+// schema-checked path.
+func (c *Client) SaveInstanceSettings(ctx context.Context, instanceID string, settings map[string]any) (plugins.Instance, error) {
+	return c.plugins.UpdateSettings(ctx, instanceID, settings, nil, nil, nil)
+}
+
 // Prepare turns text into speakable sentence chunks. A plugin that declares
 // "prepare" is asked first; its answer is validated (count, length, UTF-8) and
 // anything wrong falls back to the core default. The second result names who

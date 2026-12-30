@@ -19,6 +19,7 @@ func (s *Server) voiceRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/voice/plugins/{id}/download", s.downloadVoice)
 	m.HandleFunc("POST /api/voice/plugins/{id}/cancel", s.cancelVoiceDownload)
 	m.HandleFunc("DELETE /api/voice/plugins/{id}/files", s.deleteVoiceFiles)
+	m.HandleFunc("PUT /api/voice/plugins/{id}/engine", s.putVoiceEngine)
 	// Engine-explicit variants manage one engine of a multi-engine plugin
 	// regardless of which engine is selected; the plugin-level routes above
 	// act on the selected engine.
@@ -36,6 +37,11 @@ func (s *Server) getVoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefs, err := s.d.Voice.Prefs.Get(r.Context())
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read the voice settings")
+		return
+	}
+	prefs, err = s.d.Voice.NormalizedPrefs(r.Context(), prefs)
 	if err != nil {
 		s.fail(w, http.StatusInternalServerError, "could not read the voice settings")
 		return
@@ -64,6 +70,32 @@ func (s *Server) putVoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.getVoice(w, r)
+}
+
+// putVoiceEngine saves the engine choice of a multi-engine plugin on its
+// instance, and clears a saved voice the new engine does not offer.
+func (s *Server) putVoiceEngine(w http.ResponseWriter, r *http.Request) {
+	if s.d.Voice == nil {
+		s.fail(w, http.StatusNotFound, "voice is not available")
+		return
+	}
+	var in struct {
+		Engine string `json:"engine"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	err := s.d.Voice.SetEngine(r.Context(), r.PathValue("id"), in.Engine)
+	switch {
+	case err == nil:
+		s.getVoice(w, r)
+	case errors.Is(err, voice.ErrNotFound):
+		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
+	case errors.Is(err, voice.ErrBadPrefs):
+		s.fail(w, http.StatusBadRequest, err.Error())
+	default:
+		s.fail(w, http.StatusInternalServerError, "could not save the engine choice")
+	}
 }
 
 // downloadVoice starts a download. Sending the hosts is the user's approval of

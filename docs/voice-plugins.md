@@ -70,7 +70,10 @@ plugins keep the flat shape); at most 8 engines, each with a unique id, a
 label and its own valid voices, module pin, requirements and sources. Two
 engines may pin the same module. The instance setting named by
 `engine_setting` holds the engine id; an unset or unknown value falls back
-to the first listed engine. `kind`, `runtime` and `recommended` stay
+to the first listed engine. The setting must be declared in the plugin's
+`settings:` schema — as an enum whose options are the engine ids — so seeds,
+the settings page and the engine route save it through the normal
+schema-checked path. `kind`, `runtime` and `recommended` stay
 plugin-level.
 
 Each engine downloads and caches independently. The settings API manages one
@@ -81,7 +84,10 @@ the selected engine's module, so voice mode itself needs no engine
 awareness. The host page loads that module from the engine-explicit address
 `/voice/module/{plugin}/{engine}.js` and includes a small script that sets
 the `FALCO_VOICE_ENGINE` global the frame runtime reads. Saving preferences
-validates the chosen voice against the selected engine's voices.
+validates the chosen voice against the selected engine's voices. The engine
+choice itself is saved on the plugin's first enabled instance through
+`PUT /api/voice/plugins/{id}/engine`, which also clears a saved voice the new
+engine does not offer.
 
 ## Files
 
@@ -93,6 +99,13 @@ and serves it from `/voice/model/<plugin>/<engine>/<path>`. Paths must
 therefore be unique across sources. Runtime libraries (`.js`, `.mjs`, `.wasm`)
 are pinned the same way as model files and are fetched by the module from
 that route.
+
+A user's mirror address for a source (an override) is saved in the voice
+preferences under the source's full name — `plugin/source` for a flat model,
+`plugin/engine/source` for one engine — because source ids repeat across
+plugins and across the engines of one plugin. Legacy keys (a bare source id)
+are rewritten on read when they name exactly one installed source and dropped
+when they are ambiguous or unknown.
 
 ## The browser module
 

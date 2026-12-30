@@ -27,6 +27,14 @@ func TestScannerAcceptsOfficialPlugins(t *testing.T) {
 				t.Logf("%s module: %s: %s", id, f.Severity, f.Text)
 			}
 		}
+		for engineID, b := range e.EngineModules {
+			for _, f := range pluginpkg.ScanSource(string(b), true, nil) {
+				if f.Severity == pluginpkg.Block {
+					t.Errorf("%s module %s: %s", id, engineID, f.Text)
+				}
+				t.Logf("%s module %s: %s: %s", id, engineID, f.Severity, f.Text)
+			}
+		}
 	}
 }
 

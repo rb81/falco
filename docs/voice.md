@@ -15,12 +15,19 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
    working), the listening and speaking model choices with a status line under
    each, the voice, the speed and the reply depth. **Try voice** speaks a
    sample, **Speed test** times the chosen models, and **Save changes** saves
-   the choices (the switch saves as soon as it moves).
+   the choices (the switch saves as soon as it moves). When the chosen model is
+   a multi-engine plugin, an **Engine** choice appears under it with human
+   labels and a one-line tradeoff each (quality, speed, download size); picking
+   one saves at once, because the engine lives in the plugin's instance, and
+   the voice list follows the engine — a voice the new engine does not offer is
+   cleared.
 2. The **Models & services** table lists every registered voice plugin with its
    type, download state, size and source. A row opens the model's own page
    (`#/settings/voice/<id>`), which shows its facts and, for a local model, the
    sources its files come from: the hosts to approve, optional mirror addresses,
-   and the download, cancel and delete actions. Each model is downloaded once,
+   and the download, cancel and delete actions. A multi-engine plugin's page
+   shows one such card per engine, each with its own state, mirrors and
+   actions. Each model is downloaded once,
    after the hosts are approved on that page, checked against pinned hashes and
    kept on disk; downloads wait in a queue and run one at a time. An online
    voice's page instead states what is sent, takes the key and the agreement.
@@ -185,7 +192,12 @@ the plugin's sources (or the user's override for a source), through the egress
 client, resumable (range requests), with a per-file size cap from the pin, SHA-256 check
 before a file is made visible, and the cache under `<data>/voice/`. A download
 starts only when the approved hosts equal exactly the hosts that will be
-contacted (an override replaces a source's redirect hosts). The cache is on disk
+contacted (an override replaces a source's redirect hosts). A mirror override
+is saved under the source's full name — `plugin/source` for a flat model,
+`plugin/engine/source` for one engine — because source ids repeat across
+plugins and engines; a legacy bare source id is rewritten on read when it
+names exactly one source and dropped when it is ambiguous or unknown. The cache
+is on disk
 rather than IndexedDB because an opaque-origin frame has no persistent storage.
 Deleting files is on the model's own page in Settings, Voice. With a
 multi-engine plugin each engine is a separate model — its own queue key,

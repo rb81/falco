@@ -265,9 +265,9 @@ func engineVoiceWeb() *pluginmeta.Voice {
 			Files: []pluginmeta.VoiceFile{{Path: path, SHA256: p.SHA256, Size: p.Size}}}
 	}
 	return &pluginmeta.Voice{Kind: "tts", Runtime: "browser", EngineSetting: "engine", Engines: []pluginmeta.VoiceEngine{
-		{ID: "qa", Label: "Quality", Version: "1", Voices: []pluginmeta.VoiceChoice{{ID: "vqa", Label: "QA"}},
+		{ID: "qa", Label: "Quality", Detail: "Best sound", Version: "1", Voices: []pluginmeta.VoiceChoice{{ID: "vqa", Label: "QA"}},
 			Module: pin([]byte("qa-module")), Sources: []pluginmeta.VoiceSource{src("qa.bin")}},
-		{ID: "fast", Label: "Fast", Version: "2", Voices: []pluginmeta.VoiceChoice{{ID: "vfast", Label: "Fast"}},
+		{ID: "fast", Label: "Fast", Detail: "Quick", Version: "2", Voices: []pluginmeta.VoiceChoice{{ID: "vfast", Label: "Fast"}},
 			Module: pin([]byte("fast-module")), Sources: []pluginmeta.VoiceSource{src("fast.bin")}},
 	}}
 }
@@ -431,5 +431,99 @@ func TestVoiceEngineFrameAssets(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(page, `<script src="/voice/module/p.js"></script>`) ||
 		strings.Contains(page, "/voice/engine/") {
 		t.Fatalf("flat host page changed: %d %s", w.Code, page)
+	}
+}
+
+// engineInstanceStore adds instances and a recording settings write to vStore.
+type engineInstanceStore struct {
+	vStore
+	instances     []plugins.Instance
+	savedSettings map[string]any
+}
+
+func (s *engineInstanceStore) InstancesOf(context.Context, string) ([]plugins.Instance, error) {
+	return s.instances, nil
+}
+
+func (s *engineInstanceStore) UpdateSettings(_ context.Context, instanceID string, settings map[string]any, _ []string, _, _ *bool) (plugins.Instance, error) {
+	s.savedSettings = settings
+	return plugins.Instance{ID: instanceID}, nil
+}
+
+// TestVoiceEngineChoiceRoute checks the engine choice route: it writes the
+// instance setting, clears a saved voice the new engine lacks, refuses unknown
+// engines and plugins, and the overview reply carries the engines list.
+func TestVoiceEngineChoiceRoute(t *testing.T) {
+	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "f.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	store := &engineInstanceStore{vStore: vStore{engineVoiceWeb()},
+		instances: []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "qa"}}}}
+	files := voice.NewFiles(t.TempDir())
+	d := voice.NewDownloader(files, vNet{[]byte("0123456789")})
+	t.Cleanup(d.Close)
+	svc := &voice.Service{
+		Client: voice.NewClient(nil, store), Files: files, Downloads: d,
+		Prefs:   voice.NewPrefsStore(db),
+		Modules: vEngineMods{"p/qa": []byte("qa-module"), "p/fast": []byte("fast-module")},
+		Modes:   voice.NewModes(),
+	}
+	if err := svc.Prefs.Save(context.Background(), voice.Prefs{TTSPlugin: "p", TTSVoice: "vqa", Speed: 1}); err != nil {
+		t.Fatal(err)
+	}
+	red, _ := redact.New(nil)
+	s := &Server{d: Deps{Voice: svc, Redactor: func() *redact.Redactor { return red }}}
+	mux := http.NewServeMux()
+	s.voiceRoutes(mux)
+
+	// Choosing the other engine writes the instance setting and clears the
+	// saved voice, which the new engine does not offer. The reply is the fresh
+	// overview with the engines list.
+	w := do(mux, "PUT", "/api/voice/plugins/p/engine", `{"engine":"fast"}`)
+	if w.Code != 200 {
+		t.Fatalf("set engine: %d %s", w.Code, w.Body)
+	}
+	if store.savedSettings["engine"] != "fast" {
+		t.Fatalf("instance setting not written: %+v", store.savedSettings)
+	}
+	var got struct {
+		Prefs   voice.Prefs `json:"prefs"`
+		Plugins []struct {
+			ID      string `json:"id"`
+			Engines []struct {
+				ID     string `json:"id"`
+				Label  string `json:"label"`
+				Detail string `json:"detail"`
+			} `json:"engines"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Prefs.TTSVoice != "" {
+		t.Errorf("unoffered voice kept: %+v", got.Prefs)
+	}
+	if len(got.Plugins) != 1 || len(got.Plugins[0].Engines) != 2 || got.Plugins[0].Engines[0].Label == "" || got.Plugins[0].Engines[0].Detail == "" {
+		t.Errorf("engines missing from reply: %+v", got.Plugins)
+	}
+
+	// A voice the new engine offers is kept.
+	if err := svc.Prefs.Save(context.Background(), voice.Prefs{TTSPlugin: "p", TTSVoice: "vfast", Speed: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(mux, "PUT", "/api/voice/plugins/p/engine", `{"engine":"fast"}`); w.Code != 200 {
+		t.Fatalf("re-set engine: %d %s", w.Code, w.Body)
+	}
+	if got, _ := svc.Prefs.Get(context.Background()); got.TTSVoice != "vfast" {
+		t.Errorf("offered voice cleared: %+v", got)
+	}
+
+	if w := do(mux, "PUT", "/api/voice/plugins/p/engine", `{"engine":"nope"}`); w.Code != 400 {
+		t.Errorf("unknown engine: %d", w.Code)
+	}
+	if w := do(mux, "PUT", "/api/voice/plugins/zzz/engine", `{"engine":"qa"}`); w.Code != 404 {
+		t.Errorf("unknown plugin: %d", w.Code)
 	}
 }

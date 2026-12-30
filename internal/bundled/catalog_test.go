@@ -121,8 +121,9 @@ func TestCatalogSyncInstallUninstall(t *testing.T) {
 
 // TestVoicePluginsAreValidAndModulesMatchPins checks that each bundled voice
 // plugin parses and that its embedded browser module matches the hash and size
-// pinned in its metadata. If this fails after editing a module, update the
-// module pin in the plugin's metadata (see docs/voice-plugins.md).
+// pinned in its metadata — per engine for a multi-engine plugin. If this fails
+// after editing a module, update the module pin in the plugin's metadata (see
+// docs/voice-plugins.md).
 func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
 	cat, _ := newCatalog(t)
 	kinds := map[string]bool{}
@@ -137,10 +138,19 @@ func TestVoicePluginsAreValidAndModulesMatchPins(t *testing.T) {
 			}
 			continue
 		}
-		b, ok := cat.VoiceModule(m.ID, "")
-		sum := sha256.Sum256(b)
-		if !ok || int64(len(b)) != m.Voice.Module.Size || hex.EncodeToString(sum[:]) != m.Voice.Module.SHA256 {
-			t.Errorf("%s: module does not match its pin", m.ID)
+		check := func(engineID string, pin pluginmeta.VoiceFile) {
+			b, ok := cat.VoiceModule(m.ID, engineID)
+			sum := sha256.Sum256(b)
+			if !ok || int64(len(b)) != pin.Size || hex.EncodeToString(sum[:]) != pin.SHA256 {
+				t.Errorf("%s/%s: module does not match its pin", m.ID, engineID)
+			}
+		}
+		if len(m.Voice.Engines) == 0 {
+			check("", m.Voice.Module)
+		} else {
+			for _, e := range m.Voice.Engines {
+				check(e.ID, e.Module)
+			}
 		}
 		if cat.entries[i].Protected {
 			t.Errorf("%s: voice plugins are optional and must not be installed at start", m.ID)
@@ -363,5 +373,32 @@ func TestLocalVoicePluginsParseAndMatchPins(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestLocalVoicePluginSeeds checks that installing the consolidated voice
+// plugins creates their default instances with the engine setting chosen, and
+// that the setting validates against the declared enum.
+func TestLocalVoicePluginSeeds(t *testing.T) {
+	ctx := context.Background()
+	cat, st := newCatalog(t)
+	for _, id := range []string{"tts-local", "stt-local"} {
+		if err := cat.Install(ctx, id); err != nil {
+			t.Fatalf("install %s: %v", id, err)
+		}
+	}
+	tts, err := st.GetInstance(ctx, "tts-local")
+	if err != nil || tts.Settings["engine"] != "kokoro" || !tts.Enabled || tts.Deletable {
+		t.Errorf("tts seed: %+v, %v", tts, err)
+	}
+	stt, err := st.GetInstance(ctx, "stt-local")
+	if err != nil || stt.Settings["engine"] != "moonshine" || !stt.Enabled {
+		t.Errorf("stt seed: %+v, %v", stt, err)
+	}
+	if _, err := st.UpdateSettings(ctx, "tts-local", map[string]any{"engine": "zzz"}, nil, nil, nil); err == nil {
+		t.Error("unknown engine setting accepted")
+	}
+	if _, err := st.UpdateSettings(ctx, "tts-local", map[string]any{"engine": "heart"}, nil, nil, nil); err != nil {
+		t.Errorf("known engine setting refused: %v", err)
 	}
 }

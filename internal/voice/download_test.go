@@ -141,7 +141,7 @@ func TestDownloadRejectsBadFiles(t *testing.T) {
 			files := NewFiles(t.TempDir())
 			d := NewDownloader(files, net)
 			defer d.Close()
-			if err := d.Start("p", modelOf(meta), map[string]string{"main": "https://mirror.example.org/m"}, []string{"mirror.example.org"}); err != nil {
+			if err := d.Start("p", modelOf(meta), map[string]string{"p/main": "https://mirror.example.org/m"}, []string{"mirror.example.org"}); err != nil {
 				t.Fatal(err)
 			}
 			s := wait(t, d, meta)
@@ -161,7 +161,7 @@ func TestDownloadRejectsBadFiles(t *testing.T) {
 	net := &fakeNet{data: map[string][]byte{}}
 	d := NewDownloader(NewFiles(t.TempDir()), net)
 	defer d.Close()
-	if err := d.Start("p", modelOf(meta), map[string]string{"main": "http://insecure.example.org/"}, []string{"insecure.example.org"}); err == nil {
+	if err := d.Start("p", modelOf(meta), map[string]string{"p/main": "http://insecure.example.org/"}, []string{"insecure.example.org"}); err == nil {
 		t.Fatal("an http override must be refused")
 	}
 	if err := d.Start("p", modelOf(meta), nil, []string{"models.example.com"}); err != nil {
@@ -334,7 +334,7 @@ func TestDownloadApprovalIncludesRedirectHosts(t *testing.T) {
 	// An override drops the redirect hosts: base host alone is enough again.
 	d3 := NewDownloader(NewFiles(t.TempDir()), net)
 	defer d3.Close()
-	overrides := map[string]string{"main": "https://mirror.example.org/m/"}
+	overrides := map[string]string{"p/main": "https://mirror.example.org/m/"}
 	if err := d3.Start("p", modelOf(meta), overrides, []string{"mirror.example.org"}); err != nil {
 		t.Fatalf("override drops redirects: %v", err)
 	}

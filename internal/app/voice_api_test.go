@@ -100,7 +100,8 @@ func TestVoicePluginsRegisteredOnExistingDatabase(t *testing.T) {
 	}
 	host := fake.Listener.Addr().String()
 	for _, x := range srcs {
-		over[x.ID] = "https://" + host + "/" + x.ID + "/"
+		// Overrides are keyed by the source's full name: plugin/source.
+		over[id+"/"+x.ID] = "https://" + host + "/" + x.ID + "/"
 	}
 	prefs["overrides"] = over
 	c.must(http.StatusOK, "PUT", "/api/voice", prefs)

@@ -80,7 +80,7 @@ const button = (box, label) => [...box.querySelectorAll("button")].find((b) => b
   await tick();
   const put = calls.find((c) => c.startsWith("PUT /api/voice "));
   const post = calls.find((c) => c.startsWith("POST /api/voice/plugins/s-none/download"));
-  check(put && put.includes('"model":"https://mirror.example.com/r/"'), "approving saves the mirror override: " + put);
+  check(put && put.includes('"s-none/model":"https://mirror.example.com/r/"'), "approving saves the mirror override under its full name: " + put);
   check(post && post.includes("mirror.example.com") && !post.includes("models.example.com"), "download request approves exactly the hosts shown: " + post);
   check(toasts().some((t) => /Download queued/.test(t)), "queuing is confirmed");
   if (typeof stop === "function") stop();
@@ -169,6 +169,78 @@ const button = (box, label) => [...box.querySelectorAll("button")].find((b) => b
   const remote = calls.find((c) => c.startsWith("PUT /api/voice/plugins/t-net/remote"));
   check(remote && remote.includes('"consent":true'), "saving sends the agreement: " + remote);
   box6.remove();
+
+  // A multi-engine plugin: one facts card for the plugin, then one download
+  // card per engine with its own state, mirrors and engine-explicit routes.
+  const eng = (id, label, detail, status) => ({ id, label, detail, version: "1.0.0",
+    voices: [{ id: "v-" + id, label: "Voice " + id, language: "en-US" }], requirements: { min_memory_mb: 1024, webgpu: "none" },
+    sources: [{ id: "model", base_url: "https://models.example.com/" + id + "/", override: "", host: "models.example.com", licence: "Apache-2.0", version: "1", redirect_hosts: [] }],
+    module_ok: true, status: Object.assign({ state: "none", done: 0, total: 50 * MB, files: 1, files_done: 0 }, status) });
+  const multi = (stA, stB) => {
+    const a = eng("a", "Alpha", "Best sound", stA), b = eng("b", "Beta", "Quick start", stB);
+    return { id: "t-multi", name: "Model t-multi", purpose: "Purpose of t-multi.", kind: "tts", runtime: "browser",
+      version: a.version, voices: a.voices, requirements: a.requirements, sources: a.sources, module_ok: true,
+      status: a.status, engine: "a", engines: [a, b] };
+  };
+  data = sample([multi({ state: "ready", done: 50 * MB, files_done: 1 }, {})]);
+  const boxM = w.document.createElement("div");
+  w.document.body.append(boxM);
+  const stopM = await w.voiceModelPage(boxM, "t-multi");
+  await tick();
+  const cardsM = [...boxM.querySelectorAll("section.card")];
+  check(cardsM.length === 3, "plugin facts card plus one card per engine, got " + cardsM.length);
+  const titlesM = cardsM.map((c) => text(c.querySelector("h3")));
+  check(titlesM[0] === "Model t-multi" && titlesM[1] === "Alpha" && titlesM[2] === "Beta", "cards are titled plugin, then each engine: " + titlesM);
+  check(/Engines/.test(text(cardsM[0])) && /Alpha, Beta/.test(text(cardsM[0])), "plugin card lists the engines");
+  check(/Best sound/.test(text(cardsM[1])) && /Quick start/.test(text(cardsM[2])), "each engine card shows its tradeoff line");
+  check(/Ready/.test(text(cardsM[1])) && /Not downloaded/.test(text(cardsM[2])), "each engine card shows its own state");
+  check(/Voice a/.test(text(cardsM[1])) && /Voice b/.test(text(cardsM[2])), "each engine card lists its own voices");
+
+  // Approving the second engine saves its mirror under the engine's full key
+  // and posts to the engine-explicit route with that engine's hosts.
+  const mirrorB = cardsM[2].querySelector("input[type=url]");
+  mirrorB.value = "https://mirror.example.com/b/";
+  mirrorB.dispatchEvent(new w.Event("input", { bubbles: true }));
+  check(cardsM[2].querySelector(".host-chip").textContent === "mirror.example.com", "the engine's mirror moves its own host chip");
+  check(cardsM[1].querySelector(".host-chip").textContent === "models.example.com", "the other engine's chip is untouched");
+  calls.length = 0;
+  button(cardsM[2], "Approve and download 50 MB").click();
+  await tick();
+  await tick();
+  const putM = calls.find((c) => c.startsWith("PUT /api/voice "));
+  const postM = calls.find((c) => c.startsWith("POST /api/voice/plugins/t-multi/engines/b/download"));
+  check(putM && putM.includes('"t-multi/b/model":"https://mirror.example.com/b/"'), "the mirror is saved under the engine's full key: " + putM);
+  check(postM && postM.includes("mirror.example.com") && !postM.includes("models.example.com"), "the engine download approves its own hosts: " + postM);
+  check(!calls.some((c) => c.includes("/plugins/t-multi/download")), "no plugin-level download request for an engine");
+  if (typeof stopM === "function") stopM();
+  boxM.remove();
+
+  // Polling updates one engine's card in place and never wipes a typed mirror
+  // in the other; cancel and delete use the engine-explicit routes.
+  data = sample([multi({ state: "downloading", done: 10 * MB, speed: 1 * MB, file: "a.bin" }, { state: "ready", done: 50 * MB, files_done: 1 })]);
+  const boxN = w.document.createElement("div");
+  w.document.body.append(boxN);
+  const stopN = await w.voiceModelPage(boxN, "t-multi");
+  await tick();
+  const cardsN = [...boxN.querySelectorAll("section.card")];
+  const mirrorN = cardsN[2].querySelector("input[type=url]");
+  mirrorN.value = "https://mirror.example.com/b/";
+  mirrorN.dispatchEvent(new w.Event("input", { bubbles: true }));
+  data = sample([multi({ state: "downloading", done: 40 * MB, total: 50 * MB, speed: 2 * MB, file: "a.bin" }, { state: "ready", done: 50 * MB, files_done: 1 })]);
+  await new Promise((r) => setTimeout(r, 1650));
+  check(/80%/.test(text(cardsN[1])), "polling updates the downloading engine's card");
+  check(cardsN[2].querySelector("input[type=url]") === mirrorN && mirrorN.value === "https://mirror.example.com/b/", "polling never wipes the other engine's typed mirror");
+  calls.length = 0;
+  button(cardsN[1], "Cancel download").click();
+  await tick();
+  check(calls.some((c) => c === "POST /api/voice/plugins/t-multi/engines/a/cancel"), "cancel uses the engine-explicit route");
+  calls.length = 0;
+  button(cardsN[2], "Delete files").click();
+  await tick();
+  await tick();
+  check(calls.some((c) => c === "DELETE /api/voice/plugins/t-multi/engines/b/files"), "delete uses the engine-explicit route");
+  if (typeof stopN === "function") stopN();
+  boxN.remove();
 
   console.log("voice-model-page.test.js: " + n + " checks passed");
   process.exit(0);
