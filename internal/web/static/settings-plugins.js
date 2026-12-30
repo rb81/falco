@@ -38,9 +38,11 @@ function pluginUpdatePill(p) {
   return p.outdated ? pill(p.outdated + (p.outdated === 1 ? " account needs an update" : " accounts need updates"), "warn") : null;
 }
 
-// stagedUpload holds the review of a zip the user just chose, until the upload
-// page installs or discards it. It lives in memory only: choosing another file
-// replaces it, and leaving the review page discards it.
+// stagedUpload holds the review of a package waiting for the user's decision,
+// until the review page installs or discards it. It lives in memory only.
+// origin is "upload" for a zip the user chose (the default) or "store" for a
+// package downloaded from the plugin store; the origin picks the confirm and
+// cancel endpoints.
 let stagedUpload = null;
 
 // pluginInstall installs an official plugin that is not installed yet and
@@ -123,6 +125,16 @@ async function storeCard(out, redraw) {
     setSlot(out);
     redraw();
   };
+  // installFromStore downloads a listed version, reviews it and opens the
+  // review page. A blocked review opens too, without a token, so the user
+  // sees why it cannot be installed.
+  const installFromStore = async (p) => {
+    const res = await api("POST", "/api/store/download", { id: p.id, version: p.latest });
+    if (!res.ok) { failIn(out, errMsg(res)); return; }
+    setSlot(out);
+    stagedUpload = { origin: "store", review: res.data.review || {}, token: res.data.token || "" };
+    location.hash = PLUGIN_PAGE + "store-review";
+  };
   const turnOff = async () => {
     const ok = await confirmDialog("Turn off the plugin store?",
       "Falco stops loading the registry listing. Installed plugins keep working, and the accepted terms and cached listing are kept.",
@@ -146,6 +158,8 @@ async function storeCard(out, redraw) {
       { label: "Plugin", cls: "main", cell: (p) => [p.name, h("span", { class: "sub" }, "version " + p.latest)] },
       { label: "Type", cell: (p) => adapterWord(p.adapter) },
       { label: "Maker", cell: (p) => p.author || "" },
+      { label: "Actions", cls: "actions", cell: (p) => menuButton("more", "Actions for " + p.name,
+        [{ label: "Install", icon: "plus", onclick: () => installFromStore(p) }]) },
     ], plugins, { caption: "Registry plugins" })];
   }
   return card({
@@ -179,7 +193,7 @@ async function pluginsTab(box) {
     const up = await api("POST", "/api/plugins/upload", f, "application/zip");
     if (!up.ok) { failIn(out, errMsg(up)); return; }
     setSlot(out);
-    stagedUpload = { file: f.name, review: up.data.review || {}, token: up.data.token || "" };
+    stagedUpload = { origin: "upload", file: f.name, review: up.data.review || {}, token: up.data.token || "" };
     location.hash = PLUGIN_PAGE + "upload";
   });
   const addPlugin = () => file.click();
@@ -270,7 +284,7 @@ function pluginHelp(p) {
 // plugin's adapter, never by plugin. #/settings/plugins/upload reviews a zip.
 async function pluginPage(box, id) {
   const back = h("a", { class: "back", href: "#/settings/plugins" }, icon("back"), h("span", {}, "All plugins"));
-  if (id === "upload") return uploadPage(box, back);
+  if (id === "upload" || id === "store-review") return uploadPage(box, back);
   const [list, pages] = await Promise.all([loadOr(box, "/api/plugins"), api("GET", "/api/adapters")]);
   if (!list) return;
   const p = list.plugins.find((x) => x.id === id);
@@ -348,30 +362,43 @@ async function pluginPage(box, id) {
     help ? card({ title: "Settings reference", body: [h("div", { class: "stack" }, h("p", { class: "hint" }, "What its settings mean:"), help)] }) : null));
 }
 
-// uploadPage is the in-page review of a third-party zip, #/settings/plugins/upload:
-// the same facts, permissions and findings the old dialog showed, at full
-// width. Installing confirms the staged upload; leaving the page without
-// deciding discards it (the returned cleanup runs on navigation).
+// uploadPage is the in-page review of a package waiting for a decision,
+// #/settings/plugins/upload for a chosen zip and #/settings/plugins/store-review
+// for a store download: the same facts, permissions and findings at full
+// width. Installing confirms the staged package; leaving the page without
+// deciding discards it (the returned cleanup runs on navigation). The origin
+// picks the confirm and cancel endpoints.
 function uploadPage(box, back) {
   const up = stagedUpload;
-  if (!up || !up.token) {
+  if (!up) {
     fill(box, h("div", { class: "stack-lg" }, back,
-      h("p", { class: "notice warn", role: "status" }, "No plugin file is waiting for review. Choose a zip file from the Plugins page first.")));
+      h("p", { class: "notice warn", role: "status" }, "No plugin review is waiting. Choose a zip file or a store plugin from the Plugins page first.")));
     return;
   }
   const rv = up.review || {};
-  const token = up.token;
+  const token = up.token || "";
   const blocked = !!rv.blocked;
+  if (!token && !blocked) {
+    fill(box, h("div", { class: "stack-lg" }, back,
+      h("p", { class: "notice warn", role: "status" }, "This review has expired. Start it again from the Plugins page.")));
+    return;
+  }
+  const store = up.origin === "store";
+  const confirmURL = store ? "/api/store/install/" + encodeURIComponent(token)
+    : "/api/plugins/upload/" + encodeURIComponent(token) + "/confirm";
+  const cancelURL = store ? "/api/store/download/" + encodeURIComponent(token)
+    : "/api/plugins/upload/" + encodeURIComponent(token);
   const repo = rv.repo ? safeRepo(rv.repo) : null;
   const maker = rv.author_url ? safeRepo(rv.author_url) : null;
   const rows = [["Maker", maker ? h("a", { href: maker, target: "_blank", rel: "noopener noreferrer" }, rv.author || maker) : rv.author || "Unknown"], ["Published", rv.published || "Unknown"], ["Licence", rv.licence || "Not stated"],
-    ["Source", repo ? h("a", { href: repo, target: "_blank", rel: "noopener noreferrer" }, repo) : rv.repo ? "Not a valid https link" : "Not stated"],
+    store ? ["Source", "Official plugin registry"]
+      : ["Source", repo ? h("a", { href: repo, target: "_blank", rel: "noopener noreferrer" }, repo) : rv.repo ? "Not a valid https link" : "Not stated"],
     ["Fingerprint", h("code", {}, String(rv.digest || "unknown").replace(/^sha256:/, ""))]];
   document.title = "Review " + (rv.name || "plugin") + " · Plugins · Settings · Falco";
   const out = slotEl();
   const install = button("Install", async () => {
     install.disabled = true;
-    const r = await api("POST", "/api/plugins/upload/" + encodeURIComponent(token) + "/confirm");
+    const r = await api("POST", confirmURL);
     if (r.ok) {
       stagedUpload = null;
       toast((rv.name || "Plugin") + " installed.");
@@ -380,11 +407,11 @@ function uploadPage(box, back) {
       return;
     }
     install.disabled = false;
-    failIn(out, r.status === 404 ? "This review has expired. Choose the file again." : errMsg(r));
+    failIn(out, r.status === 404 ? "This review has expired. Start it again from the Plugins page." : errMsg(r));
   }, "primary");
   const cancel = button("Cancel", async () => {
     stagedUpload = null;
-    await api("DELETE", "/api/plugins/upload/" + encodeURIComponent(token));
+    if (token) await api("DELETE", cancelURL);
     location.hash = "#/settings/plugins";
   }, "ghost");
   fill(box, h("div", { class: "stack-lg" }, back,
@@ -393,17 +420,15 @@ function uploadPage(box, back) {
         rv.replaces ? h("p", { class: "notice info" }, "This replaces the installed version " + rv.replaces + ".") : null,
         settingsFacts(rows), out],
       foot: blocked ? null : [cancel, h("span", { class: "spacer" }), install] }),
-    blocked ? h("p", { class: "notice bad", role: "alert" }, rv.blocked
-      ? "The review blocked this plugin, so it cannot be installed."
-      : "The review could not be completed, so this plugin cannot be installed. Choose the file again.")
+    blocked ? h("p", { class: "notice bad", role: "alert" }, "The review blocked this plugin, so it cannot be installed.")
       : h("p", { class: "notice warn" }, "Plugin code runs inside Falco. Only install it if you trust its maker. You are responsible for that choice."),
     (rv.permissions || []).length ? card({ title: "Permissions", hint: "What this plugin asks to use.", flush: true, body: [reviewTable(rv.permissions)] }) : null,
     reviewFindings(rv.findings || [])));
-  // Leaving the page without deciding discards the staged upload.
+  // Leaving the page without deciding discards the staged package.
   return () => {
-    if (stagedUpload && stagedUpload.token === token) {
+    if (stagedUpload && stagedUpload.token === token && token) {
       stagedUpload = null;
-      api("DELETE", "/api/plugins/upload/" + encodeURIComponent(token));
+      api("DELETE", cancelURL);
     }
   };
 }

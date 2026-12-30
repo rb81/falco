@@ -70,7 +70,7 @@ w.api = async (m, p) => ({ ok: true, status: 200, data: p === "/api/plugins" ? {
   w.document.body.append(ubox);
   new vm.Script("stagedUpload = null;").runInContext(ctx);
   await w.pluginPage(ubox, "upload");
-  check(/No plugin file is waiting/.test(text(ubox)), "the upload page without a staged file explains how to start");
+  check(/No plugin review is waiting/.test(text(ubox)), "the upload page without a staged file explains how to start");
   stage();
   let cleanup = await w.pluginPage(ubox, "upload");
   check(/Zoe/.test(text(ubox)) && /MIT/.test(text(ubox)) && /replaces the installed version 0\.9\.0/.test(text(ubox)) && /abcdef0123456789/.test(text(ubox)), "review shows facts, with the full fingerprint");

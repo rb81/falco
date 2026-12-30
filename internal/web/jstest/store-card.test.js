@@ -41,6 +41,14 @@ w.api = async (m, p, b) => {
   if (p === "/api/store/enable" && m === "POST") { state = onState; return { ok: true, status: 200, data: state }; }
   if (p === "/api/store/disable" && m === "POST") { state = offState; return { ok: true, status: 200, data: state }; }
   if (p === "/api/store/refresh" && m === "POST") return { ok: true, status: 200, data: state };
+  if (p === "/api/store/download" && m === "POST") {
+    return { ok: true, status: 200, data: { token: "tok1", review: {
+      id: "cal-one", name: "Calendar One", version: "1.1.0", adapter: "calendar",
+      purpose: "Does calendar things.", author: "Test Author", published: "2026-01-01",
+      licence: "Apache-2.0", digest: "abc123", blocked: false, permissions: [], findings: [],
+    } } };
+  }
+  if (p === "/api/store/install/tok1" && m === "POST") return { ok: true, status: 200, data: { id: "cal-one", version: "1.1.0" } };
   return { ok: true, status: 200, data: {} };
 };
 w.confirmDialog = async (title, body) => { confirms.push(title + "|" + (body || "")); return true; };
@@ -84,6 +92,36 @@ const cardTitle = (box) => {
   refresh.click();
   await wait();
   must(sent.includes("POST /api/store/refresh {}"), "refresh did not post: " + sent.join("; "));
+
+  // Install from a listing row: the row menu's Install downloads and reviews
+  // the package, opens the review page, and its Install confirms against the
+  // store endpoint.
+  const row = cardTitle(box).querySelector("tbody tr");
+  const rowMenu = row.querySelector("button[aria-label^='Actions for']");
+  must(rowMenu, "row menu button missing");
+  rowMenu.click();
+  await wait();
+  const installItem = [...row.querySelectorAll("[role=menuitem]")].find((x) => x.textContent === "Install");
+  must(installItem, "Install menu item missing");
+  installItem.click();
+  await wait();
+  must(sent.includes('POST /api/store/download {"id":"cal-one","version":"1.1.0"}'), "download not sent: " + sent.join("; "));
+  must(w.location.hash === "#/settings/plugins/store-review", "review page not opened: " + w.location.hash);
+  await w.pluginPage(box, "store-review");
+  must(/Review Calendar One/.test(box.textContent), "review page did not render");
+  must(/Official plugin registry/.test(box.textContent), "store source fact missing");
+  const confirmBtn = [...box.querySelectorAll("button")].find((b) => b.textContent === "Install");
+  must(confirmBtn, "review Install button missing");
+  confirmBtn.click();
+  await wait();
+  must(sent.includes("POST /api/store/install/tok1"), "install confirm not sent: " + sent.join("; "));
+  must(w.location.hash === "#/settings/plugins", "did not return to the plugins page: " + w.location.hash);
+
+  // Re-render the tab (the router would) before the turn-off checks.
+  await w.pluginsTab(box);
+  await wait();
+  card = cardTitle(box);
+  must(card && /On/.test(card.textContent), "card missing after install flow");
 
   // Turn off asks first, then posts disable and returns to the off state.
   const turnOff = [...cardTitle(box).querySelectorAll("button")].find((b) => b.textContent === "Turn off");
