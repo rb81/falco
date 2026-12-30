@@ -54,7 +54,6 @@ func entries() []Entry {
 			RecommendedTools: []string{"web_search_exa", "web_fetch_exa"},
 		}}},
 		{Source: CalDAV, Files: CalDAVFiles()},
-		{Source: ZohoCalendar},
 		{Source: WebScraper},
 		{Source: WebDAVFiles},
 		{Source: SFTPFiles},
@@ -63,7 +62,6 @@ func entries() []Entry {
 		{Source: STTWhisper, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-whisper", Name: "Speech recognition"}}},
 		{Source: TTSKokoro, Module: ttsKokoroModule, Seeds: []Seed{{InstanceID: "tts-kokoro", Name: "Text to speech"}}},
 		{Source: STTMoonshine, Module: sttWhisperModule, Seeds: []Seed{{InstanceID: "stt-moonshine", Name: "Speech recognition (fast)"}}},
-		{Source: TTSElevenLabs, Seeds: []Seed{{InstanceID: "tts-elevenlabs", Name: "Text to speech (ElevenLabs)"}}},
 		{Source: TTSHeart, Module: ttsHeartModule, Seeds: []Seed{{InstanceID: "tts-heart", Name: "Text to speech (fast)"}}},
 	}
 }

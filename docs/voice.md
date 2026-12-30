@@ -185,7 +185,8 @@ Storage: one row in `voice_prefs` (migration 25), the reply depth in
 ## Online voices
 
 Besides the voices that run on this device, a plugin can speak through an
-online service (the bundled one is ElevenLabs). Open the voice's row in
+online service (provider plugins such as ElevenLabs install from the official
+plugin store). Open the voice's row in
 Settings, Voice → Models & services, add the key on its page, tick the
 agreement and save. Only the short spoken text (the audio
 block of a reply, a sample or a read-aloud passage, after redaction) is sent,
@@ -194,10 +195,11 @@ are not sent. The audio streams back and plays as it arrives. The key is stored
 encrypted and is never shown again; "Remove key" deletes it. Every operation
 that hands text to a remote plugin — speak, voice listing and text preparation
 — requires the same consent and stored key; withdrawing consent also clears
-the plugin from the voice preferences. With the ElevenLabs plugin, the Voice list on the same page shows the voices
-in your ElevenLabs account (the premade ones and any you added from their
-library); type a word and press Enter to search them. Free ElevenLabs plans
-cannot use library voices or some models through the API: Falco then says so,
+the plugin from the voice preferences. With an online voice plugin installed,
+the Voice list on the same page shows the voices in your account with the
+provider (the premade ones and any you added from their
+library); type a word and press Enter to search them. Free plans with the
+provider cannot use library voices or some models through the API: Falco then says so,
 and you can pick another model or voice. Using an online
 voice may cost money with the provider. Writers of new providers: see
 [voice plugins](voice-plugins.md).

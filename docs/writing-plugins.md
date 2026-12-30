@@ -20,7 +20,7 @@ within those rules and can never weaken them.
 | `files` | A file storage backend | WebDAV, SFTP |
 | `channel` | A messaging account (send/receive) | SMTP, IMAP |
 | `calendar` | A calendar account | CalDAV |
-| `voice` | Speech recognition or synthesis | Whisper, Kokoro, ElevenLabs |
+| `voice` | Speech recognition or synthesis | Whisper, Kokoro |
 
 Read [`adapters.md`](adapters.md) for the full contract — who owns which rule,
 and how settings pages follow installed plugins.
@@ -122,6 +122,12 @@ Full reference: [`plugin-runtime.md`](plugin-runtime.md).
 
 - **Bundled**: add the plugin source to `internal/bundled/bundled.go` (or as an
   embedded `.js` file). It installs on every start and appears in the catalog.
+  Generic protocol plugins (CalDAV, WebDAV, SMTP, IMAP, local voice) ship this
+  way.
+- **Official registry**: provider-specific plugins (an online voice service, a
+  native calendar) are published in the official registry repository, which
+  carries the plugin's source, tests and documentation; users install them
+  from the plugin store. See [plugin registry](plugin-registry.md).
 - **Third-party zip**: package the `.js` file in a zip. Users install it through
   Settings > Plugins > Add plugin. The upload page shows a security review
   (permissions, destinations, findings) before installing.

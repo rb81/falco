@@ -135,4 +135,5 @@ Core code only knows these endpoints:
 - `GET /api/voice/plugins/{id}/voices?search=` — the account's voices.
 
 The key is stored encrypted like other secrets and never sent to the browser.
-To add a provider, copy `internal/bundled/tts-elevenlabs.js` and its test.
+To add a provider, start from the ElevenLabs plugin in the official registry
+repository (`plugins/tts-elevenlabs/`), which carries its source and tests.

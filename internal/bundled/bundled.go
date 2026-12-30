@@ -18,12 +18,6 @@ var MCP string
 //go:embed caldav.js
 var CalDAV string
 
-// ZohoCalendar is the bundled calendar plugin for Zoho Calendar's own REST API
-// (OAuth 2.0 through the core broker, so Zoho sends invitations itself).
-//
-//go:embed zoho-calendar.js
-var ZohoCalendar string
-
 // WebScraper is the bundled reading plugin: it turns a page the adapter
 // fetched into stored, searchable text parts.
 //
@@ -167,12 +161,6 @@ var STTMoonshine string
 //
 //go:embed tts-heart.js
 var TTSHeart string
-
-// TTSElevenLabs is a remote text-to-speech voice plugin. The server calls the
-// ElevenLabs service with the short spoken text only.
-//
-//go:embed tts-elevenlabs.js
-var TTSElevenLabs string
 
 // The browser modules of the voice plugins. The host serves them only if
 // they match the hash in the plugin's metadata.

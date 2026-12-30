@@ -59,7 +59,7 @@ func TestVoicePluginsRegisteredOnExistingDatabase(t *testing.T) {
 	defer s.stop(t)
 	c := s.c
 	c.login(false)
-	for _, id := range []string{"stt-whisper", "tts-kokoro", "stt-moonshine", "tts-heart", "tts-elevenlabs"} {
+	for _, id := range []string{"stt-whisper", "tts-kokoro", "stt-moonshine", "tts-heart"} {
 		c.must(http.StatusNoContent, "POST", "/api/plugins/"+id+"/install", nil)
 	}
 	var st voiceState

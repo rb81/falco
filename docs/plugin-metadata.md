@@ -164,8 +164,8 @@ the consent screen where new scopes are granted.
 
 At call time the core substitutes the current access token under the
 refresh-token setting's name, so a plain secret binding on that setting
-injects the header the plugin asks for. The bundled Zoho Calendar plugin, for
-example, declares a binding on `refresh_token` and sends
+injects the header the plugin asks for. The Zoho Calendar plugin (official
+registry), for example, declares a binding on `refresh_token` and sends
 `authorization: {secret: "refresh_token", prefix: "Bearer "}`; the header that
 leaves the core is `Authorization: Bearer <access token>`. Rules: the
 refresh-token setting must carry a secret binding (that is the injection
