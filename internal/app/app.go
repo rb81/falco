@@ -216,11 +216,17 @@ func New(ctx context.Context, o Options) (*App, error) {
 	recordStore := records.New(db)
 	pluginStore.SetRecords(recordStore)
 	a.Records = recordStore
-	if err := removeRetiredPlugins(ctx, pluginStore); err != nil {
-		return nil, err
-	}
 	bundledPlugins, err := bundled.NewCatalog(pluginStore)
 	if err != nil {
+		return nil, err
+	}
+	// Consolidate the local voice plugins before the retired ones are removed:
+	// the migration detects them, installs their replacements and moves their
+	// downloaded models.
+	if err := migrateVoicePlugins(ctx, pluginStore, bundledPlugins, voice.NewPrefsStore(db), filepath.Join(o.DataDir, "voice")); err != nil {
+		return nil, err
+	}
+	if err := removeRetiredPlugins(ctx, pluginStore); err != nil {
 		return nil, err
 	}
 	if err := bundledPlugins.Sync(ctx); err != nil {

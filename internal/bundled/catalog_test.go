@@ -402,3 +402,30 @@ func TestLocalVoicePluginSeeds(t *testing.T) {
 		t.Errorf("known engine setting refused: %v", err)
 	}
 }
+
+// TestRetiredVoicePluginsAreNotOffered checks the retired single-engine voice
+// plugins are neither offered nor installable, while their consolidated
+// replacements are offered.
+func TestRetiredVoicePluginsAreNotOffered(t *testing.T) {
+	ctx := context.Background()
+	cat, _ := newCatalog(t)
+	offers, err := cat.Offers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, o := range offers {
+		found[o.ID] = true
+	}
+	for _, id := range RetiredVoicePluginIDs() {
+		if found[id] {
+			t.Errorf("retired plugin %s offered", id)
+		}
+		if err := cat.Install(ctx, id); !errors.Is(err, plugins.ErrNotFound) {
+			t.Errorf("retired plugin %s installable: %v", id, err)
+		}
+	}
+	if !found["tts-local"] || !found["stt-local"] {
+		t.Errorf("consolidated plugins not offered: %+v", found)
+	}
+}

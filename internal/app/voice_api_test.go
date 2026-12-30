@@ -59,7 +59,7 @@ func TestVoicePluginsRegisteredOnExistingDatabase(t *testing.T) {
 	defer s.stop(t)
 	c := s.c
 	c.login(false)
-	for _, id := range []string{"stt-whisper", "tts-kokoro", "stt-moonshine", "tts-heart"} {
+	for _, id := range []string{"stt-local", "tts-local"} {
 		c.must(http.StatusNoContent, "POST", "/api/plugins/"+id+"/install", nil)
 	}
 	var st voiceState
@@ -91,17 +91,24 @@ func TestVoicePluginsRegisteredOnExistingDatabase(t *testing.T) {
 	prefs := cur["prefs"].(map[string]any)
 	over := map[string]string{}
 	var srcs []struct{ ID string }
+	engine := ""
 	for _, p := range cur["plugins"].([]any) {
-		if p.(map[string]any)["id"] == id {
-			for _, x := range p.(map[string]any)["sources"].([]any) {
+		pm := p.(map[string]any)
+		if pm["id"] == id {
+			engine, _ = pm["engine"].(string)
+			for _, x := range pm["sources"].([]any) {
 				srcs = append(srcs, struct{ ID string }{x.(map[string]any)["id"].(string)})
 			}
 		}
 	}
 	host := fake.Listener.Addr().String()
+	// Overrides are keyed by the source's full name: plugin[/engine]/source.
+	prefix := id
+	if engine != "" {
+		prefix += "/" + engine
+	}
 	for _, x := range srcs {
-		// Overrides are keyed by the source's full name: plugin/source.
-		over[id+"/"+x.ID] = "https://" + host + "/" + x.ID + "/"
+		over[prefix+"/"+x.ID] = "https://" + host + "/" + x.ID + "/"
 	}
 	prefs["overrides"] = over
 	c.must(http.StatusOK, "PUT", "/api/voice", prefs)
@@ -190,9 +197,9 @@ func TestUninstallClearsVoiceChoice(t *testing.T) {
 	defer s.stop(t)
 	c := s.c
 	c.login(true)
-	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-moonshine/install", nil)
-	c.must(http.StatusOK, "PUT", "/api/voice", map[string]any{"stt_plugin": "stt-moonshine", "tts_plugin": "", "tts_voice": "", "speed": 1.0, "overrides": map[string]string{}})
-	c.must(http.StatusNoContent, "DELETE", "/api/plugins/stt-moonshine", nil)
+	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-local/install", nil)
+	c.must(http.StatusOK, "PUT", "/api/voice", map[string]any{"stt_plugin": "stt-local", "tts_plugin": "", "tts_voice": "", "speed": 1.0, "overrides": map[string]string{}})
+	c.must(http.StatusNoContent, "DELETE", "/api/plugins/stt-local", nil)
 	var cur struct {
 		Prefs struct {
 			STT string `json:"stt_plugin"`
@@ -221,16 +228,16 @@ func TestRecommendedRecognitionIsDefault(t *testing.T) {
 		decode(t, c.must(http.StatusOK, "GET", "/api/voice", nil), &cur)
 		return cur.Prefs.STT
 	}
-	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-whisper/install", nil)
 	if got := chosen(); got != "" {
 		t.Fatalf("default without the recommended plugin installed: %q", got)
 	}
-	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-moonshine/install", nil)
-	if got := chosen(); got != "stt-moonshine" {
+	c.must(http.StatusNoContent, "POST", "/api/plugins/stt-local/install", nil)
+	if got := chosen(); got != "stt-local" {
 		t.Fatalf("default: %q", got)
 	}
-	c.must(http.StatusOK, "PUT", "/api/voice", map[string]any{"stt_plugin": "stt-whisper", "tts_plugin": "", "tts_voice": "", "speed": 1.0, "overrides": map[string]string{}})
-	if got := chosen(); got != "stt-whisper" {
+	// A saved "no recognition" wins over the recommended default.
+	c.must(http.StatusOK, "PUT", "/api/voice", map[string]any{"stt_plugin": "", "tts_plugin": "", "tts_voice": "", "speed": 1.0, "overrides": map[string]string{}})
+	if got := chosen(); got != "" {
 		t.Fatalf("saved choice replaced: %q", got)
 	}
 }

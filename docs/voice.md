@@ -116,15 +116,23 @@ metadata, download manager and adapter operations.
 
 ## Bundled models and the speed test
 
-| Plugin | Role | Model files | Notes |
-|---|---|---|---|
-| Whisper tiny (English) | speech to text | about 40 MB | Pads every clip to 30 s. |
-| Moonshine tiny (English) | speech to text | about 32 MB | Made for live speech; no padding, so short clips are much faster. |
-| Kokoro 82M | text to speech | about 95 MB | Natural; slow on one WebAssembly thread. |
-| Heart | text to speech | about 5 MB (two voices) | Tiny distilled model; streams audio within milliseconds. A word missing from its dictionary is spelled out. |
+| Plugin | Engine | Role | Model files | Notes |
+|---|---|---|---|---|
+| STT (Local) | Moonshine tiny (English) | speech to text | about 32 MB | Made for live speech; no padding, so short clips are much faster. The recommended default. |
+| STT (Local) | Whisper tiny (English) | speech to text | about 40 MB | Pads every clip to 30 s. |
+| TTS (Local) | Kokoro 82M | text to speech | about 95 MB | Natural; slow on one WebAssembly thread. |
+| TTS (Local) | Heart | text to speech | about 5 MB (two voices) | Tiny distilled model; streams audio within milliseconds. A word missing from its dictionary is spelled out. |
 
-The shared runtime adds about 22 MB (Whisper, Moonshine) or 24 MB (Kokoro) to
-the download; Heart totals about 10 MB.
+The shared runtime adds about 22 MB (Moonshine, Whisper) or 24 MB (Kokoro) to
+the download; Heart totals about 10 MB. Each engine downloads separately, and
+the engine choice in Settings, Voice picks which one a plugin runs.
+
+**Upgrading from the four single-engine plugins.** At startup Falco retires
+the old plugins, installs STT (Local) and TTS (Local) for every kind you had,
+moves your downloaded models into the new engine folders (the files are
+identical, so nothing is re-downloaded and partial downloads resume) and
+clears the saved listening and speaking choices, which you pick again in
+Settings, Voice.
 
 Choose the engines in Settings, Voice, then press **Speed test**. It loads
 the chosen models fresh and reports load time, time to first audio, speed

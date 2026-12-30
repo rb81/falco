@@ -169,11 +169,20 @@ func (c *Catalog) install(ctx context.Context, i int) error {
 	return nil
 }
 
-// Offers lists the bundled plugins and whether each is installed.
+// Offers lists the bundled plugins and whether each is installed. Retired
+// plugins (see retired_voice.go) are left out: the startup migration replaces
+// them, and offering them again would only see them removed at the next start.
 func (c *Catalog) Offers(ctx context.Context) ([]Offer, error) {
+	retired := map[string]bool{}
+	for _, id := range RetiredVoicePluginIDs() {
+		retired[id] = true
+	}
 	out := make([]Offer, 0, len(c.entries))
 	for i, e := range c.entries {
 		m := c.metas[i]
+		if retired[m.ID] {
+			continue
+		}
 		_, err := c.store.Latest(ctx, m.ID)
 		if err != nil && !errors.Is(err, plugins.ErrNotFound) {
 			return nil, err
@@ -186,8 +195,14 @@ func (c *Catalog) Offers(ctx context.Context) ([]Offer, error) {
 }
 
 // Install installs a bundled plugin by id. Installing one that is already
-// installed brings it up to date.
+// installed brings it up to date. A retired plugin is refused: its replacement
+// is installed by the startup migration instead.
 func (c *Catalog) Install(ctx context.Context, id string) error {
+	for _, rid := range RetiredVoicePluginIDs() {
+		if id == rid {
+			return plugins.ErrNotFound
+		}
+	}
 	for i, m := range c.metas {
 		if m.ID == id {
 			return c.install(ctx, i)

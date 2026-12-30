@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 
+	"falco/internal/bundled"
 	"falco/internal/plugins"
 )
 
 // retiredPlugins lists bundled plugin ids that were removed from Falco.
 // "managed-local-files" stored files on this device; the Library replaced it.
-// Files it wrote to disk are not deleted.
-var retiredPlugins = []string{"managed-local-files"}
+// Files it wrote to disk are not deleted. The retired local voice plugins come
+// from internal/bundled, which owns their names; the startup migration in
+// voice_migration.go installs their replacements and moves their caches first.
+var retiredPlugins = append([]string{"managed-local-files"}, bundled.RetiredVoicePluginIDs()...)
 
 // removeRetiredPlugins uninstalls each retired plugin and its accounts. A plugin
 // that is not installed is skipped, so running it on every start is safe.
