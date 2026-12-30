@@ -230,7 +230,13 @@ A plugin with `adapter: voice` declares a `voice:` block: `kind` (`tts`/`stt`),
 (sha256, size), `requirements` and `sources` with pinned `files`. A `remote`
 voice has no module or sources; it adds `sample_rate`, `tags`, `account_voices`
 and `disclosure`
-(`sends`, `not_sent`). See
+(`sends`, `not_sent`).
+
+A browser plugin may instead declare several engines: `engine_setting` names
+the instance setting that picks the engine, and `engines` lists them, each
+with its own `id`, `label`, `detail`, `version`, `prepare`, `voices`,
+`module`, `requirements` and `sources`. The flat fields and `engines` never
+mix, and remote plugins keep the flat shape. See
 [voice plugins](voice-plugins.md).
 
 ## Channel plugins

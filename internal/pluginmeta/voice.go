@@ -54,6 +54,61 @@ type Voice struct {
 	// plugin then implements the "voices" operation, and any voice id of a
 	// plain shape is accepted besides the listed ones.
 	AccountVoices bool `yaml:"account_voices"`
+	// EngineSetting names the instance setting that selects the engine of a
+	// multi-engine plugin. Required with Engines, forbidden without.
+	EngineSetting string `yaml:"engine_setting"`
+	// Engines lists the selectable engines of a multi-engine browser plugin,
+	// each with its own module pin, voices, device needs and model sources.
+	// An alternative to the flat single-engine fields above; the two shapes
+	// never mix. Remote plugins keep the flat shape.
+	Engines []VoiceEngine `yaml:"engines"`
+}
+
+// VoiceEngine is one selectable engine of a multi-engine voice plugin. The
+// instance setting named by the plugin's EngineSetting holds the engine id;
+// an unset or unknown value falls back to the first listed engine.
+type VoiceEngine struct {
+	// ID is the engine's identifier, unique within the plugin.
+	ID string `yaml:"id"`
+	// Label is the human-friendly name the settings picker shows.
+	Label string `yaml:"label"`
+	// Detail is the short tradeoff line shown with the label (quality,
+	// speed, download size), so the choice means something to the user.
+	Detail string `yaml:"detail"`
+	// Version is the version of the engine's model and glue, shown in settings.
+	Version string `yaml:"version"`
+	// Prepare says this engine wants the plugin's "prepare" operation
+	// (turn text into speakable sentence chunks) before speaking.
+	Prepare bool `yaml:"prepare"`
+	// Voices are this engine's choices for tts. An stt engine lists none.
+	Voices []VoiceChoice `yaml:"voices"`
+	// Module pins this engine's browser module, which the host serves.
+	// Two engines may pin the same module.
+	Module VoiceFile `yaml:"module"`
+	// Requirements describe what the device needs for this engine.
+	Requirements VoiceRequirements `yaml:"requirements"`
+	// Sources lists where this engine's model files can be downloaded from.
+	Sources []VoiceSource `yaml:"sources"`
+}
+
+// Allows reports whether id may be used as this engine's voice: one it lists.
+func (e *VoiceEngine) Allows(id string) bool {
+	for _, c := range e.Voices {
+		if c.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Engine returns the named engine, or nil when the plugin has no such engine.
+func (v *Voice) Engine(id string) *VoiceEngine {
+	for i := range v.Engines {
+		if v.Engines[i].ID == id {
+			return &v.Engines[i]
+		}
+	}
+	return nil
 }
 
 // voiceIDPattern is the shape of a service voice id the core accepts: plain
@@ -124,6 +179,7 @@ const (
 	maxVoiceSources = 4
 	maxVoiceFiles   = 64
 	maxVoiceTags    = 24
+	maxVoiceEngines = 8
 	// maxDisclosureBytes bounds each half of a remote plugin's disclosure.
 	maxDisclosureBytes = 600
 	// MaxVoiceModuleBytes bounds the plugin's own browser module.
@@ -159,6 +215,12 @@ func validateVoice(m *Metadata) error {
 	if !slices.Contains([]string{"browser", "remote"}, v.Runtime) {
 		return fmt.Errorf("voice runtime must be browser or remote")
 	}
+	if len(v.Engines) > 0 {
+		return validateVoiceEngines(m)
+	}
+	if v.EngineSetting != "" {
+		return fmt.Errorf("engine_setting is only defined together with engines")
+	}
 	if len(v.Version) > 64 || !versionPattern.MatchString(v.Version) {
 		return fmt.Errorf("voice version must be semantic versioning")
 	}
@@ -174,16 +236,82 @@ func validateVoice(m *Metadata) error {
 	if err := validateVoiceFile(v.Module, false); err != nil || v.Module.Size > MaxVoiceModuleBytes {
 		return fmt.Errorf("voice module needs a sha256 and a size of at most %d bytes", MaxVoiceModuleBytes)
 	}
-	if !slices.Contains([]string{"", "none", "preferred", "required"}, v.Requirements.WebGPU) ||
-		v.Requirements.MinMemoryMB < 0 || v.Requirements.MinMemoryMB > 1<<20 {
+	if err := validateVoiceRequirements(v.Requirements); err != nil {
+		return err
+	}
+	return validateVoiceSources(v.Sources)
+}
+
+// validateVoiceEngines checks a multi-engine browser plugin: the engine
+// setting is named, the flat single-engine fields are absent, and every
+// engine carries its own valid declaration.
+func validateVoiceEngines(m *Metadata) error {
+	v := m.Voice
+	if v.Runtime != "browser" {
+		return fmt.Errorf("engines are only defined for browser voice plugins")
+	}
+	if !idPatternUnderscore.MatchString(v.EngineSetting) {
+		return fmt.Errorf("a multi-engine voice plugin must name its engine setting")
+	}
+	if v.Version != "" || v.Module != (VoiceFile{}) || v.Prepare || len(v.Voices) > 0 ||
+		v.Requirements != (VoiceRequirements{}) || len(v.Sources) > 0 {
+		return fmt.Errorf("a multi-engine voice plugin declares engines, not the single-engine fields")
+	}
+	if v.SampleRate != 0 || len(v.Tags) > 0 || v.Disclosure != (VoiceDisclosure{}) || v.AccountVoices {
+		return fmt.Errorf("sample_rate, tags, disclosure and account_voices are only defined for remote voice plugins")
+	}
+	if len(v.Engines) > maxVoiceEngines {
+		return fmt.Errorf("a voice plugin lists at most %d engines", maxVoiceEngines)
+	}
+	seen := map[string]bool{}
+	for _, e := range v.Engines {
+		if seen[e.ID] || !idPatternUnderscore.MatchString(e.ID) {
+			return fmt.Errorf("each engine needs a unique id")
+		}
+		seen[e.ID] = true
+		if strings.TrimSpace(e.Label) == "" || len(e.Label) > 64 {
+			return fmt.Errorf("engine %q needs a label of at most 64 bytes", e.ID)
+		}
+		if len(e.Detail) > 128 {
+			return fmt.Errorf("engine %q detail is longer than 128 bytes", e.ID)
+		}
+		if len(e.Version) > 64 || !versionPattern.MatchString(e.Version) {
+			return fmt.Errorf("engine %q version must be semantic versioning", e.ID)
+		}
+		if err := validateVoiceChoiceList(v.Kind, e.Voices); err != nil {
+			return fmt.Errorf("engine %q: %w", e.ID, err)
+		}
+		if err := validateVoiceFile(e.Module, false); err != nil || e.Module.Size > MaxVoiceModuleBytes {
+			return fmt.Errorf("engine %q module needs a sha256 and a size of at most %d bytes", e.ID, MaxVoiceModuleBytes)
+		}
+		if err := validateVoiceRequirements(e.Requirements); err != nil {
+			return fmt.Errorf("engine %q: %w", e.ID, err)
+		}
+		if err := validateVoiceSources(e.Sources); err != nil {
+			return fmt.Errorf("engine %q: %w", e.ID, err)
+		}
+	}
+	return nil
+}
+
+// validateVoiceRequirements checks the device hints.
+func validateVoiceRequirements(r VoiceRequirements) error {
+	if !slices.Contains([]string{"", "none", "preferred", "required"}, r.WebGPU) ||
+		r.MinMemoryMB < 0 || r.MinMemoryMB > 1<<20 {
 		return fmt.Errorf("voice requirements are invalid")
 	}
-	if len(v.Sources) == 0 || len(v.Sources) > maxVoiceSources {
+	return nil
+}
+
+// validateVoiceSources checks the download sources: count, unique ids and
+// file paths across all sources, and each source's own rules.
+func validateVoiceSources(sources []VoiceSource) error {
+	if len(sources) == 0 || len(sources) > maxVoiceSources {
 		return fmt.Errorf("voice needs between 1 and %d sources", maxVoiceSources)
 	}
 	seen := map[string]bool{}
 	paths := map[string]bool{}
-	for _, s := range v.Sources {
+	for _, s := range sources {
 		if seen[s.ID] {
 			return fmt.Errorf("duplicate voice source %q", s.ID)
 		}
@@ -261,11 +389,17 @@ func (v *Voice) RemoteHosts(m *Metadata) []string {
 
 // validateVoiceChoices checks the voice list: tts needs at least one, stt none.
 func validateVoiceChoices(v *Voice) error {
-	if len(v.Voices) > maxVoiceChoices || (v.Kind == "tts") != (len(v.Voices) > 0) {
+	return validateVoiceChoiceList(v.Kind, v.Voices)
+}
+
+// validateVoiceChoiceList checks one voice list for a plugin or engine of the
+// given kind: tts lists at least one voice, stt lists none.
+func validateVoiceChoiceList(kind string, voices []VoiceChoice) error {
+	if len(voices) > maxVoiceChoices || (kind == "tts") != (len(voices) > 0) {
 		return fmt.Errorf("a tts plugin lists its voices and an stt plugin lists none")
 	}
 	seen := map[string]bool{}
-	for _, c := range v.Voices {
+	for _, c := range voices {
 		if seen[c.ID] || !idPatternUnderscore.MatchString(c.ID) || strings.TrimSpace(c.Label) == "" ||
 			len(c.Label) > 128 || !languagePattern.MatchString(c.Language) ||
 			!slices.Contains([]string{"", "female", "male", "neutral"}, c.Gender) {

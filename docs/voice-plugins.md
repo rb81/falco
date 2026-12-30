@@ -36,6 +36,43 @@ URLs, sizes above 2 GiB per source and unknown fields. Every file must be
 pinned (declared with an exact SHA-256 and size); pin exact versions, never
 "latest". Use open licences that allow commercial use.
 
+## Several engines in one plugin
+
+A browser plugin can offer several engines — one plugin, one settings row,
+the engine chosen per instance. Instead of the flat fields above it declares
+`engine_setting` and `engines`:
+
+```yaml
+voice:
+  kind: tts
+  runtime: browser
+  engine_setting: engine     # the instance setting holding the engine id
+  engines:
+    - id: quality
+      label: Quality         # human-friendly picker label
+      detail: Best sound, larger download   # tradeoff line shown with it
+      version: 1.0.0
+      prepare: true
+      voices:
+        - { id: v1, label: One, gender: female, language: en-US }
+      module: { sha256: <hex>, size: <bytes> }
+      requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 1024 }
+      sources: [...]          # this engine's model files, pinned as above
+    - id: fast
+      label: Fast
+      detail: Quick, smaller download
+      ...                     # same fields, its own pins
+```
+
+Rules: the flat fields and `engines` never mix; `engine_setting` is required
+with `engines` and forbidden without; engines are browser-only (remote
+plugins keep the flat shape); at most 8 engines, each with a unique id, a
+label and its own valid voices, module pin, requirements and sources. Two
+engines may pin the same module. The instance setting named by
+`engine_setting` holds the engine id; an unset or unknown value falls back
+to the first listed engine. `kind`, `runtime` and `recommended` stay
+plugin-level.
+
 ## Files
 
 All files of all sources are cached in the app data directory at
