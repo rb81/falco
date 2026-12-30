@@ -67,7 +67,15 @@ from the manifest's plugin list.
   rebuild on another machine or toolchain therefore does not false-positive.
 - On every run, each published artifact is verified against the hashes
   recorded in its `plugin.yaml`, so a corrupted or hand-edited file fails
-  the build and `-check`.
+  the build and `-check`. The verification is cross-checked, not just
+  hash-matched: the version directory name must equal the `version:` in its
+  `plugin.yaml` and be a semantic version, the zip must open as a package
+  declaring the same id and version, the `plugin.js` inside the zip and in
+  the `src/` snapshot must both hash to the recorded `digest:`, and the
+  snapshot must contain exactly the files `plugin.yaml` lists — no more, no
+  less. A plugin directory with neither `src/plugin.js` nor published
+  versions fails the build with a naming error instead of silently
+  disappearing from the index.
 
 ## index.yaml
 

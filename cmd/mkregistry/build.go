@@ -73,7 +73,7 @@ func build(ctx context.Context, root string) (*buildResult, error) {
 		}
 		res.warnings = append(res.warnings, warns...)
 		if len(versions) == 0 && cand == nil {
-			continue
+			return nil, fmt.Errorf("plugin %s: no src/plugin.js and no published versions; add a source or remove the directory (and its generated mirrors)", id)
 		}
 		if err := composePlugin(res, id, versions, cand); err != nil {
 			return nil, err
@@ -104,9 +104,12 @@ func loadPlugin(ctx context.Context, pluginDir, id string) (map[string]*versionE
 		if !d.IsDir() {
 			continue
 		}
-		v, err := readPublished(filepath.Join(versionsDir, d.Name()))
+		v, err := readPublished(filepath.Join(versionsDir, d.Name()), id)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("plugin %s: %w", id, err)
+		}
+		if d.Name() != v.meta.Version {
+			return nil, nil, nil, fmt.Errorf("plugin %s: version directory %q does not match the version %q in its plugin.yaml", id, d.Name(), v.meta.Version)
 		}
 		versions[d.Name()] = v
 	}
@@ -125,9 +128,11 @@ func loadPlugin(ctx context.Context, pluginDir, id string) (map[string]*versionE
 }
 
 // readPublished loads one versions/<version>/ directory from disk and verifies
-// it against its own plugin.yaml: the zip must match the recorded hash and
-// size, and the source snapshot must match the recorded file hashes.
-func readPublished(dir string) (*versionEntry, error) {
+// it against its own plugin.yaml: the version must be a semantic version, the
+// zip must match the recorded hash and size and be a package declaring the same
+// id and version, and the source snapshot must match the recorded file hashes
+// and list exactly the files on disk, including plugin.js itself.
+func readPublished(dir, id string) (*versionEntry, error) {
 	yamlData, err := os.ReadFile(filepath.Join(dir, "plugin.yaml"))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", dir, err)
@@ -137,6 +142,9 @@ func readPublished(dir string) (*versionEntry, error) {
 		return nil, fmt.Errorf("parse %s: %w", dir, err)
 	}
 	meta := *parsed
+	if !pluginmeta.ValidVersion(meta.Version) {
+		return nil, fmt.Errorf("%s: plugin.yaml version %q is not a semantic version", dir, meta.Version)
+	}
 	zipData, err := os.ReadFile(filepath.Join(dir, "plugin.zip"))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", dir, err)
@@ -145,7 +153,19 @@ func readPublished(dir string) (*versionEntry, error) {
 	if hex.EncodeToString(sum[:]) != meta.ZipSHA256 || len(zipData) != meta.Size {
 		return nil, fmt.Errorf("%s: plugin.zip does not match the hash recorded in plugin.yaml", dir)
 	}
+	pkg, err := pluginpkg.Open(zipData)
+	if err != nil {
+		return nil, fmt.Errorf("%s: plugin.zip is not a valid package: %w", dir, err)
+	}
+	if pkg.Meta.ID != id || pkg.Meta.Version != meta.Version {
+		return nil, fmt.Errorf("%s: plugin.zip declares %s %s, not %s %s", dir, pkg.Meta.ID, pkg.Meta.Version, id, meta.Version)
+	}
+	if hex.EncodeToString(pkg.Digest[:]) != meta.Digest {
+		return nil, fmt.Errorf("%s: plugin.zip plugin.js digest does not match plugin.yaml", dir)
+	}
+	listed := map[string]bool{}
 	for _, f := range meta.Files {
+		listed[f.Name] = true
 		data, err := os.ReadFile(filepath.Join(dir, "src", filepath.FromSlash(f.Name)))
 		if err != nil {
 			return nil, fmt.Errorf("%s: source snapshot %s: %w", dir, f.Name, err)
@@ -153,6 +173,24 @@ func readPublished(dir string) (*versionEntry, error) {
 		fileSum := sha256.Sum256(data)
 		if hex.EncodeToString(fileSum[:]) != f.SHA256 || len(data) != f.Size {
 			return nil, fmt.Errorf("%s: source snapshot %s does not match plugin.yaml", dir, f.Name)
+		}
+		if f.Name == pluginpkg.PluginFile && f.SHA256 != meta.Digest {
+			return nil, fmt.Errorf("%s: source snapshot plugin.js digest does not match plugin.yaml", dir)
+		}
+	}
+	if !listed[pluginpkg.PluginFile] {
+		return nil, fmt.Errorf("%s: plugin.yaml does not list plugin.js", dir)
+	}
+	snapshot, err := os.ReadDir(filepath.Join(dir, "src"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: read source snapshot: %w", dir, err)
+	}
+	for _, e := range snapshot {
+		if e.IsDir() {
+			return nil, fmt.Errorf("%s: source snapshot may not contain directories", dir)
+		}
+		if !listed[e.Name()] {
+			return nil, fmt.Errorf("%s: source snapshot file %s is not listed in plugin.yaml", dir, e.Name())
 		}
 	}
 	return &versionEntry{meta: meta, zip: zipData, yaml: yamlData}, nil

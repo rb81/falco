@@ -333,3 +333,145 @@ func TestEmptyRegistry(t *testing.T) {
 		t.Fatalf("check on empty registry: %v", err)
 	}
 }
+
+// buildHello publishes the hello fixture at 1.0.0 and returns the root.
+func buildHello(t *testing.T) string {
+	t.Helper()
+	root := writeTree(t, helloTree("1.0.0", "A test plugin."))
+	if err := run(context.Background(), root, false); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// replaceOnce swaps the first occurrence of old in the file at p for new.
+func replaceOnce(t *testing.T, p, old, new string) {
+	t.Helper()
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), old) {
+		t.Fatalf("file %s does not contain %q", p, old)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(data), old, new, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pluginJSSum returns the hex SHA-256 of the hello plugin source.
+func pluginJSSum(t *testing.T) string {
+	t.Helper()
+	sum := sha256.Sum256([]byte(helloPlugin("1.0.0", "A test plugin.")))
+	return hex.EncodeToString(sum[:])
+}
+
+// TestVersionDirMismatch checks that a published version directory must be
+// named exactly like the version its plugin.yaml declares.
+func TestVersionDirMismatch(t *testing.T) {
+	root := buildHello(t)
+	dir := filepath.Join(root, "plugins/hello-calendar/versions")
+	if err := os.Rename(filepath.Join(dir, "1.0.0"), filepath.Join(dir, "2.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), root, true)
+	if err == nil || !strings.Contains(err.Error(), "does not match the version") {
+		t.Fatalf("check error = %v, want a version-directory mismatch error", err)
+	}
+}
+
+// TestNonSemverPublishedVersion checks that a hand-edited plugin.yaml with a
+// non-semver version fails the build even when the directory name agrees.
+func TestNonSemverPublishedVersion(t *testing.T) {
+	root := buildHello(t)
+	dir := filepath.Join(root, "plugins/hello-calendar/versions")
+	if err := os.Rename(filepath.Join(dir, "1.0.0"), filepath.Join(dir, "banana")); err != nil {
+		t.Fatal(err)
+	}
+	replaceOnce(t, filepath.Join(dir, "banana/plugin.yaml"), "version: 1.0.0", "version: banana")
+	err := run(context.Background(), root, true)
+	if err == nil || !strings.Contains(err.Error(), "not a semantic version") {
+		t.Fatalf("check error = %v, want a semantic-version error", err)
+	}
+}
+
+// TestPublishedDigestTampered checks that the digest recorded in a published
+// plugin.yaml must match the plugin.js inside the published zip.
+func TestPublishedDigestTampered(t *testing.T) {
+	root := buildHello(t)
+	p := filepath.Join(root, "plugins/hello-calendar/versions/1.0.0/plugin.yaml")
+	replaceOnce(t, p, "digest: "+pluginJSSum(t), "digest: "+strings.Repeat("0", 64))
+	err := run(context.Background(), root, true)
+	if err == nil || !strings.Contains(err.Error(), "plugin.zip plugin.js digest does not match") {
+		t.Fatalf("check error = %v, want a zip digest mismatch error", err)
+	}
+}
+
+// TestSnapshotDigestTampered checks the other direction: when the snapshot
+// plugin.js and its files entry are changed together but the yaml digest
+// stays stale, the build refuses the version.
+func TestSnapshotDigestTampered(t *testing.T) {
+	root := buildHello(t)
+	vdir := filepath.Join(root, "plugins/hello-calendar/versions/1.0.0")
+	tampered := strings.Replace(helloPlugin("1.0.0", "A test plugin."), "A test plugin.", "A BEST plugin.", 1)
+	if err := os.WriteFile(filepath.Join(vdir, "src/plugin.js"), []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(tampered))
+	// The yaml holds the plugin.js hash twice: as digest: and as the files
+	// entry. Replace only the files entry so the per-file check passes and
+	// the digest cross-check is what fails.
+	p := filepath.Join(vdir, "plugin.yaml")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := pluginJSSum(t)
+	first := strings.Index(string(data), old)
+	second := strings.Index(string(data)[first+1:], old)
+	if first < 0 || second < 0 {
+		t.Fatalf("expected the plugin.js hash twice in %s", p)
+	}
+	updated := string(data)[:first+1+second] + hex.EncodeToString(sum[:]) + string(data)[first+1+second+len(old):]
+	if err := os.WriteFile(p, []byte(updated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = run(context.Background(), root, true)
+	if err == nil || !strings.Contains(err.Error(), "source snapshot plugin.js digest does not match") {
+		t.Fatalf("check error = %v, want a snapshot digest mismatch error", err)
+	}
+}
+
+// TestSnapshotExtraFile checks that a published source snapshot may not carry
+// files its plugin.yaml does not list.
+func TestSnapshotExtraFile(t *testing.T) {
+	root := buildHello(t)
+	p := filepath.Join(root, "plugins/hello-calendar/versions/1.0.0/src/extra.js")
+	if err := os.WriteFile(p, []byte("// unlisted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), root, true)
+	if err == nil || !strings.Contains(err.Error(), "is not listed in plugin.yaml") {
+		t.Fatalf("check error = %v, want an unlisted snapshot file error", err)
+	}
+}
+
+// TestEmptyPluginDir checks that a plugin directory with no source and no
+// published versions fails the build instead of silently vanishing from the
+// index (the old behavior left orphaned root mirrors that -check flagged
+// forever).
+func TestEmptyPluginDir(t *testing.T) {
+	root := buildHello(t)
+	// Retire the plugin the wrong way: delete source and versions but leave
+	// the directory and its generated mirrors behind.
+	if err := os.RemoveAll(filepath.Join(root, "plugins/hello-calendar/src")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "plugins/hello-calendar/versions")); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), root, false)
+	if err == nil || !strings.Contains(err.Error(), "no src/plugin.js and no published versions") {
+		t.Fatalf("build error = %v, want an empty-plugin-directory error", err)
+	}
+}

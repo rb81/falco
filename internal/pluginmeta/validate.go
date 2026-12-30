@@ -32,6 +32,11 @@ func ValidHeaderName(name string) bool {
 // of them; adding an adapter is a core change.
 var Adapters = []string{"inference", "mcp", "calendar", "channel", "voice", "files", "reading"}
 
+// ValidVersion reports whether v is a semantic version metadata accepts.
+func ValidVersion(v string) bool {
+	return len(v) <= 128 && versionPattern.MatchString(v)
+}
+
 // IsAdapter reports whether name is a built-in adapter.
 func IsAdapter(name string) bool { return slices.Contains(Adapters, name) }
 
