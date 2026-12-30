@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"falco/internal/pluginmeta"
+	"falco/internal/pluginpkg"
 )
 
 // manifestName is the manifest file inside the falco repository, relative to
@@ -114,7 +115,11 @@ func checkoutHead(root string) (string, error) {
 // compute maps a falco-plugins checkout to the file set internal/bundled
 // should hold: each manifest plugin's src/plugin.js becomes <id>.js and every
 // other source file (module-<engine>.js, card templates) keeps its name.
-func compute(root string, plugins []string) (map[string][]byte, error) {
+// Source names are allowlisted exactly like the registry builder's, and when
+// tracked is non-nil every source file must be committed in the checkout, so
+// a gitignored or never-added file cannot slip into the sync under a pin that
+// does not contain it.
+func compute(root string, plugins []string, tracked map[string]bool) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for _, id := range plugins {
 		dir := filepath.Join(root, "plugins", id, "src")
@@ -127,6 +132,13 @@ func compute(root string, plugins []string) (map[string][]byte, error) {
 				return nil, fmt.Errorf("plugin %s: unexpected directory %s in src/", id, e.Name())
 			}
 			name := e.Name()
+			if name != pluginpkg.PluginFile && name != pluginpkg.ModuleFile &&
+				!pluginpkg.ValidEngineModuleFile(name) && !strings.HasSuffix(name, ".html") {
+				return nil, fmt.Errorf("plugin %s: src/ may only contain plugin.js, module.js, module-<engine>.js and card templates (.html); found %s", id, name)
+			}
+			if tracked != nil && !tracked["plugins/"+id+"/src/"+name] {
+				return nil, fmt.Errorf("plugin %s: src/%s is not committed in the falco-plugins checkout; commit it first", id, name)
+			}
 			if name == "plugin.js" {
 				name = id + ".js"
 			}
@@ -157,6 +169,28 @@ func compute(root string, plugins []string) (map[string][]byte, error) {
 	return out, nil
 }
 
+// trackedFiles returns the set of git-tracked paths under plugins/ in the
+// falco-plugins checkout, so the sync can refuse bytes that are not part of
+// the pinned commit (gitignored or never added). It returns nil when root is
+// not a git checkout, where the directory content is the committed state by
+// construction (a `git archive` extraction, which CI uses).
+func trackedFiles(root string) (map[string]bool, error) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return nil, nil
+	}
+	out, err := git(root, "ls-files", "-z", "--", "plugins/")
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" {
+			set[p] = true
+		}
+	}
+	return set, nil
+}
+
 // run syncs the copies or, with check set, verifies them against the pin.
 // falcoRoot is the falco repository root (the current directory).
 func run(root string, check bool) error {
@@ -172,20 +206,24 @@ func run(root string, check bool) error {
 	if err != nil {
 		return err
 	}
-	if check {
-		return checkCopies(falcoRoot, root, m, head)
+	tracked, err := trackedFiles(root)
+	if err != nil {
+		return err
 	}
-	return syncCopies(falcoRoot, root, m, head)
+	if check {
+		return checkCopies(falcoRoot, root, m, head, tracked)
+	}
+	return syncCopies(falcoRoot, root, m, head, tracked)
 }
 
 // syncCopies writes the expected files into internal/bundled, removes managed
 // files that are no longer produced, and rewrites the manifest with the new
 // pin and file list.
-func syncCopies(falcoRoot, root string, m *manifest, head string) error {
+func syncCopies(falcoRoot, root string, m *manifest, head string, tracked map[string]bool) error {
 	if head == "" {
 		return fmt.Errorf("refusing to sync from a directory that is not a git checkout; the pin must record a commit")
 	}
-	expected, err := compute(root, m.plugins)
+	expected, err := compute(root, m.plugins, tracked)
 	if err != nil {
 		return err
 	}
@@ -218,14 +256,14 @@ func syncCopies(falcoRoot, root string, m *manifest, head string) error {
 // the enforcement: CI checks out the registry's latest commit, so a source
 // commit without a sync fails here even when the pin still records the older
 // commit the copies came from.
-func checkCopies(falcoRoot, root string, m *manifest, head string) error {
+func checkCopies(falcoRoot, root string, m *manifest, head string, tracked map[string]bool) error {
 	if m.pin == "" {
 		return fmt.Errorf("%s has no pin yet; run the sync first", manifestName)
 	}
 	if head != "" && head != m.pin {
 		fmt.Fprintf(os.Stderr, "syncplugins: note: %s pins %s but the checkout is at %s; re-run the sync to refresh the pin\n", manifestName, m.pin, head)
 	}
-	expected, err := compute(root, m.plugins)
+	expected, err := compute(root, m.plugins, tracked)
 	if err != nil {
 		return err
 	}
@@ -244,6 +282,24 @@ func checkCopies(falcoRoot, root string, m *manifest, head string) error {
 			return fmt.Errorf("%s differs from the pinned falco-plugins commit; sync again", name)
 		}
 	}
+	// Nothing may sit in internal/bundled outside the synced set: the
+	// directory holds only hand-written Go files, the manifest and the
+	// synced copies, so any other file is drift the check must catch (an
+	// extra copy, or a source whose embed was never wired up).
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, ".go") || name == filepath.Base(manifestName) {
+			continue
+		}
+		if _, ok := expected[name]; !ok {
+			return fmt.Errorf("internal/bundled/%s is not part of the sync; remove it or sync it from falco-plugins", name)
+		}
+	}
+	noteUnlisted(root, m.plugins)
 	if head == "" {
 		fmt.Printf("syncplugins: %d files match the falco-plugins sources\n", len(expected))
 	} else {

@@ -49,7 +49,15 @@ plugin means editing it here, committing, then re-running the sync in falco:
     go run ./cmd/syncplugins -root ../falco-plugins -check   # fail if copies drift
 
 The registry-only plugins (those Falco does not bundle) are simply absent
-from the manifest's plugin list.
+from the manifest's plugin list; the sync prints a note naming them so a new
+plugin is a conscious choice. The sync only copies package file names
+(`plugin.js`, `module.js`, `module-<engine>.js`, `.html` card templates — the
+same allowlist the registry build enforces) and only files committed in the
+registry checkout, so a gitignored or untracked file cannot ride along under
+a pin that does not contain it. The `-check` mode also fails on any
+non-Go file in `internal/bundled/` outside the synced set, and a test in
+`internal/bundled` fails if a synced file is not wired into a `//go:embed`
+directive.
 
 ## What the build guarantees
 

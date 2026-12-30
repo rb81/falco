@@ -79,6 +79,16 @@ func readManifestAt(t *testing.T, falcoRoot string) *manifest {
 	return m
 }
 
+// mustTracked returns the git-tracked file set of a fake registry checkout.
+func mustTracked(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	tracked, err := trackedFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tracked
+}
+
 // TestSyncWritesCopiesAndManifest checks the mapping (plugin.js becomes
 // <id>.js, other files keep their names), the pin and the file list.
 func TestSyncWritesCopiesAndManifest(t *testing.T) {
@@ -88,7 +98,7 @@ func TestSyncWritesCopiesAndManifest(t *testing.T) {
 	})
 	falco := makeFalco(t, "alpha", "beta")
 	m := readManifestAt(t, falco)
-	if err := syncCopies(falco, root, m, head); err != nil {
+	if err := syncCopies(falco, root, m, head, mustTracked(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
@@ -108,7 +118,7 @@ func TestSyncWritesCopiesAndManifest(t *testing.T) {
 	if strings.Join(m.files, " ") != "alpha.js beta.js module-x.js" {
 		t.Errorf("files %v", m.files)
 	}
-	if err := checkCopies(falco, root, m, head); err != nil {
+	if err := checkCopies(falco, root, m, head, mustTracked(t, root)); err != nil {
 		t.Errorf("check after sync: %v", err)
 	}
 }
@@ -120,13 +130,13 @@ func TestCheckFailsOnDrift(t *testing.T) {
 	})
 	falco := makeFalco(t, "alpha")
 	m := readManifestAt(t, falco)
-	if err := syncCopies(falco, root, m, head); err != nil {
+	if err := syncCopies(falco, root, m, head, mustTracked(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(falco, bundledDir, "alpha.js"), []byte("// edited\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkCopies(falco, root, readManifestAt(t, falco), head); err == nil {
+	if err := checkCopies(falco, root, readManifestAt(t, falco), head, mustTracked(t, root)); err == nil {
 		t.Error("drifted copy passed the check")
 	}
 }
@@ -141,7 +151,7 @@ func TestCheckAgainstLatestCommit(t *testing.T) {
 	})
 	falco := makeFalco(t, "alpha")
 	m := readManifestAt(t, falco)
-	if err := syncCopies(falco, root, m, head); err != nil {
+	if err := syncCopies(falco, root, m, head, mustTracked(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	// A docs-only commit moves HEAD away from the pin: the copies still
@@ -152,7 +162,7 @@ func TestCheckAgainstLatestCommit(t *testing.T) {
 	gitCmd(t, root, "add", "-A")
 	gitCmd(t, root, "commit", "-q", "-m", "docs")
 	docsHead := gitCmd(t, root, "rev-parse", "HEAD")
-	if err := checkCopies(falco, root, readManifestAt(t, falco), docsHead); err != nil {
+	if err := checkCopies(falco, root, readManifestAt(t, falco), docsHead, mustTracked(t, root)); err != nil {
 		t.Errorf("docs-only commit failed the check: %v", err)
 	}
 	// A source commit without a sync fails, pin or no pin.
@@ -162,7 +172,7 @@ func TestCheckAgainstLatestCommit(t *testing.T) {
 	gitCmd(t, root, "add", "-A")
 	gitCmd(t, root, "commit", "-q", "-m", "source change")
 	srcHead := gitCmd(t, root, "rev-parse", "HEAD")
-	if err := checkCopies(falco, root, readManifestAt(t, falco), srcHead); err == nil {
+	if err := checkCopies(falco, root, readManifestAt(t, falco), srcHead, mustTracked(t, root)); err == nil {
 		t.Error("unsynced source change passed the check")
 	}
 }
@@ -186,25 +196,25 @@ func TestSyncRefusesDirtyTree(t *testing.T) {
 // checkout is deleted from internal/bundled and dropped from the manifest.
 func TestSyncRemovesStaleFiles(t *testing.T) {
 	root, head := makeRegistry(t, map[string]map[string]string{
-		"alpha": {"plugin.js": pluginFixture("alpha"), "old.js": "// old\n"},
+		"alpha": {"plugin.js": pluginFixture("alpha"), "module-old.js": "// old\n"},
 	})
 	falco := makeFalco(t, "alpha")
 	m := readManifestAt(t, falco)
-	if err := syncCopies(falco, root, m, head); err != nil {
+	if err := syncCopies(falco, root, m, head, mustTracked(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	// Remove the file upstream and commit, then sync again.
-	if err := os.Remove(filepath.Join(root, "plugins", "alpha", "src", "old.js")); err != nil {
+	if err := os.Remove(filepath.Join(root, "plugins", "alpha", "src", "module-old.js")); err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, root, "add", "-A")
-	gitCmd(t, root, "commit", "-q", "-m", "drop old.js")
+	gitCmd(t, root, "commit", "-q", "-m", "drop module-old.js")
 	head2 := gitCmd(t, root, "rev-parse", "HEAD")
 	m = readManifestAt(t, falco)
-	if err := syncCopies(falco, root, m, head2); err != nil {
+	if err := syncCopies(falco, root, m, head2, mustTracked(t, root)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(falco, bundledDir, "old.js")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(falco, bundledDir, "module-old.js")); !os.IsNotExist(err) {
 		t.Error("stale file was not removed")
 	}
 	if strings.Join(readManifestAt(t, falco).files, " ") != "alpha.js" {
@@ -226,7 +236,7 @@ func TestCheckFromArchive(t *testing.T) {
 	if err != nil || head == "" {
 		t.Fatalf("checkoutHead: %v, %q", err, head)
 	}
-	if err := syncCopies(falco, root, m, head); err != nil {
+	if err := syncCopies(falco, root, m, head, mustTracked(t, root)); err != nil {
 		t.Fatal(err)
 	}
 	// Copy the sources to a plain directory without .git, as `git archive`
@@ -245,11 +255,11 @@ func TestCheckFromArchive(t *testing.T) {
 	if head, err := checkoutHead(plain); err != nil || head != "" {
 		t.Fatalf("plain directory head: %v, %q", err, head)
 	}
-	if err := checkCopies(falco, plain, readManifestAt(t, falco), ""); err != nil {
+	if err := checkCopies(falco, plain, readManifestAt(t, falco), "", nil); err != nil {
 		t.Errorf("check from a plain directory: %v", err)
 	}
 	// Syncing from a plain directory is refused: the pin must record a commit.
-	if err := syncCopies(falco, plain, readManifestAt(t, falco), ""); err == nil {
+	if err := syncCopies(falco, plain, readManifestAt(t, falco), "", nil); err == nil {
 		t.Error("sync from a plain directory accepted")
 	}
 }
@@ -261,19 +271,87 @@ func TestComputeErrors(t *testing.T) {
 	root, _ := makeRegistry(t, map[string]map[string]string{
 		"alpha": {"plugin.js": pluginFixture("alpha")},
 		"beta":  {"plugin.js": pluginFixture("gamma")}, // id mismatch
-		"gamma": {"other.js": "// no plugin.js\n"},
+		"gamma": {"module-x.js": "// no plugin.js\n"},
 	})
-	if _, err := compute(root, []string{"beta"}); err == nil {
+	if _, err := compute(root, []string{"beta"}, nil); err == nil {
 		t.Error("id mismatch accepted")
 	}
-	if _, err := compute(root, []string{"gamma"}); err == nil {
+	if _, err := compute(root, []string{"gamma"}, nil); err == nil {
 		t.Error("missing plugin.js accepted")
 	}
 	root2, _ := makeRegistry(t, map[string]map[string]string{
-		"alpha": {"plugin.js": pluginFixture("alpha"), "shared.js": "// a\n"},
-		"beta":  {"plugin.js": pluginFixture("beta"), "shared.js": "// b\n"},
+		"alpha": {"plugin.js": pluginFixture("alpha"), "module-shared.js": "// a\n"},
+		"beta":  {"plugin.js": pluginFixture("beta"), "module-shared.js": "// b\n"},
 	})
-	if _, err := compute(root2, []string{"alpha", "beta"}); err == nil {
+	if _, err := compute(root2, []string{"alpha", "beta"}, nil); err == nil {
 		t.Error("duplicate target file accepted")
+	}
+}
+
+// TestComputeRefusesUnallowlistedFile checks that a source file outside the
+// package allowlist (the same names the registry builder accepts) fails the
+// sync instead of being copied into internal/bundled.
+func TestComputeRefusesUnallowlistedFile(t *testing.T) {
+	root, _ := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha"), "notes.txt": "not a package file\n"},
+	})
+	if _, err := compute(root, []string{"alpha"}, nil); err == nil ||
+		!strings.Contains(err.Error(), "may only contain") {
+		t.Errorf("compute error = %v, want an allowlist error", err)
+	}
+}
+
+// TestComputeRefusesUntrackedFile checks that a gitignored source file cannot
+// be synced under a pin that does not contain it: the checkout stays clean
+// (ignored files do not show in git status), so the tracked-set check is what
+// catches it.
+func TestComputeRefusesUntrackedFile(t *testing.T) {
+	root, _ := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha")},
+	})
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("plugins/alpha/src/module-evil.js\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, root, "add", ".gitignore")
+	gitCmd(t, root, "commit", "-q", "-m", "ignore evil module")
+	if err := os.WriteFile(filepath.Join(root, "plugins", "alpha", "src", "module-evil.js"), []byte("// evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkoutHead(root); err != nil {
+		t.Fatalf("ignored file made the checkout dirty: %v", err)
+	}
+	if _, err := compute(root, []string{"alpha"}, mustTracked(t, root)); err == nil ||
+		!strings.Contains(err.Error(), "is not committed") {
+		t.Errorf("compute error = %v, want a not-committed error", err)
+	}
+}
+
+// TestCheckFailsOnExtraBundledFile checks that -check enumerates
+// internal/bundled: a file outside the synced set fails, while hand-written
+// Go files and the manifest are allowed.
+func TestCheckFailsOnExtraBundledFile(t *testing.T) {
+	root, head := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha")},
+	})
+	falco := makeFalco(t, "alpha")
+	m := readManifestAt(t, falco)
+	if err := syncCopies(falco, root, m, head, mustTracked(t, root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(falco, bundledDir, "rogue.js"), []byte("// rogue\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCopies(falco, root, readManifestAt(t, falco), head, mustTracked(t, root)); err == nil ||
+		!strings.Contains(err.Error(), "is not part of the sync") {
+		t.Errorf("check error = %v, want an extra-file error", err)
+	}
+	if err := os.Remove(filepath.Join(falco, bundledDir, "rogue.js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(falco, bundledDir, "helper.go"), []byte("package bundled\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCopies(falco, root, readManifestAt(t, falco), head, mustTracked(t, root)); err != nil {
+		t.Errorf("hand-written Go file failed the check: %v", err)
 	}
 }
