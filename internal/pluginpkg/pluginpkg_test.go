@@ -445,6 +445,31 @@ func TestScanModuleLabelsFileName(t *testing.T) {
 	}
 }
 
+// TestScanCharCodeList checks that fromCharCode flags a list of literal
+// character codes (the obfuscation shape) but not ordinary single-argument
+// text decoding.
+func TestScanCharCodeList(t *testing.T) {
+	if f := ScanSource("String.fromCharCode(101, 118, 97, 108)", "", nil); len(f) == 0 {
+		t.Error("char-code list not flagged")
+	}
+	for _, code := range []string{"String.fromCharCode(b)", "String.fromCharCode((acc >> bits) & 0xff)"} {
+		if f := ScanSource(code, "", nil); len(f) != 0 {
+			t.Errorf("%s flagged: %+v", code, f)
+		}
+	}
+}
+
+// TestScanDeclarationGuard checks that declaring an operation named fetch is
+// not mistaken for calling a network API, while an actual call still is.
+func TestScanDeclarationGuard(t *testing.T) {
+	if f := ScanSource("async function fetch(req) { return req.url; }", "", nil); len(f) != 0 {
+		t.Errorf("declaration flagged: %+v", f)
+	}
+	if f := ScanSource("fetch(url)", "", nil); len(f) == 0 {
+		t.Error("call not flagged")
+	}
+}
+
 // TestScanSkipsUnresolvableHosts checks that hosts under the reserved
 // .invalid domain are not reported: they can never resolve, so mentioning
 // them (voice modules use frame.invalid as a placeholder base address) is not

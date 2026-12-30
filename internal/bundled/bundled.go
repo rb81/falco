@@ -36,7 +36,7 @@ var SFTPFiles string
 
 // caldavAgenda is the card template the CalDAV plugin returns for event lists.
 //
-//go:embed caldav-agenda.html
+//go:embed agenda.html
 var caldavAgenda []byte
 
 // SMTP is the bundled outbound email plugin for the channel adapter.
