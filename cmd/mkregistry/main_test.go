@@ -294,6 +294,29 @@ func TestCorruptPublished(t *testing.T) {
 	}
 }
 
+// TestSameCode checks that immutability compares source content, not zip
+// bytes: identical content with different zip bytes is the same code, and any
+// content change is different code.
+func TestSameCode(t *testing.T) {
+	base := versionFile{
+		Digest: "abc",
+		Files:  []fileInfo{{Name: "plugin.js", Size: 10, SHA256: "def"}},
+	}
+	a := &versionEntry{meta: base, zip: []byte("zip-a")}
+	b := &versionEntry{meta: base, zip: []byte("zip-b-different-bytes")}
+	if !sameCode(a, b) {
+		t.Errorf("same content with different zip bytes must be the same code")
+	}
+	c := &versionEntry{meta: versionFile{Digest: "abc", Files: []fileInfo{{Name: "plugin.js", Size: 10, SHA256: "changed"}}}}
+	if sameCode(a, c) {
+		t.Errorf("different file hash must be different code")
+	}
+	d := &versionEntry{meta: versionFile{Digest: "changed", Files: base.Files}}
+	if sameCode(a, d) {
+		t.Errorf("different plugin.js digest must be different code")
+	}
+}
+
 // TestEmptyRegistry checks that a registry without plugins still gets an
 // index, so a fresh repository is valid.
 func TestEmptyRegistry(t *testing.T) {

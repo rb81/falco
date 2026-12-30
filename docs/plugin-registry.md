@@ -39,8 +39,11 @@ latest published version is refused too.
 - The plugin is loaded in the sandbox (`internal/pluginrt.CheckSource`).
 - The packed zip goes through the full `internal/pluginpkg` review; any
   blocking finding fails the build and warnings are printed for the publisher.
-- Zips are deterministic (sorted entries, fixed timestamps and permissions),
-  so the recorded hashes are stable across machines and CI runs.
+- Zips are built deterministically for a given Go toolchain (sorted entries,
+  fixed timestamps and permissions). Immutability is checked on source
+  content — the `plugin.js` digest and every packaged file's hash — not on
+  zip bytes, because compression output differs between Go versions; a
+  rebuild on another machine or toolchain therefore does not false-positive.
 - On every run, each published artifact is verified against the hashes
   recorded in its `plugin.yaml`, so a corrupted or hand-edited file fails
   the build and `-check`.

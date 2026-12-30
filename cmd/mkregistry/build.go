@@ -264,7 +264,7 @@ func sourceNames(srcDir string) ([]string, error) {
 func composePlugin(res *buildResult, id string, versions map[string]*versionEntry, cand *versionEntry) error {
 	if cand != nil {
 		if existing, ok := versions[cand.meta.Version]; ok {
-			if !bytes.Equal(existing.zip, cand.zip) {
+			if !sameCode(existing, cand) {
 				return fmt.Errorf("plugin %s: version %s is already published with different code; bump the version in src/plugin.js", id, cand.meta.Version)
 			}
 			if latest := latestVersion(versions); latest != cand.meta.Version {
@@ -296,6 +296,23 @@ func composePlugin(res *buildResult, id string, versions map[string]*versionEntr
 	res.files[rel("plugin.zip")] = latest.zip
 	res.files[rel("plugin.yaml")] = latest.yaml
 	return nil
+}
+
+// sameCode reports whether two version entries carry the same source content:
+// the plugin.js digest and every packaged file's name, size and hash. Zip
+// bytes are deliberately not compared — compression output differs between Go
+// toolchains, while the content is what must stay immutable.
+func sameCode(a, b *versionEntry) bool {
+	if a.meta.Digest != b.meta.Digest || len(a.meta.Files) != len(b.meta.Files) {
+		return false
+	}
+	for i, f := range a.meta.Files {
+		g := b.meta.Files[i]
+		if f.Name != g.Name || f.Size != g.Size || f.SHA256 != g.SHA256 {
+			return false
+		}
+	}
+	return true
 }
 
 // latestVersion returns the highest published version string, or "" when none.
