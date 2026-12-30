@@ -7,7 +7,9 @@ package plugins
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -139,6 +141,37 @@ func checkCardFiles(meta *pluginmeta.Metadata, files map[string][]byte) error {
 		}
 		if _, err := cards.Lint(string(b)); err != nil {
 			return fmt.Errorf("card %q: %v", c.Name, err)
+		}
+	}
+	return nil
+}
+
+// checkModuleFiles requires every browser module a voice plugin pins to be
+// among the files, with the size and hash the pin declares, so a plugin can
+// never be stored with a module that would fail to load later. It applies to
+// plugins installed from files (user uploads and registry downloads); bundled
+// plugins serve their modules from the catalog instead and pass no files.
+func checkModuleFiles(meta *pluginmeta.Metadata, files map[string][]byte, origin string) error {
+	if origin == OriginBundled || meta.Voice == nil {
+		return nil
+	}
+	pins := map[string]pluginmeta.VoiceFile{}
+	if meta.Voice.Module != (pluginmeta.VoiceFile{}) {
+		pins["module.js"] = meta.Voice.Module
+	}
+	for _, e := range meta.Voice.Engines {
+		if e.Module != (pluginmeta.VoiceFile{}) {
+			pins["module-"+e.ID+".js"] = e.Module
+		}
+	}
+	for name, pin := range pins {
+		b, ok := files[name]
+		if !ok {
+			return fmt.Errorf("voice module %s is missing", name)
+		}
+		sum := sha256.Sum256(b)
+		if int64(len(b)) != pin.Size || hex.EncodeToString(sum[:]) != pin.SHA256 {
+			return fmt.Errorf("voice module %s does not match its pinned hash", name)
 		}
 	}
 	return nil

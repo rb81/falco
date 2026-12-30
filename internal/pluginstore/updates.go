@@ -116,16 +116,7 @@ func (c *Client) installListed(ctx context.Context, store *Store, ps *plugins.St
 	if review.Blocked {
 		return fmt.Errorf("review blocked the update")
 	}
-	in := plugins.ThirdPartyInput{Source: pkg.Source, Files: map[string][]byte{}}
-	if pkg.Module != nil {
-		in.Files[pluginpkg.ModuleFile] = pkg.Module
-	}
-	for id, b := range pkg.Modules {
-		in.Files[pluginpkg.EngineModuleFile(id)] = b
-	}
-	for name, b := range pkg.Cards {
-		in.Files[name] = b
-	}
+	in := plugins.ThirdPartyInput{Source: pkg.Source, Files: pkg.InstallFiles()}
 	if _, err := ps.InstallRegistry(ctx, in); err != nil {
 		return fmt.Errorf("install: %w", err)
 	}

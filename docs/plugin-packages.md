@@ -18,6 +18,11 @@ folders and size lies are refused.
    stored; a package with no blocking finding waits in memory for 15 minutes.
 2. The user reads it. `DELETE /api/plugins/upload/{token}` discards it.
 3. `POST /api/plugins/upload/{token}/confirm` reviews again, then installs.
+   The install stores every file the review checked — the flat module, each
+   engine's `module-<engine>.js` and the card templates — through one shared
+   mapping (`Package.InstallFiles`, also used by the store download and update
+   paths), and refuses the plugin when a pinned voice module is missing or does
+   not match its size and SHA-256.
 
 ## Review
 

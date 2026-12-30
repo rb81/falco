@@ -174,6 +174,25 @@ func Open(data []byte) (*Package, error) {
 	return p, nil
 }
 
+// InstallFiles returns the extra files an install stores with the plugin:
+// the flat module as module.js, each engine's module as module-<engine>.js,
+// and the card templates by name. Every install path (zip upload, store
+// download, store update) builds its file map with this one method, so a
+// package can never be reviewed with files that the install then drops.
+func (p *Package) InstallFiles() map[string][]byte {
+	files := map[string][]byte{}
+	if p.Module != nil {
+		files[ModuleFile] = p.Module
+	}
+	for id, b := range p.Modules {
+		files[EngineModuleFile(id)] = b
+	}
+	for name, b := range p.Cards {
+		files[name] = b
+	}
+	return files
+}
+
 // commonFolder returns "dir/" when every file lives inside the same single
 // folder (a common result of zipping a folder) and "" when every file is at the
 // top. Unsafe names, nested folders and mixed layouts are refused.

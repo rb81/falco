@@ -140,6 +140,13 @@ present — and warns unless the module registers the kind its metadata declares
 with `init` and the `speak`/`transcribe` function that kind needs
 (`internal/pluginrt.CheckModule`).
 
+The host serves the module of the version that is actually installed: the
+bundled version's modules ship in the binary, and a different installed
+version — a registry upgrade, or a plugin the user added — serves the
+`module.js` / `module-<engine>.js` files stored with that version. The install
+refuses a plugin whose pinned module files are missing or do not match their
+pins, so a stored module always belongs to the metadata that pins it.
+
 ## Text preparation (`prepare`, tts)
 
 The server-side script may export an operation `prepare` taking

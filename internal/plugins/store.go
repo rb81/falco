@@ -509,6 +509,9 @@ func (s *Store) installRecord(ctx context.Context, source string, origin string,
 	if err := checkCardFiles(meta, files); err != nil {
 		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	if err := checkModuleFiles(meta, files, origin); err != nil {
+		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	digest := sha256.Sum256([]byte(source))
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {

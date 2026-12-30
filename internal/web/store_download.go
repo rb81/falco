@@ -145,13 +145,7 @@ func (s *Server) installStorePackage(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusConflict, "conflict: the plugin can no longer be installed; download it again to see why")
 		return
 	}
-	in := plugins.ThirdPartyInput{Source: st.Package.Source, Files: map[string][]byte{}}
-	if st.Package.Module != nil {
-		in.Files[pluginpkg.ModuleFile] = st.Package.Module
-	}
-	for name, b := range st.Package.Cards {
-		in.Files[name] = b
-	}
+	in := plugins.ThirdPartyInput{Source: st.Package.Source, Files: st.Package.InstallFiles()}
 	p, err := s.d.Plugins.InstallRegistry(ctx, in)
 	if err != nil {
 		s.pluginErr(w, err)

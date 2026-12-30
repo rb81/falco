@@ -239,3 +239,16 @@ func (c *Catalog) VoiceModule(pluginID, engineID string) ([]byte, bool) {
 	}
 	return nil, false
 }
+
+// BundledVersion returns the version of the bundled copy of a plugin id. It
+// lets callers tell whether the installed version is the one that ships in the
+// binary (its browser modules come from the catalog) or a different one, such
+// as a registry upgrade (its modules are stored with the plugin files).
+func (c *Catalog) BundledVersion(pluginID string) (string, bool) {
+	for _, m := range c.metas {
+		if m.ID == pluginID {
+			return m.Version, true
+		}
+	}
+	return "", false
+}
