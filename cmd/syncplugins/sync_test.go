@@ -177,7 +177,7 @@ func TestSyncRefusesDirtyTree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "plugins", "alpha", "src", "plugin.js"), []byte("// dirty\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cleanHead(root); err == nil {
+	if _, err := checkoutHead(root); err == nil {
 		t.Error("dirty checkout accepted")
 	}
 }
@@ -209,6 +209,48 @@ func TestSyncRemovesStaleFiles(t *testing.T) {
 	}
 	if strings.Join(readManifestAt(t, falco).files, " ") != "alpha.js" {
 		t.Errorf("files %v", readManifestAt(t, falco).files)
+	}
+}
+
+// TestCheckFromArchive checks that the check mode accepts a plain directory
+// that is not a git repository (a `git archive` extraction, which CI uses):
+// its content is the committed state by construction, so the copies are
+// compared against it directly.
+func TestCheckFromArchive(t *testing.T) {
+	root, _ := makeRegistry(t, map[string]map[string]string{
+		"alpha": {"plugin.js": pluginFixture("alpha")},
+	})
+	falco := makeFalco(t, "alpha")
+	m := readManifestAt(t, falco)
+	head, err := checkoutHead(root)
+	if err != nil || head == "" {
+		t.Fatalf("checkoutHead: %v, %q", err, head)
+	}
+	if err := syncCopies(falco, root, m, head); err != nil {
+		t.Fatal(err)
+	}
+	// Copy the sources to a plain directory without .git, as `git archive`
+	// would produce, and check against it.
+	plain := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(plain, "plugins", "alpha", "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "plugins", "alpha", "src", "plugin.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plain, "plugins", "alpha", "src", "plugin.js"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if head, err := checkoutHead(plain); err != nil || head != "" {
+		t.Fatalf("plain directory head: %v, %q", err, head)
+	}
+	if err := checkCopies(falco, plain, readManifestAt(t, falco), ""); err != nil {
+		t.Errorf("check from a plain directory: %v", err)
+	}
+	// Syncing from a plain directory is refused: the pin must record a commit.
+	if err := syncCopies(falco, plain, readManifestAt(t, falco), ""); err == nil {
+		t.Error("sync from a plain directory accepted")
 	}
 }
 

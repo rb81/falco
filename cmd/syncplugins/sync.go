@@ -93,9 +93,14 @@ func git(root string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// cleanHead returns the checkout's HEAD commit and refuses a dirty working
-// tree: the pin records a commit, so uncommitted edits must not be synced.
-func cleanHead(root string) (string, error) {
+// checkoutHead returns the checkout's HEAD commit, or "" when root is not a
+// git repository (for example a `git archive` extraction, which CI uses: its
+// content is the committed state by construction). A git checkout must be
+// clean: the pin records a commit, so uncommitted edits must not be synced.
+func checkoutHead(root string) (string, error) {
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return "", nil
+	}
 	status, err := git(root, "status", "--porcelain")
 	if err != nil {
 		return "", err
@@ -163,7 +168,7 @@ func run(root string, check bool) error {
 	if err != nil {
 		return err
 	}
-	head, err := cleanHead(root)
+	head, err := checkoutHead(root)
 	if err != nil {
 		return err
 	}
@@ -177,6 +182,9 @@ func run(root string, check bool) error {
 // files that are no longer produced, and rewrites the manifest with the new
 // pin and file list.
 func syncCopies(falcoRoot, root string, m *manifest, head string) error {
+	if head == "" {
+		return fmt.Errorf("refusing to sync from a directory that is not a git checkout; the pin must record a commit")
+	}
 	expected, err := compute(root, m.plugins)
 	if err != nil {
 		return err
@@ -214,7 +222,7 @@ func checkCopies(falcoRoot, root string, m *manifest, head string) error {
 	if m.pin == "" {
 		return fmt.Errorf("%s has no pin yet; run the sync first", manifestName)
 	}
-	if head != m.pin {
+	if head != "" && head != m.pin {
 		fmt.Fprintf(os.Stderr, "syncplugins: note: %s pins %s but the checkout is at %s; re-run the sync to refresh the pin\n", manifestName, m.pin, head)
 	}
 	expected, err := compute(root, m.plugins)
@@ -236,7 +244,11 @@ func checkCopies(falcoRoot, root string, m *manifest, head string) error {
 			return fmt.Errorf("%s differs from the pinned falco-plugins commit; sync again", name)
 		}
 	}
-	fmt.Printf("syncplugins: %d files match falco-plugins %s\n", len(expected), head)
+	if head == "" {
+		fmt.Printf("syncplugins: %d files match the falco-plugins sources\n", len(expected))
+	} else {
+		fmt.Printf("syncplugins: %d files match falco-plugins %s\n", len(expected), head)
+	}
 	return nil
 }
 
