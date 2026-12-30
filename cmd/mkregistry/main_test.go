@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"falco/internal/pluginstore"
 	"falco/internal/pluginpkg"
+	"falco/internal/pluginstore"
 )
 
 // writeTree creates the given files (slash path -> content) under a temporary

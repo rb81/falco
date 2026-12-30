@@ -10,8 +10,8 @@ import (
 	"errors"
 	"net/http"
 
-	"falco/internal/pluginstore"
 	"falco/internal/plugins"
+	"falco/internal/pluginstore"
 )
 
 // StoreListing fetches the registry listing, downloads packages and checks
@@ -37,14 +37,14 @@ func (s *Server) storeRoutes(m *http.ServeMux) {
 // storeState is the GET /api/store answer: the opt-in state, the terms the
 // enable dialog shows, and — only while the store is active — the listing.
 type storeState struct {
-	Active              bool                     `json:"active"`
-	Enabled             bool                     `json:"enabled"`
-	TermsAccepted       bool                     `json:"terms_accepted"`
-	TermsVersion        string                   `json:"terms_version"`
-	CurrentTermsVersion string                   `json:"current_terms_version"`
-	TermsText           string                   `json:"terms_text"`
+	Active              bool                      `json:"active"`
+	Enabled             bool                      `json:"enabled"`
+	TermsAccepted       bool                      `json:"terms_accepted"`
+	TermsVersion        string                    `json:"terms_version"`
+	CurrentTermsVersion string                    `json:"current_terms_version"`
+	TermsText           string                    `json:"terms_text"`
 	Plugins             []pluginstore.IndexPlugin `json:"plugins,omitempty"`
-	ListingError        string                   `json:"listing_error,omitempty"`
+	ListingError        string                    `json:"listing_error,omitempty"`
 }
 
 // storeUnavailable answers 501 when the app wired no store client.

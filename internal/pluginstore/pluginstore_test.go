@@ -160,7 +160,7 @@ func TestActiveFailClosed(t *testing.T) {
 // fakeStreamDoer answers DoStream with scripted bodies for download tests.
 type fakeStreamDoer struct {
 	fakeDoer
-	streams []*httpegress.StreamResponse
+	streams    []*httpegress.StreamResponse
 	streamErrs []error
 }
 

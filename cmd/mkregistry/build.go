@@ -17,10 +17,10 @@ import (
 	"strings"
 	"sync"
 
-	"falco/internal/pluginstore"
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginpkg"
 	"falco/internal/pluginrt"
+	"falco/internal/pluginstore"
 )
 
 // buildResult is what a build produces: the generated files by slash-relative

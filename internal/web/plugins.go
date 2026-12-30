@@ -273,12 +273,12 @@ type pluginView struct {
 	// Accounts names the plugin's instances for its page in Settings.
 	Accounts []accountBrief `json:"accounts"`
 	// Outdated counts the instances pinned to an older version than this one.
-	Outdated int           `json:"outdated"`
+	Outdated int `json:"outdated"`
 	// StorePackage says a downloaded package of this plugin is cached, so the
 	// UI can offer a delete that purges it (see the pluginstore package).
-	StorePackage bool `json:"store_package,omitempty"`
-	Settings []settingView `json:"settings"`
-	Presets  []presetView  `json:"presets"`
+	StorePackage bool          `json:"store_package,omitempty"`
+	Settings     []settingView `json:"settings"`
+	Presets      []presetView  `json:"presets"`
 	// Permissions lists in plain words what the plugin may use.
 	Permissions []pluginpkg.Row `json:"permissions"`
 	// ReceiveOnly marks a channel plugin that can only receive messages.

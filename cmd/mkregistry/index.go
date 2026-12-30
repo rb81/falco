@@ -9,9 +9,9 @@ import (
 	"path"
 	"sort"
 
-	"falco/internal/pluginstore"
 	"falco/internal/pluginmeta"
 	"falco/internal/pluginpkg"
+	"falco/internal/pluginstore"
 )
 
 // pluginYAML builds the VersionFile of a freshly built candidate and returns

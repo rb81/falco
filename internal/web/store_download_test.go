@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"falco/internal/pluginstore"
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
+	"falco/internal/pluginstore"
 )
 
 // storePluginSource is a minimal valid plugin for download tests.

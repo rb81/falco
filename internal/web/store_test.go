@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"falco/internal/auth"
-	"falco/internal/pluginstore"
 	"falco/internal/plugins"
+	"falco/internal/pluginstore"
 	"falco/internal/storage"
 )
 

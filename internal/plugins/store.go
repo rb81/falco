@@ -45,13 +45,13 @@ var (
 
 // Plugin stores one immutable, content-addressed JavaScript plugin version.
 type Plugin struct {
-	ID        string
-	Version   string
-	Adapter   string
-	Digest    [sha256.Size]byte
-	Source    string
-	Meta      pluginmeta.Metadata
-	BuiltIn   bool
+	ID      string
+	Version string
+	Adapter string
+	Digest  [sha256.Size]byte
+	Source  string
+	Meta    pluginmeta.Metadata
+	BuiltIn bool
 	// Origin names where the plugin came from, for the settings label:
 	// OriginBundled, OriginRegistry or OriginUser.
 	Origin    string

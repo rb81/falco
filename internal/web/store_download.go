@@ -14,9 +14,9 @@ import (
 	"net/http"
 	"time"
 
-	"falco/internal/pluginstore"
 	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
+	"falco/internal/pluginstore"
 )
 
 // registryReviewEnv is reviewEnv for registry downloads: an installed plugin

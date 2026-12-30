@@ -189,6 +189,7 @@ func (s *Store) DeleteCachedPackages(ctx context.Context, pluginID string) error
 	}
 	return nil
 }
+
 // HasCachedPackages reports whether any version of the plugin has a cached
 // package, so the UI can offer a delete that purges the download.
 func (s *Store) HasCachedPackages(ctx context.Context, pluginID string) (bool, error) {

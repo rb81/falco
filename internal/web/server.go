@@ -40,8 +40,8 @@ import (
 	"falco/internal/memory"
 	"falco/internal/orchestrator"
 	"falco/internal/pluginpkg"
-	"falco/internal/pluginstore"
 	"falco/internal/plugins"
+	"falco/internal/pluginstore"
 	"falco/internal/reading"
 	"falco/internal/records"
 	"falco/internal/redact"
@@ -241,9 +241,9 @@ func New(cfg Config, d Deps) (*Server, error) {
 		cfg: cfg, d: d, origin: u.Scheme + "://" + u.Host, secure: u.Scheme == "https",
 		hosts: map[string]bool{}, authHandler: ah,
 		streams: make(chan struct{}, maxStreams), tests: make(chan struct{}, maxConcurrentTests),
-		fileTransfers: make(chan struct{}, 2),
-		started:       time.Now(),
-		staging:       pluginpkg.NewStaging(uploadTTL, uploadMax),
+		fileTransfers:   make(chan struct{}, 2),
+		started:         time.Now(),
+		staging:         pluginpkg.NewStaging(uploadTTL, uploadMax),
 		registryStaging: pluginpkg.NewStaging(uploadTTL, uploadMax),
 	}
 	if _, err := rand.Read(s.reviewKey[:]); err != nil {
