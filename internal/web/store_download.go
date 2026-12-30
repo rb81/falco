@@ -131,6 +131,19 @@ func (s *Server) installStorePackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// The terms gate fails closed here too: a token issued while the store
+	// was active stops being installable when the store is turned off or the
+	// terms version moves on, and works again if the store is re-enabled
+	// within the token's lifetime.
+	active, err := s.d.Store.Active(ctx)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "could not read the store state")
+		return
+	}
+	if !active {
+		s.fail(w, http.StatusConflict, "turn the store on first")
+		return
+	}
 	st, ok := s.registryStaging.Take(r.PathValue("token"))
 	if !ok {
 		s.fail(w, http.StatusNotFound, "this download has expired; download the plugin again")

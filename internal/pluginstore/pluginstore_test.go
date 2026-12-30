@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"testing"
@@ -186,12 +187,34 @@ func streamResponse(body []byte) *httpegress.StreamResponse {
 	return &httpegress.StreamResponse{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}
 }
 
+// downloadTestZip packs a minimal valid plugin with the given id and version,
+// so download tests exercise the identity check against a real package.
+func downloadTestZip(t *testing.T, id, version string) []byte {
+	t.Helper()
+	src := `/*
+---
+id: ` + id + `
+name: X
+version: ` + version + `
+author: Test Author
+published: "2026-01-01"
+adapter: calendar
+purpose: A test plugin.
+permissions:
+  helpers: [log]
+---
+*/
+export function list_events() { return []; }
+`
+	return updateZip(t, src)
+}
+
 // TestDownloadPackage checks the package cache and the verified download:
 // a cache hit makes no request, a fetch verifies size and hash before
 // caching, and a mismatch fails with ErrIntegrity and caches nothing.
 func TestDownloadPackage(t *testing.T) {
 	ctx := context.Background()
-	body := []byte("test")
+	body := downloadTestZip(t, "x", "1.0.0")
 	sum := sha256.Sum256(body)
 	entry := IndexVersion{Version: "1.0.0", Size: len(body), ZipSHA256: hex.EncodeToString(sum[:]), URL: "plugins/x/versions/1.0.0/plugin.zip"}
 
@@ -200,21 +223,21 @@ func TestDownloadPackage(t *testing.T) {
 	d := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
 	c := newClientWithDoer(d, func() time.Time { return time.Now() })
 	data, err := c.DownloadPackage(ctx, s, "x", entry)
-	if err != nil || string(data) != "test" {
-		t.Fatalf("DownloadPackage = %q, %v", data, err)
+	if err != nil || !bytes.Equal(data, body) {
+		t.Fatalf("DownloadPackage = %d bytes, %v", len(data), err)
 	}
 	if len(d.requests) != 1 || d.requests[0].URL != BaseURL+entry.URL {
 		t.Fatalf("unexpected request: %+v", d.requests)
 	}
-	if cached, sha, ok, _ := s.CachedPackage(ctx, "x", "1.0.0"); !ok || string(cached) != "test" || sha != entry.ZipSHA256 {
-		t.Fatalf("package not cached: %q %q %v", cached, sha, ok)
+	if cached, sha, ok, _ := s.CachedPackage(ctx, "x", "1.0.0"); !ok || !bytes.Equal(cached, body) || sha != entry.ZipSHA256 {
+		t.Fatalf("package not cached: %d bytes %q %v", len(cached), sha, ok)
 	}
 
 	// Cache hit: no request, even offline.
 	d2 := &fakeStreamDoer{streamErrs: []error{errors.New("offline")}}
 	c2 := newClientWithDoer(d2, func() time.Time { return time.Now() })
-	if data, err := c2.DownloadPackage(ctx, s, "x", entry); err != nil || string(data) != "test" {
-		t.Fatalf("cache hit = %q, %v", data, err)
+	if data, err := c2.DownloadPackage(ctx, s, "x", entry); err != nil || !bytes.Equal(data, body) {
+		t.Fatalf("cache hit = %d bytes, %v", len(data), err)
 	}
 	if len(d2.requests) != 0 {
 		t.Fatalf("cache hit still fetched: %v", d2.requests)
@@ -249,8 +272,8 @@ func TestDownloadPackage(t *testing.T) {
 	}
 	d5 := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
 	c5 := newClientWithDoer(d5, func() time.Time { return time.Now() })
-	if data, err := c5.DownloadPackage(ctx, s5, "x", entry); err != nil || string(data) != "test" {
-		t.Fatalf("stale cache refetch = %q, %v", data, err)
+	if data, err := c5.DownloadPackage(ctx, s5, "x", entry); err != nil || !bytes.Equal(data, body) {
+		t.Fatalf("stale cache refetch = %d bytes, %v", len(data), err)
 	}
 	if len(d5.requests) != 1 {
 		t.Fatalf("stale cache was served without a fetch")
@@ -438,5 +461,110 @@ func TestIndexCaching(t *testing.T) {
 	c = newClientWithDoer(d, clock)
 	if _, err := c.Index(ctx, empty, false); err == nil {
 		t.Errorf("fetch failure without cache was not returned")
+	}
+}
+
+// TestDownloadPackageIdentityMismatch checks that a hash-verified zip whose
+// inside declares a different id or version than the listing entry is refused
+// with ErrIntegrity and never cached: the hash pin alone cannot catch a
+// registry that publishes one plugin under another's entry.
+func TestDownloadPackageIdentityMismatch(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		zipID, zipVersion string
+	}{
+		"wrong id":      {"y", "1.0.0"},
+		"wrong version": {"x", "2.0.0"},
+	} {
+		body := downloadTestZip(t, tc.zipID, tc.zipVersion)
+		sum := sha256.Sum256(body)
+		entry := IndexVersion{Version: "1.0.0", Size: len(body), ZipSHA256: hex.EncodeToString(sum[:]), URL: "plugins/x/versions/1.0.0/plugin.zip"}
+		s := testStore(t)
+		d := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
+		c := newClientWithDoer(d, func() time.Time { return time.Now() })
+		if _, err := c.DownloadPackage(ctx, s, "x", entry); !errors.Is(err, ErrIntegrity) {
+			t.Errorf("%s: error = %v, want ErrIntegrity", name, err)
+		}
+		if _, _, ok, _ := s.CachedPackage(ctx, "x", "1.0.0"); ok {
+			t.Errorf("%s: mismatched package was cached", name)
+		}
+	}
+}
+
+// TestDownloadPackageCacheHitReverified checks that a cache hit re-hashes the
+// cached bytes instead of trusting the recorded hash column: tampered bytes
+// whose record still matches the listing are not served, and the client
+// falls through to a refetch.
+func TestDownloadPackageCacheHitReverified(t *testing.T) {
+	ctx := context.Background()
+	body := downloadTestZip(t, "x", "1.0.0")
+	sum := sha256.Sum256(body)
+	entry := IndexVersion{Version: "1.0.0", Size: len(body), ZipSHA256: hex.EncodeToString(sum[:]), URL: "plugins/x/versions/1.0.0/plugin.zip"}
+
+	// The record claims the entry's hash, but the bytes were tampered with.
+	s := testStore(t)
+	if err := s.PutCachedPackage(ctx, "x", "1.0.0", []byte("tampered"), entry.ZipSHA256); err != nil {
+		t.Fatal(err)
+	}
+	// Offline: the refetch fails, and the tampered bytes are not served.
+	d := &fakeStreamDoer{streamErrs: []error{errors.New("offline")}}
+	c := newClientWithDoer(d, func() time.Time { return time.Now() })
+	data, err := c.DownloadPackage(ctx, s, "x", entry)
+	if err == nil {
+		t.Fatalf("tampered cache served %d bytes", len(data))
+	}
+	if string(data) == "tampered" {
+		t.Fatal("tampered bytes were served")
+	}
+
+	// Online: the refetch replaces the tampered row with the verified zip.
+	d2 := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
+	c2 := newClientWithDoer(d2, func() time.Time { return time.Now() })
+	data, err = c2.DownloadPackage(ctx, s, "x", entry)
+	if err != nil || !bytes.Equal(data, body) {
+		t.Fatalf("refetch after tamper = %d bytes, %v", len(data), err)
+	}
+}
+
+// TestPackageCacheBounded checks the package cache evicts the oldest entries
+// beyond its bound, so browsing the store cannot grow the database forever.
+func TestPackageCacheBounded(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	for i := 0; i < maxCachedPackages+4; i++ {
+		version := fmt.Sprintf("1.0.%d", i)
+		if err := s.PutCachedPackage(ctx, "x", version, []byte(version), "sha"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM plugin_store_packages`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != maxCachedPackages {
+		t.Fatalf("cache holds %d packages, want %d", n, maxCachedPackages)
+	}
+	// The newest version survives; the oldest was evicted.
+	if _, _, ok, _ := s.CachedPackage(ctx, "x", fmt.Sprintf("1.0.%d", maxCachedPackages+3)); !ok {
+		t.Fatal("newest package was evicted")
+	}
+	if _, _, ok, _ := s.CachedPackage(ctx, "x", "1.0.0"); ok {
+		t.Fatal("oldest package was not evicted")
+	}
+}
+
+// TestIndexMalformedNotCached checks that a 200 answer that does not parse as
+// a listing is returned as an error and never written to the cache, so it
+// cannot poison every read until a successful refetch.
+func TestIndexMalformedNotCached(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	d := &fakeDoer{responses: []*httpegress.Response{okResponse("this is not yaml: [", "e1")}}
+	c := newClientWithDoer(d, func() time.Time { return time.Now() })
+	if _, err := c.Index(ctx, s, false); err == nil {
+		t.Fatal("malformed listing accepted")
+	}
+	if _, _, _, ok, _ := s.CachedIndex(ctx); ok {
+		t.Fatal("malformed listing was cached")
 	}
 }

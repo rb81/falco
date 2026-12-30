@@ -275,3 +275,61 @@ func TestStoreUninstallPurge(t *testing.T) {
 	_ = s
 	_ = listing
 }
+
+// TestStoreInstallRequiresActive checks the terms gate at install time: a
+// token issued while the store was active stops being installable when the
+// store is turned off, and works again once it is re-enabled within the
+// token's lifetime.
+func TestStoreInstallRequiresActive(t *testing.T) {
+	s, _, listing, db, call := storeTestServer(t)
+	pluginStore := plugins.NewStore(db, nil, nil)
+	s.d.Plugins = pluginStore
+	s.registryStaging = pluginpkg.NewStaging(time.Minute, 4)
+	zipData := testZip(t, storePluginSource)
+	listing.idx = &pluginstore.Index{Plugins: []pluginstore.IndexPlugin{{
+		ID: "hello-calendar", Name: "Hello Calendar", Adapter: "calendar", Latest: "1.0.0",
+		Versions: []pluginstore.IndexVersion{{Version: "1.0.0", ZipSHA256: sha256Hex(zipData), Size: len(zipData), URL: "plugins/hello-calendar/versions/1.0.0/plugin.zip"}},
+	}}}
+	listing.pkg = zipData
+
+	enable := func() {
+		t.Helper()
+		if w := call("POST", "/api/store/enable", `{"terms_version":"`+pluginstore.CurrentTermsVersion+`"}`); w.Code != http.StatusOK {
+			t.Fatalf("enable: %d %s", w.Code, w.Body)
+		}
+	}
+	enable()
+	w := call("POST", "/api/store/download", `{"id":"hello-calendar","version":"1.0.0"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("download: %d %s", w.Code, w.Body)
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Token == "" {
+		t.Fatal("no token issued")
+	}
+
+	// Turn the store off: the outstanding token no longer installs.
+	if w := call("POST", "/api/store/disable", `{}`); w.Code != http.StatusOK {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if w := call("POST", "/api/store/install/"+out.Token, `{}`); w.Code != http.StatusConflict {
+		t.Fatalf("install while off: %d %s", w.Code, w.Body)
+	}
+	if _, err := pluginStore.Latest(t.Context(), "hello-calendar"); !errors.Is(err, plugins.ErrNotFound) {
+		t.Fatalf("plugin installed while store off: %v", err)
+	}
+
+	// Re-enable within the token's lifetime: the same token installs now.
+	enable()
+	if w := call("POST", "/api/store/install/"+out.Token, `{}`); w.Code != http.StatusOK {
+		t.Fatalf("install after re-enable: %d %s", w.Code, w.Body)
+	}
+	if p, err := pluginStore.Latest(t.Context(), "hello-calendar"); err != nil || p.Version != "1.0.0" {
+		t.Fatalf("plugin not installed after re-enable: %+v %v", p, err)
+	}
+}

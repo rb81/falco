@@ -72,14 +72,22 @@ func (s *Store) TermsVersion(ctx context.Context) (string, error) {
 	return v, nil
 }
 
-// writeState upserts the single state row, preserving the column the caller
-// does not set. enabled and terms are the new values; pass the current value
-// for the column to keep.
-func (s *Store) writeState(ctx context.Context, enabled int, terms string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_state (id, enabled, terms_version)
-		VALUES (1, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, terms_version = excluded.terms_version`,
-		enabled, terms)
+// setEnabledCol upserts only the enabled column, so a concurrent terms
+// acceptance is never clobbered by a stale read of the other column.
+func (s *Store) setEnabledCol(ctx context.Context, on bool) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_state (id, enabled) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled`, switchInt(on))
+	if err != nil {
+		return fmt.Errorf("pluginstore: write state: %w", err)
+	}
+	return nil
+}
+
+// setTermsCol upserts only the terms column, so a concurrent enable or
+// disable is never clobbered by a stale read of the other column.
+func (s *Store) setTermsCol(ctx context.Context, version string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_state (id, enabled, terms_version) VALUES (1, 0, ?)
+		ON CONFLICT(id) DO UPDATE SET terms_version = excluded.terms_version`, version)
 	if err != nil {
 		return fmt.Errorf("pluginstore: write state: %w", err)
 	}
@@ -90,14 +98,16 @@ func (s *Store) writeState(ctx context.Context, enabled int, terms string) error
 // of the current terms version; turning it off never does, and neither change
 // touches the accepted terms or the cached listing.
 func (s *Store) SetEnabled(ctx context.Context, on bool) error {
-	terms, err := s.TermsVersion(ctx)
-	if err != nil {
-		return err
+	if on {
+		terms, err := s.TermsVersion(ctx)
+		if err != nil {
+			return err
+		}
+		if terms != CurrentTermsVersion {
+			return ErrTermsRequired
+		}
 	}
-	if on && terms != CurrentTermsVersion {
-		return ErrTermsRequired
-	}
-	return s.writeState(ctx, switchInt(on), terms)
+	return s.setEnabledCol(ctx, on)
 }
 
 // Active reports whether the store is on AND the accepted terms are current.
@@ -121,11 +131,7 @@ func (s *Store) AcceptTerms(ctx context.Context, version string) error {
 	if version != CurrentTermsVersion {
 		return fmt.Errorf("%w: unknown terms version %q", ErrInvalid, version)
 	}
-	enabled, err := s.Enabled(ctx)
-	if err != nil {
-		return err
-	}
-	return s.writeState(ctx, switchInt(enabled), version)
+	return s.setTermsCol(ctx, version)
 }
 
 // CachedIndex returns the cached listing with its ETag and fetch time. ok is
@@ -161,7 +167,14 @@ func (s *Store) CachedPackage(ctx context.Context, pluginID, version string) (da
 	return data, sha, true, nil
 }
 
-// PutCachedPackage stores a downloaded zip under its plugin id and version.
+// maxCachedPackages bounds how many downloaded zips the cache keeps. The
+// oldest fetched are evicted first, so browsing the store cannot grow the
+// database without limit; a package the user just downloaded is always the
+// newest and stays.
+const maxCachedPackages = 16
+
+// PutCachedPackage stores a downloaded zip under its plugin id and version,
+// then evicts the oldest entries beyond the cache bound.
 func (s *Store) PutCachedPackage(ctx context.Context, pluginID, version string, data []byte, sha string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_packages (plugin_id, version, zip_data, zip_sha256, fetched_at)
 		VALUES (?, ?, ?, ?, ?)
@@ -169,6 +182,10 @@ func (s *Store) PutCachedPackage(ctx context.Context, pluginID, version string, 
 		pluginID, version, data, sha, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return fmt.Errorf("pluginstore: write package cache: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM plugin_store_packages WHERE rowid NOT IN (
+		SELECT rowid FROM plugin_store_packages ORDER BY fetched_at DESC, rowid DESC LIMIT ?)`, maxCachedPackages); err != nil {
+		return fmt.Errorf("pluginstore: bound package cache: %w", err)
 	}
 	return nil
 }

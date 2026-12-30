@@ -100,16 +100,26 @@ func (c *Client) FetchIndex(ctx context.Context, etag string) (data []byte, newE
 
 // DownloadPackage returns the zip of one listed version. The package cache is
 // served when it holds the same SHA-256 as the listing entry, so a reinstall
-// works offline; otherwise the zip is fetched over bounded HTTPS and verified
-// against the entry's size and SHA-256 before it is cached. A mismatch fails
-// with ErrIntegrity and nothing is cached.
+// works offline; the cached bytes are re-verified rather than trusting the
+// recorded hash column. Otherwise the zip is fetched over bounded HTTPS and
+// verified against the entry's size and SHA-256 before it is cached. A
+// mismatch fails with ErrIntegrity and nothing is cached. Either way the
+// package inside must declare the id and version the entry names: the hash
+// pin proves the zip matches the entry, but entry and zip come from the same
+// registry, so a build bug or a compromised registry must not install one
+// plugin under another's name.
 func (c *Client) DownloadPackage(ctx context.Context, store *Store, pluginID string, entry IndexVersion) ([]byte, error) {
 	data, sha, ok, err := store.CachedPackage(ctx, pluginID, entry.Version)
 	if err != nil {
 		return nil, err
 	}
 	if ok && sha == entry.ZipSHA256 {
-		return data, nil
+		sum := sha256.Sum256(data)
+		if len(data) == entry.Size && hex.EncodeToString(sum[:]) == entry.ZipSHA256 {
+			return checkPackageIdentity(data, pluginID, entry)
+		}
+		// The cached bytes no longer match their record: refetch rather than
+		// serve them.
 	}
 	resp, err := c.doer.DoStream(ctx, httpegress.Request{Method: http.MethodGet, URL: BaseURL + entry.URL})
 	if err != nil {
@@ -130,10 +140,27 @@ func (c *Client) DownloadPackage(ctx context.Context, store *Store, pluginID str
 	if len(body) != entry.Size || hex.EncodeToString(sum[:]) != entry.ZipSHA256 {
 		return nil, ErrIntegrity
 	}
+	if _, err := checkPackageIdentity(body, pluginID, entry); err != nil {
+		return nil, err
+	}
 	if err := store.PutCachedPackage(ctx, pluginID, entry.Version, body, entry.ZipSHA256); err != nil {
 		return nil, err
 	}
 	return body, nil
+}
+
+// checkPackageIdentity opens a hash-verified zip and refuses it when the
+// package inside declares a different plugin id or version than the listing
+// entry it was fetched for.
+func checkPackageIdentity(data []byte, pluginID string, entry IndexVersion) ([]byte, error) {
+	pkg, err := pluginpkg.Open(data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
+	}
+	if pkg.Meta.ID != pluginID || pkg.Meta.Version != entry.Version {
+		return nil, ErrIntegrity
+	}
+	return data, nil
 }
 
 // Index returns the listing. A fresh cache is served as-is; otherwise the
@@ -162,8 +189,14 @@ func (c *Client) Index(ctx context.Context, store *Store, force bool) (*Index, e
 		}
 		return ParseIndex(data)
 	}
+	// Parse before caching: a malformed listing is never stored, so it cannot
+	// poison every read until a successful refetch.
+	idx, err := ParseIndex(body)
+	if err != nil {
+		return nil, err
+	}
 	if err := store.PutCachedIndex(ctx, body, newETag, c.now()); err != nil {
 		return nil, err
 	}
-	return ParseIndex(body)
+	return idx, nil
 }

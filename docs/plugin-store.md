@@ -54,12 +54,18 @@ downloads and installs live in `store_download.go`.
 
 - `POST /api/store/download` with `{"id", "version"}` fetches the zip,
   verifies its size and SHA-256 against the listing entry (`ErrIntegrity`
-  keeps nothing on mismatch), reviews it and holds it under a token.
+  keeps nothing on mismatch), checks that the package inside declares the
+  same id and version the entry names, reviews it and holds it under a
+  token. Cached packages are re-verified on every serve, not trusted by
+  their recorded hash alone.
 - `POST /api/store/install/{token}` re-reviews and installs the plugin as
   official (`plugins.InstallRegistry`), moving instances whose approval
-  still applies.
+  still applies. The store must still be active: a token issued while the
+  store was on stops installing when the store is turned off or the terms
+  move on, and works again if re-enabled within the token's lifetime.
 - Downloaded zips are cached per id and version (`plugin_store_packages`,
-  migration v96), so reinstalls work offline. `GET /api/plugins` flags
+  migration v96), so reinstalls work offline; the cache keeps the newest
+  16 packages and evicts older ones. `GET /api/plugins` flags
   plugins with a cached package (`store_package`).
 - Removal split: `DELETE /api/plugins/{id}` uninstalls and keeps the cached
   package; `DELETE /api/plugins/{id}?purge=1` also deletes it, so
