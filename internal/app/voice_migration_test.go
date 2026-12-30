@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"falco/internal/bundled"
@@ -46,6 +47,46 @@ func newMigrationFixture(t *testing.T) (*plugins.Store, *bundled.Catalog, *voice
 	return st, cat, voice.NewPrefsStore(db), filepath.Join(dir, "voice"), db
 }
 
+// retiredSource builds a minimal installable source for a retired voice
+// plugin id, so the migration tests do not depend on the retired plugins'
+// removed sources. The migration only checks that the plugin is installed.
+func retiredSource(id, kind string) string {
+	sum := strings.Repeat("0123456789abcdef", 4)
+	voices := ""
+	if kind == "tts" {
+		voices = "  voices:\n    - { id: one, label: One, gender: female, language: en-US }\n"
+	}
+	return `/*
+---
+id: ` + id + `
+name: Retired
+version: 1.0.0
+adapter: voice
+purpose: Test fixture.
+author: Maker
+published: "2026-01-01"
+licence: MIT
+permissions:
+  helpers: [log]
+voice:
+  kind: ` + kind + `
+  runtime: browser
+  version: 1.0.0
+` + voices + `  module: { sha256: ` + sum + `, size: 1 }
+  requirements: { webgpu: none, wasm_threads: false, min_memory_mb: 512 }
+  sources:
+    - id: main
+      base_url: https://models.example.com/x/
+      licence: MIT
+      version: "1"
+      files:
+        - { path: m.bin, sha256: ` + sum + `, size: 1 }
+---
+*/
+export default {};
+`
+}
+
 // writeCache plants a fake downloaded model file in the old cache layout.
 func writeCache(t *testing.T, root, plugin, version, rel, content string) string {
 	t.Helper()
@@ -69,8 +110,8 @@ func TestMigrateVoicePlugins(t *testing.T) {
 
 	// An existing user with two retired plugins installed, choices saved and
 	// models downloaded.
-	for _, src := range []string{bundled.TTSKokoro, bundled.STTMoonshine} {
-		if _, err := st.InstallBuiltInFiles(ctx, src, nil); err != nil {
+	for _, m := range []struct{ id, kind string }{{"tts-kokoro", "tts"}, {"stt-moonshine", "stt"}} {
+		if _, err := st.InstallBuiltInFiles(ctx, retiredSource(m.id, m.kind), nil); err != nil {
 			t.Fatalf("install retired plugin: %v", err)
 		}
 	}
@@ -165,7 +206,7 @@ func TestMigrateVoicePlugins(t *testing.T) {
 func TestMigrateVoicePluginsKeepsExistingTarget(t *testing.T) {
 	ctx := context.Background()
 	st, cat, prefs, root, _ := newMigrationFixture(t)
-	if _, err := st.InstallBuiltInFiles(ctx, bundled.TTSHeart, nil); err != nil {
+	if _, err := st.InstallBuiltInFiles(ctx, retiredSource("tts-heart", "tts"), nil); err != nil {
 		t.Fatal(err)
 	}
 	writeCache(t, root, "tts-heart", "1.0.0", "models/v2g.pdn", "old-voice")

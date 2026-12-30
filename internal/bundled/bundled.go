@@ -140,28 +140,6 @@ var SMTP string
 //go:embed imap.js
 var IMAP string
 
-// STTWhisper is the bundled speech-to-text voice plugin (runs in the browser).
-//
-//go:embed stt-whisper.js
-var STTWhisper string
-
-// TTSKokoro is the bundled text-to-speech voice plugin (runs in the browser).
-//
-//go:embed tts-kokoro.js
-var TTSKokoro string
-
-// STTMoonshine is a second speech-to-text voice plugin, built for fast live
-// speech (runs in the browser; it shares the Whisper plugin's module).
-//
-//go:embed stt-moonshine.js
-var STTMoonshine string
-
-// TTSHeart is a second text-to-speech voice plugin: a tiny, very fast model
-// (runs in the browser).
-//
-//go:embed tts-heart.js
-var TTSHeart string
-
 // TTSLocal is the bundled multi-engine text-to-speech voice plugin: the
 // Kokoro and Heart engines inside one plugin (runs in the browser).
 //
@@ -177,12 +155,6 @@ var STTLocal string
 // The browser modules of the voice plugins. The host serves them only if
 // they match the hash in the plugin's metadata.
 var (
-	//go:embed whisper-module.js
-	sttWhisperModule []byte
-	//go:embed kokoro-module.js
-	ttsKokoroModule []byte
-	//go:embed heart-module.js
-	ttsHeartModule []byte
 	//go:embed module-kokoro.js
 	ttsLocalKokoroModule []byte
 	//go:embed module-heart.js

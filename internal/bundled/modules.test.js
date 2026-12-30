@@ -38,7 +38,7 @@ function cacheUse(self) {
 
 (async () => {
   const base = "/voice/model/tts-test-1/";
-  const k = load("kokoro-module.js", async (u) => {
+  const k = load("module-kokoro.js", async (u) => {
     check(u === base + "kokoro.web.js", "kokoro runtime comes from the plugin folder");
     const use = cacheUse(k.self);
     return {
@@ -59,7 +59,7 @@ function cacheUse(self) {
   await k.self.fetch("https://evil.example/x").catch(() => { blocked = true; });
   check(blocked, "other addresses are blocked");
 
-  const w = load("whisper-module.js", async () => {
+  const w = load("module-whisper.js", async () => {
     const env = { backends: { onnx: { wasm: {} } }, useBrowserCache: true };
     return {
       env,
@@ -126,7 +126,7 @@ function cacheUse(self) {
 
   // Heart streams pieces, and spells out a word the dictionary cannot say.
   const spoken = [];
-  const h = load("heart-module.js", async (u) => {
+  const h = load("module-heart.js", async (u) => {
     check(u === "/voice/model/tts-heart-1/paradee.mjs", "heart engine comes from the plugin folder");
     return {
       loadParadee: async (o) => {
