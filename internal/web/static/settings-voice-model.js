@@ -21,14 +21,15 @@ function voiceOverrideKey(pluginID, engineID, sourceID) {
 
 // modelStates flattens the download states of an overview reply to one entry
 // per model: a flat plugin contributes its own status, a multi-engine plugin
-// one entry per engine, named with the engine's label.
+// one entry per engine, named with the engine's label. Each entry also carries
+// its plugin (and engine, for one) so a table can render a row per model.
 function modelStates(d) {
   const out = [];
   for (const p of d.plugins) {
     if (p.engines && p.engines.length) {
-      for (const e of p.engines) out.push({ key: p.id + "/" + e.id, name: p.name + " · " + e.label, status: e.status });
+      for (const e of p.engines) out.push({ key: p.id + "/" + e.id, name: p.name + " · " + e.label, status: e.status, plugin: p, engine: e });
     } else {
-      out.push({ key: p.id, name: p.name, status: p.status });
+      out.push({ key: p.id, name: p.name, status: p.status, plugin: p, engine: null });
     }
   }
   return out;

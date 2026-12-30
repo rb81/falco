@@ -1,8 +1,11 @@
 // Node test that draws the chat screen in jsdom from a fake event stream and
 // checks the buttons under a finished reply: Copy, Read aloud and Try again
-// appear on the closing reply of a turn, and only there. It needs the jsdom
-// package; without it the test prints "skipped" and passes. Point FALCO_JSDOM
-// at a folder that has jsdom in its node_modules to run it.
+// appear on the closing reply of a turn, and only there. It also checks the
+// microphone button: it shows while voice mode is on and a listening model is
+// ready, and hides when voice mode is off or no listening model is ready,
+// while read-aloud stays either way. It needs the jsdom package; without it
+// the test prints "skipped" and passes. Point FALCO_JSDOM at a folder that has
+// jsdom in its node_modules to run it.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -67,7 +70,8 @@ const messages = [
 ];
 w.fetch = async () => sse([["title", "Reviewed reminder"], ["messages", messages], ["status", { state: "idle", outcome: "done" }]]);
 w.api = async (method, p) => {
-  if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: {}, plugins: [] } };
+  if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: { enabled: true, stt_plugin: "s1" },
+    plugins: [{ id: "s1", kind: "stt", status: { state: "ready" }, module_ok: true }] } };
   return { ok: true, status: 200, data: p.includes("/artifacts") ? media : {} };
 };
 
@@ -141,10 +145,11 @@ w.api = async (method, p) => {
   check(continuationCalls.some(([, p, body]) => p === "/api/conversations/c1/continue" && !body) &&
     !continuationCalls.some(([, p]) => p.endsWith("/messages")), "Continue uses the dedicated action, not the composer");
   check(draft.value === "Keep this draft", "Continue does not consume the composer draft");
-  // The microphone button shows while voice mode is not off, and hides when
-  // Settings, Voice turns it off; read-aloud stays either way.
+  // The microphone button shows while voice mode is on and a listening model
+  // is ready, and hides when Settings, Voice turns it off or no listening
+  // model is ready; read-aloud stays either way.
   const mic0 = root.querySelector(".voice-toggle");
-  check(mic0 && !mic0.hidden, "microphone shows while voice mode is not off");
+  check(mic0 && !mic0.hidden, "microphone shows while voice mode is on and a listening model is ready");
   w.api = async (method, p) => {
     if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: { enabled: false }, plugins: [] } };
     return { ok: true, status: 200, data: p.includes("/artifacts") ? media : {} };
@@ -158,6 +163,22 @@ w.api = async (method, p) => {
   check([...root2.querySelectorAll(".msg-assistant .actions button")].some((b) => b.getAttribute("aria-label") === "Read aloud"), "read-aloud stays when voice mode is off");
   if (typeof stop2 === "function") stop2();
   root2.remove();
+  // Voice mode on but no listening model ready: the button stays hidden
+  // rather than leading to a refusal.
+  w.api = async (method, p) => {
+    if (p === "/api/voice") return { ok: true, status: 200, data: { available: true, prefs: { enabled: true, stt_plugin: "s1" },
+      plugins: [{ id: "s1", kind: "stt", status: { state: "none" }, module_ok: true }] } };
+    return { ok: true, status: 200, data: p.includes("/artifacts") ? media : {} };
+  };
+  const root3 = w.document.createElement("div");
+  w.document.body.append(root3);
+  const stop3 = await w.chatView(root3, "c1");
+  await tick(200);
+  const mic3 = root3.querySelector(".voice-toggle");
+  check(mic3 && mic3.hidden === true, "microphone hides while no listening model is ready");
+  check([...root3.querySelectorAll(".msg-assistant .actions button")].some((b) => b.getAttribute("aria-label") === "Read aloud"), "read-aloud stays while no listening model is ready");
+  if (typeof stop3 === "function") stop3();
+  root3.remove();
   if (typeof stop === "function") stop();
   console.log("chat.test.js: " + n + " checks passed");
   process.exit(0);

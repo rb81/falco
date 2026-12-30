@@ -34,12 +34,19 @@ function voiceUI(env) {
   const bar = h("div", { class: "voice-bar", role: "group", "aria-label": "Voice controls", hidden: true },
     h("div", { class: "voice-state" }, light, status, wave.el), quiet, talk);
   const toggle = iconButton("mic", "Talk instead of typing", () => (on ? leave() : enter()), "voice-toggle");
-  // The microphone shows only while voice mode is on in Settings, Voice. The
-  // per-message read-aloud buttons are not affected: they stay while a speaking
-  // voice is configured. The check is async, so the button shows until the
-  // answer arrives; enter() checks again before starting.
+  // The microphone shows only while voice mode is on in Settings, Voice and
+  // the chosen listening model is ready to use — downloaded (or set up, for an
+  // online voice) with its module intact. Without one the button would only
+  // lead to a refusal, so it stays hidden; the per-message read-aloud buttons
+  // are not affected. The check is async, so the button shows until the answer
+  // arrives; enter() checks again before starting.
   api("GET", "/api/voice").then((r) => {
-    if (r.ok && r.data.prefs && r.data.prefs.enabled === false) toggle.hidden = true;
+    if (!r.ok) return;
+    if (!r.data.available) { toggle.hidden = true; return; }
+    const prefs = r.data.prefs || {};
+    const stt = (r.data.plugins || []).find((p) => p.id === prefs.stt_plugin);
+    const ready = !!stt && !!stt.status && stt.status.state === "ready" && !!stt.module_ok;
+    if (prefs.enabled === false || !ready) toggle.hidden = true;
   });
 
   const LABELS = {
@@ -78,7 +85,9 @@ function voiceUI(env) {
     const byId = (id) => r.data.plugins.find((p) => p.id === id);
     const stt = byId(r.data.prefs.stt_plugin);
     const tts = byId(r.data.prefs.tts_plugin);
-    if (!stt || stt.status.state !== "ready" || !stt.module_ok) { env.problem("Choose and download a speech recognition model first: Settings, Voice."); return; }
+    if (!stt) { env.problem("Choose a listening model in Settings, Voice first."); return; }
+    if (!enginePicked(stt)) { env.problem("Pick a listening engine in Settings, Voice first."); return; }
+    if (stt.status.state !== "ready" || !stt.module_ok) { env.problem("Download the listening model on its page in Settings, Voice first."); return; }
     cfg = { prefs: r.data.prefs, stt, tts: tts && tts.status.state === "ready" && tts.module_ok ? tts : null };
     on = true;
     sessionStorage.setItem("falco.voice", "1");
@@ -99,7 +108,7 @@ function voiceUI(env) {
     }
     if (!on) return;
     setPhase(env.running() ? "thinking" : "idle");
-    if (!cfg.tts) env.setHint("No voice is ready, so replies are shown but not spoken. Choose and download one in Settings, Voice.");
+    if (!cfg.tts) env.setHint("No speaking voice is ready, so replies are shown but not spoken. Set one up in Settings, Voice.");
     announce("Voice mode on.");
   }
 

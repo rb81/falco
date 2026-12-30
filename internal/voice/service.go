@@ -94,7 +94,11 @@ type PluginInfo struct {
 	Remote *RemoteInfo `json:"remote"`
 	// Engines lists the models of a multi-engine plugin, each with its own
 	// download state. Flat plugins leave it nil; the top-level fields then
-	// describe the selected engine, so older pages keep working.
+	// describe the selected engine, so older pages keep working. When no
+	// engine is saved (Engine is empty), the top-level status fields stay at
+	// their zero values on purpose: there is no selected engine to describe,
+	// and voice work refuses until one is picked. Readers must check Engine
+	// (or use Engines) rather than render the zero Status as a download state.
 	Engines []EngineInfo `json:"engines,omitempty"`
 	// Engine is the selected engine's id of a multi-engine plugin, so the
 	// settings page can preselect it. Flat plugins leave it empty.

@@ -1,8 +1,10 @@
-// Falco web UI: the browser side of voice. This file has three small parts: a
-// sandboxed frame for a voice plugin (voiceFrame) and a microphone recorder that returns 16 kHz mono samples
-// (startRecording). Models run inside the frame, which has an opaque origin
-// and talks to the page only through the checked messages of voice-protocol.js.
-// Audio never goes to a server. See docs/voice.md.
+// Falco web UI: the browser side of voice. This file holds the parts every
+// voice surface shares: a sandboxed frame for a voice plugin (voiceFrame), a
+// microphone recorder that returns 16 kHz mono samples (startRecording), and
+// small helpers that read the /api/voice overview reply (enginePicked).
+// Models run inside the frame, which has an opaque origin and talks to the
+// page only through the checked messages of voice-protocol.js. Audio never
+// goes to a server. See docs/voice.md.
 "use strict";
 
 const VOICE_TIMEOUT = { init: 600000, speak: 60000, transcribe: 120000, hello: 15000 };
@@ -10,6 +12,16 @@ const VOICE_MAX_RECORD_MS = 60000;
 const VOICE_HANGOVER_MS = 1500; // quiet this long after speech ends the recording
 const VOICE_NO_SPEECH_MS = 10000; // nothing heard this long ends the recording
 const voiceFrames = new Map(); // plugin id -> voiceFrame, kept while the page is open
+
+// enginePicked says whether a plugin of the /api/voice overview has an engine
+// chosen. A multi-engine plugin without a saved engine has no top-level
+// download state of its own — the overview leaves it empty — and voice work
+// refuses until one is picked in Settings, Voice, so no surface may render
+// that empty state as "Not downloaded". Flat plugins and remote voices count
+// as picked.
+function enginePicked(p) {
+  return !(p.engines && p.engines.length) || !!p.engine;
+}
 
 // voiceFrame returns the (cached) sandboxed frame of a voice plugin. The frame
 // is loaded from the host page of that plugin; sandbox "allow-scripts" without

@@ -15,15 +15,23 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
    working), the listening and speaking model choices with a status line under
    each, the voice, the speed and the reply depth. **Try voice** speaks a
    sample, **Speed test** times the chosen models, and **Save changes** saves
-   the choices (the switch saves as soon as it moves). When the chosen model is
-   a multi-engine plugin, an **Engine** choice appears under it with human
-   labels and a one-line tradeoff each (quality, speed, download size); picking
-   one saves at once, because the engine lives in the plugin's instance, and
-   the voice list follows the engine — a voice the new engine does not offer is
-   cleared. Until an engine is picked, voice work refuses with a message
-   pointing at this choice rather than silently using the first engine.
-2. The **Models & services** table lists every registered voice plugin with its
-   type, download state, size and source. A row opens the model's own page
+   the choices (the switch saves as soon as it moves). When no plugin of a
+   kind is installed, that kind's section shows a pointer to the Plugins page
+   instead of config controls that cannot work, and **Try voice** hides
+   without a speaking plugin. When the chosen model is a multi-engine plugin,
+   an **Engine** choice appears under it with human labels and a one-line
+   tradeoff each (quality, speed, download size); until one is saved it shows
+   a "Pick an engine…" placeholder rather than preselecting an engine, and
+   picking one saves at once, because the engine lives in the plugin's
+   instance, and the voice list follows the engine — a voice the new engine
+   does not offer is cleared. Until an engine is picked, voice work refuses
+   with a message pointing at this choice rather than silently using the
+   first engine, and the model's status line says "No engine picked" instead
+   of rendering the empty state as a download state.
+2. The **Models & services** table lists every registered voice model with its
+   type, download state, size and source — a multi-engine plugin gets one row
+   per engine, so each engine's own download state is visible without opening
+   its page. A row opens the model's own page
    (`#/settings/voice/<id>`), which shows its facts and, for a local model, the
    sources its files come from: the hosts to approve, optional mirror addresses,
    and the download, cancel and delete actions. A multi-engine plugin's page
@@ -32,7 +40,10 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
    after the hosts are approved on that page, checked against pinned hashes and
    kept on disk; downloads wait in a queue and run one at a time. An online
    voice's page instead states what is sent, takes the key and the agreement.
-3. In a chat, press the microphone button (shown while voice mode is on). The
+3. In a chat, press the microphone button (shown while voice mode is on and
+   the chosen listening model is ready — picked, downloaded and with its
+   module intact; without one the button stays hidden rather than leading to
+   a refusal). The
    text box is replaced by voice controls. Hold **Talk** (or press Space once to start and again to stop),
    speak, release. The state shows *loading, listening, transcribing, thinking,
    speaking*. Listening ends when you release (or press again), after about 1.5 s of quiet once you have spoken, after 10 s with no speech, or after one minute. While you hold the button, quiet never ends it. **Stop speaking** cancels audio; the keyboard icon beside the buttons returns to text. The controls replace the text box inside the same composer box. Animated bars
@@ -93,7 +104,8 @@ retried once without it and not asked again until restart. It is stored in
 The **Voice mode** switch is stored separately in `voice_mode` (schema 79): one
 row, on or off. It is off on a fresh install and turns on for an upgrading user
 who already saved a listening model. The microphone button in a chat shows only
-while it is on; read-aloud and the settings themselves do not depend on it.
+while it is on and a listening model is ready to use; read-aloud and the
+settings themselves do not depend on it.
 
 The speech recognition plugin that declares `recommended: true` is offered as
 the default only **before the first save**: once any choice is saved, a saved

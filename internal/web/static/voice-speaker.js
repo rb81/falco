@@ -140,7 +140,9 @@ const Speaker = (() => {
     const r = await api("GET", "/api/voice");
     if (!r.ok || !r.data.available) return fail("Voice is not available in this build.");
     const p = r.data.plugins.find((x) => x.id === r.data.prefs.tts_plugin);
-    if (!p || p.status.state !== "ready" || !p.module_ok) return fail(p && p.remote ? "Finish setting up the online voice first: Settings, Voice." : "Choose and download a voice first: Settings, Voice.");
+    if (!p) return fail("Choose a speaking voice in Settings, Voice first.");
+    if (!enginePicked(p)) return fail("Pick a speaking engine in Settings, Voice first.");
+    if (p.status.state !== "ready" || !p.module_ok) return fail(p.remote ? "Finish setting up the online voice first: Settings, Voice." : "Download the voice on its page in Settings, Voice first.");
     try { await use(p, r.data.prefs); } catch (e) { return fail("Could not load the voice: " + e.message); }
     return "";
   }

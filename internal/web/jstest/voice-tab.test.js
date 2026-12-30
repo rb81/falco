@@ -1,11 +1,13 @@
 // Node test that renders the Voice settings tab in jsdom with sample data in
 // every download state (not downloaded, queued, downloading, partial, ready,
 // failed, online), checks the Voice settings card (switch, model choices,
-// status lines, save bar), the Models & services table and its in-place
-// polling, the switch's own save, the empty state and the account-voice
-// search. It needs the jsdom package; without it the test prints "skipped" and
-// passes. Point FALCO_JSDOM at a folder that has jsdom in its node_modules to
-// run it.
+// status lines, save bar), the Models & services table with one row per engine
+// and its in-place polling, the switch's own save, the empty state, the
+// account-voice search, the kind gaps when no plugin of a kind is installed,
+// and a multi-engine plugin with no engine saved (the "No engine picked"
+// state, the picker's placeholder and the per-engine table rows). It needs the
+// jsdom package; without it the test prints "skipped" and passes. Point
+// FALCO_JSDOM at a folder that has jsdom in its node_modules to run it.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -135,7 +137,12 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   check(/No voice models yet/.test(text(empty)), "empty state names the gap");
   const plug = empty.querySelector('a[href="#/settings/plugins"]');
   check(plug && /Open Plugins/.test(text(plug)), "empty state links to Plugins");
-  check(empty.querySelector('form[aria-label="Voice settings"]') !== null, "card still renders without models");
+  const eform = empty.querySelector('form[aria-label="Voice settings"]');
+  check(eform !== null, "card still renders without models");
+  check(!eform.querySelector('button[aria-label="Listening model"]') && !eform.querySelector('button[aria-label="Speaking model"]'),
+    "no model choices show without any plugin");
+  check(/No listening model is installed/.test(text(eform)) && /No speaking model is installed/.test(text(eform)),
+    "both kind gaps are explained with a pointer to Plugins");
 
   // An online voice is a row like any other, with its own state words.
   const online = Object.assign(plugin("t-net", "tts", { state: "setup", total: 0 }), { runtime: "remote", sources: [], requirements: {},
@@ -144,6 +151,8 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   data = sample([online]);
   const net = w.document.createElement("div");
   await w.voiceTab(net);
+  check(!net.querySelector('button[aria-label="Listening model"]'), "no listening choice shows without a listening plugin");
+  check(/No listening model is installed/.test(text(net)), "the listening gap is explained with a pointer to Plugins");
   const netRow = net.querySelector("tbody tr");
   check(/Needs setup/.test(text(netRow)) && /Online/.test(text(netRow)), "online row shows needs setup and online source");
   check(!/Download/.test(text(netRow)), "online row offers no download size");
@@ -181,7 +190,8 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   // Polling a local download updates the table in place without rebuilding the
   // card, so an unsaved choice survives the poll.
   const localDown = plugin("s-dl", "stt", { state: "downloading", done: 10 * MB, speed: 1 * MB, file: "a.bin" });
-  let pollData = sample([localDown]);
+  const pollTTS = plugin("t-poll", "tts", { state: "ready", done: 100 * MB, files_done: 2 });
+  let pollData = sample([localDown, pollTTS]);
   w.api = async (method, p, body) => {
     if (method === "GET" && p === "/api/voice") return { ok: true, status: 200, data: pollData };
     if (method === "PUT" && p === "/api/voice") { pollData = Object.assign({}, pollData, { prefs: Object.assign({}, pollData.prefs, body) }); return { ok: true, status: 200, data: pollData }; }
@@ -193,7 +203,7 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   const speedInput = pollBox.querySelector('input[type="number"]');
   speedInput.value = "1.5";
   speedInput.dispatchEvent(new w.Event("input", { bubbles: true }));
-  pollData = sample([Object.assign({}, localDown, { status: { state: "downloading", done: 60 * MB, total: 100 * MB, speed: 5 * MB, file: "b.bin" } })]);
+  pollData = sample([Object.assign({}, localDown, { status: { state: "downloading", done: 60 * MB, total: 100 * MB, speed: 5 * MB, file: "b.bin" } }), pollTTS]);
   await new Promise((r) => setTimeout(r, 1650));
   check(/Downloading 60%/.test(text(pollBox.querySelector("table"))), "table updates in place while downloading");
   check(pollBox.querySelector('input[type="number"]') === speedInput && speedInput.value === "1.5", "unsaved choice survives polling");
@@ -207,6 +217,7 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
     status: { state: "ready", done: 100 * MB, total: 100 * MB, files: 2, files_done: 2 } });
   const ea = eng("a", "Alpha", "Best sound", [{ id: "v-a", label: "Voice a", language: "en-US" }]);
   const eb = eng("b", "Beta", "Quick start", [{ id: "v-b", label: "Voice b", language: "en-US" }]);
+  eb.status = { state: "none", done: 0, total: 40 * MB, files: 2, files_done: 0 };
   const multiPlugin = { id: "t-multi", name: "Model t-multi", purpose: "Purpose of t-multi.", kind: "tts", runtime: "browser",
     version: ea.version, voices: ea.voices, requirements: ea.requirements, sources: src, module_ok: true,
     status: ea.status, engine: "a", engines: [ea, eb] };
@@ -240,7 +251,10 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   check(sttEngBtn !== null && sttEngBtn.closest(".field").hidden, "a flat plugin shows no engine picker");
   const mLines = [...mform.querySelectorAll(".status-line")].map((x) => text(x)).join(" | ");
   check(/Alpha/.test(mLines), "the status line names the selected engine");
-  check(/Alpha/.test(text(mbox.querySelector("tbody tr"))), "the models table names the selected engine");
+  const mRows = [...mbox.querySelectorAll("tbody tr")];
+  check(mRows.length === 3, "one row per engine plus the flat plugin: " + mRows.length);
+  check(/Alpha/.test(text(mRows[0])) && /Ready/.test(text(mRows[0])), "the first engine's row shows its own ready state: " + text(mRows[0]));
+  check(/Beta/.test(text(mRows[1])) && /Not downloaded/.test(text(mRows[1])), "the second engine's row shows its own state: " + text(mRows[1]));
   engBtn.click();
   const optsM = [...mform.querySelectorAll('[role="option"]')];
   check(optsM.length === 2 && /Alpha/.test(text(optsM[0])) && /Best sound/.test(text(optsM[0])) && /Beta/.test(text(optsM[1])) && /Quick start/.test(text(optsM[1])),
@@ -257,6 +271,62 @@ const toasts = () => [...w.document.querySelectorAll(".toast")].map((t) => text(
   const mSave = [...mform.querySelectorAll("button")].find((b) => b.textContent === "Save changes");
   check(mSave && mSave.hidden === false, "Save changes offers to save the new engine's voice");
   mbox.remove();
+
+  // A multi-engine plugin with no engine saved: the overview leaves its
+  // top-level state empty, and the page must say "No engine picked" rather
+  // than render that empty state as "Not downloaded" — while the table still
+  // shows each engine's own download state.
+  const neA = eng("a", "Alpha", "Best sound", []);
+  const neB = eng("b", "Beta", "Quick start", []);
+  neB.status = { state: "none", done: 0, total: 40 * MB, files: 2, files_done: 0 };
+  const noEngPlugin = { id: "s-multi", name: "Model s-multi", purpose: "Purpose.", kind: "stt", runtime: "browser",
+    version: "", voices: [], requirements: {}, sources: src, module_ok: false,
+    status: { state: "", done: 0, total: 0, files: 0, files_done: 0 }, engine: "", engines: [neA, neB] };
+  data = sample([noEngPlugin], { stt_plugin: "s-multi", tts_plugin: "", enabled: true });
+  w.api = async (method, p, body) => {
+    calls.push(method + " " + p + (body ? " " + JSON.stringify(body) : ""));
+    if (method === "GET" && p === "/api/voice") return { ok: true, status: 200, data };
+    if (method === "PUT" && p === "/api/voice/plugins/s-multi/engine") {
+      const pl = data.plugins[0];
+      const e = pl.engines.find((x) => x.id === body.engine);
+      pl.engine = e.id;
+      Object.assign(pl, { status: e.status, module_ok: e.module_ok, voices: e.voices });
+      return { ok: true, status: 200, data };
+    }
+    return { ok: true, status: 200, data: {} };
+  };
+  const nbox = w.document.createElement("div");
+  await w.voiceTab(nbox);
+  await tick();
+  const nform = nbox.querySelector('form[aria-label="Voice settings"]');
+  const nLines = [...nform.querySelectorAll(".status-line")].map((x) => text(x)).join(" | ");
+  check(/No engine picked/.test(nLines) && !/Not downloaded/.test(nLines), "status line says no engine is picked, not 'not downloaded': " + nLines);
+  check(/Pick an engine under the model choice/.test(nLines), "the status line points at the engine choice");
+  const nEngBtn = nform.querySelector('button[aria-label="Listening engine"]');
+  check(nEngBtn && /Pick an engine…/.test(text(nEngBtn)), "the engine picker shows a placeholder until one is saved");
+  const nRows = [...nbox.querySelectorAll("tbody tr")];
+  check(nRows.length === 2 && /Alpha/.test(text(nRows[0])) && /Ready/.test(text(nRows[0]))
+    && /Beta/.test(text(nRows[1])) && /Not downloaded/.test(text(nRows[1])),
+    "the table shows each engine's own state despite no engine being picked: " + nRows.map((r) => text(r)).join(" | "));
+  // No speaking plugin is installed either: the speaking config gives way to
+  // a pointer to Plugins, and Try voice hides.
+  check(!nform.querySelector('button[aria-label="Speaking model"]') && !nform.querySelector('button[aria-label="Voice"]'),
+    "no speaking config shows without a speaking plugin");
+  check(/No speaking model is installed/.test(text(nform)), "the speaking gap is explained");
+  check(![...nform.querySelectorAll("button")].some((b) => b.textContent === "Try voice"), "Try voice hides without a speaking plugin");
+  // Picking an engine from the placeholder saves it at once.
+  calls.length = 0;
+  nEngBtn.click();
+  const nOpts = [...nform.querySelectorAll('[role="option"]')];
+  check(nOpts.length === 3 && /Pick an engine…/.test(text(nOpts[0])), "the unsaved picker offers the placeholder plus the engines");
+  nOpts[2].dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+  await tick();
+  await tick();
+  check(calls.some((c) => c === 'PUT /api/voice/plugins/s-multi/engine {"engine":"b"}'), "picking an engine from the placeholder saves it: " + calls.join("; "));
+  check(/Beta/.test(text(nEngBtn)), "the picker shows the saved engine");
+  const nLines2 = [...nform.querySelectorAll(".status-line")].map((x) => text(x)).join(" | ");
+  check(/Beta/.test(nLines2) && /Not downloaded/.test(nLines2), "the status line follows the saved engine's own state: " + nLines2);
+  nbox.remove();
 
   console.log("voice-tab.test.js: " + n + " checks passed");
   process.exit(0);
