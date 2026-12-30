@@ -53,13 +53,13 @@ func frameHeaders(w http.ResponseWriter) {
 }
 
 // voiceHost serves the sandboxed frame's page for an installed voice plugin.
-// For a multi-engine plugin the page names the selected engine three times,
-// all derived from one resolution: an engine script that sets the global the
-// module reads to build its model addresses, and the engine-explicit module
-// URL, so the page, the global and the module bytes always agree on the
-// engine even if the setting changes between requests. Flat plugins get
-// neither, exactly as before. Both extra scripts are external files because
-// the frame's CSP allows scripts from 'self' only.
+// For a multi-engine plugin the page names the selected engine twice, both
+// derived from one resolution: an engine script that sets the global the frame
+// runtime reads to address the engine's files and module, and the
+// engine-explicit module URL, so the page, the global and the module bytes
+// always agree on the engine even if the setting changes between requests.
+// Flat plugins get neither, exactly as before. Both extra scripts are external
+// files because the frame's CSP allows scripts from 'self' only.
 func (s *Server) voiceHost(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("plugin")
 	p, err := s.d.Voice.Client.Plugin(r.Context(), id, "")
@@ -88,7 +88,7 @@ func (s *Server) voiceHost(w http.ResponseWriter, r *http.Request) {
 		extraScripts+`<script src="%s"></script></head><body></body></html>`, moduleURL)
 }
 
-// voiceEngineScript serves the one-line script that tells the frame's module
+// voiceEngineScript serves the one-line script that tells the frame runtime
 // which engine the page was generated for. The engine comes from the URL (the
 // host page resolved it once), so the script never re-resolves and cannot
 // disagree with the page that included it.

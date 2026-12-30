@@ -2,7 +2,9 @@
 // instead of the real libraries. The stubs fail the way the real runtime does
 // when the Cache API is missing, and the Whisper stub also fails when its
 // browser cache is left on. It also checks that the Kokoro module answers the
-// runtime's model requests locally and blocks every other address.
+// runtime's model requests locally and blocks every other address, and that
+// the multi-engine modules address the engine's folder the frame runtime put
+// in base.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -71,6 +73,56 @@ function cacheUse(self) {
   check(w.mod.kind === "stt", "whisper registers as stt");
   await w.mod.init({ base: "/voice/model/stt-test/", progress: () => {} });
   check(await w.mod.transcribe({ audio: new Float32Array(10) }) === "hello", "whisper transcribes");
+
+  // The local STT plugin's shared module names every folder below
+  // /voice/model/ as the model id, so a multi-engine plugin's runtime asks
+  // for the selected engine's files under the engine's folder.
+  const sttModels = [];
+  const sttEnvs = [];
+  const wl = load("module-whisper.js", async () => {
+    const env = { backends: { onnx: { wasm: {} } }, useBrowserCache: true };
+    return {
+      env,
+      pipeline: async (task, model) => {
+        if (env.useBrowserCache) throw new Error("the browser cache was left on");
+        await cacheUse(wl.self)();
+        sttModels.push(model);
+        sttEnvs.push(env);
+        return async () => ({ text: "hello" });
+      },
+    };
+  });
+  check(wl.mod.kind === "stt", "local stt module registers as stt");
+  await wl.mod.init({ base: "/voice/model/stt-local/moonshine/", progress: () => {} });
+  check(sttModels[0] === "stt-local/moonshine", "engine model id names the plugin and engine folders");
+  check(sttEnvs[0].localModelPath === "https://falco.test/voice/model/", "model files stay under /voice/model/");
+  check(await wl.mod.transcribe({ audio: new Float32Array(10) }) === "hello", "local stt module transcribes");
+
+  // The local TTS plugin's engine modules take the engine's folder from base
+  // and need no engine logic of their own.
+  const ke = load("module-kokoro.js", async (u) => {
+    check(u === "/voice/model/tts-local/kokoro/kokoro.web.js", "kokoro engine runtime comes from the engine folder");
+    const use = cacheUse(ke.self);
+    return {
+      env: {},
+      KokoroTTS: { from_pretrained: async () => { await use(); return { generate: async () => ({ audio: [0, 0.5], sampling_rate: 24000 }) }; } },
+    };
+  });
+  await ke.mod.init({ base: "/voice/model/tts-local/kokoro/", progress: () => {} });
+  await ke.self.fetch("https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx");
+  check(ke.fetched.pop() === "/voice/model/tts-local/kokoro/onnx/model_quantized.onnx", "kokoro engine model requests stay in the engine folder");
+
+  const he = load("module-heart.js", async (u) => {
+    check(u === "/voice/model/tts-local/heart/paradee.mjs", "heart engine code comes from the engine folder");
+    return {
+      loadParadee: async (o) => {
+        check(o.base === "/voice/model/tts-local/heart/", "heart model files come from the engine folder");
+        return { sampleRate: 24000, plan: async () => [], stream: async function* () { yield new Float32Array(1); } };
+      },
+    };
+  });
+  await he.mod.init({ base: "/voice/model/tts-local/heart/", progress: () => {} });
+  check(he.mod.kind === "tts", "heart engine module registers as tts");
 
   // Heart streams pieces, and spells out a word the dictionary cannot say.
   const spoken = [];

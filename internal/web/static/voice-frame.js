@@ -14,6 +14,10 @@
 //   init({ base, progress }) -> Promise, // load the model from base (same-origin files)
 //   speak({ text, voice, speed, signal, emit }) -> Promise, // call emit(Float32Array, rate)
 //   transcribe({ audio, rate, signal }) -> Promise<string> }.
+// A multi-engine plugin's host page sets the global FALCO_VOICE_ENGINE to the
+// selected engine; this runtime then appends the engine's folder to base and
+// loads the engine-explicit module address, so a module never reads the global
+// itself and works unchanged in a worker.
 "use strict";
 
 const FalcoVoice = (() => {
@@ -54,8 +58,14 @@ const FalcoVoice = (() => {
       let w = null;
       try {
         const id = location.pathname.split("/").pop();
+        // A multi-engine plugin's host page sets FALCO_VOICE_ENGINE; its module
+        // lives at the engine-explicit address, so the worker loads the same
+        // engine's bytes the page named instead of re-resolving the setting.
+        const engine = globalThis.FALCO_VOICE_ENGINE;
+        const modPath = "/voice/module/" + encodeURIComponent(id) +
+          (typeof engine === "string" && engine ? "/" + encodeURIComponent(engine) : "") + ".js";
         const lib = new URL("/voice/lib/worker.js", location.href).href;
-        const modUrl = new URL("/voice/module/" + encodeURIComponent(id) + ".js", location.href).href;
+        const modUrl = new URL(modPath, location.href).href;
         const boot = "importScripts(" + JSON.stringify(lib) + "," + JSON.stringify(modUrl) + ");";
         w = new Worker(URL.createObjectURL(new Blob([boot], { type: "text/javascript" })));
       } catch (e) { resolve(null); return; }
@@ -121,8 +131,15 @@ const FalcoVoice = (() => {
     if (!job) return;
     try {
       // The model gets absolute addresses: a worker started from a blob cannot
-      // resolve paths against the page.
-      await loadModel(new URL(m.base, location.href).href, (stage, done, total) => {
+      // resolve paths against the page. A multi-engine plugin's host page sets
+      // FALCO_VOICE_ENGINE and keeps that engine's model files one folder below
+      // the plugin's, so the engine's segment is appended here, once; it reaches
+      // a worker through the init message like any other base, and the frame's
+      // own copy of the module sees the same address.
+      let base = new URL(m.base, location.href).href;
+      const engine = globalThis.FALCO_VOICE_ENGINE;
+      if (typeof engine === "string" && engine) base += encodeURIComponent(engine) + "/";
+      await loadModel(base, (stage, done, total) => {
         const p = VoiceProtocol.fromFrame({ type: "progress", id: m.id, stage: String(stage).slice(0, 40), done: Number(done) || 0, total: Number(total) || 0 });
         if (p) send(p);
       });

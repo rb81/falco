@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"falco/internal/pluginmeta"
+	"falco/internal/pluginpkg"
 	"falco/internal/plugins"
 	"falco/internal/secrets"
 	"falco/internal/skills"
@@ -276,5 +277,91 @@ func TestSyncKeepsNewerStoreVersion(t *testing.T) {
 	}
 	if _, err := st.GetPlugin(ctx, meta.ID, meta.Version); !errors.Is(err, plugins.ErrNotFound) {
 		t.Fatalf("bundled %s row was installed over the newer store version: %v", meta.Version, err)
+	}
+}
+
+// TestLocalVoicePluginsParseAndMatchPins checks the two multi-engine voice
+// plugin sources before their catalog entries land with the settings UI: the
+// metadata parses, the engines carry the old plugins' voices and sources, the
+// embedded modules match the pins, and the engine setting is a declared enum
+// whose options are exactly the engine ids (seeds and the settings page save
+// it through the normal, schema-checked paths).
+func TestLocalVoicePluginsParseAndMatchPins(t *testing.T) {
+	mods := map[string][]byte{
+		"kokoro":    ttsLocalKokoroModule,
+		"heart":     ttsLocalHeartModule,
+		"moonshine": sttLocalModule,
+		"whisper":   sttLocalModule,
+	}
+	cases := []struct {
+		source      string
+		id          string
+		kind        string
+		engines     []string
+		voices      map[string]int
+		recommended bool
+	}{
+		{TTSLocal, "tts-local", "tts", []string{"kokoro", "heart"}, map[string]int{"kokoro": 5, "heart": 2}, false},
+		{STTLocal, "stt-local", "stt", []string{"moonshine", "whisper"}, map[string]int{}, true},
+	}
+	for _, c := range cases {
+		m, err := pluginmeta.Parse(strings.NewReader(c.source))
+		if err != nil {
+			t.Fatalf("%s: parse: %v", c.id, err)
+		}
+		if m.ID != c.id || m.Voice == nil || m.Voice.Kind != c.kind || m.Voice.Runtime != "browser" {
+			t.Errorf("%s: unexpected metadata: %+v", c.id, m)
+			continue
+		}
+		v := m.Voice
+		if v.EngineSetting != "engine" || len(v.Engines) != len(c.engines) {
+			t.Errorf("%s: engine setting or engines wrong: %+v", c.id, v)
+			continue
+		}
+		if v.Recommended != c.recommended {
+			t.Errorf("%s: recommended = %v, want %v", c.id, v.Recommended, c.recommended)
+		}
+		// The engine setting is declared as an enum of exactly the engine ids.
+		var decl *pluginmeta.Setting
+		for i := range m.Settings {
+			if m.Settings[i].Name == v.EngineSetting {
+				decl = &m.Settings[i]
+			}
+		}
+		if decl == nil || decl.Type != "enum" || strings.Join(decl.Options, ",") != strings.Join(c.engines, ",") {
+			t.Errorf("%s: engine setting not declared as an enum of the engine ids: %+v", c.id, decl)
+		}
+		for i, e := range v.Engines {
+			if e.ID != c.engines[i] {
+				t.Errorf("%s: engine %d is %q, want %q (order matters: the first is the default)", c.id, i, e.ID, c.engines[i])
+			}
+			if e.Label == "" || e.Detail == "" || e.Version == "" {
+				t.Errorf("%s/%s: engine needs a label, detail and version", c.id, e.ID)
+			}
+			if len(e.Voices) != c.voices[e.ID] {
+				t.Errorf("%s/%s: %d voices, want %d", c.id, e.ID, len(e.Voices), c.voices[e.ID])
+			}
+			if len(e.Sources) == 0 {
+				t.Errorf("%s/%s: no sources carried over", c.id, e.ID)
+			}
+			b, ok := mods[e.ID]
+			sum := sha256.Sum256(b)
+			if !ok || int64(len(b)) != e.Module.Size || hex.EncodeToString(sum[:]) != e.Module.SHA256 {
+				t.Errorf("%s/%s: module does not match its pin", c.id, e.ID)
+			}
+		}
+		// The scanner must not block the new sources or their modules.
+		for _, f := range pluginpkg.ScanSource(c.source, false, nil) {
+			if f.Severity == pluginpkg.Block {
+				t.Errorf("%s: %s", c.id, f.Text)
+			}
+		}
+		for id, b := range mods {
+			for _, f := range pluginpkg.ScanSource(string(b), true, nil) {
+				if f.Severity == pluginpkg.Block {
+					t.Errorf("%s module %s: %s", c.id, id, f.Text)
+				}
+			}
+		}
 	}
 }

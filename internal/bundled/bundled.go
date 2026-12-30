@@ -162,6 +162,18 @@ var STTMoonshine string
 //go:embed tts-heart.js
 var TTSHeart string
 
+// TTSLocal is the bundled multi-engine text-to-speech voice plugin: the
+// Kokoro and Heart engines inside one plugin (runs in the browser).
+//
+//go:embed tts-local.js
+var TTSLocal string
+
+// STTLocal is the bundled multi-engine speech-to-text voice plugin: the
+// Moonshine and Whisper engines inside one plugin (runs in the browser).
+//
+//go:embed stt-local.js
+var STTLocal string
+
 // The browser modules of the voice plugins. The host serves them only if
 // they match the hash in the plugin's metadata.
 var (
@@ -171,6 +183,12 @@ var (
 	ttsKokoroModule []byte
 	//go:embed heart-module.js
 	ttsHeartModule []byte
+	//go:embed module-kokoro.js
+	ttsLocalKokoroModule []byte
+	//go:embed module-heart.js
+	ttsLocalHeartModule []byte
+	//go:embed module-whisper.js
+	sttLocalModule []byte
 )
 
 // CalDAVFiles returns the extra files shipped with the CalDAV plugin (its card

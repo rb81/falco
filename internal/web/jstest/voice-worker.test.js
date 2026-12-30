@@ -34,21 +34,25 @@ function makeWorkerClass(moduleSrc, log) {
   };
 }
 
-// newFrame loads the real frame runtime with the given Worker (or none).
-function newFrame(Worker) {
+// newFrame loads the real frame runtime with the given Worker (or none) and
+// the engine global a multi-engine host page would set (or none). It also
+// records the boot blob of every worker the frame starts.
+function newFrame(Worker, engine) {
   const posted = [];
+  const boots = [];
   const parent = { postMessage: (m) => posted.push(m) };
   const listeners = {};
-  class U extends URL { static createObjectURL() { return "blob:test"; } }
+  class U extends URL { static createObjectURL(b) { boots.push(b.p.join("")); return "blob:test"; } }
   const ctx = vm.createContext({
     window: { parent, addEventListener: (t, f) => { listeners[t] = f; } },
     AbortController, console, Float32Array, setTimeout, clearTimeout, URL: U, Blob: class { constructor(p) { this.p = p; } },
     location: { href: "https://falco.test/voice/host/p", pathname: "/voice/host/p" }, Worker,
   });
+  if (engine) ctx.FALCO_VOICE_ENGINE = engine;
   const load = (f, name) => vm.runInContext(read(f) + "\n;" + name, ctx);
   ctx.VoiceProtocol = load("voice-protocol.js", "VoiceProtocol");
   const F = load("voice-frame.js", "FalcoVoice");
-  return { F, posted, msg: (data) => listeners.message({ data, source: parent }) };
+  return { F, posted, boots, msg: (data) => listeners.message({ data, source: parent }) };
 }
 
 const MOD = `FalcoVoice.register({ kind: "tts",
@@ -113,5 +117,26 @@ const MOD = `FalcoVoice.register({ kind: "tts",
   d.msg({ type: "init", id: 1, base: "/voice/model/p/" });
   await tick(50);
   check(dl.length === 1 && d.posted.pop().type === "ready", "falls back when the model fails in the worker");
+
+  // A multi-engine plugin: the host page's engine script set the global, so
+  // the frame appends the engine's folder to the model base and starts the
+  // worker on the engine-explicit module address.
+  const el = [];
+  const e = newFrame(makeWorkerClass(MOD, el), "qa");
+  e.F.register({ kind: "tts", init: async () => { el.push("INLINE"); }, speak: async () => {} });
+  e.msg({ type: "init", id: 1, base: "/voice/model/p/" });
+  await tick(50);
+  check(el[0] === "init https://falco.test/voice/model/p/qa/" && !el.includes("INLINE"), "the worker gets the engine's folder in the model base");
+  check(e.boots.length === 1 && e.boots[0].includes("/voice/module/p/qa.js"), "the worker loads the engine-explicit module address");
+  check(e.posted.pop().type === "ready", "engine init reports ready");
+
+  // The same global with no Worker: the frame's own copy of the module gets
+  // the engine base too.
+  const f2 = newFrame(undefined, "fast");
+  const inl = [];
+  f2.F.register({ kind: "tts", init: async ({ base }) => { inl.push(base); }, speak: async () => {} });
+  f2.msg({ type: "init", id: 1, base: "/voice/model/p/" });
+  await tick(20);
+  check(inl[0] === "https://falco.test/voice/model/p/fast/" && f2.posted.pop().type === "ready", "the frame copy gets the engine base as well");
   console.log("ok " + n + " checks");
 })();

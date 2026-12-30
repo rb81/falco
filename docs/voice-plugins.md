@@ -78,8 +78,10 @@ engine at a time through `POST /api/voice/plugins/{id}/engines/{engine}/download
 `POST .../engines/{engine}/cancel` and `DELETE .../engines/{engine}/files`;
 the plugin-level routes act on the selected engine. The module route serves
 the selected engine's module, so voice mode itself needs no engine
-awareness. Saving preferences validates the chosen voice against the selected
-engine's voices.
+awareness. The host page loads that module from the engine-explicit address
+`/voice/module/{plugin}/{engine}.js` and includes a small script that sets
+the `FALCO_VOICE_ENGINE` global the frame runtime reads. Saving preferences
+validates the chosen voice against the selected engine's voices.
 
 ## Files
 
@@ -106,7 +108,14 @@ FalcoVoice.register({
 ```
 
 The module may run in a Web Worker or in the frame, so use only `self` (never
-`window` or `document`). `base` is an absolute address.
+`window` or `document`). `base` is an absolute address. For a multi-engine
+plugin the frame runtime appends the selected engine's folder to `base`
+before calling `init` — in the frame and in a worker alike — so a module
+addresses its engine's files under `base` and never reads the engine global
+itself. A module shared by several engines (two engines may pin the same
+module) derives what it needs from `base`: the bundled local STT module, for
+example, takes its model id from every folder below `/voice/model/` in
+`base`, which names the plugin's folder and the engine's folder under it.
 
 Rules: use only same-origin URLs under `base` (the CSP blocks the rest); stop
 work when `signal` aborts; do not use storage or cookies (there are none). One
