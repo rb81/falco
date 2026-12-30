@@ -72,6 +72,10 @@ func (s *Server) voiceHost(w http.ResponseWriter, r *http.Request) {
 	moduleURL := "/voice/module/" + id + ".js"
 	if len(p.Meta.Voice.Engines) > 0 {
 		engineID, err = s.d.Voice.Client.SelectedEngine(r.Context(), p)
+		if errors.Is(err, voice.ErrNotConfigured) {
+			http.Error(w, "pick an engine in Settings first", http.StatusConflict)
+			return
+		}
 		if err != nil {
 			http.Error(w, "voice engine unavailable", http.StatusInternalServerError)
 			return

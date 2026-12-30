@@ -94,7 +94,10 @@ When a new version of a plugin is applied, records are brought in line with it:
 removed collections and fields are deleted, a field whose type changed is
 cleared, a `content` field turned into `data` loses its search entries at once,
 and a `data` field turned into `content` is indexed only after the user approves
-the upgrade ("let the agent search notes.body").
+the upgrade ("let the agent search notes.body"). A record whose fields are all
+dropped keeps its row and id — only a removed collection deletes records — so
+the id keeps resolving and a later schema that re-adds a field finds the record
+again.
 
 ## Agent search
 

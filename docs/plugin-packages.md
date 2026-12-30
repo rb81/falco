@@ -49,7 +49,10 @@ Blocked:
 
 Warned: `require`, own network APIs, encoded blobs, hosts in strings that the
 metadata does not declare (hosts that can never resolve, such as the
-`frame.invalid` placeholder voice modules use, are not reported), a voice
+`frame.invalid` placeholder voice modules use, are not reported), a `url`
+setting default or preset value whose host the fixed-destination screen would
+refuse (not blocked: the user edits the value and the egress layer vetoes
+private addresses at dial time), a voice
 module that does not load the way the voice frame loads it or does not
 register the kind its metadata declares, and similar.
 

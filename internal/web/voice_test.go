@@ -274,7 +274,8 @@ func engineVoiceWeb() *pluginmeta.Voice {
 
 // TestVoiceEngineRoutes checks the engine-explicit management routes, the
 // engine segment of the model route, and that the plugin-level routes keep
-// working through selected-engine resolution (no instances: first engine).
+// working through selected-engine resolution (the instance chose "qa"), while
+// an unconfigured plugin refuses the plugin-level routes.
 func TestVoiceEngineRoutes(t *testing.T) {
 	db, err := storage.Open(context.Background(), filepath.Join(t.TempDir(), "f.db"))
 	if err != nil {
@@ -285,8 +286,10 @@ func TestVoiceEngineRoutes(t *testing.T) {
 	files := voice.NewFiles(t.TempDir())
 	d := voice.NewDownloader(files, vNet{model})
 	t.Cleanup(d.Close)
+	store := &engineInstanceStore{vStore: vStore{engineVoiceWeb()},
+		instances: []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "qa"}}}}
 	svc := &voice.Service{
-		Client: voice.NewClient(nil, vStore{engineVoiceWeb()}), Files: files, Downloads: d,
+		Client: voice.NewClient(nil, store), Files: files, Downloads: d,
 		Prefs:   voice.NewPrefsStore(db),
 		Modules: vEngineMods{"p/qa": []byte("qa-module"), "p/fast": []byte("fast-module")},
 		Modes:   voice.NewModes(),
@@ -297,8 +300,8 @@ func TestVoiceEngineRoutes(t *testing.T) {
 	s.voiceAssetRoutes(mux)
 	s.voiceRoutes(mux)
 
-	// The overview lists both engines; the module route serves the selected
-	// (first, with no instances) engine's bytes.
+	// The overview lists both engines; the module route serves the chosen
+	// engine's bytes.
 	w := do(mux, "GET", "/api/voice", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"engines":[`) || !strings.Contains(w.Body.String(), `"id":"qa"`) {
 		t.Fatalf("overview without engines: %d %s", w.Code, w.Body)
@@ -332,7 +335,7 @@ func TestVoiceEngineRoutes(t *testing.T) {
 		t.Fatal("model route without engine segment served")
 	}
 
-	// The plugin-level route acts on the selected engine (first: qa).
+	// The plugin-level route acts on the chosen engine (qa).
 	if w := do(mux, "POST", "/api/voice/plugins/p/download", `{"approved_hosts":["models.example.com"]}`); w.Code != 202 {
 		t.Fatalf("plugin-level download: %d %s", w.Code, w.Body)
 	}
@@ -364,6 +367,28 @@ func TestVoiceEngineRoutes(t *testing.T) {
 	if do(mux, "DELETE", "/api/voice/plugins/p/engines/nope/files", "").Code != 404 {
 		t.Fatal("unknown engine delete accepted")
 	}
+
+	// Without a chosen engine the plugin-level routes refuse instead of
+	// silently using the first listed engine.
+	unconfigured := &Server{d: Deps{Voice: &voice.Service{
+		Client: voice.NewClient(nil, vStore{engineVoiceWeb()}), Files: files, Downloads: d,
+		Prefs:   voice.NewPrefsStore(db),
+		Modules: vEngineMods{"p/qa": []byte("qa-module"), "p/fast": []byte("fast-module")},
+		Modes:   voice.NewModes(),
+	}, Redactor: func() *redact.Redactor { return red }}}
+	plain := http.NewServeMux()
+	unconfigured.voiceAssetRoutes(plain)
+	unconfigured.voiceRoutes(plain)
+	if w := do(plain, "POST", "/api/voice/plugins/p/download", `{"approved_hosts":["models.example.com"]}`); w.Code != 409 {
+		t.Fatalf("unconfigured plugin-level download: %d %s", w.Code, w.Body)
+	}
+	if w := do(plain, "GET", "/voice/module/p.js", ""); w.Code != 404 {
+		t.Fatalf("unconfigured module route: %d", w.Code)
+	}
+	// Engine-explicit routes still work: they are how the user configures.
+	if w := do(plain, "POST", "/api/voice/plugins/p/engines/fast/download", `{"approved_hosts":["models.example.com"]}`); w.Code != 202 {
+		t.Fatalf("unconfigured engine-explicit download: %d %s", w.Code, w.Body)
+	}
 }
 
 // TestVoiceEngineFrameAssets checks the host page and the two engine-aware
@@ -381,7 +406,9 @@ func TestVoiceEngineFrameAssets(t *testing.T) {
 	d := voice.NewDownloader(files, vNet{[]byte("0123456789")})
 	t.Cleanup(d.Close)
 	svc := &voice.Service{
-		Client: voice.NewClient(nil, vStore{engineVoiceWeb()}), Files: files, Downloads: d,
+		Client: voice.NewClient(nil, &engineInstanceStore{vStore: vStore{engineVoiceWeb()},
+			instances: []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "qa"}}}}),
+		Files: files, Downloads: d,
 		Prefs:   voice.NewPrefsStore(db),
 		Modules: vEngineMods{"p/qa": []byte("qa-module"), "p/fast": []byte("fast-module")},
 		Modes:   voice.NewModes(),
@@ -391,7 +418,8 @@ func TestVoiceEngineFrameAssets(t *testing.T) {
 	mux := http.NewServeMux()
 	s.voiceAssetRoutes(mux)
 
-	// No instances: the selected engine is the first one, "qa".
+	// The instance chose "qa": the page names it in the engine script and the
+	// module URL.
 	w := do(mux, "GET", "/voice/host/p", "")
 	page := w.Body.String()
 	if w.Code != 200 || !strings.Contains(page, `<script src="/voice/engine/p/qa"></script>`) ||

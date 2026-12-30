@@ -339,11 +339,15 @@ func (s *Service) StartDownload(ctx context.Context, pluginID string, approved [
 }
 
 // StartEngineDownload queues one named engine's files for download. An empty
-// engineID means the flat model or the first listed engine.
+// engineID means the flat model; for a multi-engine plugin it is refused with
+// ErrNotConfigured, so a download never starts on an engine nobody chose.
 func (s *Service) StartEngineDownload(ctx context.Context, pluginID, engineID string, approved []string) error {
 	p, err := s.Client.Plugin(ctx, pluginID, "")
 	if err != nil {
 		return ErrNotFound
+	}
+	if engineID == "" && p.Meta.Voice != nil && len(p.Meta.Voice.Engines) > 0 {
+		return ErrNotConfigured
 	}
 	m, ok := ModelFor(p.Meta.Voice, engineID)
 	if !ok {

@@ -20,7 +20,8 @@ against pinned hashes and keeps on disk. Browser built-in speech recognition
    labels and a one-line tradeoff each (quality, speed, download size); picking
    one saves at once, because the engine lives in the plugin's instance, and
    the voice list follows the engine — a voice the new engine does not offer is
-   cleared.
+   cleared. Until an engine is picked, voice work refuses with a message
+   pointing at this choice rather than silently using the first engine.
 2. The **Models & services** table lists every registered voice plugin with its
    type, download state, size and source. A row opens the model's own page
    (`#/settings/voice/<id>`), which shows its facts and, for a local model, the

@@ -69,8 +69,11 @@ with `engines` and forbidden without; engines are browser-only (remote
 plugins keep the flat shape); at most 8 engines, each with a unique id, a
 label and its own valid voices, module pin, requirements and sources. Two
 engines may pin the same module. The instance setting named by
-`engine_setting` holds the engine id; an unset or unknown value falls back
-to the first listed engine. The setting must be declared in the plugin's
+`engine_setting` holds the engine id; an unset or unknown value means the
+plugin is not configured yet, and voice operations refuse with
+`ErrNotConfigured` until the user picks an engine — nothing runs on an engine
+nobody chose (engine-explicit download and choice routes keep working, since
+they are how the user configures it). The setting must be declared in the plugin's
 `settings:` schema — as an enum whose options are the engine ids — so seeds,
 the settings page and the engine route save it through the normal
 schema-checked path. `kind`, `runtime` and `recommended` stay

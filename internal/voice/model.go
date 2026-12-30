@@ -7,6 +7,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 
 	"falco/internal/pluginmeta"
 	"falco/internal/plugins"
@@ -59,9 +60,10 @@ func Models(v *pluginmeta.Voice) []Model {
 	return out
 }
 
-// ModelFor returns the model of one engine. An empty engineID means the flat
-// model, or the first listed engine of a multi-engine plugin. The bool is
-// false when the engine id is unknown.
+// ModelFor returns the model of one engine. An empty engineID returns the
+// first model, which is the flat model of a flat plugin; operation paths
+// resolve the engine with SelectedEngine first, so the first model is never
+// picked silently there. The bool is false when the engine id is unknown.
 func ModelFor(v *pluginmeta.Voice, engineID string) (Model, bool) {
 	models := Models(v)
 	if len(models) == 0 {
@@ -98,11 +100,17 @@ func (m Model) key(pluginID string) string {
 	return pluginID + "/" + m.Engine
 }
 
+// ErrNotConfigured means a multi-engine voice plugin has no engine chosen:
+// no enabled instance carries a valid engine setting. Voice work refuses
+// rather than silently running on the first listed engine, so nothing runs
+// on an engine the user did not pick.
+var ErrNotConfigured = errors.New("voice: pick an engine in Settings first")
+
 // SelectedEngine returns the engine id a plugin's operations use: "" for a
 // flat plugin, or — for a multi-engine plugin — the engine named in the first
-// enabled instance's setting (the rule prepare already uses), falling back to
-// the first listed engine when that setting is unset, unknown or there is no
-// enabled instance.
+// enabled instance's setting (the rule prepare already uses). When no enabled
+// instance has a valid setting, it returns ErrNotConfigured instead of
+// falling back to the first listed engine.
 func (c *Client) SelectedEngine(ctx context.Context, p plugins.Plugin) (string, error) {
 	v := p.Meta.Voice
 	if v == nil || len(v.Engines) == 0 {
@@ -121,5 +129,5 @@ func (c *Client) SelectedEngine(ctx context.Context, p plugins.Plugin) (string, 
 		}
 		break
 	}
-	return v.Engines[0].ID, nil
+	return "", ErrNotConfigured
 }

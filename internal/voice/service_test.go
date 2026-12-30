@@ -162,8 +162,13 @@ func TestPrefsKeepVoiceIDCase(t *testing.T) {
 }
 
 // multiEngineStore is a PluginSource with one multi-engine TTS plugin whose
-// first engine offers only the voice "v1".
+// first engine offers only the voice "v1", and one enabled instance that has
+// chosen that engine.
 type multiEngineStore struct{ fakeStore }
+
+func (s multiEngineStore) InstancesOf(context.Context, string) ([]plugins.Instance, error) {
+	return []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "e1"}}}, nil
+}
 
 func (s multiEngineStore) Latest(_ context.Context, id string) (plugins.Plugin, error) {
 	if id != "p" {
@@ -190,8 +195,8 @@ func TestNormalizedPrefsDropsStaleVoice(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	s := &Service{Client: NewClient(&fakeEngine{}, multiEngineStore{}), Prefs: NewPrefsStore(db)}
 
-	// The resolved engine is the first listed (no instance setting), which
-	// offers only "v1": a saved "v2" is stale and must be dropped.
+	// The instance chose engine e1, which offers only "v1": a saved "v2" is
+	// stale and must be dropped.
 	p, err := s.NormalizedPrefs(ctx, Prefs{TTSPlugin: "p", TTSVoice: "v2", Speed: 1})
 	if err != nil {
 		t.Fatal(err)

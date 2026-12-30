@@ -467,10 +467,11 @@ func PurgeWorkspaceTx(ctx context.Context, tx dbtx, workspace string) error {
 
 // ReconcileTx brings stored records in line with a new schema when a plugin is
 // upgraded. Records of removed collections go; removed fields and fields whose
-// type changed are dropped; the search copy is rebuilt from what remains. So a
-// field that turns from content to data loses its chunks and vectors, and a
-// field that turns from data to content is indexed only now, which is why the
-// upgrade review asks the user first.
+// type changed are dropped, but the record row itself stays even when no field
+// survives, so its id keeps resolving; the search copy is rebuilt from what
+// remains. So a field that turns from content to data loses its chunks and
+// vectors, and a field that turns from data to content is indexed only now,
+// which is why the upgrade review asks the user first.
 func ReconcileTx(ctx context.Context, tx *sql.Tx, instance string, old, next pluginmeta.Records) error {
 	oldChanges, newChanges := pluginmeta.RecordChanges(old, next)
 	if len(oldChanges) == 0 && len(newChanges) == 0 && sameShape(old, next) {
@@ -512,13 +513,18 @@ func ReconcileTx(ctx context.Context, tx *sql.Tx, instance string, old, next plu
 				kept[name] = v
 			}
 		}
-		if !ok || len(kept) == 0 {
+		if !ok {
+			// The collection is gone (or the stored data no longer parses):
+			// the row goes with it.
 			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_records WHERE instance_id = ? AND collection = ? AND id = ? AND ifnull(workspace_id, '') = ?`,
 				instance, r.collection, r.id, r.workspace); err != nil {
 				return fmt.Errorf("reconcile plugin records: %w", err)
 			}
 			continue
 		}
+		// Fields the new schema dropped are cleared, but the record itself
+		// stays — even when no field survives — so its id keeps resolving and
+		// a later schema that re-adds a field finds the record again.
 		raw, _ := json.Marshal(kept)
 		if _, err := tx.ExecContext(ctx, `UPDATE plugin_records SET data = ?, bytes = ?
 			WHERE instance_id = ? AND collection = ? AND id = ? AND ifnull(workspace_id, '') = ?`,

@@ -117,6 +117,8 @@ func (s *Server) downloadVoice(w http.ResponseWriter, r *http.Request) {
 		s.json(w, http.StatusAccepted, map[string]bool{"started": true})
 	case errors.Is(err, voice.ErrNotFound):
 		s.fail(w, http.StatusNotFound, "that voice plugin is not installed")
+	case errors.Is(err, voice.ErrNotConfigured):
+		s.fail(w, http.StatusConflict, "pick an engine in Settings first")
 	case errors.Is(err, voice.ErrNotApproved):
 		s.fail(w, http.StatusConflict, "approve the download hosts shown on the page first")
 	case errors.Is(err, voice.ErrQueueFull):

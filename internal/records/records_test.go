@@ -379,3 +379,55 @@ func mustBind(t *testing.T, s *Store, schema pluginmeta.Records) *Bound {
 	}
 	return b
 }
+
+// TestReconcileKeepsEmptiedRecord checks that a record whose fields are all
+// dropped by a schema change keeps its row and id (the docs promise fields
+// are cleared, not records deleted), while a removed collection still deletes
+// its records.
+func TestReconcileKeepsEmptiedRecord(t *testing.T) {
+	s, _, ctx := setup(t)
+	old := schema()
+	b := bind(t, s, "a", "")
+	if err := b.Put(ctx, "notes", "n1", map[string]any{"body": "text", "count": 3.0}); err != nil {
+		t.Fatal(err)
+	}
+	// A schema whose notes collection declares no fields at all: every field
+	// of the record is dropped.
+	next := pluginmeta.Records{"notes": {Fields: map[string]pluginmeta.RecordField{}}}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ReconcileTx(ctx, tx, "a", old, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := bind(t, s, "a", "").Get(ctx, "notes", "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("record with all fields dropped was deleted")
+	}
+	if len(got) != 0 {
+		t.Fatalf("dropped fields survived: %v", got)
+	}
+	// Removing the collection still deletes the record.
+	tx, err = s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ReconcileTx(ctx, tx, "a", next, pluginmeta.Records{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := bind(t, s, "a", "").Get(ctx, "notes", "n1"); found {
+		t.Fatal("removed collection left its record")
+	}
+}

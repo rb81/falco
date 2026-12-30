@@ -752,3 +752,43 @@ func TestUnsafeHostBypasses(t *testing.T) {
 		}
 	}
 }
+
+// TestInspectSettingDefaultHosts checks that a url setting default or preset
+// value pointing at a host the fixed-destination screen refuses draws a
+// warning (not a block), while a public https default stays quiet.
+func TestInspectSettingDefaultHosts(t *testing.T) {
+	extra := `
+  - name: endpoint
+    label: Endpoint
+    type: url
+    default: http://127.0.0.1:11434/
+presets:
+  - id: local
+    label: Local server
+    name: local
+    settings:
+      endpoint: http://localhost:8080/
+`
+	head := header + extra
+	p := open(t, head, "export default {};")
+	r := inspect(t, p, nil)
+	if r.Blocked {
+		t.Fatalf("default host warning blocked the plugin: %+v", r.Findings)
+	}
+	if !has(r, Warn, "127.0.0.1:11434") {
+		t.Fatalf("no warning for the unsafe default: %+v", r.Findings)
+	}
+	if !has(r, Warn, "localhost:8080") {
+		t.Fatalf("no warning for the unsafe preset: %+v", r.Findings)
+	}
+
+	good := open(t, header+`
+  - name: endpoint
+    label: Endpoint
+    type: url
+    default: https://api.example.com/
+`, "export default {};")
+	if r := inspect(t, good, nil); has(r, Warn, "default") {
+		t.Fatalf("public https default warned: %+v", r.Findings)
+	}
+}

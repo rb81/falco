@@ -157,6 +157,7 @@ func Inspect(ctx context.Context, p *Package, env Env) (*Review, error) {
 
 	r.Permissions = append(r.Permissions, permissionRows(m, add)...)
 	r.Permissions = append(r.Permissions, recordRows(m.Records)...)
+	checkSettingDefaults(m, add)
 	checkVoice(ctx, p, r, add, env)
 	checkCards(p, r, add)
 	r.Settings = settingInfos(m)
@@ -415,6 +416,40 @@ func looksLikeIPAddress(host string) bool {
 		}
 	}
 	return true
+}
+
+// checkSettingDefaults warns when a url setting's default or a preset value
+// points at a host the fixed-destination screen would refuse. Unlike a fixed
+// destination this is not blocked — the user edits the value before use and
+// the egress layer vetoes private addresses at dial time — but the review
+// should say where a prefilled address leads.
+func checkSettingDefaults(m *pluginmeta.Metadata, add func(sev, format string, args ...any)) {
+	unsafe := func(raw string) (string, string) {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return "", ""
+		}
+		return u.Host, unsafeHost(u)
+	}
+	for _, s := range m.Settings {
+		if s.Type != "url" || s.Default.Kind == 0 {
+			continue
+		}
+		var v string
+		if s.Default.Decode(&v) != nil {
+			continue
+		}
+		if host, reason := unsafe(v); reason != "" {
+			add(Warn, "The default for “%s” is %s, %s.", s.Label, host, reason)
+		}
+	}
+	for _, pr := range m.Presets {
+		for name, v := range pr.Settings {
+			if host, reason := unsafe(v); reason != "" {
+				add(Warn, "The preset “%s” fills “%s” with %s, %s.", pr.Label, name, host, reason)
+			}
+		}
+	}
 }
 
 // declaredHosts returns a matcher for the hosts the metadata names itself:

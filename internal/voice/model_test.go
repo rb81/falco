@@ -94,8 +94,9 @@ func engineService(t *testing.T, instances []plugins.Instance, modules map[strin
 }
 
 // TestSelectedEngine checks the resolution rule: flat plugins have no engine,
-// and a multi-engine plugin uses the first enabled instance's setting with a
-// fallback to the first listed engine.
+// a multi-engine plugin uses the first enabled instance's setting, and no
+// valid setting means ErrNotConfigured — never a silent fallback to the
+// first listed engine.
 func TestSelectedEngine(t *testing.T) {
 	ctx := context.Background()
 	flat := plugins.Plugin{ID: "p", Adapter: Adapter, Meta: pluginmeta.Metadata{Voice: voiceFor(nil)}}
@@ -107,20 +108,21 @@ func TestSelectedEngine(t *testing.T) {
 		name      string
 		instances []plugins.Instance
 		want      string
+		wantErr   error
 	}{
-		{"no instances", nil, "qa"},
-		{"setting selects fast", []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "fast"}}}, "fast"},
-		{"unset falls back to first", []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{}}}, "qa"},
-		{"unknown falls back to first", []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "nope"}}}, "qa"},
+		{"no instances", nil, "", ErrNotConfigured},
+		{"setting selects fast", []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "fast"}}}, "fast", nil},
+		{"unset refuses", []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{}}}, "", ErrNotConfigured},
+		{"unknown refuses", []plugins.Instance{{ID: "i", Enabled: true, Settings: map[string]any{"engine": "nope"}}}, "", ErrNotConfigured},
 		{"disabled instance skipped", []plugins.Instance{
 			{ID: "off", Enabled: false, Settings: map[string]any{"engine": "fast"}},
 			{ID: "on", Enabled: true, Settings: map[string]any{"engine": "fast"}},
-		}, "fast"},
-		{"first enabled instance wins", []plugins.Instance{
+		}, "fast", nil},
+		{"first enabled instance decides", []plugins.Instance{
 			{ID: "a", Enabled: true, Settings: map[string]any{}},
 			{ID: "b", Enabled: true, Settings: map[string]any{"engine": "fast"}},
-		}, "qa"},
-		{"no enabled instance", []plugins.Instance{{ID: "off", Enabled: false, Settings: map[string]any{"engine": "fast"}}}, "qa"},
+		}, "", ErrNotConfigured},
+		{"no enabled instance", []plugins.Instance{{ID: "off", Enabled: false, Settings: map[string]any{"engine": "fast"}}}, "", ErrNotConfigured},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -130,8 +132,8 @@ func TestSelectedEngine(t *testing.T) {
 				t.Fatal(err)
 			}
 			id, err := cl.SelectedEngine(ctx, p)
-			if err != nil || id != c.want {
-				t.Fatalf("SelectedEngine = %q, %v; want %q", id, err, c.want)
+			if !errors.Is(err, c.wantErr) || id != c.want {
+				t.Fatalf("SelectedEngine = %q, %v; want %q, %v", id, err, c.want, c.wantErr)
 			}
 		})
 	}
