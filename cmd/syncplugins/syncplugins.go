@@ -4,7 +4,8 @@
 // while Falco still builds and runs from its own repository alone. The
 // manifest internal/bundled/sources.txt names the bundled plugins and pins
 // the falco-plugins commit the copies were synced from; -check re-verifies
-// the copies against that commit, which is what CI runs.
+// the copies against the checkout's current committed state, which is what
+// CI runs against the registry's latest commit.
 //
 // Usage (from the falco repository root):
 //

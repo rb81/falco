@@ -40,8 +40,9 @@ Falco still ships the bundled set inside the binary, but the copies in its
 `internal/bundled/` are synced snapshots, not origins: `cmd/syncplugins`
 (from the falco repository) copies each bundled plugin's `src/` into
 `internal/bundled/` and pins the registry commit in
-`internal/bundled/sources.txt`. CI re-runs the sync with `-check` against
-that commit, so the two repositories cannot drift silently. Editing a bundled
+`internal/bundled/sources.txt`. CI re-runs the check with `-check` against
+the registry's latest commit, so a source commit without a sync fails and
+the two repositories cannot drift silently. Editing a bundled
 plugin means editing it here, committing, then re-running the sync in falco:
 
     go run ./cmd/syncplugins -root ../falco-plugins          # sync the copies

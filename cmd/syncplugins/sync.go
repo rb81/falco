@@ -204,15 +204,18 @@ func syncCopies(falcoRoot, root string, m *manifest, head string) error {
 	return nil
 }
 
-// checkCopies verifies the copies against the pinned commit: the checkout
-// must be exactly at the pin, the manifest's file list must match what the
-// checkout produces, and every file on disk must match byte for byte.
+// checkCopies verifies the copies against the checkout's current committed
+// state: the manifest's file list must match what the checkout produces, and
+// every file on disk must match byte for byte. The pin is bookkeeping, not
+// the enforcement: CI checks out the registry's latest commit, so a source
+// commit without a sync fails here even when the pin still records the older
+// commit the copies came from.
 func checkCopies(falcoRoot, root string, m *manifest, head string) error {
 	if m.pin == "" {
 		return fmt.Errorf("%s has no pin yet; run the sync first", manifestName)
 	}
 	if head != m.pin {
-		return fmt.Errorf("checkout is at %s but %s pins %s; sync again or check out the pinned commit", head, manifestName, m.pin)
+		fmt.Fprintf(os.Stderr, "syncplugins: note: %s pins %s but the checkout is at %s; re-run the sync to refresh the pin\n", manifestName, m.pin, head)
 	}
 	expected, err := compute(root, m.plugins)
 	if err != nil {

@@ -131,8 +131,11 @@ func TestCheckFailsOnDrift(t *testing.T) {
 	}
 }
 
-// TestCheckFailsOnWrongPin checks that a checkout at another commit fails.
-func TestCheckFailsOnWrongPin(t *testing.T) {
+// TestCheckAgainstLatestCommit checks that the check compares the copies
+// with the checkout's current state, not with the recorded pin: a newer
+// commit that changed no source still passes (the pin is bookkeeping), while
+// one that changed a source fails even though the pin is untouched.
+func TestCheckAgainstLatestCommit(t *testing.T) {
 	root, head := makeRegistry(t, map[string]map[string]string{
 		"alpha": {"plugin.js": pluginFixture("alpha")},
 	})
@@ -141,15 +144,26 @@ func TestCheckFailsOnWrongPin(t *testing.T) {
 	if err := syncCopies(falco, root, m, head); err != nil {
 		t.Fatal(err)
 	}
-	// A second commit moves HEAD away from the pin.
-	if err := os.WriteFile(filepath.Join(root, "plugins", "alpha", "src", "extra.js"), []byte("// x\n"), 0o644); err != nil {
+	// A docs-only commit moves HEAD away from the pin: the copies still
+	// match, so the check passes with a note.
+	if err := os.WriteFile(filepath.Join(root, "NOTES.md"), []byte("docs\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitCmd(t, root, "add", "-A")
-	gitCmd(t, root, "commit", "-q", "-m", "second")
-	newHead := gitCmd(t, root, "rev-parse", "HEAD")
-	if err := checkCopies(falco, root, readManifestAt(t, falco), newHead); err == nil {
-		t.Error("checkout beyond the pin passed the check")
+	gitCmd(t, root, "commit", "-q", "-m", "docs")
+	docsHead := gitCmd(t, root, "rev-parse", "HEAD")
+	if err := checkCopies(falco, root, readManifestAt(t, falco), docsHead); err != nil {
+		t.Errorf("docs-only commit failed the check: %v", err)
+	}
+	// A source commit without a sync fails, pin or no pin.
+	if err := os.WriteFile(filepath.Join(root, "plugins", "alpha", "src", "plugin.js"), []byte("// changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, root, "add", "-A")
+	gitCmd(t, root, "commit", "-q", "-m", "source change")
+	srcHead := gitCmd(t, root, "rev-parse", "HEAD")
+	if err := checkCopies(falco, root, readManifestAt(t, falco), srcHead); err == nil {
+		t.Error("unsynced source change passed the check")
 	}
 }
 

@@ -1,6 +1,7 @@
 # CI pipeline: on every push to main and every pull request, build the code,
-# vet it, check formatting and the generated project index, and run the full
-# test suite serially. The browser-script tests in internal/web/jstest draw
+# vet it, check formatting and the generated project index, verify the
+# bundled plugin copies against the falco-plugins repository, and run the
+# full test suite serially. The browser-script tests in internal/web/jstest draw
 # pages with jsdom; npm ci installs it from a lockfile into the ignored
 # .local directory and the tests find it through FALCO_JSDOM. With FALCO_JSDOM
 # set, a jsdom test that would skip fails the run instead. Tests that need a
@@ -29,10 +30,19 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check out falco-plugins
+        uses: actions/checkout@v7
+        with:
+          repository: rb81/falco-plugins
+          path: falco-plugins
+
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: '22.23.4'
+
+      - name: Verify bundled plugin copies
+        run: go run ./cmd/syncplugins -root falco-plugins -check
 
       - name: Install jsdom
         run: |
