@@ -30,9 +30,8 @@ type Seed struct {
 type Entry struct {
 	Source string
 	// Protected plugins are installed on every start, also on existing databases,
-	// and cannot be uninstalled. The voice plugins are protected so the Voice
-	// settings always list them; they cost nothing until a model is downloaded.
-	// All others are offered in the catalog and installed on request.
+	// and cannot be uninstalled. All others are offered in the catalog and
+	// installed on request.
 	Protected bool
 	Seeds     []Seed
 	// Module is the browser module of a voice plugin, served by the host after

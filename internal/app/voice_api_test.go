@@ -67,13 +67,6 @@ func TestVoicePluginsRegisteredOnExistingDatabase(t *testing.T) {
 	kinds := map[string]bool{}
 	for _, p := range st.Plugins {
 		kinds[p.Kind] = true
-		if p.Status.State == "setup" {
-			// An online voice has nothing to download; it needs a key.
-			if !p.ModuleOK || len(p.Voices) == 0 {
-				t.Errorf("incomplete online voice: %+v", p)
-			}
-			continue
-		}
 		if !p.ModuleOK || p.Status.State != "none" || p.Status.Total == 0 || len(p.Sources) == 0 || p.Sources[0].Licence == "" || p.Sources[0].Host == "" {
 			t.Errorf("incomplete listing: %+v", p)
 		}
