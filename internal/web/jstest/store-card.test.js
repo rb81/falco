@@ -36,7 +36,11 @@ let state = offState, storeStatus = 200;
 const sent = [], confirms = [];
 w.api = async (m, p, b) => {
   sent.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
-  if (p === "/api/plugins" && m === "GET") return { ok: true, status: 200, data: { plugins: [] } };
+  if (p === "/api/plugins" && m === "GET") return { ok: true, status: 200, data: { plugins: [
+    { id: "cal-one", name: "Calendar One", adapter: "calendar", version: "1.1.0", purpose: "Does calendar things.",
+      installed: true, enabled: true, official: true, protected: false, store_package: true,
+      instances: 0, accounts: [], outdated: 0, settings: [], presets: [], permissions: [] },
+  ] } };
   if (p === "/api/store" && m === "GET") return storeStatus === 200 ? { ok: true, status: 200, data: state } : { ok: false, status: storeStatus, data: { error: "no store" } };
   if (p === "/api/store/enable" && m === "POST") { state = onState; return { ok: true, status: 200, data: state }; }
   if (p === "/api/store/disable" && m === "POST") { state = offState; return { ok: true, status: 200, data: state }; }
@@ -141,6 +145,25 @@ const cardTitle = (box) => {
   must(card && /Terms changed/.test(card.textContent), "terms-changed pill missing: " + (card && card.textContent));
   must(card.querySelector(".notice.warn"), "terms-changed notice missing");
   must([...card.querySelectorAll("button")].some((b) => b.textContent === "Review terms"), "Review terms button missing");
+
+  // A plugin with a cached store package offers Uninstall and Delete; Delete
+  // purges the downloaded package.
+  state = onState;
+  await w.pluginsTab(box);
+  await wait();
+  const pluginsTable = [...box.querySelectorAll("table")].find((t) => t.getAttribute("aria-label") === "Plugins");
+  must(pluginsTable, "plugins table missing");
+  const prow = pluginsTable.querySelector("tbody tr");
+  const pmenu = prow.querySelector("button[aria-label^='Actions for']");
+  must(pmenu, "plugin row menu missing");
+  pmenu.click();
+  await wait();
+  const items = [...prow.querySelectorAll("[role=menuitem]")].map((x) => x.textContent);
+  must(items.join() === "Open details,Uninstall,Delete", "store package menu: " + items.join());
+  [...prow.querySelectorAll("[role=menuitem]")].find((x) => x.textContent === "Delete").click();
+  await wait();
+  must(confirms.some((c) => c.startsWith("Delete Calendar One?")), "delete did not ask first: " + confirms.join("; "));
+  must(sent.includes("DELETE /api/plugins/cal-one?purge=1"), "purge delete not sent: " + sent.join("; "));
 
   // A build without a store (501) shows no card at all.
   state = offState;

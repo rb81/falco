@@ -46,5 +46,22 @@ The store is off by default and the app works fully without it.
 - `POST /api/store/refresh` — refetches the listing, ignoring the freshness
   window; requires an active store.
 
-All endpoints answer 501 when the app wired no store client. Downloading and
-installing packages is the separate upload flow in `plugin_upload.go`.
+All endpoints answer 501 when the app wired no store client. Adding a
+third-party zip is the separate upload flow in `plugin_upload.go`; store
+downloads and installs live in `store_download.go`.
+
+## Download, install and removal
+
+- `POST /api/store/download` with `{"id", "version"}` fetches the zip,
+  verifies its size and SHA-256 against the listing entry (`ErrIntegrity`
+  keeps nothing on mismatch), reviews it and holds it under a token.
+- `POST /api/store/install/{token}` re-reviews and installs the plugin as
+  official (`plugins.InstallRegistry`), moving instances whose approval
+  still applies.
+- Downloaded zips are cached per id and version (`plugin_store_packages`,
+  migration v96), so reinstalls work offline. `GET /api/plugins` flags
+  plugins with a cached package (`store_package`).
+- Removal split: `DELETE /api/plugins/{id}` uninstalls and keeps the cached
+  package; `DELETE /api/plugins/{id}?purge=1` also deletes it, so
+  reinstalling needs the store. The Settings UI offers Uninstall and Delete
+  accordingly.

@@ -185,3 +185,86 @@ func TestStoreDownloadBlocked(t *testing.T) {
 		t.Fatalf("blocked review should carry no token: %+v", out)
 	}
 }
+
+// TestStoreUninstallPurge checks the uninstall-keeps / delete-purges split:
+// a plain uninstall removes the plugin but keeps the cached package, and a
+// purge also deletes the cache. The plugin list flags cached packages.
+func TestStoreUninstallPurge(t *testing.T) {
+	ctx := t.Context()
+	s, store, listing, db, call := storeTestServer(t)
+	pluginStore := plugins.NewStore(db, nil, nil)
+	s.d.Plugins = pluginStore
+	s.registryStaging = pluginpkg.NewStaging(time.Minute, 4)
+	zipData := testZip(t, storePluginSource)
+	sum := sha256Hex(zipData)
+	listing.idx = &pluginstore.Index{Plugins: []pluginstore.IndexPlugin{{
+		ID: "hello-calendar", Name: "Hello Calendar", Adapter: "calendar", Latest: "1.0.0",
+		Versions: []pluginstore.IndexVersion{{Version: "1.0.0", ZipSHA256: sum, Size: len(zipData), URL: "plugins/hello-calendar/versions/1.0.0/plugin.zip"}},
+	}}}
+	listing.pkg = zipData
+	if w := call("POST", "/api/store/enable", `{"terms_version":"`+pluginstore.CurrentTermsVersion+`"}`); w.Code != http.StatusOK {
+		t.Fatalf("enable: %d %s", w.Code, w.Body)
+	}
+	w := call("POST", "/api/store/download", `{"id":"hello-calendar","version":"1.0.0"}`)
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Token == "" {
+		t.Fatalf("download: %s %v", w.Body, err)
+	}
+	if w := call("POST", "/api/store/install/"+out.Token, `{}`); w.Code != http.StatusOK {
+		t.Fatalf("install: %d %s", w.Code, w.Body)
+	}
+	// The fake download does not cache, so cache the package directly.
+	if err := store.PutCachedPackage(ctx, "hello-calendar", "1.0.0", zipData, sum); err != nil {
+		t.Fatal(err)
+	}
+
+	// The plugin list flags the cached package.
+	w = call("GET", "/api/plugins", "")
+	var pl struct {
+		Plugins []struct {
+			ID           string `json:"id"`
+			StorePackage bool   `json:"store_package"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &pl); err != nil {
+		t.Fatal(err)
+	}
+	var flagged bool
+	for _, p := range pl.Plugins {
+		if p.ID == "hello-calendar" && p.StorePackage {
+			flagged = true
+		}
+	}
+	if !flagged {
+		t.Fatalf("store_package not flagged: %s", w.Body)
+	}
+
+	// A plain uninstall removes the plugin but keeps the cached package.
+	if w := call("DELETE", "/api/plugins/hello-calendar", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("uninstall: %d %s", w.Code, w.Body)
+	}
+	if _, err := pluginStore.Latest(ctx, "hello-calendar"); !errors.Is(err, plugins.ErrNotFound) {
+		t.Fatalf("plugin still installed: %v", err)
+	}
+	if _, _, ok, err := store.CachedPackage(ctx, "hello-calendar", "1.0.0"); err != nil || !ok {
+		t.Fatalf("uninstall purged the package cache: ok=%v err=%v", ok, err)
+	}
+
+	// Reinstall, then a purge removes the plugin and the cached package.
+	if _, err := pluginStore.InstallRegistry(ctx, plugins.ThirdPartyInput{Source: storePluginSource}); err != nil {
+		t.Fatal(err)
+	}
+	if w := call("DELETE", "/api/plugins/hello-calendar?purge=1", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("purge: %d %s", w.Code, w.Body)
+	}
+	if _, err := pluginStore.Latest(ctx, "hello-calendar"); !errors.Is(err, plugins.ErrNotFound) {
+		t.Fatalf("plugin still installed after purge: %v", err)
+	}
+	if _, _, ok, err := store.CachedPackage(ctx, "hello-calendar", "1.0.0"); err != nil || ok {
+		t.Fatalf("purge kept the package cache: ok=%v err=%v", ok, err)
+	}
+	_ = s
+	_ = listing
+}

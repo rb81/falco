@@ -68,6 +68,7 @@ func storeTestServer(t *testing.T) (*Server, *pluginstore.Store, *fakeListing, *
 		d: Deps{Store: store, StoreClient: listing, Auth: authStore}}
 	mux := http.NewServeMux()
 	s.storeRoutes(mux)
+	s.pluginRoutes(mux) // the purge test reads GET /api/plugins
 	handler := s.requireSession(mux)
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

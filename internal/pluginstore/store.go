@@ -189,6 +189,17 @@ func (s *Store) DeleteCachedPackages(ctx context.Context, pluginID string) error
 	}
 	return nil
 }
+// HasCachedPackages reports whether any version of the plugin has a cached
+// package, so the UI can offer a delete that purges the download.
+func (s *Store) HasCachedPackages(ctx context.Context, pluginID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_store_packages WHERE plugin_id = ?`, pluginID).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("pluginstore: count package cache: %w", err)
+	}
+	return n > 0, nil
+}
+
 // PutCachedIndex stores a fetched listing with its ETag and fetch time.
 func (s *Store) PutCachedIndex(ctx context.Context, data []byte, etag string, fetchedAt time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_cache (id, index_data, etag, fetched_at)

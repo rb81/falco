@@ -57,21 +57,27 @@ async function pluginInstall(p, out) {
 }
 
 // pluginRemove asks first, then removes a plugin. Official plugins are
-// uninstalled (they can be installed again); third-party ones are deleted. It
-// reports whether the plugin is gone.
-async function pluginRemove(p, out) {
+// uninstalled (they can be installed again); third-party ones are deleted.
+// When purge is set on an official plugin with a cached store package, the
+// downloaded package is deleted too, so reinstalling needs the plugin store.
+// It reports whether the plugin is gone.
+async function pluginRemove(p, out, purge) {
   let ok;
   if (p.official) {
     const what = p.instances ? " Its " + p.instances + (p.instances === 1 ? " account, its secrets, tool approvals and skill are" : " accounts, their secrets, tool approvals and skill are") + " deleted." : " Its skill is deleted.";
-    ok = await confirmDialog("Uninstall " + p.name + "?", "The plugin is removed from Falco." + what + " Past conversations keep their history.", "Uninstall", true);
+    const pack = purge ? " The downloaded package is deleted too, so reinstalling needs the plugin store."
+      : p.store_package ? " The downloaded package is kept, so reinstalling works offline." : "";
+    ok = await confirmDialog((purge ? "Delete " : "Uninstall ") + p.name + "?",
+      "The plugin is removed from Falco." + what + pack + " Past conversations keep their history.",
+      purge ? "Delete" : "Uninstall", true);
   } else {
     ok = await confirmDialog("Delete " + p.name + "?", "This removes the plugin and its settings and accounts from Falco. Logs and audit history are kept.", "Delete", true);
   }
   if (!ok) return false;
-  const r = await api("DELETE", "/api/plugins/" + encodeURIComponent(p.id));
+  const r = await api("DELETE", "/api/plugins/" + encodeURIComponent(p.id) + (purge ? "?purge=1" : ""));
   if (!r.ok) { failIn(out, errMsg(r)); return false; }
   setSlot(out);
-  toast(p.name + (p.official ? " uninstalled." : " deleted."));
+  toast(p.name + (p.official && !purge ? " uninstalled." : " deleted."));
   settingsRefreshTabs();
   return true;
 }
@@ -217,7 +223,11 @@ async function pluginsTab(box) {
   function rowMenu(p) {
     const items = p.installed ? [{ label: "Open details", icon: "edit", onclick: () => openPlugin(p) }]
       : [{ label: "Install", icon: "plus", onclick: async () => { if (await pluginInstall(p, out)) draw(); } }];
-    if (p.installed && !p.protected) items.push({ label: p.official ? "Uninstall" : "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p, out)) draw(); } });
+    if (p.installed && !p.protected) {
+      items.push({ label: p.official ? "Uninstall" : "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p, out, false)) draw(); } });
+      // A cached store package can also be purged, so reinstalling needs the store.
+      if (p.official && p.store_package) items.push({ label: "Delete", icon: "trash", danger: true, onclick: async () => { if (await pluginRemove(p, out, true)) draw(); } });
+    }
     return menuButton("more", "Actions for " + p.name, items);
   }
 
@@ -336,8 +346,12 @@ async function pluginPage(box, id) {
     const sw = switchEl("Enabled", p.enabled !== false, setEnabled, ["Off", "On"]);
     enabledRow = settingRow("Enabled", "Off stops every account of this plugin and hides its tools from the agent. Accounts and settings are kept.", sw.el);
     foot = [button(p.official ? "Uninstall" : "Delete", async () => {
-      if (await pluginRemove(p, out)) location.hash = "#/settings/plugins";
-    }, "ghost danger", { "aria-label": (p.official ? "Uninstall " : "Delete ") + p.name }), h("span", { class: "spacer" })];
+      if (await pluginRemove(p, out, false)) location.hash = "#/settings/plugins";
+    }, "ghost danger", { "aria-label": (p.official ? "Uninstall " : "Delete ") + p.name })];
+    if (p.official && p.store_package) foot.push(button("Delete", async () => {
+      if (await pluginRemove(p, out, true)) location.hash = "#/settings/plugins";
+    }, "ghost danger", { "aria-label": "Delete " + p.name + " and its downloaded package" }));
+    foot.push(h("span", { class: "spacer" }));
   }
 
   // The accounts table sits flush in its card and every row opens the account

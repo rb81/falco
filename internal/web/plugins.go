@@ -270,6 +270,9 @@ type pluginView struct {
 	Accounts []accountBrief `json:"accounts"`
 	// Outdated counts the instances pinned to an older version than this one.
 	Outdated int           `json:"outdated"`
+	// StorePackage says a downloaded package of this plugin is cached, so the
+	// UI can offer a delete that purges it (see the pluginstore package).
+	StorePackage bool `json:"store_package,omitempty"`
 	Settings []settingView `json:"settings"`
 	Presets  []presetView  `json:"presets"`
 	// Permissions lists in plain words what the plugin may use.
@@ -338,8 +341,14 @@ func (s *Server) pluginViews(ctx context.Context, adapter string) ([]pluginView,
 		if perms == nil {
 			perms = []pluginpkg.Row{}
 		}
+		storePackage := false
+		if s.d.Store != nil {
+			if storePackage, err = s.d.Store.HasCachedPackages(ctx, p.ID); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, pluginView{ID: p.ID, Name: p.Meta.Name, Version: p.Version, Adapter: p.Adapter, Purpose: p.Meta.Purpose, Outdated: outdated,
-			Installed: true, Enabled: on, Permissions: perms, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn,
+			Installed: true, Enabled: on, Permissions: perms, Protected: s.d.Plugins.IsProtected(p.ID), Official: p.BuiltIn, StorePackage: storePackage,
 			Author: p.Meta.Author, AuthorURL: p.Meta.AuthorURL, Repo: p.Meta.Repo, Published: p.Meta.Published, Licence: p.Meta.Licence, Instances: len(ins), Accounts: accounts, Settings: settingViews(p.Meta), Presets: presetViews(p.Meta),
 			ReceiveOnly: p.Meta.Inbound != nil && p.Meta.Inbound.ReceiveOnly, PairGroup: p.Meta.PairGroup, OAuth: p.Meta.OAuth != nil})
 	}
@@ -452,6 +461,14 @@ func (s *Server) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
 	if revokeErr != nil {
 		s.fail(w, http.StatusInternalServerError, "the plugin was removed but some tool approvals could not be cleared")
 		return
+	}
+	// A purge also deletes the downloaded package cache, so reinstalling needs
+	// the plugin store; a plain uninstall keeps it for offline reinstalls.
+	if r.URL.Query().Get("purge") == "1" && s.d.Store != nil {
+		if err := s.d.Store.DeleteCachedPackages(ctx, id); err != nil {
+			s.fail(w, http.StatusInternalServerError, "the plugin was removed but the downloaded package could not be deleted")
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
