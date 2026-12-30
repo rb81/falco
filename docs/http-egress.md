@@ -12,7 +12,10 @@ private/loopback addresses for approved destinations (still rejecting invalid,
 unspecified, and multicast addresses), `AllowInsecureHTTP` permits plain
 HTTP alongside HTTPS for approved destinations, and `RequestTimeout` raises the
 per-request bound above the 15-second default, up to `MaxRequestTimeout`
-(10 minutes). `MaxStreamBytes` overrides the
+(10 minutes). Each `Destination` also carries its own `AllowPrivate` and
+`AllowInsecureHTTP` flags; a request is vetted against the matched
+destination's flags unioned with the client-wide options, so one permissive
+destination never widens another's. `MaxStreamBytes` overrides the
 16 MiB default stream body ceiling used by `DoStream` and authorized upload
 streams. The client copies the approvals and has no mutation or revocation
 API; create a new client to change them. `Do` takes a context and a `Request`

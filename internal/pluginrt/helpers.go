@@ -206,18 +206,16 @@ func buildHTTPClient(destinations []ApprovedDestination, maxStreamBytes int, tim
 	if len(destinations) == 0 {
 		return httpegress.New(nil)
 	}
-	var dests []httpegress.Destination
-	var opts httpegress.Options
-	opts.MaxStreamBytes = maxStreamBytes
-	opts.RequestTimeout = timeout
+	dests := make([]httpegress.Destination, 0, len(destinations))
+	opts := httpegress.Options{MaxStreamBytes: maxStreamBytes, RequestTimeout: timeout}
 	for _, d := range destinations {
-		if d.AllowPrivate {
-			opts.AllowPrivate = true
-		}
-		if d.AllowInsecureHTTP {
-			opts.AllowInsecureHTTP = true
-		}
-		dests = append(dests, httpegress.Destination{Hostname: d.Hostname, Port: d.Port})
+		// Each destination keeps its own private/insecure permission: the
+		// client vets every request against the matched destination's flags,
+		// so one permissive destination never widens another's.
+		dests = append(dests, httpegress.Destination{
+			Hostname: d.Hostname, Port: d.Port,
+			AllowPrivate: d.AllowPrivate, AllowInsecureHTTP: d.AllowInsecureHTTP,
+		})
 	}
 	client, err := httpegress.NewWithOptions(dests, opts)
 	if err != nil {

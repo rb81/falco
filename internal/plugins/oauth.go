@@ -555,12 +555,14 @@ func (s *Store) oauthTokenRequest(ctx context.Context, inst Instance, plugin Plu
 		port = n
 	}
 	allowed := false
-	allowPrivate, allowInsecure := false, false
 	destinations := make([]httpegress.Destination, 0, len(dests))
 	for _, d := range dests {
-		destinations = append(destinations, httpegress.Destination{Hostname: d.Hostname, Port: d.Port})
-		allowPrivate = allowPrivate || d.AllowPrivate
-		allowInsecure = allowInsecure || d.AllowInsecureHTTP
+		// Each destination keeps its own flags; the client vets the token
+		// request against the matched destination, not a client-wide union.
+		destinations = append(destinations, httpegress.Destination{
+			Hostname: d.Hostname, Port: d.Port,
+			AllowPrivate: d.AllowPrivate, AllowInsecureHTTP: d.AllowInsecureHTTP,
+		})
 		if strings.EqualFold(d.Hostname, u.Hostname()) && uint64(d.Port) == port &&
 			(d.Scheme == "" || strings.EqualFold(d.Scheme, u.Scheme)) {
 			allowed = true
@@ -570,7 +572,7 @@ func (s *Store) oauthTokenRequest(ctx context.Context, inst Instance, plugin Plu
 		return nil, fmt.Errorf("%w: the token endpoint is not an approved destination", ErrOAuth)
 	}
 	client, err := httpegress.NewWithOptions(destinations, httpegress.Options{
-		AllowPrivate: allowPrivate, AllowInsecureHTTP: allowInsecure, RequestTimeout: oauthTokenTimeout,
+		RequestTimeout: oauthTokenTimeout,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrOAuth, err)

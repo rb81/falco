@@ -83,7 +83,7 @@ func TestDeniedRequests(t *testing.T) {
 	if _, err := empty.Do(context.Background(), Request{Method: "GET", URL: "https://example.com"}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("empty approvals: %v", err)
 	}
-	for _, d := range []Destination{{"127.0.0.1", 443}, {"localhost", 443}, {"example.com", 0}, {"example.com.", 443}, {"example.123", 443}} {
+	for _, d := range []Destination{{Hostname: "127.0.0.1", Port: 443}, {Hostname: "localhost", Port: 443}, {Hostname: "example.com", Port: 0}, {Hostname: "example.com.", Port: 443}, {Hostname: "example.123", Port: 443}} {
 		if _, err := New([]Destination{d}); !errors.Is(err, ErrDenied) {
 			t.Errorf("invalid destination %+v: %v", d, err)
 		}
@@ -508,12 +508,12 @@ func TestDialCancellationAndFallback(t *testing.T) {
 
 // TestApprovalCopiesAndPorts checks exact port matching and copied configuration.
 func TestApprovalCopiesAndPorts(t *testing.T) {
-	approvals := []Destination{{"EXAMPLE.com", 8443}}
+	approvals := []Destination{{Hostname: "EXAMPLE.com", Port: 8443}}
 	c, err := New(approvals)
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvals[0] = Destination{"other.example", 443}
+	approvals[0] = Destination{Hostname: "other.example", Port: 443}
 	c.resolve = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
 	}
@@ -534,10 +534,10 @@ func TestApprovalCopiesAndPorts(t *testing.T) {
 // TestPrivateAndInsecureOptions checks opt-in private IP/hostname and HTTP exceptions.
 func TestPrivateAndInsecureOptions(t *testing.T) {
 	// Default options deny HTTP and private IPs even when explicitly approved.
-	if _, err := NewWithOptions([]Destination{{"127.0.0.1", 8080}}, Options{}); !errors.Is(err, ErrDenied) {
+	if _, err := NewWithOptions([]Destination{{Hostname: "127.0.0.1", Port: 8080}}, Options{}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("default options accepted IP literal: %v", err)
 	}
-	c, err := NewWithOptions([]Destination{{"127.0.0.1", 8080}, {"localhost", 11434}}, Options{AllowPrivate: true})
+	c, err := NewWithOptions([]Destination{{Hostname: "127.0.0.1", Port: 8080}, {Hostname: "localhost", Port: 11434}}, Options{AllowPrivate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func TestPrivateAndInsecureOptions(t *testing.T) {
 		t.Fatalf("HTTP accepted without AllowInsecureHTTP: %v", err)
 	}
 	// Plain HTTP requires AllowInsecureHTTP alongside an exact host/port approval.
-	c, err = NewWithOptions([]Destination{{"127.0.0.1", 8080}}, Options{AllowPrivate: true, AllowInsecureHTTP: true})
+	c, err = NewWithOptions([]Destination{{Hostname: "127.0.0.1", Port: 8080}}, Options{AllowPrivate: true, AllowInsecureHTTP: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,13 +655,64 @@ func TestSingleLabelLookupIsPinned(t *testing.T) {
 		lookups = append(lookups, host)
 		return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
 	}
-	if _, err := c.vet(context.Background(), "nas"); err != nil {
+	if _, err := c.vet(context.Background(), "nas", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.vet(context.Background(), "example.com"); err != nil {
+	if _, err := c.vet(context.Background(), "example.com", true); err != nil {
 		t.Fatal(err)
 	}
 	if len(lookups) != 2 || lookups[0] != "nas." || lookups[1] != "example.com." {
 		t.Fatalf("lookups not pinned to the approved names: %q", lookups)
+	}
+}
+
+// TestPerDestinationFlagsAreNotShared checks that one destination's private or
+// insecure permission never widens another's: with two approved hosts, only
+// the one carrying the flag may resolve to a private address or use plain
+// HTTP, even though both are approved.
+func TestPerDestinationFlagsAreNotShared(t *testing.T) {
+	c, err := NewWithOptions([]Destination{
+		{Hostname: "nas.example.com", Port: 443, AllowPrivate: true, AllowInsecureHTTP: true},
+		{Hostname: "api.example.com", Port: 443},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.resolve = func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		switch host {
+		case "nas.example.com.":
+			return []netip.Addr{netip.MustParseAddr("192.168.1.10")}, nil
+		case "api.example.com.":
+			return []netip.Addr{netip.MustParseAddr("192.168.1.20")}, nil
+		}
+		return nil, fmt.Errorf("unexpected lookup %s", host)
+	}
+	dialed := ""
+	c.dial = func(_ context.Context, network, address string) (net.Conn, error) {
+		dialed = address
+		return nil, fmt.Errorf("no server in test")
+	}
+
+	// The flagged destination may resolve private and gets as far as dialing.
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://nas.example.com/"}); err == nil || errors.Is(err, ErrDenied) {
+		t.Fatalf("flagged destination denied before dial: %v", err)
+	}
+	if dialed != "192.168.1.10:443" {
+		t.Fatalf("flagged destination dialed %q", dialed)
+	}
+
+	// The unflagged destination resolving to a private address is denied,
+	// even though the other approved destination allows private networks.
+	dialed = ""
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "https://api.example.com/"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unflagged destination reached private address: %v (dialed %q)", err, dialed)
+	}
+	if dialed != "" {
+		t.Fatalf("unflagged destination dialed %q", dialed)
+	}
+
+	// Plain HTTP is likewise per destination.
+	if _, err := c.Do(context.Background(), Request{Method: "GET", URL: "http://api.example.com/"}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("unflagged destination used plain HTTP: %v", err)
 	}
 }

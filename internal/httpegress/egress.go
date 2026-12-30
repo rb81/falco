@@ -57,6 +57,9 @@ func (e *RedirectError) Error() string { return ErrRedirect.Error() }
 func (e *RedirectError) Is(target error) bool { return target == ErrRedirect }
 
 // Options configures explicit opt-in exceptions to the default public-HTTPS policy.
+// Each exception unions with the per-destination flags on Destination, so a
+// client-wide option widens every destination while a destination flag widens
+// only that one.
 type Options struct {
 	// AllowPrivate permits IP literals, single-label names, and private or loopback addresses.
 	AllowPrivate bool
@@ -70,9 +73,22 @@ type Options struct {
 }
 
 // Destination identifies an exact approved hostname or IP literal and port.
+// The flags grant this destination alone what Options grants globally; the
+// effective permission is the union of the two.
 type Destination struct {
 	Hostname string
 	Port     uint16
+	// AllowPrivate permits this destination to be an IP literal or
+	// single-label name and to resolve to private or loopback addresses.
+	AllowPrivate bool
+	// AllowInsecureHTTP permits plain HTTP for this destination.
+	AllowInsecureHTTP bool
+}
+
+// hostPort is the approval key: the exact host and port, without the flags.
+type hostPort struct {
+	hostname string
+	port     uint16
 }
 
 // Request contains the bounded data that may be sent to a destination.
@@ -159,7 +175,7 @@ func (b *boundedRequestBody) Close() error {
 
 // Client holds an immutable approval set and uses direct, verified connections.
 type Client struct {
-	approved map[Destination]struct{}
+	approved map[hostPort]Destination
 	opts     Options
 	resolve  func(context.Context, string, string) ([]netip.Addr, error)
 	dial     func(context.Context, string, string) (net.Conn, error)
@@ -181,17 +197,24 @@ func NewWithOptions(approved []Destination, opts Options) (*Client, error) {
 		opts.MaxStreamBytes = DefaultMaxStreamBytes
 	}
 	c := &Client{
-		approved: make(map[Destination]struct{}, len(approved)),
+		approved: make(map[hostPort]Destination, len(approved)),
 		opts:     opts,
 		resolve:  net.DefaultResolver.LookupNetIP,
 		dial:     (&net.Dialer{}).DialContext,
 	}
 	for _, d := range approved {
-		host, ok := normalizeHost(d.Hostname, opts.AllowPrivate)
+		// The destination's own flags union with the client-wide options, so
+		// one permissive destination never widens another's vetting.
+		allowPrivate := d.AllowPrivate || opts.AllowPrivate
+		host, ok := normalizeHost(d.Hostname, allowPrivate)
 		if !ok || d.Port == 0 {
 			return nil, ErrDenied
 		}
-		c.approved[Destination{Hostname: host, Port: d.Port}] = struct{}{}
+		c.approved[hostPort{hostname: host, port: d.Port}] = Destination{
+			Hostname: host, Port: d.Port,
+			AllowPrivate:      allowPrivate,
+			AllowInsecureHTTP: d.AllowInsecureHTTP || opts.AllowInsecureHTTP,
+		}
 	}
 	return c, nil
 }
@@ -553,23 +576,18 @@ func (c *Client) openBody(ctx context.Context, r Request, body io.Reader, conten
 	if err != nil || u.Opaque != "" || u.User != nil || u.Fragment != "" || u.Host == "" {
 		return nil, nil, ErrDenied
 	}
-	var defaultPort uint64
-	switch u.Scheme {
-	case "https":
-		defaultPort = 443
-	case "http":
-		if !c.opts.AllowInsecureHTTP {
-			return nil, nil, ErrDenied
-		}
-		defaultPort = 80
-	default:
+	if u.Scheme != "https" && u.Scheme != "http" {
 		return nil, nil, ErrDenied
 	}
-	host, ok := normalizeHost(u.Hostname(), c.opts.AllowPrivate)
+	// Normalize permissively for the approval lookup: a host form no
+	// approved destination registered simply misses the map. The matched
+	// destination's own flags then govern scheme and address vetting, so one
+	// permissive destination never widens another's.
+	host, ok := normalizeHost(u.Hostname(), true)
 	if !ok {
 		return nil, nil, ErrDenied
 	}
-	port := defaultPort
+	var port uint64
 	if u.Port() != "" {
 		port, err = strconv.ParseUint(u.Port(), 10, 16)
 		if err != nil || port == 0 {
@@ -577,12 +595,20 @@ func (c *Client) openBody(ctx context.Context, r Request, body io.Reader, conten
 		}
 	} else if strings.HasSuffix(u.Host, ":") {
 		return nil, nil, ErrDenied
+	} else if u.Scheme == "https" {
+		port = 443
+	} else {
+		port = 80
 	}
-	if _, ok := c.approved[Destination{Hostname: host, Port: uint16(port)}]; !ok {
+	dest, ok := c.approved[hostPort{hostname: host, port: uint16(port)}]
+	if !ok {
+		return nil, nil, ErrDenied
+	}
+	if u.Scheme == "http" && !dest.AllowInsecureHTTP {
 		return nil, nil, ErrDenied
 	}
 
-	addresses, err := c.vet(ctx, host)
+	addresses, err := c.vet(ctx, host, dest.AllowPrivate)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -667,11 +693,12 @@ func safeResponseHeaders(headers http.Header) http.Header {
 }
 
 // vet resolves an already normalized, approved host and returns its addresses,
-// or ErrDenied when any address breaks the policy.
-func (c *Client) vet(ctx context.Context, host string) ([]netip.Addr, error) {
+// or ErrDenied when any address breaks the policy. allowPrivate is the matched
+// destination's own permission, not a client-wide flag.
+func (c *Client) vet(ctx context.Context, host string, allowPrivate bool) ([]netip.Addr, error) {
 	var addresses []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
-		if !c.opts.AllowPrivate || !allowedAddress(ip, true) {
+		if !allowPrivate || !allowedAddress(ip, true) {
 			return nil, ErrDenied
 		}
 		return []netip.Addr{ip.Unmap()}, nil
@@ -692,7 +719,7 @@ func (c *Client) vet(ctx context.Context, host string) ([]netip.Addr, error) {
 		return nil, ErrDenied
 	}
 	for _, address := range addresses {
-		if !allowedAddress(address, c.opts.AllowPrivate) {
+		if !allowedAddress(address, allowPrivate) {
 			return nil, ErrDenied
 		}
 	}
@@ -708,14 +735,15 @@ func (c *Client) DialTCP(ctx context.Context, hostname string, port uint16) (net
 	if c == nil || ctx == nil {
 		return nil, "", ErrDenied
 	}
-	host, ok := normalizeHost(hostname, c.opts.AllowPrivate)
+	host, ok := normalizeHost(hostname, true)
 	if !ok {
 		return nil, "", ErrDenied
 	}
-	if _, ok := c.approved[Destination{Hostname: host, Port: port}]; !ok {
+	dest, ok := c.approved[hostPort{hostname: host, port: port}]
+	if !ok {
 		return nil, "", ErrDenied
 	}
-	addresses, err := c.vet(ctx, host)
+	addresses, err := c.vet(ctx, host, dest.AllowPrivate)
 	if err != nil {
 		return nil, "", err
 	}
