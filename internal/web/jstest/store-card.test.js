@@ -26,8 +26,8 @@ const offState = { active: false, enabled: false, terms_accepted: false, terms_v
 const onState = Object.assign({}, offState, {
   active: true, enabled: true, terms_accepted: true, terms_version: "2026-12-30",
   plugins: [
-    { id: "zoho-calendar", name: "Zoho Calendar", adapter: "calendar", latest: "1.1.0", author: "Rakan Brahedni" },
-    { id: "tts-elevenlabs", name: "ElevenLabs", adapter: "voice", latest: "1.1.6", author: "Rakan Brahedni" },
+    { id: "cal-one", name: "Calendar One", adapter: "calendar", latest: "1.1.0", author: "Test Author" },
+    { id: "voice-one", name: "Voice One", adapter: "voice", latest: "1.1.6", author: "Test Author" },
   ],
 });
 const staleState = Object.assign({}, offState, { enabled: true, terms_accepted: false, terms_version: "2000-01-01" });
@@ -77,7 +77,7 @@ const cardTitle = (box) => {
   must(card && /On/.test(card.textContent), "on pill missing after enable");
   const rows = [...card.querySelectorAll("tbody tr")];
   must(rows.length === 2, "listing rows: " + rows.length);
-  must(/Zoho Calendar/.test(rows[0].textContent) && /1\.1\.0/.test(rows[0].textContent), "first row: " + rows[0].textContent);
+  must(/Calendar One/.test(rows[0].textContent) && /1\.1\.0/.test(rows[0].textContent), "first row: " + rows[0].textContent);
   must(/Voice/.test(rows[1].textContent), "adapter word missing: " + rows[1].textContent);
   const refresh = [...card.querySelectorAll("button")].find((b) => b.textContent === "Refresh");
   must(refresh, "Refresh button missing");

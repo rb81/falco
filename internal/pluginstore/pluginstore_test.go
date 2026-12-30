@@ -5,8 +5,12 @@
 package pluginstore
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -153,6 +157,133 @@ func TestActiveFailClosed(t *testing.T) {
 	}
 }
 
+// fakeStreamDoer answers DoStream with scripted bodies for download tests.
+type fakeStreamDoer struct {
+	fakeDoer
+	streams []*httpegress.StreamResponse
+	streamErrs []error
+}
+
+func (f *fakeStreamDoer) DoStream(ctx context.Context, req httpegress.Request) (*httpegress.StreamResponse, error) {
+	f.requests = append(f.requests, req)
+	if len(f.streamErrs) > 0 {
+		err := f.streamErrs[0]
+		f.streamErrs = f.streamErrs[1:]
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(f.streams) == 0 {
+		return nil, errors.New("no scripted stream")
+	}
+	resp := f.streams[0]
+	f.streams = f.streams[1:]
+	return resp, nil
+}
+
+// streamResponse builds a 200 StreamResponse over body.
+func streamResponse(body []byte) *httpegress.StreamResponse {
+	return &httpegress.StreamResponse{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}
+}
+
+// TestDownloadPackage checks the package cache and the verified download:
+// a cache hit makes no request, a fetch verifies size and hash before
+// caching, and a mismatch fails with ErrIntegrity and caches nothing.
+func TestDownloadPackage(t *testing.T) {
+	ctx := context.Background()
+	body := []byte("test")
+	sum := sha256.Sum256(body)
+	entry := IndexVersion{Version: "1.0.0", Size: len(body), ZipSHA256: hex.EncodeToString(sum[:]), URL: "plugins/x/versions/1.0.0/plugin.zip"}
+
+	// Fetch, verify, cache.
+	s := testStore(t)
+	d := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
+	c := newClientWithDoer(d, func() time.Time { return time.Now() })
+	data, err := c.DownloadPackage(ctx, s, "x", entry)
+	if err != nil || string(data) != "test" {
+		t.Fatalf("DownloadPackage = %q, %v", data, err)
+	}
+	if len(d.requests) != 1 || d.requests[0].URL != BaseURL+entry.URL {
+		t.Fatalf("unexpected request: %+v", d.requests)
+	}
+	if cached, sha, ok, _ := s.CachedPackage(ctx, "x", "1.0.0"); !ok || string(cached) != "test" || sha != entry.ZipSHA256 {
+		t.Fatalf("package not cached: %q %q %v", cached, sha, ok)
+	}
+
+	// Cache hit: no request, even offline.
+	d2 := &fakeStreamDoer{streamErrs: []error{errors.New("offline")}}
+	c2 := newClientWithDoer(d2, func() time.Time { return time.Now() })
+	if data, err := c2.DownloadPackage(ctx, s, "x", entry); err != nil || string(data) != "test" {
+		t.Fatalf("cache hit = %q, %v", data, err)
+	}
+	if len(d2.requests) != 0 {
+		t.Fatalf("cache hit still fetched: %v", d2.requests)
+	}
+
+	// Hash mismatch: ErrIntegrity, nothing cached.
+	s3 := testStore(t)
+	bad := entry
+	bad.ZipSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+	d3 := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
+	c3 := newClientWithDoer(d3, func() time.Time { return time.Now() })
+	if _, err := c3.DownloadPackage(ctx, s3, "x", bad); !errors.Is(err, ErrIntegrity) {
+		t.Fatalf("hash mismatch error = %v, want ErrIntegrity", err)
+	}
+	if _, _, ok, _ := s3.CachedPackage(ctx, "x", "1.0.0"); ok {
+		t.Fatalf("mismatched package was cached")
+	}
+
+	// Size mismatch: also ErrIntegrity.
+	badSize := entry
+	badSize.Size = len(body) + 1
+	d4 := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
+	c4 := newClientWithDoer(d4, func() time.Time { return time.Now() })
+	if _, err := c4.DownloadPackage(ctx, testStore(t), "x", badSize); !errors.Is(err, ErrIntegrity) {
+		t.Fatalf("size mismatch error = %v, want ErrIntegrity", err)
+	}
+
+	// A stale cache with a different hash is refetched, not served.
+	s5 := testStore(t)
+	if err := s5.PutCachedPackage(ctx, "x", "1.0.0", []byte("old!"), "deadbeef"); err != nil {
+		t.Fatal(err)
+	}
+	d5 := &fakeStreamDoer{streams: []*httpegress.StreamResponse{streamResponse(body)}}
+	c5 := newClientWithDoer(d5, func() time.Time { return time.Now() })
+	if data, err := c5.DownloadPackage(ctx, s5, "x", entry); err != nil || string(data) != "test" {
+		t.Fatalf("stale cache refetch = %q, %v", data, err)
+	}
+	if len(d5.requests) != 1 {
+		t.Fatalf("stale cache was served without a fetch")
+	}
+}
+
+// TestPackageCacheDelete checks the uninstall-keeps / delete-purges split.
+func TestPackageCacheDelete(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	if err := s.PutCachedPackage(ctx, "x", "1.0.0", []byte("a"), "sa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutCachedPackage(ctx, "x", "1.1.0", []byte("b"), "sb"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCachedPackage(ctx, "x", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, _ := s.CachedPackage(ctx, "x", "1.0.0"); ok {
+		t.Fatalf("deleted version still cached")
+	}
+	if _, _, ok, _ := s.CachedPackage(ctx, "x", "1.1.0"); !ok {
+		t.Fatalf("other version lost")
+	}
+	if err := s.DeleteCachedPackages(ctx, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok, _ := s.CachedPackage(ctx, "x", "1.1.0"); ok {
+		t.Fatalf("delete did not purge every version")
+	}
+}
+
 // TestCacheRoundTrip checks that a stored listing comes back with its ETag and time.
 func TestCacheRoundTrip(t *testing.T) {
 	ctx := context.Background()
@@ -192,6 +323,11 @@ func (f *fakeDoer) Do(ctx context.Context, req httpegress.Request) (*httpegress.
 	resp := f.responses[0]
 	f.responses = f.responses[1:]
 	return resp, nil
+}
+
+// DoStream is not scripted on the plain fake; download tests use fakeStreamDoer.
+func (f *fakeDoer) DoStream(ctx context.Context, req httpegress.Request) (*httpegress.StreamResponse, error) {
+	return nil, errors.New("no scripted stream")
 }
 
 // okResponse builds a 200 response with a body and ETag.

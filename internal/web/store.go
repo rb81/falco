@@ -13,10 +13,12 @@ import (
 	"falco/internal/pluginstore"
 )
 
-// StoreListing fetches the registry listing; *pluginstore.Client implements
-// it, and tests substitute a fake so no handler test touches the network.
+// StoreListing fetches the registry listing and downloads packages;
+// *pluginstore.Client implements it, and tests substitute a fake so no
+// handler test touches the network.
 type StoreListing interface {
 	Index(ctx context.Context, store *pluginstore.Store, force bool) (*pluginstore.Index, error)
+	DownloadPackage(ctx context.Context, store *pluginstore.Store, pluginID string, entry pluginstore.IndexVersion) ([]byte, error)
 }
 
 // storeRoutes registers the plugin store endpoints.
@@ -25,6 +27,9 @@ func (s *Server) storeRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/store/enable", s.enableStore)
 	m.HandleFunc("POST /api/store/disable", s.disableStore)
 	m.HandleFunc("POST /api/store/refresh", s.refreshStore)
+	m.HandleFunc("POST /api/store/download", s.downloadStorePackage)
+	m.HandleFunc("POST /api/store/install/{token}", s.installStorePackage)
+	m.HandleFunc("DELETE /api/store/download/{token}", s.rejectStorePackage)
 }
 
 // storeState is the GET /api/store answer: the opt-in state, the terms the

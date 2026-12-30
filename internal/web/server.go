@@ -210,6 +210,8 @@ type Server struct {
 	started time.Time
 	// staging holds reviewed plugin uploads until the user decides.
 	staging *pluginpkg.Staging
+	// registryStaging holds reviewed store downloads until the user decides.
+	registryStaging *pluginpkg.Staging
 }
 
 // New validates the configuration and builds the server.
@@ -242,6 +244,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 		fileTransfers: make(chan struct{}, 2),
 		started:       time.Now(),
 		staging:       pluginpkg.NewStaging(uploadTTL, uploadMax),
+		registryStaging: pluginpkg.NewStaging(uploadTTL, uploadMax),
 	}
 	if _, err := rand.Read(s.reviewKey[:]); err != nil {
 		return nil, fmt.Errorf("web: initialize review key: %w", err)

@@ -147,6 +147,48 @@ func (s *Store) CachedIndex(ctx context.Context) (data []byte, etag string, fetc
 	return data, etag, fetchedAt, true, nil
 }
 
+// CachedPackage returns the cached zip of one plugin version with its
+// recorded SHA-256. ok is false when that version was never downloaded.
+func (s *Store) CachedPackage(ctx context.Context, pluginID, version string) (data []byte, sha string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT zip_data, zip_sha256 FROM plugin_store_packages WHERE plugin_id = ? AND version = ?`,
+		pluginID, version).Scan(&data, &sha)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", false, nil
+	}
+	if err != nil {
+		return nil, "", false, fmt.Errorf("pluginstore: read package cache: %w", err)
+	}
+	return data, sha, true, nil
+}
+
+// PutCachedPackage stores a downloaded zip under its plugin id and version.
+func (s *Store) PutCachedPackage(ctx context.Context, pluginID, version string, data []byte, sha string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_packages (plugin_id, version, zip_data, zip_sha256, fetched_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(plugin_id, version) DO UPDATE SET zip_data = excluded.zip_data, zip_sha256 = excluded.zip_sha256, fetched_at = excluded.fetched_at`,
+		pluginID, version, data, sha, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("pluginstore: write package cache: %w", err)
+	}
+	return nil
+}
+
+// DeleteCachedPackage removes one cached version of a plugin.
+func (s *Store) DeleteCachedPackage(ctx context.Context, pluginID, version string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM plugin_store_packages WHERE plugin_id = ? AND version = ?`, pluginID, version); err != nil {
+		return fmt.Errorf("pluginstore: delete package cache: %w", err)
+	}
+	return nil
+}
+
+// DeleteCachedPackages removes every cached version of a plugin. Uninstall
+// keeps the cache; a delete purges it.
+func (s *Store) DeleteCachedPackages(ctx context.Context, pluginID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM plugin_store_packages WHERE plugin_id = ?`, pluginID); err != nil {
+		return fmt.Errorf("pluginstore: delete package cache: %w", err)
+	}
+	return nil
+}
 // PutCachedIndex stores a fetched listing with its ETag and fetch time.
 func (s *Store) PutCachedIndex(ctx context.Context, data []byte, etag string, fetchedAt time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plugin_store_cache (id, index_data, etag, fetched_at)

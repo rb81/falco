@@ -7,11 +7,16 @@ package pluginstore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
 	"falco/internal/httpegress"
+	"falco/internal/pluginpkg"
 )
 
 // BaseURL is the official registry's base URL. It is hard-coded on purpose:
@@ -29,10 +34,15 @@ const indexTTL = 30 * time.Minute
 // buffered-body limit so an oversized answer fails before parsing.
 const maxIndexBytes = 1 << 20
 
+// ErrIntegrity means a downloaded package did not match the listing entry it
+// was fetched for: wrong size or wrong SHA-256. Nothing is cached or installed.
+var ErrIntegrity = errors.New("pluginstore: package does not match the registry listing")
+
 // Doer is the bounded HTTPS transport the client uses. *httpegress.Client
 // implements it; tests substitute a fake.
 type Doer interface {
 	Do(ctx context.Context, req httpegress.Request) (*httpegress.Response, error)
+	DoStream(ctx context.Context, req httpegress.Request) (*httpegress.StreamResponse, error)
 }
 
 // Client fetches the registry listing over bounded HTTPS.
@@ -42,9 +52,11 @@ type Client struct {
 }
 
 // NewClient builds a Client whose only approved destination is the registry
-// host on port 443.
+// host on port 443. Streamed bodies are bounded at the package size limit the
+// review enforces, so an oversized download fails before it is read.
 func NewClient() (*Client, error) {
-	c, err := httpegress.New([]httpegress.Destination{{Hostname: registryHost, Port: 443}})
+	c, err := httpegress.NewWithOptions([]httpegress.Destination{{Hostname: registryHost, Port: 443}},
+		httpegress.Options{MaxStreamBytes: pluginpkg.MaxZipBytes})
 	if err != nil {
 		return nil, fmt.Errorf("pluginstore: egress client: %w", err)
 	}
@@ -84,6 +96,44 @@ func (c *Client) FetchIndex(ctx context.Context, etag string) (data []byte, newE
 		return nil, "", false, fmt.Errorf("pluginstore: index exceeds %d bytes", maxIndexBytes)
 	}
 	return resp.Body, resp.Headers.Get("ETag"), false, nil
+}
+
+// DownloadPackage returns the zip of one listed version. The package cache is
+// served when it holds the same SHA-256 as the listing entry, so a reinstall
+// works offline; otherwise the zip is fetched over bounded HTTPS and verified
+// against the entry's size and SHA-256 before it is cached. A mismatch fails
+// with ErrIntegrity and nothing is cached.
+func (c *Client) DownloadPackage(ctx context.Context, store *Store, pluginID string, entry IndexVersion) ([]byte, error) {
+	data, sha, ok, err := store.CachedPackage(ctx, pluginID, entry.Version)
+	if err != nil {
+		return nil, err
+	}
+	if ok && sha == entry.ZipSHA256 {
+		return data, nil
+	}
+	resp, err := c.doer.DoStream(ctx, httpegress.Request{Method: http.MethodGet, URL: BaseURL + entry.URL})
+	if err != nil {
+		return nil, fmt.Errorf("pluginstore: download package: %w", err)
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("pluginstore: download package: empty response")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("pluginstore: download package: unexpected status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("pluginstore: download package: %w", err)
+	}
+	sum := sha256.Sum256(body)
+	if len(body) != entry.Size || hex.EncodeToString(sum[:]) != entry.ZipSHA256 {
+		return nil, ErrIntegrity
+	}
+	if err := store.PutCachedPackage(ctx, pluginID, entry.Version, body, entry.ZipSHA256); err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 // Index returns the listing. A fresh cache is served as-is; otherwise the

@@ -19,14 +19,22 @@ import (
 
 // fakeListing is a StoreListing that answers scripted and records force flags.
 type fakeListing struct {
-	idx   *pluginstore.Index
-	err   error
-	forces []bool
+	idx     *pluginstore.Index
+	err     error
+	forces  []bool
+	pkg     []byte
+	pkgErr  error
+	downloads []string
 }
 
 func (f *fakeListing) Index(ctx context.Context, store *pluginstore.Store, force bool) (*pluginstore.Index, error) {
 	f.forces = append(f.forces, force)
 	return f.idx, f.err
+}
+
+func (f *fakeListing) DownloadPackage(ctx context.Context, store *pluginstore.Store, pluginID string, entry pluginstore.IndexVersion) ([]byte, error) {
+	f.downloads = append(f.downloads, pluginID+"@"+entry.Version)
+	return f.pkg, f.pkgErr
 }
 
 // storeTestServer builds a session-gated server with only the store deps.

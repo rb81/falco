@@ -36,12 +36,21 @@ const maxPluginFileBytes = 4 << 20
 // takes the id of an official plugin, and it only accepts a newer version of a
 // third-party plugin that is already installed.
 func (s *Store) InstallThirdParty(ctx context.Context, in ThirdPartyInput) (Plugin, error) {
-	for name, b := range in.Files {
-		if !filePattern.MatchString(name) || len(b) > maxPluginFileBytes {
-			return Plugin{}, fmt.Errorf("%w: file %q is not allowed", ErrInvalid, name)
-		}
+	if err := validatePluginFiles(in.Files); err != nil {
+		return Plugin{}, err
 	}
 	return s.install(ctx, in.Source, false, in.Files)
+}
+
+// validatePluginFiles checks the extra files of a package: allowed names and
+// the per-file size bound.
+func validatePluginFiles(files map[string][]byte) error {
+	for name, b := range files {
+		if !filePattern.MatchString(name) || len(b) > maxPluginFileBytes {
+			return fmt.Errorf("%w: file %q is not allowed", ErrInvalid, name)
+		}
+	}
+	return nil
 }
 
 // File returns an extra file of the newest installed version of a plugin.
