@@ -7,6 +7,11 @@ must handle errors without using the original text as a fallback.
 
 Create a redactor with `redact.New(secrets)` and call `Redact(text)`. Matching
 is exact, case-sensitive, and performed against the original UTF-8 text.
+`With(extra...)` returns a redactor that matches the original values plus the
+extras, for secrets that exist only for one call — an OAuth access token
+refreshed on the way — and therefore are not in the stored snapshot; the same
+validation limits apply to the combined list, so a call that cannot redact its
+own token fails instead of leaking it.
 All matches are covered, including overlaps and repeated occurrences.
 Overlapping or adjacent matches form one range, replaced by `[REDACTED]`.
 The result does not depend on the order of the values. Duplicate values are

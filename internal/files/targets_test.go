@@ -534,7 +534,7 @@ func TestTargetLeaseCoordinatesInstanceChanges(t *testing.T) {
 				case "upgrade":
 					err = store.UpgradeInstances(ctx, "test-remote-files", "1.1.0")
 				case "apply-upgrade":
-					err = store.ApplyUpgrade(ctx, instanceID)
+					err = store.ApplyUpgrade(ctx, instanceID, "")
 				case "delete":
 					err = store.DeleteInstance(ctx, instanceID)
 				case "uninstall":

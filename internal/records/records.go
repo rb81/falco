@@ -74,11 +74,22 @@ type Bound struct {
 
 var _ pluginrt.RecordStore = (*Bound)(nil)
 
+// ValidInstanceID reports whether id can name an instance: non-empty, at most
+// 128 bytes, valid UTF-8, and free of the characters that break storage keys —
+// the slash that separates an instance from the rest of a content ref, and the
+// whitespace and NUL the plugin store refuses. The plugin store uses this rule
+// when it creates an instance and records.Bind when it binds one, so an
+// instance can never exist that the other side refuses.
+func ValidInstanceID(id string) bool {
+	return id != "" && len(id) <= 128 && utf8.ValidString(id) &&
+		!strings.ContainsAny(id, "/ \t\r\n\x00")
+}
+
 // Bind returns the store for one instance and storage namespace. Runtime calls
 // use the empty workspace. The schema is the one the instance's manifest
 // declares; a plugin that declares nothing can store nothing.
 func (s *Store) Bind(instance, workspace string, schema pluginmeta.Records) (*Bound, error) {
-	if instance == "" || strings.Contains(instance, "/") || len(workspace) > 128 || !utf8.ValidString(workspace) {
+	if !ValidInstanceID(instance) || len(workspace) > 128 || !utf8.ValidString(workspace) {
 		return nil, ErrInvalid
 	}
 	return &Bound{s: s, instance: instance, workspace: workspace, schema: schema}, nil

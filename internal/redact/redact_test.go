@@ -210,3 +210,36 @@ func TestErrorsDoNotIncludeInputs(t *testing.T) {
 		t.Fatal("text validation error exposed the input")
 	}
 }
+
+// TestWithExtends checks that With returns a redactor matching the original
+// values plus the extras, that the original is unchanged, and that the
+// combined limits still apply.
+func TestWithExtends(t *testing.T) {
+	base, err := New([]string{"stored-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extended, err := base.With("one-call-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := extended.Redact("seen stored-secret and one-call-token here")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "stored-secret") || strings.Contains(out, "one-call-token") {
+		t.Fatalf("extended redactor left a secret in %q", out)
+	}
+	// The original redactor does not know the one-call value.
+	out, err = base.Redact("one-call-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "one-call-token" {
+		t.Fatalf("base redactor changed: %q", out)
+	}
+	// The combined list still respects the validation limits.
+	if _, err := base.With(""); err == nil {
+		t.Error("empty extra value accepted")
+	}
+}

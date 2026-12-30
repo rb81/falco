@@ -54,6 +54,20 @@ func New(secrets []string) (*Redactor, error) {
 	return &Redactor{secrets: values}, nil
 }
 
+// With returns a redactor that matches this redactor's values plus the extra
+// ones, for secrets that exist only for one call — an OAuth access token
+// refreshed on the way — and therefore are not in the stored snapshot. The
+// limits of New apply to the combined list, so a call that cannot redact its
+// own token fails instead of leaking it.
+func (r *Redactor) With(extra ...string) (*Redactor, error) {
+	combined := make([]string, 0, len(r.secrets)+len(extra))
+	if r != nil {
+		combined = append(combined, r.secrets...)
+	}
+	combined = append(combined, extra...)
+	return New(combined)
+}
+
 // Redact replaces all ranges covered by exact matches in the original text.
 // It returns no text on invalid input or if the result contains a secret.
 func (r *Redactor) Redact(text string) (string, error) {

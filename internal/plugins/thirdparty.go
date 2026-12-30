@@ -108,24 +108,40 @@ func recordEvent(ctx context.Context, ex execer, id, version string, digest []by
 
 // checkOrigin keeps official and user-added plugins apart. A user-added plugin
 // may not take the id of an official one and may only move an installed one to
-// a newer version; an official plugin may not replace one the user added. The
-// caller holds the store lock.
-func (s *Store) checkOrigin(ctx context.Context, meta *pluginmeta.Metadata, builtIn bool) error {
-	var version string
-	var existingBuiltIn bool
-	err := s.db.QueryRowContext(ctx, `SELECT version, built_in FROM plugins WHERE id = ?
-		ORDER BY created_at DESC, version DESC LIMIT 1`, meta.ID).Scan(&version, &existingBuiltIn)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+// a newer version; an official plugin may not replace one the user added, and
+// a registry install may not move any install backwards either. The comparison
+// runs against the highest installed semantic version, not the most recently
+// written row. The caller holds the store lock.
+func (s *Store) checkOrigin(ctx context.Context, meta *pluginmeta.Metadata, origin string) error {
+	builtIn := origin != OriginUser
+	rows, err := s.db.QueryContext(ctx, `SELECT version, built_in FROM plugins WHERE id = ?`, meta.ID)
 	if err != nil {
 		return fmt.Errorf("check existing plugin: %w", err)
+	}
+	defer rows.Close()
+	best := ""
+	var existingBuiltIn bool
+	for rows.Next() {
+		var v string
+		var bi bool
+		if err := rows.Scan(&v, &bi); err != nil {
+			return fmt.Errorf("check existing plugin: %w", err)
+		}
+		if best == "" || versionGreater(v, best) {
+			best, existingBuiltIn = v, bi
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("check existing plugin: %w", err)
+	}
+	if best == "" {
+		return nil
 	}
 	if existingBuiltIn != builtIn {
 		return fmt.Errorf("%w: a plugin with the id %q is already installed from another source", ErrConflict, meta.ID)
 	}
-	if !builtIn && pluginmeta.CompareVersions(meta.Version, version) < 0 {
-		return fmt.Errorf("%w: version %s is older than the installed version %s", ErrConflict, meta.Version, version)
+	if origin != OriginBundled && pluginmeta.CompareVersions(meta.Version, best) < 0 {
+		return fmt.Errorf("%w: version %s is older than the installed version %s", ErrConflict, meta.Version, best)
 	}
 	return nil
 }

@@ -122,7 +122,7 @@ func TestUpgradeAdapterChangeRefused(t *testing.T) {
 	if inst.PluginVersion != "1.0.0" {
 		t.Fatalf("adapter change moved the instance: %s", inst.PluginVersion)
 	}
-	if err := store.ApplyUpgrade(ctx, "g1"); err == nil {
+	if err := store.ApplyUpgrade(ctx, "g1", ""); err == nil {
 		t.Fatal("ApplyUpgrade accepted an adapter change")
 	}
 }
@@ -168,7 +168,7 @@ export default {};
 	if inst.PluginVersion != "1.0.0" {
 		t.Fatalf("backend change moved the instance: %s", inst.PluginVersion)
 	}
-	if err := store.ApplyUpgrade(ctx, "f1"); err == nil {
+	if err := store.ApplyUpgrade(ctx, "f1", ""); err == nil {
 		t.Fatal("ApplyUpgrade accepted a backend change")
 	}
 }

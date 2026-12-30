@@ -99,10 +99,22 @@ func (s *Server) oauthCallbackPage(w http.ResponseWriter, title, message string,
 
 // upgradeInstance moves any instance, whatever its adapter, to its newer
 // plugin version. Sending the request is the user's approval of what the update
-// adds, which the page showed first.
+// adds, which the page showed first; the body carries the version that was
+// reviewed, and the store refuses the apply when the waiting update has moved
+// on since the review.
 func (s *Server) upgradeInstance(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.d.Plugins.ApplyUpgrade(r.Context(), id); err != nil {
+	var in struct {
+		Version string `json:"version"`
+	}
+	if !s.readJSON(w, r, &in) {
+		return
+	}
+	if in.Version == "" {
+		s.fail(w, http.StatusBadRequest, "the reviewed version is required")
+		return
+	}
+	if err := s.d.Plugins.ApplyUpgrade(r.Context(), id, in.Version); err != nil {
 		s.pluginErr(w, err)
 		return
 	}

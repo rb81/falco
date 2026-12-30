@@ -32,13 +32,23 @@ Who owns which rule, and how settings pages follow the installed plugins, is in
   migration v97): `bundled` (ships with Falco), `registry` (installed from
   the official store) or `user` (added by the user). `built_in` stays the
   coarser official class the origin rules use; the settings page labels the
-  source with the finer origin.
-- Uninstalling removes the plugin, its instances and plugin-owned files. Logs
+  source with the finer origin. A `user` or `registry` install never moves an
+  installed plugin backwards, and the check runs inside the store lock, so two
+  concurrent installs cannot both pass it. "Newest" everywhere means the
+  highest semantic version installed (`Latest`), not the most recently written
+  row.
+- Uninstalling removes the plugin, its instances, plugin-owned files and its
+  skill in one transaction. Logs
   and audit records are kept, and `plugin_events` (append-only) records every
   install and removal. Files a plugin keeps on a remote server are not touched.
 
 ## Instances, secrets, and redaction
 
+- An instance ID is non-empty, at most 128 bytes, valid UTF-8, and free of
+  slashes, whitespace and NUL (`records.ValidInstanceID`): the slash would
+  break the content-ref prefix record storage builds from it, so the plugin
+  store and `records.Bind` share the one rule and an instance can never exist
+  that the other refuses.
 - Non-secret settings are validated against the plugin schema and stored in
   `plugin_instances.settings_json`. A name the schema does not declare is refused
   as input. A stored value with an undeclared name, such as an SFTP host-key pin
@@ -93,10 +103,13 @@ whose metadata declares an `oauth` block (see
   template, so a setting value that itself contains braces is inserted verbatim
   and cannot loop.
 - `RuntimeConfig` substitutes the current access token under the refresh-token
-  setting's name after the redactor snapshot is built, so the plugin's ordinary
-  secret binding injects a Bearer header while the short-lived access token
-  never appears in the JavaScript settings or the snapshot — it is
-  host-injected into the binding header only.
+  setting's name after the JavaScript settings are built, so the plugin's
+  ordinary secret binding injects a Bearer header while the short-lived access
+  token never appears in the JavaScript settings — it is host-injected into
+  the binding header only. The access token is not a stored secret, so the
+  shared redactor snapshot cannot know it; the per-call redactor is extended
+  with it (`redact.Redactor.With`), so an echo of the token in plugin output
+  is still scrubbed.
 - If the instance's plugin identity, version, settings, secret names or
   approval change while a refresh runs, `RuntimeConfig` notices when it re-reads
   the instance and plugin under the store lock and rebuilds the config once
@@ -164,7 +177,11 @@ templates, a changed voice consent text, or a required secret setting the
 instance does not hold yet. A version that changes the plugin's `adapter` or
 `backend` never moves an instance at all. If the new version asks for more,
 the instance keeps working on its old version. `PendingUpgrade` lists what the update adds in plain words, and
-`ApplyUpgrade` moves the instance once the user agrees. This works the same for
+`ApplyUpgrade` moves the instance once the user agrees. The apply is pinned to
+the reviewed version: the update page sends the version it showed, and the
+store refuses the apply when the waiting update has moved on since (another
+tab applied it, or a newer one appeared), so an approval never pins to a plan
+the user did not see. This works the same for
 every adapter: the model providers, tool servers, calendars and channels pages
 all show an **Update** button (`POST /api/instances/{id}/upgrade`), because they
 build their rows with `viewOf` (a test enforces this). An instance never

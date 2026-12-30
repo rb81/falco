@@ -181,7 +181,7 @@ func TestUpgradeFieldClassChange(t *testing.T) {
 	if err != nil || pending == nil || len(pending.Additions) != 1 || !strings.Contains(pending.Additions[0], "notes.body") {
 		t.Fatalf("pending: %+v %v", pending, err)
 	}
-	if err := st.ApplyUpgrade(ctx, "n1"); err != nil {
+	if err := st.ApplyUpgrade(ctx, "n1", ""); err != nil {
 		t.Fatal(err)
 	}
 	if found() != 1 {

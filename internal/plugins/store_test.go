@@ -535,7 +535,7 @@ func TestUpgradeNeedsApprovalForNewAccess(t *testing.T) {
 		!strings.Contains(pending.Additions[0], "lists.example.com") {
 		t.Fatalf("pending upgrade: %+v %v", pending, err)
 	}
-	if err := store.ApplyUpgrade(ctx, "up"); err != nil {
+	if err := store.ApplyUpgrade(ctx, "up", ""); err != nil {
 		t.Fatal(err)
 	}
 	inst, _ = store.GetInstance(ctx, "up")
@@ -545,6 +545,81 @@ func TestUpgradeNeedsApprovalForNewAccess(t *testing.T) {
 	}
 	if pending, _ := store.PendingUpgrade(ctx, "up"); pending != nil {
 		t.Fatalf("still pending: %+v", pending)
+	}
+}
+
+// TestApplyUpgradeRefusesStaleReview checks that the approval is pinned to
+// the version the user reviewed: when the waiting update has moved on since
+// the review, the apply is refused instead of pinning the approval to a plan
+// the user never saw.
+func TestApplyUpgradeRefusesStaleReview(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateInstance(ctx, CreateInstanceInput{
+		ID: "up", PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "Up", Enabled: true, Deletable: true,
+		ApprovePermissions: true, Settings: map[string]any{"base_url": "https://api.example.com/v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InstallBuiltIn(ctx, upgradeTarget()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpgradeInstances(ctx, "openai-compatible", "1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyUpgrade(ctx, "up", "1.0.5"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale review error = %v, want ErrConflict", err)
+	}
+	inst, _ := store.GetInstance(ctx, "up")
+	if inst.PluginVersion != "1.0.0" {
+		t.Fatalf("moved on a stale review: %s", inst.PluginVersion)
+	}
+	if err := store.ApplyUpgrade(ctx, "up", "1.1.0"); err != nil {
+		t.Fatalf("apply of the reviewed version: %v", err)
+	}
+	inst, _ = store.GetInstance(ctx, "up")
+	if inst.PluginVersion != "1.1.0" {
+		t.Fatalf("not upgraded: %s", inst.PluginVersion)
+	}
+}
+
+// TestLatestPicksHighestSemver checks that Latest returns the highest
+// semantic version installed, not the most recently written row and not the
+// string-greatest version: 0.10.0 ranks above 0.9.0, and a row installed
+// later at an older version does not win.
+func TestLatestPicksHighestSemver(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	for _, v := range []string{"0.9.0", "1.0.0", "0.10.0"} {
+		src := strings.Replace(testInferencePlugin, "version: 1.0.0", "version: "+v, 1)
+		if _, err := store.InstallBuiltIn(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := store.Latest(ctx, "openai-compatible")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Version != "1.0.0" {
+		t.Fatalf("Latest = %s, want the highest semver 1.0.0", p.Version)
+	}
+	// The string-order trap on its own: 0.10.0 installed before 0.9.0.
+	store2, _ := newPluginFixture(t)
+	for _, v := range []string{"0.10.0", "0.9.0"} {
+		src := strings.Replace(testInferencePlugin, "version: 1.0.0", "version: "+v, 1)
+		if _, err := store2.InstallBuiltIn(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err = store2.Latest(ctx, "openai-compatible")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Version != "0.10.0" {
+		t.Fatalf("Latest = %s, want 0.10.0 above 0.9.0", p.Version)
 	}
 }
 
@@ -579,7 +654,7 @@ func TestUpgradeInboundNeedsApproval(t *testing.T) {
 	if err != nil || pending == nil || !strings.Contains(strings.Join(pending.Additions, " "), "receive incoming messages") {
 		t.Fatalf("missing inbound approval notice: %+v %v", pending, err)
 	}
-	if err := store.ApplyUpgrade(ctx, "mail"); err != nil {
+	if err := store.ApplyUpgrade(ctx, "mail", ""); err != nil {
 		t.Fatal(err)
 	}
 	inst, err = store.GetInstance(ctx, "mail")
@@ -618,7 +693,7 @@ func TestUpgradeAttachmentsNeedsApproval(t *testing.T) {
 	if err != nil || pending == nil || !strings.Contains(strings.Join(pending.Additions, " "), "send file attachments") {
 		t.Fatalf("missing file approval notice: %+v %v", pending, err)
 	}
-	if err := store.ApplyUpgrade(ctx, "mail"); err != nil {
+	if err := store.ApplyUpgrade(ctx, "mail", ""); err != nil {
 		t.Fatal(err)
 	}
 	inst, err = store.GetInstance(ctx, "mail")
@@ -717,7 +792,7 @@ func TestUpgradeOAuthAndHeaderBindingsNeedApproval(t *testing.T) {
 	if err != nil || pending == nil || !strings.Contains(joined, "sign in") || !strings.Contains(joined, "header") {
 		t.Fatalf("missing approval notice: %+v %v", pending, err)
 	}
-	if err := store.ApplyUpgrade(ctx, "mail"); err != nil {
+	if err := store.ApplyUpgrade(ctx, "mail", ""); err != nil {
 		t.Fatal(err)
 	}
 	inst, err = store.GetInstance(ctx, "mail")
@@ -754,7 +829,7 @@ func TestBlockedUpgradeIsReported(t *testing.T) {
 	if err != nil || pending == nil || pending.Blocked == "" {
 		t.Fatalf("a blocked upgrade must be reported: %+v %v", pending, err)
 	}
-	if err := store.ApplyUpgrade(ctx, "bl"); err == nil {
+	if err := store.ApplyUpgrade(ctx, "bl", ""); err == nil {
 		t.Fatal("a blocked upgrade must be refused")
 	}
 	if inst, _ := store.GetInstance(ctx, "bl"); inst.PluginVersion != "1.0.0" {
@@ -964,5 +1039,26 @@ func TestFreshenRedactorRealErrorClearsSnapshot(t *testing.T) {
 	}
 	if store.Redactor().Snapshot() != nil {
 		t.Fatal("live snapshot was kept after a real build error")
+	}
+}
+
+// TestCreateInstanceRefusesSlashID checks that instance IDs follow the shared
+// rule (records.ValidInstanceID): the slash that separates an instance from
+// the rest of a content ref is refused at creation, so no instance can exist
+// that record storage refuses to bind.
+func TestCreateInstanceRefusesSlashID(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newPluginFixture(t)
+	if _, err := store.InstallBuiltIn(ctx, testInferencePlugin); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a/b", "a b", "a\tb", "a\nb", "a\x00b"} {
+		_, err := store.CreateInstance(ctx, CreateInstanceInput{
+			ID: id, PluginID: "openai-compatible", PluginVersion: "1.0.0", Name: "Bad", Enabled: true, Deletable: true,
+			ApprovePermissions: true, Settings: map[string]any{"base_url": "https://api.example.com/v1"},
+		})
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("instance id %q: error = %v, want ErrInvalid", id, err)
+		}
 	}
 }

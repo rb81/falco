@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"falco/internal/mailindex"
+	"falco/internal/pluginmeta"
 	"falco/internal/records"
 	"falco/internal/secrets"
 )
@@ -98,17 +99,50 @@ func (s *Store) SetPluginEnabled(ctx context.Context, pluginID string, enabled b
 }
 
 // Latest returns the newest installed version of a plugin, or ErrNotFound.
+// Newest means the highest semantic version, not the most recently installed
+// row: versions are immutable records that can sit side by side, and string
+// ordering would rank 0.9.0 above 0.10.0.
 func (s *Store) Latest(ctx context.Context, id string) (Plugin, error) {
-	var version string
-	err := s.db.QueryRowContext(ctx, `SELECT version FROM plugins WHERE id = ?
-		ORDER BY created_at DESC, version DESC LIMIT 1`, id).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Plugin{}, ErrNotFound
-	}
+	version, err := s.highestVersion(ctx, id)
 	if err != nil {
-		return Plugin{}, fmt.Errorf("find plugin: %w", err)
+		return Plugin{}, err
 	}
 	return s.GetPlugin(ctx, id, version)
+}
+
+// highestVersion returns the highest semantic version installed for id, or
+// ErrNotFound when the plugin is not installed.
+func (s *Store) highestVersion(ctx context.Context, id string) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT version FROM plugins WHERE id = ?`, id)
+	if err != nil {
+		return "", fmt.Errorf("find plugin: %w", err)
+	}
+	defer rows.Close()
+	best := ""
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return "", fmt.Errorf("read plugin version: %w", err)
+		}
+		if best == "" || versionGreater(v, best) {
+			best = v
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("find plugin: %w", err)
+	}
+	if best == "" {
+		return "", ErrNotFound
+	}
+	return best, nil
+}
+
+// versionGreater reports whether a ranks above b: semantic version order,
+// with ties (equal precedence, such as build-metadata differences) broken by
+// string order so the result is deterministic.
+func versionGreater(a, b string) bool {
+	c := pluginmeta.CompareVersions(a, b)
+	return c > 0 || c == 0 && a > b
 }
 
 // ListPlugins returns the newest version of every installed plugin, ordered by
@@ -156,13 +190,14 @@ func (s *Store) InstancesOf(ctx context.Context, pluginID string) ([]Instance, e
 	return out, nil
 }
 
-// Uninstall removes a plugin: every version of its code and extra files, every instance with
-// its settings, secrets, access level and health record, and its skill. It is
-// refused for protected plugins and while a model role still uses one of the
-// plugin's instances; nothing changes in either case. The plugin rows are
-// otherwise immutable, so the delete runs inside a transaction that raises the
-// plugin_removal flag for its duration only. Callers remove state held outside
-// the plugin tables (such as tool approvals) before calling this.
+// Uninstall removes a plugin: every version of its code and extra files, every
+// instance with its settings, secrets, access level and health record, and its
+// skill, all in one transaction. It is refused for protected plugins and while
+// a model role still uses one of the plugin's instances; nothing changes in
+// either case. The plugin rows are otherwise immutable, so the delete runs
+// inside a transaction that raises the plugin_removal flag for its duration
+// only. Callers remove state held outside the plugin tables (such as tool
+// approvals) before calling this.
 func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
 	release, err := s.acquireAuthorizationIdentity(ctx, "plugin:"+pluginID, true)
 	if err != nil {
@@ -239,13 +274,17 @@ func (s *Store) Uninstall(ctx context.Context, pluginID string) error {
 				return err
 			}
 		}
+		// The skill goes in the same commit, so an uninstall never leaves the
+		// plugin gone but its skill behind (or the other way round).
+		if s.skills != nil {
+			if err := s.skills.RemoveTx(ctx, tx, pluginID); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return err
-	}
-	if s.skills != nil {
-		return s.skills.Remove(ctx, pluginID)
 	}
 	return nil
 }

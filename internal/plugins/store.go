@@ -528,7 +528,7 @@ func (s *Store) installRecord(ctx context.Context, source string, origin string,
 	if s.refused[meta.ID] {
 		return Plugin{}, fmt.Errorf("%w: the plugin id %q is retired and cannot be installed", ErrConflict, meta.ID)
 	}
-	if err := s.checkOrigin(ctx, meta, builtIn); err != nil {
+	if err := s.checkOrigin(ctx, meta, origin); err != nil {
 		return Plugin{}, err
 	}
 	var existingDigest []byte
@@ -650,7 +650,7 @@ func (s *Store) createInstance(ctx context.Context, in CreateInstanceInput, allo
 			return Instance{}, fmt.Errorf("generate instance ID: %w", err)
 		}
 		instanceID = hex.EncodeToString(raw)
-	} else if len(instanceID) > 128 || !utf8.ValidString(instanceID) || strings.ContainsAny(instanceID, " \t\r\n\x00") {
+	} else if !records.ValidInstanceID(instanceID) {
 		return Instance{}, fmt.Errorf("%w: invalid instance ID", ErrInvalid)
 	}
 
@@ -1198,9 +1198,13 @@ func (s *Store) PendingUpgrade(ctx context.Context, instanceID string) (*Pending
 }
 
 // ApplyUpgrade moves an instance to the latest version after the user
-// accepted what it adds. The caller must have shown PendingUpgrade first; the
-// approval is pinned to the new digest.
-func (s *Store) ApplyUpgrade(ctx context.Context, instanceID string) error {
+// accepted what it adds. The caller must have shown PendingUpgrade first and
+// passes the version it showed as expectedVersion; when that version is not
+// the current target any more (another tab applied or withdrew the update,
+// or a newer one appeared), the apply is refused so the approval never pins
+// to a plan the user did not see. An empty expectedVersion applies without
+// the pin. The approval is pinned to the new digest.
+func (s *Store) ApplyUpgrade(ctx context.Context, instanceID, expectedVersion string) error {
 	release, err := s.acquireInstanceAuthorization(ctx, instanceID, true)
 	if err != nil {
 		return err
@@ -1215,6 +1219,9 @@ func (s *Store) ApplyUpgrade(ctx context.Context, instanceID string) error {
 	target, err := s.Latest(ctx, inst.PluginID)
 	if err != nil {
 		return err
+	}
+	if expectedVersion != "" && target.Version != expectedVersion {
+		return fmt.Errorf("%w: the waiting update is now version %s, not the version %s that was reviewed; review it again", ErrConflict, target.Version, expectedVersion)
 	}
 	plan, err := s.planUpgrade(ctx, inst, target)
 	if err != nil {
@@ -1585,11 +1592,11 @@ func (s *Store) runtimeConfigOnce(ctx context.Context, instanceID string) (plugi
 
 	// OAuth broker: replace the stored refresh token under its setting's name
 	// with the access token refreshed in phase one, so the plugin's ordinary
-	// secret binding injects a Bearer header. The substitution happens after
-	// the redactor snapshot was built, so the short-lived access token is not
-	// part of that snapshot; it is host-injected into the binding header only
-	// and never appears in the JavaScript settings. The refresh token itself
-	// never leaves the secrets store.
+	// secret binding injects a Bearer header. The refresh token itself never
+	// leaves the secrets store, and the access token never appears in the
+	// JavaScript settings: the substitution happens after they were built. The
+	// per-call redactor below is extended with the access token, so an echo of
+	// it in plugin output is scrubbed even though it is not a stored secret.
 	if plugin.Meta.OAuth != nil {
 		secretMap[plugin.Meta.OAuth.RefreshTokenSetting] = access
 	}
@@ -1609,6 +1616,16 @@ func (s *Store) runtimeConfigOnce(ctx context.Context, instanceID string) (plugi
 	snap := s.redactor.Snapshot()
 	if snap == nil {
 		return pluginrt.Call{}, nil, errors.New("plugins: secret redaction snapshot is unavailable")
+	}
+	// The OAuth access token is not a stored secret, so the snapshot cannot
+	// know it; extend the per-call redactor with it so any echo of the token
+	// in plugin output is still scrubbed.
+	if plugin.Meta.OAuth != nil && access != "" {
+		extended, err := snap.With(access)
+		if err != nil {
+			return pluginrt.Call{}, nil, fmt.Errorf("redact the OAuth access token: %w", err)
+		}
+		snap = extended
 	}
 
 	var recordStore pluginrt.RecordStore

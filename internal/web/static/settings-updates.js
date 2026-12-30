@@ -60,7 +60,7 @@ async function updateReviewPage(root, id) {
   const slot = slotEl();
   const consent = u.adds.length > 0;
   const go = button("Update", async () => {
-    const res = await busy(go, "Updating…", () => api("POST", "/api/instances/" + encodeURIComponent(found.id) + "/upgrade"));
+    const res = await busy(go, "Updating…", () => api("POST", "/api/instances/" + encodeURIComponent(found.id) + "/upgrade", { version: u.version }));
     if (res.ok) { toast("Updated " + found.name + "."); location.hash = backHash; return; }
     failIn(slot, errMsg(res));
   }, "primary");

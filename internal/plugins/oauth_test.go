@@ -1321,3 +1321,34 @@ func TestOAuthTimeoutBoundsRuntimeConfig(t *testing.T) {
 		t.Fatal("refresh lock still wedged after the timed-out call")
 	}
 }
+
+// TestOAuthAccessTokenIsRedacted checks that the per-call redactor knows the
+// refreshed access token: the token is not a stored secret, so the shared
+// snapshot cannot know it, and an echo of it in plugin output must still be
+// scrubbed. The stored refresh token stays redacted too.
+func TestOAuthAccessTokenIsRedacted(t *testing.T) {
+	store, _ := newPluginFixture(t)
+	provider := &fakeOAuthProvider{}
+	srv := httptest.NewServer(provider)
+	defer srv.Close()
+	newOAuthInstance(t, store, srv.URL)
+	ctx := context.Background()
+	connect(t, store, srv.URL, "oauth1")
+
+	call, _, err := store.RuntimeConfig(ctx, "oauth1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.Redactor == nil {
+		t.Fatal("runtime config carries no redactor")
+	}
+	for _, secret := range []string{"access-1", "refresh-1", "csecret"} {
+		out, err := call.Redactor.Redact("leaked " + secret + " here")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, secret) {
+			t.Errorf("%q not redacted: %q", secret, out)
+		}
+	}
+}

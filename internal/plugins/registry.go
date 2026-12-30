@@ -8,7 +8,6 @@ package plugins
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -16,19 +15,13 @@ import (
 )
 
 // InstallRegistry stores a plugin downloaded from the official registry and
-// approved in review. It refuses to move an installed plugin backwards; the
-// same-version and origin rules are enforced by install like for every source.
+// approved in review. Moving an installed plugin backwards is refused by
+// checkOrigin inside the store lock, so two concurrent installs cannot both
+// pass the check; the same-version and origin rules are enforced by install
+// like for every source.
 func (s *Store) InstallRegistry(ctx context.Context, in ThirdPartyInput) (Plugin, error) {
-	meta, err := pluginmeta.Parse(strings.NewReader(in.Source))
-	if err != nil {
+	if _, err := pluginmeta.Parse(strings.NewReader(in.Source)); err != nil {
 		return Plugin{}, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	latest, err := s.Latest(ctx, meta.ID)
-	if err == nil && pluginmeta.CompareVersions(meta.Version, latest.Version) < 0 {
-		return Plugin{}, fmt.Errorf("%w: version %s is older than the installed version %s", ErrConflict, meta.Version, latest.Version)
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return Plugin{}, err
 	}
 	if err := validatePluginFiles(in.Files); err != nil {
 		return Plugin{}, err
