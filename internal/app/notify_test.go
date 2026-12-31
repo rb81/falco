@@ -268,3 +268,65 @@ func TestBellQuietRunsStaySilent(t *testing.T) {
 		t.Error("real reply is missing from the bell")
 	}
 }
+
+// TestBackOfficeUndeliveredReplyRings checks the one Back Office case that
+// rings the bell: a run in a working chat linked to received mail ends with a
+// visible reply but nothing was ever delivered to the user (no message_user
+// chat, no sent reply — conversations.user_delivered = 0). The reply would
+// otherwise stay invisible, so the bell points at the chat. A delivered chat,
+// a quiet NO_REPLY run and a working chat with no linked mail stay silent.
+func TestBackOfficeUndeliveredReplyRings(t *testing.T) {
+	s := startApp(t, t.TempDir())
+	defer s.stop(t)
+	s.c.login(true)
+	db := s.app.DB
+	boID := backOfficeID(t, s)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(id string) int {
+		t.Helper()
+		var c int
+		if err := db.QueryRow(`SELECT count(*) FROM notifications WHERE conversation_id = ?`, id).Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// runBO simulates one run on a fresh Back Office working chat: claim the
+	// run, store the given answer as the newest assistant turn, release the
+	// run. When mail is true, a received channel message is linked to the chat.
+	runBO := func(name, answer string, mail, delivered bool) string {
+		t.Helper()
+		id := newEventChat(t, s, boID, "[Channel] A new message arrived.")
+		exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id)
+		if mail {
+			exec(`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
+				VALUES ('p', 'i', 'in', 'received', '[]', '', 'body', '[]', '', '', ?, '', '', ?, 0, '', 'now', 'now')`, "key-"+name, id)
+		}
+		if delivered {
+			exec(`UPDATE conversations SET user_delivered = 1 WHERE id = ?`, id)
+		}
+		exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', 'running', 'test')`, id)
+		if answer != "" {
+			exec(`INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at) VALUES (?, 'assistant', '', ?, 'now')`, id, answer)
+		}
+		exec(`UPDATE conversation_runs SET state = 'idle', outcome = 'completed' WHERE conversation_id = ?`, id)
+		return id
+	}
+
+	if id := runBO("undelivered", "Here is what the email said.", true, false); count(id) != 1 {
+		t.Errorf("mail-linked Back Office chat with a visible undelivered reply rang %d times, want 1", count(id))
+	}
+	if id := runBO("delivered", "Here is what the email said.", true, true); count(id) != 0 {
+		t.Errorf("delivered Back Office chat rang %d times, want 0", count(id))
+	}
+	if id := runBO("quiet", "NO_REPLY", true, false); count(id) != 0 {
+		t.Errorf("quiet NO_REPLY Back Office run rang %d times, want 0", count(id))
+	}
+	if id := runBO("timer", "A reminder answer.", false, false); count(id) != 0 {
+		t.Errorf("Back Office chat without linked mail rang %d times, want 0", count(id))
+	}
+}

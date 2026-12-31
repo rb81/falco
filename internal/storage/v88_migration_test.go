@@ -25,7 +25,7 @@ func TestV88FreshDatabaseHasCurrentNotice(t *testing.T) {
 	if err := db.QueryRow(`SELECT instructions FROM workspaces WHERE system = 1`).Scan(&instructions); err != nil {
 		t.Fatalf("read seeded workspace: %v", err)
 	}
-	if instructions != backOfficeNoticeV88 {
+	if instructions != backOfficeNoticeV98 {
 		t.Errorf("fresh database notice text is not the current notice")
 	}
 }
@@ -71,7 +71,7 @@ func TestV88UpgradeFrom87(t *testing.T) {
 	if err := db.QueryRow(`SELECT instructions FROM workspaces WHERE system = 1`).Scan(&instructions); err != nil {
 		t.Fatalf("read system workspace: %v", err)
 	}
-	if instructions != backOfficeNoticeV88 {
+	if instructions != backOfficeNoticeV98 {
 		t.Errorf("upgraded notice text was not updated to the current notice")
 	}
 	// The user's own workspace survived, unmodified and not system-owned.
@@ -115,7 +115,7 @@ func TestV88RewindIdempotent(t *testing.T) {
 	if err := db.QueryRow(`SELECT instructions FROM workspaces WHERE system = 1`).Scan(&instructions); err != nil {
 		t.Fatalf("read system workspace: %v", err)
 	}
-	if instructions != backOfficeNoticeV88 {
+	if instructions != backOfficeNoticeV98 {
 		t.Errorf("rewound database notice text changed")
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM workspaces WHERE system = 1`).Scan(&n); err != nil || n != 1 {

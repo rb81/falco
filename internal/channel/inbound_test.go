@@ -789,3 +789,89 @@ func TestDiscardReceipts(t *testing.T) {
 		t.Fatalf("quarantine receipt: %+v", receipts[0])
 	}
 }
+
+// TestGetMessageReportsDeliveryState checks the get_message tool tells the
+// agent whether the linked Back Office working chat has already delivered
+// something owner-visible (conversations.user_delivered), so a chat-only
+// reply there can never be mistaken for a delivered answer.
+func TestGetMessageReportsDeliveryState(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t, `{"cursor":"c1","more":false,"messages":[`+msg("1", "eve@example.com", "hello")+`]}`)
+	f.approve(t, "eve@example.com")
+	if _, err := f.client.Poll(ctx, "mail"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.exec(t, "get_message", `{"id":1}`)
+	if err != nil || !strings.Contains(out, `"delivered_to_user":false`) {
+		t.Fatalf("get_message without a linked chat: %v %s", err, out)
+	}
+	// Link the message to a Back Office working chat and mark it delivered.
+	var boID string
+	if err := f.client.store.db.QueryRow(`SELECT id FROM workspaces WHERE system = 1`).Scan(&boID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.store.db.Exec(`INSERT INTO conversations(id, created_at) VALUES ('chat-bo', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.store.db.Exec(`UPDATE conversations SET workspace_id = ?, user_delivered = 1 WHERE id = 'chat-bo'`, boID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.store.db.Exec(`UPDATE channel_messages SET conversation_id = 'chat-bo' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	out, err = f.exec(t, "get_message", `{"id":1}`)
+	if err != nil || !strings.Contains(out, `"delivered_to_user":true`) {
+		t.Fatalf("get_message with a delivered linked chat: %v %s", err, out)
+	}
+}
+
+// TestSendFromBackOfficeMarksDelivered checks a channel message that was sent
+// from a Back Office working chat marks that chat user_delivered in the same
+// transaction as the status change, while a send from a normal chat is never
+// marked.
+func TestSendFromBackOfficeMarksDelivered(t *testing.T) {
+	f := newFixtureWith(t, "send", replyPlugin, Options{Judge: &fakeJudge{}})
+	f.eng.reply = func(c pluginrt.Call) (json.RawMessage, error) {
+		if c.Operation == "send" {
+			return json.RawMessage(`{"provider_ref":"ok"}`), nil
+		}
+		return nil, errors.New("unexpected " + c.Operation)
+	}
+	f.approve(t, "eve@example.com")
+	db := f.client.store.db
+	var boID string
+	if err := db.QueryRow(`SELECT id FROM workspaces WHERE system = 1`).Scan(&boID); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range []string{"chat-bo", "chat-user"} {
+		if _, err := db.Exec(`INSERT INTO conversations(id, created_at) VALUES (?, 'now')`, chat); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at)
+			VALUES (?, 'Work', '', 'm', '[]', 1, 1, 'running', 'now', 'now')`, "w-"+chat); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO worker_origins(worker_id, conversation_id) VALUES (?, ?)`, "w-"+chat, chat); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = 'chat-bo'`, boID); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"recipients":[{"identifier":"eve@example.com"}],"subject":"Hi","body":"Hello"}`
+	// The send from the Back Office working chat succeeds and marks the chat.
+	if out, err := f.execAs(t, "w-chat-bo", "send", args); err != nil || !strings.Contains(out, `"sent"`) {
+		t.Fatalf("send from Back Office chat: %v %s", err, out)
+	}
+	var delivered int
+	if err := db.QueryRow(`SELECT user_delivered FROM conversations WHERE id = 'chat-bo'`).Scan(&delivered); err != nil || delivered != 1 {
+		t.Fatalf("Back Office chat user_delivered = %d, err = %v; want 1", delivered, err)
+	}
+	// A send from a normal chat succeeds but is never marked.
+	if out, err := f.execAs(t, "w-chat-user", "send", args); err != nil || !strings.Contains(out, `"sent"`) {
+		t.Fatalf("send from user chat: %v %s", err, out)
+	}
+	if err := db.QueryRow(`SELECT user_delivered FROM conversations WHERE id = 'chat-user'`).Scan(&delivered); err != nil || delivered != 0 {
+		t.Fatalf("user chat user_delivered = %d, err = %v; want 0", delivered, err)
+	}
+}

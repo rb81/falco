@@ -26,23 +26,48 @@ import (
 const SQLTrimSpaceChars = `char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)`
 
 // NotifyAgentRepliedTrigger is the bell's reply trigger: one notification when
-// a run outside Back Office leaves the running state and either needs attention (it did not end
+// a run leaves the running state and either needs attention (it did not end
 // idle with outcome completed) or produced a visible reply — its newest
 // assistant turn is neither blank nor the NO_REPLY sentinel after trimming.
-// The definition lives here so the database migrations and the web
-// server's start-up schema install exactly the same trigger; the web server
-// creates the notifications table it writes to.
+// Outside the Back Office that is the whole rule. Inside the system workspace
+// the trigger stays quiet except for one case: a visible reply in a chat
+// linked to received mail when nothing was ever delivered to the user
+// (conversations.user_delivered = 0, schema v98) — a reply that would
+// otherwise never be seen, so the bell points at the chat instead. The
+// definition lives here so the database migrations and the web server's
+// start-up schema install exactly the same trigger; the web server creates the
+// notifications table it writes to.
 const NotifyAgentRepliedTrigger = `CREATE TRIGGER IF NOT EXISTS notify_agent_replied AFTER UPDATE OF state ON conversation_runs
 WHEN old.state = 'running' AND new.state <> 'running'
-AND NOT EXISTS (
-	SELECT 1 FROM conversations c JOIN workspaces w ON w.id = c.workspace_id
-	WHERE c.id = new.conversation_id AND w.system = 1
-)
 AND (
-	new.state <> 'idle' OR new.outcome <> 'completed'
-	OR COALESCE((SELECT trim(t.content, ` + SQLTrimSpaceChars + `) FROM conversation_turns t
-		WHERE t.conversation_id = new.conversation_id AND t.kind = 'assistant'
-		ORDER BY t.id DESC LIMIT 1), '') NOT IN ('', 'NO_REPLY')
+	(
+		NOT EXISTS (
+			SELECT 1 FROM conversations c JOIN workspaces w ON w.id = c.workspace_id
+			WHERE c.id = new.conversation_id AND w.system = 1
+		)
+		AND (
+			new.state <> 'idle' OR new.outcome <> 'completed'
+			OR COALESCE((SELECT trim(t.content, ` + SQLTrimSpaceChars + `) FROM conversation_turns t
+				WHERE t.conversation_id = new.conversation_id AND t.kind = 'assistant'
+				ORDER BY t.id DESC LIMIT 1), '') NOT IN ('', 'NO_REPLY')
+		)
+	)
+	OR
+	(
+		EXISTS (
+			SELECT 1 FROM conversations c JOIN workspaces w ON w.id = c.workspace_id
+			WHERE c.id = new.conversation_id AND w.system = 1
+		)
+		AND COALESCE((SELECT trim(t.content, ` + SQLTrimSpaceChars + `) FROM conversation_turns t
+			WHERE t.conversation_id = new.conversation_id AND t.kind = 'assistant'
+			ORDER BY t.id DESC LIMIT 1), '') NOT IN ('', 'NO_REPLY')
+		AND COALESCE((SELECT c.user_delivered FROM conversations c WHERE c.id = new.conversation_id), 0) = 0
+		AND EXISTS (
+			SELECT 1 FROM channel_messages m
+			WHERE m.conversation_id = new.conversation_id
+			AND m.direction = 'in' AND m.status = 'received' AND m.deleted_at IS NULL
+		)
+	)
 )
 BEGIN
 	INSERT INTO notifications(kind, title, body, link, conversation_id, created_at)

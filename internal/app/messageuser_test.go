@@ -36,6 +36,11 @@ func TestMessageUserChat(t *testing.T) {
 	if workspace != "" || origin != working || title != "The report is ready." {
 		t.Fatalf("chat: workspace %q origin %q title %q", workspace, origin, title)
 	}
+	// The delivery marks the working chat as delivered to the user.
+	var delivered int
+	if err := s.app.DB.QueryRow(`SELECT user_delivered FROM conversations WHERE id = ?`, working).Scan(&delivered); err != nil || delivered != 1 {
+		t.Fatalf("working chat user_delivered = %d, err = %v; want 1", delivered, err)
+	}
 	// The message is stored as an assistant turn, so the user sees it at once.
 	var kind, content string
 	if err := s.app.DB.QueryRow(`SELECT kind, content FROM conversation_turns WHERE conversation_id = ?`, id).Scan(&kind, &content); err != nil {

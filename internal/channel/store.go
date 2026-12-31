@@ -329,6 +329,17 @@ func setMessageReceiptTx(ctx context.Context, tx *sql.Tx, id int64, from []strin
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	// A message that was sent (or may have been sent) is an owner-visible
+	// outcome: the Mailbox shows it. When it was written from a Back Office
+	// working chat, that chat is marked delivered in the same transaction, so
+	// the flag, the status and the index commit together.
+	if status == MsgSent || status == MsgUncertain {
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET user_delivered = 1
+			WHERE id = (SELECT conversation_id FROM channel_messages WHERE id = ?)
+			AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = conversations.workspace_id AND w.system = 1)`, id); err != nil {
+			return err
+		}
+	}
 	// Releasing a quarantined message indexes it; rejecting one removes it, at once.
 	if _, err := mailindex.SyncTx(ctx, tx, id); err != nil {
 		return err

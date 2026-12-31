@@ -205,12 +205,24 @@ off up to five minutes.
   ([inbox](inbox.md#events)) named after the sender's address; the agent
   handles it and tells the user only when needed. The chat is a fresh working
   chat in the system-owned [Back Office](workspaces.md#the-back-office-workspace)
-  workspace. Acceptance, indexing, the chat, its event and its link back
+  workspace, which the user never sees: a reply the agent writes there is
+  stored but never delivered, so the agent reaches the user with `message_user`
+  or by replying through the channel. Acceptance, indexing, the chat, its event
+  and its link back
   to the message commit together. The agent wakes only after commit. If
   the trigger fails, a new message can be fetched again and a released
   message stays in Review with no approval receipt recorded. Deleting a
   chat unlinks it from the mail log. Outbound messages keep the chat their
   agent wrote them from when moved to the Trash.
+- **Delivery state**: `get_message` reports `delivered_to_user` — whether the
+  linked Back Office working chat is marked `user_delivered` (a `message_user`
+  chat or a sent reply already happened there; schema v98). A send that was
+  written from a Back Office chat sets the flag in the same transaction as its
+  `sent`/`uncertain` status. The bell stays quiet for Back Office activity,
+  except that a run in a mail-linked working chat that ends with a visible
+  reply while nothing was ever delivered rings the bell once, pointing at the
+  chat, so the reply cannot stay invisible (see
+  [workspaces](workspaces.md#the-back-office-workspace)).
 - `fetch` receives `{cursor, max, settings}` and returns
   `{cursor, messages: [{id, from: {name, identifier}, subject, body, thread_id,
   reply_ref, date}], more}`. The cursor is stored only after the batch is saved.

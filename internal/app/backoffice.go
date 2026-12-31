@@ -131,6 +131,12 @@ func (a *App) messageUserChat(ctx context.Context, originID, text string) (strin
 	if !eligible {
 		return "", orchestrator.ErrMessageUserUnavailable
 	}
+	// The delivery is owner-visible, so the working chat is marked delivered:
+	// a later run in it can check the flag (and the bell trigger stays quiet
+	// for its visible replies) once the user has been reached.
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET user_delivered = 1 WHERE id = ?`, originID); err != nil {
+		return "", err
+	}
 	id, err := inbox.CreateConversationTx(ctx, tx)
 	if err != nil {
 		return "", err

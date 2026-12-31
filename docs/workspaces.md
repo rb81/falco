@@ -29,8 +29,13 @@ checks.
   for inbound requests, timers and other triggers, each trigger opens its own
   fresh chat here, and the agent may send exactly one message to the user per
   run with `message_user`, prepared complete and conclusive before sending;
-  when there is nothing for the user, ending the run quietly is correct.
-  Schema v86 seeds the workspace and v88 refreshes the stored notice on every
+  when there is nothing for the user, ending the run quietly is correct. The
+  notice also states plainly that the user does not see this workspace or any
+  chat in it: a reply written here is stored but never shown, sent or
+  announced to anyone — the only outputs that reach the user are
+  `message_user` (one per run, opening a global chat and ringing the bell)
+  and messages sent through a channel, such as a reply email.
+  Schema v86 seeds the workspace and v88/v98 refresh the stored notice on every
   existing database, so old and new installations read the same text (see
   [storage](storage.md)).
 - Every trigger that reaches the pathway — an accepted inbound message, a
@@ -71,12 +76,24 @@ checks.
   v87, cleared when the origin chat is deleted). The delivery is not silent:
   the app writes a reply notification to the bell with a link to the new chat
   in the same transaction (no run ends there, so no database trigger covers
-  it). The transcript has no automation banner or origin link. The origin is
-  data, not message text; follow-ups can read it using the stored origin
-  reference rather than searching by guesswork. While the user chat exists,
-  the origin reference keeps the working chat connected for the prune sweeper.
-  Artifact markers in the delivered message can display media from that direct
-  origin as long as the original artifact still exists.
+  it), and marks the working chat `user_delivered = 1` in that transaction
+  (schema v98). The transcript has no automation banner or origin link. The
+  origin is data, not message text; follow-ups can read it using the stored
+  origin reference rather than searching by guesswork. While the user chat
+  exists, the origin reference keeps the working chat connected for the prune
+  sweeper. Artifact markers in the delivered message can display media from
+  that direct origin as long as the original artifact still exists.
+- **Delivery state**: `conversations.user_delivered` (schema v98) records that
+  a working chat has produced an owner-visible outcome: set by `message_user`
+  on the origin chat, and by the channel adapter when a message written from
+  that chat was sent or may have been sent (status `sent`/`uncertain`), in
+  the same transaction as the delivery. The agent can check it through
+  `get_message`'s `delivered_to_user` field on the linked inbound message.
+  The bell's reply trigger stays quiet for Back Office activity, with one
+  exception: a run in a working chat linked to received mail that ends with a
+  visible reply while `user_delivered = 0` rings the bell once, pointing at
+  the chat — a reply that would otherwise never be seen. Delivered chats,
+  quiet `NO_REPLY` runs and working chats with no linked mail stay silent.
 - **Sidebar help**: the question mark uses the same sidebar slot as **New
   chat** and explains why Falco opens chats here automatically.
 - **Hiding**: the crossed-out eye beside Back Office opens **Hide the Back Office
@@ -105,9 +122,11 @@ workspace instructions and selected Library context as separate labelled
 messages. The agent also gets a core-written developer note naming the
 workspace the chat operates in (name and id), or saying the chat is in no
 workspace and appears in the global list, so it knows where it works. In the
-Back Office the note also tells the agent to execute the runtime task concisely,
-without progress reports or presentation cards, and to message the user only
-when there is a useful result or decision. A chat
+Back Office the note also states that the user cannot see the chat — a reply
+written there is never shown, sent or announced to anyone — tells the agent to
+execute the runtime task concisely, without progress reports or presentation
+cards, and to reach the user only with one `message_user` message or a
+channel send when there is a useful result or decision. A chat
 that holds a message the agent sent to the user from a Back Office working
 chat gets a second core-written note pointing to the working chat and a
 `read_chat` anchor when available. If the origin is deleted, the note still

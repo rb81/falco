@@ -174,7 +174,11 @@ description tells the agent upfront to prepare a complete, self-contained and
 conclusive answer before sending, because once sent no second message is
 possible in that run. The workspace note treats the Back Office as private
 runtime work: skip presentation cards, progress reports and lengthy explanations;
-send a brief plain message only when the user needs a result or decision.
+send a brief plain message only when the user needs a result or decision. Both
+the note and the workspace instructions state plainly that the user cannot see
+the Back Office chat — a reply written there is never shown, sent or announced
+to anyone — so `message_user` (or a channel send) is the only way the agent's
+words reach the user; the tool description repeats this.
 
 The first call mutates: the application handler opens a fresh chat in the
 global chat list holding the message as an assistant turn, and records the

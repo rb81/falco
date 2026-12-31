@@ -72,6 +72,8 @@ func TestMessageUserOncePerRun(t *testing.T) {
 	model := conversationModelFunc(func(_ context.Context, req ConversationRequest) (ConversationTurn, error) {
 		calls++
 		if !strings.Contains(req.WorkspaceIdentity, "private Back Office") ||
+			!strings.Contains(req.WorkspaceIdentity, "The user cannot see this chat") ||
+			!strings.Contains(req.WorkspaceIdentity, "never shown, sent or announced to anyone") ||
 			!strings.Contains(req.WorkspaceIdentity, "Do not make presentation cards") ||
 			!strings.Contains(req.WorkspaceIdentity, "one brief, plain message") {
 			t.Fatalf("missing Back Office working guidance: %q", req.WorkspaceIdentity)

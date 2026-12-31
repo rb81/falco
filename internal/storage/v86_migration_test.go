@@ -30,8 +30,8 @@ func TestV86SeedsBackOffice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read seeded workspace: %v", err)
 	}
-	if name != backOfficeName || instructions != backOfficeNoticeV88 || hidden != 0 {
-		t.Errorf("seeded workspace = %q, hidden %d, notice matches: %v", name, hidden, instructions == backOfficeNoticeV88)
+	if name != backOfficeName || instructions != backOfficeNoticeV98 || hidden != 0 {
+		t.Errorf("seeded workspace = %q, hidden %d, notice matches: %v", name, hidden, instructions == backOfficeNoticeV98)
 	}
 }
 

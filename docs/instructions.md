@@ -74,6 +74,9 @@ in the context budget like the other instruction text. Alongside it the loop
 sends a core-written developer note naming the workspace the chat operates in
 (name and id), or that the chat is in no workspace; that note is fixed core
 text, not user configuration. The system-owned Back Office workspace carries a
-seeded notice as its instructions. Its core note also asks the model to keep
-runtime work brief and skip presentation cards and progress reports (see
+seeded notice as its instructions. Its core note also states that the user
+cannot see the chat — a reply there is never shown, sent or announced to
+anyone, so `message_user` or a channel send is the only way to reach the
+user — and asks the model to keep runtime work brief and skip presentation
+cards and progress reports (see
 [workspaces](workspaces.md#the-back-office-workspace)).

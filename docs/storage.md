@@ -13,7 +13,7 @@ atomically.
 
 ## Migrations
 
-The current schema version is 94. This page describes selected migrations, not
+The current schema version is 98. This page describes selected migrations, not
 all of them.
 
 - **v2** — worker records.
@@ -267,6 +267,20 @@ all of them.
 - **v94** — replaces the bell's reply and worker triggers so activity in Back
   Office stays quiet. Removes old bell entries for chats still in that
   workspace. Explicit messages delivered to the global list are unchanged.
+- **v95** — adds the plugin store's local state and download cache tables
+  (`plugin_store_state`, `plugin_store_cache`; see [plugin store](plugin-store.md)).
+- **v96** — adds `plugin_store_packages`, the cached registry packages kept
+  after uninstall so a later delete can purge them.
+- **v97** — adds `plugin_origins`, recording where each installed plugin version
+  came from (bundled, registry or user).
+- **v98** — makes Back Office delivery explicit (see
+  [workspaces](workspaces.md#the-back-office-workspace)): adds
+  `conversations.user_delivered`, set on a system-workspace working chat when a
+  run produced an owner-visible outcome (a `message_user` chat or a channel
+  message that was sent or may have been sent), refreshes the stored Back
+  Office notice to state plainly that the user never sees the workspace, and
+  refreshes the reply bell trigger so a visible reply in a mail-linked Back
+  Office chat rings the bell once when nothing was ever delivered to the user.
 
 Schema matching is deliberately conservative: equivalent but differently
 written definitions may also be rejected. Migrations run in one transaction;

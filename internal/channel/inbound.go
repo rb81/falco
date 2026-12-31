@@ -528,7 +528,26 @@ func (c *Client) getReceived(ctx context.Context, inst plugins.Instance, args []
 	if len(m.Recipients) > 0 {
 		out["from"], out["name"] = m.Recipients[0].Identifier, m.Recipients[0].Name
 	}
+	// delivered_to_user tells the agent whether its linked Back Office working
+	// chat has already produced an owner-visible outcome (a message_user chat
+	// or a sent reply). The user never sees that chat, so a chat-only reply
+	// there reaches no one; this flag is how the agent can check.
+	out["delivered_to_user"] = c.deliveredToUser(ctx, m.ConversationID)
 	return out, nil
+}
+
+// deliveredToUser reports whether the working chat conversationID is marked
+// as having delivered something owner-visible. Unknown or empty ids answer
+// false.
+func (c *Client) deliveredToUser(ctx context.Context, conversationID string) bool {
+	if conversationID == "" {
+		return false
+	}
+	var delivered int
+	if err := c.store.db.QueryRowContext(ctx, `SELECT COALESCE(user_delivered, 0) FROM conversations WHERE id = ?`, conversationID).Scan(&delivered); err != nil {
+		return false
+	}
+	return delivered == 1
 }
 
 // singleLine trims text to one bounded line.

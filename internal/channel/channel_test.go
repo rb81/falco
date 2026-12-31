@@ -157,6 +157,13 @@ func newFixtureWith(t *testing.T, level, source string, opts Options) *fixture {
 // exec runs a tool as a worker would, using the tool the adapter defines.
 func (f *fixture) exec(t *testing.T, name, args string) (string, error) {
 	t.Helper()
+	return f.execAs(t, "w", name, args)
+}
+
+// execAs runs a tool as the given worker would, using the tool the adapter
+// defines.
+func (f *fixture) execAs(t *testing.T, workerID, name, args string) (string, error) {
+	t.Helper()
 	ctx := context.Background()
 	inst, p, err := f.client.instance(ctx, "mail")
 	if err != nil {
@@ -165,7 +172,7 @@ func (f *fixture) exec(t *testing.T, name, args string) (string, error) {
 	tools, _ := Tools(inst.ID, inst.Name, inst.Access, p.Meta)
 	for _, tl := range tools {
 		if tl.Name == name {
-			return f.client.Execute(ctx, "w", tl, []byte(args))
+			return f.client.Execute(ctx, workerID, tl, []byte(args))
 		}
 	}
 	return "", ErrToolDenied
