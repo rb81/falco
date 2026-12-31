@@ -74,11 +74,8 @@ func TestMessageUserOriginKeepsWorkingChat(t *testing.T) {
 	s.c.login(true)
 	ctx := context.Background()
 	boID := backOfficeID(t, s)
-	working := newEventChat(t, s, boID, "[Timer] Stand up.")
-	alone := newEventChat(t, s, boID, "[Timer] Nothing connected.")
-	if _, err := s.app.DB.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id IN (?, ?)`, working, alone); err != nil {
-		t.Fatal(err)
-	}
+	working := newDeliveredEventChat(t, s, boID, "[Timer] Stand up.")
+	alone := newDeliveredEventChat(t, s, boID, "[Timer] Nothing connected.")
 	user, err := s.app.messageUserChat(ctx, working, "Hello user.")
 	if err != nil {
 		t.Fatal(err)

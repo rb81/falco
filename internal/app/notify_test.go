@@ -141,7 +141,7 @@ func TestBellTriggerMatchesMigration(t *testing.T) {
 func TestBackOfficeActivityDoesNotRing(t *testing.T) {
 	s := startApp(t, t.TempDir())
 	defer s.stop(t)
-	working := newEventChat(t, s, backOfficeID(t, s), "[Timer] working chat")
+	working := newDeliveredEventChat(t, s, backOfficeID(t, s), "[Timer] working chat")
 	db := s.app.DB
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -149,10 +149,8 @@ func TestBackOfficeActivityDoesNotRing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Mark the event delivered before inserting the run row, so the background
-	// inbox loop cannot claim the event and create its own run row first (the
-	// same setup the back-office tests use).
-	exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, working)
+	// The event was created already delivered, so the waker's sweep cannot claim
+	// it and create its own run row before the one inserted here.
 	exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', 'running', 'test')`, working)
 	exec(`UPDATE conversation_runs SET state = 'idle', outcome = 'failed' WHERE conversation_id = ?`, working)
 	for _, worker := range []string{"back-office-worker", "global-worker"} {
@@ -300,8 +298,7 @@ func TestBackOfficeUndeliveredReplyRings(t *testing.T) {
 	// run. When mail is true, a received channel message is linked to the chat.
 	runBO := func(name, answer string, mail, delivered bool) string {
 		t.Helper()
-		id := newEventChat(t, s, boID, "[Channel] A new message arrived.")
-		exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id)
+		id := newDeliveredEventChat(t, s, boID, "[Channel] A new message arrived.")
 		if mail {
 			exec(`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
 				VALUES ('p', 'i', 'in', 'received', '[]', '', 'body', '[]', '', '', ?, '', '', ?, 0, '', 'now', 'now')`, "key-"+name, id)

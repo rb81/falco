@@ -200,6 +200,20 @@ func (s *started) stop(t *testing.T) {
 	_ = s.app.Close()
 }
 
+// startAppBare builds the application without starting its background loops
+// or HTTP server. Tests that only call app methods directly use it so their
+// fixtures cannot race the waker's startup sweep or the startup prune: a
+// freshly created event stays undelivered until the test says so.
+func startAppBare(t *testing.T, dir string) *App {
+	t.Helper()
+	a, err := New(context.Background(), Options{DataDir: dir, Origin: "http://127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	return a
+}
+
 // eventually polls until fn is true.
 func eventually(t *testing.T, what string, fn func() bool) {
 	t.Helper()

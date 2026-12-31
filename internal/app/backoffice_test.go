@@ -8,6 +8,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"strings"
 	"testing"
@@ -20,8 +21,14 @@ import (
 // backOfficeID returns the id of the seeded system-owned workspace.
 func backOfficeID(t *testing.T, s *started) string {
 	t.Helper()
+	return backOfficeIDOf(t, s.app.DB)
+}
+
+// backOfficeIDOf returns the system workspace id from any database.
+func backOfficeIDOf(t *testing.T, db *sql.DB) string {
+	t.Helper()
 	var id string
-	if err := s.app.DB.QueryRow(`SELECT id FROM workspaces WHERE system = 1`).Scan(&id); err != nil {
+	if err := db.QueryRow(`SELECT id FROM workspaces WHERE system = 1`).Scan(&id); err != nil {
 		t.Fatalf("back office workspace: %v", err)
 	}
 	return id
@@ -31,17 +38,56 @@ func backOfficeID(t *testing.T, s *started) string {
 // workspace ("" for none), without waking the agent.
 func newEventChat(t *testing.T, s *started, workspaceID, text string) string {
 	t.Helper()
+	return newEventChatDB(t, s.app.DB, workspaceID, text)
+}
+
+// newEventChatDB creates a conversation holding one event message in db, in
+// the given workspace ("" for none), without waking the agent.
+func newEventChatDB(t *testing.T, db *sql.DB, workspaceID, text string) string {
+	t.Helper()
 	ctx := context.Background()
-	id, err := inbox.CreateConversation(ctx, s.app.DB)
+	id, err := inbox.CreateConversation(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if workspaceID != "" {
-		if _, err := s.app.DB.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, workspaceID, id); err != nil {
+		if _, err := db.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, workspaceID, id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := inbox.SendEvent(ctx, s.app.DB, id, text); err != nil {
+	if _, err := inbox.SendEvent(ctx, db, id, text); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// newDeliveredEventChat creates a conversation holding one event message that
+// is already delivered, in a single transaction. While the app's background
+// loops run, an undelivered event is claimable by the waker's sweep, which
+// opens a run row and races a second-statement "SET delivered = 1"; creating the
+// event delivered from the start removes that window.
+func newDeliveredEventChat(t *testing.T, s *started, workspaceID, text string) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := s.app.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	id, err := inbox.CreateConversationTx(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspaceID != "" {
+		if _, err := tx.Exec(`UPDATE conversations SET workspace_id = ? WHERE id = ?`, workspaceID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO inbox_messages(conversation_id, content, created_at, delivered, event, system)
+		VALUES (?, ?, ?, 1, 1, 0)`, id, text, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -224,11 +270,8 @@ func TestBackOfficeContinue(t *testing.T) {
 	c := s.c
 	c.login(true)
 	boID := backOfficeID(t, s)
-	id := newEventChat(t, s, boID, "[Timer] working chat")
+	id := newDeliveredEventChat(t, s, boID, "[Timer] working chat")
 	db := s.app.DB
-	if _, err := db.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := db.Exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner)
 		VALUES (?, 'idle', 'limit_reached', '')`, id); err != nil {
 		t.Fatal(err)
@@ -319,12 +362,13 @@ func TestBackOfficeWorkspaceProtected(t *testing.T) {
 // message or a visible assistant reply is kept (the listing rule), a chat
 // whose only answer is the quiet sentinel is not.
 func TestBackOfficePrune(t *testing.T) {
-	s := startApp(t, t.TempDir())
-	defer s.stop(t)
-	s.c.login(true)
+	// The bare harness runs no background loops, so the waker's startup
+	// sweep cannot claim a fixture's undelivered event and open a run row
+	// mid-test; the fixtures below are fully deterministic.
+	app := startAppBare(t, t.TempDir())
 	ctx := context.Background()
-	boID := backOfficeID(t, s)
-	db := s.app.DB
+	boID := backOfficeIDOf(t, app.DB)
+	db := app.DB
 
 	// old backdates a chat beyond the cutoff; the cutoff itself is a day ago.
 	old := func(id string) {
@@ -338,40 +382,40 @@ func TestBackOfficePrune(t *testing.T) {
 	}
 	cutoff := time.Now().UTC().Add(-24 * time.Hour)
 
-	plain := newEventChat(t, s, boID, "[Channel] old working chat")
+	plain := newEventChatDB(t, db, boID, "[Channel] old working chat")
 	old(plain)
-	withUser := newEventChat(t, s, boID, "[Channel] chat the user replied to")
+	withUser := newEventChatDB(t, db, boID, "[Channel] chat the user replied to")
 	old(withUser)
 	if _, err := db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, content, name, created_at) VALUES (?, 'user', 'hi', '', 'now')`, withUser); err != nil {
 		t.Fatal(err)
 	}
 	// A chat where the agent wrote a visible answer but the user never
 	// replied is listed, so the sweeper keeps it too (the listing rule).
-	withReply := newEventChat(t, s, boID, "[Channel] chat with a visible answer")
+	withReply := newEventChatDB(t, db, boID, "[Channel] chat with a visible answer")
 	old(withReply)
 	if _, err := db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, content, name, created_at) VALUES (?, 'assistant', 'The report is ready.', '', 'now')`, withReply); err != nil {
 		t.Fatal(err)
 	}
 	// A chat whose only answer is the quiet sentinel said nothing visible, so
 	// it is pruned like an event-only chat.
-	withQuietReply := newEventChat(t, s, boID, "[Channel] chat with only a quiet answer")
+	withQuietReply := newEventChatDB(t, db, boID, "[Channel] chat with only a quiet answer")
 	old(withQuietReply)
 	if _, err := db.Exec(`INSERT INTO conversation_turns(conversation_id, kind, content, name, created_at) VALUES (?, 'assistant', 'NO_REPLY', '', 'now')`, withQuietReply); err != nil {
 		t.Fatal(err)
 	}
-	withMessage := newEventChat(t, s, boID, "[Channel] chat linked to a message")
+	withMessage := newEventChatDB(t, db, boID, "[Channel] chat linked to a message")
 	old(withMessage)
 	if _, err := db.Exec(`INSERT INTO channel_messages(plugin_id, instance_id, direction, status, recipients_json, subject, body, attachments_json, thread_id, provider_ref, idempotency_key, detail, verdict, conversation_id, reply_to, auth, created_at, updated_at)
 		VALUES ('p', 'i', 'in', 'received', '[]', '', 'b', '[]', '', '', 'in-key-prune', '', '', ?, 0, '', 'now', 'now')`, withMessage); err != nil {
 		t.Fatal(err)
 	}
-	withTimer := newEventChat(t, s, boID, "[Channel] chat with a timer")
+	withTimer := newEventChatDB(t, db, boID, "[Channel] chat with a timer")
 	old(withTimer)
 	if _, err := db.Exec(`INSERT INTO timers(instance_id, conversation_id, operation, args_json, title, run_at, every_seconds, status, attempts, detail, created_by, created_at, updated_at, local_time, time_zone)
 		VALUES (NULL, ?, 'reminder', '{"text":"x"}', 'T', '2030-01-01T12:00:00Z', 0, 'pending', 0, '', 'agent', 'now', 'now', '', '')`, withTimer); err != nil {
 		t.Fatal(err)
 	}
-	withWorker := newEventChat(t, s, boID, "[Channel] chat with a worker")
+	withWorker := newEventChatDB(t, db, boID, "[Channel] chat with a worker")
 	old(withWorker)
 	if _, err := db.Exec(`INSERT INTO workers(id, goal, instructions, model, tools, max_tool_calls, max_seconds, status, created_at, updated_at)
 		VALUES ('w-prune', '', '', '', '', 1, 1, 'completed', 'now', 'now')`); err != nil {
@@ -380,20 +424,20 @@ func TestBackOfficePrune(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO worker_origins(worker_id, conversation_id) VALUES ('w-prune', ?)`, withWorker); err != nil {
 		t.Fatal(err)
 	}
-	running := newEventChat(t, s, boID, "[Channel] chat mid-run")
+	running := newEventChatDB(t, db, boID, "[Channel] chat mid-run")
 	old(running)
 	if _, err := db.Exec(`INSERT INTO conversation_runs(conversation_id, state, outcome, owner) VALUES (?, 'running', '', 'test')`, running); err != nil {
 		t.Fatal(err)
 	}
-	recent := newEventChat(t, s, boID, "[Channel] fresh working chat")
-	pending := newEventChat(t, s, boID, "[Reminder] old unseen event")
+	recent := newEventChatDB(t, db, boID, "[Channel] fresh working chat")
+	pending := newEventChatDB(t, db, boID, "[Reminder] old unseen event")
 	if _, err := db.Exec(`UPDATE conversations SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?`, pending); err != nil {
 		t.Fatal(err)
 	}
-	outside := newEventChat(t, s, "", "[Channel] old chat outside the Back Office")
+	outside := newEventChatDB(t, db, "", "[Channel] old chat outside the Back Office")
 	old(outside)
 
-	deleted, err := s.app.pruneBackOffice(ctx, cutoff)
+	deleted, err := app.pruneBackOffice(ctx, cutoff)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -423,28 +467,32 @@ func TestBackOfficePrune(t *testing.T) {
 // TestBackOfficePruneRechecksCandidates simulates a change after the candidate
 // scan and verifies cleanup uses current workspace, replies and connections.
 func TestBackOfficePruneRechecksCandidates(t *testing.T) {
-	s := startApp(t, t.TempDir())
-	defer s.stop(t)
+	// The bare harness runs no background loops, so the waker's startup
+	// sweep cannot claim the fixture's undelivered event and open a run row
+	// between the event insert and the delivered = 1 update, which is what
+	// made this test flaky.
+	app := startAppBare(t, t.TempDir())
 	ctx := context.Background()
-	boID := backOfficeID(t, s)
+	db := app.DB
+	boID := backOfficeIDOf(t, db)
 	cutoff := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
 	for _, change := range []string{
 		`UPDATE conversations SET workspace_id = NULL WHERE id = ?`,
 		`INSERT INTO conversation_turns(conversation_id, kind, name, content, created_at) VALUES (?, 'assistant', '', 'A reply', 'now')`,
 		`INSERT INTO conversations(origin_chat_id,id,created_at) VALUES (?, 'follow-up', 'now')`,
 	} {
-		id := newEventChat(t, s, boID, "[Timer] Work")
-		if _, err := s.app.DB.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id); err != nil {
+		id := newEventChatDB(t, db, boID, "[Timer] Work")
+		if _, err := db.Exec(`UPDATE inbox_messages SET delivered = 1 WHERE conversation_id = ?`, id); err != nil {
 			t.Fatal(err)
 		}
 		var candidate bool
-		if err := s.app.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND `+backOfficePrunableWhere+`)`, id, cutoff).Scan(&candidate); err != nil || !candidate {
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = ? AND `+backOfficePrunableWhere+`)`, id, cutoff).Scan(&candidate); err != nil || !candidate {
 			t.Fatalf("expected candidate before change: eligible %v, err %v", candidate, err)
 		}
-		if _, err := s.app.DB.Exec(change, id); err != nil {
+		if _, err := db.Exec(change, id); err != nil {
 			t.Fatal(err)
 		}
-		if deleted, err := s.app.pruneBackOfficeChat(ctx, id, cutoff); err != nil || deleted {
+		if deleted, err := app.pruneBackOfficeChat(ctx, id, cutoff); err != nil || deleted {
 			t.Fatalf("changed candidate: deleted %v, err %v", deleted, err)
 		}
 	}
